@@ -1,0 +1,280 @@
+id: B10449
+title: Image edits and the Responses reads by id log success and failure on the request's state, and a generic call's fallback walk cools a failed target
+description: >-
+  LiteLLM's image edit route (image_endpoints/endpoints.py L226-L353) and its Responses reads by id
+  (response_api_endpoints/endpoints.py: GET L677-L792, DELETE L793-L901, input_items L902-L972, cancel L1201-L1315)
+  run base_process_llm_request. It builds the request's logging object before the pre-call checks and puts it in the
+  data (common_request_processing.py L2167-L2176), so route_request hands it to the router and every attempt's @client
+  wrapper reuses it. A failed attempt runs failure_handler and async_failure_handler on it before the router retries
+  (utils.py L2208-L2224), once per object (should_run_logging, litellm_logging.py L2247-L2280), and the served attempt
+  logs success on it (_dispatch_success_logging, utils.py L1347-L1408), parked behind the post-call hook when post-call
+  guardrails are active and the request does not stream (common_request_processing.py L2580-L2598). A failure the
+  route sees then goes through _handle_llm_api_exception with that object in the data (endpoints.py L348 for the
+  edit, L785, L894, L965 and L1308 for the reads). A polling id answers from the cache before any of it and logs
+  nothing (L738-L759, L849, L1259).
+
+
+  After B10420 the image edit route keeps its pre-call state as the Arc it hands the router, and B10434's
+  AttemptExecutor stamps each attempt and logs a failed one on it, but nothing logs the served call, B10420's
+  handle_llm_api_exception call gives the failure hook no logging object, and the direct branch neither stamps nor
+  logs. The reads hand the router None (B10430), so nothing logs a failed attempt or a served read. No task owns either
+  exit. The generic fallback walk has the same hole for cooldowns: B10436 cools a failed fallback target only
+  in B8630's FallbackRuns walk. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Where the steps come from. ImageState (api/image_routes.rs) gains the route's SuccessExit, FailureExit and
+  AttemptLogging, built once in routes/image.rs from the server state with B10346's, B10353's and B10434's own
+  constructors, and ResponsesReadState::from_server (api/responses_read_routes/state.rs) builds the same three.
+
+
+  Image edit (api/image_routes/edit.rs and its children). Before the call set the state's deferred.defer_async_logging
+  the way B10346 does, from has_post_call_guardrails over the SuccessExit's ProxyLogging callbacks, since an edit never
+  streams. A served call runs B10346's full-reply exit with SuccessResult::Typed (below) of the answer's JSON, its
+  `_hidden_params` included, before the route changes it. With the flag set the exit fires only after the route's
+  post_success hook returns Ok and is skipped when that hook fails; without it, the exit fires as soon as the call
+  answers. A call failure answers through B10353's route step with the request's state, so the proxy-only log of the
+  failure hook lands on it; a PreCallError runs the route step with no logging object, B10353's rule. The direct
+  branch is litellm.aimage_edit called with the request's logging object, so it runs B10434's AttemptLogging::stamp on
+  the request's handle before the moved provider function and AttemptLogging::failed when that function fails.
+
+
+  Responses reads (api/responses_read_routes and its children). Keep the pre-call state as the
+  `Arc<Mutex<LoggingState>>` a LoggingHandle holds, the way B10349 keeps the create's, build the handle the chat
+  route's way, and hand it to the router routing for the four route types; B10430's route_call arms already hand the
+  routing's handle to the call type table. LiteLLM's read functions write only the metadata, the call id, the
+  response_id and the provider onto the object (update_from_kwargs, responses/main.py L1575, L1747, L1891 and L2042).
+  Their metadata copy keeps the model_group, deployment and model_info the router wrote into it, but the top-level
+  litellm_params.model_info that B10404's listener reads is never written, so a read's failure cools nothing there. Give AttemptExecutor (router_calls/attempt_executor.rs)
+  one const list of the call types aget_responses, adelete_responses, acancel_responses and alist_input_items, for which
+  it skips the deployment stamp and still runs `failed`. The read's own update is already ported in betterlite-core
+  (responses_lifecycle_call/call_plan.rs log_call for GET and input_items, responses_lifecycle_write/logging.rs
+  update_logging for DELETE and cancel). Add to each lifecycle one pub synchronous method that runs the decode, the
+  provider selection and that update on a given state, through the functions its own call path runs, and keep every
+  existing signature. B10430's read function, the one its executor and the route's direct branch share, takes the
+  request's handle when it has one and runs that method on the handle's state under one lock before its provider
+  call. A served read runs the full-reply exit at once, since no post-call hook runs on these routes and the flag
+  stays unset: GET and cancel log SuccessResult::Typed of the response JSON, a ResponsesAPIResponse,
+  and input_items SuccessResult::Other of the item page, a dict, both as the call answered and before the route's model override and id encryption. A delete logs
+  SuccessResult::Other(Json::Null), so no payload is built for it, as LiteLLM's success helper builds none for a
+  DeleteResponseResult, a model it neither recognizes nor treats as a dict (litellm_logging.py L2534-L2543,
+  L2579-L2620). A call failure and an id security denial answer through B10353's route step with the request's state,
+  since LiteLLM raises the denial inside async_pre_call_hook after the object exists (hooks/responses_id_security.py
+  L116-L210); a PreCallError runs it with no logging object. The direct branch hands its handle to the shared read
+  function and runs AttemptLogging::failed when it fails. The polling branch stays as it is.
+
+
+  Typed results. LiteLLM's success helper recognizes ImageResponse, TranscriptionResponse, RerankResponse,
+  OpenAIModerationResponse, ResponsesAPIResponse and the speech HttpxBinaryResponseContent as typed results and reads
+  their `_hidden_params` for the cost (litellm_logging.py L1798-L1868, L2579-L2620). betterlite-logging's SuccessResult
+  has typed forms only for chat, embeddings and chunks, and B10453 leaves the rest to Other, a dict whose hidden params
+  it never reads, until a task that logs them adds a variant. Add `SuccessResult::Typed(Json)` in
+  logging_success/types.rs: a recognized typed result other than those three, as JSON with `_hidden_params` inside,
+  priced by the log's call type. is_recognized_call_type answers true for it, B10453's step
+  (logging_success/response_cost.rs) reads its hidden params as it reads Chat's, and B10469's ProxySuccessCost
+  (cost_service/success_cost.rs) records it as RecordResponse::Body with B10452's answer_kind of the log's call type. Update every
+  exhaustive match: betterlite-logging logging_success/recognized.rs and assembled.rs and logging_streams/assembler.rs,
+  betterlite-core stream_log_assembly.rs and stream_log_assembly/anthropic.rs, and the oracle's logging success
+  helper (tools/oracle/src/helpers/logging/success/support.rs). B10450 logs the image, audio, moderation and rerank
+  calls through it.
+
+
+  Generic walks. run_async_fallback cools a failed fallback target when the request's logging object logged an async
+  failure (fallback_event_handlers.py L700-L719), and the proxy's generic calls carry that object
+  (_ageneric_api_call_with_fallbacks, router.py L5272-L5297), so their walks cool too. In betterlite-sdk,
+  RouterGeneric::generic_call_with_fallbacks (router_generic.rs) and RouterSingleCalls' async walk
+  (router_single_calls/attempts.rs, run_async_call) build their run with RouterCompletion::fallback_run, and after B10436 that takes a
+  handle; each now holds the request's handle (B10434), so pass it there, whichever of the two tasks
+  landed first. B8631's GenericFallbacks adapter (betterlite-router-ports call_ports) hands B310's engine a FallbackRun
+  with no cooldown: give its constructor the routing Runtime's `Option<Arc<CooldownPolicyService<RoutingStateStore>>>`
+  and a clock, as B10436 gives B8630's FallbackRuns, and build B10436's FallbackCooldowns per walk from the run's
+  handle (completion_ports/fallback_cooldown.rs), never a second trigger. app/inference/router_calls.rs passes
+  `Arc::clone(&runtime.cooldowns)` from `state.token_limits` and the system clock. The blocking walk keeps None: no
+  proxy route calls a sync Router method (function_with_fallbacks, router.py L7979-L7985, has no caller in
+  route_llm_request.py), and B10434 hands the blocking calls no handle.
+
+
+  Tests. api::image_routes tests named `edit_log_` (tests/logging.rs, declared in tests.rs) and
+  api::responses_read_routes tests named `read_log_`, each over a ServerState from a config.yaml against a
+  betterlite_http_fixture mock upstream, a recording success and failure CallbackLogger in the logging wiring's
+  registry and a recording proxy callback, with the tracker drained before each read. Edits: a routed edit reaches the
+  success logger once with the pre-call's litellm_call_id and the picked deployment's model_info.id; an upstream 500
+  with num_retries 0 reaches the failure logger once and the callback's async_post_call_failure_hook once, both with
+  that call id; with no model_list and the model resolved from OPENAI_API_BASE and OPENAI_API_KEY in the state's
+  environment, a served edit logs success once and a failed one failure once; with a post_call guardrail registered
+  the success log waits for the post-call hook. Reads: a routed GET logs success once with the response id; a GET
+  whose first attempt answers 500 and second 200 with num_retries 1 logs one failure and then one success under the
+  same call id, and the state's litellm_params hold no top-level model_info while their metadata holds the router's
+  model_group; a DELETE logs one success with no standard payload; an input_items
+  read logs once; an upstream 404 logs one failure and runs the failure hook once; a polling id logs nothing.
+  app::inference::router_calls tests named `attempt_executor_read_`: a wrapped read executor with a handle writes no
+  top-level model_info and logs a failure once. betterlite-sdk router_generic and router_single_calls tests named
+  `walk_handle_`: the fallbacks port gets a FallbackRun whose logging is the call's handle. betterlite-router-ports
+  call_ports tests named `generic_cooldown_`, over a real service and a two-group catalog: the GenericFallbacks walk
+  cools a target whose provider failure carries its deployment id when the state logged an async failure, and does
+  nothing without a handle, without a service or without the flag. app::inference::router_calls tests named
+  `generic_fallback_cooldown_`: groups primary and backup, router_settings fallbacks [{primary: [backup]}] and
+  num_retries 0, a generic call through RouterGeneric with a handle whose primary answers 500 and backup 401 leaves
+  backup in the Runtime's cooldown with a minute failure count of 1. betterlite-logging logging_success tests named
+  `typed_` (tests/typed.rs, declared in tests.rs): a Typed result is recognized, builds a payload, and the response_cost
+  in its `_hidden_params` becomes the log's response_cost. cost_service::success_cost tests named `typed_`: a Typed
+  dall-e-3 image answer logged with call type aimage_generation prices above zero through B10452's image branch.
+
+
+  HTTP case tools/oracle/cases/routing/generic-fallback-cooldowns/image-edit-fallback-cools-the-target.yaml, shaped like
+  B10436's fallback-failure-cools-the-target: general_settings.master_key, groups primary and backup with one
+  openai/dall-e-2 deployment each at {{upstream}} with model_info.id set, router_settings num_retries 0, cooldown_time
+  30.0 and fallbacks [{primary: [backup]}]. Step one sends a multipart POST /v1/images/edits for primary with an image
+  part; the upstream answers 500 and then 401, and both sides answer backup's 401. Step two sends the same edit for
+  backup and gets the no-deployment answer with no upstream call. Compare the status, error.type, error.code,
+  error.param, the retry-after header and the upstream request count, and ignore /error/message with the reason B10436
+  gives. Run it with `--self-check` first so LiteLLM's own answer fixes the shape.
+scope:
+  paths:
+  - crates/betterlite-server/src/api/image_routes.rs
+  - crates/betterlite-server/src/api/image_routes/**
+  - crates/betterlite-server/src/routes/image.rs
+  - crates/betterlite-server/src/api/responses_read_routes.rs
+  - crates/betterlite-server/src/api/responses_read_routes/**
+  - crates/betterlite-server/src/app/inference/router_calls.rs
+  - crates/betterlite-server/src/app/inference/router_calls/attempt_executor.rs
+  - crates/betterlite-server/src/app/inference/router_calls/attempt_executor/**
+  - crates/betterlite-server/src/app/inference/router_calls/responses_executors.rs
+  - crates/betterlite-server/src/app/inference/router_calls/responses_executors/**
+  - crates/betterlite-server/src/app/inference/router_calls/tests.rs
+  - crates/betterlite-core/src/api/responses_lifecycle_call/service.rs
+  - crates/betterlite-core/src/api/responses_lifecycle_call/call_plan.rs
+  - crates/betterlite-core/src/api/responses_lifecycle_call/tests.rs
+  - crates/betterlite-core/src/api/responses_lifecycle_call/tests/**
+  - crates/betterlite-core/src/api/responses_lifecycle_write/service.rs
+  - crates/betterlite-core/src/api/responses_lifecycle_write/logging.rs
+  - crates/betterlite-core/src/api/responses_lifecycle_write/tests.rs
+  - crates/betterlite-core/src/api/responses_lifecycle_write/tests/**
+  - crates/betterlite-sdk/src/router_generic.rs
+  - crates/betterlite-sdk/src/router_generic/tests.rs
+  - crates/betterlite-sdk/src/router_generic/tests/**
+  - crates/betterlite-sdk/src/router_single_calls/attempts.rs
+  - crates/betterlite-sdk/src/router_single_calls/tests.rs
+  - crates/betterlite-sdk/src/router_single_calls/tests/**
+  - crates/betterlite-router-ports/src/call_ports.rs
+  - crates/betterlite-router-ports/src/call_ports/**
+  - crates/betterlite-router-ports/src/completion_ports/fallback_cooldown.rs
+  - crates/betterlite-logging/src/logging_success/types.rs
+  - crates/betterlite-logging/src/logging_success/recognized.rs
+  - crates/betterlite-logging/src/logging_success/assembled.rs
+  - crates/betterlite-logging/src/logging_success/response_cost.rs
+  - crates/betterlite-logging/src/logging_success/response_cost/**
+  - crates/betterlite-logging/src/logging_success/tests.rs
+  - crates/betterlite-logging/src/logging_success/tests/**
+  - crates/betterlite-logging/src/logging_streams/assembler.rs
+  - crates/betterlite-core/src/stream_log_assembly.rs
+  - crates/betterlite-core/src/stream_log_assembly/anthropic.rs
+  - crates/betterlite-server/src/cost_service/success_cost.rs
+  - crates/betterlite-server/src/cost_service/success_cost/**
+  - tools/oracle/src/helpers/logging/success/support.rs
+  - tools/oracle/cases/routing/generic-fallback-cooldowns/**
+  - crates/betterlite-router-ports/src/completion_ports.rs
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/image_endpoints/endpoints.py#L226-L353
+  why: The image edit route runs base_process_llm_request and _handle_llm_api_exception.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L677-L972
+  why: GET, DELETE and input_items by id, their polling branches and their failure steps; cancel is at L1201-L1315.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2167-L2176
+  why: The request's logging object is built before the pre-call checks and rides in the data.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2580-L2598
+  why: The deferral rule for a non-streaming request with post-call guardrails.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2208-L2224
+  why: Each failed attempt runs the failure handlers on the object it was handed.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/main.py#L1745-L1757
+  why: A read writes the metadata, call id, response_id and provider, never model_info; delete, input_items and cancel do the same at L1575, L1891 and L2042.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2497-L2620
+  why: The success helper builds a payload only for a recognized result or a dict, so a DeleteResponseResult gets none.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/responses_id_security.py#L116-L210
+  why: The id security denial is raised inside async_pre_call_hook, after the logging object exists.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L700-L719
+  why: A failed fallback target is cooled when the request's logging object logged an async failure.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5272-L5297
+  why: Generic calls walk async_function_with_fallbacks with the kwargs that carry the logging object.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7979-L7985
+  why: The sync walk has no proxy caller, so the blocking walk needs no handle.
+dod:
+- text: >-
+    A served image edit logs success once on the request's state, deferred behind the post-call hook when post-call
+    guardrails are active, and a failed edit, routed or direct, logs one failure on it and runs the failure hook with it.
+  proof: [edit-log-tests]
+- text: >-
+    The Responses reads hand the router their state, write the read's own update and never a top-level model_info, log one
+    failure per request and a success when served, a delete builds no payload, and a polling id logs nothing.
+  proof: [read-log-tests, read-stamp-tests]
+- text: >-
+    A typed result other than chat, embeddings and chunks logs as SuccessResult::Typed, recognized, with its hidden
+    params read and priced by the log's call type.
+  proof: [typed-result]
+- text: >-
+    The generic and async single-call walks carry the request's handle, and the GenericFallbacks walk cools a failed
+    fallback target through the production cooldown service.
+  proof: [walk-handle-tests, generic-cooldown-tests, oracle]
+- text: >-
+    The image, read, router calls, lifecycle, SDK router, router port, success logging and stream assembly tests
+    still pass.
+  proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+  - id: edit-log-tests
+    why: A served or failed image edit logs nothing on the request's state, logs twice, or ignores the deferral.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::image_routes::tests::.*edit_log_/)'
+  - id: read-log-tests
+    why: A read logs nothing on the request's state, misses the first failed attempt, builds a payload for a delete, or logs a polling id.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_read_routes::tests::.*read_log_/)'
+  - id: read-stamp-tests
+    why: The attempt wrapper stamps a read with the deployment's model_info, and LiteLLM's read functions never write it.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::tests::attempt_executor_read_/)'
+  - id: walk-handle-tests
+    why: The generic or async single-call walk still builds its run without the request's handle.
+    run: >-
+      cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_generic::tests::.*walk_handle_/)'
+      && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_single_calls::tests::.*walk_handle_/)'
+  - id: generic-cooldown-tests
+    why: The GenericFallbacks walk still cools nothing, cools without a logged async failure, or the server hands it no service.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/generic-fallback-cooldowns)"
+      && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^call_ports::tests::.*generic_cooldown_/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::tests::generic_fallback_cooldown_/)'
+  - id: typed-result
+    why: The typed variant is missing, unrecognized, loses its hidden params or is priced as a dict.
+    run: >-
+      grep -q 'Typed(Json)' crates/betterlite-logging/src/logging_success/types.rs
+      && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_success::tests::.*typed_/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^cost_service::success_cost::tests::.*typed_/)'
+  - id: regressions
+    why: The kept state, the read update entry, the executor list or the adapter's new constructor broke an existing test.
+    run: >-
+      grep -q 'aget_responses' crates/betterlite-server/src/app/inference/router_calls/attempt_executor.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::image_routes::/) | test(/^api::responses_read_routes::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::router_routing::/)'
+      && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_lifecycle_call::/) | test(/^api::responses_lifecycle_write::/)'
+      && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_generic::/) | test(/^router_single_calls::/)'
+      && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^call_ports::/) | test(/^completion_ports::fallback_cooldown::/)'
+      && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_success::/) | test(/^logging_streams::/)'
+      && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^stream_log_assembly::/)'
+oracle_cases:
+- tools/oracle/cases/routing/generic-fallback-cooldowns/image-edit-fallback-cools-the-target.yaml
+deviations: []
+out_of_scope:
+- "The request handle on generic attempts, AttemptLogging and AttemptExecutor: B10434. The full-reply exit and its deferral: B10346. The failure call and route steps: B10353."
+- "FallbackCooldowns, FallbackRun's logging field and B8630's FallbackRuns wiring: B10436. The GenericFallbacks adapter itself: B8631."
+- "The routes' moves onto the router and their executors: B10420 for the edit, B10430 for the reads."
+- "The call hooks LiteLLM's base_process_llm_request runs on these routes beyond the failure hook (during_call_hook, post_call_success_hook, post_call_response_headers_hook): the image routes keep B082's PassthroughHooks and the reads run none; no task owns them (see the notes)."
+- "Image generation, speech, transcription, moderation and rerank, whose calls each build their own logging object: B10450."
+- "The cost calculator, the success log's cost step and its production port: B10452, B10453 and B10469; this task only adds the variant and its arm in each."
+pitfalls:
+- "Lock the request's state only for the synchronous update and never across the read's provider await; the lifecycles hold their own state across it."
+- "Keep the top-level litellm_params.model_info off a read's state: B10404's failure listener reads litellm_params.model_info.id, and LiteLLM's read functions never write it there, so a read's failure must cool nothing; the metadata copy keeps its own model_info."
+- "Log the call's own answer, before the read route overrides the model and encrypts the id and before the edit route's post-call hook changes the body."
+- "A read whose first attempt fails and second succeeds logs both on one state; the failure flag and the success claim are separate, so do not skip the success after a logged failure."
+- "Polling ids for GET, DELETE and cancel return before the pre-call step in LiteLLM; never build a handle for them."
+- "has_logged_async_failure is set only for a non-stream state; the generic walk's cooldown reads it through FallbackCooldowns, never a second way."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

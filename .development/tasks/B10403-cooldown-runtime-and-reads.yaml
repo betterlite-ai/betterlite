@@ -174,7 +174,7 @@ out_of_scope:
   - "The Prometheus cooldown observer: B111 attaches it with attach_observer; until then the list is empty, as LiteLLM's router_cooldown_event_callback finds no Prometheus logger."
   - "Calling with_cooldowns for the router's selection: B10405, over the RouterServices B8630's assembly builds, the only builder of RouterServices outside tests."
   - "Feeding the service from request logging and counting minute successes: B10404. The routes' own pick and its error answer: B10405."
-  - "router_settings changes applied at runtime (allowed_fails or cooldown_time from the database through RouterRuntimeSettings) reaching the built policy: no task owns that path yet."
+  - "router_settings changes applied at runtime (allowed_fails or cooldown_time from the database through RouterRuntimeSettings) reaching the built policy: B10438."
 pitfalls:
   - "LiteLLM's sync set_cache stores str(dict) in Redis; betterlite stores the record as JSON, which only its own replicas read, so match the key deployment:{id}:cooldown and the namespace, not the bytes."
   - "typed_ttl rejects a TTL that truncates to 0, as LiteLLM's int(ttl) makes Redis refuse it; that write fails to the warning and the memory tier keeps the entry."

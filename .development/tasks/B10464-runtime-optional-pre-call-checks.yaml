@@ -1,0 +1,117 @@
+id: B10464
+title: An optional_pre_call_checks update builds or drops the running router's prompt caching, model rate limit and affinity checks
+description: >-
+  LiteLLM's update_settings calls set_optional_pre_call_checks for optional_pre_call_checks (router.py
+  L12227-L12291, L2416-L2424). A null list changes nothing. Otherwise every runtime-toggleable check the list leaves
+  out is removed (_RUNTIME_TOGGLEABLE_PRE_CALL_CHECKS, L445-L451: prompt_caching, enforce_model_rate_limits,
+  encrypted_content_affinity; _remove_optional_callbacks_of_type, L2425-L2438), and then add_optional_pre_call_checks
+  (L2323-L2414) builds each named check that does not exist yet: one DeploymentAffinityCheck whose
+  deployment_affinity, responses_api_deployment_check and session_affinity flags only ever turn on,
+  PromptCachingDeploymentCheck and ModelRateLimitingCheck. betterlite builds these services once from config when
+  RouterServices is built (crates/betterlite-server/src/routing/router_core.rs from_config and
+  with_model_rate_limits, over routing/prompt_affinity.rs build, routing/model_rate_limits.rs build and
+  routing/deployment_affinity.rs from_config), so a check the database names later never exists and one it drops
+  keeps running. B364's EnabledChecks (betterlite-router static_eligibility/optional.rs) already ports the add and
+  replace rules but nothing holds one. This task makes the list live on B10438's applied value. Paths without a crate
+  are under crates/betterlite-server/src/.
+
+
+  Applied value. AppliedSettings (B10438, betterlite-router router_runtime_settings/applied.rs) gains
+  `optional_pre_call_checks: Option<Vec<OptionalPreCallCheck>>`, read in from_values through the list parse the
+  deployment_affinity config section runs for the same key (betterlite-config sections/deployment_affinity.rs; add a
+  one-value function there if it parses only its Raw view) and OptionalPreCallCheck::from_name, which skips a name
+  outside LiteLLM's literal as add_optional_pre_call_checks does.
+
+
+  Live checks. In routing/router_core/optional_checks.rs (declare it in router_core.rs) write `OptionalChecks`: one
+  EnabledChecks seeded from the config's list, the prompt caching, model rate limit and deployment affinity services
+  each in a cell filled the first time its check is enabled, from the same builders RouterServices calls today and the
+  same inputs, and the last applied list it reconciled. RouterServices holds an `Arc<OptionalChecks>` in place of its
+  three Option fields, built once by from_config, and its deployment_affinity, prompt_affinity and model_rate_limits
+  accessors answer a service only while its check is in the enabled set. Before a selection, B8630's assembly
+  (app/inference/router_completion) has OptionalChecks compare the current router's applied list by value with the
+  last one; on a difference it runs EnabledChecks::replace once and fills the cells the new set needs. The deployment
+  affinity service reads which of its three flags are enabled from the set on every call, so a flag the list adds
+  turns on and none turns off, as the existing callback's flags only ever OR in LiteLLM. RouterServices' prompt
+  caching success logger (its CallbackLogger, router_core.rs) records nothing while prompt_caching is off, and the
+  model rate limit check's own hooks do the same, so a dropped check stops writing the router cache as a removed
+  callback does.
+
+
+  Tests. router_runtime_settings tests named `applied_checks_`: the list parses, null stays None and an unknown name
+  is skipped. routing::router_core::optional_checks tests: a list adding prompt_caching builds the prompt caching
+  service once and the route's prompt affinity stage reads it; a list leaving prompt_caching out drops it and its
+  success logger stops recording; enforce_model_rate_limits toggles the same way; session_affinity added after
+  deployment_affinity keeps both flags, and a list without either keeps them on; the same list twice reconciles once.
+  app::inference::router_completion tests named `applied_checks_` drive a selection over two deployments after the
+  router's applied list turns prompt_caching on and check a cached prompt's deployment is picked again.
+scope:
+  paths:
+    - crates/betterlite-router/src/router_runtime_settings/applied.rs
+    - crates/betterlite-router/src/router_runtime_settings/tests.rs
+    - crates/betterlite-router/src/router_runtime_settings/tests/**
+    - crates/betterlite-router/src/static_eligibility/optional.rs
+    - crates/betterlite-config/src/sections/deployment_affinity.rs
+    - crates/betterlite-config/src/sections/deployment_affinity/**
+    - crates/betterlite-server/src/routing/router_core.rs
+    - crates/betterlite-server/src/routing/router_core/**
+    - crates/betterlite-server/src/routing/prompt_affinity.rs
+    - crates/betterlite-server/src/routing/prompt_affinity/**
+    - crates/betterlite-server/src/routing/model_rate_limits.rs
+    - crates/betterlite-server/src/routing/model_rate_limits/**
+    - crates/betterlite-server/src/routing/deployment_affinity.rs
+    - crates/betterlite-server/src/routing/deployment_affinity/**
+    - crates/betterlite-server/src/app/inference/router_completion.rs
+    - crates/betterlite-server/src/app/inference/router_completion/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2323-L2438
+    why: add_optional_pre_call_checks, set_optional_pre_call_checks and the removal of a toggleable check.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L445-L451
+    why: The three runtime-toggleable checks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12227-L12291
+    why: update_settings routes optional_pre_call_checks to set_optional_pre_call_checks.
+dod:
+  - text: The applied value carries the optional_pre_call_checks list parsed by the config section's own parse.
+    proof: [applied-checks-parse]
+  - text: >-
+      OptionalChecks builds a named check's service once on first enable, drops a toggleable check the list leaves
+      out, keeps the affinity flags add-only, and RouterServices answers a service only while its check is enabled.
+    proof: [optional-checks-tests]
+  - text: A selection after a runtime list change uses the checks that list names.
+    proof: [selection-tests]
+  - text: The router settings, deployment affinity section and server routing tests still pass.
+    proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+    - id: applied-checks-parse
+      why: the list is missing from the applied value or parsed by a second parser
+      run: grep -q 'optional_pre_call_checks' crates/betterlite-router/src/router_runtime_settings/applied.rs && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^router_runtime_settings::/) & test(/applied_checks_/)'
+    - id: optional-checks-tests
+      why: a check is not built on enable, not dropped on a toggle-off, or an affinity flag turns off
+      run: test -s crates/betterlite-server/src/routing/router_core/optional_checks.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::router_core::optional_checks::/)'
+    - id: selection-tests
+      why: the selection keeps the checks it was built with
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::/) & test(/applied_checks_/)'
+    - id: regressions
+      why: the live checks broke a router settings, config section or routing test
+      run: >-
+        test -s crates/betterlite-server/src/routing/router_core/optional_checks.rs
+        && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^router_runtime_settings::/) | test(/^static_eligibility::/)'
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::deployment_affinity::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::/) | test(/^app::inference::router_completion::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "router_budget_limiting at runtime: B10465."
+  - "encrypted_content_affinity at startup and at runtime: B10466."
+  - "The applied value and publish: B10438. An HTTP case through /config/update: the booted oracle proxy reaches the database sync only through the lifespan's sync wiring."
+pitfalls:
+  - "A null optional_pre_call_checks returns before anything changes, while an empty list drops all three toggleable checks."
+  - "deployment_affinity, responses_api_deployment_check and session_affinity are not toggleable: a later list without them never turns them off."
+  - "Fill each service cell outside any lock held across an await, and build it from the same section values startup used."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

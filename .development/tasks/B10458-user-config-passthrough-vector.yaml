@@ -1,0 +1,187 @@
+id: B10458
+title: Pass-through and vector store calls carrying user_config run on a router built from that config
+description: >-
+  LiteLLM's route_request runs its user_config branch for every route type, not only the ones betterlite's
+  MessagesCallSteps serves: after the api_key or api_base branch and the chat batch branch, a data map that carries
+  `user_config` goes to `_route_user_config_request` (route_llm_request.py L38-L50, L513-L514), which builds a Router
+  from the config's Router.__init__ keys and calls `getattr(user_router, route_type)(**data)`. B10467 builds that
+  per-request router and the core port the route families take it through, and B10433 runs the branch for the
+  MessagesCallSteps routes. This task runs it for the pass-through route type and for vector store search and create.
+  Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Which calls carry it. Only a handler that copies the request body's top-level keys into the data reaches the branch
+  with user_config. For route type allm_passthrough_route that is the GigaChat router-model handler
+  (llm_passthrough_endpoints.py L3894-L4022: the data is the re-read body minus api_base, api_key and the three
+  gigachat_ keys). The two Bedrock handlers nest the body under data["data"] (L1018-L1024, L1218-L1223) and the vLLM
+  route calls llm_router.allm_passthrough_route itself without route_request (L481-L520), so neither ever has a
+  top-level user_config. For the vector store routes, search (vector_store_endpoints/endpoints.py L135) and create
+  without target_model_names (L215-L257) read the body. Today B8692's plan returns PassthroughRoute::UserConfig and
+  its entry answers a 400 "user_config is not supported on pass-through routes" with a deviations row whose reason is
+  a gap, and B1067's vector search and create skip the override merge for a user_config call and then send the data
+  to the SDK with user_config still in the flattened kwargs.
+
+
+  The server side. In app/inference/user_router/passthrough.rs (the skeleton declares it in B10467's user_router.rs),
+  B10467's `UserRouterSource` implements betterlite-core's `UserRouterPorts<dyn PassthroughCallPort>`:
+  `UserRouterSource::build` with the config, then B8691's `RouterPassthroughCalls { generic }` over the user
+  RouterCalls' generic. The returned port owns the user router's handles and drops with the call's answer, or when a
+  stream it answered ends; nothing is stored in ServerState.
+
+
+  Pass-through. LlmPassthroughRequest (betterlite-core operation/llm_passthrough.rs) gets
+  `user_router: Arc<dyn UserRouterPorts<dyn PassthroughCallPort>>`; it is not optional, because the branch runs with
+  or without a proxy router. The entry's UserConfig arm removes `user_config` from `args.extra` (the pipeline puts
+  every unnamed data key there), calls for_config with it, and calls the returned port with the rest of the args,
+  with no team mapping and no specific_deployment: LiteLLM hands the data to the user router as it is. The plan keeps
+  UserConfig after api_key or api_base and before the override check, and merge_overrides keeps skipping a
+  user_config call. `LlmPassthroughError::UserConfig` becomes `UserConfig(#[from] UserConfigRefusal)`; rejected()
+  answers its status, message and param, with error_type from openai_error_type_for and code the status text, as it
+  does for the other variants. B8694's pipeline (app/pass_through/llm_pipeline/) builds one UserRouterSource in
+  LlmPipelinePorts::new, hands it to every request, and maps the new error variant the way it maps the entry's
+  other errors. Delete the user_config row from docs/deviations/B8692.yaml and keep its specific_deployment row.
+
+
+  Vector store search and create. In api/vector_search_routes/processing.rs, when the pre-call data has
+  `user_config`, take it out before the arguments are built, so it never reaches the SDK's kwargs. Build the user
+  router with UserRouterSource::build and run the call through B8636's VectorStoreRouter implementation
+  (app::inference::route_ports) over the user router's RouterCalls instead of the startup ones, whether the startup
+  router has deployments or not; if B8636's constructor reads the RouterCalls from the state, change it to take the
+  RouterCalls it runs on. The answer and a router failure go through the same projection and provider error response
+  B8636's router branch uses. A refusal answers the route's detail response with the refusal's status and message.
+
+
+  Tests. betterlite-core dispatch::llm_passthrough::tests: turn entry_user_config_is_rejected, whose refusal this task removes, into
+  tests named `user_config_` over a fake UserRouterPorts that records the config it gets and hands back a recording port: the
+  config reaches for_config and the port gets the args without user_config, with the caller's model unmapped for a
+  team and no specific_deployment; it runs with no router view; api_key in the data wins over it; the override keys
+  are not merged; a refusal answers rejected() with 400 or 500 and the message. betterlite-server
+  app::inference::user_router::passthrough::tests (passthrough/tests.rs) over a ServerState from a config.yaml
+  against betterlite_http_fixture mock upstreams: a passthrough call through the source's port for a hosted_vllm row
+  the user_config lists on mock A reaches mock A with the row's api_key, while the config.yaml deployment of the same
+  model_name on mock B gets nothing; the port answers allm_passthrough_route and never UnknownCallType; a non-object
+  user_config answers Invalid. api::vector_search_routes::tests::user_config (tests/user_config.rs, declared in
+  tests.rs): a search and a create with model vs-group and a user_config whose row for vs-group sits on mock A with
+  api_key sk-user reach mock A with that key and no user_config in the provider body, while config.yaml's vs-group
+  on mock B gets nothing; the same call answers with an empty startup model_list; an os.environ/ value in the
+  user_config answers 400 with no upstream request.
+
+
+  HTTP cases in tools/oracle/cases/routing/user-config-routes/, kind http_scenario, each with general_settings
+  master_key sk-test and allow_client_side_credentials true. A request body cannot name the mock upstream, so each
+  user row leaves api_base out and the provider's env default points at the mock. gigachat-user-router.yaml: config
+  row gigachat-oracle with `{model: gigachat/GigaChat-2, api_base: "{{upstream}}/config"}`, environment_variables
+  GIGACHAT_API_BASE "{{upstream}}/env" and GIGACHAT_ACCESS_TOKEN oracle-gigachat-token; POST
+  /gigachat/chat/completions with model gigachat-oracle, one user message and a user_config whose model_list has
+  gigachat-oracle as `{model: gigachat/GigaChat-2}`; the upstream request goes to /env/chat/completions; compare
+  status, content-type, the body and the upstream path, method, authorization and body. vector-create-user-router.yaml:
+  config row vs-group `{model: openai/text-embedding-3-small, api_base: "{{upstream}}/config/v1", api_key:
+  sk-config}`, environment_variables OPENAI_API_BASE "{{upstream}}/env/v1"; POST /v1/vector_stores with name, model
+  vs-group and a user_config whose vs-group row is `{model: openai/text-embedding-3-small, api_key: sk-user}`; the
+  mock answers a vector store object; compare status, the body and the upstream path and authorization.
+  vector-search-user-router.yaml: the same config; POST /v1/vector_stores/vs_oracle/search with query, model vs-group
+  and that user_config; compare the same fields.
+scope:
+  paths:
+    - crates/betterlite-core/src/operation/llm_passthrough.rs
+    - crates/betterlite-core/src/dispatch/llm_passthrough.rs
+    - crates/betterlite-core/src/dispatch/llm_passthrough/**
+    - crates/betterlite-server/src/app/inference/user_router/passthrough.rs
+    - crates/betterlite-server/src/app/inference/user_router/passthrough/**
+    - crates/betterlite-server/src/app/pass_through/llm_pipeline.rs
+    - crates/betterlite-server/src/app/pass_through/llm_pipeline/**
+    - crates/betterlite-server/src/api/vector_search_routes/processing.rs
+    - crates/betterlite-server/src/api/vector_search_routes/router_port.rs
+    - crates/betterlite-server/src/api/vector_search_routes/router_port/**
+    - crates/betterlite-server/src/api/vector_search_routes/tests.rs
+    - crates/betterlite-server/src/api/vector_search_routes/tests/**
+    - crates/betterlite-server/src/app/inference/route_ports.rs
+    - crates/betterlite-server/src/app/inference/route_ports/**
+    - docs/deviations/B8692.yaml
+    - tools/oracle/cases/routing/user-config-routes/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L38-L50
+    why: _route_user_config_request pops the config, builds the Router, calls the route type's method and discards it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L493-L516
+    why: The user_config branch's place after api_key or api_base and the batch branch, for every route type.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3801-L3861
+    why: The /gigachat/{endpoint} route and its router-model branch.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3894-L4022
+    why: handle_gigachat_passthrough_router_model reads the body into the data, so a top-level user_config reaches route_request.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L1018-L1024
+    why: The Bedrock router-model handler nests the body under data["data"], so it never takes the branch.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6935-L6942
+    why: The user router's allm_passthrough_route goes out once when it has no deployment for the model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L100-L176
+    why: vector_store_search copies the body into the data it routes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L179-L283
+    why: vector_store_create; target_model_names leaves before route_request.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7017-L7048
+    why: The user router's vector store calls route by model or call the SDK directly.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gigachat/utils.py#L24-L25
+    why: GIGACHAT_API_BASE is the GigaChat base when the row has none, which the HTTP case relies on.
+dod:
+  - text: >-
+      A pass-through call whose data carries user_config runs on the port UserRouterPorts builds from that config, in
+      route_request's order, with or without a proxy router, and the old 400 and its deviations row are gone.
+    proof: [passthrough-tests, no-refusal, oracle]
+  - text: >-
+      B10467's UserRouterSource implements UserRouterPorts for the pass-through port: it builds the user router and
+      hands back B8691's router passthrough calls over it, which reach the user's row and never a config.yaml deployment.
+    proof: [ports-tests]
+  - text: >-
+      Vector store search and create with user_config run on the user router's RouterCalls, never send user_config to
+      the provider, and answer a refusal with its status.
+    proof: [vector-tests, oracle]
+  - text: The pass-through entry and pipeline, the user router, the vector routes and the route ports still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: passthrough-tests
+      why: The pass-through entry still refuses user_config, maps the team model, or calls the port with user_config left in.
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^dispatch::llm_passthrough::tests::user_config_/)'
+    - id: ports-tests
+      why: The source builds no user router, hands back the proxy router's calls, or the user router lacks the passthrough executor.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::user_router::passthrough::tests::/)'
+    - id: vector-tests
+      why: The vector routes ignore user_config, send it to the provider, or use the startup router.
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/user-config-routes)"
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::vector_search_routes::tests::user_config::/)'
+    - id: no-refusal
+      why: The pass-through 400 or its deviations row is still there.
+      run: >-
+        test -z "$(grep -n 'user_config is not supported on pass-through routes' docs/deviations/B8692.yaml)"
+        && test -z "$(grep -rn 'user_config is not supported on pass-through routes' crates/betterlite-core/src)"
+        && grep -q 'specific_deployment' docs/deviations/B8692.yaml
+    - id: regressions
+      why: The new request field, the error variant or the vector router change broke a neighbor's tests.
+      run: >-
+        grep -q 'PassthroughCallPort' crates/betterlite-server/src/app/inference/user_router/passthrough.rs
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^dispatch::llm_passthrough::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::user_router::/) | test(/^app::pass_through::llm_pipeline::/) | test(/^api::vector_search_routes::/) | test(/^app::inference::route_ports::/)'
+oracle_cases:
+  - tools/oracle/cases/routing/user-config-routes/gigachat-user-router.yaml
+  - tools/oracle/cases/routing/user-config-routes/vector-create-user-router.yaml
+  - tools/oracle/cases/routing/user-config-routes/vector-search-user-router.yaml
+deviations: []
+out_of_scope:
+  - "The user router itself (key filter, the os.environ/ and Redis refusals, the config load, the build), UserRouterSource and the core port: B10467. The MessagesCallSteps routes: B10433."
+  - "The video and container routes and their UserRouterPorts impls: B10459."
+  - "Vector store update (vector_store_endpoints/endpoints.py L448 reads the body): no router side exists for avector_store_update on either router, so honoring user_config there needs that first; unowned."
+  - "The vector store file create and update routes (vector_store_files_endpoints/endpoints.py L488, L909): VectorFileProcessing has no production impl and nothing mounts the routes; unowned."
+  - "The Bedrock and vLLM pass-through handlers: user_config never reaches route_request's data there."
+  - "Eval routes: the Router has no eval method, so LiteLLM fails after building the router; B9372 answers RouterMethodMissing."
+pitfalls:
+  - "Remove only the top-level user_config: the GigaChat handler also forwards the whole body as `json`, and LiteLLM sends that body upstream with user_config in it."
+  - "The user router's passthrough call keeps passthrough_on_no_deployment, so a model the user_config lacks still goes out once directly (router.py L6935-L6942); never answer a not-found there."
+  - "Build the user router per request and keep it out of B8694's LlmPipelinePorts and B8636's route state; only the source is shared."
+  - "Build UserRouterSource inside LlmPipelinePorts::new from the state it already takes; its callers, such as B8640's pass-through state, keep their call as it is."
+  - "B1067 already skips merge_overrides for a user_config call; keep that skip, it is route_request's order."
+  - "target_model_names on create goes to the managed vector store path before route_request, so it never reads user_config."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

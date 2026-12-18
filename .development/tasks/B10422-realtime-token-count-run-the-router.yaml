@@ -27,7 +27,7 @@ description: >-
   deployment's litellm_params (model, api_base, api_key, api_version, timeout). Add the list to router_calls.rs's
   executor list. Both routes then build `MessagesCallSteps::new(route_type, parts)` per request with the data they
   prepare: the direct branch calls the moved function, the routing is the router routing with the one RouterCalls
-  (B9946), whose route_call sends the three names to `calls.call_types.call(route_type, data)`. The routes answer as
+  (B9946), whose route_call sends the three names to `calls.call_types.call(route_type, data)` with the routing's handle, so B10434's wrapper around these executors stamps and logs on whatever state the route hands the routing. The routes answer as
   today, and a failure through B10178's handle_llm_api_exception.
 
 

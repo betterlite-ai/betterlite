@@ -151,7 +151,7 @@ out_of_scope:
 - "RouterCompletion, its ports and RouterSource for RouterHandle: B6020, B8630 and B10248. The policy suggester's routes and its suggest arguments: B3253, unchanged here."
 - "Building ShadowEvalStartup and registering the logger: B10408."
 - "Router.async_pre_routing_hook is B021's, and B021 composes it at the server routes; no task puts it on RouterCompletion's selection or hands the routing_decision it stamps back to a RouterCompletion caller. Until one does, a forward job's auto-router arm fails at the provider and its rows carry no tier or classifier cost."
-- "Logging and billing the shadow and judge legs to the shadowed key (db_spend_update_writer.py L2772-L2776): RouterCompletion calls its targets without a LoggingHandle, so no RouterCompletion caller is logged yet; not planned."
+- "Logging and billing the shadow and judge legs to the shadowed key (db_spend_update_writer.py L2772-L2776): B10444. It gives each leg a logging state of its own once B10463's handle reaches RouterCompletion::acompletion."
 pitfalls:
 - "RouterCompletion takes the request by value and its Routing port borrows it immutably, so nothing can write a `routing_decision` back into `ShadowCall.metadata`; leave that map as B4084 forwarded it, the same result LiteLLM gives for every plain model because `_record_routing_decision(None)` clears a key `sanitized_forwardable_call_metadata` never forwards."
 - "The SDK arm must not send a `fallbacks` key: JudgeCall.fallbacks is None there on purpose, and an empty list is a different request."

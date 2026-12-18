@@ -19,13 +19,18 @@ description: >-
   GenericRequest arguments (the picked deployment's litellm_params merged), finds the ChatDeployment with B9946's
   resolution, and runs the create call handler.rs runs after its pick today, moved into a function the executor and
   the route's direct branch both call, never a copy. A JSON answer is GenericOutcome::Json with `_hidden_params`
-  (model_id, api_base, additional_headers, _response_ms); a stream is GenericOutcome::Stream over its events.
+  (model_id, api_base, additional_headers, _response_ms); a stream is GenericOutcome::Stream over its events. The
+  executor then hands that map, or the stream's hidden params, to B10435's AttemptMetadata with the arguments, the
+  call type aresponses, the call's start and end and the GenericRequest's logging handle (B10434's field), which adds the call id, the model name, the
+  Responses price and the timings.
 
 
   Route. The create route builds `MessagesCallSteps::new("aresponses", parts)` per request with the data it already
   prepares: the direct branch calls the moved create function, the routing is the router routing with the one
   RouterCalls, read_through is the model_read_through slot. In app/inference/router_routing.rs route_call sends
-  "aresponses" to `calls.call_types.call("aresponses", data)`, B8354's table. The route answers as today, a stream
+  "aresponses" to `calls.call_types.call("aresponses", data)`, B8354's table, with the routing's handle. The route
+  builds a LoggingHandle from the request's state B10349 keeps, the chat route's way, and passes it when it builds the
+  routing, so B10434's wrapper stamps each attempt's deployment and logs a failed attempt on it. The route answers as today, a stream
   through B8636's production stream generator, with headers from the hidden params, and a failure through B10178's
   handle_llm_api_exception. Delete the pick in handler.rs.
 
@@ -33,14 +38,15 @@ description: >-
   Tests. api::responses_routes::tests named `router_`, with a ServerState from a config.yaml against a
   betterlite_http_fixture mock upstream: a create with num_retries 1 whose upstream answers 500 then 200 answers 200
   with x-litellm-attempted-retries 1; a streamed create through the router reaches the client; a deployment added to
-  the live router after startup serves the route. app::inference::router_calls tests named `responses_executors_`
+  the live router after startup serves the route; after a routed create the request's state holds the picked
+  deployment's model_info. app::inference::router_calls tests named `responses_executors_`
   check the name and that the executor uses the startup deployment for a config row's model_info.id.
 
 
   HTTP case tools/oracle/cases/routing/router-call-types/responses-create-retry.yaml, with
   general_settings.master_key, router_settings.retry_after 0, num_retries 1, one openai gpt-4o deployment at
   {{upstream}} whose upstream answers 500 then 200; compare status, body and x-litellm-attempted-retries; ignore
-  generated ids and times, each with a why.
+  generated ids and times, each with a why.\n\n\n  Provider headers on failure. An executor that maps a provider failure into GenericError::Failed fills the\n  GenericFailure's `response_headers` (B10457) with the provider's response headers, so the route's failure answer\n  carries them as llm_provider- and x-ratelimit- headers, as LiteLLM's _handle_llm_api_exception does.
 scope:
   paths:
   - crates/betterlite-server/src/api/responses_routes.rs

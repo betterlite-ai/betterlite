@@ -2,7 +2,7 @@ id: B10419
 milestone: M8 platform
 title: The completions and embeddings routes route through route_request and the router's atext_completion and aembedding
 status: todo
-depends_on: [B10418, B9946, B8631, B8803, B10178, B10405, B10425]
+depends_on: [B10418, B9946, B8631, B8803, B10178, B10405, B10425, B10350, B10457, B10434]
 file: tasks/B10419-completions-embeddings-run-the-router.yaml
 covers: []
 parent: null

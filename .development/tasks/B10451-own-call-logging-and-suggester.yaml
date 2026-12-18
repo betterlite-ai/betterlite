@@ -1,0 +1,147 @@
+id: B10451
+title: A call no caller hands a logging object builds its own state through one module, and the policy suggester's completion logs on it
+description: >-
+  LiteLLM's /policy/templates/suggest handler (policy_endpoints/endpoints.py L1093-L1120) runs AiPolicySuggester.suggest,
+  which calls litellm.acompletion with the model, a system and a user message, the select_policy_templates tool, its
+  tool_choice, temperature 0.2 and drop_params True, and no metadata (ai_policy_suggester.py L54-L110). The @client
+  wrapper finds no litellm_logging_obj in the kwargs, so function_setup builds one for the call with a fresh
+  litellm_call_id (utils.py L1975-L1996), the success handlers run when the call answers and the failure handlers when
+  it raises (L2208-L2224). Every configured callback sees the call. Its metadata names no key, user, team or end user,
+  so the proxy's cost callback writes no spend for it (_should_track_cost_callback, proxy_track_cost_callback.py
+  L635-L670). betterlite's suggester, SdkSuggestModel in betterlite-server-ops policy_catalog_routes/sdk.rs, calls the
+  SDK's AsyncCompletionTarget with no handle, and that target writes no state, so the call logs nothing. B10444's
+  out_of_scope names it unowned. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  One module for a call's own state. B10444 writes LegLogging (app/inference/shadow_eval/leg_logging.rs) for the shadow
+  and judge legs: a state built with pre_call_step::logging::build_state, wrapped in a LoggingHandle, then B10346's
+  full-reply exit or B10353's failure call step on it. The suggester needs the same, and so do B10450's image, audio,
+  moderation and rerank calls and the classifier's calls. Move it into app/inference/own_call_logging.rs (declare it in
+  app/inference.rs) as `OwnCallLogging`, with tests in own_call_logging/tests.rs, delete leg_logging.rs and its mod
+  line, and let ShadowRouters, RouterShadow, RouterJudge and SdkJudge hold an `Arc<OwnCallLogging>`. It holds what
+  LegLogging holds (the SuccessExit, the FailureExit, the LoggerResolver of `state.callback_loggers` and a Redactor) and
+  is built once from the server state with the exits' own constructors. LegLoggingError becomes OwnCallLoggingError,
+  this module's thiserror enum, keeping its source.
+
+
+  Its steps. `state(&self, arguments: &RequestMap, route_type: RouteType) -> Result<LoggingState, OwnCallLoggingError>`
+  is function_setup for a call that got no logging object: build_state over the arguments as a JSON object, the
+  current time as start time, and as call id the arguments' litellm_call_id when it is text, else a fresh uuid4, since
+  wrapper_async sets one only when the kwargs carry none (utils.py L1990-L1991). The legs and the suggester carry none,
+  so they keep getting fresh ids; B10450's media calls carry the request's id, as LiteLLM's do. `handle(state)` wraps
+  a state with a default CorrelationContext and an empty deferred slot, for a caller that ran its provider call on the
+  bare state first. `start(arguments, route_type)` is state then handle. `served(&self, handle, result: SuccessResult,
+  end)` runs the full-reply exit with the state's start time and never defers, since only base_process_llm_request
+  arms deferral (common_request_processing.py L2595-L2598). `failed(&self, handle, error, start, end)` runs B10353's
+  call step with the error as that step takes it.
+
+
+  The suggester. In app/inference/suggest_model.rs (declare it in app/inference.rs), with tests in
+  suggest_model/tests.rs, write `ChatSuggestModel`, the server's PolicySuggestModel (policy_catalog_routes.rs L86-L92).
+  supported_params asks an inner SdkSuggestModel, B3253's port of get_supported_openai_params, built with the
+  constructor B10426 gives it. select_templates builds
+  the request with server-ops' `arguments` (sdk.rs), starts a state with RouteType::Completion and calls B9946's
+  ChatTarget with its handle, taken the way B10444's SDK judge takes it (B9946 builds it over the router_calls slot's
+  one ChatCalls). A request without model_info resolves there from its own model and the environment's credentials,
+  as litellm.acompletion does without a router. A CallOutcome::Response runs served with SuccessResult::Chat of the
+  body and then reads the reply with server-ops' `first_tool`. Any other outcome or a CallError runs failed and answers
+  SuggestModelError with the error's text, as SdkSuggestModel does; the call step's should_run_logging keeps one
+  failure when ChatTarget already logged it. Make `arguments`, `first_tool` and the error first_tool answers pub in
+  sdk.rs instead of writing them again.
+
+
+  The mount. policy_catalog_routes::production_routes takes the suggest model as a third argument, any
+  PolicySuggestModel, instead of building SdkSuggestModel itself; update its two calls in policy_catalog_routes tests.
+  B8790 mounts these routes after this task and passes a ChatSuggestModel built from the server state.
+
+
+  Tests. own_call_logging tests, over a test ServerState whose callback registry holds a recording CallbackLogger as
+  B10346's success_logging tests set it up, with the tracker drained before each read: a map with litellm_call_id
+  `call-1` builds a state with that id; two maps without one get two different uuids; RouteType::Speech gives call_type
+  aspeech; the map's metadata lands in litellm_params; served reaches the success logger once; failed reaches the
+  failure logger once and a second failed on the same state never. suggest_model tests against a
+  betterlite_http_fixture mock upstream, with OPENAI_API_BASE and OPENAI_API_KEY in the state's environment: a served
+  suggestion answers the tool's arguments and reaches the success logger once with call_type acompletion, a uuid call
+  id and no user_api_key_hash in its metadata; a second suggestion logs under another call id; an upstream 401 answers
+  an error and reaches the failure logger once and the success logger never. B10444's shadow_eval tests keep passing
+  over the moved module. No HTTP case: the route is unmounted until B8790, whose templates-suggest cases go through
+  the booted proxy, and the log is not in the answer.
+scope:
+  paths:
+  - crates/betterlite-server/src/app/inference.rs
+  - crates/betterlite-server/src/app/inference/own_call_logging.rs
+  - crates/betterlite-server/src/app/inference/own_call_logging/**
+  - crates/betterlite-server/src/app/inference/suggest_model.rs
+  - crates/betterlite-server/src/app/inference/suggest_model/**
+  - crates/betterlite-server/src/app/inference/shadow_eval.rs
+  - crates/betterlite-server/src/app/inference/shadow_eval/**
+  - crates/betterlite-server-ops/src/policy_catalog_routes.rs
+  - crates/betterlite-server-ops/src/policy_catalog_routes/sdk.rs
+  - crates/betterlite-server-ops/src/policy_catalog_routes/tests.rs
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/ai_policy_suggester.py#L54-L110
+  why: The suggester's litellm.acompletion, with no metadata and no logging object.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L1093-L1120
+  why: The suggest route that runs it.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1975-L1996
+  why: wrapper_async keeps a passed litellm_call_id, sets a fresh one otherwise, and builds the logging object when none was passed.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2208-L2224
+  why: The wrapper runs the failure handlers for any error the call raises.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/proxy_track_cost_callback.py#L635-L670
+  why: A call whose metadata names no key, user, team or end user writes no spend.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2580-L2598
+  why: Only base_process_llm_request arms deferred success logging.
+dod:
+- text: >-
+    One module builds a state for a call that got no logging object, keeps the arguments' call id or makes a fresh
+    one, and runs the full-reply exit or the failure call step on it once; the shadow legs use it and keep their tests.
+  proof: [own-call-tests, one-home]
+- text: >-
+    A policy suggestion logs on a state of its own, one success with a fresh call id and no key identity when served
+    and one failure when the upstream fails.
+  proof: [suggest-tests]
+- text: >-
+    production_routes takes the suggest model instead of building SdkSuggestModel, and the policy catalog tests still
+    pass.
+  proof: [suggest-mount]
+checks:
+  optional: []
+  commands:
+  - id: own-call-tests
+    why: The module keeps the wrong call id, logs twice, or misses the route type or the metadata.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::own_call_logging::/)'
+  - id: one-home
+    why: The legs keep their own copy of the state builder, or the move broke the shadow eval or pre-call step tests.
+    run: >-
+      test ! -e crates/betterlite-server/src/app/inference/shadow_eval/leg_logging.rs
+      && test -z "$(grep -rn 'LegLogging' crates/betterlite-server/src)"
+      && grep -rq 'OwnCallLogging' crates/betterlite-server/src/app/inference/shadow_eval
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::shadow_eval::/) | test(/^pre_call_step::/)'
+  - id: suggest-tests
+    why: The suggester still calls without a state, logs twice, shares a call id, or carries an identity.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::suggest_model::/)'
+  - id: suggest-mount
+    why: production_routes still builds SdkSuggestModel, or the visibility change broke server-ops.
+    run: >-
+      test -s crates/betterlite-server/src/app/inference/suggest_model.rs
+      && test -z "$(grep -n 'SdkSuggestModel::new' crates/betterlite-server-ops/src/policy_catalog_routes.rs)"
+      && grep -q 'pub fn first_tool' crates/betterlite-server-ops/src/policy_catalog_routes/sdk.rs
+      && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^policy_catalog_routes::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The leg adapters and what their tests check: B10406 and B10444. The full-reply exit: B10346. The failure call step: B10353. ChatTarget: B9946."
+- "Mounting the policy routes and the templates-suggest HTTP cases: B8790, after this task, with ChatSuggestModel. SdkSuggestModel's live cost map constructor: B10426."
+- "The image, audio, moderation and rerank calls' own states: B10450."
+- "The classifier's calls: B10455 writes the production ClassifierCompletion and B10450 logs each call on OwnCallLogging. The JEV classifier's router client and its JevResponseObserver have no production impl and no owner."
+pitfalls:
+- "The legs' request maps must carry no litellm_call_id, or the call id rule would log a leg under its parent's id; B10444's tests require a fresh id per leg."
+- "Never set the state's defer flag here: no post-call hook runs for these calls, so a parked log would never fire."
+- "Lock the state only for the synchronous steps and never across ChatTarget's await."
+- "LiteLLM refuses a model without tool support with a 400 before any call (ai_policy_suggester.py L65-L75); that check stays in the route and logs nothing."
+- "SdkSuggestModel keeps its own select_templates for server-ops' tests; only the server's mount switches to ChatSuggestModel."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

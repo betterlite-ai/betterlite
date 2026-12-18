@@ -1,5 +1,6 @@
 pub mod chat_stream;
 pub mod containers;
+pub mod default_keys;
 pub mod eval_deployments;
 pub mod evals;
 pub mod failure_logging;
@@ -28,6 +29,7 @@ pub mod search_routes;
 pub mod shadow_eval;
 pub mod shared_stream_ports;
 pub mod stream_generator;
+pub mod user_router;
 pub mod utility;
 pub mod video_runtime;
 

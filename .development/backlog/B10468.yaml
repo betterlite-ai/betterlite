@@ -1,0 +1,13 @@
+id: B10468
+milestone: M8 platform
+title: ServiceCost prices every kind of gateway answer over the server's CostService, as response_cost_calculator does
+status: todo
+depends_on: [B10452]
+file: tasks/B10468-service-cost-calculator.yaml
+covers: []
+parent: null
+split_from: B10452
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -1,0 +1,13 @@
+id: B10434
+milestone: M8 platform
+title: Generic router attempts carry the request's logging handle, and one wrapper stamps each attempt's deployment and logs a failed attempt on it
+status: todo
+depends_on: [B9946, B10353, B10435, B8354]
+file: tasks/B10434-generic-attempts-log-on-request-state.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -1,0 +1,213 @@
+id: B10450
+title: Image generation, speech, transcription, moderation, rerank and classifier calls log on a state of their own per call, as LiteLLM's client wrapper builds one
+description: >-
+  LiteLLM's image generation (image_endpoints/endpoints.py L67-L225), speech (proxy_server.py L12522-L12654),
+  transcription (L12655-L12812), moderations (L12398-L12509) and rerank (rerank_endpoints/endpoints.py L27-L136)
+  handlers never run base_process_llm_request. They add the request data, run pre_call_hook and hand the data to
+  route_request with no logging object in it. So every litellm.aimage_generation, aspeech, atranscription, amoderation
+  and arerank call gets its own object from the @client wrapper's function_setup (utils.py L1975-L1996): one per router
+  attempt, and one for a call without a router. The data carries the request's litellm_call_id, so each object keeps
+  that id (wrapper_async sets a fresh one only when it is absent, L1990-L1991), and the request's metadata. The
+  function then writes the attempt's litellm_params onto it, model_info included (images/main.py L275-L290, main.py
+  L7837-L7846 for moderation, L8003-L8016 for transcription, L8303-L8317 for speech, rerank_api/main.py L194-L201). A
+  served call logs success on it at once, never deferred, and a failed call runs failure_handler and
+  async_failure_handler on it (utils.py L2208-L2224). Every failed attempt therefore logs its own failure, and the
+  router's failure callback reads that object's model_info.id and cools the deployment, at once for a 401
+  (cooldown_handlers.py L330-L424). The complexity router's classifier calls work the same way:
+  _call_classifier_model (complexity_router.py L2628-L2700) calls router.acompletion or router.aresponses with no
+  logging object and no litellm_call_id, so each call logs on a fresh object under a fresh id, with the forwarded
+  metadata and internal_call_origin autorouter_classifier it was given.
+
+
+  None of this is built. These routes hand their router calls no state (B10420, B10429, B10430, B8636) and nothing
+  builds the per-call object. LiteLLM's rerank handler (rerank_endpoints/endpoints.py L45-L98) runs only
+  pre_call_hook and route_request, never base_process_llm_request, so rerank belongs here too. B10455's
+  SlotClassifierRouter (app/inference/router_calls/classifier.rs) calls the router with the handle None. Paths without
+  a crate are under crates/betterlite-server/src/.
+
+
+  Where the call happens. B10420 (image generation), B10429 (speech and transcription), B10430 (moderation) and B8636
+  (rerank, B085's DirectRerank) each move the provider call into one function that the router executor and the
+  route's direct branch both call. The state lives in those functions, so a router attempt and a call without a router
+  log the same way, and B10434's AttemptExecutor adds nothing, since these GenericRequests carry no handle. Each
+  function takes the call's request map (the GenericRequest arguments, or the route's data on the direct branch),
+  builds the state with B10451's OwnCallLogging::state and the route type whose name is the call type LiteLLM logs
+  (RouteType::ImageGeneration, Speech, Transcription, Moderation or Rerank), and writes the attempt's litellm_params
+  with `stamp_state`, a free function over `&mut LoggingState` that B10434's AttemptLogging::stamp now calls under its
+  lock (app/inference/attempt_logging.rs), so one builder serves both. The speech, transcription and rerank provider
+  code already takes a LoggingState it builds and drops: api/audio_routes/production/support.rs call_logging, used by
+  speech.rs, vertex.rs and transcription.rs with the call type `speech` where LiteLLM's object says aspeech, and
+  api/rerank_routes/direct.rs, where L99 calls betterlite-provider's rerank_operations::logging::logging_state. Hand
+  that code this state instead, so the provider's own updates land on the logged state as they do on LiteLLM's one
+  object; delete call_logging, and keep logging_state, since betterlite-python and xai_mistral still call it. Image
+  generation and moderation hand their dispatch no state today, so they only hold it around the call. After the call,
+  wrap the state with OwnCallLogging::handle and run served with the result, or failed with the error and the call's
+  start and end.
+
+
+  Where OwnCallLogging comes from. Build it once with B10451's constructor wherever an owner of those functions is
+  built from the server state: ImageState (api/image_routes.rs, built in routes/image.rs), ProductionCalls
+  (api/audio_routes/production.rs, built in routes/audio.rs), ModerationState (routes/moderations.rs), DirectRerank
+  (DirectRerank::from_server) and the router executors in app/inference/router_calls (image_executors.rs,
+  audio_executors.rs, responses_executors.rs) and app/inference/route_ports.rs.
+
+
+  The classifier. SlotClassifierRouter holds only a Weak of the server state, so it builds OwnCallLogging from the
+  upgraded state on each call. For acompletion it starts a state with OwnCallLogging::start over the request map and
+  RouteType::Completion and passes `Some(&handle)` to RouterCompletion::acompletion, so B9946's ChatTarget stamps the
+  attempt and logs a failed one; an AsyncAnswer::Response runs served with SuccessResult::Chat. For aresponses it
+  starts one with RouteType::Responses and hands the handle to B8354's call type table, the parameter B10434 adds, so
+  B10434's AttemptExecutor stamps and logs a failure; a GenericOutcome::Json answer runs served with
+  SuccessResult::Typed. A router error logs nothing more, and a selection failure logs nothing, as B10444's router arms
+  do, since LiteLLM picks before it calls litellm.acompletion (router.py L3672-L3780).
+
+
+  Results. Every media answer above is a typed result LiteLLM's success helper recognizes and prices from its
+  `_hidden_params` (litellm_logging.py L1798-L1868, L2579-L2620), so each logs B10449's SuccessResult::Typed, never
+  Other, since B10453 reads no hidden params from Other. Image generation, transcription, moderation and rerank log the
+  answer's JSON with its `_hidden_params`. Speech logs the logging summary LiteLLM builds for
+  HttpxBinaryResponseContent, an object with "object" binary, "content_type" the answer's content type or null and
+  "num_bytes" the body length (types/llms/openai.py L128-L133, litellm_logging.py L6407-L6426), with the answer's
+  hidden params under `_hidden_params`.
+
+
+  Tests, each named `own_log_`, over a ServerState from a config.yaml against a betterlite_http_fixture mock upstream
+  with a recording success and failure CallbackLogger in the logging wiring's registry, the tracker drained before each
+  read. api::image_routes, in tests/own_logging.rs declared in tests.rs: a routed generation logs success once with the
+  request's litellm_call_id, call_type aimage_generation, the picked deployment's model_info.id, the caller's
+  user_api_key_hash and a response_cost above zero for the dall-e-3 answer; a first attempt that answers 500 and a
+  second that answers 200 with num_retries 1 log one failure and one success on two states with the same call id; a
+  generation without a router logs once. api::audio_routes: a routed speech call logs once with the request's call id,
+  the deployment's model_info.id, call_type aspeech, object binary and the byte count; a transcription logs once with
+  the call id and model_info.id; a failed transcription logs one failure. routes::moderations: a routed moderation
+  logs once with the call id and model_info.id, and a 500 logs one failure. api::rerank_routes: a routed rerank logs
+  once with the call id, model_info.id and user_api_key_hash, and a direct one logs once with the call id.
+  app::inference::router_calls::classifier tests: a classifier call logs success once under a uuid call id with
+  internal_call_origin autorouter_classifier and the parent's user_api_key_hash in its metadata, two calls log under
+  two ids, and a 500 logs one failure and no success. app::inference::attempt_logging tests named `stamp_state_`: the
+  free function writes the model_info, model_group and deployment the locked stamp writes.
+
+
+  HTTP case tools/oracle/cases/routing/router-own-state-cooldowns/image-generation-auth-failure-cools.yaml, with
+  general_settings.master_key and router_settings num_retries 0, cooldown_time 30.0 and fallbacks
+  [{img: [img-backup]}]. Group img has one openai/dall-e-3 deployment with api_key sk-img and model_info.id img-1, group
+  img-backup one with api_key sk-backup and model_info.id backup-1, both at {{upstream}}. Step one sends POST
+  /v1/images/generations {model: img, prompt: cat}; the upstream answers 401 and then 200, so both sides answer 200
+  from the backup. Step two sends the same request: img-1 cooled after its 401, so the router falls back at once and
+  the upstream sees only the backup's request. Compare the status, the body, the upstream request count and each
+  upstream request's authorization header; without the per-call state step two reaches sk-img first. Run it with
+  `--self-check` first so LiteLLM's own answer fixes the shape.
+scope:
+  paths:
+  - crates/betterlite-server/src/app/inference/attempt_logging.rs
+  - crates/betterlite-server/src/app/inference/attempt_logging/**
+  - crates/betterlite-server/src/api/image_routes.rs
+  - crates/betterlite-server/src/api/image_routes/**
+  - crates/betterlite-server/src/routes/image.rs
+  - crates/betterlite-server/src/app/inference/router_calls/image_executors.rs
+  - crates/betterlite-server/src/app/inference/router_calls/image_executors/**
+  - crates/betterlite-server/src/api/audio_routes.rs
+  - crates/betterlite-server/src/api/audio_routes/**
+  - crates/betterlite-server/src/routes/audio.rs
+  - crates/betterlite-server/src/app/inference/router_calls/audio_executors.rs
+  - crates/betterlite-server/src/app/inference/router_calls/audio_executors/**
+  - crates/betterlite-server/src/routes/moderations.rs
+  - crates/betterlite-server/src/routes/moderations/**
+  - crates/betterlite-server/src/app/inference/router_calls/responses_executors.rs
+  - crates/betterlite-server/src/app/inference/router_calls/responses_executors/**
+  - crates/betterlite-server/src/api/rerank_routes.rs
+  - crates/betterlite-server/src/api/rerank_routes/**
+  - crates/betterlite-server/src/app/inference/route_ports.rs
+  - crates/betterlite-server/src/app/inference/route_ports/**
+  - crates/betterlite-server/src/app/inference/router_calls/classifier.rs
+  - crates/betterlite-server/src/app/inference/router_calls/classifier/**
+  - tools/oracle/cases/routing/router-own-state-cooldowns/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/image_endpoints/endpoints.py#L67-L225
+  why: The image generation handler runs pre_call_hook and route_request with no logging object in the data.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12398-L12812
+  why: The moderations, speech and transcription handlers do the same.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/rerank_endpoints/endpoints.py#L27-L136
+  why: The rerank handler does the same, without base_process_llm_request.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L2628-L2700
+  why: The classifier calls the router with no logging object and no call id.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1975-L1996
+  why: The wrapper keeps the data's litellm_call_id and builds a logging object for each call that got none.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/images/main.py#L275-L290
+  why: The attempt's litellm_params, model_info included, land on the call's own object.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_handlers.py#L330-L424
+  why: A 401 cools the deployment at once, and the HTTP case relies on that.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L6407-L6426
+  why: A speech result is logged as its binary summary with its hidden params.
+dod:
+- text: >-
+    Each image generation, speech, transcription, moderation and rerank call, routed attempt or direct, logs on a state
+    of its own that keeps the request's call id and holds the attempt's model_info, one success when served and one
+    failure per failed attempt, each logged as SuccessResult::Typed.
+  proof: [image-own-log, audio-own-log, moderation-own-log, rerank-own-log, stamp-state, oracle]
+- text: >-
+    The speech, transcription and rerank provider code writes the logged state, not a state of its own.
+  proof: [no-throwaway, audio-own-log, rerank-own-log]
+- text: >-
+    Each classifier call logs on a fresh state under a fresh call id with its forwarded metadata, one success when
+    served and one failure when its attempt fails.
+  proof: [classifier-own-log]
+- text: >-
+    The image, audio, moderation, rerank, router calls and route port tests still pass.
+  proof: [regressions]
+checks:
+  optional: []
+  commands:
+  - id: stamp-state
+    why: The stamp has no form over a bare state, or writes other fields than the locked one.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::attempt_logging::tests::stamp_state_/)'
+  - id: image-own-log
+    why: An image generation logs nothing, logs under another call id, misses model_info, or shares one state across attempts.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/router-own-state-cooldowns)"
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::image_routes::tests::.*own_log_/)'
+  - id: audio-own-log
+    why: A speech or transcription call logs nothing, misses the call id or model_info, or speech logs without its binary summary.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::audio_routes::tests::.*own_log_/)'
+  - id: moderation-own-log
+    why: A moderation logs nothing, misses the call id or model_info, or logs twice.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::moderations::tests::.*own_log_/)'
+  - id: rerank-own-log
+    why: A routed or direct rerank logs nothing or misses the call id.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::rerank_routes::tests::.*own_log_/)'
+  - id: classifier-own-log
+    why: A classifier call still passes no handle, shares a call id, loses its origin, or logs a selection failure.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::classifier::tests::.*own_log_/)'
+  - id: no-throwaway
+    why: The audio or rerank provider code still builds a state of its own beside the logged one, or a call logs as Other.
+    run: >-
+      grep -rq 'SuccessResult::Typed' crates/betterlite-server/src/api/rerank_routes
+      && test -z "$(grep -rn 'fn call_logging' crates/betterlite-server/src/api/audio_routes)"
+      && test -z "$(grep -rn --exclude=tests.rs --exclude-dir=tests 'logging_state(' crates/betterlite-server/src/api/rerank_routes)"
+  - id: regressions
+    why: The state handover, the free stamp or the result forms broke an existing route, executor or port test.
+    run: >-
+      grep -q 'OwnCallLogging' crates/betterlite-server/src/api/rerank_routes/direct.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::image_routes::/) | test(/^api::audio_routes::/) | test(/^routes::moderations::/) | test(/^api::rerank_routes::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::route_ports::/) | test(/^app::inference::attempt_logging::/)'
+oracle_cases:
+- tools/oracle/cases/routing/router-own-state-cooldowns/image-generation-auth-failure-cools.yaml
+deviations: []
+out_of_scope:
+- "OwnCallLogging and its exits: B10451, B10346 and B10353. AttemptLogging and AttemptExecutor: B10434. SuccessResult::Typed: B10449."
+- "The moves onto the router and their executors: B10420, B10429, B10430 and B8636. The classifier's router port: B10455."
+- "Pricing the logged answers: B10452's calculator, B10453's success-log step and B10469's production port price a Typed result by the log's call type."
+- "The audio routes (routes/audio.rs passes hooks None) and the moderations route run no pre_call_hook and add no key metadata to their data, so their logs carry the call id and the deployment but no key identity; no task owns that (see the notes)."
+- "Image edit and the Responses reads log on the request's state: B10449."
+pitfalls:
+- "Build one state per call inside the shared provider function, never in the route: a retry must log on a fresh state, as each LiteLLM attempt gets a fresh object."
+- "Keep the request's litellm_call_id on every media attempt's state; a classifier request carries none, so it gets a fresh uuid each call."
+- "Never set the defer flag on these states; no post-call hook waits for them."
+- "Hold the bare state across the provider await and wrap it only after the call; a handle's lock must never cross an await."
+- "LiteLLM's speech object says aspeech, not the `speech` the audio code passes today; use RouteType::Speech."
+- "B10434's AttemptExecutor runs nothing for the media call types because their requests carry no handle; do not add a second stamp there."
+- "The classifier's call passes num_retries 0 and disable_fallbacks, so its one handle covers its one attempt; never hand it the parent request's handle."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

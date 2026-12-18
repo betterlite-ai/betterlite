@@ -2,7 +2,7 @@ id: B10408
 milestone: M8 platform
 title: The spend startup registers the shadow eval logger with the production router, funnel and pipeline
 status: todo
-depends_on: [B10406, B10407, B8662, B8660, B10388, B10389, B10390, B8610, B069, B10249, B10423, B10418]
+depends_on: [B10406, B10407, B8662, B8660, B10388, B10389, B10390, B8610, B069, B10249, B10423, B10418, B10444]
 file: tasks/B10408-shadow-eval-startup-wiring.yaml
 covers: []
 parent: null

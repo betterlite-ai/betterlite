@@ -1,0 +1,162 @@
+id: B10434
+title: Generic router attempts carry the request's logging handle, and one wrapper stamps each attempt's deployment and logs a failed attempt on it
+description: >-
+  LiteLLM's proxy builds the request's logging object in base_process_llm_request and sends it to the router in the
+  data as litellm_logging_obj for text completions, embeddings, image edits, the Responses calls and the other
+  base_process_llm_request routes (route_request, route_llm_request.py L431-L725). Each router attempt ends in a
+  litellm function under the @client wrapper, which reuses that object (utils.py L1976-L2018). The function writes
+  the deployment the router merged into the kwargs onto it, model_info included (update_environment_variables, as
+  litellm.embedding does at main.py L6437-L6443), and a failed attempt runs failure_handler and async_failure_handler
+  on it before the router retries (utils.py L2208-L2224). That is how the router's callbacks see these call types:
+  deployment_callback_on_failure and async_deployment_callback_on_failure (router.py L8242-L8373) read the
+  model_info.id the attempt wrote, and the success callback and the strategy selectors read it when the call's
+  success is logged.
+
+
+  In betterlite only chat does this. B10463 makes RouterCompletion hand the request's LoggingHandle to every attempt,
+  and B9946's ChatTarget stamps the attempt's litellm_params on the handle's state and runs B10353's FailureExit call
+  step when the dispatch fails. GenericRequest (betterlite-sdk router_call_contract.rs) carries only a call type and a
+  JSON map, so RouterSingleCalls, RouterGeneric and B8354's call type table hand their executors no state. This task
+  builds the shared piece: the handle in the SDK's generic calls and one wrapper over every generic executor. It lands
+  before the route tasks, and each of them hands its request's state in at its own call site (B10419 for completions
+  and embeddings, B10420 for image edit, B10421 for Responses create), so a failed attempt is logged and cools its
+  deployment there. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  The handle in the SDK. GenericRequest gains `logging: Option<LoggingHandle>` (call_wrapper/state.rs).
+  RouterSingleCalls::async_call, RouterGeneric::dispatch_generic_call_type and generic_call_with_fallbacks, and
+  B8354's call type table entry take `logging: Option<&LoggingHandle>`; generic_call reads it from its GenericRequest.
+  The attempt each one builds for the fallback walk (router_single_calls/calls.rs and attempts.rs, the text
+  completion queue path, router_generic/calls.rs and attempt.rs) keeps a clone and sets it on every GenericRequest it
+  hands an executor, so a retry and a fallback attempt see the same state, as every attempt receives the same
+  litellm_logging_obj. The blocking calls, router_passthrough and the batch helpers pass None, since no gateway route
+  makes them with a request state. Every caller and literal on main passes None or matches the field with `..`: the
+  SDK test supports, app/inference/router_routing.rs's arms, and those of B8636's rerank and vector store ports,
+  B10196's Google executors and betterlite-python's router_call when those landed first. A route task that lands
+  later writes its own arm and executors with the field.
+
+
+  One attempt step. Move the two halves of B9946's per-attempt logging out of ChatTarget into
+  app/inference/attempt_logging.rs (declare it in app/inference.rs), with tests in attempt_logging/tests.rs.
+  `AttemptLogging` is built once from the FailureExit the router assembly already holds. `stamp` writes the attempt's
+  litellm_params into the handle's state with logging_state::updates::update_environment_variables under one lock,
+  using the builder B10463 made pub in call_setup/function_setup/environment.rs. `failed` runs B10353's call step on
+  the handle's state with the error and the attempt's start and end times. ChatTarget calls them in place of its own
+  code, so the step has one home. In app/inference/router_calls/attempt_executor.rs (declare it in router_calls.rs)
+  write `AttemptExecutor`, a GenericCallExecutor over the executor it wraps, which calls `stamp` before the inner call
+  and `failed` when the inner call answers an error, whenever its GenericRequest carries a handle; router_calls.rs
+  wraps every executor in one where it assembles the list, before any handover to RouterGeneric, RouterSingleCalls or
+  the call type table, so the executors the route tasks add later are wrapped without an edit. The call step's
+  should_run_logging keeps the failure log to the first failed attempt (litellm_logging.py L2247-L2280). A
+  GenericError reaches the call step through its ErrorClass, the same values the route's failure answer reads; if the
+  call step takes no class, report that as a blocker.
+
+
+  Tests. betterlite-sdk router_single_calls::tests::logging_handle, router_generic::tests::logging_handle and
+  router_call_types::tests::logging_handle: a recording executor sees the handle on the first attempt, on a retry and
+  on a fallback attempt, and a call without one sees None. app::inference::attempt_logging tests: stamp writes the
+  attempt's model_info and the metadata model_group and deployment; failed reaches a recording failure logger once
+  with that model_info, and a second failed on the same state reaches it never. router_calls tests named
+  `attempt_executor_logging_`, over a stand-in executor in the assembled list: a wrapped executor that fails stamps
+  and logs once, a retry on the same handle logs nothing more, and a request without a handle touches no state. No
+  HTTP case: no route hands a state yet; B10419's router-single-call-cooldowns cases prove it end to end.
+scope:
+  paths:
+  - crates/betterlite-sdk/src/router_call_contract.rs
+  - crates/betterlite-sdk/src/router_call_contract/**
+  - crates/betterlite-sdk/src/router_single_calls.rs
+  - crates/betterlite-sdk/src/router_single_calls/**
+  - crates/betterlite-sdk/src/router_generic.rs
+  - crates/betterlite-sdk/src/router_generic/**
+  - crates/betterlite-sdk/src/router_passthrough.rs
+  - crates/betterlite-sdk/src/router_passthrough/**
+  - crates/betterlite-sdk/src/router_call_types.rs
+  - crates/betterlite-sdk/src/router_call_types/**
+  - crates/betterlite-sdk/src/router_batch_calls.rs
+  - crates/betterlite-sdk/src/router_batch_create.rs
+  - crates/betterlite-sdk/src/router_container.rs
+  - crates/betterlite-sdk/src/router_container/**
+  - crates/betterlite-sdk/src/router_video.rs
+  - crates/betterlite-sdk/src/router_video/**
+  - crates/betterlite-python/src/router_call.rs
+  - crates/betterlite-python/src/router_call/**
+  - crates/betterlite-server/src/app/inference.rs
+  - crates/betterlite-server/src/app/inference/attempt_logging.rs
+  - crates/betterlite-server/src/app/inference/attempt_logging/**
+  - crates/betterlite-server/src/app/inference/router_completion/**
+  - crates/betterlite-server/src/app/inference/router_calls.rs
+  - crates/betterlite-server/src/app/inference/router_calls/attempt_executor.rs
+  - crates/betterlite-server/src/app/inference/router_calls/attempt_executor/**
+  - crates/betterlite-server/src/app/inference/router_calls/tests.rs
+  - crates/betterlite-server/src/app/inference/router_routing.rs
+  - crates/betterlite-server/src/app/inference/router_routing/**
+  - crates/betterlite-server/src/app/inference/route_ports.rs
+  - crates/betterlite-server/src/app/inference/route_ports/**
+  - crates/betterlite-server/src/app/inference/google_sdk_call/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1976-L2018
+  why: The async wrapper reuses the litellm_logging_obj the caller passes in the kwargs.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6437-L6443
+  why: An attempt writes the deployment's litellm_params onto the passed logging object.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2208-L2224
+  why: A failed attempt runs failure_handler and async_failure_handler before the router retries.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8242-L8373
+  why: The router's failure callbacks read the model_info.id the attempt wrote.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2247-L2280
+  why: should_run_logging keeps one failure log per logging object across attempts.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L431-L725
+  why: route_request hands the data, logging object included, to the router.
+dod:
+- text: >-
+    RouterSingleCalls, RouterGeneric and the call type table hand the request's logging handle to every attempt's
+    executor, retries and fallbacks included.
+  proof: [sdk-handle-tests]
+- text: >-
+    ChatTarget and every wrapped generic executor stamp the attempt's deployment on the request's state and log a
+    failed attempt through one attempt step.
+  proof: [step-tests, executor-logging-tests]
+- text: The SDK router, router completion and router calls tests still pass.
+  proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+  - id: sdk-handle-tests
+    why: An attempt beside chat still gets no logging handle, or a retry or fallback attempt loses it.
+    run: >-
+      cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_single_calls::tests::logging_handle::/)'
+      && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_generic::tests::logging_handle::/)'
+      && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_call_types::tests::logging_handle::/)'
+  - id: step-tests
+    why: The attempt step is missing, logs twice, or ChatTarget keeps its own copy.
+    run: >-
+      grep -q 'attempt_logging' crates/betterlite-server/src/app/inference/router_completion/chat_target.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::attempt_logging::/)'
+  - id: executor-logging-tests
+    why: The executor wrapper ignores the request's handle, logs a failure without the stamped deployment, or misses an executor in the list.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::tests::attempt_executor_logging_/)'
+  - id: regressions
+    why: The new field, the new parameters or the moved step broke an SDK router, router completion or router calls test.
+    run: >-
+      test -s crates/betterlite-server/src/app/inference/attempt_logging.rs
+      && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_single_calls::/) | test(/^router_generic::/) | test(/^router_passthrough::/) | test(/^router_call_contract::/) | test(/^router_call_types::/) | test(/^router_completion::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::/) | test(/^app::inference::router_calls::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The chat route's handle and ChatTarget's first version of the step: B9946. RouterCompletion's handle: B10463. The failure call step: B10353. The cooldown listener and the success writers it feeds: B10404. The strategy loggers: B10431."
+- "Handing each route's request state to the router at its call site, its route_call arm and its end-to-end tests: B10419 (completions and embeddings, with the router-single-call-cooldowns cases), B10420 (image edit), B10421 (Responses create) and B10449 (the Responses reads)."
+- "The routes' success and failure exits: B10350, B10349, B10354 and B10449."
+- "A logging state of its own for each image generation, speech, transcription, moderation, rerank and classifier call, whose LiteLLM handler builds no request logging object: B10450."
+- "The metadata step the executors run: B10435. The executors themselves: B10419, B10420, B10421, B10422, B10429, B10430, B8636 and B10196."
+- "/v1/messages and the Google routes keep handing route_call None: B10282 and B10355 own the messages state, B10178 the Google pipeline."
+pitfalls:
+- "Take the state's lock only for the synchronous stamp and never across the inner call's await."
+- "Clone the LoggingHandle into the walk's attempt, not the state: every attempt must write the same Arc, or the failure log's once-per-request check sees a fresh state each time."
+- "The silent experiment mirror and the batch helpers pass None on purpose, as B10463 keeps for RouterCompletion; a mirrored call must not log into the caller's request."
+- "Wrap the list once where router_calls.rs assembles it; RouterGeneric registers anthropic_messages itself, so that one stays unwrapped."
+- "An executor added by a task outside this scope that destructures GenericRequest without `..` breaks on the new field; report it as a blocker rather than widening the scope."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

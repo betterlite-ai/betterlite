@@ -102,7 +102,7 @@ out_of_scope:
   - "The deployment filter and its pipeline position, and the provider remaining budget gauge: B10417."
   - "Mounting /provider/budgets over these reads: B8662. The route and its answers: B1725."
   - "The windows, increments and Redis sync: B326 and B383."
-  - "register_deployment_budget and unregister_deployment_budget when a model is added or deleted at runtime, and creating the limiter on the first budgeted deployment (router.py L10203-L10265): no owner. B383 wrote the two functions, nothing calls them in production, and the installed windows sit outside any lock."
+  - "register_deployment_budget and unregister_deployment_budget when a model is added or deleted at runtime, and creating the limiter on the first budgeted deployment (router.py L10203-L10265): B10442, after this task. B383 wrote the two functions, nothing calls them in production yet, and the installed windows sit outside any lock until B10442 makes them swappable."
 pitfalls:
   - "async_log_success_event reads call_type from kwargs, not from the payload; both carry the same value, so read the payload's and keep the two websocket names exact: _aresponses_websocket and _arealtime."
   - "The deployment window is keyed by model_id; a payload without one names no deployment, never the empty string as an id."

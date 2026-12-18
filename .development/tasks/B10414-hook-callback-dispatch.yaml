@@ -169,7 +169,7 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "The builders behind the five arms: detect_prompt_injection B8850, azure_content_safety B106, lakera_prompt_injection and aporia_prompt_injection B107, presidio B10415. Each replaces its arm with one build call."
-  - "batch_redis_requests (callback_utils.py L339-L345): no owner; it stays ConfigError::Unsupported."
+  - "batch_redis_requests (callback_utils.py L339-L345): B10443, after this task and B10415; here it stays ConfigError::Unsupported."
   - "compression_interception, websearch_interception and code_interpreter_interception from the legacy plan: B9821's SDK list takes only litellm_settings.callbacks, so fill_registry keeps refusing them."
   - "llamaguard_moderations, hide_secrets, llmguard_moderations, openai_moderations, google_text_moderation, blocked_user_check and banned_keywords import enterprise code (callback_utils.py L201-L324) and stay refused."
   - "The proxy hook arms and init_callbacks: B8742, B8747 and B8749. RegistryStarter and the logger names of the legacy plan: B10376."
