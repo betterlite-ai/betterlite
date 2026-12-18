@@ -297,12 +297,12 @@ impl LifespanRunner for RecordingRunner {
             shutdown.stop_view_setup().await.unwrap();
             let random = StdRng::seed_from_u64(0_u64);
             let chat = chat_executor(&inputs.config, &inputs.environment, random).unwrap();
-            let mut startup = StartupOutputs::in_memory().unwrap();
-            startup.python_hooks = Arc::clone(&inputs.python_hooks);
+            let mut outputs = StartupOutputs::in_memory().unwrap();
+            outputs.python_hooks = Arc::clone(&inputs.python_hooks);
             let app = ServeApp {
                 config: inputs.config,
                 chat,
-                startup,
+                startup: outputs,
             };
             let address = ServeAddress {
                 host: &inputs.host,

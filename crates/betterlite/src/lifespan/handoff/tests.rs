@@ -3,10 +3,13 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use betterlite_server::server::inputs::StartupOutputs;
+
 use crate::job_scheduler::BoxFuture;
 use crate::lifespan::ports::{ProxyServe, ServeAddress, ServeApp, ServeError};
+use crate::lifespan::started::Started;
 use crate::lifespan::tests::handoff_support::{
-    Extra, HandoffSetup, PLAIN, address, address_of, start_handoff,
+    Extra, HandoffSetup, PLAIN, address as pointer, address_of, start_handoff,
 };
 use crate::lifespan::tests::run_with_serve;
 
@@ -20,34 +23,26 @@ impl ProxyServe for CapturingServe {
         &'serve self,
         app: ServeApp,
         _environment: &'serve BTreeMap<String, String>,
-        serve_address: ServeAddress<'serve>,
+        address: ServeAddress<'serve>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
-        let inputs = app.inputs(serve_address);
+        let inputs = app.inputs(address);
         let startup = &inputs.startup;
         let handed = [
             format!("serves on {}:{}", inputs.host, inputs.port),
-            format!("startup_event router {}", address(&startup.router)),
-            format!("startup_event logging {}", address(&startup.proxy_logging)),
+            format!("startup_event router {}", pointer(&startup.router)),
+            format!("startup_event logging {}", pointer(&startup.proxy_logging)),
             format!(
                 "targets spend_counter {}",
-                address(&startup.spend_counter_cache)
+                pointer(&startup.spend_counter_cache)
             ),
-            format!("targets auth {}", address(&startup.auth_cache)),
+            format!("targets auth {}", pointer(&startup.auth_cache)),
         ];
         self.seen.lock().unwrap().extend(handed);
         Box::pin(async { Ok(()) })
     }
 }
 
-#[tokio::test]
-async fn handoff_outputs_clone_started() {
-    let setup = HandoffSetup {
-        extras: &[Extra::Database, Extra::Usage, Extra::Buffer],
-        ..PLAIN
-    };
-    let handoff = start_handoff(setup).await;
-    let started = handoff.started();
-    let outputs = started.outputs();
+fn assert_stores_and_caches_are_shared(outputs: &StartupOutputs, started: &Started) {
     let store = &started.database.as_ref().unwrap().store;
     assert!(Arc::ptr_eq(outputs.db.as_ref().unwrap(), store));
     assert!(Arc::ptr_eq(&outputs.redis.factory, &started.redis_factory));
@@ -69,6 +64,9 @@ async fn handoff_outputs_clone_started() {
     assert!(Arc::ptr_eq(&outputs.proxy_logging, &started.proxy_logging));
     assert!(Arc::ptr_eq(&outputs.router, &started.router));
     assert!(Arc::ptr_eq(&outputs.credentials, &started.credentials));
+}
+
+fn assert_runtime_values_are_shared(outputs: &StartupOutputs, started: &Started) {
     assert!(Arc::ptr_eq(
         &outputs.periodic_reloads,
         &started.periodic_reloads
@@ -106,6 +104,19 @@ async fn handoff_outputs_clone_started() {
     assert!(Arc::ptr_eq(&outputs.environment, &started.environment));
     let held = address_of(&*outputs.model_reconcile_lock);
     assert_eq!(held, address_of(&*started.model_reconcile_lock));
+}
+
+#[tokio::test]
+async fn handoff_outputs_clone_started() {
+    let setup = HandoffSetup {
+        extras: &[Extra::Database, Extra::Usage, Extra::Buffer],
+        ..PLAIN
+    };
+    let handoff = start_handoff(setup).await;
+    let started = handoff.started();
+    let outputs = started.outputs();
+    assert_stores_and_caches_are_shared(&outputs, started);
+    assert_runtime_values_are_shared(&outputs, started);
     drop(outputs);
     handoff.stop().await;
 }
