@@ -135,12 +135,12 @@ async fn oversized_router_settings_are_rejected_before_decode() {
     ))
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let body = String::from_utf8(body.to_vec()).unwrap();
-    assert!(body.contains("\"message\":\"router settings exceed one MiB\""));
-    assert!(body.contains("\"type\":\"auth_error\""));
-    assert!(body.contains("\"param\":\"None\""));
-    assert!(body.contains("\"code\":\"400\""));
+    let response_body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body_text = String::from_utf8(response_body.to_vec()).unwrap();
+    assert!(body_text.contains("\"message\":\"router settings exceed one MiB\""));
+    assert!(body_text.contains("\"type\":\"auth_error\""));
+    assert!(body_text.contains("\"param\":\"None\""));
+    assert!(body_text.contains("\"code\":\"400\""));
     fixture.close_async().await.unwrap();
 }
 

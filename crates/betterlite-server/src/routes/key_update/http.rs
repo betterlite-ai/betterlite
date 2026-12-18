@@ -60,7 +60,7 @@ pub(super) async fn update(
         return authentication_error(&AuthenticationFailure::Missing);
     };
     if let Err(error) = router_weights::parse_request_settings(body.as_ref()) {
-        let exception = ProxyException::new(ProxyExceptionInit {
+        return proxy_response(&ProxyException::new(ProxyExceptionInit {
             message: error.to_string(),
             error_type: "auth_error".to_owned(),
             param: Some("None".to_owned()),
@@ -68,8 +68,7 @@ pub(super) async fn update(
             headers: BTreeMap::new(),
             openai_code: None,
             provider_specific_fields: BTreeMap::new(),
-        });
-        return proxy_response(&exception);
+        }));
     }
     let data = match request_from_body(&body) {
         Ok(data) => data,
