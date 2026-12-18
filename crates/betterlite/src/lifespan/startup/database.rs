@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use betterlite_auth::agent_registry::AgentRegistry;
+
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -28,11 +30,12 @@ pub(super) async fn close_opened(opened: OpenDatabase) {
     drop(handle);
 }
 
-// _setup_prisma_client: the store slot fills right after the open, before migrations read the database
+// _setup_prisma_client: the store slot fills right after the open, before migrations read the database and the agents load_config filled
 pub(super) async fn open(
     runner: &Runner<'_>,
     first: &First,
     shared: &Shared,
+    agents: &Arc<AgentRegistry>,
     opened: &mut Option<OpenDatabase>,
 ) -> Result<(), LifespanError> {
     let inputs = &*runner.inputs;
@@ -66,7 +69,7 @@ pub(super) async fn open(
     migrations::run(
         inputs.startup.as_ref(),
         &database.handle,
-        Arc::clone(&shared.agents),
+        Arc::clone(agents),
     )
     .await;
     Ok(())

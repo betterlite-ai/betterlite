@@ -159,7 +159,7 @@ impl ConfigEndpointsSource for StartupEndpoints {
     }
 }
 
-fn decode_endpoints(
+pub(crate) fn decode_endpoints(
     endpoints: &[JsonValue],
 ) -> Result<Vec<PassThroughEndpoint>, EndpointInstallError> {
     let mut decoded = Vec::with_capacity(endpoints.len());
