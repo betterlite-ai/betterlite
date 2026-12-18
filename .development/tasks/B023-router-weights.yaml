@@ -109,6 +109,7 @@ dod:
   proof:
   - mutants
 checks:
+  mutants_tests: 'test(/^sections::router_weights::tests::/) | test(/^request::tests::/) | test(/^router_weights::tests::/) | test(/^routing::router_weights::tests::/) | test(/^routes::chat::tests::/) | test(/^routes::completions::tests::/) | test(/^routes::embeddings::tests::/) | test(/^routes::moderations::tests::/) | test(/^routes::anthropic_messages::gateway::tests::/) | test(/^routes::key_regenerate::tests::/) | test(/^routes::key_update::tests::/) | test(/^routes::team_create::tests::/) | test(/^routes::team_update::tests::/) | test(/^state::auth_key_lookup::tests::/)'
   optional:
   - mutants
   commands:

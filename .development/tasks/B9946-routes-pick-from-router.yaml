@@ -135,6 +135,7 @@ dod:
 - text: The chat setup, router completion, router calls and chat route tests still pass.
   proof: [regressions]
 checks:
+  mutants_tests: 'test(/^server::chat_setup::/) | test(/^app::inference::router_completion::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::attempt_metadata::/) | test(/^routes::chat::/) | test(/^chat::execution::/) | test(/^server::tests::/)'
   optional: [mutants]
   commands:
   - id: row-tests
