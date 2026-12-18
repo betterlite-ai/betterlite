@@ -117,57 +117,56 @@ pub(crate) enum TuningFailure {
     Cancel(FineTuningCancelError<FineTuningDispatchError>),
 }
 
+impl TuningFailure {
+    fn message(&self) -> String {
+        match self {
+            Self::Create(error) => error.to_string(),
+            Self::Read(error) => error.to_string(),
+            Self::Cancel(error) => error.to_string(),
+        }
+    }
+}
+
 // One place maps every fine-tuning failure, so the create, read and cancel paths cannot drift apart.
 impl From<TuningFailure> for Raised {
     fn from(outcome: TuningFailure) -> Self {
+        let message = outcome.message();
         match outcome {
-            TuningFailure::Create(error) => create_failure(error.to_string(), error),
-            TuningFailure::Read(error) => read_failure(error.to_string(), error),
-            TuningFailure::Cancel(error) => cancel_failure(error.to_string(), error),
+            TuningFailure::Create(error) => match error {
+                FineTuningCreateError::Unsupported { provider } => {
+                    Self::Failure(Box::new(unsupported_failure(&provider, message)))
+                }
+                FineTuningCreateError::Timeout(_) | FineTuningCreateError::Data(_) => {
+                    Self::Python(Box::new(PyValueError::new_err(message)))
+                }
+                FineTuningCreateError::Dispatch(source) => {
+                    wire_failure(WireError::Dispatch(source))
+                }
+            },
+            TuningFailure::Read(error) => match error {
+                FineTuningReadError::Timeout(_) => {
+                    Self::Python(Box::new(PyValueError::new_err(message)))
+                }
+                FineTuningReadError::UnsupportedList { provider }
+                | FineTuningReadError::UnsupportedRetrieve { provider } => {
+                    Self::Failure(Box::new(unsupported_failure(&provider, message)))
+                }
+                FineTuningReadError::Decode(_) | FineTuningReadError::Page { .. } => {
+                    Self::Failure(Box::new(failure("APIResponseValidationError", message)))
+                }
+                FineTuningReadError::Dispatch(source) => wire_failure(WireError::Dispatch(source)),
+            },
+            TuningFailure::Cancel(error) => match error {
+                FineTuningCancelError::Timeout(_) => {
+                    Self::Python(Box::new(PyValueError::new_err(message)))
+                }
+                FineTuningCancelError::Unsupported { provider } => {
+                    Self::Failure(Box::new(unsupported_failure(&provider, message)))
+                }
+                FineTuningCancelError::Dispatch(source) => {
+                    wire_failure(WireError::Dispatch(source))
+                }
+            },
         }
-    }
-}
-
-fn create_failure(
-    message: String,
-    error: FineTuningCreateError<FineTuningDispatchError>,
-) -> Raised {
-    match error {
-        FineTuningCreateError::Unsupported { provider } => {
-            Raised::Failure(Box::new(unsupported_failure(&provider, message)))
-        }
-        FineTuningCreateError::Timeout(_) | FineTuningCreateError::Data(_) => {
-            Raised::Python(Box::new(PyValueError::new_err(message)))
-        }
-        FineTuningCreateError::Dispatch(source) => wire_failure(WireError::Dispatch(source)),
-    }
-}
-
-fn read_failure(message: String, error: FineTuningReadError<FineTuningDispatchError>) -> Raised {
-    match error {
-        FineTuningReadError::Timeout(_) => Raised::Python(Box::new(PyValueError::new_err(message))),
-        FineTuningReadError::UnsupportedList { provider }
-        | FineTuningReadError::UnsupportedRetrieve { provider } => {
-            Raised::Failure(Box::new(unsupported_failure(&provider, message)))
-        }
-        FineTuningReadError::Decode(_) | FineTuningReadError::Page { .. } => {
-            Raised::Failure(Box::new(failure("APIResponseValidationError", message)))
-        }
-        FineTuningReadError::Dispatch(source) => wire_failure(WireError::Dispatch(source)),
-    }
-}
-
-fn cancel_failure(
-    message: String,
-    error: FineTuningCancelError<FineTuningDispatchError>,
-) -> Raised {
-    match error {
-        FineTuningCancelError::Timeout(_) => {
-            Raised::Python(Box::new(PyValueError::new_err(message)))
-        }
-        FineTuningCancelError::Unsupported { provider } => {
-            Raised::Failure(Box::new(unsupported_failure(&provider, message)))
-        }
-        FineTuningCancelError::Dispatch(source) => wire_failure(WireError::Dispatch(source)),
     }
 }
