@@ -252,12 +252,10 @@ fn reload_sources_ignores_the_yaml_cost_map_url() {
         UNREACHABLE_URL.to_owned(),
     )]);
     let mut config = local_config(&environment);
-    config.document = Box::new(
-        LoadedDocument::from_source(
-            "litellm_settings:\n  model_cost_map_url: https://mirror.example/prices.json\n",
-        )
-        .expect("the document parses"),
-    );
+    *config.document = LoadedDocument::from_source(
+        "litellm_settings:\n  model_cost_map_url: https://mirror.example/prices.json\n",
+    )
+    .expect("the document parses");
     let client = proxied_client();
     let build = reload_sources(ReloadSourceInputs {
         config: &config,
