@@ -72,16 +72,20 @@ class Subject(Logging):
 def result_of(input_value: Input) -> ModelResponse | EmbeddingResponse | dict[str, JsonValue]:
     raw_hidden = input_value["hidden_params"]
     hidden: dict[str, JsonValue] = {} if raw_hidden is None else raw_hidden
+    response: ModelResponse | EmbeddingResponse
     if input_value["kind"] == "chat":
-        return ModelResponse(model="gpt-4o", hidden_params=hidden)
-    if input_value["kind"] == "embeddings":
-        return EmbeddingResponse(model="text-embedding-3-small", hidden_params=hidden)
-    body: dict[str, JsonValue] = {
-        "id": "chatcmpl-1",
-        "object": "chat.completion",
-        "model": "gpt-4o",
-    }
-    return body
+        response = ModelResponse(model="gpt-4o")
+    elif input_value["kind"] == "embeddings":
+        response = EmbeddingResponse(model="text-embedding-3-small")
+    else:
+        body: dict[str, JsonValue] = {
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "model": "gpt-4o",
+        }
+        return body
+    response._hidden_params = hidden  # noqa: SLF001  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L2088
+    return response
 
 
 def collected(details: Details, calls: int) -> JsonValue:
