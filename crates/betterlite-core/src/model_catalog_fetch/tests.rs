@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use betterlite_config::types::ProxyTrust;
 use betterlite_models::fetch_policy::client::{
     CatalogClient as _, CatalogClientError as _, CatalogRequest, FetchErrorKind,
 };
@@ -48,7 +49,7 @@ fn model_catalog_fetch_header_pairs_preserves_repeated_text_headers() {
 
 #[test]
 fn model_catalog_fetch_blocking_get_stays_unsupported() {
-    let fetch = HttpFetch::new(&BTreeMap::new()).unwrap();
+    let fetch = HttpFetch::new(ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let request = CatalogRequest {
         url: "https://example.test/catalog.json".to_owned(),
         timeout: Duration::from_secs(1),

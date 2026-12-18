@@ -31,11 +31,7 @@ pub struct HttpFetch {
 }
 
 impl HttpFetch {
-    pub fn new(environment: &BTreeMap<String, String>) -> Result<Self, FetchError> {
-        Self::with_proxy_trust(ProxyTrust::default(), environment)
-    }
-
-    pub fn with_proxy_trust(
+    pub fn new(
         trust: ProxyTrust,
         environment: &BTreeMap<String, String>,
     ) -> Result<Self, FetchError> {

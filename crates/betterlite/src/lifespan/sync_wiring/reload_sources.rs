@@ -87,7 +87,7 @@ pub fn reload_sources(inputs: ReloadSourceInputs<'_>) -> Result<ReloadBuild, Rel
     let cost_map = catalog_service(&inputs.config.sections.catalog_source);
     let beta_headers = Arc::new(beta_config(inputs.config, inputs.client));
     let client = Arc::new(
-        HttpFetch::with_proxy_trust(
+        HttpFetch::new(
             inputs.config.litellm_settings.proxy_trust,
             inputs.environment,
         )
