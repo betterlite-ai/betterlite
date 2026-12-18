@@ -37,7 +37,7 @@ macro_rules! inference_call_types {
     };
 }
 
-macro_rules! batch_and_passthrough_call_types {
+macro_rules! batch_call_types {
     () => {
         CallType::CreateBatch
             | CallType::AretrieveBatch
@@ -50,7 +50,7 @@ macro_rules! batch_and_passthrough_call_types {
     };
 }
 
-macro_rules! assistant_thread_and_file_call_types {
+macro_rules! assistant_call_types {
     () => {
         CallType::GetAssistants
             | CallType::AgetAssistants
@@ -114,7 +114,7 @@ macro_rules! video_call_types {
     };
 }
 
-macro_rules! vector_store_and_ingest_call_types {
+macro_rules! vector_store_call_types {
     () => {
         CallType::VectorStoreFileCreate
             | CallType::AvectorStoreFileCreate
@@ -141,7 +141,7 @@ macro_rules! vector_store_and_ingest_call_types {
     };
 }
 
-macro_rules! container_and_sandbox_call_types {
+macro_rules! container_call_types {
     () => {
         CallType::CreateContainer
             | CallType::AcreateContainer
@@ -166,7 +166,7 @@ macro_rules! container_and_sandbox_call_types {
     };
 }
 
-macro_rules! fine_tuning_and_response_call_types {
+macro_rules! tuning_and_misc_call_types {
     () => {
         CallType::AcancelFineTuningJob
             | CallType::CancelFineTuningJob
@@ -204,12 +204,12 @@ pub const fn select_call_type_limiter(call_type: HookCallType) -> LimiterChoice 
         HookCallType::Unlisted(_)
         | HookCallType::Known(
             inference_call_types!()
-            | batch_and_passthrough_call_types!()
-            | assistant_thread_and_file_call_types!()
+            | batch_call_types!()
+            | assistant_call_types!()
             | video_call_types!()
-            | vector_store_and_ingest_call_types!()
-            | container_and_sandbox_call_types!()
-            | fine_tuning_and_response_call_types!(),
+            | vector_store_call_types!()
+            | container_call_types!()
+            | tuning_and_misc_call_types!(),
         ) => LimiterChoice::Main,
     }
 }
