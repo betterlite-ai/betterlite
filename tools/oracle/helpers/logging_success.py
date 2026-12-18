@@ -468,6 +468,9 @@ def _prepare(probe: Fields, list_mode: str) -> _Run:
         kwargs=kwargs,
     )
     obj.model_call_details["stream"] = obj.stream  # pyright: ignore[reportUnknownMemberType]
+    obj.model_call_details["standard_callback_dynamic_params"] = (
+        obj.standard_callback_dynamic_params
+    )
     return _Run(obj=obj, records=records, counters=counters)
 
 
