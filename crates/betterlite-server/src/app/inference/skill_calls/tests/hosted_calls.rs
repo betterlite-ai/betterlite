@@ -139,11 +139,10 @@ async fn hosted_proxy_create_list_get_delete_use_the_skill_table_without_upstrea
     let mut log = logging_state();
 
     let skill_id = create_hosted_skill(&calls, &mut log).await;
-    {
-        let client = pool.get().await.expect("a database client");
-        let row = stored_row(&client, &skill_id).await;
-        assert_stored(&row);
-    }
+    let client = pool.get().await.expect("a database client");
+    let row = stored_row(&client, &skill_id).await;
+    drop(client);
+    assert_stored(&row);
     list_get_delete(&calls, &mut log, &skill_id).await;
     assert_eq!(remaining_rows(&pool, &skill_id).await, 0);
 

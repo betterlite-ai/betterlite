@@ -153,10 +153,13 @@ impl SkillCalls {
             limit,
             page,
             source,
+            after_id,
+            before_id,
             kwargs,
             litellm_call_id,
-            ..
         } = bind(args)?;
+        // LiteLLM accepts after_id and before_id but ignores them on both list paths
+        drop((after_id, before_id));
         let call = ListSkillsCall {
             params,
             limit,
