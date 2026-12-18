@@ -83,6 +83,7 @@ deviations: []
 
 out_of_scope:
   - Request parsing and OCRResponse types are B3300. Providers, provider choice, request preparation and aocr are B6800 to B6809.
+  - "route_request's router branch for aocr and its router executor: B10526, which moves the aocr call onto the call steps after this task."
   - Guardrail translation for Mistral OCR is B036 and Foundry passthrough conversion is B566.
   - Health probes for OCR call B6809's aocr through B4449's OcrProbeCall. This entry adds nothing for them.
 

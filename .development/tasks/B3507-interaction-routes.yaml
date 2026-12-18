@@ -1,15 +1,15 @@
 id: B3507
 title: Serve interaction create retrieve delete and cancel routes
 description: >-
-  Register HTTP routes for interaction create, retrieve, delete, and cancel operations in betterlite-server, returned by `pub fn routes(release)` in api::interaction_routes, which B8774 mounts.
+  Register HTTP routes for interaction create, retrieve, delete, and cancel operations in betterlite-server, returned by `pub fn routes(release)` in api::interaction_routes, which B10527 mounts.
   Serve POST /v1beta/interactions, POST /interactions, GET /v1beta/interactions/{interaction_id}, GET /interactions/{interaction_id},
   DELETE /v1beta/interactions/{interaction_id}, DELETE /interactions/{interaction_id},
   POST /v1beta/interactions/{interaction_id}/cancel, and POST /interactions/{interaction_id}/cancel.
   Each route receives requests from LiteLLM API clients using the Google Interactions API.
   Parse the JSON body (using B1100's request decoder for create; no body for get/delete/cancel),
   take the caller's UserAPIKeyAuth (B2314) that the server's authentication middleware resolves, extract the interaction_id from the path where needed,
-  set custom_llm_provider to "gemini" as default when not provided, and dispatch to B3499's create (routes(release) takes B3499's ReservationRelease port and hands it to acreate on the create path; B8774 passes B8660's interaction_release),
-  B3495's get, B3500's delete, and B3500's cancel handlers via B014's base_process_llm_request.
+  set custom_llm_provider to "gemini" as default when not provided, and dispatch to B3499's create (routes(release) takes B3499's ReservationRelease port and hands it to acreate on the create path; B10527 passes B8660's interaction_release),
+  B3495's get, B3500's delete, and B3500's cancel handlers directly. B014's base_process_llm_request was never built; B10527 later moves these calls onto the call steps and the rest of base_process_llm_request behind a processing port.
   Return the same error status, type, param and code LiteLLM returns on provider errors (rule
   errors-match-litellm), with betterlite's own message. On exceptions during dispatch, extract
   the error and reraise it through the exception handler so the error response middleware (from B003)
@@ -54,7 +54,7 @@ dod:
     proof: [interaction-routes-http]
   - text: "All routes return ORJSONResponse and include user_api_key_auth as a dependency."
     proof: [interaction-routes-http]
-  - text: "The handlers are tested with tower's oneshot over this module's own Router and a fake release port; B8774 mounts them and proves the listed cases over HTTP."
+  - text: "The handlers are tested with tower's oneshot over this module's own Router and a fake release port; B10527 mounts them and proves the listed cases over HTTP."
     proof: [interaction-route-tests]
   - text: "Every x-litellm-* header LiteLLM sends on the listed cases is present with the same value unless the case lists it in headers_present."
     proof: [interaction-routes-http]
@@ -82,6 +82,7 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/google_endpoints/endpoints.py#L271-L276
 out_of_scope:
   - Interaction creation logic and request parameter handling; B3499 owns the acreate_interaction call entry point.
+  - "route_request, the router executors and base_process_llm_request's steps after the pre-call (during-call hook, success status, post-call and header hooks): B10527, which after this task moves the four calls onto the call steps and answers their headers and failures through the shared tail and handle_llm_api_exception."
   - Interaction retrieval logic and request parameter handling; B3495 owns the aget_interaction call entry point.
   - Interaction deletion and cancellation logic and request parameter handling; B3500 owns both adelete_interaction and acancel_interaction call entry points.
   - Streaming response assembly and logging; B252 and B2227 handle buffered chunk assembly and completion callbacks.

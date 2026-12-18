@@ -1,0 +1,202 @@
+id: B10513
+title: The realtime HTTP calls and the realtime websocket read their Azure and OpenAI names per call through LiveSecrets
+description: >-
+  LiteLLM's realtime calls read the Azure and OpenAI names through get_secret_str on every call. The HTTP calls
+  (client secrets, transcription sessions and WebRTC calls) pick the provider's realtime HTTP config in
+  _get_realtime_http_provider_config (realtime_api/main.py L105-L126): Azure's get_api_base takes `api_base or
+  litellm.api_base or get_secret_str("AZURE_API_BASE")` and its get_api_key `api_key or litellm.api_key or
+  get_secret_str("AZURE_API_KEY")`, both read there (azure/realtime/http_transformation.py L11-L15), and each URL
+  builder then reads `api_version or get_secret_str("AZURE_API_VERSION")` (L17-L41); OpenAI's config reads
+  OPENAI_API_BASE and OPENAI_API_KEY the same way, its key after litellm.api_key and litellm.openai_key
+  (openai/realtime/http_transformation.py L9-L13), and a provider with no HTTP config falls back to `litellm.api_key or
+  litellm.openai_key or get_secret_str("OPENAI_API_KEY")` (realtime_api/main.py L119-L123). The websocket's Azure
+  branch reads `dynamic_api_base or litellm_params.api_base or litellm.api_base or get_secret_str("AZURE_API_BASE")`
+  and `dynamic_api_key or litellm.api_key or litellm.openai_key or get_secret_str("AZURE_API_KEY")`, and never
+  AZURE_API_VERSION or AZURE_OPENAI_API_KEY (realtime_api/main.py L422-L427); its OpenAI branch reads OPENAI_API_KEY
+  after litellm.api_key and litellm.openai_key (L456-L458). get_secret asks the configured manager first when it is
+  consulted (access_mode read_only or read_and_write, hosted_keys unset or listing the name, secret_managers/main.py
+  L316-L395), so an AZURE_API_KEY held only in Vault, AWS Secrets Manager, CyberArk or a custom manager reaches
+  /v1/realtime/client_secrets, and a rotated one reaches the next call.
+
+
+  betterlite copies them from the resource_sdk_settings section at config load. betterlite-config
+  api/realtime_http_calls.rs `RealtimeHttpCallSettings::from_config` (L46-L54) reads azure_api_base, azure_api_key,
+  azure_api_version, openai_api_base and openai_api_key, and the server reads it once at mount for /v1/realtime/calls
+  (routes/realtime/transport.rs); betterlite-server api/realtime_secret_routes/state.rs `http_settings` (L42-L74) is a
+  second hand-written copy of the same reads for the client secret and transcription session routes; betterlite-core
+  api/realtime_http_calls/provider.rs (L105-L118) hands the values to OpenAiRealtimeSettings and AzureRealtimeSettings.
+  The websocket's settings (betterlite-config api/realtime_connect.rs L90-L117) copy azure_api_base, azure_api_key and
+  openai_api_key, which betterlite-core realtime_connect/branches.rs `azure_base_and_key` (L72-L89) and the OpenAI
+  branch read. This task reads them through B10470's LiveSecrets at the call; B10536 then deletes the section fields.
+  Paths without a crate are under crates/betterlite-core/src/api/. Add betterlite-secret-managers to betterlite-core's
+  dependencies when it lacks it (B10473 and B10479 add the same line; the crate depends only on betterlite-env and
+  betterlite-sigv4, so no cycle forms).
+
+
+  The realtime HTTP reads. RealtimeHttpCallSettings keeps only the litellm_settings values (api_base, api_key,
+  openai_key) and the timeout, and from_config is its one builder: realtime_secret_routes/state.rs calls it, and its
+  http_settings and non_empty_secret go. realtime_http_calls gains `secrets: &LiveSecrets` where its service is built,
+  and provider.rs answers a per-call map before the sync route step: for Azure, AZURE_API_BASE with secret_str when the
+  dynamic base, the call's api_base and litellm_settings api_base are unset or empty, then AZURE_API_KEY when the
+  dynamic key, the call's key and litellm_settings api_key are, then AZURE_API_VERSION when the call's api_version is;
+  for OpenAI, OPENAI_API_BASE and then OPENAI_API_KEY (after litellm_settings api_key and openai_key) under the same
+  rule; for a provider without an HTTP config, OPENAI_API_KEY after litellm_settings api_key and openai_key. The calls
+  route reads AZURE_API_KEY even though it discards the key, as arealtime_calls runs get_api_key (realtime_api/main.py
+  L283). OpenAiRealtimeSettings and AzureRealtimeSettings (betterlite-azure realtime/http_config.rs) keep their fields
+  and take the answers. The server passes `&state.shared.live_secrets` wherever it builds that service: today
+  routes/realtime and api/realtime_secret_routes. B10422 lands after this task and passes the same
+  handle from its app/inference/router_calls/realtime_executors.rs.
+
+
+  The websocket reads. RealtimeConnectionSettings (betterlite-config api/realtime_connect.rs) loses azure_api_base,
+  azure_api_key and openai_api_key; the realtime connect dispatch gains `secrets: &LiveSecrets` and, before the sync
+  branch builds its target, reads AZURE_API_BASE when the dynamic base, the call's generic api_base and
+  litellm_settings api_base are unset, then AZURE_API_KEY when the dynamic key, litellm_settings api_key and
+  openai_key are, for an azure or azure_ai model; and OPENAI_API_KEY after litellm_settings api_key and openai_key for
+  the OpenAI branch. The Python binding's realtime sessions (betterlite-python realtime_calls) and the oracle's
+  realtime helpers build one environment-only LiveSecrets over the environment they hold, which is what LiteLLM's SDK
+  reads with no manager. No server route mounts the websocket yet (B1125); the reads are ready for it. A
+  SecretLookupError fails the call with the error's text, which names the variable and never a value, as each
+  module's other internal failures do, never as an unset value.
+
+
+  The recording reader below is B10470's RecordingReader with live_with_reader (betterlite-secret-managers feature
+  testing as a dev-dependency of betterlite-core and betterlite-server; add the line where no earlier task did);
+  write no fake of your own. Tests. realtime_http_calls/tests/live_reads.rs (declared in realtime_http_calls/tests.rs),
+  names starting `live_`: an azure client secret with no base, key or version anywhere records AZURE_API_BASE,
+  AZURE_API_KEY, AZURE_API_VERSION in that order; litellm_settings api_key leaves AZURE_API_KEY unread and nothing
+  reads AZURE_OPENAI_API_KEY; the calls route records AZURE_API_KEY with a call key unset; an openai client secret
+  records OPENAI_API_BASE then OPENAI_API_KEY; a changed answer reaches the next call. realtime_connect/tests/live_reads.rs
+  (declared in realtime_connect/tests.rs), names starting `live_`: an azure websocket with nothing set records
+  AZURE_API_BASE then AZURE_API_KEY and no AZURE_API_VERSION, litellm_settings openai_key leaves AZURE_API_KEY unread,
+  and an openai websocket reads OPENAI_API_KEY through the reader. betterlite-server
+  api/realtime_secret_routes/tests/live_secrets.rs (declared in realtime_secret_routes/tests.rs), names starting
+  `live_`: an azure realtime deployment with api_base on the fixture, api_version set and no api_key, with hosted_keys
+  [AZURE_API_KEY], sends the reader's api-key on POST /v1/realtime/client_secrets, and a changed answer reaches the
+  next request.
+
+
+  HTTP case tools/oracle/cases/secret-managers/realtime/vault-held-azure-client-secret-key.yaml, a plain case
+  (top-level request, upstream and compare) with `native_feature_eligibility: true`, since LiteLLM's Vault manager
+  needs premium, modeled on api/realtime-secret-routes/secret-route-aliases.yaml: model_list azure-realtime with
+  model azure/gpt-realtime, api_base "{{upstream}}", api_version 2025-04-01-preview and no api_key; router_settings
+  num_retries 0; general_settings master_key, key_management_system hashicorp_vault and
+  key_management_settings.hosted_keys [AZURE_API_KEY]; env HCP_VAULT_ADDR "{{upstream}}" and HCP_VAULT_TOKEN
+  oracle-vault-token, with no AZURE_* name; the upstream answers the KV v2 read (/v1/secret/data/AZURE_API_KEY) with
+  {"data": {"data": {"key": "vault-azure-realtime-key"}}} and then {value: eph-one, expires_at: 1234}; POST
+  /v1/realtime/client_secrets with {"model": "azure-realtime"} compares content-type and the upstream api-key header,
+  ignoring /value as that case does.
+scope:
+  paths:
+    - Cargo.lock
+    - crates/betterlite-core/Cargo.toml
+    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-config/src/api/realtime_http_calls.rs
+    - crates/betterlite-config/src/api/realtime_http_calls/**
+    - crates/betterlite-config/src/api/realtime_connect.rs
+    - crates/betterlite-config/src/api/realtime_connect/**
+    - crates/betterlite-core/src/api/realtime_http_calls.rs
+    - crates/betterlite-core/src/api/realtime_http_calls/**
+    - crates/betterlite-core/src/api/realtime_connect/**
+    - crates/betterlite-core/src/api/realtime_connection_plan.rs
+    - crates/betterlite-core/src/api/realtime_connection_plan/**
+    - crates/betterlite-provider/src/api/realtime_websocket_session/tests.rs
+    - crates/betterlite-server/src/api/realtime_secret_routes/**
+    - crates/betterlite-server/src/routes/realtime.rs
+    - crates/betterlite-server/src/routes/realtime/**
+    - crates/betterlite-python/src/realtime_calls/**
+    - tools/oracle/src/sdk_http/realtime_http_calls/**
+    - tools/oracle/src/helpers/core_ops/realtime_connect_websocket.rs
+    - tools/oracle/src/helpers/core_ops/realtime_connect_websocket/**
+    - tools/oracle/src/helpers/core_ops/realtime_probe_websocket.rs
+    - tools/oracle/src/helpers/core_ops/realtime_probe_websocket/**
+    - tools/oracle/cases/secret-managers/realtime/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/realtime_api/main.py#L105-L126
+    why: The realtime HTTP calls resolve the base and key through the provider's HTTP config, or the OpenAI fallback for a provider with none.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/realtime/http_transformation.py#L11-L41
+    why: Azure's realtime HTTP base, key and per-URL AZURE_API_VERSION reads through get_secret_str.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/realtime/http_transformation.py#L9-L13
+    why: OpenAI's realtime HTTP base and key reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/realtime_api/main.py#L283-L283
+    why: arealtime_calls reads the key through get_api_key even though it uses the ephemeral key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/realtime_api/main.py#L422-L439
+    why: The websocket's Azure branch, AZURE_API_BASE and AZURE_API_KEY after litellm.openai_key, and no AZURE_API_VERSION read.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/realtime_api/main.py#L456-L458
+    why: The websocket's OpenAI key chain.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L316-L395
+    why: get_secret's manager branch, the hosted_keys allowlist and the access_mode gate.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/hashicorp_secret_manager.py#L120-L125
+    why: The Vault manager needs premium_user, so the HTTP case sets native_feature_eligibility.
+dod:
+  - text: >-
+      The realtime HTTP calls read AZURE_API_BASE, AZURE_API_KEY, AZURE_API_VERSION, OPENAI_API_BASE and OPENAI_API_KEY
+      per call through LiveSecrets in LiteLLM's order, from one settings builder, and the server's routes pass
+      Shared.live_secrets.
+    proof: [http-live-tests, server-live-tests, server-regression, oracle]
+  - text: The realtime websocket's Azure and OpenAI branches read their base and key per call through LiveSecrets.
+    proof: [connect-live-tests, core-regression, python-regression, oracle-regressions]
+  - text: Neither realtime settings struct copies an AZURE_* or OPENAI_* environment value at config load any more.
+    proof: [config-regression]
+checks:
+  optional: [mutants]
+  commands:
+    - id: http-live-tests
+      why: a realtime HTTP call still reads a section copy, or reads past a set value
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::realtime_http_calls::tests::live_reads::/)'
+    - id: connect-live-tests
+      why: the realtime websocket still reads the section's Azure or OpenAI copies
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::realtime_connect::tests::live_reads::/)'
+    - id: config-regression
+      why: a realtime settings struct still copies an environment value, or the trimmed structs broke a config test
+      run: >-
+        ! grep -qE 'azure_api_base|openai_api_key' crates/betterlite-config/src/api/realtime_http_calls.rs
+        && ! grep -qE 'azure_api_base|openai_api_key' crates/betterlite-config/src/api/realtime_connect.rs
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^api::realtime_http_calls::/) | test(/^api::realtime_connect::/)'
+    - id: core-regression
+      why: the live reads broke a realtime path
+      run: >-
+        grep -q 'LiveSecrets' crates/betterlite-core/src/api/realtime_http_calls/provider.rs
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::realtime_/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^api::realtime_websocket_session::/)'
+    - id: server-live-tests
+      why: a realtime secret route still sends the section's Azure key
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::realtime_secret_routes::tests::live_secrets::/)'
+    - id: server-regression
+      why: the one settings builder or the passed reader broke the realtime routes
+      run: >-
+        ! grep -q 'fn http_settings' crates/betterlite-server/src/api/realtime_secret_routes/state.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::realtime_secret_routes::/) | test(/^routes::realtime::/) | test(/^app::inference::router_calls::/)'
+    - id: oracle-regressions
+      why: a realtime helper or native lost its reader, so it stops matching LiteLLM
+      run: >-
+        grep -rq 'LiveSecrets' tools/oracle/src/helpers/core_ops/realtime_connect_websocket.rs tools/oracle/src/helpers/core_ops/realtime_connect_websocket
+        && cargo run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops -- tools/oracle/cases/websocket/realtime-connect tools/oracle/cases/websocket/realtime-probe
+        && cargo run --locked -p betterlite-oracle -- tools/oracle/cases/sdk-http/realtime-http-calls tools/oracle/cases/sdk-http/realtime-http-transport
+    - id: python-regression
+      why: a Python realtime session lost its reader
+      run: >-
+        grep -rq 'LiveSecrets' crates/betterlite-python/src/realtime_calls
+        && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^realtime_calls::/)'
+oracle_cases:
+  - tools/oracle/cases/secret-managers/realtime/vault-held-azure-client-secret-key.yaml
+  - tools/oracle/cases/api/realtime-secret-routes/secret-route-aliases.yaml
+  - tools/oracle/cases/sdk-http/realtime-http-transport/realtime-session-http.yaml
+deviations: []
+out_of_scope:
+  - "LiveSecrets, RecordingReader and Shared.live_secrets: B10470. Deleting the resource_sdk_settings AZURE_* fields once nothing reads them: B10536. The realtime routes on the router: B10422. Mounting the realtime websocket on the server: B1125."
+  - "The websocket Azure branch's get_azure_ad_token fallback (AZURE_AD_TOKEN through get_secret_str, then the Entra os.getenv names, azure/common_utils.py L329-L337), which betterlite-provider realtime_websocket_session/dispatch.rs reads from the session environment map: unowned, with B10472's get_azure_ad_token list."
+  - "The websocket and HTTP xAI reads (XAI_API_BASE, XAI_API_KEY through the xai_identity section) and the websocket Vertex reads (VERTEXAI_CREDENTIALS, VERTEXAI_PROJECT, VERTEXAI_LOCATION): unowned, with the xAI and Vertex section families (B10508, B10517)."
+  - "image_generation_call's Azure branch (images/main.py L300-L319): it reads its own image_generation_call section, no server route reaches it (the image route sends azure deployments through the OpenAI path in api/image_routes/generation.rs openai_image), and only the oracle natives call it; unowned, with the image route's Azure wiring."
+  - "B10422, B10433, B10481 and B10410 rewrite api/realtime_secret_routes and routes/realtime; none moves these reads, so merge with whichever lands first."
+pitfalls:
+  - "The websocket's Azure key chain has litellm.openai_key, not azure_key, and the HTTP config's has neither; the realtime HTTP config never reads AZURE_OPENAI_API_KEY."
+  - "The websocket reads no AZURE_API_VERSION, while every HTTP URL builder does; keep the version read on the HTTP side only."
+  - "arealtime_calls reads AZURE_API_KEY and discards it; the recorded reads must include it even though the request carries the ephemeral key."
+  - "state.rs's http_settings defaults the timeout from litellm_settings.request_timeout while from_config takes it as an argument; pass the same value when state.rs switches to from_config."
+  - "Both Vault managers cache a read body, so the case sees one KV read before the client secret call; check the child environment carries no AZURE_API_KEY."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

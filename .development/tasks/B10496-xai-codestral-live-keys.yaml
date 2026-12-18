@@ -148,9 +148,9 @@ deviations: []
 out_of_scope:
   - "The credential stage, prepare_with_secrets' call into it and provider/credentials.rs: B10493. LiveSecrets, secret_text and RecordingReader: B10470. Loading the xAI account into SubscriptionRuntime and the xai arms of target.rs's models and oauth_target: B10282."
   - "get_llm_provider's XAI_* and CODESTRAL_* reads for router attempts: B10460 and B10471."
-  - "The mistral arm of target.rs (MISTRAL_AZURE_API_BASE, MISTRAL_AZURE_API_KEY and MISTRAL_API_KEY through mistral_credentials' shared resources reader, mistral/chat/transformation.py L209-L225) and body.rs's mistral_options_section read over the same startup map: unowned."
+  - "The mistral arm of target.rs (MISTRAL_AZURE_API_BASE, MISTRAL_AZURE_API_KEY and MISTRAL_API_KEY through mistral_credentials' shared resources reader, mistral/chat/transformation.py L209-L225) : B10508. body.rs's mistral_options_section read is DEFAULT_MAX_RECURSE_DEPTH, which LiteLLM reads with os.getenv at import (constants.py L85), so the startup read stays."
   - "The xAI OAuth names (XAI_OAUTH_TOKEN_DIR, XAI_OAUTH_AUTH_FILE, XAI_OAUTH_API_BASE) read once per XAIOAuthAuthenticator: they stay on xai_oauth_settings with B10282's account."
-  - "The Grok transcription's XAI_API_KEY and XAI_API_BASE (xai_mistral/audio.rs, reached through api/audio_routes/production.rs, which B10429 rewrites), the realtime and file paths reached only from the Python binding, and the Python batch sessions over their own environment: unowned."
+  - "The Grok transcription's XAI_API_KEY and XAI_API_BASE (xai_mistral/audio.rs, reached through api/audio_routes/production.rs, which B10429 rewrites): B10508. The realtime and file paths reached only from the Python binding, and the Python batch sessions over their own environment: unowned."
 pitfalls:
   - "LiteLLM's HashicorpSecretManager refuses a proxy without premium_user (hashicorp_secret_manager.py L122-L124), so the Vault case sets `native_feature_eligibility: true`."
   - "CODESTRAL_API_BASE and the FIM CODESTRAL_API_KEY are get_secret reads, where \"true\" is a bool; XAI_API_KEY, XAI_API_BASE and the chat CODESTRAL_API_KEY are get_secret_str reads."

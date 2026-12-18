@@ -21,7 +21,9 @@ description: >-
   router_calls.rs's executor list next to B10419's text_executors. Each reads the GenericRequest arguments (the picked
   deployment's litellm_params already merged, `model` the deployment's model), finds the ChatDeployment with B9946's
   resolution, and runs the code the route runs after its pick today (api/image_routes/generation.rs, edit.rs and
-  edit_outbound.rs), moved into functions the executor and the route's direct branch both call, never a copy. Each
+  edit_outbound.rs), moved into functions the executor and the route's direct branch both call, never a copy. After B10532
+  and B10534 that code is B998's image_generation over the route's RouteImageOperations and B999's image_edit over its
+  RouteEditProviders, so the executors call those, never the old OpenAI-only sends. Each
   answers GenericOutcome::Json with `_hidden_params` (model_id, api_base, additional_headers and `_response_ms`, the
   provider call's own time) and, before it answers, runs B10435's AttemptMetadata (app/inference/attempt_metadata.rs)
   on that map with the merged arguments, aimage_generation or aimage_edit, the provider call's start and end and the

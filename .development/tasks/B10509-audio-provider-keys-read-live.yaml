@@ -1,0 +1,247 @@
+id: B10509
+title: ElevenLabs, Deepgram and Soniox audio calls and Polly's region read their names per call through LiveSecrets, and the hosted_vllm and Riva leaves stop re-reading the startup map
+description: >-
+  LiteLLM's audio provider configs read their key and base through get_secret_str on every call, after the call's own
+  values. ElevenLabs speech: validate_environment takes `api_key or litellm.api_key or litellm.openai_key or
+  get_secret_str("ELEVENLABS_API_KEY")` (elevenlabs/text_to_speech/transformation.py L166-L185) and get_complete_url
+  `api_base or get_secret_str("ELEVENLABS_API_BASE") or TTS_BASE_URL` (L291-L301), in that order
+  (llm_http_handler.py text_to_speech_handler L11869-L11881). ElevenLabs transcription reads `api_key or
+  get_secret_str("ELEVENLABS_API_KEY")` (elevenlabs/audio_transcription/transformation.py L169-L185) and, only when
+  api_base is None, ELEVENLABS_API_BASE (L151-L165); Deepgram does the same with DEEPGRAM_API_KEY (deepgram/
+  audio_transcription/transformation.py L232-L245) and DEEPGRAM_API_BASE (L166-L180); the transcription handler reads
+  the key before the base (llm_http_handler.py L1544-L1590). Soniox's handler reads `api_key or
+  get_secret_str("SONIOX_API_KEY")` and then `api_base or get_secret_str("SONIOX_API_BASE")` (soniox/common_utils.py
+  L57-L72, handler.py L173-L199); get_llm_provider has already read SONIOX_API_BASE, defaulting it, and then
+  SONIOX_API_KEY (get_llm_provider_logic.py L655-L657), so the handler's key read runs only when that found none and
+  its base read never runs on a call that went through get_llm_provider. hosted_vllm and NVIDIA Riva read their names
+  only in get_llm_provider: HOSTED_VLLM_API_BASE and HOSTED_VLLM_API_KEY or "fake-api-key"
+  (hosted_vllm/chat/transformation.py L107-L113), and NVIDIA_RIVA_API_BASE, then NVIDIA_RIVA_API_KEY or
+  NVIDIA_NIM_API_KEY (get_llm_provider_logic.py L648-L654); their handlers read none. Polly takes kwargs aws_region_name, then
+  optional_params aws_region_name, and only when both are absent reads get_secret("AWS_REGION_NAME") and
+  get_secret("AWS_REGION"), keeping each only when it is a str, with AWS_REGION winning and us-west-2 last
+  (aws_polly/text_to_speech/transformation.py L97-L100, L134-L139; bedrock/base_aws_llm.py L845-L872). get_secret asks
+  the configured manager first when it is consulted (access_mode read_only or read_and_write, hosted_keys unset or
+  listing the name, secret_managers/main.py L316-L395) and the live os.environ otherwise, so an ELEVENLABS_API_KEY
+  held only in Vault, AWS Secrets Manager, CyberArk or a custom manager reaches /v1/audio/speech, and a rotated one
+  reaches the next call.
+
+
+  betterlite reads every one of these names from the startup map. The server's audio routes build
+  `SpeechProviderSettings::load(&routing.environment)` per request (betterlite-server
+  api/audio_routes/production/speech.rs and production/transcription.rs, wherever B10429 leaves those bodies), which
+  reads ELEVENLABS_*, DEEPGRAM_*, SONIOX_* and HOSTED_VLLM_* eagerly from Shared.environment plus the config's
+  environment_variables; ProviderSpeechOperations hands the same map to Polly's region (betterlite-core
+  api/speech_providers/operations/polly.rs), and ServerTranscription hands it to Soniox's PipelineCall and to
+  Config::riva_dispatch_settings, which re-read the hosted_vllm and Riva names LiteLLM reads only in get_llm_provider. No
+  manager is asked. This task reads them through B10470's LiveSecrets
+  (`state.shared.live_secrets`) at the call, in LiteLLM's order and only where LiteLLM's chain reaches them. Paths
+  without a crate are under crates/betterlite-core/src/api/. Add betterlite-secret-managers to betterlite-core's dependencies when it lacks it (B10473 and B10479 add the same line; the crate depends only on betterlite-env and betterlite-sigv4, so no cycle forms).
+
+
+  One pre-read, the existing readers unchanged. Add speech_providers/live_reads.rs (declare `pub mod live_reads;` in
+  speech_providers.rs) with `pub enum AudioProvider { ElevenLabsSpeech, ElevenLabsTranscription, Deepgram, Soniox,
+  AwsPolly }`, `pub struct CallValues<'call> { api_key: Option<&'call SecretString>, api_base:
+  Option<&'call str>, settings_keys: [Option<&'call SecretString>; 2], explicit_region: bool }` (pub fields) and `pub
+  async fn provider_answers(provider: AudioProvider, call: &CallValues<'_>, secrets: &LiveSecrets) ->
+  Result<BTreeMap<String, String>, SecretLookupError>`. It answers a map holding only the names this call read, each
+  under its own name, and one exhaustive match picks the reads: ElevenLabsSpeech reads ELEVENLABS_API_KEY with
+  secret_str when api_key and both settings_keys (the speech_call section's litellm_settings api_key and openai_key)
+  are unset or empty, then ELEVENLABS_API_BASE when api_base is unset or empty; ElevenLabsTranscription and Deepgram
+  read their key name when api_key is unset or empty and then their base name when api_base is None; Soniox reads
+  SONIOX_API_KEY and then SONIOX_API_BASE under the same rule, the handler's order; AwsPolly
+  reads nothing when explicit_region is true and otherwise AWS_REGION_NAME and then AWS_REGION, both, through B10470's
+  `LiveSecrets::secret_if_text`, which keeps a text answer as written (an empty one included, so it still fails region
+  validation as LiteLLM's does) and answers None for a bool. Take the names from the constants the readers already
+  declare (betterlite-config providers/elevenlabs.rs and providers/soniox.rs API_KEY_VAR and API_BASE_VAR,
+  deepgram/transcription/request.rs API_KEY_VARIABLE and API_BASE_VARIABLE): make them pub where they are private and
+  never write a second literal. The sync readers keep
+  their shape and read the answers map through EnvironmentLookup: SpeechProviderSettings::load,
+  GeneralSettings::soniox_record_settings inside soniox/prepare.rs and Polly's RegionEnvironment. A name this call did not read is absent, which is right, because LiteLLM's chain stopped before
+  it.
+
+
+  Polly's explicit region. polly/speech/region.rs's dispatch_region decides today whether the environment is asked.
+  Split the test into `pub fn explicit_region(kwargs_region: Option<&str>, optional_region: Option<&str>) ->
+  Option<&str>` (a non-empty kwargs region, else a present optional region) and let dispatch_region use it, so
+  operations/polly.rs computes explicit_region from the same two fields before the pre-read and the rule lives once.
+
+
+  The callers. ProviderSpeechOperations (speech_providers/operations.rs) loses `providers` and `environment` and gains
+  `pub secrets: &'deps LiveSecrets`; execute awaits provider_answers for "elevenlabs" (ElevenLabsSpeech, with the
+  operation's explicit key from litellm_params, settings.api_key and settings.openai_key) and "aws_polly" (AwsPolly)
+  and builds SpeechProviderSettings, or Polly's environment, over the answer. elevenlabs::request and
+  polly::request take the answers map where they took the settings and the environment. In betterlite-server,
+  ServerTranscription loses `providers` and reads per target: http::native awaits ElevenLabsTranscription or
+  Deepgram with the input's api_key and api_base, and soniox.rs awaits Soniox and hands PipelineCall the answers
+  map as its environment. http::openai builds HostedVllmTranscription over `resolved_api_key(None, &empty)` and riva.rs
+  hands riva_dispatch_settings an empty map, so both leaves use only the call's key and base, which get_llm_provider
+  filled: at startup today and per attempt once B10508 lands. That matches LiteLLM, whose handlers read neither. production/speech.rs sets `secrets: &state.shared.live_secrets` on ProviderSpeechOperations. A
+  SecretLookupError becomes SpeechCallError::Internal with the error's text on the speech side, and
+  DispatchFailure::Provider with status None on the transcription side, never an unset value. The error text names
+  the variable and never a value. Watsonx's transcription keeps routing.environment (B10512).
+
+
+  Tests. The recording reader below is B10470's RecordingReader with live_with_reader (betterlite-secret-managers
+  feature testing as a dev-dependency of betterlite-core and betterlite-server; add the line where no earlier task
+  did); write no fake of your own. speech_providers/tests/live_reads.rs (declared in speech_providers/tests.rs), names
+  starting `live_`: with hosted_keys unset and every answer None, ElevenLabsSpeech with no keys records
+  ELEVENLABS_API_KEY then ELEVENLABS_API_BASE; a settings openai_key leaves ELEVENLABS_API_KEY unread; a call
+  api_base leaves the base unread; Deepgram records DEEPGRAM_API_KEY then DEEPGRAM_API_BASE, and an empty call base
+  (Some("")) leaves DEEPGRAM_API_BASE unread; Soniox records the key before the base; AwsPolly
+  with explicit_region records nothing, and without it records AWS_REGION_NAME and AWS_REGION, keeps an empty text
+  and drops a "true" answer the reader gives as a bool; with hosted_keys [ELEVENLABS_API_KEY] the key comes from the
+  reader and the base from the live map; a changed answer reaches the next call. One test drives
+  ProviderSpeechOperations over the existing fake transport: an elevenlabs speech with no key sends the reader's
+  xi-api-key, and an aws_polly speech whose region only the reader answers signs for that region (the credential
+  scope in the Authorization header names it). betterlite-server api/audio_routes/tests/provider_reads.rs (declared
+  in audio_routes/tests.rs), names starting `provider_reads_`, built the way
+  production/transcription/speech_providers/tests/dispatch.rs drives ProductionCalls over a TcpListener upstream, with
+  a Shared whose live_secrets comes from live_with_reader: an elevenlabs speech deployment with no api_key and
+  hosted_keys [ELEVENLABS_API_KEY] sends the reader's xi-api-key on POST /v1/audio/speech while the live map holds
+  another; a changed answer reaches the next request; a deepgram transcription with no api_key and hosted_keys
+  [DEEPGRAM_API_KEY] sends `Token` with the reader's value on POST /v1/audio/transcriptions; with hosted_keys
+  [SONIOX_API_KEY] a soniox deployment whose row names no key sends the reader's key on the upload request. The existing speech_providers, soniox, riva and polly tests that set these names in a map keep passing through a
+  LiveSecrets over SecretLookup::environment_only() and that map.
+
+
+  HTTP cases, plain cases (top-level request, upstream and compare) with `native_feature_eligibility: true`, since
+  LiteLLM's Vault manager needs premium, in tools/oracle/cases/secret-managers/speech-providers/:
+  vault-held-elevenlabs-speech-key.yaml, modeled on providers/speech/elevenlabs-speech-aliases.yaml: model_list voice
+  with model elevenlabs/eleven_multilingual_v2, api_base "{{upstream}}" and no api_key; router_settings num_retries 0;
+  general_settings master_key, key_management_system hashicorp_vault and key_management_settings.hosted_keys
+  [ELEVENLABS_API_KEY]; env HCP_VAULT_ADDR "{{upstream}}" and HCP_VAULT_TOKEN oracle-vault-token, with no
+  ELEVENLABS_API_KEY; the upstream answers the KV v2 read (/v1/secret/data/ELEVENLABS_API_KEY) with {"data": {"data":
+  {"key": "vault-elevenlabs-key"}}} and then audio/mpeg bytes; POST /v1/audio/speech with {model: voice, input: hello,
+  voice: Rachel} compares content-type, the whole body and the upstream xi-api-key header.
+  vault-held-deepgram-transcription-key.yaml beside it, modeled on providers/speech/deepgram-transcription-aliases.yaml:
+  a deepgram/nova-2 deployment with api_base "{{upstream}}" and no api_key, hosted_keys [DEEPGRAM_API_KEY], the KV
+  answer "vault-deepgram-key" and then the Deepgram reply that case uses; POST /v1/audio/transcriptions as a multipart
+  body (model, response_format json, an audio/wav file part) compares content-type and the upstream authorization
+  header, "Token vault-deepgram-key" on both sides.
+scope:
+  paths:
+    - Cargo.lock
+    - crates/betterlite-core/Cargo.toml
+    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-core/src/api/speech_providers.rs
+    - crates/betterlite-core/src/api/speech_providers/live_reads.rs
+    - crates/betterlite-core/src/api/speech_providers/live_reads/**
+    - crates/betterlite-core/src/api/speech_providers/operations.rs
+    - crates/betterlite-core/src/api/speech_providers/operations/**
+    - crates/betterlite-core/src/api/speech_providers/settings.rs
+    - crates/betterlite-core/src/api/speech_providers/tests.rs
+    - crates/betterlite-core/src/api/speech_providers/tests/**
+    - crates/betterlite-core/src/api/polly/speech/region.rs
+    - crates/betterlite-core/src/api/polly/speech/request.rs
+    - crates/betterlite-core/src/api/deepgram/transcription/request.rs
+    - crates/betterlite-config/src/providers/elevenlabs.rs
+    - crates/betterlite-config/src/providers/soniox.rs
+    - crates/betterlite-server/src/api/audio_routes/production.rs
+    - crates/betterlite-server/src/api/audio_routes/production/**
+    - crates/betterlite-server/src/api/audio_routes/tests.rs
+    - crates/betterlite-server/src/api/audio_routes/tests/provider_reads.rs
+    - tools/oracle/cases/secret-managers/speech-providers/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/elevenlabs/text_to_speech/transformation.py#L166-L185
+    why: ElevenLabs speech's key chain, with the litellm_settings api_key and openai_key tiers before ELEVENLABS_API_KEY.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/elevenlabs/text_to_speech/transformation.py#L291-L301
+    why: ElevenLabs speech's base, read only when the call's base is empty.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L11869-L11881
+    why: text_to_speech_handler runs validate_environment before get_complete_url, so the key is read before the base.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/elevenlabs/audio_transcription/transformation.py#L151-L185
+    why: ElevenLabs transcription's base read only when api_base is None, and its key chain.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/deepgram/audio_transcription/transformation.py#L166-L180
+    why: Deepgram's base read only when api_base is None.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/deepgram/audio_transcription/transformation.py#L232-L245
+    why: Deepgram's key chain.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L1544-L1590
+    why: The transcription handler reads the key (validate_environment) before the base (get_complete_url).
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L655-L657
+    why: get_llm_provider reads SONIOX_API_BASE, defaulting it, and then SONIOX_API_KEY before the Soniox handler runs.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/soniox/common_utils.py#L57-L72
+    why: Soniox's key and base resolvers through get_secret_str.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/soniox/audio_transcription/handler.py#L173-L199
+    why: Soniox's handler validates the key before it resolves the base.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/hosted_vllm/chat/transformation.py#L107-L113
+    why: hosted_vllm's names are read only in get_llm_provider, with the fake-api-key default, so its handler reads none.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L648-L654
+    why: NVIDIA Riva's names are read only in get_llm_provider; its gRPC handler reads none.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/aws_polly/text_to_speech/transformation.py#L97-L139
+    why: Polly reads the environment only when neither kwargs nor optional_params name a region.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L845-L872
+    why: The non-LLM region reader, AWS_REGION_NAME and AWS_REGION through get_secret, each kept only when it is a str.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L316-L395
+    why: get_secret's manager branch, the hosted_keys allowlist and the access_mode gate.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/hashicorp_secret_manager.py#L120-L125
+    why: The Vault manager needs premium_user, so the HTTP cases set native_feature_eligibility.
+dod:
+  - text: >-
+      provider_answers reads each audio provider's names through LiveSecrets in LiteLLM's order, only where the
+      chain reaches them, and Polly's region names only when no region was given.
+    proof: [live-reads-tests, core-regression]
+  - text: >-
+      The ElevenLabs, Polly, Deepgram and Soniox calls on the server read through Shared.live_secrets, so a
+      manager-held key reaches the provider and a changed answer reaches the next request, and the hosted_vllm and
+      Riva leaves read no name of their own.
+    proof: [server-reads-tests, server-regression, oracle]
+  - text: >-
+      The names come from one constant each, and the existing loaders and helper adapters still answer as before.
+    proof: [config-regression, helper-replays]
+checks:
+  optional: [mutants]
+  commands:
+    - id: live-reads-tests
+      why: an audio provider still reads the startup map, reads past a set tier, or reads out of LiteLLM's order
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::speech_providers::tests::live_reads::/)'
+    - id: core-regression
+      why: the pre-read broke the speech providers, Polly, Deepgram, ElevenLabs or Soniox
+      run: >-
+        grep -q 'pub async fn provider_answers' crates/betterlite-core/src/api/speech_providers/live_reads.rs
+        && ! grep -q 'environment: &' crates/betterlite-core/src/api/speech_providers/operations.rs
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::speech_providers::/) | test(/^api::polly::/) | test(/^api::deepgram::/) | test(/^api::elevenlabs::/) | test(/^api::soniox::/)'
+    - id: server-reads-tests
+      why: an audio route still builds its provider settings over the startup map
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::audio_routes::tests::provider_reads::/)'
+    - id: server-regression
+      why: the per-target reads broke the audio routes
+      run: >-
+        ! grep -rq 'SpeechProviderSettings::load(&routing' crates/betterlite-server/src/api/audio_routes
+        && ! grep -q 'riva_dispatch_settings(server.environment' crates/betterlite-server/src/api/audio_routes/production/transcription/riva.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::audio_routes::/)'
+    - id: config-regression
+      why: a constant moved and a provider loader now answers something else
+      run: grep -q 'pub const API_KEY_VAR' crates/betterlite-config/src/providers/elevenlabs.rs && grep -q 'pub const API_KEY_VAR' crates/betterlite-config/src/providers/soniox.rs && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^providers::elevenlabs::/) | test(/^providers::soniox::/)'
+    - id: helper-replays
+      why: a helper adapter lost the environment its cases seed
+      run: >-
+        test -f crates/betterlite-core/src/api/speech_providers/live_reads.rs
+        && cargo run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops -- tools/oracle/cases/helpers/elevenlabs-speech tools/oracle/cases/helpers/elevenlabs-transcription tools/oracle/cases/helpers/deepgram-transcription tools/oracle/cases/helpers/soniox-prepare tools/oracle/cases/helpers/soniox-records tools/oracle/cases/helpers/riva-call tools/oracle/cases/helpers/polly-speech
+oracle_cases:
+  - tools/oracle/cases/secret-managers/speech-providers/vault-held-elevenlabs-speech-key.yaml
+  - tools/oracle/cases/secret-managers/speech-providers/vault-held-deepgram-transcription-key.yaml
+  - tools/oracle/cases/providers/speech/elevenlabs-speech-aliases.yaml
+  - tools/oracle/cases/providers/speech/elevenlabs-transcription-aliases.yaml
+  - tools/oracle/cases/providers/speech/deepgram-transcription-aliases.yaml
+  - tools/oracle/cases/providers/speech/soniox-transcription-aliases.yaml
+  - tools/oracle/cases/providers/speech/polly-speech-aliases.yaml
+deviations: []
+out_of_scope:
+  - "LiveSecrets, secret_if_text, RecordingReader, live_with_reader and Shared.live_secrets: B10470. The audio routes on the router and the move of their provider calls: B10429. speech_call's and transcription_call's OpenAI and Azure reads: B10502."
+  - "get_llm_provider's reads that fill a deployment at startup (SONIOX_*, HOSTED_VLLM_*, NVIDIA_RIVA_*, MISTRAL_*, XAI_* and the OpenAI defaults), which win over this task's reads because the deployment's key and base reach the call first: B10508 resolves the audio attempts per call over B10471's step."
+  - "Watsonx transcription's WATSONX names: B10512."
+  - "MiniMax speech (betterlite-provider regional_host_dispatch/speech.rs `minimax`): no production caller, the audio route answers 400 for minimax; unowned until a task wires it. RunwayML speech: B046 composes it and reads RUNWAYML_API_SECRET, RUNWAYML_API_KEY and RUNWAYML_API_BASE there. Azure AVA speech: config_source answers None and the route answers 400; unowned."
+  - "The Voxtral speech and transcription and the Grok transcription in betterlite-provider xai_mistral/audio.rs, which fall back to the mistral_resources and xai_identity sections' load-time copies: B10508."
+  - "B10410 and B10450 touch api/audio_routes/production, and B10502 adds audio_routes/tests/live_secrets.rs beside this task's file; none moves these reads, so merge with whichever lands first."
+pitfalls:
+  - "ElevenLabs speech's key chain has the litellm_settings api_key and openai_key tiers before ELEVENLABS_API_KEY, while its transcription chain has none; pass the settings keys only for ElevenLabsSpeech."
+  - "ElevenLabs and Deepgram transcription read their base only when api_base is None, so Some(\"\") reads nothing, while ElevenLabs speech uses `or` and reads it for an empty base too."
+  - "Polly keeps an empty AWS_REGION_NAME as written and fails validation on it, as LiteLLM's isinstance(str) check lets \"\" through; don't run the region names through secret_str, which would drop it."
+  - "AWS_REGION is read even when AWS_REGION_NAME answered, and it wins; read both before deciding."
+  - "Startup deployments carry get_llm_provider's Soniox base and key, so a server test for Soniox must use a row with no api_key and a startup map without SONIOX_API_KEY, or the reader is never reached."
+  - "The case's child environment starts from the harness's own; check it carries no ELEVENLABS_API_KEY or DEEPGRAM_API_KEY, or the comparison passes on the environment value."
+  - "Both Vault managers cache a read body, so each case sees exactly one KV read, ordered before the provider call."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
