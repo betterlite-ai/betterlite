@@ -179,7 +179,7 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - "LiveSecrets, secret_text, Shared.live_secrets and RecordingReader: B10470. read_failure: B10493. The /v1/messages gateway's Anthropic reads and anthropic_settings: B10473. The batch handler's Anthropic chain: B10479. The /anthropic pass-through route: B10393."
-  - "The shadow eval judge's AnthropicSettings (routes/shadow_eval_lifecycle.rs), the provider token counters (utility_routes/provider_counter.rs) and the Python binding's messages and skill sessions, which still read anthropic_credentials at load or over their own environment: unowned, reported to the architect."
+  - "The Python binding's messages and skill sessions: B10529. The provider token counters (utility_routes/provider_counter.rs): Anthropic and OpenAI are os.getenv reads, Bedrock is B10516's. The shadow eval judge's AnthropicSettings (routes/shadow_eval_lifecycle.rs), still read from anthropic_credentials at load: unowned, reported to the architect."
   - "Moving LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS: an os.getenv read (anthropic_beta_headers_manager.py L137), never the manager."
   - "The AWS region and SigV4 credential names the Claude platform signs with: the bedrock credential sections, unowned."
 pitfalls:

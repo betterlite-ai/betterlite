@@ -126,7 +126,7 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - "The user router, its refusals, UserRouterSource and the core port: B10467. Search and create with user_config: B10458. The router port for search and create and their executors: B8636."
-  - "Retrieve, list and delete: no body, so no user_config, and with an empty model LiteLLM's router calls the SDK directly, which the direct branch already does. When general_settings.completion_model or a launch --model fills the model (common_request_processing.py L2076-L2082), LiteLLM picks that deployment for them too; betterlite does not, and nothing owns that yet."
+  - "Retrieve, list and delete: no body, so no user_config, and with an empty model LiteLLM's router calls the SDK directly, which the direct branch already does. When general_settings.completion_model or a launch --model fills the model (common_request_processing.py L2076-L2082), LiteLLM picks that deployment for them too; B10523 routes them through the router after this task."
   - "The vector store file routes: B10485, B10486 and B10487."
 pitfalls:
   - "B1068 refuses api_base, base_url, extra_headers and mock_response in the update body before the pre-call (validate_destination); keep that check ahead of every branch."

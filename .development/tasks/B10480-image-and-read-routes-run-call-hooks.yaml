@@ -1,5 +1,5 @@
 id: B10480
-title: Image generation, image edits and the Responses reads by id run the proxy's post-call, header and status hooks, and the edit and input_items reads run the during-call hook
+title: Image generation, image edits and the Responses reads by id run the proxy's post-call, header and status hooks, and the edit and the reads run the during-call hook
 description: >-
   LiteLLM's image generation handler (image_endpoints/endpoints.py L67-L225) runs the proxy steps itself after its
   call: it spawns update_request_status(call id, "success") (L160), hands the response to post_call_success_hook,
@@ -46,8 +46,10 @@ description: >-
   Responses reads (api/responses_read_routes and its children). ResponsesReadState::from_server keeps
   `state.shared.proxy_logging`. In the provider flow, before the call, set the request state's
   deferred.defer_async_logging from has_post_call_guardrails (proxy_logging/deferred_stream.rs) over ProxyLogging's
-  callbacks, since a read never streams. input_items runs B8803's during-call step with CallType::AlistInputItems
-  beside the call. GET, DELETE and cancel run no during-call hook (see the deviation). After the call, run B8803's
+  callbacks, since a read never streams. input_items runs B8803's during-call step with HookCallType::Known(CallType::AlistInputItems)
+  beside the call, and GET, DELETE and cancel run it with HookCallType::Unlisted and their route type names
+  (aget_responses, adelete_responses, acancel_responses; B10530), as LiteLLM passes them; a unified during-call
+  guardrail skips an Unlisted name (B10530's deviation row) where LiteLLM's raises. After the call, run B8803's
   success steps with the read's data and key: the spawned status, post_call_success_hook on the answer's JSON (the
   ResponsesAPIResponse, the delete result or the item page) before the route's model override and id encryption,
   whose answer is the body the route then overrides and encrypts, and the headers hook's headers over the custom
@@ -66,8 +68,8 @@ description: >-
   reaches the failure hook once; an edit records one during-call hook with aimage_edit; an edit whose during-call hook
   fails answers that failure although the upstream answered 200; an edit whose post-call hook fails reaches the
   failure hook once. api::responses_read_routes tests named `read_hooks_`: a GET answers the post-call hook's body
-  with the route's id encryption still applied, carries the headers hook's header, records one Success status and no
-  during-call hook; an input_items read records one during-call hook with alist_input_items and a during-call failure
+  with the route's id encryption still applied, carries the headers hook's header, records one Success status and one
+  during-call hook with Unlisted("aget_responses"); an input_items read records one during-call hook with alist_input_items and a during-call failure
   answers its error; with a post_call guardrail registered a GET reaches a recording success logger only after the
   post-call hook, and never when that hook fails; a polling id runs no hook.
 
@@ -92,7 +94,6 @@ scope:
   - crates/betterlite-server/src/api/responses_read_routes/**
   - crates/betterlite-server/src/routes/chat/call_hooks.rs
   - crates/betterlite-server/src/routes/chat/call_hooks/**
-  - docs/deviations/B10480.yaml
   - tools/oracle/cases/guardrails/unified-lifecycle/responses-read-post-call-block.yaml
   lint_tables: false
 references:
@@ -106,10 +107,6 @@ references:
   why: The deferral flag and the during-call hook started beside the call.
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2859-L2968
   why: The post-call hook, the deferred log's flush or drop, the custom headers and the headers hook.
-- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L270-L272
-  why: CallTypes(call_type) raises for aget_responses, adelete_responses and acancel_responses, since no CallTypes value names them.
-- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L221-L225
-  why: The unified pre-call hook catches the same ValueError and skips an unmapped call type.
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3494-L3592
   why: post_call_success_hook runs the guardrail callbacks before the other callbacks, ResponsesIDSecurity's encryption among them.
 dod:
@@ -123,14 +120,9 @@ dod:
   proof: [image-hook-tests]
 - text: >-
     The Responses reads run the success status, the post-call hook before the route's encryption and the headers
-    hook, input_items runs the during-call hook, and a read's success log waits for the post-call hook when post-call
+    hook, every read runs the during-call hook (GET, DELETE and cancel with their Unlisted route type names), and a read's success log waits for the post-call hook when post-call
     guardrails are active.
   proof: [read-hook-tests, oracle]
-- text: >-
-    docs/deviations/B10480.yaml has one row: GET, DELETE and cancel by id run no during-call hook, where LiteLLM
-    passes route types that are no CallTypes value and its unified guardrails fail the read, linking the
-    unified_guardrail.py reference.
-  proof: [deviation-row]
 - text: The image, read, handler hook and the chat, completions and embeddings call hook tests still pass.
   proof: [regressions]
 checks:
@@ -150,9 +142,6 @@ checks:
   - id: no-passthrough
     why: The image routes still install PassthroughHooks in production.
     run: test -z "$(grep -n 'PassthroughHooks' crates/betterlite-server/src/routes/image.rs)"
-  - id: deviation-row
-    why: The deviation row for the skipped during-call hook is missing or links nothing.
-    run: grep -q 'unified_guardrail.py#L270-L272' docs/deviations/B10480.yaml
   - id: regressions
     why: The port's new arguments, the during-call step or the read hooks broke an existing image, read, handler hook, or chat, completions or embeddings call hook test.
     run: >-
@@ -160,20 +149,9 @@ checks:
       && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::image_routes::/) | test(/^api::responses_read_routes::/) | test(/^app::inference::handler_hooks::/) | test(/^routes::chat::call_hooks::/) | test(/^routes::chat::tests::call_hooks::/) | test(/^routes::completions::tests::call_hooks::/) | test(/^routes::embeddings::tests::call_hooks::/)'
 oracle_cases:
 - tools/oracle/cases/guardrails/unified-lifecycle/responses-read-post-call-block.yaml
-deviations:
-- what: >-
-    GET, DELETE and cancel by id run no during-call hook. LiteLLM passes their route types aget_responses,
-    adelete_responses and acancel_responses to during_call_hook as plain strings: a unified during-call guardrail
-    raises ValueError on CallTypes(call_type) and fails the read (read from the source at the pin, not run), and a
-    native during-call guardrail or a callback that overrides async_moderation_hook gets the string. betterlite runs
-    neither on these three reads.
-  why: >-
-    No CallTypes value names these route types, and betterlite's CallType mirrors CallTypes, so no hook can be handed
-    one without widening a type that config and spend fields parse. LiteLLM's own unified pre-call hook treats the same
-    unmapped call type as nothing to check (unified_guardrail.py L221-L225). input_items has a CallTypes value and
-    keeps its hook. The architect decides whether CallType gains the three values instead.
-  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L270-L272
+deviations: []
 out_of_scope:
+- "HookCallType and the unified guardrail's skip of an Unlisted name: B10530."
 - "HandlerHooks and its audio impl: B10481; its moderation and rerank impls: B10504. The shared call hook sequence: B8803. The failure exit and its route step: B10353."
 - "The reads' and the edit's logging exits and the edit's deferral flag: B10449. Image generation's own per-call log: B10450."
 - "The Responses create route's call hooks: B10356. The image and read routes' pre-call step: B8804."
@@ -183,7 +161,7 @@ pitfalls:
 - "The edit's failures already run the failure hook inside B10353's route step; calling ImageHooks' failure as well runs it twice."
 - "Run the reads' post-call hook on the provider's answer before the route's override_response_model and policy.encrypt, so a guardrail sees the provider's id as LiteLLM's guardrail callbacks do."
 - "Polling ids for GET, DELETE and cancel return before base_process_llm_request in LiteLLM; never run a hook or set the flag for them."
-- "CallType has AlistInputItems but no value for the other three read route types; do not add CallType variants, since CallType mirrors LiteLLM's CallTypes."
+- "CallType has AlistInputItems but no value for the other three read route types; pass them as HookCallType::Unlisted (B10530) and add no CallType variants, since CallType mirrors LiteLLM's CallTypes."
 review_level: standard
 budget:
   max_changed_lines: 1500
