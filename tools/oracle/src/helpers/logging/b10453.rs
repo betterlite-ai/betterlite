@@ -1,4 +1,3 @@
-use std::str::FromStr as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -43,7 +42,7 @@ pub(crate) struct Input {
     #[serde(default)]
     metadata: Option<Json>,
     #[serde(default)]
-    calculator_cost: Option<Json>,
+    calculator_cost: Option<Decimal>,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -72,7 +71,7 @@ impl Helper for Op {
             guardrail_snapshot: None,
         };
         let cost = Arc::new(RecordingCost {
-            answer: calculator_cost(input)?,
+            answer: input.calculator_cost,
             calls: AtomicUsize::new(0),
         });
         let cost_port: Arc<dyn SuccessCost> = Arc::clone(&cost);
@@ -80,43 +79,19 @@ impl Helper for Op {
         let builder = NoPayload;
         let assembler = NoAssembler;
         let clock = FixedClock { now: start };
-        let known = |_name: &str| false;
         let handler = SuccessHandler {
             registry: &registry,
             payload_builder: &builder,
             stream_assembler: &assembler,
             clock: &clock,
             excluded_fields: &[],
-            known_callback: &known,
+            known_callback: &|_name: &str| false,
             privacy: Settings::default(),
             cost: Some(cost_port),
         };
         let mut context = CorrelationContext::default();
         success_handler(&handler, &mut state, &mut context, &request);
         Ok(output_of(&state, cost.calls.load(Ordering::SeqCst)))
-    }
-}
-
-fn failure(message: String) -> Box<HelperError> {
-    Box::new(HelperError {
-        class: "ValueError".to_owned(),
-        status: None,
-        error_type: None,
-        param: None,
-        code: None,
-        message,
-    })
-}
-
-fn calculator_cost(input: &Input) -> Result<Option<Decimal>, Box<HelperError>> {
-    match &input.calculator_cost {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Number(number)) => Decimal::from_str(&number.to_string())
-            .map(Some)
-            .map_err(|error| failure(error.to_string())),
-        Some(Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
-            Err(failure("the calculator cost must be a number".to_owned()))
-        }
     }
 }
 
