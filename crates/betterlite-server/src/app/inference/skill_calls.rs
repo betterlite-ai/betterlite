@@ -160,19 +160,18 @@ impl SkillCalls {
         } = bind(args)?;
         // LiteLLM accepts after_id and before_id but ignores them on both list paths
         drop((after_id, before_id));
-        let call = ListSkillsCall {
-            params,
-            limit,
-            page: page.as_deref(),
-            source: source.as_deref(),
-            kwargs: &kwargs,
-            litellm_call_id: litellm_call_id.as_deref(),
-        };
-        let request = SkillListing {
-            call: &call,
+        let listing = SkillListing {
             logging: log,
+            call: &ListSkillsCall {
+                kwargs: &kwargs,
+                litellm_call_id: litellm_call_id.as_deref(),
+                params,
+                limit,
+                source: source.as_deref(),
+                page: page.as_deref(),
+            },
         };
-        invoke!(self, ListSkillsService, &self.http, list_skills, request)
+        invoke!(self, ListSkillsService, &self.http, list_skills, listing)
     }
     skill_action!(get, get_skill);
     skill_action!(delete, delete_skill);
