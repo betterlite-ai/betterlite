@@ -1,0 +1,18 @@
+task: B363
+deviations:
+  - what: A routing plugin's reply larger than 1048576 bytes is refused as reply_too_large before it is decoded, and the request stops there.
+    why: The task bounds the plugin_json parser so a plugin can't make the proxy decode an unbounded document; LiteLLM keeps any context object the plugin returns.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13606-L13607
+  - what: The candidate filter stage narrows the pool whenever the request metadata carries _routing_plugin_candidate_models, without checking that the router has plugins configured.
+    why: The router's services carry no plugin list for the stage to test, and only the plugin pipeline writes that key, so a request that never ran a plugin has nothing to filter.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13626-L13627
+  - what: When the plugins leave no deployment, the stage returns an empty pool and the request gets the router's no-deployments error instead of a bare ValueError.
+    why: LiteLLM's ValueError reaches the client as a 500 for what is a policy refusal; the router's own no-deployments outcome answers with its 4xx error and the same refusal.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13640-L13641
+  - what: The classifier plugin's candidate_models snapshot lists the tiers in tier order (built-in severity order, or the tier_definitions order), not in the order the config dict wrote them.
+    why: betterlite keeps the tier pools in a sorted map, and the snapshot is informational only, since the returned tier decides the pool.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L2323
+  - what: A router-level or tier routing plugin that runs longer than the Python hook deadline (30 seconds) fails the request as a timed-out plugin.
+    why: LiteLLM awaits plugin.run with no timeout, so one hung plugin holds the request open forever.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13606-L13607
+kept_bugs: []
