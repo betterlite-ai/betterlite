@@ -40,7 +40,6 @@ impl FallbackSource for PluginClassifier<'_> {
 }
 
 impl PluginClassifier<'_> {
-    // ComplexityRouter._classify_with_plugin: a usable tier name wins, every other answer takes the fallback ladder
     pub async fn classify(
         &self,
         request: &ClassifierRequest<'_>,
@@ -60,32 +59,31 @@ impl PluginClassifier<'_> {
         let answer = timeout(self.timeout, plugin.classify(&context, self.timeout))
             .await
             .unwrap_or(Err(PluginCallError::TimedOut));
-        let label = match answer {
-            Err(PluginCallError::TimedOut) => {
-                return self.failed(request, "classifier plugin timed out");
-            }
+        match answer {
+            Ok(Verdict::Tier(label)) => self.classify_tier(request, &label),
+            Err(PluginCallError::TimedOut) => self.failed(request, "classifier plugin timed out"),
             // CancelledError is not an Exception, so LiteLLM's broad handler lets it through
-            Err(PluginCallError::Cancelled) => return Err(ClassifierError::Cancelled),
+            Err(PluginCallError::Cancelled) => Err(ClassifierError::Cancelled),
             Err(PluginCallError::Raised { .. } | PluginCallError::Unavailable) => {
-                return self.failed(request, "classifier plugin failed");
+                self.failed(request, "classifier plugin failed")
             }
-            Ok(Verdict::Declined) => {
-                return self.failed(request, "classifier plugin declined to classify");
-            }
+            Ok(Verdict::Declined) => self.failed(request, "classifier plugin declined to classify"),
             Ok(Verdict::NotText { .. }) => {
-                return self.failed(request, "classifier plugin returned a non-string verdict");
+                self.failed(request, "classifier plugin returned a non-string verdict")
             }
-            Ok(Verdict::Tier(label)) => label,
-        };
-        let Some(tier) = self.tiers.resolve_classified_tier(&label) else {
+        }
+    }
+
+    fn classify_tier(
+        &self,
+        request: &ClassifierRequest<'_>,
+        label: &str,
+    ) -> Result<Classification, ClassifierError> {
+        let Some(tier) = self.tiers.resolve_classified_tier(label) else {
             return self.failed(request, "classifier plugin returned an unknown tier");
         };
-        if self
-            .tiers
-            .pools
-            .get(tier.name())
-            .is_none_or(TierPool::is_empty)
-        {
+        let pool = self.tiers.pools.get(tier.name());
+        if pool.is_none_or(TierPool::is_empty) {
             return self.failed(request, "classifier plugin returned a tier with no models");
         }
         let signal = format!("classifier-plugin:{}", tier.name());

@@ -38,7 +38,7 @@ use super::{
 
 // keeps the listed models, records the candidates it saw, and publishes its own signal
 struct Keep {
-    keep: Vec<&'static str>,
+    models: Vec<&'static str>,
     signal: &'static str,
     seen: Mutex<Vec<Vec<String>>>,
 }
@@ -52,7 +52,7 @@ impl RoutingPlugin for Keep {
             .push(context.candidate_models.clone());
         let mut next = context.clone();
         next.candidate_models
-            .retain(|model| self.keep.contains(&model.as_str()));
+            .retain(|model| self.models.contains(&model.as_str()));
         next.signals
             .insert(self.signal.to_owned(), Json::Bool(true));
         Ok(serde_json::to_vec(&next).unwrap())
@@ -105,7 +105,7 @@ impl ClassifierPlugin for Scripted {
 
 fn keep(models: &[&'static str], signal: &'static str) -> Arc<Keep> {
     Arc::new(Keep {
-        keep: models.to_vec(),
+        models: models.to_vec(),
         signal,
         seen: Mutex::new(Vec::new()),
     })
