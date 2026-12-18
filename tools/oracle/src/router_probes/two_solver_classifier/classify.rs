@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::sections::llm_classifier as section;
-use betterlite_router::capability_classifier::decision::LlmV2Forecast;
 use betterlite_router::classifier_context::settings::ContextSettings;
 use betterlite_router::complexity_scoring::config::TierBoundaries;
 use betterlite_router::llm_classifier::call::{ClassifierCallError, ClassifierReply};
@@ -188,25 +187,22 @@ impl From<&SolverCall> for Call {
 
 impl From<SolverOutcome> for Outcome {
     fn from(result: SolverOutcome) -> Self {
-        Self {
-            tier: result.tier.name().to_owned(),
-            signals: result.signals,
-            cause: result.cause,
-            classifier_cost: result.classifier_cost.map(|cost| format!("{cost:.6}")),
-            forecast: result.forecast.map(Forecast::from),
-        }
-    }
-}
-
-impl From<LlmV2Forecast> for Forecast {
-    fn from(forecast: LlmV2Forecast) -> Self {
-        Self {
+        let tier = result.tier.name().to_owned();
+        let classifier_cost = result.classifier_cost.map(|cost| format!("{cost:.6}"));
+        let forecast = result.forecast.map(|forecast| Forecast {
             efficient_p_solve: format!("{:.6}", forecast.efficient_p_solve),
             capable_p_solve: format!("{:.6}", forecast.capable_p_solve),
             efficient: format!("{:.6}", forecast.efficient),
             capable: format!("{:.6}", forecast.capable),
             max_quality_gap: format!("{:.6}", forecast.max_quality_gap),
             calibration_version: forecast.calibration_version,
+        });
+        Self {
+            tier,
+            signals: result.signals,
+            cause: result.cause,
+            classifier_cost,
+            forecast,
         }
     }
 }

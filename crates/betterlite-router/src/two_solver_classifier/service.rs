@@ -16,7 +16,7 @@ use crate::llm_classifier::service::ClassifierRequest;
 use super::call::{PrepareError, SolverCall, SolverCompletion};
 use super::decision::classify;
 use super::error::TwoSolverError;
-use super::outcome::SolverOutcome;
+use super::outcome::{OutcomeSource, SolverOutcome};
 use super::reply::parse_solver_reply;
 use super::settings::SolverSettings;
 
@@ -57,8 +57,11 @@ impl TwoSolverService {
     ) -> Result<SolverOutcome, ClassifierError> {
         let mut guard = if let Some(circuit) = &self.circuit {
             let Some(permit) = circuit.acquire_permit() else {
-                let mut denied =
-                    SolverOutcome::fallback(&self.settings, "LLM classifier circuit is open", None);
+                let mut denied = SolverOutcome::from_verdict(
+                    &self.settings,
+                    OutcomeSource::Fallback("LLM classifier circuit is open"),
+                    None,
+                );
                 denied.signals.push(CIRCUIT_OPEN_SIGNAL.to_owned());
                 return Ok(denied);
             };
@@ -78,9 +81,9 @@ impl TwoSolverService {
                         AttemptError::Call(ClassifierCallError::Timeout)
                     ));
                 }
-                return Ok(SolverOutcome::fallback(
+                return Ok(SolverOutcome::from_verdict(
                     &self.settings,
-                    "LLM classifier failed",
+                    OutcomeSource::Fallback("LLM classifier failed"),
                     None,
                 ));
             }
@@ -99,9 +102,9 @@ impl TwoSolverService {
             Err(error) => {
                 let diagnostic = rejection(&error, &reply.content, kwargs);
                 tracing::warn!("{diagnostic}");
-                return SolverOutcome::fallback(
+                return SolverOutcome::from_verdict(
                     &self.settings,
-                    "Invalid LLM V2 forecast",
+                    OutcomeSource::Fallback("Invalid LLM V2 forecast"),
                     reply.cost,
                 );
             }
@@ -110,7 +113,11 @@ impl TwoSolverService {
             permit.record_success();
         }
         let decision = classify(&self.settings.config, verdict);
-        SolverOutcome::classified(&self.settings, decision, reply.cost)
+        SolverOutcome::from_verdict(
+            &self.settings,
+            OutcomeSource::Classified(Box::new(decision)),
+            reply.cost,
+        )
     }
 
     async fn attempt(
