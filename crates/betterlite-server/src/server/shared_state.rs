@@ -10,9 +10,9 @@ use betterlite_bedrock::credentials::chain::{AwsCredentialChain, ChainError};
 use betterlite_cache::backend::BackendError;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 use betterlite_config::loader::startup::process_environment;
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 use betterlite_config::types::Config;
 use betterlite_core::stream_log_assembly::LoggedStreamAssembler;
 use betterlite_http::proxy::ProxiedClient;
@@ -20,18 +20,18 @@ use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::logging_success::ports::StreamAssembler;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::chat::execution::ChatExecutor;
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_vertex::gemini_response::logging::transform;
 use thiserror::Error;
 use tokio_util::task::TaskTracker;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 use crate::admission_control::in_flight::InFlightRequests;
 use crate::budget_services::BudgetServices;
 use crate::budget_services::error::BudgetServicesError;
 use crate::budget_services::production::{ProductionBudget, build};
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
 use crate::router_views::RouterViews;
 use crate::routing::routing_value_store::wall_clock;
@@ -201,8 +201,8 @@ pub(crate) fn shared(
 }
 
 // the process environment and the config's drain timeout, over in-memory lifespan values
-#[cfg(test)]
-pub(crate) fn shared_from_process(
+#[cfg(any(test, feature = "testing"))]
+pub fn shared_from_process(
     config: &Config,
     executor: &ChatExecutor,
     python_hooks: Arc<PythonHooks>,
