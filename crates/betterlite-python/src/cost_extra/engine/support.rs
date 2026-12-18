@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use betterlite_core::api::responses_usage::{
     ResponsesUsageError, UsageInput, is_response_api_usage, normalize_and_project,
 };
-use betterlite_core::cost::call_price::policy::{RerankPriceRequest, error::PolicyError};
+use betterlite_core::cost::call_price::policy::error::PolicyError;
 use betterlite_core::cost::realtime::{Event, error::RealtimeCostError, responses_ws};
 use betterlite_logging::cost_breakdown::{CostBreakdownInput, CostBreakdownTarget};
 use betterlite_logging::fields::usage::Usage as LoggingUsage;
@@ -21,7 +21,6 @@ use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use thiserror::Error;
 
-use crate::cost::convert::{Amount, Pair};
 use crate::cost::settings::Settings;
 use crate::cost_extra::convert::{
     CollectUsageRequest, CombineUsageRequest, PartitionUsageRequest, RerankRequest, UsageSource,
@@ -169,10 +168,10 @@ pub(crate) fn numeric(
     })
 }
 
-pub(crate) fn rerank_cost(
+pub(crate) fn rerank_record(
     settings: &Settings,
     request: &RerankRequest,
-) -> Result<Pair, RerankFailure> {
+) -> Result<(String, Option<PriceRecord>), RerankFailure> {
     let lookup = &settings.lookup;
     let resolution = lookup.resolution();
     let resolved = resolve(
@@ -184,21 +183,9 @@ pub(crate) fn rerank_cost(
         },
         &resolution,
     )?;
-    let provider = resolved.provider.slug();
-    let record = lookup.effective_model_info(&request.model, Some(provider));
-    let units = request.billed_units.as_ref();
-    betterlite_provider::pricing::rerank::rerank_price(&RerankPriceRequest {
-        provider,
-        model: &request.model,
-        billed_units: units,
-        model_info: record.as_ref(),
-    })
-    .map_err(|error| match error {
-        PolicyError::InvalidPrice(source) => RerankFailure::Rate(source),
-        PolicyError::Overflow => RerankFailure::Overflow,
-        PolicyError::UnavailableAdapter(provider) => RerankFailure::UnknownProvider { provider },
-    })
-    .map(|cost| (Amount(cost.prompt_cost), Amount(cost.completion_cost)))
+    let provider = resolved.provider.slug().to_owned();
+    let record = lookup.effective_model_info(&request.model, Some(&provider));
+    Ok((provider, record))
 }
 
 // The prompt details batch pricing reads besides the counters, spelled as batch_cost_calculator passes them.

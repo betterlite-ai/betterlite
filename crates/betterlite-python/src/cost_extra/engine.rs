@@ -2,6 +2,7 @@ use std::str::FromStr as _;
 use std::time::SystemTime;
 
 use betterlite_core::cost::batch::{BatchCostRequest, batch_cost_per_token, error::BatchCostError};
+use betterlite_core::cost::call_price::policy::{RerankPriceRequest, error::PolicyError};
 use betterlite_core::cost::completion::reading;
 use betterlite_core::cost::realtime::error::RealtimeCostError;
 use betterlite_core::cost::realtime::pricing::{RealtimeCostRequest, stream_cost};
@@ -124,7 +125,21 @@ impl Engine {
     }
 
     pub(crate) fn rerank_cost(&self, request: &RerankRequest) -> Result<Pair, RerankFailure> {
-        support::rerank_cost(&self.settings, request)
+        let (provider, model_info) = support::rerank_record(&self.settings, request)?;
+        let cost = betterlite_provider::pricing::rerank::rerank_price(&RerankPriceRequest {
+            provider: &provider,
+            model: &request.model,
+            billed_units: request.billed_units.as_ref(),
+            model_info: model_info.as_ref(),
+        })
+        .map_err(|error| match error {
+            PolicyError::InvalidPrice(source) => RerankFailure::Rate(source),
+            PolicyError::Overflow => RerankFailure::Overflow,
+            PolicyError::UnavailableAdapter(provider) => {
+                RerankFailure::UnknownProvider { provider }
+            }
+        })?;
+        Ok((Amount(cost.prompt_cost), Amount(cost.completion_cost)))
     }
 
     pub(crate) fn transcription_cost(
