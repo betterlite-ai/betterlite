@@ -49,6 +49,10 @@ pub(super) enum PrepareError {
 }
 
 impl SolverCall {
+    pub const STREAM: bool = false;
+    pub const NUM_RETRIES: u32 = 0;
+    pub const DISABLE_FALLBACKS: bool = true;
+
     pub(super) fn prepare(
         settings: &SolverSettings,
         request: &ClassifierRequest<'_>,

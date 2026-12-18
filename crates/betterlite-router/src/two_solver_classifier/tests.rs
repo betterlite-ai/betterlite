@@ -15,7 +15,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::Number;
-use tokio::time::{Instant, advance};
+use tokio::time::{Instant, advance, timeout};
 
 use crate::classifier_context::settings::ContextSettings;
 use crate::classifier_verdict::diagnostics::RejectedReply;
@@ -32,11 +32,12 @@ use crate::tier_definitions::model::{TierModelEntry, TierPool, TierSet};
 use super::call::{SolverCall, SolverCompletion};
 use super::config::{Calibration, Config, ProbabilityCalibration, PromptVersion, ResponseFormat};
 use super::decision::{Decision, classify};
+use super::error::TwoSolverError;
 use super::outcome::SolverOutcome;
 use super::prompt::system_prompt;
 use super::reply::parse_solver_reply;
 use super::service::{TwoSolverService, rejection};
-use super::settings::SolverSettings;
+use super::settings::{SettingsError, SolverSettings};
 use super::validation::RouterInputs;
 use super::verdict::Verdict;
 
@@ -204,8 +205,8 @@ impl SolverCompletion for Recorder {
     }
 }
 
-fn solver_settings(config: &Config) -> SolverSettings {
-    let classifier = section::Config {
+fn classifier_config() -> section::Config {
+    section::Config {
         classifier_type: section::ClassifierType::LlmV2,
         classifier_fallback: section::ClassifierFallback::Heuristic,
         classifier_llm_config: Some(section::LlmConfig {
@@ -221,10 +222,22 @@ fn solver_settings(config: &Config) -> SolverSettings {
             classification_rubric: None,
             system_prompt: None,
         }),
-    };
-    let input = SettingsInputs {
-        classifier: &classifier,
-        tiers: &tier_set(&["fast", "other"], &["strong", "last"], None),
+    }
+}
+
+fn solver_settings(config: &Config) -> SolverSettings {
+    let tiers = tier_set(&["fast", "other"], &["strong", "last"], None);
+    let classifier = classifier_config();
+    SolverSettings::resolve(&solver_inputs(&classifier, &tiers), config).unwrap()
+}
+
+fn solver_inputs<'input>(
+    classifier: &'input section::Config,
+    tiers: &'input TierSet,
+) -> SettingsInputs<'input> {
+    SettingsInputs {
+        classifier,
+        tiers,
         boundaries: TierBoundaries {
             simple_medium: 0.1_f64,
             medium_complex: 0.2_f64,
@@ -236,8 +249,7 @@ fn solver_settings(config: &Config) -> SolverSettings {
         classification_examples: None,
         context: ContextSettings::default(),
         model_declares_vision_support: true,
-    };
-    SolverSettings::resolve(&input, config).unwrap()
+    }
 }
 
 fn solver(settings: SolverSettings, answers: Vec<Answer>) -> (TwoSolverService, Arc<Recorder>) {
@@ -288,8 +300,10 @@ async fn solver_call_chat() {
     );
     let messages = [chat(Role::User, "first"), chat(Role::User, "last")];
     let kwargs = serde_json::from_str(
-        r#"{"litellm_session_id":"sid","turn_off_message_logging":true,"proxy_server_request":{"body":{"api_key":"hidden"}}}"#,
-    ).unwrap();
+        r#"{"litellm_session_id":"sid","turn_off_message_logging":true,
+        "proxy_server_request":{"body":{"api_key":"hidden","model":"parent"}}}"#,
+    )
+    .unwrap();
     let request = ClassifierRequest {
         messages: &messages,
         request_kwargs: Some(&kwargs),
@@ -351,7 +365,12 @@ fn assert_chat_request(call: &SolverCall, config: &Config) {
 
 fn assert_proxy(call: &SolverCall) {
     let proxy = fields(&call.proxy_server_request);
-    assert!(!serde_json::to_string(proxy).unwrap().contains("hidden"));
+    let masked = fields(proxy.get("originating_request_masked").unwrap());
+    assert_eq!(masked.get("model"), Some(&Json::Text("parent".to_owned())));
+    assert_eq!(
+        masked.get("api_key"),
+        Some(&Json::Text("REDACTED".to_owned()))
+    );
     let body = fields(proxy.get("body").unwrap());
     assert_eq!(body.get("response_format"), Some(&call.response_format));
     assert_eq!(
@@ -464,6 +483,7 @@ fn assert_invalid(invalid: &SolverOutcome) {
     assert_eq!(invalid.forecast, None);
     assert_eq!(invalid.classifier_cost, Some(Decimal::ONE));
 }
+
 async fn assert_recovery(
     service: &TwoSolverService,
     invalid: &SolverOutcome,
@@ -513,4 +533,129 @@ fn solver_call_private_rejection() {
         rejection(&error, "secret", None).reply,
         RejectedReply::Raw("secret".to_owned())
     );
+}
+
+#[test]
+fn solver_call_requires_settings() {
+    let mut classifier = classifier_config();
+    classifier.classifier_llm_config = None;
+    let tiers = base_tiers();
+    let result = SolverSettings::resolve(&solver_inputs(&classifier, &tiers), &configured());
+    assert!(matches!(
+        result,
+        Err(SettingsError::MissingClassifierConfig)
+    ));
+    let empty = tier_set(&[], &["strong"], None);
+    let missing =
+        SolverSettings::resolve(&solver_inputs(&classifier_config(), &empty), &configured());
+    assert!(
+        matches!(missing, Err(SettingsError::Solver(TwoSolverError::TierModelGroup { tier })) if tier == "SIMPLE")
+    );
+    let mut invalid = configured();
+    invalid.capable_tier = "unknown".to_owned();
+    let unknown = SolverSettings::resolve(&solver_inputs(&classifier_config(), &tiers), &invalid);
+    assert!(matches!(
+        unknown,
+        Err(SettingsError::Solver(TwoSolverError::UnknownTier {
+            field: "capable_tier",
+            ..
+        }))
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn solver_call_breaker_disabled() {
+    let mut classifier = classifier_config();
+    classifier
+        .classifier_llm_config
+        .as_mut()
+        .unwrap()
+        .circuit_breaker_enabled = false;
+    let settings =
+        SolverSettings::resolve(&solver_inputs(&classifier, &base_tiers()), &configured()).unwrap();
+    assert_eq!(settings.circuit_cooldown_seconds, None);
+    let (service, recorder) = solver(
+        settings,
+        vec![
+            Err(ClassifierCallError::Timeout),
+            Ok(answer(verdict_json("0.6", "0.7"))),
+        ],
+    );
+    let first = service.classify(&ask()).await.unwrap();
+    assert_eq!(first.signals, ["llm-v2:fallback-capable"]);
+    let second = service.classify(&ask()).await.unwrap();
+    assert_eq!(second.tier.name(), "SIMPLE");
+    assert_eq!(recorder.calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn solver_call_cancelled_probe() {
+    let (service, recorder) = solver(
+        solver_settings(&configured()),
+        vec![
+            Err(ClassifierCallError::Timeout),
+            Err(ClassifierCallError::Cancelled),
+        ],
+    );
+    let initial = service.classify(&ask()).await.unwrap();
+    assert_eq!(initial.signals.len(), 1);
+    advance(Duration::from_secs(10)).await;
+    assert!(matches!(
+        service.classify(&ask()).await,
+        Err(ClassifierError::Cancelled)
+    ));
+    let after = service.classify(&ask()).await.unwrap();
+    assert_eq!(
+        after.signals,
+        ["llm-v2:fallback-capable", "classifier-circuit-open"]
+    );
+    advance(Duration::from_secs(10)).await;
+    let request = ask();
+    let cancelled = timeout(Duration::from_millis(1), service.classify(&request)).await;
+    let _elapsed = cancelled.unwrap_err();
+    assert_eq!(service.classify(&request).await.unwrap(), after);
+    advance(Duration::from_secs(10)).await;
+    assert_eq!(service.classify(&request).await.unwrap(), initial);
+    assert_eq!(recorder.calls.lock().unwrap().len(), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn solver_call_invalid_metadata() {
+    let (service, recorder) = solver(
+        solver_settings(&configured()),
+        vec![Ok(answer(verdict_json("0.6", "0.7")))],
+    );
+    let kwargs =
+        serde_json::from_str(r#"{"turn_off_message_logging":"os.environ/PRIVATE"}"#).unwrap();
+    let request = ClassifierRequest {
+        request_kwargs: Some(&kwargs),
+        ..ask()
+    };
+    let failed = service.classify(&request).await.unwrap();
+    assert_eq!(failed.signals, ["llm-v2:fallback-capable"]);
+    assert_eq!(failed.classifier_cost, None);
+    assert!(recorder.calls.lock().unwrap().is_empty());
+    assert!(service.classify(&ask()).await.unwrap().forecast.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn solver_call_calibration() {
+    let mut config = drafting();
+    config.calibration = Some(calibration(
+        "adjusted",
+        (1.0_f64, 2.0_f64),
+        (1.0_f64, -2.0_f64),
+    ));
+    let checked = config.validate().unwrap();
+    let (service, _recorder) = solver(
+        solver_settings(&checked),
+        vec![Ok(answer(verdict_json("0.4", "0.6")))],
+    );
+    let result = service.classify(&ask()).await.unwrap();
+    let forecast = result.forecast.unwrap();
+    assert_eq!(result.tier.name(), "SIMPLE");
+    assert_eq!(forecast.calibration_version.as_deref(), Some("adjusted"));
+    assert!(forecast.efficient > forecast.capable);
+    assert!(forecast.efficient_p_solve < forecast.capable_p_solve);
+    assert_eq!(format!("{:.1}", forecast.max_quality_gap), "0.1");
 }

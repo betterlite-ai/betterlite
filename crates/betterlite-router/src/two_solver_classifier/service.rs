@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use thiserror::Error;
 use tokio::time::timeout;
 
 use crate::classifier_verdict::call::RequestKwargs;
@@ -18,7 +19,6 @@ use super::error::TwoSolverError;
 use super::outcome::SolverOutcome;
 use super::reply::parse_solver_reply;
 use super::settings::SolverSettings;
-use thiserror::Error;
 
 #[derive(Debug, Error)]
 enum AttemptError {
@@ -85,14 +85,14 @@ impl TwoSolverService {
                 ));
             }
         };
-        Ok(self.outcome(reply, request.request_kwargs, guard))
+        Ok(self.outcome(&reply, request.request_kwargs, guard.as_mut()))
     }
 
     fn outcome(
         &self,
-        reply: ClassifierReply,
+        reply: &ClassifierReply,
         kwargs: Option<&RequestKwargs>,
-        mut guard: Option<PermitGuard<'_>>,
+        guard: Option<&mut PermitGuard<'_>>,
     ) -> SolverOutcome {
         let verdict = match parse_solver_reply(reply.content.as_bytes()) {
             Ok(verdict) => verdict,
@@ -106,7 +106,7 @@ impl TwoSolverService {
                 );
             }
         };
-        if let Some(permit) = guard.as_mut() {
+        if let Some(permit) = guard {
             permit.record_success();
         }
         let decision = classify(&self.settings.config, verdict);
