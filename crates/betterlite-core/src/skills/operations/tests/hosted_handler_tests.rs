@@ -56,9 +56,10 @@ impl SkillRepository for UnavailableRepository {
 
 fn caller_json(text: &str) -> Json {
     let parsed: Json = serde_json::from_str(text).unwrap();
-    if !matches!(parsed, Json::Object(_)) {
-        panic!("the caller fixture is an object");
-    }
+    assert!(
+        matches!(parsed, Json::Object(_)),
+        "the caller fixture is an object"
+    );
     parsed
 }
 
@@ -85,11 +86,7 @@ fn created_write(repository: &ScriptedRepository) -> SkillWrite {
 
 fn upload_tuple(name: &str, content: &str, file_type: Option<&str>) -> Json {
     let mut tuple = vec![support::text(name), support::text(content)];
-    if let Some(file_type) = file_type {
-        tuple.push(support::text(file_type));
-    } else {
-        tuple.push(Json::Null);
-    }
+    tuple.push(file_type.map_or(Json::Null, support::text));
     Json::List(tuple)
 }
 
@@ -588,7 +585,7 @@ fn hosted_handler_list_refuses_a_caller_without_scopes() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
         let ops = support::ops(repository.clone());
-        let caller = caller_json(r#"{}"#);
+        let caller = caller_json("{}");
         let request = HostedListSkillsRequest {
             limit: 20,
             offset: 0,

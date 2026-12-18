@@ -2,13 +2,12 @@ mod binding;
 pub mod error;
 mod tests;
 use self::binding::{CreateArguments, ListArguments, SkillArguments, bind};
-pub use self::error::SkillCallError;
+use self::error::SkillCallError;
 use crate::app::spend::cli_writer_store;
 use crate::proxy_logging::adapters::skills::repository::OwnedSkillRepository;
 use crate::server::chat_setup::vertex_embedding::media_clock;
 use crate::state::ServerState;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_context::core_settings::CoreSettings;
 use betterlite_core::api::skills::create::call::{CreateSkillCall, SkillCreation};
@@ -86,7 +85,6 @@ pub struct SkillCalls {
 impl SkillCalls {
     #[must_use]
     pub fn new(state: &Arc<ServerState>) -> Self {
-        let client = state.shared.client.clone();
         let config = &state.config;
         let core = CoreSettings {
             request_timeout_seconds: config.sections.routing_timeouts.global.seconds,
@@ -112,8 +110,8 @@ impl SkillCalls {
             }
         });
         Self {
-            http: HttpSkills::new(client.clone()),
-            client,
+            http: HttpSkills::new(state.shared.client.clone()),
+            client: state.shared.client.clone(),
             anthropic: AnthropicSettings::from(&config.sections.anthropic_credentials),
             core,
             executor: Arc::clone(&state.executor),
@@ -155,10 +153,9 @@ impl SkillCalls {
             limit,
             page,
             source,
-            after_id: _after_id,
-            before_id: _before_id,
             kwargs,
             litellm_call_id,
+            ..
         } = bind(args)?;
         let call = ListSkillsCall {
             params,
@@ -184,16 +181,17 @@ fn hosted_files(source: &SkillFiles, items: &[Json]) -> Result<Vec<Json>, SkillC
     Ok(files
         .into_iter()
         .map(|file| {
-            let mut tuple = vec![
-                Json::Text(file.name),
-                Json::Text(STANDARD.encode(file.bytes)),
-            ];
+            let encoded = STANDARD.encode(file.bytes);
+            let mut tuple = vec![Json::Text(file.name), Json::Text(encoded)];
             tuple.extend(file.content_type.map(Json::Text));
             Json::List(tuple)
         })
         .collect())
 }
-fn to_json<T: Serialize>(value: &T) -> SkillResult {
+fn to_json<T>(value: &T) -> SkillResult
+where
+    T: Serialize,
+{
     let text = serde_json::to_string(value)
         .map_err(|error| SkillCallError::internal(error.to_string()))?;
     serde_json::from_str(&text).map_err(|error| SkillCallError::internal(error.to_string()))

@@ -7,23 +7,19 @@ use crate::api::skills::list::hosted::{HostedListSkillsRequest, HostedSkillsList
 use crate::skills::operations::{
     HostedSkillCreation, HostedSkillOps, HostedSkillOpsError, SkillTarget,
 };
-use crate::skills::store::SkillPage;
-use crate::skills::store::repository::SkillRepository;
+use crate::skills::store::{SkillPage, repository::SkillRepository};
 use betterlite_anthropic::skills::wire::{DeleteSkillResponse, ListSkillsResponse, Skill};
-use betterlite_logging::logging_state::correlation::{
-    CorrelationContext, CorrelationSettings, CorrelationSetup,
+use betterlite_logging::logging_state::{
+    LoggingInit, LoggingState,
+    correlation::{CorrelationContext, CorrelationSettings, CorrelationSetup},
+    types::{CallbackPolicy, DynamicCallbacks, RequestLoggingFlags},
 };
-use betterlite_logging::logging_state::types::{
-    CallbackPolicy, DynamicCallbacks, RequestLoggingFlags,
-};
-use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::Utc;
 use files::{decode_uploads, upload_views};
 use indexmap::IndexMap;
 use principal::caller_principal;
-use std::future::Future;
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 use uuid::Uuid;
 macro_rules! skill_action {
     ($name:ident, $operation:ident, $call_type:literal, $output:ty) => {
@@ -40,7 +36,7 @@ macro_rules! skill_action {
                     principal: principal.as_ref(),
                     call_id: request.litellm_call_id,
                 };
-                HostedSkillOps::$operation(self, target)
+                Self::$operation(self, target)
                     .await
                     .map_err(|error| internal_error(error.to_string()))
             }
@@ -48,41 +44,34 @@ macro_rules! skill_action {
     };
 }
 impl<R: SkillRepository> HostedSkillsHandler for HostedSkillOps<R> {
-    skill_action!(get_skill, get_skill, "get_skill", Skill);
-    skill_action!(
-        delete_skill,
-        delete_skill,
-        "delete_skill",
-        DeleteSkillResponse
-    );
+    skill_action!(get_skill, get, "get_skill", Skill);
+    skill_action!(delete_skill, delete, "delete_skill", DeleteSkillResponse);
 }
 impl<R: SkillRepository> HostedSkillsCreator for HostedSkillOps<R> {
-    fn create_skill(
+    async fn create_skill(
         &self,
         request: HostedCreateSkillRequest<'_>,
-    ) -> impl Future<Output = Result<Skill, SkillsHandlerError>> + Send {
-        async move {
-            let principal = caller_principal(request.user_api_key_auth)?;
-            let decoded = request.files.map(decode_uploads).transpose()?;
-            let files = decoded.as_deref().map(upload_views);
-            let mut logging = call_logging("create_skill", request.litellm_call_id)?;
-            let creation = HostedSkillCreation {
-                display_title: request.display_title,
-                description: request.description,
-                instructions: request.instructions,
-                files: files.as_deref(),
-                file_content: None,
-                file_name: None,
-                file_type: None,
-                metadata: request.metadata,
-                user_id: request.user_id,
-                principal: principal.as_ref(),
-                litellm_call_id: request.litellm_call_id,
-            };
-            HostedSkillOps::create_skill(self, &mut logging, creation)
-                .await
-                .map_err(|error| internal_error(error.to_string()))
-        }
+    ) -> Result<Skill, SkillsHandlerError> {
+        let principal = caller_principal(request.user_api_key_auth)?;
+        let decoded = request.files.map(decode_uploads).transpose()?;
+        let files = decoded.as_deref().map(upload_views);
+        let mut logging = call_logging("create_skill", request.litellm_call_id)?;
+        let creation = HostedSkillCreation {
+            display_title: request.display_title,
+            description: request.description,
+            instructions: request.instructions,
+            files: files.as_deref(),
+            file_content: None,
+            file_name: None,
+            file_type: None,
+            metadata: request.metadata,
+            user_id: request.user_id,
+            principal: principal.as_ref(),
+            litellm_call_id: request.litellm_call_id,
+        };
+        Self::create(self, &mut logging, creation)
+            .await
+            .map_err(|error| internal_error(error.to_string()))
     }
 }
 impl<R: SkillRepository> HostedSkillsLister for HostedSkillOps<R> {
@@ -93,18 +82,20 @@ impl<R: SkillRepository> HostedSkillsLister for HostedSkillOps<R> {
         list_hosted(self, request)
     }
 }
-
-async fn list_hosted<R: SkillRepository>(
+async fn list_hosted<R>(
     operations: &HostedSkillOps<R>,
     request: HostedListSkillsRequest<'_>,
-) -> Result<ListSkillsResponse, SkillsHandlerError> {
+) -> Result<ListSkillsResponse, SkillsHandlerError>
+where
+    R: SkillRepository,
+{
     let principal = caller_principal(request.user_api_key_auth)?;
     let mut logging = call_logging("list_skills", request.litellm_call_id)?;
     let page = SkillPage {
         limit: request.limit,
         offset: request.offset,
     };
-    HostedSkillOps::list_skills(
+    HostedSkillOps::list(
         operations,
         &mut logging,
         page,

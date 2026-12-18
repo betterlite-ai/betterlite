@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::mem::take;
 use std::net::TcpListener;
 use std::str::from_utf8;
 use std::sync::{Arc, Mutex};
@@ -85,8 +86,10 @@ impl TestFiles {
 
 impl SkillFileSource for TestFiles {
     fn resolve(&self, provider: &str, items: &[Json]) -> Result<Vec<SkillFile>, SkillFileError> {
-        assert_eq!(provider, "anthropic");
-        let mut blobs = self.blobs.lock().unwrap();
+        if provider != "anthropic" {
+            return Err(SkillFileError);
+        }
+        let mut blobs = self.blobs.lock().map_err(|_poisoned| SkillFileError)?;
         let mut files = Vec::new();
         for item in items {
             let Json::Object(marker) = item else {
@@ -111,9 +114,10 @@ impl SkillFileSource for TestFiles {
             files.push(SkillFile {
                 name: name.clone(),
                 content_type: None,
-                bytes: std::mem::take(blob),
+                bytes: take(blob),
             });
         }
+        drop(blobs);
         Ok(files)
     }
 }

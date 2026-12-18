@@ -24,7 +24,7 @@ fn projects_skill_records_with_empty_dates_for_missing_ones() {
         let ops = support::ops(repository);
         let mut logging = support::logging_state();
         let target = support::target(&mut logging, support::SKILL_ID);
-        let skill = ops.get_skill(target).await.unwrap();
+        let skill = ops.get(target).await.unwrap();
         assert_eq!(skill.created_at, "");
         assert_eq!(skill.updated_at, "");
     });
@@ -39,7 +39,7 @@ fn projects_skill_records_with_iso_dates_padded_to_microseconds() {
         let ops = support::ops(ScriptedRepository::with_row(row));
         let mut logging = support::logging_state();
         let target = support::target(&mut logging, support::SKILL_ID);
-        let skill = ops.get_skill(target).await.unwrap();
+        let skill = ops.get(target).await.unwrap();
         assert_eq!(skill.created_at, "2026-01-01T00:00:00.123000");
         assert_eq!(skill.updated_at, "2026-01-01T00:00:00");
     });
@@ -53,7 +53,7 @@ fn projects_skill_records_with_a_custom_source_when_the_row_has_none() {
         let ops = support::ops(ScriptedRepository::with_row(row));
         let mut logging = support::logging_state();
         let target = support::target(&mut logging, support::SKILL_ID);
-        let skill = ops.get_skill(target).await.unwrap();
+        let skill = ops.get(target).await.unwrap();
         assert_eq!(skill.source, "custom");
     });
 }
@@ -66,7 +66,7 @@ fn projects_skill_records_with_the_row_source_when_it_is_set() {
         let ops = support::ops(ScriptedRepository::with_row(row));
         let mut logging = support::logging_state();
         let target = support::target(&mut logging, support::SKILL_ID);
-        let skill = ops.get_skill(target).await.unwrap();
+        let skill = ops.get(target).await.unwrap();
         assert_eq!(skill.source, "anthropic");
     });
 }
@@ -81,7 +81,7 @@ fn projects_skill_records_keeping_title_version_and_description() {
         let ops = support::ops(ScriptedRepository::with_row(row));
         let mut logging = support::logging_state();
         let target = support::target(&mut logging, support::SKILL_ID);
-        let skill = ops.get_skill(target).await.unwrap();
+        let skill = ops.get(target).await.unwrap();
         assert_eq!(skill.id, support::stored_row("alice").skill_id);
         assert_eq!(skill.display_title.as_deref(), Some("Title"));
         assert_eq!(skill.latest_version.as_deref(), Some("2"));
@@ -104,10 +104,7 @@ fn projects_skill_records_in_repository_order_with_more_at_the_limit() {
             limit: 2,
             offset: 0,
         };
-        let response = ops
-            .list_skills(&mut logging, page, None, None)
-            .await
-            .unwrap();
+        let response = ops.list(&mut logging, page, None, None).await.unwrap();
         let ids: Vec<&str> = response
             .data
             .iter()
@@ -143,10 +140,7 @@ fn projects_skill_records_with_no_more_below_the_limit() {
             limit: 3,
             offset: 0,
         };
-        let response = ops
-            .list_skills(&mut logging, page, None, None)
-            .await
-            .unwrap();
+        let response = ops.list(&mut logging, page, None, None).await.unwrap();
         assert_eq!(response.data.len(), 2);
         assert!(!response.has_more);
         assert_eq!(response.next_page, None);
@@ -160,7 +154,7 @@ fn projects_skill_records_with_the_default_twenty_and_zero() {
         let ops = support::ops(repository.clone());
         let mut logging = support::logging_state();
         let response = ops
-            .list_skills(&mut logging, SkillPage::default(), None, None)
+            .list(&mut logging, SkillPage::default(), None, None)
             .await
             .unwrap();
         assert!(!response.has_more);
@@ -191,10 +185,7 @@ fn projects_skill_records_with_more_for_a_zero_limit() {
             limit: 0,
             offset: 0,
         };
-        let response = ops
-            .list_skills(&mut logging, page, None, None)
-            .await
-            .unwrap();
+        let response = ops.list(&mut logging, page, None, None).await.unwrap();
         assert!(response.data.is_empty());
         assert!(response.has_more);
     });
@@ -210,10 +201,7 @@ fn projects_skill_records_with_more_for_a_negative_limit() {
             limit: -1,
             offset: 0,
         };
-        let response = ops
-            .list_skills(&mut logging, page, None, None)
-            .await
-            .unwrap();
+        let response = ops.list(&mut logging, page, None, None).await.unwrap();
         assert!(response.data.is_empty());
         assert!(response.has_more);
     });
@@ -227,7 +215,7 @@ fn projects_skill_records_deleted_with_the_default_type() {
         let mut logging = support::logging_state();
         let skill_id = support::stored_row("alice").skill_id;
         let target = support::target(&mut logging, &skill_id);
-        let deleted = ops.delete_skill(target).await.unwrap();
+        let deleted = ops.delete(target).await.unwrap();
         assert_eq!(deleted.id, skill_id);
         assert_eq!(deleted.r#type, "skill_deleted");
     });

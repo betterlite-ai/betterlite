@@ -73,7 +73,7 @@ pub struct HostedSkillOps<R> {
 }
 
 impl<R: SkillRepository> HostedSkillOps<R> {
-    pub async fn create_skill(
+    pub async fn create(
         &self,
         logging: &mut LoggingState,
         request: HostedSkillCreation<'_>,
@@ -105,7 +105,7 @@ impl<R: SkillRepository> HostedSkillOps<R> {
         db_skill_to_response(&row)
     }
 
-    pub async fn list_skills(
+    pub async fn list(
         &self,
         logging: &mut LoggingState,
         page: SkillPage,
@@ -127,12 +127,12 @@ impl<R: SkillRepository> HostedSkillOps<R> {
         })
     }
 
-    pub async fn get_skill(&self, target: SkillTarget<'_>) -> Result<Skill, HostedSkillOpsError> {
+    pub async fn get(&self, target: SkillTarget<'_>) -> Result<Skill, HostedSkillOpsError> {
         log_skill_call(target.logging, SkillLog::Skill(target.id), target.call_id)?;
         db_skill_to_response(&self.store.get_skill(target.id, target.principal).await?)
     }
 
-    pub async fn delete_skill(
+    pub async fn delete(
         &self,
         target: SkillTarget<'_>,
     ) -> Result<DeleteSkillResponse, HostedSkillOpsError> {

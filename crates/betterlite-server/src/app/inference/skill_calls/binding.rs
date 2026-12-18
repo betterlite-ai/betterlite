@@ -4,14 +4,13 @@ use betterlite_models::decisions::Json;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use indexmap::IndexMap;
 use secrecy::SecretString;
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_path_to_error::Segment;
 use std::time::Duration;
 pub(super) type JsonMap = IndexMap<String, Json>;
 pub(super) type TextMap = IndexMap<String, String>;
 pub(super) type Bound<T> = Result<T, SkillCallError>;
-pub(super) trait Bind: DeserializeOwned + Sized {
+pub(super) trait Bind: DeserializeOwned {
     fn fill(&mut self, fallback: &str) -> Bound<()>;
 }
 macro_rules! arguments {
@@ -60,9 +59,14 @@ arguments!(SkillArguments {
     pub(super) skill_id: Option<String>,
     pub(super) litellm_call_id: Option<String>,
 });
-pub(super) fn bind<T: Bind>(arguments: JsonMap) -> Bound<T> {
+pub(super) fn bind<T>(arguments: JsonMap) -> Bound<T>
+where
+    T: Bind,
+{
     let fallback = raw_provider(&arguments);
-    let mut bound: T = decode(&arguments, &fallback)?;
+    let text = serde_json::to_string(&Json::Object(arguments))
+        .map_err(|error| SkillCallError::internal(error.to_string()))?;
+    let mut bound: T = decode(&text, &fallback)?;
     bound.fill(&fallback)?;
     Ok(bound)
 }
@@ -72,10 +76,11 @@ fn raw_provider(arguments: &JsonMap) -> String {
     }
     DEFAULT_SKILLS_PROVIDER.to_owned()
 }
-fn decode<T: DeserializeOwned>(arguments: &JsonMap, provider: &str) -> Bound<T> {
-    let text = serde_json::to_string(arguments)
-        .map_err(|error| SkillCallError::internal(error.to_string()))?;
-    let mut decoder = serde_json::Deserializer::from_str(&text);
+fn decode<T>(text: &str, provider: &str) -> Bound<T>
+where
+    T: DeserializeOwned,
+{
+    let mut decoder = serde_json::Deserializer::from_str(text);
     serde_path_to_error::deserialize(&mut decoder).map_err(|error| {
         let name = error
             .path()

@@ -29,6 +29,7 @@ impl SkillFileSource for SkillFiles {
         let mut owned = self.blobs.lock().unwrap_or_else(PoisonError::into_inner);
         let found =
             files_from_payload(&payload, owned.as_mut_slice()).map_err(|_error| SkillFileError)?;
+        drop(owned);
         Ok(found
             .into_iter()
             .map(|(_key, file)| SkillFile {
