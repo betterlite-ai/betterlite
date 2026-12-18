@@ -70,9 +70,8 @@ class Subject(Logging):
 
 
 def result_of(input_value: Input) -> ModelResponse | EmbeddingResponse | dict[str, JsonValue]:
-    hidden: dict[str, JsonValue] = {}
-    if input_value["hidden_params"] is not None:
-        hidden = input_value["hidden_params"]
+    raw_hidden = input_value["hidden_params"]
+    hidden: dict[str, JsonValue] = {} if raw_hidden is None else raw_hidden
     if input_value["kind"] == "chat":
         return ModelResponse(model="gpt-4o", hidden_params=hidden)
     if input_value["kind"] == "embeddings":

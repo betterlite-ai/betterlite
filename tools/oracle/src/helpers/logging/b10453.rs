@@ -30,7 +30,7 @@ const TIME: &str = "2024-01-01T00:00:00+00:00";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Input {
+pub(crate) struct Input {
     kind: Kind,
     #[serde(default)]
     hidden_params: Option<Json>,
@@ -122,18 +122,17 @@ fn calculator_cost(input: &Input) -> Result<Option<Decimal>, Box<HelperError>> {
 
 fn result_body(kind: Kind, hidden: Option<&Json>) -> Json {
     let (identifier, object_name, model) = match kind {
-        Kind::Chat => ("chatcmpl-1", "chat.completion", "gpt-4o"),
+        Kind::Chat | Kind::Dict => ("chatcmpl-1", "chat.completion", "gpt-4o"),
         Kind::Embeddings => ("embedding-1", "list", "text-embedding-3-small"),
-        Kind::Dict => ("chatcmpl-1", "chat.completion", "gpt-4o"),
     };
     let mut fields = IndexMap::new();
     fields.insert("id".to_owned(), Json::Text(identifier.to_owned()));
     fields.insert("object".to_owned(), Json::Text(object_name.to_owned()));
     fields.insert("model".to_owned(), Json::Text(model.to_owned()));
     if kind != Kind::Dict
-        && let Some(hidden) = hidden
+        && let Some(params) = hidden
     {
-        fields.insert("_hidden_params".to_owned(), hidden.clone());
+        fields.insert("_hidden_params".to_owned(), params.clone());
     }
     Json::Object(fields)
 }
