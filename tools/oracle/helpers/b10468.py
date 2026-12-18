@@ -106,18 +106,20 @@ def hidden_of(answer: dict[str, JsonValue]) -> dict[str, JsonValue]:
     return HIDDEN.validate_python(raw)
 
 
+def without_hidden(answer: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    visible: dict[str, JsonValue] = dict(answer)
+    visible.pop("_hidden_params", None)
+    return visible
+
+
 def chat_answer(answer: dict[str, JsonValue]) -> ChatAnswer:
-    response = CHAT.validate_python(
-        {key: value for key, value in answer.items() if key != "_hidden_params"}
-    )
+    response = CHAT.validate_python(without_hidden(answer))
     response.set_hidden(hidden_of(answer))
     return response
 
 
 def image_answer(answer: dict[str, JsonValue]) -> ImageAnswer:
-    response = IMAGE.validate_python(
-        {key: value for key, value in answer.items() if key != "_hidden_params"}
-    )
+    response = IMAGE.validate_python(without_hidden(answer))
     response.set_hidden(hidden_of(answer))
     return response
 
@@ -146,17 +148,13 @@ def speech_answer(answer: dict[str, JsonValue]) -> SpeechAnswer:
 
 
 def rerank_answer(answer: dict[str, JsonValue]) -> RerankAnswer:
-    response = RERANK.validate_python(
-        {key: value for key, value in answer.items() if key != "_hidden_params"}
-    )
+    response = RERANK.validate_python(without_hidden(answer))
     response.set_hidden(hidden_of(answer))
     return response
 
 
 def moderation_answer(answer: dict[str, JsonValue]) -> ModerationAnswer:
-    response = MODERATION.validate_python(
-        {key: value for key, value in answer.items() if key != "_hidden_params"}
-    )
+    response = MODERATION.validate_python(without_hidden(answer))
     response.set_hidden(hidden_of(answer))
     return response
 
