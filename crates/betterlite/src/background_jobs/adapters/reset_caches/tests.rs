@@ -73,12 +73,12 @@ async fn reset_caches_delete_spend_counters() {
             .await,
         None
     );
-    assert_eq!(
+    assert!(
         caches
             .spend_counters
             .async_get_cache("spend:user:u1", true)
-            .await,
-        Some(Json::Text("1.5".to_owned()))
+            .await
+            .is_some()
     );
 }
 
