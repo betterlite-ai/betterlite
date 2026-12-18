@@ -8,6 +8,9 @@ use betterlite_db::combined_key_read::error::KeyReadError;
 use betterlite_db::combined_key_read::ports::{FailureHook, KeyFailureHook as _};
 use betterlite_db::db_lifecycle::HealthFailureReporter as _;
 use betterlite_db::db_lifecycle::health::HealthFailure;
+use betterlite_db::spend_log_storage::rows::writer::{
+    SpendLogFailureEvent, SpendLogFailureSink as _,
+};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset, Utc};
 use secrecy::SecretString;
@@ -321,5 +324,51 @@ async fn db_failure_alerts_composed_key_reader_reports_get_data_failure() {
             .iter()
             .all(|call| call.service == FailureService::Db && call.call_type == "get_data"),
         "unexpected key read calls"
+    );
+}
+
+fn update_spend_failure() -> SpendLogFailureEvent {
+    SpendLogFailureEvent {
+        call_type: "update_spend",
+        duration: Duration::from_millis(40),
+        diagnostic: "[Non-Blocking]LiteLLM Prisma Client Exception - update spend logs: the key table is missing".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn spend_log_failure_reaches_the_db_alert() {
+    let harness = alerts_with(vec![AlertType::DbExceptions]);
+    let handle = DbFailureAlerts::default();
+    *handle.alerts.lock().unwrap_or_else(PoisonError::into_inner) = Some(harness.alerts);
+    let event = update_spend_failure();
+    handle.emit(event.clone());
+    harness.tasks.close();
+    harness.tasks.wait().await;
+    let calls = harness.service.calls();
+    assert_eq!(calls.len(), 1);
+    assert_db_call(
+        &calls[0],
+        "update_spend",
+        &ExpectedCall {
+            error: event.diagnostic,
+            duration: event.duration,
+        },
+    );
+}
+
+#[tokio::test]
+async fn spend_log_failure_without_alerts_sends_nothing() {
+    let harness = alerts_with(vec![AlertType::DbExceptions]);
+    let handle = DbFailureAlerts::default();
+    handle.emit(update_spend_failure());
+    harness.tasks.close();
+    harness.tasks.wait().await;
+    assert!(harness.service.calls().is_empty());
+    assert!(
+        handle
+            .alerts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
     );
 }

@@ -39,7 +39,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use self::handles::{build_leases, build_queues, build_redis};
-use self::parts::{DailyQueues, SpendRuntimeParts, SpendUsageQueues};
+use self::parts::{DailyQueues, SpendFlushParts, SpendRuntimeParts, SpendUsageQueues};
 use self::worker::spawn_accounting;
 
 #[derive(Debug, thiserror::Error)]
@@ -48,6 +48,8 @@ pub enum SpendRuntimeError {
     AccountingCapacity,
     #[error("the spend runtime is already installed")]
     AlreadyInstalled,
+    #[error("the spend runtime already has its flush parts attached")]
+    FlushAttached,
     #[error("the spend queue settings could not be read: {0}")]
     QueueSettings(#[from] QueueSettingsError),
     #[error(transparent)]
@@ -112,6 +114,8 @@ pub struct SpendRuntime {
     pub sender: Mutex<Option<mpsc::Sender<SpendAccounting>>>,
     pub tasks: TaskTracker,
     pub shutdown_signal: CancellationToken,
+    // None until the database opens: a runtime without flush parts has nothing to commit spend to.
+    pub flush: Mutex<Option<Arc<SpendFlushParts>>>,
 }
 
 impl SpendRuntime {
@@ -154,7 +158,19 @@ impl SpendRuntime {
             sender: Mutex::new(Some(sender)),
             tasks,
             shutdown_signal,
+            flush: Mutex::new(None),
         }))
+    }
+
+    // The flush parts are attached once, so every pass and the tag job commit through the same pool and retry recipe.
+    pub fn attach_flush(&self, parts: Arc<SpendFlushParts>) -> Result<(), SpendRuntimeError> {
+        let mut attached = self.flush.lock().unwrap_or_else(PoisonError::into_inner);
+        if attached.is_some() {
+            return Err(SpendRuntimeError::FlushAttached);
+        }
+        *attached = Some(parts);
+        drop(attached);
+        Ok(())
     }
 
     // update_database's request-time writer: the same queues the accounting worker charges, the log claim and the tool discovery.
