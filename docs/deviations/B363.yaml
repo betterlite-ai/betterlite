@@ -4,7 +4,7 @@ deviations:
     why: The task bounds the plugin_json parser so a plugin can't make the proxy decode an unbounded document; LiteLLM keeps any context object the plugin returns.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13606-L13607
   - what: The candidate filter stage narrows the pool whenever the request metadata carries _routing_plugin_candidate_models, without checking that the router has plugins configured.
-    why: The router's services carry no plugin list for the stage to test, and only the plugin pipeline writes that key, so a request that never ran a plugin has nothing to filter.
+    why: The router's services carry no plugin list for the stage to test (router_core/services.rs is outside this task), so a client that sends the key in its own metadata narrows its own request to deployments of the group it already asked for, where LiteLLM ignores the key on a router without plugins.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13626-L13627
   - what: When the plugins leave no deployment, the stage returns an empty pool and the request gets the router's no-deployments error instead of a bare ValueError.
     why: LiteLLM's ValueError reaches the client as a 500 for what is a policy refusal; the router's own no-deployments outcome answers with its 4xx error and the same refusal.
@@ -15,4 +15,7 @@ deviations:
   - what: A router-level or tier routing plugin that runs longer than the Python hook deadline (30 seconds) fails the request as a timed-out plugin.
     why: LiteLLM awaits plugin.run with no timeout, so one hung plugin holds the request open forever.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13606-L13607
+  - what: A Python plugin receives the context as a types.SimpleNamespace of the five RoutingContext fields, and the reply is read back from its attributes, not as a pydantic RoutingContext.
+    why: The proxy's embedded Python does not carry the betterlite wheel (the Docker image ships only the binary), so a plugin reads and mutates the same attributes but cannot call pydantic methods such as model_copy on the context.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L1164-L1185
 kept_bugs: []
