@@ -99,44 +99,34 @@ pub(crate) fn run(
         .build()
         .map_err(|error| invalid(&error))?;
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
-    let mut output = runtime.block_on(drive(input, &seen, random))?;
-    output.seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    Ok(ProbeOutput::RoutingPlugins(output))
-}
-
-async fn drive(
-    input: &Input,
-    seen: &Seen,
-    random: &mut InjectedRandom<'_>,
-) -> Result<Output, OperationError> {
     let plugins: Vec<Arc<dyn RoutingPlugin>> = input
         .plugins
         .iter()
         .map(|spec| -> Arc<dyn RoutingPlugin> {
             Arc::new(Keep {
                 spec: spec.clone(),
-                seen: Arc::clone(seen),
+                seen: Arc::clone(&seen),
             })
         })
         .collect();
+    let mut output = runtime.block_on(drive(input, &plugins, &seen, random))?;
+    output.seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    Ok(ProbeOutput::RoutingPlugins(output))
+}
+
+async fn drive(
+    input: &Input,
+    plugins: &[Arc<dyn RoutingPlugin>],
+    seen: &Seen,
+    random: &mut InjectedRandom<'_>,
+) -> Result<Output, OperationError> {
     let messages = PluginMessages {
         raw_messages: input.messages.clone(),
         structured_messages: input.messages.clone(),
     };
     if input.stage == Stage::Router {
-        return Ok(router_stage(input, &plugins, messages).await);
+        return Ok(router_stage(input, plugins, messages).await);
     }
-    complexity_stage(input, &plugins, messages, seen, random).await
-}
-
-// classifier_type custom through the plugin classifier, then, for the tier stage, the tier plugins' pick
-async fn complexity_stage(
-    input: &Input,
-    plugins: &[Arc<dyn RoutingPlugin>],
-    messages: PluginMessages,
-    seen: &Seen,
-    random: &mut InjectedRandom<'_>,
-) -> Result<Output, OperationError> {
     let tiers = tier_set(&input.tiers);
     let scoring = scoring_config::Config::resolve(&scoring_section::Config::default())
         .map_err(|error| invalid(&error))?;
@@ -159,6 +149,16 @@ async fn complexity_stage(
         timeout: Duration::from_millis(millis),
         default_model: input.default_model.as_deref(),
     };
+    complexity_stage(input.stage, &classifier, plugins, messages, random).await
+}
+
+async fn complexity_stage(
+    stage: Stage,
+    classifier: &PluginClassifier<'_>,
+    plugins: &[Arc<dyn RoutingPlugin>],
+    messages: PluginMessages,
+    random: &mut InjectedRandom<'_>,
+) -> Result<Output, OperationError> {
     let mut output = Output::default();
     let classified = classifier
         .classify(&REQUEST, messages.clone(), JsonObject::new())
@@ -171,14 +171,14 @@ async fn complexity_stage(
         }
         Err(error) => return Err(invalid(&error)),
     };
-    if input.stage == Stage::Classify {
+    if stage == Stage::Classify {
         output.tier = Some(classification.tier.name().to_owned());
-        output.tier_signals.clone_from(&classification.signals);
+        output.tier_signals = classification.signals;
         output.cause = Some(classification.cause);
         return Ok(output);
     }
     let request = TierRequest {
-        tiers: &tiers,
+        tiers: classifier.tiers,
         tier_key: classification.tier.name(),
         allowed_models: None,
         messages,
@@ -225,12 +225,7 @@ async fn router_stage(
     if let Some(Json::List(names)) = metadata.get(CANDIDATES_KEY) {
         output.candidates = Some(names.iter().filter_map(text).collect());
     }
-    let deployments: Vec<_> = input
-        .models
-        .iter()
-        .map(String::as_str)
-        .map(deployment)
-        .collect();
+    let deployments: Vec<_> = input.models.iter().map(|name| deployment(name)).collect();
     let kept = match &output.candidates {
         Some(candidates) => filter_by_candidates(deployments, candidates),
         None => deployments,

@@ -14,10 +14,8 @@ pub mod tier_pick;
 
 mod tests;
 
-// the reply cap the plugin_json parser checks before serde reads a byte of it
 pub const MAX_PLUGIN_JSON_BYTES: usize = 0x0010_0000;
 
-// RoutingContext: what one plugin reads and hands back; the next plugin sees the reply
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoutingContext {
     pub raw_messages: Vec<JsonObject>,
@@ -36,7 +34,6 @@ pub struct PluginMessages {
     pub structured_messages: Vec<JsonObject>,
 }
 
-// ClassifierPlugin.classify's answer: a tier name, None, or a value of another Python type
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Tier(String),
@@ -44,7 +41,6 @@ pub enum Verdict {
     NotText { type_name: String },
 }
 
-// RoutingPlugin.run: the reply is the returned context as JSON bytes, read by parse_plugin_context
 #[async_trait]
 pub trait RoutingPlugin: Send + Sync {
     async fn run(&self, context: &RoutingContext) -> Result<Vec<u8>, PluginCallError>;
@@ -67,7 +63,6 @@ pub struct TierPlugins {
     pub classifier_timeout: Duration,
 }
 
-// the plugin_json parser: a reply past the cap is refused before it is decoded
 pub fn parse_plugin_context(bytes: &[u8]) -> Result<RoutingContext, RoutingPluginError> {
     if bytes.len() > MAX_PLUGIN_JSON_BYTES {
         return Err(RoutingPluginError::ReplyTooLarge {
