@@ -162,10 +162,8 @@ async fn start(source: &str) -> Running {
     .load(source)
     .unwrap();
     // no database backs this server, so a reservation would have nothing to settle against
-    config
-        .sections
-        .budget_admission_handoff
-        .disable_budget_reservation = true;
+    let handoff = &mut config.sections.budget_admission_handoff;
+    handoff.disable_budget_reservation = true;
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(7)).unwrap();
     let mut served = JoinSet::new();
     let inputs = ServerInputs {
