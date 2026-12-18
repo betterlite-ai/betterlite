@@ -36,6 +36,7 @@ pub(super) fn response_headers(headers: &HeaderMap) -> BTreeMap<String, String> 
 }
 
 // a key-scan of the provider's error object, the shape the openai client reads
+#[must_use]
 pub fn error_message(body: &Json) -> String {
     let Json::Object(fields) = body else {
         return String::new();
