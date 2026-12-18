@@ -4,16 +4,16 @@ use std::collections::BTreeMap;
 use std::ptr::addr_eq;
 use std::sync::{Arc, Mutex};
 
-use betterlite_config::loader::ConfigLoader;
+use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::catalog_source::{
     LOCAL_MODEL_COST_MAP_ENV, MODEL_COST_MAP_URL_ENV,
 };
-use betterlite_config::types::{Config, LoadedDocument, ProxyTrust};
+use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::fetch_policy::retry::JitterSource as _;
 use betterlite_models::reload::ReloadOutcome;
-use betterlite_models::source::{CatalogSource, SourceKind};
+use betterlite_models::source::SourceKind;
 use betterlite_server_ops::periodic_reloads::sources::JitterFactory as _;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -246,27 +246,23 @@ async fn reload_sources_invalid_trust_env_proxy_follows_the_config() {
 }
 
 #[test]
-fn reload_sources_ignores_the_yaml_cost_map_url() {
-    let environment = BTreeMap::from([(
-        MODEL_COST_MAP_URL_ENV.to_owned(),
-        UNREACHABLE_URL.to_owned(),
-    )]);
-    let mut config = local_config(&environment);
-    *config.document = LoadedDocument::from_source(
+fn reload_sources_rejects_the_yaml_cost_map_url() {
+    let source = concat!(
+        "general_settings:\n  master_key: sk-test\n",
         "litellm_settings:\n  model_cost_map_url: https://mirror.example/prices.json\n",
-    )
-    .expect("the document parses");
-    let client = proxied_client();
-    let build = reload_sources(ReloadSourceInputs {
-        config: &config,
-        environment: &environment,
-        client: &client,
-    })
-    .expect("the reload sources build");
+    );
+    let result = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(source);
+    let Err(error) = result else {
+        panic!("the config loader must reject the unsupported key");
+    };
+    let ConfigError::Unsupported { paths } = error else {
+        panic!("expected an unsupported key error");
+    };
     assert_eq!(
-        build.cost_map.source,
-        CatalogSource::Remote {
-            url: UNREACHABLE_URL.to_owned(),
-        }
+        paths,
+        vec!["litellm_settings.model_cost_map_url".to_owned()]
     );
 }
