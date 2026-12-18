@@ -293,7 +293,7 @@ fn assert_two_arm_rows(parts: &Parts, sent: &ShadowEvaluationCall) {
     let rows = parts.attempts.rows();
     assert_eq!(rows.len(), 2);
     for (index, arm) in ["router-a", "router-b"].iter().enumerate() {
-        assert_row_identity(&rows[index], *arm);
+        assert_row_identity(&rows[index], arm);
         assert_row_costs(&rows[index]);
     }
     assert_shadow_requests(parts, sent);
