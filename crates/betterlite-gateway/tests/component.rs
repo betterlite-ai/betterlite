@@ -16,9 +16,8 @@ use tokio::process::Command as AsyncCommand;
 use tokio::time::timeout;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_betterlite-gateway");
-// no database backs these servers, so a budget reservation would have nothing to settle against
-const EMPTY_CONFIG: &str =
-    "model_list: []\ngeneral_settings:\n  disable_budget_reservation: true\n";
+// the lifespan refuses an unset master key without the override, and no database settles budget reservations
+const EMPTY_CONFIG: &str = "model_list: []\ngeneral_settings:\n  disable_budget_reservation: true\n  dangerously_permit_weak_or_unset_master_key: true\n";
 
 #[derive(Deserialize)]
 struct LogLine {
