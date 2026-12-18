@@ -1,9 +1,16 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use betterlite_models::fetch_policy::client::{
+    CatalogClient as _, CatalogClientError as _, CatalogRequest, FetchErrorKind,
+};
 use http::header::HeaderName;
 use http::{HeaderMap, HeaderValue};
+use url::Url;
 
-use super::header_pairs;
+use super::{FetchError, HttpFetch, header_pairs};
 
 #[test]
 fn model_catalog_fetch_header_pairs_preserves_repeated_text_headers() {
@@ -37,4 +44,21 @@ fn model_catalog_fetch_header_pairs_preserves_repeated_text_headers() {
             ("x-trace".to_owned(), "two".to_owned()),
         ]
     );
+}
+
+#[test]
+fn model_catalog_fetch_blocking_get_stays_unsupported() {
+    let fetch = HttpFetch::new(&BTreeMap::new()).unwrap();
+    let request = CatalogRequest {
+        url: "https://example.test/catalog.json".to_owned(),
+        timeout: Duration::from_secs(1),
+    };
+    assert!(matches!(fetch.get(&request), Err(FetchError::Blocking)));
+}
+
+#[test]
+fn model_catalog_fetch_error_kinds_keep_invalid_urls_unretryable() {
+    let invalid = FetchError::InvalidUrl(Url::parse("not a url").unwrap_err());
+    assert_eq!(invalid.kind(), FetchErrorKind::InvalidUrl);
+    assert_eq!(FetchError::Blocking.kind(), FetchErrorKind::Transport);
 }
