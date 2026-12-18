@@ -11,7 +11,7 @@ use super::{AnswerParts, AnswerPartsError, field_as, object, tools};
 use crate::cost::prepare::{RerankUnits, ResponseView, TypedResponse};
 use crate::cost::recording::identity::amount;
 use crate::cost::special::request::{HiddenDuration, TranscriptionDuration};
-use crate::cost::usage::BillingUsage;
+use crate::cost::usage::{BillingUsage, ResponseKind};
 
 pub(super) fn image(fields: &IndexMap<String, Json>) -> Result<ImageBilling, AnswerPartsError> {
     let image_count = match fields.get("data") {
@@ -26,7 +26,9 @@ pub(super) fn image(fields: &IndexMap<String, Json>) -> Result<ImageBilling, Ans
         Some(record)
             if record.contains_key("prompt_tokens") || record.contains_key("completion_tokens") =>
         {
-            Some(ImageUsageView::Chat(tools::usage(record)?.cost))
+            Some(ImageUsageView::Chat(
+                tools::usage(ResponseKind::Image, record)?.cost,
+            ))
         }
         Some(record) => Some(ImageUsageView::Image(ImageUsageDetails {
             input_tokens: field_as(record, "input_tokens")?,

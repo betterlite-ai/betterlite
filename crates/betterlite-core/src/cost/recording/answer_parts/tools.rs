@@ -9,12 +9,12 @@ use betterlite_models::tool_signals::response::{
     ChatView, OutputItem, ResponsesView, ToolBillingResponse,
 };
 use indexmap::IndexMap;
-use std::collections::BTreeMap;
 
 use super::{AnswerPartsError, field_as, object};
+use crate::cost::completion::usage::pricing::pricing_usage;
 use crate::cost::recording::CostRequest;
 use crate::cost::recording::identity::object_value;
-use crate::cost::usage::ResponseKind;
+use crate::cost::usage::{BillingResponse, BillingUsage, ResponseKind, get_usage_object};
 
 pub(super) fn parameters(request: &CostRequest<'_>) -> Result<BuiltInToolParams, AnswerPartsError> {
     let params = request.standard_built_in_tools_params;
@@ -44,24 +44,29 @@ pub(super) fn parameters(request: &CostRequest<'_>) -> Result<BuiltInToolParams,
     Ok(tools)
 }
 
-pub(super) fn usage(fields: &IndexMap<String, Json>) -> Result<ToolUsage, AnswerPartsError> {
-    let details = object(fields, "prompt_tokens_details")?;
-    let cache_read_tokens = details
-        .map(|record| field_as(record, "cached_tokens"))
-        .transpose()?
-        .flatten();
+pub(super) fn usage(
+    kind: ResponseKind,
+    fields: &IndexMap<String, Json>,
+) -> Result<ToolUsage, AnswerPartsError> {
+    let response = BillingResponse {
+        kind,
+        usage: BillingUsage::Mapping(fields),
+        service_tier: None,
+        hidden_params: None,
+    };
+    let mut logged =
+        get_usage_object(&response)?.ok_or(AnswerPartsError::Field { field: "usage" })?;
+    let cost = CostUsage::from(&pricing_usage(&logged)?);
+    // Responses keeps server_tool_use in extras, while chat has a dedicated field.
+    if let Some(server) = logged.server_tool_use {
+        logged
+            .extras
+            .insert("server_tool_use".to_owned(), Json::Object(server));
+    }
     Ok(ToolUsage {
-        cost: CostUsage {
-            prompt_tokens: field_as(fields, "prompt_tokens")?.unwrap_or_default(),
-            completion_tokens: field_as(fields, "completion_tokens")?.unwrap_or_default(),
-            total_tokens: field_as(fields, "total_tokens")?.unwrap_or_default(),
-            prompt_details: field_as(fields, "prompt_tokens_details")?,
-            completion_details: field_as(fields, "completion_tokens_details")?,
-            cache_read_tokens,
-            numeric_extras: BTreeMap::new(),
-        },
-        server_tool_use: field_as(fields, "server_tool_use")?,
-        server_side_details: object(fields, "server_side_tool_usage_details")?.cloned(),
+        cost,
+        server_tool_use: field_as(&logged.extras, "server_tool_use")?,
+        server_side_details: object(&logged.extras, "server_side_tool_usage_details")?.cloned(),
     })
 }
 
@@ -69,7 +74,9 @@ pub(super) fn response(
     kind: ResponseKind,
     fields: &IndexMap<String, Json>,
 ) -> Result<ToolBillingResponse, AnswerPartsError> {
-    let usage = object(fields, "usage")?.map(usage).transpose()?;
+    let usage = object(fields, "usage")?
+        .map(|record| usage(kind, record))
+        .transpose()?;
     if kind == ResponseKind::Chat {
         let choices = field_as(fields, "choices")?.unwrap_or_default();
         return Ok(ToolBillingResponse::Chat(ChatView { choices, usage }));

@@ -137,7 +137,7 @@ fn returned_images(#[case] call: &str) {
 
 #[test]
 fn gpt_image_tokens() {
-    let body = serde_json::from_str(r#"{"data":[],"usage":{"input_tokens":11,"output_tokens":5,"total_tokens":16,"input_tokens_details":{"text_tokens":8},"output_tokens_details":{"image_tokens":5},"completion_tokens_details":{"text_tokens":1}}}"#).unwrap();
+    let body = serde_json::from_str(r#"{"data":[],"size":null,"quality":null,"usage":{"input_tokens":11,"output_tokens":5,"total_tokens":16,"input_tokens_details":{"text_tokens":8},"output_tokens_details":{"image_tokens":5},"completion_tokens_details":{"text_tokens":1}}}"#).unwrap();
     let view = answer_view(ResponseKind::Image, &body).unwrap();
     let params = serde_json::from_str(r#"{"size":"1024x1024","quality":"standard"}"#).unwrap();
     let mut input = request("image_generation", &body, &view, &params);
@@ -156,18 +156,30 @@ fn gpt_image_tokens() {
     assert_eq!(usage.input_tokens, Some(11));
     assert_eq!(usage.output_tokens, Some(5));
     assert_eq!(usage.total_tokens, Some(16));
-    assert_eq!(
-        usage.input_tokens_details.as_ref().unwrap()["text_tokens"].get(),
-        "8"
-    );
-    assert_eq!(
-        usage.output_tokens_details.as_ref().unwrap()["image_tokens"].get(),
-        "5"
-    );
-    assert_eq!(
-        usage.completion_tokens_details.as_ref().unwrap()["text_tokens"].get(),
-        "1"
-    );
+    let inputs = usage.input_tokens_details.as_ref().unwrap();
+    let outputs = usage.output_tokens_details.as_ref().unwrap();
+    let completions = usage.completion_tokens_details.as_ref().unwrap();
+    assert_eq!(inputs["text_tokens"].get(), "8");
+    assert_eq!(outputs["image_tokens"].get(), "5");
+    assert_eq!(completions["text_tokens"].get(), "1");
+}
+
+#[test]
+fn null_image_counters() {
+    let body = serde_json::from_str(r#"{"usage":{"input_tokens":null,"output_tokens":null,"total_tokens":null,"input_tokens_details":null,"output_tokens_details":null,"completion_tokens_details":null}}"#).unwrap();
+    let view = answer_view(ResponseKind::Image, &body).unwrap();
+    let params = IndexMap::new();
+    let input = request("image_edit", &body, &view, &params);
+    let parts = AnswerParts::read(&input).unwrap();
+    let Some(ImageUsageView::Image(usage)) = parts.image.unwrap().usage else {
+        panic!("missing image usage")
+    };
+    assert_eq!(usage.input_tokens, None);
+    assert_eq!(usage.output_tokens, None);
+    assert_eq!(usage.total_tokens, None);
+    assert!(usage.input_tokens_details.is_none());
+    assert!(usage.output_tokens_details.is_none());
+    assert!(usage.completion_tokens_details.is_none());
 }
 
 #[test]
@@ -257,6 +269,7 @@ fn transcription_token_details() {
 )]
 #[case::tokens(r#"{"meta":{"billed_units":{"total_tokens":2}}}"#, None, Some(2))]
 #[case::missing("{}", None, None)]
+#[case::null_meta(r#"{"meta":null}"#, None, None)]
 #[case::zero(
     r#"{"meta":{"billed_units":{"search_units":0,"total_tokens":null}}}"#,
     Some(0),
@@ -277,10 +290,7 @@ fn rerank_raw_units(#[case] json: &str, #[case] searches: Option<i64>, #[case] t
 
 #[test]
 fn citations_and_tool_params() {
-    let body = serde_json::from_str(
-        r#"{"choices":[{"message":{"annotations":[{"type":"url_citation"}]}}],"_response_ms":250}"#,
-    )
-    .unwrap();
+    let body = serde_json::from_str(r#"{"choices":[{"message":{"annotations":[{"type":"url_citation"}]}}],"_response_ms":250,"usage":{"prompt_tokens_details":{"cached_tokens":null},"server_tool_use":{"tool_search_requests":2}}}"#).unwrap();
     let view = answer_view(ResponseKind::Chat, &body).unwrap();
     let params = serde_json::from_str(r#"{"web_search_options":{"search_context_size":"high"},"file_search":{"days":2},"computer_use_usage":{"input_tokens":3,"output_tokens":4},"vector_store_usage":{"storage_gb":1,"days":5},"code_interpreter_sessions":7}"#).unwrap();
     let input = request("completion", &body, &view, &params);
@@ -293,6 +303,9 @@ fn citations_and_tool_params() {
     let tools = args.charge.tools;
     assert!(includes_web_search_call(&tools.response));
     assert!(!includes_file_search_call(&tools.response));
+    let usage = tools.response.usage().unwrap();
+    assert_eq!(usage.cost.cache_read_tokens, None);
+    assert_eq!(usage.server_tool_use.unwrap().tool_search_requests, Some(2));
     let options = tools.params.web_search_options.unwrap();
     assert_eq!(
         options.fields["search_context_size"],
@@ -313,7 +326,7 @@ fn citations_and_tool_params() {
 
 #[test]
 fn responses_tool_items() {
-    let body = serde_json::from_str(r#"{"usage":{"server_tool_use":{"web_search_requests":2}},"output":[{"type":"file_search_call"},{"type":"web_search_call"}],"tool_usage":{"web_search":{"num_requests":3}}}"#).unwrap();
+    let body = serde_json::from_str(r#"{"usage":{"input_tokens":12,"output_tokens":5,"input_tokens_details":{"cached_tokens":7},"server_tool_use":{"web_search_requests":2}},"output":[{"type":"file_search_call"},{"type":"web_search_call"}],"tool_usage":{"web_search":{"num_requests":3}}}"#).unwrap();
     let view = answer_view(ResponseKind::Responses, &body).unwrap();
     let params = IndexMap::new();
     let input = request("responses", &body, &view, &params);
@@ -322,8 +335,28 @@ fn responses_tool_items() {
     assert!(includes_web_search_call(&response));
     assert!(includes_file_search_call(&response));
     assert_eq!(count_web_search_calls(&response).unwrap(), 3);
-    let server = response.usage().unwrap().server_tool_use.unwrap();
+    let usage = response.usage().unwrap();
+    assert_eq!(usage.cost.prompt_tokens, 12);
+    assert_eq!(usage.cost.completion_tokens, 5);
+    assert_eq!(usage.cost.cache_read_tokens, Some(7));
+    let server = usage.server_tool_use.unwrap();
     assert_eq!(server.web_search_requests, Some(2));
+}
+
+#[test]
+fn chat_usage_with_null_details() {
+    let body = serde_json::from_str(r#"{"usage":{"prompt_tokens":10,"completion_tokens":4,"prompt_tokens_details":null,"completion_tokens_details":null,"server_tool_use":null,"prompt_cache_hit_tokens":3,"reasoning_tokens":2,"requests":1,"server_side_tool_usage_details":{"web_search_calls":1}}}"#).unwrap();
+    let view = answer_view(ResponseKind::Chat, &body).unwrap();
+    let params = IndexMap::new();
+    let input = request("completion", &body, &view, &params);
+    let parts = AnswerParts::read(&input).unwrap();
+    let usage = parts.tools.usage().unwrap();
+    assert!(includes_web_search_call(&parts.tools));
+    assert!(usage.server_tool_use.is_none());
+    assert_eq!(usage.cost.cache_read_tokens, Some(3));
+    let details = usage.cost.completion_details.unwrap();
+    assert_eq!(details.reasoning_tokens, Some(2));
+    assert_eq!(usage.cost.numeric_extras["requests"], Decimal::ONE);
 }
 
 #[test]
