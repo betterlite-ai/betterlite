@@ -95,6 +95,7 @@ fn object<'body>(
         .transpose()
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm per call type")]
 #[must_use]
 pub const fn answer_kind(call_type: CallType) -> ResponseKind {
     match call_type {
