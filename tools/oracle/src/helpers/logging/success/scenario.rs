@@ -78,6 +78,7 @@ impl Scenario {
             excluded_fields: &self.excluded_fields,
             known_callback: self.known.as_ref(),
             privacy: self.privacy,
+            cost: None,
         }
     }
 }
