@@ -16,8 +16,8 @@ use tokio::process::Command as AsyncCommand;
 use tokio::time::timeout;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_betterlite-backend");
-// the lifespan refuses an unset master key without the override, and no database settles budget reservations
-const EMPTY_CONFIG: &str = "model_list: []\ngeneral_settings:\n  disable_budget_reservation: true\n  dangerously_permit_weak_or_unset_master_key: true\n";
+// the lifespan refuses to start without a master key, and no database settles budget reservations
+const EMPTY_CONFIG: &str = "model_list: []\ngeneral_settings:\n  master_key: sk-component-test\n  disable_budget_reservation: true\n";
 
 #[derive(Deserialize)]
 struct LogLine {
@@ -142,7 +142,7 @@ async fn startup_failure_exits_two_on_a_taken_port() {
     assert_eq!(output.status.code(), Some(2_i32));
 }
 
-// migrations retry with pauses before the lifespan gives up, so the wait is bounded but long
+// the CLI's migration step fails on the unreachable database, and the timeout only bounds a hang
 #[tokio::test]
 async fn startup_failure_exits_two_on_a_database_startup_failure() {
     let (_directory, config) = config_file(EMPTY_CONFIG);
