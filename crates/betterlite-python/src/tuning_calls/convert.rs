@@ -2,14 +2,9 @@ use betterlite_config::sections::resource_sdk_settings::RawSettings;
 use betterlite_core::api::fine_tuning_cancel_call::FineTuningCancelCall;
 use betterlite_core::api::fine_tuning_create::CreateFineTuningJobCall;
 use betterlite_core::api::fine_tuning_read::FineTuningReadInput;
-use http::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::Deserialize;
 
-use super::error::WireError;
-
-mod azure;
 pub(crate) mod failures;
-pub(crate) mod requests;
 mod tests;
 
 // The text a native method takes: the call's arguments and the module settings snapshot.
@@ -48,15 +43,4 @@ pub(crate) enum NativeCall {
 pub(crate) struct SettingsWire {
     #[serde(flatten)]
     pub(crate) raw: RawSettings,
-}
-
-fn insert_header(
-    headers: &mut HeaderMap,
-    name: &'static str,
-    value: &str,
-) -> Result<(), WireError> {
-    let parsed =
-        HeaderValue::from_str(value).map_err(|source| WireError::Header { name, source })?;
-    headers.insert(HeaderName::from_static(name), parsed);
-    Ok(())
 }
