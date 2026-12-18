@@ -219,7 +219,7 @@ impl RecordingCallback {
             .clone()
     }
 
-    fn moderation(&self) -> Option<HookCallType> {
+    fn moderation_call_type(&self) -> Option<HookCallType> {
         *self
             .moderation_seen
             .lock()
@@ -276,11 +276,10 @@ impl ProxyCallback for RecordingCallback {
         _user_api_key_dict: Option<&UserAPIKeyAuth>,
         call_type: HookCallType,
     ) -> Result<(), ProxyHookError> {
-        let mut seen = self
+        *self
             .moderation_seen
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *seen = Some(call_type);
+            .unwrap_or_else(PoisonError::into_inner) = Some(call_type);
         Ok(())
     }
 }
@@ -645,6 +644,37 @@ fn unified_base() -> Arc<GuardrailBase> {
     })
 }
 
+async fn run_pre_call(
+    logging: &ProxyLogging,
+    key: &UserAPIKeyAuth,
+    body: &str,
+    call_type: HookCallType,
+) -> Result<Option<JsonMap>, ProxyHookError> {
+    route_hooks::pre_call_hook(
+        logging,
+        key,
+        Some(data(body)),
+        call_type,
+        EndpointType::Generic,
+    )
+    .await
+}
+
+fn install_probe(logging: &ProxyLogging) -> Arc<ProbeCallback> {
+    let probe = Arc::new(ProbeCallback::default());
+    let callback = Arc::clone(&probe);
+    let adapter: Arc<dyn UnifiedHooks> = Arc::new(UnifiedAdapter {
+        hooks: unified_hooks(),
+        callback,
+        base: unified_base(),
+    });
+    let (pre_call, execution) = guardrail_parts(adapter);
+    install_hooks(logging, pre_call, execution);
+    let registered = Arc::clone(&probe);
+    add_callback(logging, registered);
+    probe
+}
+
 #[tokio::test]
 async fn unlisted_pre_call_runs_the_v3_limiter() {
     let harness = testing::proxy_logging_with_limiter().expect("the limiter harness builds");
@@ -665,29 +695,16 @@ async fn unlisted_pre_call_runs_the_v3_limiter() {
     add_callback(&harness.logging, proxy_hook);
     let key = auth(r#"{"api_key":"key-1","rpm_limit":1,"tpm_limit":100}"#);
     let call_type = HookCallType::Unlisted("aget_responses");
-    let first = data(r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#);
+    let first = r#"{"model":"gpt-test","litellm_call_id":"call-1","max_tokens":10}"#;
+    let second = r#"{"model":"gpt-test","litellm_call_id":"call-2","max_tokens":10}"#;
 
-    let admitted = route_hooks::pre_call_hook(
-        &harness.logging,
-        &key,
-        Some(first.clone()),
-        call_type,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the first call passes the v3 limiter");
-    assert_eq!(admitted, Some(first));
-    let error = route_hooks::pre_call_hook(
-        &harness.logging,
-        &key,
-        Some(data(
-            r#"{"model":"gpt-test","litellm_call_id":"call-2","max_tokens":10}"#,
-        )),
-        call_type,
-        EndpointType::Generic,
-    )
-    .await
-    .expect_err("the second call is over the key's rpm limit");
+    let admitted = run_pre_call(&harness.logging, &key, first, call_type)
+        .await
+        .expect("the first call passes the v3 limiter");
+    assert_eq!(admitted, Some(data(first)));
+    let error = run_pre_call(&harness.logging, &key, second, call_type)
+        .await
+        .expect_err("the second call is over the key's rpm limit");
     let ProxyHookError::Proxy(exception) = error else {
         panic!("the rate limit rejection is a proxy exception");
     };
@@ -705,70 +722,44 @@ async fn unlisted_call_type_reaches_pre_call_and_moderation_callbacks() {
     add_callback(&harness.logging, shared);
     let key = auth(r#"{"api_key":"key-1"}"#);
     let call_type = HookCallType::Unlisted("aget_responses");
-    let original = data(r#"{"model":"gpt-test"}"#);
+    let body = r#"{"model":"gpt-test"}"#;
 
-    let checked = route_hooks::pre_call_hook(
-        &harness.logging,
-        &key,
-        Some(original.clone()),
-        call_type,
-        EndpointType::Generic,
-    )
-    .await
-    .expect("the pre-call hook runs for the unlisted call type");
-    assert_eq!(checked, Some(original));
-    let mut body = data(r#"{"model":"gpt-test"}"#);
-    route_hooks::during_call_hook(&harness.logging, &mut body, &key, call_type)
+    let checked = run_pre_call(&harness.logging, &key, body, call_type)
+        .await
+        .expect("the pre-call hook runs for the unlisted call type");
+    assert_eq!(checked, Some(data(body)));
+    let mut during = data(body);
+    route_hooks::during_call_hook(&harness.logging, &mut during, &key, call_type)
         .await
         .expect("the during-call hook runs for the unlisted call type");
 
     assert_eq!(recording.pre_calls(), vec![call_type]);
-    assert_eq!(recording.moderation(), Some(call_type));
+    assert_eq!(recording.moderation_call_type(), Some(call_type));
 }
 
 #[tokio::test]
 async fn unlisted_pre_call_skips_the_unified_guardrail_but_a_known_call_type_runs_it() {
     let harness = testing::proxy_logging().expect("the test logging builds");
-    let probe = Arc::new(ProbeCallback::default());
-    let callback = Arc::clone(&probe);
-    let adapter: Arc<dyn UnifiedHooks> = Arc::new(UnifiedAdapter {
-        hooks: unified_hooks(),
-        callback,
-        base: unified_base(),
-    });
-    let (pre_call, execution) = guardrail_parts(adapter);
-    install_hooks(&harness.logging, pre_call, execution);
-    let probe_callback = Arc::clone(&probe);
-    add_callback(&harness.logging, probe_callback);
+    let probe = install_probe(&harness.logging);
     let key = auth(r#"{"api_key":"key-1"}"#);
+    let body = r#"{"model":"gpt-test","messages":[{"role":"user","content":"hello"}]}"#;
 
-    let unlisted = route_hooks::pre_call_hook(
+    let unlisted = run_pre_call(
         &harness.logging,
         &key,
-        Some(data(
-            r#"{"model":"gpt-test","messages":[{"role":"user","content":"hello"}]}"#,
-        )),
+        body,
         HookCallType::Unlisted("aget_responses"),
-        EndpointType::Generic,
     )
     .await
     .expect("the pre-call hook passes an unlisted call type");
-    assert_eq!(
-        unlisted,
-        Some(data(
-            r#"{"model":"gpt-test","messages":[{"role":"user","content":"hello"}]}"#
-        ))
-    );
+    assert_eq!(unlisted, Some(data(body)));
     assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
 
-    let listed = route_hooks::pre_call_hook(
+    let listed = run_pre_call(
         &harness.logging,
         &key,
-        Some(data(
-            r#"{"model":"gpt-test","messages":[{"role":"user","content":"hello"}]}"#,
-        )),
+        body,
         HookCallType::Known(CallType::Acompletion),
-        EndpointType::Generic,
     )
     .await
     .expect("the pre-call hook runs a known call type");
@@ -787,17 +778,7 @@ async fn unlisted_pre_call_skips_the_unified_guardrail_but_a_known_call_type_run
 #[tokio::test]
 async fn unlisted_during_call_skips_the_unified_guardrail_but_a_known_call_type_runs_it() {
     let harness = testing::proxy_logging().expect("the test logging builds");
-    let probe = Arc::new(ProbeCallback::default());
-    let callback = Arc::clone(&probe);
-    let adapter: Arc<dyn UnifiedHooks> = Arc::new(UnifiedAdapter {
-        hooks: unified_hooks(),
-        callback,
-        base: unified_base(),
-    });
-    let (pre_call, execution) = guardrail_parts(adapter);
-    install_hooks(&harness.logging, pre_call, execution);
-    let probe_callback = Arc::clone(&probe);
-    add_callback(&harness.logging, probe_callback);
+    let probe = install_probe(&harness.logging);
     let key = auth(r#"{"api_key":"key-1"}"#);
 
     let original = data(r#"{"model":"gpt-test","messages":[{"role":"user","content":"hello"}]}"#);
