@@ -11,6 +11,9 @@ description: >-
   Assembly. `router_completion(state: &ServerState) -> Result<RouterCompletion, RouterPortError>` builds `RouterCompletionParts` once. Implement RouterSource for the server's RouterHandle in this module (the handle's router, or NoRouter while it is empty) and give every adapter `state.shared.router` (an `Arc<RouterHandle>` over the ProxyRouter B8611 builds from config.yaml at startup, which B8610 puts in Shared) as its source. Build the constructor inputs from the loaded config with the server's routing modules in crates/betterlite-server/src/routing (routing_state.rs, router_core.rs's RouterServices, retry_policy.rs's resolve, strategy_dispatch.rs's strategy_from_config, request_scheduler.rs, cooldown_state.rs, fallback_attempts.rs's access and budget checks), calling them as they are. Then add B5656's `AsyncCompletionTarget` and `CompletionTarget` built with `state.shared.http` (the outbound ProxiedClient); B8440's `SilentExperiments`; B8466's prompt management entry with the compile step the server has today (B117 later binds the prompt runtime's); the system clock; and the router settings B6020 lists, read from config.yaml `router_settings` with LiteLLM's defaults: `cache_responses` false, `default_priority` none, `default_litellm_params` an empty map, `fallbacks`, `context_window_fallbacks` and `content_policy_fallbacks` none, `expose_router_debug_in_errors` false. Read them from the config sections B016, B302 and B310 already load; this task loads no key of its own. `RouterPortError` is this module's error enum, one variant per assembly step that can fail.
 
 
+  Tool-call cache. The pre-call check counts a Responses request's input through the Responses-to-chat transformation, which LiteLLM reads against the one module-level TOOL_CALLS_CACHE (responses/litellm_completion_transformation/transformation.py L140), but betterlite-router's `count_request_tokens` (static_eligibility/tokens.rs) builds a zero-clock empty DualLocalCache per call. Give `TokenPayload` a `tool_calls: &'payload DualLocalCache` field, delete that per-call cache, and have router_completion hand `Arc::clone(&state.shared.tool_calls)`, B10395's one tool-call cache that the Responses bridge writes, to the pre-call adapter it builds, so a request that answers an earlier tool call counts it. The payloads in static_eligibility/tests/token_counts.rs take a cache from B10395's `DualLocalCache::with_clock`.
+
+
   Response metadata. A non-stream router answer has no `model_id` or `api_base` in its `_hidden_params` today, and the stream seed copies `api_base` raw from litellm_params. In LiteLLM the router puts the deployment's `model_info` into the call's kwargs (_update_kwargs_with_deployment), and after the call the client wrapper's update_response_metadata writes `model_info.id` and get_api_base's answer into `_hidden_params`, for stream and non-stream answers alike (litellm/litellm_core_utils/llm_response_utils/response_metadata.py, set_hidden_params, L118-L137). RouterCompletion calls its targets directly, and the sdk port for that wrapper step (ResponseMetadataUpdater) has no implementation yet, so B6022's branch added the two keys in a target of its own. Fix it once in the sdk's router attempt, where the deployment is known, and leave the completion_call targets alone: they never see the deployment.
 
 
@@ -39,6 +42,8 @@ scope:
   - crates/betterlite-server/src/alerting/runtime/assemble.rs
   - crates/betterlite-server/src/alerting/runtime/tests.rs
   - crates/betterlite-server/src/alerting/runtime/tests/api_base.rs
+  - crates/betterlite-router/src/static_eligibility/tokens.rs
+  - crates/betterlite-router/src/static_eligibility/tests/token_counts.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2779-L2830
@@ -64,8 +69,10 @@ dod:
   proof: [router-hidden-params]
 - text: The get_api_base lookup lives once, in betterlite-router-ports' completion_ports, the alerting runtime calls it there, and it answers a deployment's own api_base, LiteLLM's openai default for an openai deployment without one, and None for a lookup that fails.
   proof: [api-base-moved, completion-port-tests]
+- text: The pre-call token count reads Responses input through Shared's one tool-call cache, and the router builds no cache of its own for it.
+  proof: [tool-calls-cache]
 checks:
-  optional: []
+  optional: [mutants]
   commands:
   - id: completion-port-home
     why: an adapter was written in the server or the Python crate instead of the shared crate
@@ -82,6 +89,9 @@ checks:
   - id: api-base-moved
     why: the get_api_base lookup is still in the server or was copied there, or the shared crate has no ApiBaseLookup adapter
     run: test ! -e crates/betterlite-server/src/alerting/runtime/api_base.rs && test -z "$(grep -rlE 'impl ApiBaseHooks for' crates/betterlite-server/src)" && grep -rqE 'impl ApiBaseLookup for' crates/betterlite-router-ports/src/completion_ports
+  - id: tool-calls-cache
+    why: the pre-call count still builds its own empty cache, so tool calls the Responses bridge stored never reach it
+    run: test -z "$(grep -n 'DualLocalCache::' crates/betterlite-router/src/static_eligibility/tokens.rs)" && grep -q 'tool_calls' crates/betterlite-router/src/static_eligibility/tokens.rs && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^static_eligibility::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:

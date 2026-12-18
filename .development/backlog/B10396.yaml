@@ -1,0 +1,13 @@
+id: B10396
+milestone: M8 platform
+title: Start registers the config file's plugins, and stop joins the config overlay's worker threads
+status: todo
+depends_on: [B10373, B10372, B10380, B10298, B8230, B8379]
+file: tasks/B10396-file-plugins-and-overlay-thread-join.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

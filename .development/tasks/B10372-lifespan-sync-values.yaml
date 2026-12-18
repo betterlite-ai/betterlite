@@ -1,6 +1,7 @@
 id: B10372
 title: "The lifespan's sync values: passthrough resolver, non-LLM load, pass-through, overlay, config overlay, runtime overrides and object sync"
 description: >-
+  Since 12-18 the plan registers an empty `non_llm_config` section in betterlite-config (sections.rs, a stub_section): replace the stub in sections/non_llm_config.rs with a Raw that reads the top-level `agents`, `agent_list` and `default_vertex_config` keys LiteLLM's load_config reads for the non-LLM step, so a config listing them loads, and test it there.
   B10298's cut (12-17) leaves seven startup values to this task. Each one stands for a LiteLLM module global, so start
   makes it once and every later holder clones its Arc: B10375's deployment sync and job inputs, B8613's object store,
   and B10377's hand-off to the server. Read B10298's merged start first (crates/betterlite/src/lifespan/startup.rs and
@@ -48,7 +49,9 @@ description: >-
   `clock` and `executor` from `credential_parts(&config, &chat.client, &aws)` (betterlite-server
   chat_setup::vertex_embedding L233-L251), the executor coercing to `Arc<dyn CredentialExecutor>` at the field;
   `resolve_provider` as `catalog_provider_resolver(CatalogTables::new(Arc::clone(&chat.bundled_catalog)))` over the
-  executor start built; and `environment` as `Arc::new(environment.clone())` of the resolved environment.
+  executor start built; and `environment` as NonLlmInputs takes it on main today (B10393 later swaps it for PassThroughSecrets over Started.environment and Started.secrets, so the pass-through
+  router reads keys and bases from what the database config and the secret manager hold at call time, never from a
+  copy taken at start).
   load_non_llm already applies default_vertex_config (L6959-L6965) to the PassThroughState it makes. Its AgentRegistry
   is LiteLLM's one global_agent_registry, so delete the `AgentRegistry::default()` that startup's Shared makes
   (startup/shared.rs) and hand LoadedNonLlm's `agents` to the database step's agent grant migration
@@ -138,6 +141,8 @@ scope:
     - crates/betterlite/src/lifespan/startup.rs
     - crates/betterlite/src/lifespan/startup/**
     - crates/betterlite/src/lifespan/tests/fakes.rs
+    - crates/betterlite-config/src/sections/non_llm_config.rs
+    - crates/betterlite-config/src/sections/non_llm_config/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/passthrough_endpoint_router.py#L120-L131
@@ -181,7 +186,7 @@ dod:
       once each, and Started.config_sync holds them over one OverlayState and one environment.
     proof: [sync-handoff, lifespan-regression]
 checks:
-  optional: []
+  optional: [mutants]
   commands:
     - id: catalog-tables
       why: the tables are missing from betterlite-models, api_base.rs still builds its own, or the move broke the hanging alert's api_base lookup
@@ -211,6 +216,7 @@ deviations: []
 out_of_scope:
   - "Adding the sync group to StartupOutputs and Shared: B10377."
   - "build_deployment_sync, build_read_through, ReloadSources, the job inputs and register_jobs over these values: B10375."
+  - "PassThroughSecrets, the router's per-call reads through it, the NonLlmInputs field and switching this task's call to it: B10393, which lands after this task."
   - "The DatabaseObjectStore at the build_object_sync call (store None here): B8613. It also takes the AWS chain from the resolved values."
   - "start_audit and the AuditService drain: B10373. The v3 limiter: B10374. start_legacy: B10376."
   - "McpRegistry and VectorStores in BootRegistries and DbObjectSync: B9997 and B9998."
