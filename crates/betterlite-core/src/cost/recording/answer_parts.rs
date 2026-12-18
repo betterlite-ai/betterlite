@@ -2,16 +2,14 @@ use betterlite_models::decisions::Json;
 use betterlite_models::image_cost::ImageBilling;
 use betterlite_models::tool_fees::billing::BuiltInToolParams;
 use betterlite_models::tool_signals::error::ToolSignalError;
-use betterlite_models::tool_signals::response::{OtherView, ToolBillingResponse};
+use betterlite_models::tool_signals::response::ToolBillingResponse;
 use indexmap::IndexMap;
-use serde::Deserialize as _;
 use serde::de::DeserializeOwned;
-use serde::de::value::{Error as ParseError, StrDeserializer};
+use serde::de::value::Error as ParseError;
 use serde_json::Deserializer;
 use std::num::TryFromIntError;
 
 use super::CostRequest;
-use super::identity::object_value;
 use super::view::{self, JsonResponseError};
 use crate::cost::context::CostResponse;
 use crate::cost::prepare::{RerankUnits, ResponseView};
@@ -63,49 +61,6 @@ pub struct AnswerParts<'answer> {
     rerank: Option<RerankUnits>,
     tools: ToolBillingResponse,
     params: BuiltInToolParams,
-}
-
-impl<'answer> AnswerParts<'answer> {
-    pub fn read(request: &CostRequest<'answer>) -> Result<Self, AnswerPartsError> {
-        let call_type = CallType::deserialize(StrDeserializer::new(request.call_type))
-            .map_err(|source| AnswerPartsError::CallType { source })?;
-        let mut parts = Self {
-            call_type,
-            cost_response: view::cost_response(request.response),
-            image: None,
-            transcription: TranscriptionDuration::default(),
-            transcript: None,
-            rerank: None,
-            tools: ToolBillingResponse::Other(OtherView { usage: None }),
-            params: tools::parameters(request)?,
-        };
-        if let Some(fields) = request.body.and_then(object_value) {
-            if let Some(CostResponse::Object { response_ms, .. }) = &mut parts.cost_response {
-                *response_ms = fields.get("_response_ms");
-            }
-            match answer_kind(call_type) {
-                ResponseKind::Image => parts.image = Some(media::image(fields)?),
-                ResponseKind::Transcription => {
-                    parts.read_transcription(fields, request.response)?;
-                }
-                ResponseKind::Rerank => {
-                    parts.rerank = Some(media::rerank(field_as(fields, "meta")?));
-                }
-                kind @ (ResponseKind::Chat | ResponseKind::Responses) => {
-                    parts.tools = tools::response(kind, fields)?;
-                }
-                ResponseKind::ChatStream
-                | ResponseKind::Embedding
-                | ResponseKind::TextCompletion
-                | ResponseKind::Speech
-                | ResponseKind::SendMessage
-                | ResponseKind::DecisionsIr
-                | ResponseKind::DecisionsOpenAi
-                | ResponseKind::Other => {}
-            }
-        }
-        Ok(parts)
-    }
 }
 
 fn field_as<Value>(

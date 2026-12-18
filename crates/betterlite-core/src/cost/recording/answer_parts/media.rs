@@ -55,45 +55,42 @@ impl<'usage> RefType<'usage> for Transcript {
 pub(super) type TranscriptView<'answer> =
     Selfie<'answer, Box<(TranscriptionUsage, &'answer TypedResponse<'answer>)>, Transcript>;
 
-impl<'answer> AnswerParts<'answer> {
-    pub(super) fn read_transcription(
-        &mut self,
-        fields: &IndexMap<String, Json>,
-        response: &'answer ResponseView<'answer>,
-    ) -> Result<(), AnswerPartsError> {
-        let key = "audio_transcription_duration";
-        let hidden = match object(fields, "_hidden_params")?.and_then(|params| params.get(key)) {
-            None => HiddenDuration::Missing,
-            Some(Json::Null) => HiddenDuration::Null,
-            Some(value) => HiddenDuration::Seconds(
-                amount(value).ok_or(AnswerPartsError::Field { field: key })?,
-            ),
-        };
-        self.transcription = TranscriptionDuration {
-            hidden,
-            response_duration: field_as(fields, "duration")?,
-        };
-        let ResponseView::Typed(typed) = response else {
-            return Ok(());
-        };
-        let kind = object(fields, "usage")?.and_then(|usage| usage.get("type"));
-        if matches!(kind, Some(Json::Text(name)) if matches!(name.as_str(), "tokens" | "duration"))
-        {
-            let usage = field_as::<TranscriptionUsage>(fields, "usage")?
-                .ok_or(AnswerPartsError::Field { field: "usage" })?;
-            let owner = Box::pin((usage, typed));
-            self.transcript = Some(TranscriptView::new(owner, |(decoded, original)| {
-                ResponseView::Typed(TypedResponse {
-                    kind: original.kind,
-                    model: original.model,
-                    usage: BillingUsage::Transcription(decoded),
-                    service_tier: original.service_tier,
-                    hidden_params: original.hidden_params,
-                })
-            }));
+pub(super) fn read_transcription<'answer>(
+    parts: &mut AnswerParts<'answer>,
+    fields: &IndexMap<String, Json>,
+    response: &'answer ResponseView<'answer>,
+) -> Result<(), AnswerPartsError> {
+    let key = "audio_transcription_duration";
+    let hidden = match object(fields, "_hidden_params")?.and_then(|params| params.get(key)) {
+        None => HiddenDuration::Missing,
+        Some(Json::Null) => HiddenDuration::Null,
+        Some(value) => {
+            HiddenDuration::Seconds(amount(value).ok_or(AnswerPartsError::Field { field: key })?)
         }
-        Ok(())
+    };
+    parts.transcription = TranscriptionDuration {
+        hidden,
+        response_duration: field_as(fields, "duration")?,
+    };
+    let ResponseView::Typed(typed) = response else {
+        return Ok(());
+    };
+    let kind = object(fields, "usage")?.and_then(|usage| usage.get("type"));
+    if matches!(kind, Some(Json::Text(name)) if matches!(name.as_str(), "tokens" | "duration")) {
+        let usage = field_as::<TranscriptionUsage>(fields, "usage")?
+            .ok_or(AnswerPartsError::Field { field: "usage" })?;
+        let owner = Box::pin((usage, typed));
+        parts.transcript = Some(TranscriptView::new(owner, |(decoded, original)| {
+            ResponseView::Typed(TypedResponse {
+                kind: original.kind,
+                model: original.model,
+                usage: BillingUsage::Transcription(decoded),
+                service_tier: original.service_tier,
+                hidden_params: original.hidden_params,
+            })
+        }));
     }
+    Ok(())
 }
 
 pub(super) fn rerank(meta: Option<RerankResponseMeta>) -> RerankUnits {

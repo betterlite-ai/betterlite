@@ -14,7 +14,7 @@ use rust_decimal::Decimal;
 use super::{AnswerParts, AnswerPartsError, answer_kind, answer_view};
 use crate::cost::context::response_time::response_time_ms;
 use crate::cost::image_dispatch::policy::ImageResponseView;
-use crate::cost::prepare::ResponseView;
+use crate::cost::prepare::{CompletionBillingInput, ResponseView};
 use crate::cost::recording::CostRequest;
 use crate::cost::special::request::{HiddenDuration, LoggingView};
 use crate::cost::usage::{BillingUsage, ResponseKind};
@@ -87,22 +87,26 @@ fn speech_uses_prompt_and_log() {
     input.prompt = "hello";
     let parts = AnswerParts::read(&input).unwrap();
     let args = parts.completion_args(&input);
-    assert_eq!(args.billing.prompt, "hello");
-    assert_eq!(args.billing.model, Some("model"));
-    assert_eq!(args.billing.call_type, Some(CallType::Aspeech));
-    assert!(args.billing.messages.is_empty());
-    assert_eq!(args.billing.completion, "");
-    assert_eq!(args.billing.custom_llm_provider, Some("provider"));
-    assert_eq!(args.billing.region_name, Some("region"));
-    assert_eq!(args.billing.router_model_id, Some("router"));
-    assert_eq!(args.billing.custom_pricing, Some(true));
-    assert_eq!(args.billing.base_model, Some("base"));
-    assert!(matches!(args.billing.response, Some(ResponseView::Other)));
+    assert_speech_billing(&args.billing);
     assert_eq!(args.charge.data_residency, Some("eu"));
     assert_eq!(args.charge.vertex_location, Some("global"));
     assert_eq!(args.charge.logging.model, Some("logged"));
     assert_eq!(args.charge.logging.params, Some(&params));
     assert!(args.charge.response.cost_response.is_none());
+}
+
+fn assert_speech_billing(billing: &CompletionBillingInput<'_>) {
+    assert_eq!(billing.prompt, "hello");
+    assert_eq!(billing.model, Some("model"));
+    assert_eq!(billing.call_type, Some(CallType::Aspeech));
+    assert!(billing.messages.is_empty());
+    assert_eq!(billing.completion, "");
+    assert_eq!(billing.custom_llm_provider, Some("provider"));
+    assert_eq!(billing.region_name, Some("region"));
+    assert_eq!(billing.router_model_id, Some("router"));
+    assert_eq!(billing.custom_pricing, Some(true));
+    assert_eq!(billing.base_model, Some("base"));
+    assert!(matches!(billing.response, Some(ResponseView::Other)));
 }
 
 #[rstest]
