@@ -229,10 +229,12 @@ pub(super) fn service(
     settings: Settings,
     observer: Option<Arc<dyn super::logging::JevResponseObserver>>,
     clock: Arc<AtomicU64>,
+    transport: Arc<dyn super::transport::JevTransport>,
 ) -> JevClassifierService {
     JevClassifierService::new(
         settings,
         JevServiceDeps {
+            transport,
             scorer: scorer(),
             catalog: catalog(),
             observer,

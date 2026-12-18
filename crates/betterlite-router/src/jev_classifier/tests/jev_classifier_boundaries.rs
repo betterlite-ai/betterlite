@@ -934,7 +934,7 @@ struct SlowThenVerdictTransport {
 
 #[async_trait]
 impl JevTransport for SlowThenVerdictTransport {
-    async fn call(&mut self, call: JevCall<'_>) -> Result<JevReply, JevTransportError> {
+    async fn call(&self, call: JevCall<'_>) -> Result<JevReply, JevTransportError> {
         let count = self.calls.fetch_add(1, Ordering::SeqCst);
         if count == 0 {
             sleep(Duration::from_secs(60)).await;
@@ -961,20 +961,20 @@ async fn a_cancelled_call_leaves_no_verdict_and_the_circuit_closed() {
     );
     configured.timeout = Duration::from_secs(30);
     let clock = Arc::new(AtomicU64::new(0));
-    let classifier = super::service(configured, None, clock);
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut transport = SlowThenVerdictTransport {
+    let transport = SlowThenVerdictTransport {
         calls: Arc::clone(&calls),
     };
+    let classifier = super::service(configured, None, clock, Arc::new(transport));
     let cancelled = timeout(
         Duration::from_millis(5),
-        classifier.classify(&request(PROMPT, None, None), &mut transport),
+        classifier.classify(&request(PROMPT, None, None)),
     )
     .await;
     let _elapsed = cancelled.expect_err("the outer timeout cancels the hanging call");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let outcome = classifier
-        .classify(&request(PROMPT, None, None), &mut transport)
+        .classify(&request(PROMPT, None, None))
         .await
         .unwrap();
     assert!(outcome.verdict.is_some());

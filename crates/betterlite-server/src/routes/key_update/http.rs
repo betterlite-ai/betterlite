@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -10,7 +11,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::database_replica::availability::Availability;
-use betterlite_error::proxy_exception::ProxyException;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_base::error_body::denial_response;
@@ -34,6 +35,7 @@ use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper,
 };
+use crate::routing::router_weights;
 use betterlite_server_management::management_effects::data::ManagementData;
 use secrecy::ExposeSecret;
 
@@ -57,6 +59,17 @@ pub(super) async fn update(
     let Some((auth, principal)) = authenticate(context) else {
         return authentication_error(&AuthenticationFailure::Missing);
     };
+    if let Err(error) = router_weights::parse_request_settings(body.as_ref()) {
+        return proxy_response(&ProxyException::new(ProxyExceptionInit {
+            message: error.to_string(),
+            error_type: "auth_error".to_owned(),
+            param: Some("None".to_owned()),
+            code: ExceptionCode::Status(400_i64),
+            headers: BTreeMap::new(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
+        }));
+    }
     let data = match request_from_body(&body) {
         Ok(data) => data,
         Err(response) => return *response,

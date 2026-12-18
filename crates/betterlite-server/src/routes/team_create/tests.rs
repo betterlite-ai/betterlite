@@ -11,6 +11,7 @@ use axum::extract::{Extension, State};
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use axum::routing::post;
+use betterlite_auth::auth_context_sources::router_settings::MAX_ROUTER_SETTINGS_BYTES;
 use betterlite_auth::auth_key_validation::constructed_identity;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
@@ -201,6 +202,22 @@ async fn malformed_json_is_unprocessable() {
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let text = text_of(response).await;
     assert!(text.contains("detail"), "got {text}");
+}
+
+#[tokio::test]
+async fn oversized_router_settings_are_rejected_before_decode() {
+    let token = constructed_identity(None, Some(UserRole::InternalUser), None).unwrap();
+    let oversized = format!(
+        r#"{{"team_id":"team-a","router_settings":{{"weights":{{"public":{{"dep":1}}}},"pad":"{}"}}}}"#,
+        "x".repeat(MAX_ROUTER_SETTINGS_BYTES)
+    );
+    let response = call(Bytes::from(oversized.into_bytes()), Some(token)).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let text = text_of(response).await;
+    assert!(
+        text.contains("router settings exceed one MiB"),
+        "got {text}"
+    );
 }
 
 fn key_caller(user_id: Option<&str>) -> UserAPIKeyAuth {
