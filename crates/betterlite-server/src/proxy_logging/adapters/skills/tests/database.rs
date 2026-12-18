@@ -405,12 +405,9 @@ async fn skills_database_hook_timeout_warns_and_falls_back() {
         r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}],"container":{"skills":[{"skill_id":"litellm_skill_missing"}]}}"#,
     );
     let before = data.clone();
+    let call_type = HookCallType::Known(CallType::Completion);
     let outcome = hook
-        .pre_call(
-            &caller("alice"),
-            &mut data,
-            HookCallType::Known(CallType::Completion),
-        )
+        .pre_call(&caller("alice"), &mut data, call_type)
         .await
         .unwrap();
     assert_eq!(outcome, PreCallReturn::Unchanged);
@@ -428,8 +425,6 @@ async fn skills_database_hook_timeout_warns_and_falls_back() {
             .iter()
             .any(|warning| warning.contains("SkillsInjectionHook: Error fetching skill"))
     );
-    drop(hook);
-    drop(state);
-    drop(held);
+    drop((hook, state, held));
     close(fixture, pool).await;
 }

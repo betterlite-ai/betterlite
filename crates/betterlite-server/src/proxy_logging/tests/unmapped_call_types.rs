@@ -239,7 +239,7 @@ impl ProxyCallback for RecordingCallback {
         )
     }
 
-    fn class_name(&self) -> &str {
+    fn class_name(&self) -> &'static str {
         "recording-callback"
     }
 
