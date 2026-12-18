@@ -44,10 +44,8 @@ impl Helper for Op {
 }
 
 fn run_target(target: &TargetInput) -> HelperResult {
-    let mut bundled = BundledCatalog::default();
-    let catalog = bundled.get();
     let resolution = JudgeResolution {
-        catalog,
+        catalog: BundledCatalog::default().get(),
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),
         environment: BTreeMap::new(),

@@ -29,7 +29,9 @@ use crate::shadow_calls::judge_call::tests::{
 };
 use crate::shadow_calls::{PositionCoin, ShadowRouter, ShadowRouterProvider};
 use crate::shadow_eval_job_loading::jobs::{ActiveShadowEvalJob, ShadowEvalDirection};
-use crate::shadow_eval_logger::traits::{SamplingClock, ShadowEvaluation, ShadowEvaluationCall};
+use crate::shadow_eval_logger::traits::{
+    SamplingClock, ShadowEvaluation as _, ShadowEvaluationCall,
+};
 use crate::shadow_evaluation::advisory_budget::CachedTeams;
 use crate::shadow_evaluation::pipeline::{FunnelRecorder, JobSpendReader};
 use crate::shadow_evaluation::tests::{
@@ -111,7 +113,7 @@ impl Parts {
     fn build(&self) -> PipelineEvaluation<Attempts, SpendLog> {
         let funnel: Arc<dyn FunnelRecorder> = Arc::new(self.funnel.clone());
         let job_spend: Arc<dyn JobSpendReader> = Arc::new(self.job_spend.clone());
-        let clock: Arc<dyn SamplingClock> = Arc::clone(&self.clock);
+        let clock: Arc<dyn SamplingClock> = Arc::<CountingClock>::clone(&self.clock);
         PipelineEvaluation {
             database: self.has_database.then(|| self.attempts.clone()),
             counter: self.counter.clone(),
