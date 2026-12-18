@@ -1,8 +1,7 @@
 pub mod chat_setup;
 
-use crate::api::request_intake::IntakeServiceEventRecorder;
+use crate::app;
 use crate::middleware::request_stack;
-use crate::pre_call::rewrites::resolve_call_id;
 use crate::routes::chat::headers::failure_headers;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{CallContext, chat_routes_with_call_id};
@@ -12,29 +11,28 @@ use crate::server::connections::{
     Background, accept_connection, configure_connection_builder, drain_connections,
     serve_connection,
 };
-use crate::server::filter::filter_route;
+use crate::server::filter::{ComponentRoutes, filter_route};
 use crate::shutdown::build_shutdown_signal;
 use crate::state::shared::Shared;
-use crate::state::{ServerState, audit_sink, auth_key_lookup::Slot, logging_wiring};
+use crate::state::{ServerState, auth_key_lookup::Slot, logging_wiring};
 use axum::http::StatusCode;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response as AxumResponse};
 use axum::{Extension, Json, Router};
-use betterlite_bedrock::credentials::chain::ChainError;
 use betterlite_config::types::Config;
 use betterlite_error::envelope::{EnvelopeError, error_body_call_id};
-use betterlite_logging::logging_service_events::middleware::{ServiceEventState, service_events};
+use betterlite_logging::logging_service_events::middleware::service_events;
 use betterlite_logging::logging_service_events::pipeline::PipelineError;
 use betterlite_logging::logging_service_events::wiring::LoggingWiring;
 use betterlite_logging::logging_success::ports::StreamAssembler;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
-use betterlite_server_management::python_hooks::PythonHooks;
-use chat_setup::vertex_embedding::vertex_chat_runtime;
-use chat_setup::vertex_embedding::{VertexEmbeddingSetupError, vertex_embedding_calls};
+use chat_setup::vertex_embedding::VertexEmbeddingSetupError;
 use error::ChatCallsError;
+use inputs::ServerInputs;
 use logging_start::{SuccessInputsError, start_logging};
+use shared_state::{SharedStateError, shared_from_startup};
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -77,49 +75,71 @@ pub enum ServerError {
     },
     #[error(transparent)]
     VertexEmbedding(#[from] VertexEmbeddingSetupError),
-    #[error("the AWS credential chain cannot be built")]
-    AwsCredentials {
-        #[source]
-        source: ChainError,
-    },
+    #[error(transparent)]
+    SharedState(#[from] SharedStateError),
     #[error(transparent)]
     Logging(#[from] PipelineError),
     #[error(transparent)]
     SuccessInputs(#[from] SuccessInputsError),
 }
-pub async fn run(
+// what run builds before it binds: Shared from the lifespan's values and the tracker it drains at shutdown
+struct Prepared {
     config: Config,
     chat: ChatExecutor,
-    host: &str,
+    host: String,
     port: u16,
-    python_hooks: Arc<PythonHooks>,
-) -> Result<(), ServerError> {
-    let listener = bind(host, port).await?;
+    shared: Arc<Shared>,
+    tasks: TaskTracker,
+}
+
+async fn prepare(inputs: ServerInputs) -> Result<Prepared, ServerError> {
+    let tasks = TaskTracker::new();
+    let shared = shared_from_startup(&inputs.chat, inputs.startup, &tasks).await?;
+    Ok(Prepared {
+        config: inputs.config,
+        chat: inputs.chat,
+        host: inputs.host,
+        port: inputs.port,
+        shared,
+        tasks,
+    })
+}
+
+pub async fn run(inputs: ServerInputs) -> Result<(), ServerError> {
+    let prepared = prepare(inputs).await?;
     // a taken port stops startup before the application is built
-    Box::pin(run_with_listener(
-        config,
-        chat,
-        listener,
-        host,
-        python_hooks,
-    ))
-    .await
+    let listener = bind(&prepared.host, prepared.port).await?;
+    Box::pin(launch(prepared, listener, None)).await
 }
 
 pub async fn run_with_listener(
-    config: Config,
-    chat: ChatExecutor,
+    inputs: ServerInputs,
     listener: TcpListener,
-    host: &str,
-    python_hooks: Arc<PythonHooks>,
 ) -> Result<(), ServerError> {
-    let shared = shared_state::shared_from_process(&config, &chat, python_hooks)
-        .map_err(|source| ServerError::AwsCredentials { source })?;
-    let outbound = shared.http.clone();
-    let tasks = TaskTracker::new();
-    let (app, state) = application(&config, chat, Arc::clone(&shared), &tasks).await?;
-    let background = Background { outbound, tasks };
-    let served = Box::pin(serve(app, shared, background, host, listener)).await;
+    let prepared = prepare(inputs).await?;
+    Box::pin(launch(prepared, listener, None)).await
+}
+
+// the callbacks' start lines run on the built state before the listener accepts
+async fn launch(
+    prepared: Prepared,
+    listener: TcpListener,
+    routes: Option<ComponentRoutes>,
+) -> Result<(), ServerError> {
+    let config = &prepared.config;
+    let shared = prepared.shared;
+    let (app, state) =
+        application(config, prepared.chat, Arc::clone(&shared), &prepared.tasks).await?;
+    app::start(&state).await;
+    let layered = match routes {
+        Some(component) => app.layer(Extension(component)),
+        None => app,
+    };
+    let background = Background {
+        outbound: shared.http.clone(),
+        tasks: prepared.tasks,
+    };
+    let served = Box::pin(serve(layered, shared, background, &prepared.host, listener)).await;
     logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
     served
 }
@@ -181,26 +201,12 @@ async fn serve(
 
 pub(crate) async fn application(
     config: &Config,
-    mut chat: ChatExecutor,
+    chat: ChatExecutor,
     shared: Arc<Shared>,
     tasks: &TaskTracker,
 ) -> Result<(Router, Arc<ServerState>), ServerError> {
-    let vertex = vertex_embedding_calls(config, &chat, tasks, &shared.aws_credentials)?;
-    chat.vertex_chat = vertex_chat_runtime(config, &chat, tasks, &shared.aws_credentials)?;
-    let executor = Arc::new(chat);
-    let shared_arc = Arc::clone(&shared);
-    let state = Arc::new(ServerState::new(config, Arc::clone(&executor), shared_arc));
-    // the audit writes run on the tracker the shutdown closes and waits, so they finish before the process does
-    audit_sink::Slot::install(&state, tasks).await;
-    let registry = CallbackRegistry::new(config.sections.callback_settings.max_callbacks);
-    let built_logging = start_logging(config, registry, Arc::clone(&shared.stream_assembler))?;
-    let logging = logging_wiring::Slot::install(&state, built_logging);
-    let events = ServiceEventState {
-        pipeline: Arc::clone(&logging.pipeline),
-        call_id: resolve_call_id,
-    };
-    let intake_recorder: Arc<IntakeServiceEventRecorder> =
-        Arc::new(move |event| logging.pipeline.record(event));
+    let (state, executor, vertex) = steps::build_state(config, chat, &shared, tasks).await?;
+    let (events, intake_recorder) = steps::build_logging(config, &state, &shared)?;
     let shared_cache = Slot::install(&state).await.is_some();
     tracing::debug!(shared_cache, "the shared key cache is ready at startup");
     let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
@@ -299,7 +305,8 @@ pub mod inputs;
 pub mod listener;
 pub mod logging_start;
 pub(crate) mod render;
-pub(crate) mod shared_state;
+pub mod shared_state;
+mod steps;
 #[cfg(any(test, feature = "testing"))]
 pub mod test_support;
 mod tests;

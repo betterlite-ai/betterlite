@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod logging_pipeline;
 mod request_root_paths;
 mod request_stack;
 
@@ -7,7 +8,6 @@ use std::collections::BTreeMap;
 use std::fs::{File, read_to_string};
 use std::future::pending;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,6 +18,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -40,8 +41,9 @@ use super::connections::{
     Background, CONNECTION_DRAIN_TIMEOUT, configure_connection_builder, serve_connection,
 };
 use super::filter::ComponentRoutes;
+use super::inputs::{ServerInputs, StartupOutputs};
 use super::shared_state::shared_from_process;
-use super::{OUTBOUND_DRAIN_TIMEOUT, application, run_with_listener, serve};
+use super::{OUTBOUND_DRAIN_TIMEOUT, ServerError, application, run_with_listener, serve};
 use crate::state::logging_wiring;
 use crate::state::shared::Shared;
 
@@ -130,16 +132,7 @@ async fn http_pool_tests_behavior(#[case] release: Option<Duration>, #[case] war
         .saturating_add(OUTBOUND_DRAIN_TIMEOUT)
         .saturating_add(Duration::from_secs(30));
     let (served, _kept) = tokio::join!(
-        timeout(
-            limit,
-            run_with_listener(
-                config,
-                chat,
-                listener,
-                "127.0.0.1",
-                Arc::new(PythonHooks::new(None)),
-            )
-        ),
+        timeout(limit, run_with_listener(inputs(config, chat, 0), listener)),
         shut_down(&path, held, release)
     );
     served.unwrap().unwrap();
@@ -182,17 +175,32 @@ async fn a_connection_closes_after_its_first_response() {
 
 static NO_ROUTES: phf::Set<&'static str> = phf::phf_set! { "/unrouted" };
 
-// a config that cannot be read stops startup with a failure code before anything binds
-#[test]
-fn a_component_without_a_readable_config_exits_with_failure() {
-    let folder = tempfile::tempdir().unwrap();
+fn inputs(config: Config, chat: ChatExecutor, port: u16) -> ServerInputs {
+    ServerInputs {
+        config,
+        chat,
+        host: "127.0.0.1".to_owned(),
+        port,
+        startup: StartupOutputs::in_memory().unwrap(),
+    }
+}
+
+// a taken port stops a component before it serves, so its binary exits with the startup failure status
+#[tokio::test]
+async fn a_component_on_a_taken_port_stops_with_bind() {
+    let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = taken.local_addr().unwrap().port();
     let routes = ComponentRoutes {
         prefixes: &[],
         exact: &NO_ROUTES,
         mounts: &NO_ROUTES,
     };
-    let code = serve_component(&folder.path().join("missing.yaml"), "127.0.0.1", 0, routes);
-    assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::FAILURE));
+    let config = empty_config();
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let error = serve_component(inputs(config, chat, port), routes)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ServerError::Bind { .. }), "{error:?}");
 }
 
 fn empty_config() -> Config {

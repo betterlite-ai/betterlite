@@ -1,10 +1,11 @@
 #![cfg(test)]
 use crate::server::chat_setup::chat_executor;
+use crate::server::inputs::{ServerInputs, StartupOutputs};
 use crate::server::test_support::port_in_line;
 use crate::server::{run, run_with_listener};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
-use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_openai::chat::execution::ChatExecutor;
 use futures_util::future::join_all;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -32,13 +33,7 @@ async fn run_serves_requests_with_the_chat_executor_it_was_given() {
         .unwrap();
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
     let mut server = JoinSet::new();
-    server.spawn(run_with_listener(
-        config,
-        chat,
-        listener,
-        "127.0.0.1",
-        Arc::new(PythonHooks::new(None)),
-    ));
+    server.spawn(run_with_listener(inputs(config, chat), listener));
     let answer = timeout(Duration::from_secs(30), post_chat_once_listening(port))
         .await
         .expect("the server did not answer within 30 seconds");
@@ -66,13 +61,7 @@ async fn run_on_port_zero_logs_the_port_it_listens_on() {
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let mut server = JoinSet::new();
-    server.spawn(run(
-        config,
-        chat,
-        "127.0.0.1",
-        0,
-        Arc::new(PythonHooks::new(None)),
-    ));
+    server.spawn(run(inputs(config, chat)));
     let started = Instant::now();
     let port = loop {
         let lines = fs::read_to_string(log.path()).unwrap();
@@ -126,6 +115,16 @@ fn pipeline_config(base: &str) -> Config {
     .unwrap()
 }
 
+fn inputs(config: Config, chat: ChatExecutor) -> ServerInputs {
+    ServerInputs {
+        config,
+        chat,
+        host: "127.0.0.1".to_owned(),
+        port: 0,
+        startup: StartupOutputs::in_memory().unwrap(),
+    }
+}
+
 async fn bind_listener() -> (TcpListener, u16) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -135,13 +134,7 @@ async fn bind_listener() -> (TcpListener, u16) {
 fn boot(config: Config, listener: TcpListener, tasks: &mut JoinSet<()>) {
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(7)).unwrap();
     tasks.spawn(async move {
-        let serving = Box::pin(run_with_listener(
-            config,
-            chat,
-            listener,
-            "127.0.0.1",
-            Arc::new(PythonHooks::new(None)),
-        ));
+        let serving = Box::pin(run_with_listener(inputs(config, chat), listener));
         let _served = timeout(Duration::from_secs(30), serving).await;
     });
 }

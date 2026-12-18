@@ -15,6 +15,7 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::server::chat_setup::chat_executor;
+use crate::server::inputs::{ServerInputs, StartupOutputs};
 use crate::server::shared_state::shared_from_process;
 use crate::server::{ServerError, application, run_with_listener};
 
@@ -25,15 +26,16 @@ async fn intake_service_requires_valid_logging() {
     let chat =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
-    let error = run_with_listener(
+    let inputs = ServerInputs {
         config,
         chat,
-        listener,
-        "127.0.0.1",
-        Arc::new(PythonHooks::new(None)),
-    )
-    .await
-    .expect_err("invalid logging must stop startup");
+        host: "127.0.0.1".to_owned(),
+        port: 0,
+        startup: StartupOutputs::in_memory().expect("startup outputs"),
+    };
+    let error = run_with_listener(inputs, listener)
+        .await
+        .expect_err("invalid logging must stop startup");
     assert!(matches!(
         error,
         ServerError::Logging(PipelineError::LogLevel(_))
