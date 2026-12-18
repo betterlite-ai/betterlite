@@ -102,7 +102,7 @@ pub fn reload_sources(inputs: ReloadSourceInputs<'_>) -> Result<ReloadBuild, Rel
     let sources = ReloadSources {
         clock: Arc::new(SystemClock),
         cost_map: Arc::new(cost_map_source),
-        beta_headers: Arc::clone(&beta_headers),
+        beta_headers: Arc::<BetaConfigLoader>::clone(&beta_headers),
     };
     Ok(ReloadBuild {
         sources,

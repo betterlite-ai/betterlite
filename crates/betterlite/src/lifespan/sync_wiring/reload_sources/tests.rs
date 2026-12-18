@@ -11,11 +11,10 @@ use betterlite_config::sections::catalog_source::{
 };
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::fetch_policy::retry::JitterSource as _;
 use betterlite_models::reload::ReloadOutcome;
 use betterlite_models::source::SourceKind;
-use betterlite_server_ops::periodic_reloads::sources::{
-    JitterFactory as _, ModelCostMapSource as _,
-};
+use betterlite_server_ops::periodic_reloads::sources::JitterFactory as _;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;

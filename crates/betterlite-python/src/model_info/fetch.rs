@@ -36,7 +36,7 @@ impl From<FetchError> for RuntimeInitError {
 impl From<RuntimeInitError> for PyErr {
     fn from(error: RuntimeInitError) -> Self {
         match error {
-            RuntimeInitError::ModelInfo(source) => PyErr::from(source),
+            RuntimeInitError::ModelInfo(source) => Self::from(source),
             RuntimeInitError::Fetch(source) => PyValueError::new_err(source.to_string()),
         }
     }
