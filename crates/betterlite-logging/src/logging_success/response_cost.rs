@@ -2,7 +2,6 @@ use std::str::FromStr as _;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
-use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde_json::Number;
@@ -11,7 +10,7 @@ use super::assembled::is_assembled_stream_success;
 use super::delivery::{DeliveryPlan, global_loggers, plan_redaction};
 use super::handler::{SuccessHandler, complete_stream, logging_event, stream_key};
 use super::ports::SuccessCost;
-use super::prepare::{Prepared, prepare, prepare_async};
+use super::prepare::{Prepared, collect, prepare, prepare_step};
 use super::request_redaction::redact_stored_payload;
 use super::types::{SuccessMode, SuccessRequest, SuccessResult};
 use crate::dynamic_callbacks::DynamicCallbackLists;
@@ -24,17 +23,6 @@ use crate::logging_state::events::{LoggingEvent, has_run_logging, should_run_log
 mod tests;
 
 // LiteLLM's _process_hidden_params_and_response_cost on a recognized non-streaming result
-pub(super) fn apply_sync(
-    handler: &SuccessHandler<'_>,
-    state: &mut LoggingState,
-    result: &SuccessResult,
-) {
-    let hidden = hidden_params(result);
-    surface_headers(state, hidden);
-    merge_hidden_params(state, hidden);
-    resolve_cost_sync(handler.cost.as_deref(), state, result, hidden);
-}
-
 pub(super) async fn apply_async(
     handler: &SuccessHandler<'_>,
     state: &mut LoggingState,
@@ -43,7 +31,17 @@ pub(super) async fn apply_async(
     let hidden = hidden_params(result);
     surface_headers(state, hidden);
     merge_hidden_params(state, hidden);
-    resolve_cost_async(handler.cost.as_deref(), state, result, hidden).await;
+    let choice = choose_cost(state, hidden);
+    let port = handler.cost.as_deref();
+    if apply_settled_choice(choice, port, state, result) {
+        return;
+    }
+    let Some(cost_port) = port else {
+        seed_missing_cost(state);
+        return;
+    };
+    let answer = cost_port.response_cost(state, result).await;
+    set_response_cost(state, answer.map_or(Json::Null, cost_json));
 }
 
 // a typed result carries _hidden_params as an attribute; a dict result only has a key getattr never reads
@@ -176,52 +174,13 @@ fn apply_settled_choice(
     }
 }
 
-fn resolve_cost_sync(
-    port: Option<&dyn SuccessCost>,
-    state: &mut LoggingState,
-    result: &SuccessResult,
-    hidden: Option<&Json>,
-) {
-    let choice = choose_cost(state, hidden);
-    if apply_settled_choice(choice, port, state, result) {
-        return;
-    }
-    let Some(cost_port) = port else {
-        seed_missing_cost(state);
-        return;
-    };
-    let answer = cost_port.response_cost(state, result).now_or_never();
-    match answer {
-        Some(answer) => set_response_cost(state, answer.map_or(Json::Null, cost_json)),
-        None => seed_missing_cost(state),
-    }
-}
-
-async fn resolve_cost_async(
-    port: Option<&dyn SuccessCost>,
-    state: &mut LoggingState,
-    result: &SuccessResult,
-    hidden: Option<&Json>,
-) {
-    let choice = choose_cost(state, hidden);
-    if apply_settled_choice(choice, port, state, result) {
-        return;
-    }
-    let Some(cost_port) = port else {
-        seed_missing_cost(state);
-        return;
-    };
-    let answer = cost_port.response_cost(state, result).await;
-    set_response_cost(state, answer.map_or(Json::Null, cost_json));
-}
-
 fn set_response_cost(state: &mut LoggingState, value: Json) {
     state
         .model_call_details
         .insert("response_cost".to_owned(), value);
 }
 
-fn seed_missing_cost(state: &mut LoggingState) {
+pub(super) fn seed_missing_cost(state: &mut LoggingState) {
     state
         .model_call_details
         .entry("response_cost".to_owned())
@@ -240,11 +199,19 @@ pub(super) fn begin_sync(
     state: &mut LoggingState,
     request: &SuccessRequest,
 ) -> Option<DeliveryPlan> {
+    let prepared = prepare_if_sync_runs(handler, state, request)?;
+    finish_begin(handler, state, prepared, SuccessMode::Sync)
+}
+
+fn prepare_if_sync_runs(
+    handler: &SuccessHandler<'_>,
+    state: &mut LoggingState,
+    request: &SuccessRequest,
+) -> Option<Prepared> {
     if !should_run_logging(state, LoggingEvent::SyncSuccess) {
         return None;
     }
-    let prepared = prepare(handler, state, request)?;
-    finish_begin(handler, state, prepared, SuccessMode::Sync)
+    prepare(handler, state, request)
 }
 
 pub(super) async fn begin_async(
@@ -256,7 +223,8 @@ pub(super) async fn begin_async(
     if !assembled && !should_run_logging(state, LoggingEvent::AsyncSuccess) {
         return None;
     }
-    let prepared = prepare_async(handler, state, request).await?;
+    let prepared = collect(handler, state, request)?;
+    prepare_step(handler, state, request, &prepared).await;
     finish_begin(handler, state, prepared, SuccessMode::Async)
 }
 

@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, FixedOffset};
+use futures_util::FutureExt as _;
 
 use super::handler::SuccessHandler;
 use super::payload_state::set_standard_logging_object;
 use super::recognized::is_recognized_call_type;
-use super::response_cost::{apply_async, apply_sync};
+use super::response_cost::{apply_async, seed_missing_cost};
 use super::types::{SuccessRequest, SuccessResult};
 use crate::callback_logger::event::GuardrailRequestSnapshot;
 use crate::fields::payload::StandardLoggingPayload;
@@ -27,31 +28,31 @@ pub(super) fn prepare(
     request: &SuccessRequest,
 ) -> Option<Prepared> {
     let prepared = collect(handler, state, request)?;
-    if takes_step(state, request, &prepared.result) {
-        apply_sync(handler, state, &prepared.result);
+    let pending = prepare_step(handler, state, request, &prepared)
+        .now_or_never()
+        .is_none();
+    if pending {
+        seed_missing_cost(state);
         build_payload(handler, state, &prepared);
-    } else {
-        store_without_step(state, request);
     }
     Some(prepared)
 }
 
-pub(super) async fn prepare_async(
+pub(super) async fn prepare_step(
     handler: &SuccessHandler<'_>,
     state: &mut LoggingState,
     request: &SuccessRequest,
-) -> Option<Prepared> {
-    let prepared = collect(handler, state, request)?;
+    prepared: &Prepared,
+) {
     if takes_step(state, request, &prepared.result) {
         apply_async(handler, state, &prepared.result).await;
-        build_payload(handler, state, &prepared);
+        build_payload(handler, state, prepared);
     } else {
         store_without_step(state, request);
     }
-    Some(prepared)
 }
 
-fn collect(
+pub(super) fn collect(
     handler: &SuccessHandler<'_>,
     state: &mut LoggingState,
     request: &SuccessRequest,

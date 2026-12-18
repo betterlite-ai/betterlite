@@ -286,17 +286,6 @@ async fn run_async(
     async_success_handler(&handler, state, &mut correlation, request).await;
 }
 
-fn run_sync(
-    harness: &Harness,
-    state: &mut LoggingState,
-    request: &SuccessRequest,
-    cost: Option<Arc<dyn SuccessCost>>,
-) {
-    let handler = harness.handler(cost);
-    let mut correlation = CorrelationContext::default();
-    success_handler(&handler, state, &mut correlation, request);
-}
-
 #[tokio::test]
 async fn success_cost_cache_hit_writes_zero_and_skips_port() {
     let harness = Harness::new();
@@ -720,7 +709,9 @@ fn success_cost_sync_path_takes_ready_answer() {
     let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
     let mut state = state();
     let call = request(chat(None));
-    run_sync(&harness, &mut state, &call, Some(port));
+    let handler = harness.handler(Some(port));
+    let mut correlation = CorrelationContext::default();
+    success_handler(&handler, &mut state, &mut correlation, &call);
     assert_eq!(recording.response_calls(), 1);
     assert_eq!(
         state.model_call_details.get("response_cost"),
@@ -744,7 +735,9 @@ fn success_cost_sync_path_keeps_stored_cost_while_pending() {
         .model_call_details
         .insert("response_cost".to_owned(), json("0"));
     let call = request(chat(None));
-    run_sync(&harness, &mut state, &call, Some(port));
+    let handler = harness.handler(Some(port));
+    let mut correlation = CorrelationContext::default();
+    success_handler(&handler, &mut state, &mut correlation, &call);
     assert_eq!(recording.response_calls(), 1);
     assert_eq!(
         state.model_call_details.get("response_cost"),
@@ -759,7 +752,9 @@ fn success_cost_sync_pending_without_stored_cost_seeds_null() {
     let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
     let mut state = state();
     let call = request(chat(None));
-    run_sync(&harness, &mut state, &call, Some(port));
+    let handler = harness.handler(Some(port));
+    let mut correlation = CorrelationContext::default();
+    success_handler(&handler, &mut state, &mut correlation, &call);
     assert_eq!(recording.response_calls(), 1);
     assert_eq!(
         state.model_call_details.get("response_cost"),
