@@ -8,13 +8,13 @@ use std::sync::{Arc, PoisonError};
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
 use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_cache::disk::Clock;
-use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server_registries::PassThroughState;
@@ -31,11 +31,13 @@ use super::super::shared::Resolved;
 use super::{FileOverlay, SyncInputs, build_sync};
 use crate::db_config_overlay::source::{ConfigSource, parse_config_file};
 use crate::db_config_overlay::state::RuntimeEffect;
+use crate::db_object_sync::prompts::Prompts;
 use crate::deployment_sync::ports::DatabaseHandle;
+use crate::lifespan::config_load::non_llm::LoadedNonLlm;
 use crate::lifespan::config_load::prompts::load_prompts;
 use crate::lifespan::error::{LifespanError, StepError};
-use crate::lifespan::router_boot::tests::support::{inject, list, object, text};
-use crate::lifespan::sync_wiring::values::sync_values;
+use crate::lifespan::router_boot::tests::support::{config_from, inject, list, object, text};
+use crate::lifespan::sync_wiring::values::{SyncValues, sync_values};
 use crate::lifespan::tests::handoff_support::{Extra, HandoffSetup, PLAIN, address, start_handoff};
 
 const BASE_CONFIG: &str = "general_settings:\n  master_key: sk-test\n";
@@ -43,11 +45,6 @@ const BASE_CONFIG: &str = "general_settings:\n  master_key: sk-test\n";
 const ROUTE_CONFIG: &str = "general_settings:\n  master_key: sk-test\n  pass_through_endpoints:\n    - path: /custom-route\n      target: https://example.test\n";
 
 const PATHLESS_ROUTE_CONFIG: &str = "general_settings:\n  master_key: sk-test\n  pass_through_endpoints:\n    - target: https://example.test\n";
-
-fn loaded_config(source: &str) -> Config {
-    let lookup: BTreeMap<String, String> = BTreeMap::new();
-    ConfigLoader { lookup }.load(source).unwrap()
-}
 
 fn resolved(config: &Config, environment: BTreeMap<String, String>) -> Resolved {
     let chat = chat_executor(config, &environment, StdRng::seed_from_u64(7_u64)).unwrap();
@@ -91,7 +88,7 @@ async fn handoff_sync_one_registry() {
 // the config loader refuses a top-level agents or default_vertex_config key, so the step reads them injected
 #[tokio::test]
 async fn handoff_sync_non_llm_step_loads_the_configured_values() {
-    let mut config = loaded_config(BASE_CONFIG);
+    let mut config = config_from(BASE_CONFIG);
     let card = object(vec![("model", text("gpt-4o"))]);
     let alpha = object(vec![
         ("agent_name", text("alpha")),
@@ -212,14 +209,18 @@ async fn handoff_sync_bad_file_route_stops_startup() {
     handoff.close().await;
 }
 
-#[rstest]
-#[case::with_a_database(true)]
-#[case::without_a_database(false)]
-#[tokio::test]
-async fn handoff_sync_rows_follow_db(#[case] with_database: bool) {
-    let folder = tempfile::tempdir().unwrap();
-    let path = config_file(&folder, BASE_CONFIG);
-    let config = loaded_config(BASE_CONFIG);
+struct RowsFixture {
+    values: SyncValues,
+    parts: Resolved,
+    loaded: LoadedNonLlm,
+    prompts: Prompts,
+    logging: Arc<ProxyLogging>,
+    handle: DatabaseHandle,
+    read: ConfigRead,
+}
+
+async fn rows_fixture(path: String) -> RowsFixture {
+    let config = config_from(BASE_CONFIG);
     let clock: Clock = Arc::new(|| 0.0_f64);
     let param_cache = config.sections.config_param_cache;
     let values = sync_values(&config.general_settings, param_cache, clock).unwrap();
@@ -241,20 +242,39 @@ async fn handoff_sync_rows_follow_db(#[case] with_database: bool) {
         },
         config_file_path: Some(path),
     };
+    RowsFixture {
+        values,
+        parts,
+        loaded,
+        prompts,
+        logging,
+        handle,
+        read,
+    }
+}
+
+#[rstest]
+#[case::with_a_database(true)]
+#[case::without_a_database(false)]
+#[tokio::test]
+async fn handoff_sync_rows_follow_db(#[case] with_database: bool) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = config_file(&folder, BASE_CONFIG);
+    let fixture = rows_fixture(path).await;
     let lock = ModelReconcileLock::default();
     let sync = build_sync(SyncInputs {
         overlay: FileOverlay {
-            values: &values,
-            read,
+            values: &fixture.values,
+            read: fixture.read,
             store_model_in_db: true,
-            secrets: &parts.secrets,
-            logging: &logging,
-            environment: &parts.environment,
-            database: with_database.then_some(&handle),
+            secrets: &fixture.parts.secrets,
+            logging: &fixture.logging,
+            environment: &fixture.parts.environment,
+            database: with_database.then_some(&fixture.handle),
         },
-        pass_through: loaded.pass_through,
-        agents: &loaded.agents,
-        prompts,
+        pass_through: fixture.loaded.pass_through,
+        agents: &fixture.loaded.agents,
+        prompts: fixture.prompts,
         search_tools: None,
         reconcile_lock: &lock,
     })
