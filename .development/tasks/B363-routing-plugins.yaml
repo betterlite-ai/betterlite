@@ -54,6 +54,10 @@ scope:
   - crates/betterlite/src/lifespan.rs
   - crates/betterlite/src/lifespan/router_boot.rs
   - crates/betterlite/src/lifespan/router_boot/**
+  - crates/betterlite/src/lifespan/startup/loading.rs
+  - crates/betterlite-router-ports/src/proxy_router/parts.rs
+  - crates/betterlite-router-ports/src/proxy_router/router.rs
+  - crates/betterlite-router/src/router_core/services.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/router_plugins.json#L1-L28
