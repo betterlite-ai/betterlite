@@ -262,6 +262,7 @@ fn ignoring_settings(routing: bool) -> RouterSettings {
 fn listing(enabled: bool) -> ListingSettings {
     ListingSettings {
         model_list_healthy_only: enabled,
+        use_team_public_model_name: true,
     }
 }
 
