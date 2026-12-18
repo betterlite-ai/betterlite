@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::sensitive_data_routing::identity::PrincipalIdentity;
 
@@ -44,7 +44,7 @@ impl ProxyCallback for SensitiveRoutingHook {
         &self,
         auth: &UserAPIKeyAuth,
         data: &mut JsonMap,
-        _call_type: CallType,
+        _call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         let principal = SessionPrincipal::from(auth);
         let session_id = routing_session_id(data);

@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::rate_limit_usage::TokenRateLimitType;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::post_call_settlement::failure_hook::FailureHook;
@@ -40,7 +40,7 @@ impl EndpointPreCallHook for V3Hook {
         &self,
         user_api_key_dict: &UserAPIKeyAuth,
         data: &mut JsonMap,
-        call_type: CallType,
+        call_type: HookCallType,
         endpoint_type: EndpointType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
@@ -113,7 +113,7 @@ impl ProxyCallback for V3Hook {
         &self,
         user_api_key_dict: &UserAPIKeyAuth,
         data: &mut JsonMap,
-        call_type: CallType,
+        call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         self.pre_call_with_endpoint(user_api_key_dict, data, call_type, EndpointType::Generic)
             .await

@@ -7,6 +7,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_core::skills::store::repository::{SkillRepository as _, SkillWrite};
 use betterlite_core::skills::store::{HostedSkillStore, SkillIdSource, SkillPage};
 use betterlite_db::auxiliary_repository::repository::TableError;
@@ -247,7 +248,11 @@ async fn skills_database_hook_injects_real_zip_and_enables_code_execution() {
         r#"{"model":"claude-3-haiku-20240307","max_tokens":16,"messages":[{"role":"user","content":"hi"}],"container":{"skills":[{"skill_id":"litellm_skill_demo"}]}}"#,
     );
     let outcome = hook
-        .pre_call(&caller("alice"), &mut data, CallType::AnthropicMessages)
+        .pre_call(
+            &caller("alice"),
+            &mut data,
+            HookCallType::Known(CallType::AnthropicMessages),
+        )
         .await
         .unwrap();
     assert_eq!(outcome, PreCallReturn::Unchanged);
@@ -401,7 +406,11 @@ async fn skills_database_hook_timeout_warns_and_falls_back() {
     );
     let before = data.clone();
     let outcome = hook
-        .pre_call(&caller("alice"), &mut data, CallType::Completion)
+        .pre_call(
+            &caller("alice"),
+            &mut data,
+            HookCallType::Known(CallType::Completion),
+        )
         .await
         .unwrap();
     assert_eq!(outcome, PreCallReturn::Unchanged);

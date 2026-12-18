@@ -15,6 +15,7 @@ use betterlite_core::api::file_batch_guardrails::record_json::{RecordJson, Recor
 use betterlite_core::api::messages_stream_logging::seams::ReportedFailure;
 use betterlite_core::api::messages_stream_logging::slots::{HookFailure, PostCallFailureHook as _};
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_models::prompt_contracts::PromptManagementClient;
@@ -60,7 +61,7 @@ async fn pre_call_hook_forwards_to_the_installed_service() {
         &harness.logging,
         &principal,
         Some(data.clone()),
-        CallType::Acompletion,
+        HookCallType::Known(CallType::Acompletion),
         EndpointType::Generic,
     )
     .await
@@ -82,7 +83,7 @@ async fn during_call_hook_forwards_to_the_installed_service() {
         &harness.logging,
         &mut data,
         &principal,
-        CallType::Acompletion,
+        HookCallType::Known(CallType::Acompletion),
     )
     .await
     .expect_err("the answered error comes back");
@@ -93,7 +94,10 @@ async fn during_call_hook_forwards_to_the_installed_service() {
             detail: "slow down".to_owned(),
         }
     );
-    assert_eq!(harness.hooks.calls().during, vec![CallType::Acompletion]);
+    assert_eq!(
+        harness.hooks.calls().during,
+        vec![HookCallType::Known(CallType::Acompletion)]
+    );
 }
 
 #[tokio::test]
@@ -667,7 +671,7 @@ impl ProxyCallback for GuardProbe {
         &self,
         _principal: &UserAPIKeyAuth,
         _data: &mut JsonMap,
-        _call_type: CallType,
+        _call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         Ok(PreCallReturn::Text("checked".to_owned()))
     }
@@ -711,7 +715,11 @@ async fn guardrail_source_keeps_hooks() {
     assert!(callback.overrides().request.pre_call);
     assert_eq!(
         callback
-            .pre_call(&key(), &mut JsonMap::new(), CallType::Acompletion)
+            .pre_call(
+                &key(),
+                &mut JsonMap::new(),
+                HookCallType::Known(CallType::Acompletion)
+            )
             .await
             .unwrap(),
         PreCallReturn::Text("checked".to_owned())

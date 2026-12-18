@@ -23,6 +23,7 @@ use betterlite_core::api::batch_output_usage::tokens::BatchTokenCounter;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::rate_limit::{ProxyRateLimitError, RateLimitCategory, RateLimitDimension};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -348,7 +349,7 @@ fn hook_request<'request>(
     PreCallHookRequest {
         auth,
         data,
-        call_type: CallType::AcreateBatch,
+        call_type: HookCallType::Known(CallType::AcreateBatch),
         endpoint: CapEndpoint::Generic,
         stash,
     }

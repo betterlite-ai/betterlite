@@ -12,6 +12,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, Ttl};
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::cache_observer::{CacheObservation, ObservationCache as _};
@@ -260,7 +261,11 @@ async fn prompt_cache_hook_proxy_callback_leaves_request_data_unchanged() {
     .expect("the request data");
     let before = data.clone();
     let outcome = hook
-        .pre_call(&auth, &mut data, CallType::AnthropicMessages)
+        .pre_call(
+            &auth,
+            &mut data,
+            HookCallType::Known(CallType::AnthropicMessages),
+        )
         .await
         .expect("the inert pre-call");
     assert_eq!(outcome, PreCallReturn::Unchanged);
