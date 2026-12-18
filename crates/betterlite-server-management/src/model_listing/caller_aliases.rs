@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CallerAliases {
     pub own: Vec<IndexMap<String, String>>,
     pub rewrite: Vec<IndexMap<String, String>>,

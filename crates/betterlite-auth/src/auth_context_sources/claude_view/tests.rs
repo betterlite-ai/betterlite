@@ -2,8 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rstest::rstest;
-
 use crate::auth_context_sources::claude::RoutingNames;
 
 use super::{claude_code_model_id, claude_code_view_ids, is_claude_code_client};
@@ -59,15 +57,20 @@ fn listing_names_claude_code_model_ids() {
     );
 }
 
-#[rstest]
-#[case::below(999_999.0, "claude-router-6770742d346f")]
-#[case::at_threshold(1_000_000.0, "claude-router-6770742d346f[1m]")]
-#[case::above(1_000_001.0, "claude-router-6770742d346f[1m]")]
-fn listing_names_mark_one_million_only_from_threshold(#[case] tokens: f64, #[case] expected: &str) {
+#[test]
+fn listing_names_mark_one_million_only_from_threshold() {
     let names = routes(&["gpt-4o"]);
     assert_eq!(
-        claude_code_model_id("gpt-4o", Some(tokens), &names),
-        expected
+        claude_code_model_id("gpt-4o", Some(999_999.0), &names),
+        "claude-router-6770742d346f"
+    );
+    assert_eq!(
+        claude_code_model_id("gpt-4o", Some(1_000_000.0), &names),
+        "claude-router-6770742d346f[1m]"
+    );
+    assert_eq!(
+        claude_code_model_id("gpt-4o", Some(1_000_001.0), &names),
+        "claude-router-6770742d346f[1m]"
     );
 }
 
@@ -118,22 +121,23 @@ fn listing_names_keep_case_insensitive_claude_and_anthropic_ids() {
     );
 }
 
-#[rstest]
-#[case::user_agent("user-agent", "claude-code/2.0")]
-#[case::gateway_client("x-gateway-client", "Claude-Code")]
-fn listing_names_select_claude_code_view_for_both_client_signals(
-    #[case] header: &str,
-    #[case] value: &str,
-) {
-    let mut headers = BTreeMap::new();
-    headers.insert(header.to_owned(), value.to_owned());
-    assert!(is_claude_code_client(&headers));
+#[test]
+fn listing_names_select_claude_code_view_for_both_client_signals() {
+    let user_agent = BTreeMap::from([("user-agent".to_owned(), "claude-code/2.0".to_owned())]);
+    let gateway = BTreeMap::from([("x-gateway-client".to_owned(), "Claude-Code".to_owned())]);
+    assert!(is_claude_code_client(&user_agent));
+    assert!(is_claude_code_client(&gateway));
     let rows = vec![("gpt-4o".to_owned(), None)];
     let names = routes(&["gpt-4o"]);
-    let view_ids = claude_code_view_ids(&rows, &headers, &names);
+    let view_ids = claude_code_view_ids(&rows, &user_agent, &names);
     assert_eq!(view_ids.len(), 1);
     assert_eq!(
         view_ids.get("gpt-4o").map(String::as_str),
+        Some(GPT_4O_VIEW_ID)
+    );
+    let gateway_views = claude_code_view_ids(&rows, &gateway, &names);
+    assert_eq!(
+        gateway_views.get("gpt-4o").map(String::as_str),
         Some(GPT_4O_VIEW_ID)
     );
 }
