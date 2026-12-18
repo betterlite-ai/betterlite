@@ -14,6 +14,9 @@ mod tests;
 
 pub type HeaderEntries = IndexMap<String, String>;
 
+// The proxy-only routing override LiteLLM pops before provider dispatch; the untrusted root controls it strips live in betterlite-core's UNTRUSTED_ROOT_CONTROL_FIELDS.
+pub const ROUTER_SETTINGS_OVERRIDE_FIELD: &str = "router_settings_override";
+
 // LiteLLM reads these request keys itself and never forwards them; a request destination stays B052's 400
 const LITELLM_REQUEST_KEYS: &str = "api_base api_key api_version base_url caching context_window_fallback_dict max_retries mock_delay mock_timeout num_retries stream_timeout timeout";
 const MAX_SUPPLIED_HEADERS: usize = 1024;
@@ -77,6 +80,7 @@ impl ChatRequest {
         let mut request: Self = serde_json::from_slice(bytes)?;
         let raw: HeaderFields = serde_json::from_slice(bytes)?;
         let passthrough = &mut request.passthrough;
+        passthrough.shift_remove(ROUTER_SETTINGS_OVERRIDE_FIELD);
         for (name, entries) in [
             ("headers", raw.headers),
             ("extra_headers", raw.extra_headers),

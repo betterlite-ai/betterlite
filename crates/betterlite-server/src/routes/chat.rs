@@ -169,11 +169,10 @@ async fn chat_completion(
     let model = path_model
         .map(|Path(model)| model)
         .or_else(|| intaked_request.model.clone());
-    let mut deployment =
-        match routed_deployment(&state, model.as_deref(), caller.server.clone()).await {
-            Ok(deployment) => deployment,
-            Err(error) => return not_found_failure(&call, &error),
-        };
+    let mut deployment = match routed_deployment(&state, model.as_deref(), &caller).await {
+        Ok(deployment) => deployment,
+        Err(error) => return not_found_failure(&call, &error),
+    };
     if let Some(result) = &intake {
         deployment = apply_edge_overrides(deployment, result);
     }

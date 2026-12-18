@@ -1,3 +1,4 @@
+use crate::routing::router_weights;
 use std::sync::{Arc, Mutex};
 
 use betterlite_auth::auth_identity::records::Principal;
@@ -197,7 +198,7 @@ fn row_parts<'deps>(
         None,
         stored_cipher(state),
     );
-    let deployments = DeploymentSet::from_config(&state.config)
+    let deployments = router_weights::deployments(state)
         .inspect_err(|error| {
             tracing::warn!(%error, "the configured deployments could not be indexed for key regeneration");
         })
