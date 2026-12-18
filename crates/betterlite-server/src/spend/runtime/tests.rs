@@ -5,6 +5,10 @@ use std::ptr::addr_eq;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
+use betterlite_auth::auth_cache::gateway_cache;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::disk::Clock;
+use betterlite_cache::dual_cache::{DualCache, DualCacheSettings, MAX_REDIS_BATCH_CACHE_SIZE};
 use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
@@ -13,14 +17,19 @@ use betterlite_config::spend_storage::load_spend_storage_policy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_db::daily_records::projection::DailyPricing;
 use betterlite_db::daily_spend_sql::values::SpendColumnValue;
+use betterlite_db::key_user_writes::retry::SystemWriteClock;
+use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::redis_spend::codec::decode_log_record;
 use betterlite_db::redis_spend::events::NoRedisBufferEventSink;
 use betterlite_db::redis_spend::log_row::SpendLogRow;
 use betterlite_db::request_usage::queues::UsageQueue;
+use betterlite_db::spend_commit::daily::postgres::PostgresDailyChunks;
+use betterlite_db::spend_flush::daily::DailyCommitParts;
 use betterlite_db::spend_flush::monitor::SpendMonitorSettings;
 use betterlite_db::spend_flush::shutdown::MonitorStartError;
 use betterlite_db::spend_log_storage::postgres::PostgresSpendLogsWriter;
+use betterlite_db::spend_log_storage::rows::writer::NoSpendLogFailureSink;
 use betterlite_db::spend_queues::daily::DailySpendUpdateQueue;
 use betterlite_db::spend_queues::entity::SpendAmount;
 use betterlite_db::spend_writer::SpendWriterOperation;
@@ -29,6 +38,8 @@ use betterlite_db::spend_writer::accounting::{
     SpendAccountingEnvironment, batch_database_updates,
 };
 use betterlite_db::spend_writer::settings::SpendWriterSettings;
+use betterlite_db::tool_policy_store::deadline::TlsCanceller;
+use betterlite_db::tool_spend::TokioPause;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::payload::deps::SystemPayloadClock;
@@ -49,7 +60,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::watch;
 use tokio_postgres::NoTls;
 
-use super::parts::SpendUsageQueues;
+use super::parts::{SpendFlushParts, SpendUsageQueues};
 use super::pricing::{PricingView, SpendPricingSource};
 use super::{SpendRuntime, SpendRuntimeError, SpendRuntimeSettings};
 use crate::cost_estimate_route::testing::service_from;
@@ -653,4 +664,54 @@ async fn a_second_batch_retrieve_does_not_charge_the_same_row_again() {
         .shutdown(&service())
         .await
         .expect("the shutdown drains the accounting worker");
+}
+
+fn memory_tier() -> Arc<LocalMemoryOps> {
+    let clock: Clock = Arc::new(|| 1_000.0_f64);
+    Arc::new(LocalMemoryOps::new(1024_i64, clock).unwrap())
+}
+
+// Flush parts over a store with no pool: attaching never opens a connection.
+fn flush_parts() -> Arc<SpendFlushParts> {
+    let settings = DualCacheSettings {
+        default_in_memory_ttl: Some(600.0_f64),
+        default_redis_ttl: None,
+        batch_cache_expiry: None,
+        max_redis_batch_cache_size: MAX_REDIS_BATCH_CACHE_SIZE,
+        redis_delete_chunk_size: MAX_REDIS_BATCH_CACHE_SIZE,
+    };
+    let store = PostgresStore { pool: None };
+    Arc::new(SpendFlushParts {
+        store: Arc::new(PostgresStore::clone(&store)),
+        user_api_keys: Arc::new(gateway_cache(
+            memory_tier(),
+            memory_tier(),
+            None,
+            settings,
+            600.0_f64,
+        )),
+        spend_counters: Arc::new(DualCache::new(memory_tier(), None, settings)),
+        daily: Arc::new(DailyCommitParts {
+            writer: Arc::new(PostgresDailyChunks { store }),
+            retries: 3,
+            clock: Arc::new(SystemWriteClock),
+            jitter: Arc::new(SystemJitter::try_new().unwrap()),
+            pause: Arc::new(TokioPause),
+            failures: Arc::new(NoSpendLogFailureSink),
+        }),
+        canceller: Arc::new(TlsCanceller { tls: NoTls }),
+    })
+}
+
+#[tokio::test]
+async fn runtime_attach_flush_keeps_one_parts() {
+    let runtime = SpendRuntime::new(settings(), support::parts_with(support::pricing()))
+        .expect("the runtime");
+    assert!(runtime.flush.lock().unwrap().is_none());
+    let first = flush_parts();
+    runtime.attach_flush(Arc::clone(&first)).unwrap();
+    let second = runtime.attach_flush(flush_parts());
+    assert!(matches!(second, Err(SpendRuntimeError::FlushAttached)));
+    let attached = runtime.flush.lock().unwrap().clone().unwrap();
+    assert!(Arc::ptr_eq(&attached, &first));
 }
