@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -64,7 +65,9 @@ pub(super) async fn update(
             error_type: "auth_error".to_owned(),
             param: Some("None".to_owned()),
             code: ExceptionCode::Status(400_i64),
-            ..ProxyExceptionInit::default()
+            headers: BTreeMap::new(),
+            openai_code: None,
+            provider_specific_fields: BTreeMap::new(),
         });
         return proxy_response(&exception);
     }
