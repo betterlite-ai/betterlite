@@ -20,6 +20,7 @@ use super::verdict::{JevClassification, criteria, evaluate};
 use super::wire::build_jev_request;
 
 pub struct JevServiceDeps {
+    pub transport: Arc<dyn JevTransport>,
     pub scorer: Scorer,
     pub catalog: Arc<ModelCatalog>,
     pub observer: Option<Arc<dyn super::logging::JevResponseObserver>>,
@@ -29,6 +30,7 @@ pub struct JevServiceDeps {
 // one router's JEV path: the settings, the local scorer its fallback uses, and the timeout breaker
 pub struct JevClassifierService {
     pub(super) settings: Settings,
+    pub(super) transport: Arc<dyn JevTransport>,
     pub(super) scorer: Scorer,
     pub(super) catalog: Arc<ModelCatalog>,
     pub(super) observer: Option<Arc<dyn super::logging::JevResponseObserver>>,
@@ -43,6 +45,7 @@ impl JevClassifierService {
             .map(|cooldown| ClassifierCircuit::new(cooldown, deps.clock));
         Self {
             settings,
+            transport: deps.transport,
             scorer: deps.scorer,
             catalog: deps.catalog,
             observer: deps.observer,
@@ -54,13 +57,12 @@ impl JevClassifierService {
     pub async fn classify(
         &self,
         request: &ClassifierRequest<'_>,
-        transport: &mut dyn JevTransport,
     ) -> Result<JevClassification, ClassifierError> {
         if request.encrypted_task.is_some() {
             return fallback(self, request, None);
         }
         let Some(circuit) = self.circuit.as_ref() else {
-            return match self.attempt(request, transport).await {
+            return match self.attempt(request).await {
                 Attempt::Verdict(classification) => Ok(*classification),
                 Attempt::TimedOut | Attempt::Failed => fallback(self, request, None),
             };
@@ -69,7 +71,7 @@ impl JevClassifierService {
             return fallback(self, request, Some(CIRCUIT_OPEN_SIGNAL));
         };
         let mut guard = PermitGuard::new(circuit, permit);
-        match self.attempt(request, transport).await {
+        match self.attempt(request).await {
             Attempt::Verdict(classification) => {
                 guard.record_success();
                 Ok(*classification)
@@ -86,20 +88,11 @@ impl JevClassifierService {
     }
 
     // the verdict, or asyncio.wait_for's timeout measured over the whole client call
-    async fn attempt(
-        &self,
-        request: &ClassifierRequest<'_>,
-        transport: &mut dyn JevTransport,
-    ) -> Attempt {
+    async fn attempt(&self, request: &ClassifierRequest<'_>) -> Attempt {
         let Some(call) = self.outbound(request) else {
             return Attempt::Failed;
         };
-        match timeout(
-            self.settings.timeout,
-            evaluate(self, &call, request, transport),
-        )
-        .await
-        {
+        match timeout(self.settings.timeout, evaluate(self, &call, request)).await {
             Err(_elapsed) => Attempt::TimedOut,
             Ok(attempt) => attempt,
         }
