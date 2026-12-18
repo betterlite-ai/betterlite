@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use rstest::rstest;
 
-use crate::loader::ConfigLoader;
+use crate::loader::{ConfigError, ConfigLoader};
 
 #[rstest]
 #[case::absent("{}", None)]
@@ -49,7 +49,13 @@ fn weights_do_not_hide_unknown_router_policy_fields() {
     let invalid = ConfigLoader { lookup: lookup.clone() }.load(
         "router_settings:\n  weights: {g: {a: 1}}\n  allowed_fails_policy:\n    RetryPolicyAllowedFails: 1",
     );
-    let _error = invalid.unwrap_err();
+    let ConfigError::Unsupported { paths } = invalid.unwrap_err() else {
+        panic!("expected the unsupported-key error");
+    };
+    assert_eq!(
+        paths,
+        ["router_settings.allowed_fails_policy.RetryPolicyAllowedFails"]
+    );
 
     let valid = ConfigLoader { lookup }.load(
         "router_settings:\n  weights: {g: {a: 1}}\n  allowed_fails_policy:\n    RateLimitErrorAllowedFails: 1",

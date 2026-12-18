@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use serde::de::IgnoredAny;
 
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
 use crate::raw::RawNumber;
@@ -24,31 +23,6 @@ pub struct Raw {
 #[derive(Debug, Deserialize)]
 struct Router {
     weights: Option<Source>,
-    #[serde(default, rename = "allowed_fails_policy")]
-    _allowed_fails_policy: Option<CooldownPolicy>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CooldownPolicy {
-    #[serde(rename = "ContentPolicyViolationErrorAllowedFails")]
-    _content_policy_violation: Option<IgnoredAny>,
-    #[serde(rename = "BadRequestErrorAllowedFails")]
-    _bad_request: Option<IgnoredAny>,
-    #[serde(rename = "AuthenticationErrorAllowedFails")]
-    _authentication: Option<IgnoredAny>,
-    #[serde(rename = "TimeoutErrorAllowedFails")]
-    _timeout: Option<IgnoredAny>,
-    #[serde(rename = "RateLimitErrorAllowedFails")]
-    _rate_limit: Option<IgnoredAny>,
-    #[serde(rename = "InternalServerErrorAllowedFails")]
-    _internal_server: Option<IgnoredAny>,
-    #[serde(rename = "ServiceUnavailableErrorAllowedFails")]
-    _service_unavailable: Option<IgnoredAny>,
-    #[serde(rename = "BadGatewayErrorAllowedFails")]
-    _bad_gateway: Option<IgnoredAny>,
-    #[serde(rename = "NotFoundErrorAllowedFails")]
-    _not_found: Option<IgnoredAny>,
 }
 
 #[derive(Debug, Deserialize)]
