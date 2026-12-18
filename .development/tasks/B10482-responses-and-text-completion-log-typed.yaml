@@ -1,0 +1,95 @@
+id: B10482
+title: A full /v1/responses reply and a full text completion log as SuccessResult::Typed, so their hidden params reach the success log
+description: >-
+  B10349 logs a full /v1/responses create, and B10350 a full text completion, through B10346's full-reply exit with
+  `SuccessResult::Other` of the response's JSON, because SuccessResult had no form for either when they were planned
+  and they cannot wait for B10449, since it lands after them. LiteLLM's success helper treats both answers as typed
+  results: ResponsesAPIResponse and TextCompletionResponse are on its recognized list (litellm_logging.py
+  L2579-L2620), and as BaseModels their `_hidden_params` give the logged response_cost, the provider headers and the
+  payload's hidden_params (_response_cost_calculator L1798-L1868, _process_hidden_params_and_response_cost
+  L2395-L2438). betterlite's success step reads hidden params only from a typed result and treats Other as a dict
+  (B10453), and B10469 prices Other as a dict rather than by the log's call type. So today these two logs carry no
+  hidden_params.model_id, take no response_cost from the answer and are priced as a dict. B10449 adds
+  `SuccessResult::Typed(Json)` (betterlite-logging logging_success/types.rs) for recognized answers other than chat,
+  embeddings and chunks. This task moves the two exits onto it. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  Responses (api/responses_routes). Where B10349's full-reply exit logs a `ResponsesResult::Responses`, hand it
+  `SuccessResult::Typed` of the response JSON as the call answered, with its `_hidden_params` inside (the model_id,
+  api_base, response_cost and the rest the router's answer carries after B10421 and B10435), before the route strips
+  them from the client's body. Everything else on the route stays: a create over a chat deployment still logs the
+  chat response as Chat, Raw, Live and Synthetic results still log nothing, and B10356's deferral around the
+  post-call hook still decides when the exit fires. A streamed create keeps logging its terminal event through
+  betterlite-core's log_completed_response, and that stays `SuccessResult::Other`: LoggedStreamAssembler
+  (stream_log_assembly.rs) assembles the Responses event only from an Other object, as LiteLLM's
+  _get_assembled_streaming_response unwraps the event.
+
+
+  Text completion (routes/completions.rs and routes/completions/). Where B10350's full-reply exit logs a served text
+  completion, hand it `SuccessResult::Typed` of the response JSON with its `_hidden_params`, the same way. The stream
+  keeps logging the assembled chat response B8633's assembly builds.
+
+
+  Tests, each with a recording success CallbackLogger in the logging wiring's registry and the tracker drained
+  before the read, over a ServerState from a config.yaml whose deployment sets model_info.id against a
+  betterlite_http_fixture mock upstream. api::responses_routes tests named `responses_typed_log_`: a full create's
+  standard payload has hidden_params.model_id equal to the deployment's model_info.id and a response_cost equal to
+  the answer's `_hidden_params.response_cost`; a streamed create still logs once with the terminal event's response.
+  routes::completions tests named `completions_typed_log_`: a full text completion's payload has the same two
+  fields from its hidden params; a streamed one still logs the assembled response once.
+scope:
+  paths:
+  - crates/betterlite-server/src/api/responses_routes/answer.rs
+  - crates/betterlite-server/src/api/responses_routes/handler.rs
+  - crates/betterlite-server/src/api/responses_routes/tests.rs
+  - crates/betterlite-server/src/api/responses_routes/tests/**
+  - crates/betterlite-server/src/routes/completions.rs
+  - crates/betterlite-server/src/routes/completions/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2579-L2620
+  why: ResponsesAPIResponse and TextCompletionResponse are recognized results for logging.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L1798-L1868
+  why: A BaseModel result's `_hidden_params` give the logged response_cost and model id.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L4108-L4140
+  why: A stream's terminal Responses event is unwrapped by the assembly step, so the stream's result stays the event.
+dod:
+- text: A full /v1/responses reply logs as SuccessResult::Typed with its hidden params, and a stream still logs its terminal event.
+  proof: [responses-typed]
+- text: A full text completion logs as SuccessResult::Typed with its hidden params, and a stream still logs the assembled response.
+  proof: [completions-typed]
+- text: The Responses and text completion route tests still pass.
+  proof: [regressions]
+checks:
+  optional: []
+  commands:
+  - id: responses-typed
+    why: The Responses full reply still logs as Other, or loses its hidden params before the log.
+    run: >-
+      grep -rq --exclude=tests.rs --exclude-dir=tests 'SuccessResult::Typed' crates/betterlite-server/src/api/responses_routes
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::.*responses_typed_log_/)'
+  - id: completions-typed
+    why: The text completion full reply still logs as Other, or loses its hidden params before the log.
+    run: >-
+      grep -rq --exclude=tests.rs --exclude-dir=tests 'SuccessResult::Typed' crates/betterlite-server/src/routes/completions.rs crates/betterlite-server/src/routes/completions
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::tests::.*completions_typed_log_/)'
+  - id: regressions
+    why: The switch broke a Responses or completions test.
+    run: >-
+      grep -rq --exclude=tests.rs --exclude-dir=tests 'SuccessResult::Typed' crates/betterlite-server/src/api/responses_routes
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::/) | test(/^routes::completions::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "SuccessResult::Typed, its recognition, its hidden params step and its pricing: B10449, B10453 and B10469."
+- "The two exits themselves: B10349 and B10350. The Responses create's call hooks and deferral: B10356."
+- "The image, audio, moderation and rerank calls' typed logs: B10450. The image edit and Responses reads: B10449."
+pitfalls:
+- "Do not touch betterlite-core's log_completed_response: the stream's Other(Object) result is what LoggedStreamAssembler matches, and Typed there would leave the stream unassembled."
+- "Log the answer before the route removes `_hidden_params` from the client's body; without them Typed prices the same as Other."
+- "A create over a chat deployment already logs SuccessResult::Chat from the inner chat call; leave that path alone."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -44,7 +44,9 @@ description: >-
   _handle_llm_api_exception, so a cooled group answers 429 through ProxyException's message rule (proxy/_types.py
   L4353-L4357), with error.type all_deployments_in_cooldown and no retry-after. Their success headers also take x-litellm-response-cost from the hidden params' response_cost, as
   LiteLLM does (proxy_server.py L12588 for speech, L12750 for transcription); api/audio_routes/headers.rs passes None
-  for it today. Delete the two picks in production.rs.
+  for it today. Delete the two picks in production.rs. B10481 lands first and already runs the preparation, pre_call_hook, the
+  success status, the headers hook and the failure hook in both handlers through HandlerHooks; keep them where they
+  are, around the call the routing now makes.
 
 
   Tests. api::audio_routes::tests named `router_`, with a ServerState from a config.yaml against a
@@ -113,6 +115,7 @@ oracle_cases:
 deviations: []
 out_of_scope:
 - "The upload handoff and the image routes: B10420. The router routing's signature: B10418."
+- "The audio handlers' preparation and proxy hooks: B10481."
 pitfalls:
 - 'Speech answers bytes, not JSON; GenericOutcome::Bytes keeps the hidden params beside them, and the route''s content type comes from the provider answer.'
 - 'Remove the upload from the handoff in every outcome, an early return included.'

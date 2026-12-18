@@ -1,0 +1,13 @@
+id: B10500
+milestone: M8 platform
+title: The response cache and router Redis clients read their REDIS_* names through the secret manager when they are built
+status: todo
+depends_on: [B10470]
+file: tasks/B10500-redis-names-through-the-manager.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

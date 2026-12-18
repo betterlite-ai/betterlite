@@ -32,8 +32,8 @@ description: >-
   `RouterClassifier { router: Arc<dyn ClassifierRouter> }` implementing ClassifierCompletion and CapabilityCompletion.
   Both impls borrow their call into one pub view (the fields above, the response format as JSON, and the output limit:
   none for ClassifierCall, the call's max_output_tokens for CapabilityCall) and call one pub function that builds the
-  router request, picks the leg and reads the answer. The two classifiers share it, and the llm_v2 call site can
-  call it when someone builds that. An AsyncAnswer::Response reads choices[0].message.content; a GenericOutcome::Json
+  router request, picks the leg and reads the answer. The two classifiers share it, and B10489 implements B10488's
+  SolverCompletion over the same view for the llm_v2 call. An AsyncAnswer::Response reads choices[0].message.content; a GenericOutcome::Json
   reads output_text, the text of every output_text part of every message output, joined in order; any other answer
   shape is ClassifierCallError::Failed. The cost is the Decimal of a numeric response_cost, None for a bool, a string
   or a missing key. A router error whose class is ErrorClass::Timeout (or a GenericError whose cause is that class)
@@ -58,7 +58,7 @@ description: >-
   strategy_registration/pending_classifier.rs, because no production completion existed. Build ClassifierService and
   CapabilityClassifierService there with `RouterClassifier { router: Arc::new(SlotClassifierRouter { state:
   Arc::downgrade(state) }) }` as their completion, and take ClassifierKind::Llm, Capability, HeuristicFirst and Hybrid
-  out of that check, so only LlmV2, whose call site has no owner, stays skipped. Never a fake or a second dispatch.
+  out of that check, so only LlmV2 and Jev stay skipped until B10489 builds them. Never a fake or a second dispatch.
 
 
   Oracle. The llm-classifier and capability-classifier router probes already run LiteLLM's classifier against a
@@ -132,8 +132,8 @@ dod:
     its model once, with no retry and no fallback.
   proof: [server-tests]
 - text: >-
-    B400's server registration builds the classifier services over RouterClassifier, and only LlmV2 stays in its
-    pending check.
+    B400's server registration builds the classifier services over RouterClassifier, and only LlmV2 and Jev stay in
+    its pending check.
   proof: [registration-tests]
 checks:
   optional: []
@@ -177,7 +177,7 @@ out_of_scope:
 - "The strategy construction, its registration and the pending check this task narrows: B400, before this task."
 - "The classifier's arguments, its circuit, its fallbacks and its verdict parsing: B331, B332, B375, built. Classifier audit logging: B021."
 - "The aresponses executor the table calls: B10421. The call type table: B8354. The one RouterCalls and its slot: B9946."
-- "The llm_v2 classifier's call (_classify_with_llm_v2, L2571-L2626): B353 built its messages and verdict but no call trait; no task owns the call site."
+- "The llm_v2 classifier's call (_classify_with_llm_v2, L2571-L2626): B353 built its messages and verdict; B10488 builds the call site and B10489 its production completion and registration."
 - "A Python-side ClassifierRouter: the Python crate builds no complexity strategy yet."
 pitfalls:
 - "CapabilityCall's response_format is the ResponseFormat enum; send the JSON body capability_forecast::prompt::response_format builds, never the enum's own serialization."

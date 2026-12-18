@@ -1,0 +1,140 @@
+id: B10484
+title: Vector store update runs on the router, and an update carrying user_config runs on a router built from that config
+description: >-
+  LiteLLM's vector store update route (vector_store_endpoints/endpoints.py L419-L479, POST /v1/vector_stores/{id} and
+  /vector_stores/{id}) reads the body into the data, sets vector_store_id, lays the managed store's params over it and
+  hands it to base_process_llm_request with route type avector_store_update. route_request runs its user_config
+  branch first (route_llm_request.py L513-L514): `_route_user_config_request` (L38-L50) builds a Router from the
+  config and calls its avector_store_update. With the proxy router, a body model that is a router model name goes to
+  `llm_router.avector_store_update` through the recognized-model branch, and any other model or none goes there through
+  the "with or without model" list (L660-L690). The Router registers avector_store_update through factory_function
+  (router.py L1982), whose async wrapper (L6954-L6978) calls `_init_vector_store_api_endpoints` (L7017-L7048): with a
+  model it picks a deployment with retries and fallbacks and calls vector_stores.aupdate with that deployment's
+  litellm_params, without one it calls aupdate directly. betterlite's update (B1068, api/vector_store_routes.rs
+  `Call::run` and vector_store_routes/sdk.rs) always calls the SDK: a body model never picks a deployment, and
+  user_config stays in the SDK's kwargs (sdk.rs only skips the override merge for it). B8636 gave search and create a
+  router port and B10458 gave them the user_config branch; this task does both for update. Retrieve, list and delete
+  carry no body, and LiteLLM's router sends them without a model straight to the SDK, so they keep the direct branch.
+  Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Router side. B8636's `VectorStoreRouter` (api/vector_search_routes/router_port.rs) gets `update`, and its impl in
+  app::inference::route_ports answers it with a `calls.call_types` call for avector_store_update, B8354's VectorStore
+  branch, which picks a deployment when the data has a model and calls the executor directly when it has none. The
+  server registers no executor for that call type, so add `update_executor(state)`, one B10154 executor named
+  avector_store_update, in vector_store_routes/executor.rs (declare it in vector_store_routes.rs), and put it in B8636's
+  `vector_store_executors` list. It reads the GenericRequest arguments (the picked deployment's litellm_params merged in
+  when there was a pick) and runs the same binding and write the direct branch runs: move the part of sdk.rs that fills
+  missing credentials, binds the Arguments and runs Provider::write_store for an update into one function both call,
+  never a copy. Before it answers, it runs B10435's AttemptMetadata on the reply's `_hidden_params` with the arguments,
+  avector_store_update, its own start and end and the GenericRequest's logging handle (B10434's field), as B8636's
+  vector executors do.
+
+
+  The route. In Call::run, for Operation::Update after the pre-call: (1) when the prepared data has `user_config` and
+  neither `api_key` nor `api_base`, remove user_config and run the update through the user router with the helper
+  B10458 wrote for search and create (UserRouterSource::build, then B8636's VectorStoreRouter impl over the user
+  RouterCalls); if that helper is private to vector_search_routes/processing.rs, make it pub(crate) and call it from
+  both. This runs whether the startup router has deployments or not. (2) Otherwise run the mock-param check and the
+  override merge as Arguments::parse does today, then hand the data to the route state's VectorStoreRouter when B8636
+  built one, the same condition search and create use. (3) Otherwise keep the direct branch. A refusal answers the
+  route's detail response with the refusal's status (400 for Invalid, 500 for Build) and message; a router failure
+  answers through the error response B8636's search and create router branch uses, with the failure's status.
+
+
+  Tests. api::vector_store_routes::tests::update_router (vector_store_routes/tests/update_router.rs, declared in
+  tests.rs) over a ServerState from a config whose model_list has one deployment in group vs-group with `model:
+  openai/text-embedding-3-small`, `api_key: sk-deployment` and its api_base on mock A, whose litellm_settings.api_base
+  points at mock B, and whose environment lookup sets OPENAI_API_KEY to sk-direct: an update with model vs-group
+  reaches mock A with `Authorization: Bearer sk-deployment`; an update without a model reaches mock B once with
+  sk-direct; an update whose user_config row for vs-group sits on mock C with api_key sk-user reaches mock C with that
+  key and no user_config in the provider body while mock A gets nothing; the same user_config call answers with an
+  empty startup model_list; an os.environ/ value in the user_config answers 400 with no upstream request; api_key in
+  the body skips the user_config branch. app::inference::route_ports::tests named `vector_update_`: the router's call
+  types answer avector_store_update through the new executor and never UnknownCallType.
+
+
+  HTTP cases in tools/oracle/cases/routing/vector-store-update/, kind http_scenario, each with general_settings
+  master_key sk-test and the config row vs-group `{model: openai/text-embedding-3-small, api_base:
+  "{{upstream}}/config/v1", api_key: sk-config}`. update-model-routes.yaml: POST /v1/vector_stores/vs_oracle with name
+  renamed and model vs-group; the mock answers a vector store object; compare status, the body and the upstream path,
+  method, authorization and body. update-user-router.yaml: allow_client_side_credentials true and
+  environment_variables OPENAI_API_BASE "{{upstream}}/env/v1", since a request body cannot name the mock; POST
+  /v1/vector_stores/vs_oracle with name renamed, model vs-group and a user_config whose vs-group row is `{model:
+  openai/text-embedding-3-small, api_key: sk-user}`; compare the same fields.
+scope:
+  paths:
+    - crates/betterlite-server/src/api/vector_store_routes.rs
+    - crates/betterlite-server/src/api/vector_store_routes/**
+    - crates/betterlite-server/src/api/vector_search_routes/router_port.rs
+    - crates/betterlite-server/src/api/vector_search_routes/router_port/**
+    - crates/betterlite-server/src/api/vector_search_routes/processing.rs
+    - crates/betterlite-server/src/app/inference/route_ports.rs
+    - crates/betterlite-server/src/app/inference/route_ports/**
+    - tools/oracle/cases/routing/vector-store-update/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L419-L479
+    why: vector_store_update reads the body into the data it hands base_process_llm_request.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L38-L50
+    why: _route_user_config_request builds the Router and calls its avector_store_update.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L493-L516
+    why: The user_config branch's place after api_key or api_base and before the override merge.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L660-L690
+    why: avector_store_update goes to the proxy router with or without a router model name.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1959-L1985
+    why: The Router registers avector_store_update through factory_function.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6954-L6978
+    why: factory_function's async wrapper sends the vector store calls to _init_vector_store_api_endpoints.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7017-L7048
+    why: A model picks a deployment; no model calls the SDK directly.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/vector_stores/transformation.py#L72-L90
+    why: OpenAI vector stores read OPENAI_API_BASE when the row has no api_base, which the user router case relies on.
+dod:
+  - text: >-
+      An update with a body model picks that group's deployment through the router's call types and an update without
+      one reaches the SDK through the router's no-model branch, over an avector_store_update executor that shares the
+      direct branch's write.
+    proof: [update-router-tests, executor-tests, oracle]
+  - text: >-
+      An update carrying user_config and no api_key or api_base runs on the user router, never sends user_config to the
+      provider, and answers a refusal with its status.
+    proof: [update-router-tests, oracle]
+  - text: The vector store routes, vector search routes and route port tests still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: update-router-tests
+      why: Update ignores the body model or user_config, sends user_config upstream, or answers a refusal wrongly.
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/vector-store-update)"
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::vector_store_routes::tests::update_router::/)'
+    - id: executor-tests
+      why: The router has no avector_store_update executor, so a routed update answers UnknownCallType.
+      run: >-
+        grep -q 'update_executor' crates/betterlite-server/src/api/vector_search_routes/router_port.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::route_ports::tests::vector_update_/)'
+    - id: regressions
+      why: The new port method, the moved write or the route branch broke a neighbor's tests.
+      run: >-
+        grep -q 'fn update' crates/betterlite-server/src/api/vector_search_routes/router_port.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::vector_store_routes::/) | test(/^api::vector_search_routes::/) | test(/^app::inference::route_ports::/)'
+oracle_cases:
+  - tools/oracle/cases/routing/vector-store-update/update-model-routes.yaml
+  - tools/oracle/cases/routing/vector-store-update/update-user-router.yaml
+deviations: []
+out_of_scope:
+  - "The user router, its refusals, UserRouterSource and the core port: B10467. Search and create with user_config: B10458. The router port for search and create and their executors: B8636."
+  - "Retrieve, list and delete: no body, so no user_config, and with an empty model LiteLLM's router calls the SDK directly, which the direct branch already does. When general_settings.completion_model or a launch --model fills the model (common_request_processing.py L2076-L2082), LiteLLM picks that deployment for them too; betterlite does not, and nothing owns that yet."
+  - "The vector store file routes: B10485, B10486 and B10487."
+pitfalls:
+  - "B1068 refuses api_base, base_url, extra_headers and mock_response in the update body before the pre-call (validate_destination); keep that check ahead of every branch."
+  - "Remove only the top-level user_config, after the pre-call, so the hooks see it as LiteLLM's do."
+  - "The executor gets the deployment's api_key and api_base merged into its arguments; it must not run validate_destination, which would refuse the deployment's own api_base."
+  - "The managed store overlay already ran in Operation::data before the pre-call; the router and user router branches take that data as it is."
+  - "Build the user router per request and keep it out of the route state; only the source is shared."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

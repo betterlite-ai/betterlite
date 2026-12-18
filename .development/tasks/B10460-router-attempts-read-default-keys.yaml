@@ -162,7 +162,7 @@ deviations: []
 out_of_scope:
   - "The async SecretLookup and its manager dispatch: B10205. Shared.secrets: B8610. ChatTarget, the per-entry function and ChatExecutor's resolution inputs: B9946. The chat route on the router: B10418."
   - "Completions and embeddings attempts: B10419's text and embedding executors resolve rows on their own path; they can take ManagedEnvironment the same way, unowned."
-  - "Default reads outside get_llm_provider and the OpenAI chain: ANTHROPIC_API_KEY (anthropic_credentials), the Azure composition (B10044's row), Bedrock and Vertex credential chains, guardrails and loggers (B3731, B3794, B4004), GIGACHAT_API_BASE (B10157) and the other config sections that read get_secret names at load: unowned."
+  - "Default reads outside get_llm_provider and the OpenAI chain: ANTHROPIC_API_KEY on the Anthropic chat path (B10495), the Azure composition (B10044's row), Bedrock and Vertex credential chains, guardrails and loggers (B3731, B3794, B4004), GIGACHAT_API_BASE (B10157) and the other config sections that read get_secret names at load: unowned."
   - "Routes that do not go through the router's chat target (images, moderations, audio, the Anthropic gateway): unowned."
   - "Pass-through keys and bases: B10393."
 pitfalls:

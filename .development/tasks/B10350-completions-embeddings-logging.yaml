@@ -67,6 +67,7 @@ deviations: []
 out_of_scope:
   - "The success exit and its deferral: B10346. The failure exit: B10353. The chunk log and its assembly: B8633."
   - "The pre-call step and the call hooks on these routes: B8803."
+  - "Logging the full text completion as SuccessResult::Typed with its hidden params once B10449 adds that form: B10482."
 pitfalls:
   - "Do not arm deferred logging on the text completion stream; LiteLLM never arms it."
   - "Record the chat chunks before they become text frames; the assembly reads chat deltas."

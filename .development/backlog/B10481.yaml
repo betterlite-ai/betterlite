@@ -1,0 +1,13 @@
+id: B10481
+milestone: M8 platform
+title: One route preparation and one proxy hook adapter, and speech and transcription add the key's data and run the proxy hooks their LiteLLM handlers call
+status: todo
+depends_on: [B10353]
+file: tasks/B10481-route-preparation-and-audio-hooks.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -165,7 +165,7 @@ deviations:
       One client request would otherwise turn response caching on for every later request to the proxy.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L972-L976
 out_of_scope:
-  - "Running the branch on a route: B10433 for the MessagesCallSteps routes, B10458 for pass-through and vector store search and create, B10459 for video and containers. Their UserRouterPorts impls live in user_router/passthrough.rs, video.rs and containers.rs."
+  - "Running the branch on a route: B10433 for the MessagesCallSteps routes, B10458 for pass-through and vector store search and create, B10459 for video and containers. Their UserRouterPorts impls live in user_router/passthrough.rs, video.rs and containers.rs. B10483 for rerank, search and decisions (its rerank impl is user_router/rerank.rs, and it gives the user router the search_tools its config lists), B10484 for vector store update."
   - "The ban on user_config in the body and its opt-ins: betterlite-auth request_ban_catalog.rs, on main."
 pitfalls:
   - "get_valid_args drops unknown keys silently; only keys it keeps and the loader then refuses give Invalid."
