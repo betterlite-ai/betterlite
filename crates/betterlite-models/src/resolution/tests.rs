@@ -1,11 +1,14 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
 
-use super::{ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest, resolve};
+use super::{
+    CatalogTables, ProviderIdentity, ResolutionContext, ResolutionError, ResolutionRequest, resolve,
+};
 use crate::catalog::{ModelCatalog, UnknownFields};
 use crate::identity::provider_id::ProviderId;
 use crate::json_provider_registry::JSONProviderRegistry;
@@ -585,5 +588,47 @@ fn the_empty_environment_yields_no_credential() {
         api_key: None,
     };
     let resolved = resolve(&request, &context(&catalog, &known, &custom, &empty)).unwrap();
+    assert!(resolved.api_key.is_none());
+}
+
+const SMALL_CATALOG: &str = r#"{"only-in-the-small-catalog": {"litellm_provider": "anthropic"}}"#;
+
+fn small_tables() -> CatalogTables {
+    let catalog = ModelCatalog::parse(SMALL_CATALOG.as_bytes(), UnknownFields::Reject).unwrap();
+    CatalogTables::new(Arc::new(catalog))
+}
+
+fn bare(model: &str, api_base: Option<&'static str>) -> ResolutionRequest<'_> {
+    ResolutionRequest {
+        model,
+        custom_llm_provider: None,
+        api_base,
+        api_key: None,
+    }
+}
+
+#[test]
+fn catalog_tables_resolve_over_the_catalog_they_were_given() {
+    let tables = small_tables();
+    let request = bare("only-in-the-small-catalog", None);
+    let resolved = resolve(&request, &tables.context()).unwrap();
+    assert_eq!(resolved.provider.slug(), "anthropic");
+    let other = CatalogTables::new(Arc::new(test_catalog()));
+    let missing = resolve(&request, &other.context()).unwrap_err();
+    assert!(matches!(missing, ResolutionError::MissingProvider { .. }));
+}
+
+#[test]
+fn catalog_tables_hold_no_configured_names_or_custom_providers() {
+    let tables = small_tables();
+    let context = tables.context();
+    assert!(context.known_model_names.is_empty());
+    assert!(context.custom_providers.is_empty());
+    assert!(context.environment.is_empty());
+    let custom = resolve(&bare("my-provider/some-model", None), &context).unwrap_err();
+    assert!(matches!(custom, ResolutionError::MissingProvider { .. }));
+    let groq = bare("not-a-known-model", Some("https://api.groq.com/openai/v1"));
+    let resolved = resolve(&groq, &context).unwrap();
+    assert_eq!(resolved.provider.slug(), "groq");
     assert!(resolved.api_key.is_none());
 }
