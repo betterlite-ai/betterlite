@@ -176,7 +176,12 @@ fn listing_names_require_team_scoped_model_name_prefix() {
         .collect::<Vec<_>>();
     assert_eq!(
         listing_entries(&names, &rows, true),
-        entries(&[("public", "model_name_team_a_valid")])
+        entries(&[
+            ("model_name_team_b_wrong", "model_name_team_b_wrong"),
+            ("model_name_team_ab_wrong", "model_name_team_ab_wrong"),
+            ("model_name_team_a", "model_name_team_a"),
+            ("public", "model_name_team_a_valid"),
+        ])
     );
 }
 
@@ -203,6 +208,22 @@ fn listing_names_require_present_non_empty_text_metadata() {
         .collect::<Vec<_>>();
     assert_eq!(
         listing_entries(&names, &rows, true),
-        entries(&[("public", "model_name_team_a_valid")])
+        entries(&[
+            (
+                "model_name_team_a_blank_public",
+                "model_name_team_a_blank_public"
+            ),
+            ("model_name__blank_team", "model_name__blank_team"),
+            ("model_name_team_a_missing", "model_name_team_a_missing"),
+            (
+                "model_name_team_a_nontext_team",
+                "model_name_team_a_nontext_team"
+            ),
+            (
+                "model_name_team_a_nontext_public",
+                "model_name_team_a_nontext_public"
+            ),
+            ("public", "model_name_team_a_valid"),
+        ])
     );
 }
