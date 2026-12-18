@@ -38,7 +38,7 @@ pub struct SendLookup<'catalog> {
     pub routing_groups: &'catalog RoutingGroupIndex,
 }
 
-impl<'catalog> SendLookup<'catalog> {
+impl SendLookup<'_> {
     // the direct cooldown resolves deployments by id and exact model group name, so it never reads the wildcard provider
     pub fn set_cooldown<'call>(
         &self,
