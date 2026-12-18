@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::ptr::addr_eq;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
@@ -16,6 +16,8 @@ use betterlite_models::source::SourceKind;
 use betterlite_server_ops::periodic_reloads::sources::{
     JitterFactory as _, ModelCostMapSource as _,
 };
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
@@ -96,7 +98,9 @@ async fn reload_sources_local_cost_map_adopts_the_bundled_catalog() {
 #[case::small_seed(7_u64)]
 #[case::max_seed(u64::MAX)]
 fn reload_sources_jitter_stays_below_one(#[case] seed: u64) {
-    let factory = CatalogJitter::from_seed(seed);
+    let factory = CatalogJitter {
+        random: Mutex::new(StdRng::seed_from_u64(seed)),
+    };
     let mut source = factory.create();
     let mut nonzero = false;
     for _ in 0_u32..256_u32 {

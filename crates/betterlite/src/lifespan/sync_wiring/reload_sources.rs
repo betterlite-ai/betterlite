@@ -56,13 +56,6 @@ impl CatalogJitter {
             })
             .map_err(|source| ReloadSourcesError::Jitter { source })
     }
-
-    #[cfg(test)]
-    fn from_seed(seed: u64) -> Self {
-        Self {
-            random: Mutex::new(StdRng::seed_from_u64(seed)),
-        }
-    }
 }
 
 pub struct CatalogJitterSource {
