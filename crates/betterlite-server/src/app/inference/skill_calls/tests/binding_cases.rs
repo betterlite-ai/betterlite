@@ -31,6 +31,15 @@ fn skill_call_error_keeps_the_provider_error_type_or_falls_back_for_none() {
     assert_eq!(absent.error_type, "invalid_request_error");
 }
 
+#[test]
+fn an_internal_skill_call_error_is_a_500_that_carries_the_message() {
+    let error = SkillCallError::internal("store is down".to_owned());
+
+    assert_eq!(error.status, 500);
+    assert!(error.message.contains("store is down"));
+    assert!(matches!(error.class, ErrorClass::InternalServer(_)));
+}
+
 #[tokio::test]
 async fn wrong_typed_display_title_is_a_400_naming_it() {
     let state = unused_state();
