@@ -58,7 +58,7 @@ description: >-
   Arc<ShutdownState>` (`ShutdownState::new` over the in-flight counter and the health_readiness drain timeout);
   `in_flight: Arc<InFlightRequests>` (`InFlightRequests::new` over the same registry); `spend_producer:
   Arc<std::sync::OnceLock<SpendProducerHandle>>` (betterlite-server spend::startup, empty; B8662 fills it); `spend_runtime:
-  Arc<std::sync::OnceLock<Arc<SpendRuntime>>>` (betterlite-server spend::runtime, empty; B8662 fills it when it starts
+  Arc<std::sync::OnceLock<Arc<SpendRuntime>>>` (betterlite-server spend::runtime, empty; B10388 fills it at startup when it starts
   the spend runtime, and stop flushes the spend counters and drains the spend logs through it). Private
   fields hold what only stop uses: the `Running` database and the `DatabaseLifecycle` open_database started, the registered scheduler and heartbeat, the model info job,
   the `Arc<DeploymentSync>` and the trace session.

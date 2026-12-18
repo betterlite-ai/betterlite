@@ -5125,6 +5125,7 @@ dependencies = [
  "betterlite-anthropic",
  "betterlite-auth",
  "betterlite-bedrock",
+ "betterlite-bedrock-guardrails",
  "betterlite-cache",
  "betterlite-config",
  "betterlite-context",

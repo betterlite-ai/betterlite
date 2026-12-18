@@ -1,6 +1,7 @@
 id: B8891
 title: Alert logger and legacy email production bindings
 description: >-
+  Since 12-17 the database settings passes come from B10387's register_jobs, which lands after this task. The install here must not wait for it: ProxyAlerts follows every ProxyLogging update_values call (the overlay's runtime sink makes them too), so a test drives update_values directly, and the first scheduled pass simply becomes one more caller once B10387 lands.
   Connect the finished alert producers to the logger event contract and the real legacy email
   transport. B8656 supplies SlackAlertingEvents and the outage/spend ports, but those events have
   no CallbackLogger adapter. B4023 deliberately accepts an EmailSender and an InvitationCreator

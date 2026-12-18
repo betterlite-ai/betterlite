@@ -35,6 +35,7 @@ pub struct ProductionBudget {
     pub catalog: Arc<ModelCatalog>,
     pub tasks: TaskTracker,
     pub reservations_enabled: bool,
+    pub spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
 }
 
 pub struct Budget {
@@ -66,9 +67,9 @@ pub fn build(inputs: ProductionBudget) -> Result<Budget, BudgetServicesError> {
         catalog,
         tasks,
         reservations_enabled,
+        spend_counter_cache,
     } = inputs;
     let spend_clock = wall_clock();
-    let spend_counter_cache = counter_cache(Arc::clone(&spend_clock))?;
     let zones = TimeZoneDatabase::from_env();
     let parts = LimiterParts {
         durations: Box::new(OwnedDurations {
@@ -95,7 +96,7 @@ pub fn build(inputs: ProductionBudget) -> Result<Budget, BudgetServicesError> {
     })
 }
 
-fn counter_cache(
+pub fn counter_cache(
     spend_clock: Clock,
 ) -> Result<Arc<DualCache<LocalMemoryOps>>, BudgetServicesError> {
     let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, spend_clock)

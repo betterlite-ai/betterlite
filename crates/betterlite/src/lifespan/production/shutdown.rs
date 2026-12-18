@@ -194,13 +194,12 @@ impl ShutdownSteps for ProductionShutdown {
     fn disconnect_response_cache<'run>(
         &'run self,
         tracker: &'run CacheWriteTracker,
-        runtime: Option<&'run Arc<CacheRuntime>>,
+        runtime: &'run CacheRuntime,
     ) -> StepUnit<'run> {
         Box::pin(async move {
             tracker.cancellation.cancel();
             tracker.wait_idle().await;
-            if let Some(active) = runtime
-                && let Some(cache) = active.slot.get()
+            if let Some(cache) = runtime.slot.get()
                 && let Err(error) = cache.disconnect().await
             {
                 return Err(StepError::new("disconnect_response_cache", error));

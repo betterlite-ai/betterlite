@@ -23,7 +23,8 @@ use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::feedback;
 use crate::lifespan::ports::{
-    AgentGrantMigration, ProxyServe, ServeAddress, ServeError, ShutdownSteps, StartupSteps,
+    AgentGrantMigration, ProxyServe, ServeAddress, ServeApp, ServeError, ShutdownSteps,
+    StartupSteps,
 };
 use crate::lifespan::startup::{filter, migrations};
 use crate::lifespan::{
@@ -32,6 +33,7 @@ use crate::lifespan::{
 
 mod config_source_cases;
 mod fakes;
+pub(super) mod handoff_support;
 mod initialize_cases;
 mod lifecycle_cases;
 mod support;
@@ -203,7 +205,7 @@ fn called(outcome: &Outcome, entry: &str) -> bool {
     outcome.entries.iter().any(|item| item.as_str() == entry)
 }
 
-fn position(entries: &[String], entry: &str) -> usize {
+pub(super) fn position(entries: &[String], entry: &str) -> usize {
     entries
         .iter()
         .position(|item| item.as_str() == entry)
@@ -223,12 +225,11 @@ struct FakeServe {
 impl ProxyServe for FakeServe {
     fn run<'serve>(
         &'serve self,
-        config: Config,
+        app: ServeApp,
         environment: &'serve BTreeMap<String, String>,
         address: ServeAddress<'serve>,
-        _python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
-        let models = config.model_list.len();
+        let models = app.config.model_list.len();
         let azure = environment.get("AZURE_API_VERSION");
         let ServeAddress { host, port } = address;
         self.log.push(&format!(
@@ -339,8 +340,8 @@ impl Harness {
         }
     }
 
-    async fn run(self) -> Outcome {
-        let (handle, stderr_handle) = (self.output.clone(), self.stderr.clone());
+    fn prepare(self) -> Prepared {
+        let (output, stderr) = (self.output.clone(), self.stderr.clone());
         let recording = Arc::new(self.startup);
         let shared = Arc::clone(&recording);
         let startup: Arc<dyn StartupSteps> = shared;
@@ -352,15 +353,15 @@ impl Harness {
         let semantic_filter = self
             .filter
             .map(|filter| -> Arc<dyn SemanticFilterStartup> { Arc::new(filter) });
-        let output: Box<dyn Write + Send + Sync> = Box::new(self.output);
-        let stderr: Box<dyn Write + Send + Sync> = Box::new(self.stderr);
+        let writer: Box<dyn Write + Send + Sync> = Box::new(self.output);
+        let errors: Box<dyn Write + Send + Sync> = Box::new(self.stderr);
         let inputs = LifespanInputs {
             config: self.config,
             environment: self.environment,
             host: "127.0.0.1".to_owned(),
             port: 4000,
-            output,
-            stderr,
+            output: writer,
+            stderr: errors,
             python_hooks: Arc::new(PythonHooks::new(None)),
             startup_hooks,
             semantic_filter,
@@ -370,14 +371,34 @@ impl Harness {
             shutdown,
             serve,
         };
-        let finished = finish_run(&recording, run_proxy(inputs).await).await;
-        Outcome {
-            result: finished,
-            entries: self.log.entries(),
-            output: handle.text(),
-            stderr: stderr_handle.text(),
+        Prepared {
+            inputs,
+            recording,
+            log: self.log,
+            output,
+            stderr,
         }
     }
+
+    async fn run(self) -> Outcome {
+        let prepared = self.prepare();
+        let proxied = Box::pin(run_proxy(prepared.inputs)).await;
+        let finished = finish_run(&prepared.recording, proxied).await;
+        Outcome {
+            result: finished,
+            entries: prepared.log.entries(),
+            output: prepared.output.text(),
+            stderr: prepared.stderr.text(),
+        }
+    }
+}
+
+struct Prepared {
+    inputs: LifespanInputs,
+    recording: Arc<RecordingStartup>,
+    log: Log,
+    output: OutputBuffer,
+    stderr: OutputBuffer,
 }
 
 struct Outcome {
@@ -611,7 +632,8 @@ async fn a_prometheus_directory_that_cannot_be_listed_is_logged() {
         logs.contents()
             .contains("Failed to clean the Prometheus multiprocess folder")
     );
-    outcome.result.unwrap();
+    let refused = outcome.result.err();
+    assert!(matches!(refused, Some(LifespanError::Multiprocess { .. })));
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@ id: B10377
 milestone: M8 platform
 title: StartupOutputs and Shared carry the lifespan's sync values
 status: todo
-depends_on: [B8610, B10372, B8614, B8379, B10289, B066, B850]
+depends_on: [B8610, B10372, B8614, B8379, B10289, B066, B850, B10393]
 file: tasks/B10377-shared-sync-values.yaml
 covers: []
 parent: null

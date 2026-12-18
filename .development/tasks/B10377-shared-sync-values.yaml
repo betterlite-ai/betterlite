@@ -31,7 +31,8 @@ description: >-
   the new crates/betterlite-server/src/server/inputs/offline.rs, gated `#![cfg(any(test, feature = "testing"))]` and
   declared from server/inputs.rs. It builds `PassThroughState::new` over betterlite-vertex's `SystemClock`, an executor
   that answers `CredentialCacheError::MissingCredentials` for every load, a resolver closure that finds no provider,
-  `CredentialSnapshot::default()` and an empty environment map; a ConfigOverlayPort whose reload answers
+  `CredentialSnapshot::default()` and B10393's `PassThroughSecrets` over an empty `Arc<tokio::sync::Mutex<BTreeMap<String,
+  String>>>` and `Arc::new(SecretLookup::environment_only())`; a ConfigOverlayPort whose reload answers
   `ConfigWithBaseline::default()` and whose serve answers Ok, as a proxy with no stored config rows would; and
   `RuntimeOverrides::default()`. That executor is the `NoCredentials` server_registries/tests.rs defines today: move it
   into offline.rs and import it back in those tests, so one copy exists.

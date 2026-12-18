@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use betterlite_config::sections::includes::ConfigMap;
@@ -45,10 +46,7 @@ pub struct OverlayBuild {
 pub fn build_overlay(inputs: OverlayInputs<'_>) -> Result<OverlayBuild, SyncWiringError> {
     let startup = startup_endpoints(inputs.file_config);
     let config_path = inputs.source.config_file_path.clone().unwrap_or_default();
-    let mut config = ProxyConfigState::new(config_path, inputs.store_model_in_db);
-    reload_stores(&mut config, inputs.file_config)
-        .map_err(|source| SyncWiringError::Overlay { source })?;
-    let _startup = finish_reload(&mut config, inputs.file_config.clone());
+    let config = proxy_config(inputs.file_config, config_path, inputs.store_model_in_db)?;
     let state = OverlayState {
         config: Arc::new(AsyncMutex::new(config)),
         secrets: RawSecretManager::new(inputs.secrets.clone()),
@@ -82,6 +80,19 @@ pub fn build_overlay(inputs: OverlayInputs<'_>) -> Result<OverlayBuild, SyncWiri
         port: Arc::new(adapter),
         installer,
     })
+}
+
+// get_config's settings stores and resolved runtime values over the file config
+pub fn proxy_config(
+    file_config: &ConfigMap,
+    config_file_path: PathBuf,
+    store_model_in_db: bool,
+) -> Result<ProxyConfigState, SyncWiringError> {
+    let mut config = ProxyConfigState::new(config_file_path, store_model_in_db);
+    reload_stores(&mut config, file_config)
+        .map_err(|source| SyncWiringError::Overlay { source })?;
+    let _startup = finish_reload(&mut config, file_config.clone());
+    Ok(config)
 }
 
 // general_settings.pass_through_endpoints as the file wrote it; anything but a list is no startup list

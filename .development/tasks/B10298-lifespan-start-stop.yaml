@@ -177,6 +177,7 @@ scope:
     - crates/betterlite-python/src/model_info/fetch.rs
     - crates/betterlite-python/src/model_info/reload.rs
     - crates/betterlite-python/src/model_info/error.rs
+    - crates/betterlite/src/lifespan/ports/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1400-L1420

@@ -1,3 +1,4 @@
+pub mod canceller;
 mod handles;
 pub mod parts;
 pub mod pricing;

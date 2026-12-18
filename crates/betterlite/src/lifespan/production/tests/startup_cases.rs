@@ -29,8 +29,8 @@ use super::doubles::recording_targets;
 use super::support::{
     buffer_default_config, buffer_disabled_config, buffer_enabled_config, capture_logs,
     config_with_general, config_with_general_document, config_with_litellm, detached_startup,
-    empty_handle, environment_map, gateway_cache, load_config, no_agents, refused_port,
-    refused_redis_environment, reporter, secret_lookup,
+    empty_handle, environment_map, gateway_cache, load_config, no_agents, redis_factory,
+    refused_port, refused_redis_environment, secret_lookup, setup_inputs,
 };
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::auth_cache::GatewayAuthCache;
@@ -242,7 +242,7 @@ async fn database_setup_without_url_caches_master_key_and_tolerates_flag() {
     ]);
     let lookup = secret_lookup();
     let opened = startup
-        .database_setup(&config, &env, &lookup, reporter())
+        .database_setup(setup_inputs(&config, &env, &lookup))
         .await
         .unwrap();
     assert!(opened.is_none());
@@ -252,7 +252,7 @@ async fn database_setup_without_url_caches_master_key_and_tolerates_flag() {
     );
     let configured = load_config("general_settings:\n  master_key: sk-config-key\n", &[]);
     let configured_open = startup
-        .database_setup(&configured, &env, &lookup, reporter())
+        .database_setup(setup_inputs(&configured, &env, &lookup))
         .await
         .unwrap();
     assert!(configured_open.is_none());
@@ -264,7 +264,7 @@ async fn database_setup_without_url_caches_master_key_and_tolerates_flag() {
         "sk-config-key"
     );
     let cleared = startup
-        .database_setup(&config, &environment_map(&[]), &lookup, reporter())
+        .database_setup(setup_inputs(&config, &environment_map(&[]), &lookup))
         .await
         .unwrap();
     assert!(cleared.is_none());
@@ -282,7 +282,7 @@ async fn database_setup_reports_an_unresolvable_secret_reference() {
     let env = environment_map(&[("LITELLM_MASTER_KEY", "os.environ/oidc/secret")]);
     let lookup = secret_lookup();
     let error = startup
-        .database_setup(&config, &env, &lookup, reporter())
+        .database_setup(setup_inputs(&config, &env, &lookup))
         .await
         .err()
         .expect("the OIDC reference cannot be resolved");
@@ -331,7 +331,7 @@ async fn migrations_use_the_cached_master_key_first() {
     let env = environment_map(&[("LITELLM_MASTER_KEY", "sk-previous")]);
     let lookup = secret_lookup();
     let opened = startup
-        .database_setup(&empty, &env, &lookup, reporter())
+        .database_setup(setup_inputs(&empty, &env, &lookup))
         .await
         .unwrap();
     assert!(opened.is_none());
@@ -391,6 +391,7 @@ async fn select_usage_redis_rejects_malformed_config(
             lookup,
             previous: None,
             targets: None,
+            factory: &redis_factory(),
         })
         .await
         .err()
@@ -413,6 +414,7 @@ async fn the_usage_redis_is_none_without_redis_config() {
                 lookup: &lookup,
                 previous: None,
                 targets: None,
+                factory: &redis_factory(),
             })
             .await
             .unwrap()
@@ -429,6 +431,7 @@ async fn the_usage_redis_is_none_without_redis_config() {
                 lookup: &lookup,
                 previous: None,
                 targets: None,
+                factory: &redis_factory(),
             })
             .await
             .unwrap()
@@ -450,6 +453,7 @@ async fn select_usage_redis_requires_targets_for_previous_cache(
             lookup: &secret_lookup(),
             previous: Some(previous),
             targets: None,
+            factory: &redis_factory(),
         })
         .await
         .err()
@@ -468,7 +472,7 @@ async fn select_usage_redis_attaches_a_previous_cache_to_the_targets() {
     let refused = refused_port();
     let env = refused_redis_environment(refused.address.port());
     let previous = startup
-        .build_buffer_redis(None, &buffer_enabled_config(), &env)
+        .build_buffer_redis(None, &buffer_enabled_config(), &env, &redis_factory())
         .await
         .unwrap()
         .expect("the buffer flag builds a Redis client");
@@ -489,20 +493,14 @@ async fn select_usage_redis_attaches_a_previous_cache_to_the_targets() {
             lookup: &secret_lookup(),
             previous: Some(&previous),
             targets: Some(targets.as_ref()),
+            factory: &redis_factory(),
         })
         .await
         .unwrap()
         .expect("the previous cache is kept");
     assert!(Arc::ptr_eq(&selected, &previous));
-    assert_eq!(
-        log.entries(),
-        vec![
-            String::from("spend_counter"),
-            String::from("cli_sso"),
-            String::from("auth"),
-            String::from("config"),
-        ]
-    );
+    let attached = ["spend_counter", "cli_sso", "auth", "config"];
+    assert_eq!(log.entries(), attached);
     select_usage_redis_requires_targets_for_previous_cache(&startup, &previous, &env).await;
 }
 
@@ -514,23 +512,23 @@ async fn build_buffer_redis_reuses_and_skips(
 ) {
     let malformed_env = environment_map(&[("REDIS_CLUSTER_NODES", "not json")]);
     let shared_buffer = startup
-        .build_buffer_redis(Some(built), enabled, &malformed_env)
+        .build_buffer_redis(Some(built), enabled, &malformed_env, &redis_factory())
         .await
         .unwrap()
         .expect("the usage cache is reused");
     assert!(Arc::ptr_eq(&shared_buffer, built));
     let disabled = startup
-        .build_buffer_redis(None, &buffer_disabled_config(), env)
+        .build_buffer_redis(None, &buffer_disabled_config(), env, &redis_factory())
         .await
         .unwrap();
     assert!(disabled.is_none());
     let defaulted = startup
-        .build_buffer_redis(None, &buffer_default_config(), env)
+        .build_buffer_redis(None, &buffer_default_config(), env, &redis_factory())
         .await
         .unwrap();
     assert!(defaulted.is_none());
     let no_target = startup
-        .build_buffer_redis(None, enabled, &environment_map(&[]))
+        .build_buffer_redis(None, enabled, &environment_map(&[]), &redis_factory())
         .await
         .unwrap();
     assert!(no_target.is_none());
@@ -550,14 +548,14 @@ async fn build_buffer_redis_rejects_malformed_input(
         )]),
     );
     let error = startup
-        .build_buffer_redis(None, &malformed, env)
+        .build_buffer_redis(None, &malformed, env, &redis_factory())
         .await
         .err()
         .expect("the malformed document is rejected");
     assert_eq!(error.step, "build_buffer_redis");
     let malformed_env = environment_map(&[("REDIS_CLUSTER_NODES", "not json")]);
     let env_error = startup
-        .build_buffer_redis(None, enabled, &malformed_env)
+        .build_buffer_redis(None, enabled, &malformed_env, &redis_factory())
         .await
         .err()
         .expect("the malformed node list is rejected");
@@ -572,7 +570,7 @@ async fn build_buffer_redis_uses_a_usage_cache_and_reads_the_flag() {
     let env = refused_redis_environment(port);
     let enabled = buffer_enabled_config();
     let built = startup
-        .build_buffer_redis(None, &enabled, &env)
+        .build_buffer_redis(None, &enabled, &env, &redis_factory())
         .await
         .unwrap()
         .expect("the enabled flag builds a buffer client");
@@ -586,7 +584,7 @@ async fn build_buffer_redis_uses_a_usage_cache_and_reads_the_flag() {
 async fn jwt_auth_builds_the_handler_from_settings() {
     let startup = detached_startup();
     let config = load_config(JWT_CONFIG, &[("USER_ID_FIELD", "sub")]);
-    let built = GatewayAuthCache::build(&config.sections.auth_cache).unwrap();
+    let built = GatewayAuthCache::build_shared(&config.sections.auth_cache).unwrap();
     let cache = Arc::new(built);
     let handler = startup
         .jwt_auth(&cache, &config, no_agents())
@@ -890,7 +888,7 @@ async fn default_team_budgets_accepts_valid_and_cached_settings(
     let env = environment_map(&[("LITELLM_MASTER_KEY", "sk-env")]);
     let lookup = secret_lookup();
     let opened = startup
-        .database_setup(&load_config("", &[]), &env, &lookup, reporter())
+        .database_setup(setup_inputs(&load_config("", &[]), &env, &lookup))
         .await
         .unwrap();
     assert!(opened.is_none());

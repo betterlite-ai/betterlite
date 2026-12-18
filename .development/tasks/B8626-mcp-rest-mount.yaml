@@ -17,7 +17,7 @@ description: >-
   tools.rs. The states of B4727 and B4728 with each port their modules declare (B4728's pre-call step is `app::inference::pre_call_step(state)` from B8802, built once), implemented over the task its text
   names: B4726's acting identity with B6593's toolset scope, B8197's listing entry, B8198's execution entry and B8199's
   gateway operations, the registry in `shared.mcp_registry`, McpState's identity (McpAccess and ServerUnion, built by
-  B8621) and McpState's tokens (the credential resolver, built by B8622). Read each module's state struct for the exact
+  B8621) and McpState's tokens (the credential resolver, built by B8622). Every ByokChecks the listing and execution ports build (betterlite-server-mcp ops_auth/byok.rs) takes `&shared.mcp_registry.byok_credentials`, B10392's one BYOK credential cache, so a store, a delete or a peer's eviction reaches the cache tool calls read; no port builds a ByokCredentialCache of its own. Read each module's state struct for the exact
   port list; every port gets a production implementation and none is left as a fake.
 
 

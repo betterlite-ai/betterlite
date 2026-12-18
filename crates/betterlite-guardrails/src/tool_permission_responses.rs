@@ -6,12 +6,12 @@ pub mod evaluate;
 pub mod extraction;
 pub mod openai_rewrite;
 pub mod permission_error;
+pub mod stream_assembly;
 pub mod stream_services;
 pub mod streaming;
 pub mod success_hook;
 include!("tool_permission_responses/stream_errors.rs");
 
 pub mod reconstruct;
-mod stream_assembly;
 
 mod tests;

@@ -12,22 +12,23 @@ use betterlite_config::sections::database_startup::startup::StartupSettings;
 use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_db::database_tokens::settings::TokenToggles;
-use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::migration_drift::comparison::SchemaCheck;
 use betterlite_db::migration_recovery::RecoveryError;
 use betterlite_http::health_probe::{HealthTransport, TransportError};
 use betterlite_redis::redis_cache::RedisCache;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
+use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server::spend::startup::SpendProducerHandle;
-use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::native::Running;
 use betterlite_server_ops::database_startup::serving::{StartupDatabase, StartupFuture};
 use betterlite_server_ops::worker_options::LaunchPlan;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use rust_decimal::Decimal;
 
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
@@ -40,8 +41,9 @@ use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
-    AgentGrantMigration, ModelInfoRefreshRequest, ProxyServe, ServeAddress, ServeError,
-    ShutdownSteps, StartupSteps, StepFuture, TracingSession, UsageRedisInputs,
+    AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, ProxyServe, ServeAddress,
+    ServeApp, ServeError, ShutdownSteps, StartupSteps, StepFuture, TracingSession,
+    UsageRedisInputs,
 };
 use crate::proxy_cli::deps::ports::{
     BackendLauncher, DatabaseStartupFactory, KmsDecryptor, LifespanRunner, MetricsProcess,
@@ -292,18 +294,18 @@ impl LifespanRunner for RecordingRunner {
         Box::pin(async move {
             startup.adaptive_router_flusher().await.unwrap();
             shutdown.stop_view_setup().await.unwrap();
-            serve
-                .run(
-                    inputs.config,
-                    &inputs.environment,
-                    ServeAddress {
-                        host: &inputs.host,
-                        port: inputs.port,
-                    },
-                    Arc::clone(&inputs.python_hooks),
-                )
-                .await
-                .unwrap();
+            let random = StdRng::seed_from_u64(0_u64);
+            let chat = chat_executor(&inputs.config, &inputs.environment, random).unwrap();
+            let app = ServeApp {
+                config: inputs.config,
+                chat,
+                python_hooks: Arc::clone(&inputs.python_hooks),
+            };
+            let address = ServeAddress {
+                host: &inputs.host,
+                port: inputs.port,
+            };
+            serve.run(app, &inputs.environment, address).await.unwrap();
             Ok(())
         })
     }
@@ -350,10 +352,7 @@ impl StartupSteps for RecordingStartup {
 
     fn database_setup<'run>(
         &'run self,
-        _config: &'run Config,
-        _environment: &'run BTreeMap<String, String>,
-        _lookup: &'run SecretLookup,
-        _reporter: Arc<dyn HealthFailureReporter>,
+        _inputs: DatabaseSetupInputs<'run>,
     ) -> StepFuture<'run, Option<OpenDatabase>> {
         self.recorder.push("database_setup".to_owned());
         Box::pin(async { Ok(None) })
@@ -398,7 +397,8 @@ impl StartupSteps for RecordingStartup {
         build_buffer_redis,
         _usage_redis: Option<&'run Arc<RedisCache>>,
         _config: &'run Config,
-        _environment: &'run BTreeMap<String, String>
+        _environment: &'run BTreeMap<String, String>,
+        _factory: &'run Arc<LiveClientFactory>
     );
 
     fn jwt_auth<'run>(
@@ -618,7 +618,7 @@ impl ShutdownSteps for RecordingShutdown {
     fn disconnect_response_cache<'run>(
         &'run self,
         _tracker: &'run CacheWriteTracker,
-        _runtime: Option<&'run Arc<CacheRuntime>>,
+        _runtime: &'run CacheRuntime,
     ) -> StepFuture<'run, ()> {
         self.record_step("DisconnectResponseCache")
     }
@@ -651,15 +651,14 @@ pub(crate) struct RecordingServe {
 impl ProxyServe for RecordingServe {
     fn run<'serve>(
         &'serve self,
-        config: Config,
+        app: ServeApp,
         _environment: &'serve BTreeMap<String, String>,
         address: ServeAddress<'serve>,
-        _python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
         let ServeAddress { host, port } = address;
         self.recorder.push(format!(
             "serve {host}:{port} models={}",
-            config.model_list.len()
+            app.config.model_list.len()
         ));
         Box::pin(async { Ok(()) })
     }

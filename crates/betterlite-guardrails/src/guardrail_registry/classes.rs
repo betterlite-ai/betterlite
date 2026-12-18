@@ -100,9 +100,9 @@ impl ClassBuildError {
             | Self::Semantic(_)
             | Self::TypeSafe(_)
             | Self::Xec(_)
-            | Self::Vigil(_) => true,
+            | Self::Vigil(_)
+            | Self::Builtin(_) => true,
             Self::ModelArmor(error) => error.skips_startup(),
-            Self::Builtin(error) => error.skips_startup(),
             Self::ApplyVendor(error) => error.skips_startup(),
             Self::Pillar(error) => error.skips_startup(),
         }
