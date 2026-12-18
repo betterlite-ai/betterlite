@@ -74,9 +74,7 @@ fn listing_names_display_name_needs_an_existing_lookup_id_entry() {
     let configured = configured_display_names(&entries(&[("public-id", "internal-id")]), &names);
     assert!(configured.is_empty());
     let no_name = JsonObject::new();
-    let unrelated = [("internal-id".to_owned(), no_name)]
-        .into_iter()
-        .collect::<BTreeMap<_, _>>();
+    let unrelated = BTreeMap::from([("internal-id".to_owned(), no_name)]);
     assert!(
         configured_display_names(&entries(&[("public-id", "internal-id")]), &unrelated).is_empty()
     );

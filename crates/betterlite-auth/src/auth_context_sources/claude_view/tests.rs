@@ -40,7 +40,7 @@ fn listing_names_claude_code_model_ids() {
     );
     assert_eq!(claude_code_model_id("gpt-4o", None, &names), GPT_4O_VIEW_ID);
     assert_eq!(
-        claude_code_model_id("gpt-4o", Some(1_000_000.0), &names),
+        claude_code_model_id("gpt-4o", Some(1_000_000.0_f64), &names),
         "claude-router-6770742d346f[1m]"
     );
     assert_eq!(
@@ -48,11 +48,11 @@ fn listing_names_claude_code_model_ids() {
         "anthropic/custom"
     );
     assert_eq!(
-        claude_code_model_id("openai/*", Some(1_000_000.0), &names),
+        claude_code_model_id("openai/*", Some(1_000_000.0_f64), &names),
         "openai/*"
     );
     assert_eq!(
-        claude_code_model_id("anthropic/*", Some(1_000_000.0), &names),
+        claude_code_model_id("anthropic/*", Some(1_000_000.0_f64), &names),
         "anthropic/*"
     );
 }
@@ -61,15 +61,15 @@ fn listing_names_claude_code_model_ids() {
 fn listing_names_mark_one_million_only_from_threshold() {
     let names = routes(&["gpt-4o"]);
     assert_eq!(
-        claude_code_model_id("gpt-4o", Some(999_999.0), &names),
+        claude_code_model_id("gpt-4o", Some(999_999.0_f64), &names),
         "claude-router-6770742d346f"
     );
     assert_eq!(
-        claude_code_model_id("gpt-4o", Some(1_000_000.0), &names),
+        claude_code_model_id("gpt-4o", Some(1_000_000.0_f64), &names),
         "claude-router-6770742d346f[1m]"
     );
     assert_eq!(
-        claude_code_model_id("gpt-4o", Some(1_000_001.0), &names),
+        claude_code_model_id("gpt-4o", Some(1_000_001.0_f64), &names),
         "claude-router-6770742d346f[1m]"
     );
 }
@@ -85,12 +85,12 @@ fn listing_names_require_routing_name_for_compatibility_id() {
     );
     let marked_view = routes(&["claude-router-6770742d346f[1m]"]);
     assert_eq!(
-        claude_code_model_id("gpt-4o", Some(1_000_000.0), &marked_view),
+        claude_code_model_id("gpt-4o", Some(1_000_000.0_f64), &marked_view),
         "gpt-4o"
     );
     let marked_route = routes(&["gpt-4o[1m]"]);
     assert_eq!(
-        claude_code_model_id("gpt-4o", Some(1_000_000.0), &marked_route),
+        claude_code_model_id("gpt-4o", Some(1_000_000.0_f64), &marked_route),
         "gpt-4o"
     );
 }
@@ -108,15 +108,15 @@ fn listing_names_keep_case_insensitive_claude_and_anthropic_ids() {
         "Claude-3-Haiku"
     );
     assert_eq!(
-        claude_code_model_id("ANTHROPIC/custom", Some(1_000_000.0), &names),
+        claude_code_model_id("ANTHROPIC/custom", Some(1_000_000.0_f64), &names),
         "ANTHROPIC/custom[1m]"
     );
     assert_eq!(
-        claude_code_model_id("claude-3-haiku[1m]", Some(2_000_000.0), &names),
+        claude_code_model_id("claude-3-haiku[1m]", Some(2_000_000.0_f64), &names),
         "claude-3-haiku[1m]"
     );
     assert_eq!(
-        claude_code_model_id("claude-3[1M]", Some(2_000_000.0), &names),
+        claude_code_model_id("claude-3[1M]", Some(2_000_000.0_f64), &names),
         "claude-3[1M]"
     );
 }
@@ -149,7 +149,7 @@ fn listing_names_claude_code_view_empty_for_other_clients() {
         ("x-gateway-client".to_owned(), "other-router".to_owned()),
     ]);
     assert!(!is_claude_code_client(&headers));
-    let rows = vec![("gpt-4o".to_owned(), Some(1_000_000.0))];
+    let rows = vec![("gpt-4o".to_owned(), Some(1_000_000.0_f64))];
     let names = routes(&["gpt-4o"]);
     assert!(claude_code_view_ids(&rows, &headers, &names).is_empty());
     let empty = BTreeMap::new();

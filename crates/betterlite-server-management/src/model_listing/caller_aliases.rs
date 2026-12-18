@@ -44,7 +44,7 @@ pub fn caller_alias_maps(
     if listed_team_id.is_some_and(|listed| Some(listed) != key_team_id) {
         return CallerAliases {
             own: vec![key_map.clone()],
-            rewrite: vec![key_map.clone(), global_map.clone(), key_map],
+            rewrite: vec![key_map.clone(), global_map, key_map],
         };
     }
     CallerAliases {
@@ -57,7 +57,7 @@ fn rewrite(name: &str, maps: &[IndexMap<String, String>]) -> Option<String> {
     let mut target = name.to_owned();
     for aliases in maps {
         if let Some(replacement) = aliases.get(&target) {
-            target = replacement.clone();
+            target.clone_from(replacement);
         }
     }
     (target.as_str() != name).then_some(target)
@@ -92,11 +92,12 @@ pub fn alias_listing_entries(
             let Some(target) = rewrite(alias, &aliases.rewrite) else {
                 continue;
             };
-            if let Some(lookup_id) = lookup.get(&target) {
-                result.push((alias.clone(), lookup_id.clone()));
-            } else if lookup_ids.contains(&target) {
-                result.push((alias.clone(), target));
-            }
+            let lookup_id = match lookup.get(&target) {
+                Some(found) => found.clone(),
+                None if lookup_ids.contains(&target) => target,
+                None => continue,
+            };
+            result.push((alias.clone(), lookup_id));
         }
     }
     result
