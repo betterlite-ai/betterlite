@@ -1,4 +1,5 @@
 mod files;
+mod hosted;
 mod logging;
 mod metadata;
 mod projection;
