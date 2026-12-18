@@ -1,0 +1,13 @@
+id: B10452
+milestone: M8 platform
+title: CostRecorder takes a served answer's JSON and builds the arguments completion_cost reads from it
+status: todo
+depends_on: []
+file: tasks/B10452-answer-cost-calculator.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

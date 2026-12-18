@@ -138,7 +138,7 @@ out_of_scope:
 - "The router and judge adapters: B10406. PipelineEvaluation and JudgeResolution: B10407. The logger, its registration and its job loader: B118, B069 and B4083."
 - "The spend callback start and its SpendStartup literal: B8662. The shadow spend pair: B8660. The runtime slot in Shared: B10388. The funnel queue in the runtime: B10389. Draining it in the spend logs job: B10390 over B1744's stage."
 - "HTTP oracle cases: the pipeline runs detached after the response and the funnel flushes with the spend job, and an oracle scenario step cannot wait for either, so a case reading the shadow eval results after a chat call would race; the in-process test awaits evaluate instead."
-- "The routing_decision write-back and logging the shadow and judge legs to the shadowed key: not planned (see B10406)."
+- "The routing_decision write-back: not planned (see B10406). B10444 logs the shadow and judge legs and bills the shadowed key, and it lands before this task."
 pitfalls:
 - "`central_ports.install` keeps its first build for every later caller, including a failed one, so pass the shared store (`state.shared.db`), never `cli_writer_store(state)`: it opens a new pool on every call."
 - "RuntimeFunnel must read the slot on every record: B10388 fills it during start, and a reference taken while it was empty would drop every stage for the process's life."

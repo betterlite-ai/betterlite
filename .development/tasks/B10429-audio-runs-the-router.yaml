@@ -21,7 +21,9 @@ description: >-
   OpenAI-compatible providers, audio::select), moved into functions the executor and the route's direct branch both
   call, never a copy. Speech answers GenericOutcome::Bytes with the provider's content type and the hidden params;
   transcription answers GenericOutcome::Json with `_hidden_params` (model_id, api_base, additional_headers,
-  _response_ms).
+  _response_ms). Both run B10435's AttemptMetadata (app/inference/attempt_metadata.rs) on their hidden params with
+  the arguments, aspeech or atranscription and the call's start and end, with the GenericRequest's logging handle (B10434's field, None for these routes); that step prices
+  both answers through B10468's ServiceCost, speech from its input and transcription from its duration or token usage.
 
 
   The upload. LiteLLM passes the transcription's file object through the router kwargs. The transcription route uses
@@ -34,23 +36,33 @@ description: >-
   prepare, as B10418 does: the direct branch calls the moved provider function; the routing is the router routing
   with the one RouterCalls; read_through is the model_read_through slot. In app/inference/router_routing.rs
   route_call gains "aspeech" (`calls.single.async_call(model, AsyncCall::Speech { input, voice }, data)`) and
-  "atranscription" (AsyncCall::Transcription with the handoff key). The routes answer as they do today, with headers
-  from the hidden params, and a failure through B10178's handle_llm_api_exception, so a cooled group answers 429 with
-  retry-after. Delete the two picks in production.rs.
+  "atranscription" (AsyncCall::Transcription with the handoff key); both hand the routing's handle on, which these
+  routes leave None, since LiteLLM's audio handlers build no request logging object (B10450 logs each call on its own
+  state). The routes answer as they do today, with headers from the hidden params, and a failure keeps each route's
+  own failure answer: LiteLLM's speech and transcription handlers run post_call_failure_hook and raise their own
+  ProxyException with only the call id header (proxy_server.py L12630-L12654, L12781-L12812), never
+  _handle_llm_api_exception, so a cooled group answers 429 through ProxyException's message rule (proxy/_types.py
+  L4353-L4357), with error.type all_deployments_in_cooldown and no retry-after. Their success headers also take x-litellm-response-cost from the hidden params' response_cost, as
+  LiteLLM does (proxy_server.py L12588 for speech, L12750 for transcription); api/audio_routes/headers.rs passes None
+  for it today. Delete the two picks in production.rs. B10481 lands first and already runs the preparation, pre_call_hook, the
+  success status, the headers hook and the failure hook in both handlers through HandlerHooks; keep them where they
+  are, around the call the routing now makes.
 
 
   Tests. api::audio_routes::tests named `router_`, with a ServerState from a config.yaml against a
   betterlite_http_fixture mock upstream: a 500 then 200 with num_retries 1 answers 200 with
   x-litellm-attempted-retries 1 for a speech and a transcription call; a transcription retry sends the same file bytes
-  twice; the handoff is empty after a transcription that failed. app::inference::router_calls tests named
+  twice; the handoff is empty after a transcription that failed; a speech call whose group cools answers 429 without
+  retry-after. app::inference::router_calls tests named
   `audio_executors_` check the two names and that an executor uses the startup deployment for a config row's
   model_info.id.
 
 
   HTTP case tools/oracle/cases/routing/router-audio-calls/speech-retry.yaml, with general_settings.master_key,
   router_settings.retry_after 0, num_retries 1, one openai tts-1 deployment at {{upstream}} whose upstream answers
-  500 then 200 with audio/mpeg bytes; compare status, body bytes, content-type and x-litellm-attempted-retries;
-  ignore times, with a why.
+  500 then 200 with audio/mpeg bytes; compare status, body bytes, content-type, x-litellm-attempted-retries and
+  x-litellm-response-cost;
+  ignore times, with a why.\n\n\n  Provider headers on failure. An executor that maps a provider failure into GenericError::Failed fills the\n  GenericFailure's `response_headers` (B10457) with the provider's response headers, so the route's failure answer\n  carries them as llm_provider- and x-ratelimit- headers, as LiteLLM's _handle_llm_api_exception does.
 scope:
   paths:
   - crates/betterlite-server/src/api/audio_routes.rs
@@ -103,6 +115,7 @@ oracle_cases:
 deviations: []
 out_of_scope:
 - "The upload handoff and the image routes: B10420. The router routing's signature: B10418."
+- "The audio handlers' preparation and proxy hooks: B10481."
 pitfalls:
 - 'Speech answers bytes, not JSON; GenericOutcome::Bytes keeps the hidden params beside them, and the route''s content type comes from the provider answer.'
 - 'Remove the upload from the handoff in every outcome, an early return included.'

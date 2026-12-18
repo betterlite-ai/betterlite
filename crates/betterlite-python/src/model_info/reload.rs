@@ -3,6 +3,7 @@ use super::error::ModelInfoError;
 use super::map::finalize;
 use super::state::{Runtime, catalog_settings, local_provenance};
 use betterlite_config::loader::startup::process_environment;
+use betterlite_core::model_catalog_fetch::TokioSleep;
 use betterlite_models::catalog_generalizations::CatalogGeneralizations;
 use betterlite_models::fetch_policy::client::{CatalogClient, CatalogRequest};
 use betterlite_models::fetch_policy::integrity::{IntegrityPolicy, validate_model_cost_map};
@@ -14,12 +15,8 @@ use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::source::{CatalogProvenance, SourceKind};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
-use rust_decimal::prelude::ToPrimitive as _;
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::time::sleep;
 // ast-grep-ignore: no-padded-one-line-functions - the environment must be read off the caller's process
 pub(crate) async fn reload_blocking(
     runtime: &Runtime,
@@ -216,14 +213,6 @@ fn fallback(
     provenance.url.clone_from(&runtime.state().provenance.url);
     provenance.fallback_reason = Some(reason);
     bundled_answer(runtime, provenance)
-}
-struct TokioSleep;
-impl CatalogSleeper for TokioSleep {
-    fn sleep(&self, seconds: Decimal) -> impl Future<Output = ()> + Send {
-        let delay = Duration::try_from_secs_f64(seconds.to_f64().unwrap_or_default())
-            .unwrap_or(Duration::ZERO);
-        sleep(delay)
-    }
 }
 struct NoJitter;
 impl JitterSource for NoJitter {

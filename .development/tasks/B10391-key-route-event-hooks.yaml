@@ -158,8 +158,8 @@ deviations:
     why: The second run is a LiteLLM bug no working setup relies on, and it doubles audit rows and secret-manager writes.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/key_rotation_manager.py#L201-L208
 out_of_scope:
-  - "Writing, rotating and deleting virtual keys in a configured secret manager (store_virtual_keys): every key route's SecretSink has no manager, since no production BaseSecretManager over the selected manager reaches the server. Unowned (planner report)."
-  - "/key/generate's async_key_generated_hook: generation.rs's KeyEventLog still only logs, and its created email needs the KeyCreatedMailer user_management/hook.rs builds over its own Engine. Unowned (planner report)."
+  - "Writing, rotating and deleting virtual keys in a configured secret manager (store_virtual_keys): every key route's SecretSink has no manager, since no production BaseSecretManager over the selected manager reaches the server. B10440 carries a write handle for the selected manager to this dispatch."
+  - "/key/generate's async_key_generated_hook: generation.rs's KeyEventLog still only logs, and its created email needs the KeyCreatedMailer user_management/hook.rs builds over its own Engine. B10439 runs the hook, with the mailer moved out to a shared home."
   - "The expired UI session cleanup job, which calls the DeletedKeyHook impl this task writes, and removing the lifespan's key rotation job body: B10386."
   - "The rotated email through the enterprise email loggers: enterprise only, not built."
 pitfalls:

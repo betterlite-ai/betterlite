@@ -1,30 +1,31 @@
 id: B046
-title: Compose image, video and Runway speech providers in the gateway
+title: Compose the remaining image providers and the Fal and Runway video providers in the gateway
 description: >-
   B038 handed over its case tools/oracle/cases/providers/compatible-a-l/aiml-comet-image-aliases.yaml: AIML and CometAPI image generation (B1431) through the three image generation aliases, which needs the image routes this task wires to the gateway dispatch.
 
 
-  Connect black_forest_labs, recraft, stability, topaz, fal_ai and runwayml operations through
+  Connect black_forest_labs, recraft, topaz and fal_ai operations and the runwayml video operations through
   api::media_providers in betterlite-core, composing B1517-B1539. Extend B010's closed provider
   identities/contracts and B174 selection at the upper layer; lower provider crates must not import
-  core services. Feed prepared image calls into B998/B999, Topaz native variations into B1000,
-  Runway speech into B1084 and queued video operations into the existing video calls B3338 to B3342 through B3332's video selection. Register the
+  core services. Feed the black_forest_labs, recraft and fal_ai image calls into B998/B999 by adding their
+  arms and tags to B10532's RouteImageOperations (api/image_routes/operations) and B10534's RouteEditProviders
+  (api/image_routes/edit_providers), which already run the image routes on B998 and B999; Topaz native variations into
+  B1000; and queued video operations into the existing video calls B3338 to B3342 through B3332's video selection. Register the
   provider pricing functions once. B1534's settings are shared by Runway operations; this composer
   adds no settings or parsers.
 
   Own the Fal image configuration selector and package exports, _complete_fal_ai at main.py
-  3652-3680, and the Runway speech branch at 8590-8620. Fal image selection lowercases the model and
+  3652-3680. The Runway speech branch at 8590-8620 is B10533's. Fal image selection lowercases the model and
   tests substrings in source order: gpt-image-2; nano-banana/gemini-25-flash-image; imagen4/imagen-4;
   recraft; bria; flux-pro with ultra subtest; flux/dev/flux-dev; flux/schnell/flux-schnell/schnell;
   bytedance/seedream; bytedance/dreamina; ideogram; stable-diffusion; generic fallback. Preserve these
   collisions rather than choosing by final path component. Fal chat rejects stream at dispatch,
   resolves explicit-or-global API key before the provider environment fallback, forwards caller-or-
-  global headers and dispatch context, then performs the source post_call. Runway speech reports the
-  missing-configuration BadRequestError or invokes B1536 with aspeech default false.
+  global headers and dispatch context, then performs the source post_call. Stability and Runway images
+  are B10532's and B10534's, and Runway speech is B10533's.
 
   Existing route factories alone mount POST /v1/images/generations, /images/generations,
-  /openai/deployments/{model:path}/images/generations and their edits counterparts; POST /v1/audio/speech
-  and /audio/speech; and the four chat paths /v1/chat/completions, /chat/completions,
+  /openai/deployments/{model:path}/images/generations and their edits counterparts, and the four chat paths /v1/chat/completions, /chat/completions,
   /engines/{model}/chat/completions, /openai/deployments/{model}/chat/completions. Compose the paired
   /v1/videos and /videos routes of B3343, B3344, B3345 and B6360 for POST create and GET list, GET /{video_id}, GET /{video_id}/content,
   POST /{video_id}/remix, POST /characters, GET /characters/{character_id}, POST /edits and POST
@@ -33,7 +34,7 @@ description: >-
 
   Boot both proxies with deterministic mock jobs and artifact servers. Parameterized HTTP fixtures
   cover every alias, each image provider, local multipart edits, Fal selector collisions and vision
-  chat/stream rejection, BFL terminal/timeout errors, Runway default-host polling and binary speech,
+  chat/stream rejection, BFL terminal/timeout errors,
   Fal/Runway video create-retrieve-content, unsupported video methods, upstream errors and absent/
   invalid proxy keys. Compare status, error.type/param/code, returned content/headers and upstream
   method/path/body/authentication; verify no artifact receives provider credentials. Use B900 multipart
@@ -64,6 +65,8 @@ scope:
     - crates/betterlite-provider/src/dispatch/**
     - crates/betterlite-server-ops/src/media_providers.rs
     - crates/betterlite-server-ops/src/media_providers/**
+    - crates/betterlite-server/src/api/image_routes/operations/**
+    - crates/betterlite-server/src/api/image_routes/edit_providers/**
     - tools/oracle/cases/providers/media/**
     - tools/oracle/fixtures/media/**
     - tools/oracle/helpers/b046.py
@@ -77,14 +80,10 @@ references:
     why: Ordered image profile selection and its exposed configurations.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3652-L3680
     why: Fal chat dispatch rejects streaming before the generic HTTP handler.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8590-L8620
-    why: Runway-specific speech configuration and dispatch branch.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/image_endpoints/endpoints.py#L67-L85
     why: Existing generation aliases beginning at their decorators.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/image_endpoints/endpoints.py#L226-L243
     why: Multipart edit aliases reused by the provider fixtures.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12522-L12532
-    why: Authenticated speech route aliases.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11930-L11952
     why: Chat decorators used for the Fal vision cases.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L33-L841
@@ -111,7 +110,6 @@ oracle_cases:
   - tools/oracle/cases/providers/media/fal-stream-rejected.yaml
   - tools/oracle/cases/providers/media/bfl-job-errors.yaml
   - tools/oracle/cases/providers/media/runway-job-polling.yaml
-  - tools/oracle/cases/providers/media/runway-speech-aliases.yaml
   - tools/oracle/cases/providers/media/video-create-status-content.yaml
   - tools/oracle/cases/providers/media/video-unsupported-aliases.yaml
   - tools/oracle/cases/providers/media/provider-error-envelope.yaml

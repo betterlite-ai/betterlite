@@ -33,7 +33,15 @@ description: 'Integrate B3545 native compaction with B385 typed summary inputs a
   route dispatches through B014''s ChatExecutor) and B9810 passes the loopback executor on the route path instead.
   Like B8630''s adapters it reads the router through `Arc<dyn RouterSource>` and takes what else it needs through its
   constructor, never a betterlite-server type; B8630''s assembly in crates/betterlite-server/src/app/inference/router_completion
-  passes those inputs.'
+  passes those inputs.
+
+  The Responses surface. For a Responses parent, build ParentInput::Responses with a ResponsesInput whose converter is
+  B10454''s CachedPrefix (compaction_history/prefix.rs) over the tool-call cache the service takes in its
+  constructor, as LiteLLM''s _native_prefix reads the one TOOL_CALLS_CACHE. B8630''s assembly passes
+  `Arc::clone(&state.shared.tool_calls)` (B10395), B9810 the same, and B6022 its NativeRouter''s own cache until B10445 swaps in the shared NativeToolCalls one. A
+  CompactionError of kind Conversion is the transform''s own exception, and LiteLLM lets it out of _native_prefix
+  unchanged, so answer it as that plain exception, never as _reject''s BadRequestError or _unavailable''s
+  ContextWindowExceededError.'
 scope:
   paths:
   - crates/betterlite-router/src/router_compaction.rs

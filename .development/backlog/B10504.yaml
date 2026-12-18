@@ -1,0 +1,13 @@
+id: B10504
+milestone: M8 platform
+title: Moderations add the key's data and run pre_call_hook, the status and the failure hook, and rerank runs its hooks over HandlerHooks
+status: todo
+depends_on: [B10481]
+file: tasks/B10504-moderations-and-rerank-run-handler-hooks.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

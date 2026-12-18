@@ -1,0 +1,124 @@
+id: B10463
+title: RouterCompletion hands the request's logging handle to every attempt, and the SDK chat dispatch keys by model_info.id and keeps the upstream headers
+description: >-
+  Each LiteLLM router attempt calls litellm.acompletion with the proxy's logging object in its kwargs as
+  litellm_logging_obj (Router._acompletion, router.py L3672-L3835), so the client wrapper of every attempt updates and
+  logs on that one object, and the answer carries the provider's headers in _hidden_params additional_headers
+  (core_helpers.py L453-L500, process_response_headers) and the call's time in `_response_ms`. betterlite's
+  RouterCompletion (betterlite-sdk router_completion.rs) calls its target with no handle
+  (router_completion/acompletion.rs L109, `parts.async_target.call(arguments, None)`), and B10435's metadata port gets
+  None there too. The SDK's chat dispatch (completion_call/request.rs) keys the Dispatch lookup by `call.model`, the
+  litellm model text, so it only finds a deployment whose model_id is that text, and outcome_of drops the upstream
+  headers and time. This task is the SDK half of putting the gateway on the router: B9946 then builds the server's
+  ChatTarget on these three changes. Every path here is in crates/betterlite-sdk/src unless named.
+
+
+  The logging handle. RouterCompletion::acompletion and completion take `logging: Option<&LoggingHandle>`
+  (call_wrapper/state.rs) and pass it to every attempt's target call and to B10435's metadata port call in the same
+  attempt (router_completion/acompletion.rs and completion.rs), as each attempt receives the same
+  litellm_logging_obj. The batch helpers in router_completion.rs pass the handle they were given; the silent
+  experiment mirror (router_completion/mirror.rs) passes None, since LiteLLM pops litellm_logging_obj from
+  silent_kwargs (router.py L2686-L2694). Update every Rust caller on main: router_single_calls/batch.rs,
+  rag_query_call/pipeline/native.rs, the sdk tests, B10406's shadow eval router adapter
+  (crates/betterlite-server/src/app/inference/shadow_eval) if it landed, which passes None until B10444 gives it a
+  state, and betterlite-python's router_call if B6022 or B8355 landed, which pass None.
+
+
+  The environment step. B9946's ChatTarget writes each attempt's litellm_params into the handle's state the way
+  function_setup does. Move the litellm_params builder of call_setup/function_setup/environment.rs (api_base, metadata
+  and litellm_metadata, the stream options) into one pub function in that module, which apply_environment and the
+  server's target both call, so no copy of it stays.
+
+
+  The dispatch key. In completion_call/request.rs chat_operation keys the call by the request's model_info.id when
+  the kwargs carry one (the id the router's _update_kwargs_with_deployment wrote, router.py L3992-L4075) and by
+  call.model otherwise, so a Dispatch holding a gateway ChatDeployment finds it by its id while the policy catalog
+  (betterlite-server-ops policy_catalog_routes/sdk.rs) and the Python session, which send no model_info, keep
+  matching as today.
+
+
+  Hidden params. In completion_call/request.rs a completed chat answer becomes CallOutcome::Response with
+  `_hidden_params.additional_headers` from betterlite-models' process_response_headers over the upstream headers and
+  `_hidden_params._response_ms` from the upstream time, and a stream's ChatStream carries the same additional
+  headers. B8630's router attempt adds model_id and api_base beside them, and B10435's step reads both keys as the
+  provider's headers and time.
+
+
+  Tests. router_completion::tests::logging_handle (router_completion/tests/logging_handle.rs): a fake target and a
+  fake metadata port record the handle on every attempt of a retried call, the batch helpers forward it, and the
+  mirror gets None. completion_call::tests::hidden_headers: additional_headers and _response_ms on a response and a
+  stream. completion_call::tests::dispatch_key: a request carrying model_info.id dispatches to the deployment with
+  that id, and one without it keys by its model. call_setup tests keep passing over the moved builder. No HTTP case:
+  no route calls RouterCompletion until B10418.
+scope:
+  paths:
+  - crates/betterlite-sdk/src/router_completion.rs
+  - crates/betterlite-sdk/src/router_completion/acompletion.rs
+  - crates/betterlite-sdk/src/router_completion/completion.rs
+  - crates/betterlite-sdk/src/router_completion/mirror.rs
+  - crates/betterlite-sdk/src/router_completion/tests.rs
+  - crates/betterlite-sdk/src/router_completion/tests/**
+  - crates/betterlite-sdk/src/router_single_calls/batch.rs
+  - crates/betterlite-sdk/src/router_single_calls/tests/**
+  - crates/betterlite-sdk/src/rag_query_call/pipeline/native.rs
+  - crates/betterlite-sdk/src/call_setup/function_setup/environment.rs
+  - crates/betterlite-sdk/src/completion_call/request.rs
+  - crates/betterlite-sdk/src/completion_call/tests.rs
+  - crates/betterlite-sdk/src/completion_call/tests/**
+  - crates/betterlite-server/src/app/inference/shadow_eval.rs
+  - crates/betterlite-server/src/app/inference/shadow_eval/**
+  - crates/betterlite-python/src/router_call.rs
+  - crates/betterlite-python/src/router_call/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3672-L3835
+  why: Router._acompletion, each attempt's call to litellm.acompletion with the request's logging object.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3992-L4075
+  why: _update_kwargs_with_deployment writes the model_info the dispatch keys by.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2686-L2694
+  why: The silent experiment mirror drops litellm_logging_obj from its kwargs.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/core_helpers.py#L453-L500
+  why: process_response_headers, which fills _hidden_params additional_headers.
+dod:
+- text: >-
+    RouterCompletion hands the request's logging handle to every attempt's target and metadata port, the batch
+    helpers forward it and the mirror passes None.
+  proof: [handle-tests]
+- text: The SDK chat dispatch keys by model_info.id when the request carries one and by the model otherwise.
+  proof: [dispatch-tests]
+- text: A chat answer through the SDK dispatch carries the upstream headers in additional_headers and _response_ms.
+  proof: [hidden-headers]
+- text: The function_setup litellm_params builder is one pub function, and the router, single call, RAG, call setup and policy catalog tests still pass.
+  proof: [regressions]
+checks:
+  optional: []
+  commands:
+  - id: handle-tests
+    why: An attempt still calls its target or its metadata port without the request's logging handle, or the mirror keeps it.
+    run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_completion::tests::logging_handle::/)'
+  - id: dispatch-tests
+    why: The chat dispatch still keys a router attempt by the model text and misses the gateway deployment.
+    run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^completion_call::tests::dispatch_key::/)'
+  - id: hidden-headers
+    why: The SDK chat dispatch still drops the upstream headers and response time.
+    run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^completion_call::tests::hidden_headers::/)'
+  - id: regressions
+    why: The new handle parameter, the moved builder or the dispatch key broke an existing caller.
+    run: >-
+      grep -q 'pub fn' crates/betterlite-sdk/src/call_setup/function_setup/environment.rs
+      && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_completion::/) | test(/^router_single_calls::/) | test(/^rag_query_call::/) | test(/^completion_call::/) | test(/^call_setup::/)'
+      && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^policy_catalog_routes::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The server's ChatTarget, the row resolution, the per-attempt state update and failure step, the one RouterCalls and ChatCalls' counter in the metadata step: B9946."
+- "The metadata port and its server step: B10435. model_id and api_base on router answers: B8630."
+- "Giving the shadow eval legs a logging state: B10444."
+pitfalls:
+- 'The mirror passes None on purpose: a silent experiment must not log into the caller''s request.'
+- 'router_completion.rs is at 284 lines; keep the batch helpers'' change to the argument and move nothing into it.'
+- 'Key by model_info.id only when the kwargs carry one; the policy catalog builds its deployment with the model text as its id and must keep matching.'
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

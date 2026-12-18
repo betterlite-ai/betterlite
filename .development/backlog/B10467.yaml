@@ -1,0 +1,13 @@
+id: B10467
+milestone: M8 platform
+title: A request's user_config builds its own router, and the route families reach it through one port
+status: todo
+depends_on: [B8630, B8631, B9946]
+file: tasks/B10467-user-router-builder.yaml
+covers: []
+parent: null
+split_from: B10433
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

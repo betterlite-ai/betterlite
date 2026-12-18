@@ -2,7 +2,7 @@ id: B10429
 milestone: M8 platform
 title: Speech and transcription route through route_request and the router's single calls
 status: todo
-depends_on: [B10420, B9946, B8631, B10178]
+depends_on: [B10420, B9946, B8631, B10178, B10434, B10481]
 file: tasks/B10429-audio-runs-the-router.yaml
 covers: []
 parent: null

@@ -1,5 +1,6 @@
 pub mod chat_stream;
 pub mod containers;
+pub mod default_keys;
 pub mod eval_deployments;
 pub mod evals;
 pub mod failure_logging;
@@ -8,6 +9,7 @@ pub mod google;
 pub mod google_agents;
 pub mod google_count_tokens;
 pub mod google_generation;
+pub mod google_interactions;
 pub mod google_sdk_call;
 pub mod limit_parity;
 pub mod native_compaction;
@@ -27,8 +29,11 @@ pub mod sdk_hooks;
 pub mod search_routes;
 pub mod shadow_eval;
 pub mod shared_stream_ports;
+pub mod skill_calls;
 pub mod stream_generator;
+pub mod user_router;
 pub mod utility;
+pub mod vector_files;
 pub mod video_runtime;
 
 use std::future::{Ready, ready};

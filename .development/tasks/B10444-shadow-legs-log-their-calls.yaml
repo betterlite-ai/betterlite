@@ -1,0 +1,167 @@
+id: B10444
+title: The shadow eval's shadow and judge calls log on a state of their own, so their spend lands on the shadowed key
+description: >-
+  LiteLLM's shadow eval sends two kinds of sub-call for a sampled request: the shadow arm, `router.acompletion(model=
+  target_model, ..., metadata=shadow_metadata, num_retries=0, fallbacks=[])` (shadow_eval_logger.py L1266-L1314), and
+  the judge, `judge_acompletion(..., metadata=judge_metadata)` (L1316-L1371), which calls the router or
+  `litellm.acompletion` (llm_judge.py L112-L138). Both metadata maps are the parent's identity keys plus an
+  `internal_call_origin` of shadow_eval_router or shadow_eval_judge (internal_call_metadata.py L158-L168). Each call
+  reaches litellm.acompletion under the @client wrapper, which gives it its own litellm_call_id and logging object
+  (utils.py L1976-L1996), runs the success handlers when it answers and the failure handlers when it raises (L2208-L2224).
+  So the cost callback bills the leg to the key, team, org and user its metadata names (proxy_track_cost_callback.py
+  L293-L345), the spend log gets a row, the daily tables count it with api_requests 0 (db_spend_update_writer.py
+  L2742-L2790), and every configured callback sees it; the module docstring says that spend must land on the shadowed
+  key (internal_call_metadata.py L1-L16). A selection or pre-call failure raises before any attempt reaches
+  litellm.acompletion (router.py L3672-L3780), and Router.acompletion only sends an alert for it (L2779-L2830), so it
+  logs nothing.
+
+
+  betterlite logs none of it. B10406's RouterShadow and RouterJudge (crates/betterlite-server/src/app/inference/
+  shadow_eval) call RouterCompletion::acompletion without a logging state, and its SdkJudge calls betterlite-server-ops'
+  SdkSuggestModel::acompletion, whose CompletionTarget neither takes a state nor writes one (B10406's out_of_scope). Once B10408 registers the logger, every shadow and
+  judge call is spent upstream and charged to nobody. After B10463, RouterCompletion::acompletion takes `logging:
+  Option<&LoggingHandle>` and B9946's ChatTarget writes the picked deployment into that state and runs B10353's FailureExit
+  call step when an attempt fails; B10346's SuccessExit has the full-reply exit. This task gives each leg its own
+  state and runs those exits on it. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  One builder. The server's port of function_setup is pre_call_step/logging.rs's `build_state(LoggingRequest)`. Make
+  `mod logging` in pre_call_step.rs, `build_state`, `LoggingRequest` and its fields pub(crate), and call it; write no
+  second LoggingInit. B10352 needs the same entry for its summary call, so the change is only visibility, and whichever
+  of the two lands second finds it done.
+
+
+  Leg state. In app/inference/shadow_eval/leg_logging.rs (declare it in shadow_eval.rs) write `LegLogging` with the
+  SuccessExit, the FailureExit, the LoggerResolver B8742's slot answers (`state.callback_loggers.resolver()`) and a
+  Redactor. `start(&self, arguments: &RequestMap) -> Result<LoggingHandle, LegLoggingError>` turns the request map the
+  adapter built (model, messages, metadata, num_retries, fallbacks where sent, drop_params, params) into a JSON object,
+  and calls build_state with route type acompletion (RouteType::Completion), the current time as start time and a
+  fresh uuid4 as the call id. The handle wraps the state in `Arc<Mutex<_>>` with a default CorrelationContext and an
+  empty deferred slot. A build error fails the leg with the builder's message, as an error raised inside
+  function_setup fails LiteLLM's call. LegLoggingError is this module's thiserror enum, keeping its source.
+
+
+  The router arms. RouterShadow::acompletion and RouterJudge::acompletion start a leg state from their arguments and
+  pass `Some(&handle)` to RouterCompletion::acompletion. An `AsyncAnswer::Response` runs the SuccessExit's full-reply
+  exit on the state with the body as `SuccessResult::Chat`, the state's start time and the moment the call answered,
+  then answers the body as before. A RouterError logs nothing here: B9946's target already logged a failed attempt
+  once, and a selection failure logs nothing, as in LiteLLM.
+
+
+  The SDK arm. LiteLLM's SDK arm is litellm.acompletion with no router, the call B10418's direct branch makes through
+  B9946's ChatTarget: a request without model_info resolves from its own model and the environment's credentials, and
+  with a handle the target writes the resolved litellm_params into the state and runs the failure call step when the
+  dispatch fails. SdkSuggestModel's CompletionTarget does neither (its dispatch_call never reads the handle), so
+  SdkJudge stops calling it: it holds the ChatTarget, built or taken the way B10418's direct branch gets it (B9946
+  builds it over the router_calls slot's one ChatCalls), and calls it with the judge's arguments and the leg's handle. A `CallOutcome::Response` runs the
+  full-reply exit and answers its body; another outcome or a CallError becomes JudgeDispatchError as B10406 maps them,
+  after the FailureExit call step runs on the state with the error, start and end times, since @client logs every error
+  of litellm.acompletion; the step's own should_run_logging check keeps one failure log when the target already wrote
+  it. SdkSuggestModel and the policy suggester stay as B10406 left them.
+
+
+  Wiring. ShadowRouters, RouterShadow, RouterJudge and SdkJudge each hold an `Arc<LegLogging>`, built once by
+  shadow_routers and judge_sdk from the exits' own builders (read B10346's and B10353's merged constructors, the ones
+  their routes call). The exits read `logging_wiring::Slot::wiring(&Arc<ServerState>)`, so shadow_routers and judge_sdk
+  take `&Arc<ServerState>`, and judge_sdk answers a Result when the router_calls slot can fail; update B10406's tests
+  that call them, and give its SDK judge test the OPENAI_API_BASE and OPENAI_API_KEY through the state's environment,
+  where ChatTarget resolves.
+
+
+  Tests in app/inference/shadow_eval/tests/leg_logging.rs (declare it in shadow_eval/tests.rs), over B10406's test
+  state and mock upstream, with a recording CallbackLogger in the logging wiring's registry as B10346's
+  success_logging tests do, and the tracker drained before each read. The parent metadata holds user_api_key_hash
+  `hash-parent`, user_api_key_team_id `team-a` and a user_api_key_budget_reservation, forwarded through B4084's
+  internal::forward. Cases: a served shadow leg reaches the logger's success event once, its litellm_params metadata
+  holds user_api_key_hash hash-parent, internal_call_origin shadow_eval_router and no budget reservation, and its
+  litellm_call_id is a uuid that differs from a second leg's; the router judge logs once with internal_call_origin
+  shadow_eval_judge; the SDK judge logs once when served and one failure when the upstream answers 401; a shadow leg
+  whose deployment answers 500 logs one failure and no success; a shadow leg for a model no deployment serves logs
+  nothing; a logged shadow leg of a gpt-4o deployment and a logged SDK judge leg on `openai/gpt-4o` each carry a
+  response_cost above zero for the mock's usage, the cost the spend callback bills the shadowed key.
+scope:
+  paths:
+  - crates/betterlite-server/src/app/inference/shadow_eval.rs
+  - crates/betterlite-server/src/app/inference/shadow_eval/**
+  - crates/betterlite-server/src/pre_call_step.rs
+  - crates/betterlite-server/src/pre_call_step/logging.rs
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/shadow_eval_logger.py#L1266-L1314
+  why: The shadow arm's router call with the forwarded metadata.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/shadow_eval_logger.py#L1316-L1371
+  why: The judge call with its own forwarded metadata.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_judge.py#L112-L138
+  why: The judge's router arm and its litellm.acompletion arm.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/internal_call_metadata.py#L1-L16
+  why: Sub-call spend must land on the key, team, org and user of the request that caused it.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/internal_call_metadata.py#L158-L168
+  why: A detached leg forwards only the identity keys, stamped with its origin.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1976-L1996
+  why: wrapper_async gives each call its own litellm_call_id.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2208-L2224
+  why: The wrapper runs the failure handlers for any error the call raises.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3672-L3780
+  why: Selection and the pre-call checks run before litellm.acompletion, so their failures have no logging object.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2779-L2830
+  why: Router.acompletion only sends an alert when it raises.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/proxy_track_cost_callback.py#L293-L345
+  why: The cost callback bills the identity the call's metadata names.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L2742-L2790
+  why: An internal call bills spend and tokens but counts no request.
+dod:
+- text: >-
+    Each shadow and judge leg logs on a state of its own, built by the pre-call step's builder, with a fresh
+    litellm_call_id and the forwarded identity metadata carrying its internal_call_origin and no budget reservation.
+  proof: [leg-logging-tests, one-builder]
+- text: >-
+    A served router leg logs success once, a failed attempt logs one failure through B9946's target, and a selection
+    failure logs nothing.
+  proof: [leg-logging-tests]
+- text: >-
+    The SDK judge calls B9946's ChatTarget with its state, logs success once when served and one failure on any error.
+  proof: [leg-logging-tests, sdk-arm]
+- text: >-
+    A logged leg carries its response_cost and the shadowed key's identity, the inputs the spend callback bills it from.
+  proof: [leg-logging-tests]
+- text: The shadow eval adapter and pre-call step tests still pass.
+  proof: [one-builder]
+checks:
+  optional: []
+  commands:
+  - id: leg-logging-tests
+    why: a leg is not logged, logs twice, shares a call id, loses the forwarded identity, or a selection failure logs a failure
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::shadow_eval::tests::leg_logging::/)'
+  - id: sdk-arm
+    why: the SDK judge still calls SdkSuggestModel, whose target never writes the leg's state
+    run: >-
+      test -z "$(grep -rn --exclude=tests.rs --exclude-dir=tests 'SdkSuggestModel' crates/betterlite-server/src/app/inference/shadow_eval.rs crates/betterlite-server/src/app/inference/shadow_eval)" &&
+      grep -rq --exclude=tests.rs --exclude-dir=tests 'ChatTarget' crates/betterlite-server/src/app/inference/shadow_eval &&
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::shadow_eval::tests::leg_logging::/)'
+  - id: one-builder
+    why: the legs build their state with a second builder, or the visibility change broke the adapters or the pre-call step
+    run: >-
+      grep -q 'build_state' crates/betterlite-server/src/app/inference/shadow_eval/leg_logging.rs &&
+      test -z "$(grep -rnE 'LoggingState::new|LoggingInit \{' crates/betterlite-server/src/app/inference/shadow_eval.rs crates/betterlite-server/src/app/inference/shadow_eval)" &&
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::shadow_eval::/) | test(/^pre_call_step::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The router and judge adapters and the SDK judge's request and error mapping: B10406; SdkSuggestModel and the policy suggester stay as B10406 leaves them. RouterCompletion's handle parameter: B10463. The attempt's state update and the failed attempt's call step: B9946. The full-reply exit: B10346. The failure call step: B10353."
+- "Writing the spend row, the key, team and user spend and the daily tables for an internal origin: B069 and spend/payload/usage.rs on main. The v3 limiter's and the shadow eval logger's skips of an internal origin are on main too."
+- "Registering the logger and its database test: B10408, which lands after this task."
+- "The routing_decision write-back into the shadow call's metadata: not planned (B10406's pitfall)."
+- "HTTP oracle cases: the legs run detached after the response, so a case reading their spend would race (B10408's reason); the in-process tests await the leg and drain the tracker."
+- "Logging the policy suggester's own litellm.acompletion (SdkSuggestModel): no task owns it yet."
+- "Stamping response_cost into a RouterCompletion answer's _hidden_params (update_response_metadata): B10435. Pricing a logged leg's response_cost in its success log: B10469, and this task waits for it."
+pitfalls:
+- "Never run the failure step on a RouterError in the router arms: B9946's target logged the failed attempt, and a selection failure has no logging object in LiteLLM (router.py L3690 picks before L3776 calls litellm.acompletion)."
+- "The SDK arm is litellm.acompletion under @client, whose except branch logs every error after function_setup, an unresolvable model included; run the call step on every Err there, even when ChatTarget answered a resolution error before its dispatch."
+- "Never hand a leg the parent request's state or call id; LiteLLM forwards only the identity keys to a detached leg and wrapper_async gives each call its own uuid4."
+- "B4084's forward already wrote internal_call_origin into the metadata; write no origin of your own, since the spend writer, the v3 limiter and the shadow eval logger's resampling guard read that key."
+- "No post-call hook runs on a leg, so leave the state's defer_async_logging false; a deferred log would never fire."
+- "Lock the leg's state only for synchronous steps and never across the call's await."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

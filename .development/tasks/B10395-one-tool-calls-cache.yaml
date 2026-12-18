@@ -165,7 +165,7 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - "The v3 limiter install and its port_inputs: B10374; this task changes only the responses_cache line there."
-  - "betterlite-python's Responses bridge (responses/bridge.rs) keeps one empty cache per call: the SDK process has no server state to hold one, and giving the Python package its own process cache is a separate gap reported to the architect."
+  - "betterlite-python's Responses bridge (responses/bridge.rs) keeps one empty cache per call: the SDK process has no server state to hold one. B10445 gives the Python package one process cache for the bridge, the guardrails and NativeRouter, after this task."
   - "The router's pre-call token count (static_eligibility/tokens.rs) keeps its zero-clock empty cache: no production route reaches it before B8630 wires the router pipeline, and that caller passes the server cache."
   - "The shadow request surface keeps its empty cache: a shadow call never stores a tool call."
 pitfalls:

@@ -34,9 +34,24 @@ description: >-
   failure hooks add -1 to both tiers under the same key. A failed shared write stays LeastBusy's warning.
 
 
-  Startup. Delete reject_other_strategies and its ChatSetupError variant (server/error.rs), so every
-  routing_strategy LiteLLM accepts boots; provider-budget-routing keeps answering no deployment from the pipeline,
-  as Strategy::of says.
+  Startup. B10446 moved reject_other_strategies into one accept rule, betterlite-router
+  strategy_dispatch/accepted.rs, which startup (server/chat_setup.rs) and the runtime switch (the database sync's
+  LiveSettingsTarget) both call. Widen that one rule so every routing_strategy LiteLLM accepts passes it at startup and at
+  runtime; once it refuses nothing, delete it, its StrategyDispatchError::NotAccepted variant, its two call sites and
+  the ChatSetupError variant (server/error.rs) rather than keep a check that always answers Ok. provider-budget-routing
+  keeps answering no deployment from the pipeline, as Strategy::of says.
+
+
+  Runtime switches. B10446 applies a runtime routing_strategy or routing_strategy_args change to the selection's
+  StrategyDispatch, builds the new kind's service, and hands each new SelectorState to its SelectorChanges
+  implementation (routing/router_core/strategy_state/switch.rs). Extend that implementation so the loggers follow:
+  a retired selector's logger leaves CallbackList::Callbacks (and CallbackList::Input for least-busy) through
+  CallbackRegistry::remove_from_list and the new selector's logger joins the same lists, as
+  _unregister_router_selectors and _register_router_selector do (router.py L1381-L1407), on the one live registry
+  fill_registry filled; find how the database callback sync (crates/betterlite/src/deployment_sync/callbacks.rs)
+  reaches that registry after start and use the same path. Least-busy counts after a switch start from what the cache
+  holds, as a new LeastBusyLoggingHandler does. routing::router_core::strategy_state tests named `switch_loggers_`
+  check a switch to latency-based-routing registers LowestLatencyLoggingHandler and a switch back removes it.
 
 
   Tests. routing::router_core::strategy_state::loggers tests: each logger writes its service from a success event,
@@ -57,6 +72,12 @@ scope:
   - crates/betterlite-router/src/least_busy/**
   - crates/betterlite-server/src/routing/router_core/strategy_state.rs
   - crates/betterlite-server/src/routing/router_core/strategy_state/**
+  - crates/betterlite-router/src/strategy_dispatch.rs
+  - crates/betterlite-router/src/strategy_dispatch/accepted.rs
+  - crates/betterlite-router/src/strategy_dispatch/error.rs
+  - crates/betterlite-router/src/strategy_dispatch/tests.rs
+  - crates/betterlite-router/src/strategy_dispatch/tests/**
+  - crates/betterlite/src/deployment_sync/router_port/settings.rs
   - crates/betterlite-server/src/server/chat_setup.rs
   - crates/betterlite-server/src/server/chat_setup/tests.rs
   - crates/betterlite-server/src/server/error.rs
@@ -85,7 +106,7 @@ dod:
   proof: [logger-tests, selection-tests]
 - text: Least-busy counts a call in flight from its synchronous pre-call hook and releases it on success and failure.
   proof: [logger-tests]
-- text: Every routing_strategy LiteLLM accepts boots and serves a chat call.
+- text: Every routing_strategy LiteLLM accepts boots and serves a chat call, and a runtime switch moves the selector loggers with it.
   proof: [boot-tests, oracle]
 checks:
   optional: []
@@ -100,12 +121,13 @@ checks:
     why: Startup still refuses a routing strategy.
     run: >-
       test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/routing-strategies)"
-      && test -z "$(grep -n 'reject_other_strategies' crates/betterlite-server/src/server/chat_setup.rs)"
+      && test -z "$(grep -rn 'NotAccepted' crates/betterlite-router/src/strategy_dispatch)"
       && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::tests::strategy_/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::router_core::strategy_state::/) & test(/switch_loggers_/)'
   - id: regressions
     why: The registration or the least-busy adds broke a logging start, chat setup or router test.
     run: >-
-      test -z "$(grep -n 'reject_other_strategies' crates/betterlite-server/src/server/chat_setup.rs)"
+      test -z "$(grep -rn 'NotAccepted' crates/betterlite-router/src/strategy_dispatch)"
       && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^least_busy::/) | test(/^strategy::/)'
       && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routing::router_core::/) | test(/^app::inference::router_completion::/)'
 oracle_cases:
@@ -117,7 +139,7 @@ oracle_cases:
 deviations: []
 out_of_scope:
 - "The read seams and the services: B10424. The strategy algorithms: B395, B016 and the strategy owners."
-- "Changing routing_strategy at runtime through update_settings (router.py L12273): no task owns the live settings path."
+- "Applying a runtime routing_strategy change to the dispatch and building its service: B10446; this task makes the loggers follow it and widens the shared accept rule."
 pitfalls:
 - 'Register the least-busy logger in both the Input and the Callbacks list; LiteLLM puts it in input_callback for log_pre_api_call and in callbacks for the rest.'
 - 'Never feed the services from a route, only from the callback loggers, as LiteLLM does; the routes'' picks are gone after B10422.'

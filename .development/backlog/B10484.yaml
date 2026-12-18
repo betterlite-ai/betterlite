@@ -1,0 +1,13 @@
+id: B10484
+milestone: M8 platform
+title: Vector store update runs on the router, and an update carrying user_config runs on a router built from that config
+status: todo
+depends_on: [B10458, B8636, B8354, B10467, B10435, B10434]
+file: tasks/B10484-vector-store-update-router.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

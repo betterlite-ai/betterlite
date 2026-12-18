@@ -1,0 +1,13 @@
+id: B10486
+milestone: M8 platform
+title: The vector store file routes run base_process_llm_request on the call steps
+status: todo
+depends_on: [B10485, B10418, B10178, B10199, B8802, B8803, B8631, B8399, B8612, B8800]
+file: tasks/B10486-vector-file-processing.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

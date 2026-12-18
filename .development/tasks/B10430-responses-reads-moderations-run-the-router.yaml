@@ -5,7 +5,7 @@ description: >-
   input_items at L902-L972 and cancel at L1201-L1300, route types aget_responses, adelete_responses, alist_input_items
   and acancel_responses) and its moderations route (proxy_server.py L12398-L12509, /v1/moderations and /moderations,
   route type amoderation) hand their data to route_request (route_llm_request.py L431-L725). route_request sends
-  these route types to the router even when the model is not a router model name (L683-L703, the "with or without
+  these route types to the router even when the model is not a router model name (L660-L690, the "with or without
   model" list). The router registers them through factory_function (router.py L1912-L1927; amoderation with call type
   "moderation"), whose async wrapper sends the by-id names to _init_responses_api_endpoints (L7108-L7126, which
   decodes the deployment from the response id) and moderation to _pass_through_moderation_endpoint_factory
@@ -23,22 +23,31 @@ description: >-
   litellm_params merged when a deployment was picked), finds the ChatDeployment with B9946's resolution, and runs the
   code its route runs after the pick today (the read processor's provider calls, moderations' execute), moved into
   functions the executor and the route's direct branch both call, never a copy. JSON answers are GenericOutcome::Json
-  with `_hidden_params`.
+  with `_hidden_params`, which each executor passes through B10435's AttemptMetadata with its call type, the
+  arguments, its own start and end and the GenericRequest's logging handle (B10434's field) before it answers; that step prices a moderation
+  answer through B10468's ServiceCost and writes 0.0 for the four reads, unbilled non-inference calls unless the
+  response is a background one (internal_call_metadata.py L69-L88).
 
 
-  route_request's list. B9800's plan_messages_route (messages_call/plan.rs) holds the branches /v1/messages needs.
-  Add route_request's "can work with or without model parameter" list (route_llm_request.py L683-L703) as one const,
-  copied whole from the pin, so a by-id read or a moderation whose model is not a router model name still goes to the
-  router, as in LiteLLM.
+  route_request's list. B10485 added route_request's "can work with or without model parameter" list
+  (route_llm_request.py L660-L690) to the call steps' route choice (messages_call/plan.rs), copied whole from the pin,
+  so a by-id read or a moderation whose model is not a router model name goes to the router once its route runs on
+  the steps, as in LiteLLM; add no second list.
 
 
   Routes. Both routes build `MessagesCallSteps::new(route_type, parts)` per request with the data they already
   prepare: the direct branch calls the moved function, the routing is the router routing with the one RouterCalls,
-  read_through is the model_read_through slot. In app/inference/router_routing.rs route_call sends the five route
-  types to `calls.call_types.call(call_type, data)`, B8354's table, with the call type the router registers for each
-  name ("moderation" for amoderation, router.py L1912). The routes answer as today, with headers from the hidden
-  params, and a failure through B10178's handle_llm_api_exception. Delete the read processor's pick and the
-  moderations pick (Scope::pick after B023); scoped weights ride in `_router_weights` (B10425).
+  read_through is the model_read_through slot. In app/inference/router_routing.rs add the five route types to the
+  route-type-to-call-type lookup B10485 gave route_call, which sends them to `calls.call_types.call(call_type, data)`,
+  B8354's table, with the call type the router registers for each name ("moderation" for amoderation, router.py L1912), and hands the table the routing's handle; both routes pass
+  None here (B10449 hands the reads their request state). The routes answer as today, with headers from the hidden
+  params. A read failure goes through B10178's handle_llm_api_exception, as base_process_llm_request's routes do. A
+  moderation failure keeps the route's own failure answer: LiteLLM's moderations handler runs post_call_failure_hook
+  and raises its own ProxyException with only the call id header (proxy_server.py L12484-L12507), so a cooled group
+  answers 429 through ProxyException's message rule (proxy/_types.py L4353-L4357) with no retry-after. Delete the read processor's pick and the
+  moderations pick (Scope::pick after B023); scoped weights ride in `_router_weights` (B10425). B10504 lands first and
+  already runs the moderation's preparation, pre_call_hook, success status and failure hook through HandlerHooks, and
+  dispatches the hooked input; keep those steps around the call the routing now makes.
 
 
   Tests. api::responses_read_routes::tests and routes::moderations::tests named `router_`, with a ServerState from a
@@ -51,7 +60,7 @@ description: >-
   HTTP case tools/oracle/cases/routing/router-by-id-calls/moderation-once.yaml, with general_settings.master_key,
   router_settings.retry_after 0, num_retries 1, one openai omni-moderation-latest deployment at {{upstream}} whose
   upstream answers 500 then 200: the moderation branch calls once, so both sides answer the 500; compare status,
-  error type and code and the number of upstream requests; ignore the message text, with a why.
+  error type and code and the number of upstream requests; ignore the message text, with a why.\n\n\n  Provider headers on failure. An executor that maps a provider failure into GenericError::Failed fills the\n  GenericFailure's `response_headers` (B10457) with the provider's response headers, so the route's failure answer\n  carries them as llm_provider- and x-ratelimit- headers, as LiteLLM's _handle_llm_api_exception does.
 scope:
   paths:
   - crates/betterlite-server/src/api/responses_read_routes.rs
@@ -73,7 +82,7 @@ references:
   why: The Responses routes by id, their paths and route types.
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12398-L12509
   why: The moderations route and its amoderation route type.
-- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L683-L703
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L660-L690
   why: The route types that go to the router with or without a router model name.
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6566-L6590
   why: The moderation branch, one call with no retries after an optional deployment pick.
@@ -85,7 +94,7 @@ dod:
 - text: >-
     The reads by id and moderations run route_request through B8354's call types, a read reaches the deployment its
     id names, and a route type of LiteLLM's with-or-without-model list goes to the router without a router model name.
-  proof: [route-tests, plan-tests, oracle]
+  proof: [route-tests, oracle]
 - text: Neither route picks a deployment itself, and their other tests still pass.
   proof: [no-route-pick, regressions]
 checks:
@@ -100,16 +109,13 @@ checks:
       test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/router-by-id-calls)"
       && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_read_routes::tests::router_/)'
       && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::moderations::tests::router_/)'
-  - id: plan-tests
-    why: route_request's with-or-without-model list is missing, so a read without a router model name is not found.
-    run: grep -q 'alist_input_items' crates/betterlite-server/src/messages_call/plan.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^messages_call::/)'
   - id: no-route-pick
     why: A read or moderation route keeps its own deployment pick.
     run: test -z "$(grep -rlnE 'pick_deployment|router_weights::scope' crates/betterlite-server/src/api/responses_read_routes crates/betterlite-server/src/routes/moderations.rs)"
   - id: regressions
     why: The moved calls, the plan list or the new route_call arms broke a read, moderation, messages or router test.
     run: >-
-      grep -q 'alist_input_items' crates/betterlite-server/src/messages_call/plan.rs
+      grep -q 'aget_responses' crates/betterlite-server/src/app/inference/router_routing.rs
       && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_read_routes::/) | test(/^routes::moderations::/) | test(/^messages_call::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::router_routing::/)'
 oracle_cases:
 - tools/oracle/cases/routing/router-by-id-calls/moderation-once.yaml
@@ -117,10 +123,12 @@ deviations: []
 out_of_scope:
 - "The Responses create route and responses_executors itself: B10421."
 - "The call type table, its adapters and RouterCalls.call_types: B8354. The router routing's signature: B10418."
+- "The with-or-without-model list in the route choice and the route_call lookup to the call type table: B10485."
+- "The moderations handler's preparation and proxy hooks: B10504."
 pitfalls:
 - 'The moderation branch calls its executor once with no retries (router.py L6566-L6590), whatever num_retries says; do not route amoderation through RouterSingleCalls or the generic retry.'
 - 'A by-id read carries no model; ResponsesById sets it from the decoded id, so never require a model on those routes before route_request.'
-- 'Copy the L683-L703 list whole and in order; it includes vector store and container names other routes need later.'
+- 'The L660-L690 list is the const B10485 put in messages_call/plan.rs; check that aget_responses, adelete_responses, acancel_responses, alist_input_items and amoderation are in it, and add none of them a second time.'
 review_level: standard
 budget:
   max_changed_lines: 1500

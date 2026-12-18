@@ -1,0 +1,268 @@
+id: B10503
+title: Bedrock chat and the Bedrock guardrail read AWS_REGION_NAME, AWS_REGION, AWS_BEDROCK_RUNTIME_ENDPOINT and AWS_BEARER_TOKEN_BEDROCK per call through LiveSecrets
+description: >-
+  LiteLLM's Bedrock base class reads four names through get_secret on every call: `bedrock_bearer_token(api_key)`
+  answers the call's api_key, or get_secret_str("AWS_BEARER_TOKEN_BEDROCK") when that is None, and `token or None`
+  (base_aws_llm.py L190-L194); `_get_aws_region_name` takes the call's aws_region_name, and only when it is None reads
+  the model ARN's region, then get_secret("AWS_REGION_NAME") and get_secret("AWS_REGION"), each used only when it is a
+  str, then boto3's session region and "us-west-2" (L732-L785); `get_aws_region_name_for_non_llm_api_calls`, which
+  guardrails use, reads the same two names when the call names no region, and there AWS_REGION overrides
+  AWS_REGION_NAME (L845-L872); `get_runtime_endpoint` reads get_secret("AWS_BEDROCK_RUNTIME_ENDPOINT") before it
+  looks at api_base (L1471-L1500). get_secret asks the configured manager first when it is consulted (access_mode
+  read_only or read_and_write, hosted_keys unset or listing the name, secret_managers/main.py L316-L395) and the live
+  os.environ otherwise, so a bearer token held only in Vault, AWS Secrets Manager, CyberArk or a custom manager reaches
+  Bedrock, and a rotated one reaches the next call. betterlite reads all four once, at config load, from the plain
+  environment: the bedrock_aws_endpoints section copies AWS_REGION_NAME, AWS_REGION and AWS_BEDROCK_RUNTIME_ENDPOINT
+  (betterlite-config sections/bedrock_aws_endpoints.rs L30-L36), the bedrock_settings section puts
+  AWS_BEARER_TOKEN_BEDROCK into every deployment's AwsSettings.bearer_token (sections/bedrock_settings.rs L198-L200),
+  BedrockRuntime holds both (betterlite-provider bedrock_dispatch/runtime.rs L91-L106), and the Bedrock guardrail
+  copies the four from ClassPorts.environment when it is built (betterlite-server-guardrails
+  guardrail_dispatch/builtin_kinds/bedrock.rs L248-L254). This task reads them through B10470's LiveSecrets at the
+  call, for the Bedrock chat path and the Bedrock guardrail, from one reader both share. Paths without a crate are
+  under crates/betterlite-provider/src/.
+
+
+  What stays an environment read. LiteLLM's get_credentials fills aws_access_key_id, aws_secret_access_key,
+  aws_session_token, aws_region_name, aws_session_name, aws_profile_name, aws_role_name, aws_web_identity_token,
+  aws_sts_endpoint and aws_external_id from os.getenv (base_aws_llm.py L364-L395), the IRSA names AWS_ROLE_ARN and
+  AWS_WEB_IDENTITY_TOKEN_FILE are os.getenv (L938-L939), and the STS region is os.getenv("AWS_REGION") or
+  os.getenv("AWS_DEFAULT_REGION") (L818-L828). AwsSettings' with_environment and those fields mirror that and stay as
+  they are. AWS_PROFILE's config-file region (session_region) is boto3's, not a get_secret read, and stays on the
+  section. The section fields this task stops reading at the call (bedrock_aws_endpoints' three and
+  AwsSettings.bearer_token) keep their load-time values: the deployment id hash (bedrock_dispatch/runtime.rs
+  hash_aws_fields), the Python binding, the setup wizard and every other betterlite-bedrock feature still read them.
+
+
+  The reader. Add betterlite-bedrock aws_endpoints/live_reads.rs (declare `pub mod live_reads;` in aws_endpoints.rs)
+  with the four names as pub consts, `pub enum AwsRead { RegionNames, BearerToken, RuntimeEndpoint }`, `pub struct
+  AwsEnvironment { pub region_name: Option<String>, pub region: Option<String>, pub runtime_endpoint: Option<String>,
+  pub bearer_token: Option<SecretString> }` (Debug, Clone, Default), `pub struct AwsReadError { pub name: &'static
+  str, #[source] pub source: SecretLookupError }` whose message names the variable and never a value, and `pub async fn
+  read_environment(secrets: &LiveSecrets, reads: &[AwsRead]) -> Result<AwsEnvironment, AwsReadError>`, which reads in
+  the order the slice gives and leaves a field None when its read is not listed. RegionNames reads AWS_REGION_NAME and
+  then AWS_REGION, both, as both LiteLLM functions do; RuntimeEndpoint reads AWS_BEDROCK_RUNTIME_ENDPOINT; all three
+  through B10470's `LiveSecrets::secret_if_text`, where a Text answer is kept as written (an empty region still fails validation in
+  llm_region_name and non_llm_region_name as it does today, and runtime_endpoint already drops an empty endpoint) and
+  a Bool answer is None, since LiteLLM's `isinstance(..., str)` checks drop it. BearerToken reads through
+  `LiveSecrets::secret_str`, which already answers None for an empty text and a Bool, the same as get_secret_str
+  followed by `token or None`. The reader only reads: choosing between the values stays in aws_endpoints/region.rs,
+  runtime.rs and aws_settings.rs bedrock_bearer_token, which take them unchanged. betterlite-bedrock already depends on
+  betterlite-secret-managers, so no new dependency and no cycle.
+
+
+  The chat path. BedrockChat runs through B10493's credentials stage, since its prepare is sync and reads these values
+  (request.rs configure copies the endpoint names into the plan at L79-L87, and environment.rs validate reads the
+  configured bearer at L85) before execute signs. Provider's Deployment (prepared/deployment.rs) gains `pub
+  aws_environment: Option<AwsEnvironment>`, None in from_chat, from_params and every struct literal. Add
+  bedrock_dispatch/credentials.rs (declare `mod credentials;` in bedrock_dispatch.rs) with the stage's body, and in
+  gateway.rs's `impl Adapter for BedrockChat` override `credentials` to call it; gateway.rs is at 294 lines, so if the
+  override does not fit under 300 move `StreamFailure` and `stream_error` into gateway/ with their imports. The stage
+  does nothing for Mantle and Nova, and nothing when `deployment.bedrock()` answers an error, so prepare answers the
+  unavailable error as today. For Runtime it clones B10495's `AnthropicRuntime.secrets` (the server's
+  Shared.live_secrets), picks the reads before the await (deployment.bedrock() borrows the deployment) and awaits
+  read_environment with, in the converse handler's order (chat/converse_handler.py L322-L345): RegionNames when the
+  deployment's AwsSettings.region_name is None, BearerToken when deployment.api_key is None (request.rs L47 takes the
+  call's api_key from it), and RuntimeEndpoint always. It writes the answer into `deployment.aws_environment`. An
+  AwsReadError answers `provider_error(500, error)` (gateway.rs), so the route answers 500 and the message names the
+  variable only.
+
+
+  One view of the call's values. In runtime.rs add `pub(super) fn call_values<'aws>(runtime: &'aws BedrockRuntime,
+  settings: &'aws AwsSettings, deployment: &'aws Deployment) -> CallValues<'aws>` answering borrowed region name,
+  region, session region, runtime endpoint and configured bearer: from deployment.aws_environment when it is Some, with
+  session_region still from runtime.endpoints, and from runtime.endpoints and settings.bearer_token when it is None, so
+  the sync prepare every non-server caller runs keeps today's values. regions() takes it (keeping
+  `settings.region_name` before the call's AWS_REGION_NAME), and every read of runtime.endpoints'
+  aws_region_name, aws_region and aws_bedrock_runtime_endpoint and of AwsSettings.bearer_token in the dispatch goes
+  through it: request.rs configure (L79-L87), environment.rs validate (L85), wire.rs request and sign (L73-L77,
+  L125-L131), wire/agent.rs (L89, L106), urls.rs (L34, L64-L66, L112) and converse.rs (L179-L199). configure and
+  validate gain the deployment as an argument; execute already has it in `Inputs`. prepare and execute read the same
+  Deployment copy, because B10493's prepare_call writes it and the server passes that copy on to execute; neither
+  reads a name again.
+
+
+  The guardrail. ProductionHookRuntime (builtin_kinds/bedrock_runtime.rs) loses runtime_endpoint, region_name, region
+  and bearer_token and gains `secrets: LiveSecrets`, set in bedrock.rs build from `ports.secrets.clone()` (B10474 makes
+  ClassPorts.secrets a LiveSecrets); the four `ports.environment.lookup` reads go. `invocation` takes the call's
+  `&AwsEnvironment` and fills ChecksEnvironment from it. apply_batch_guardrail and scan_call (bedrock_scan.rs) await
+  read_environment before they build the invocation, in make_bedrock_api_request's order
+  (proxy/guardrails/guardrail_hooks/bedrock_guardrails.py L955-L962 then L758-L833): BearerToken when request_data
+  holds no `api_key` (the key bedrock_apply/request.rs and bedrock_checks/request/send.rs read), RegionNames when the
+  guardrail's optional_params carry no aws_region_name (read the way betterlite-bedrock-guardrails
+  bedrock_credentials.rs L47 reads it), and RuntimeEndpoint always. A read failure goes through the path each entry
+  point already uses for an internal failure (GuardrailFailure in apply_batch_guardrail, `failed` in scan_call),
+  naming the variable. One read per scan serves every chunk request of that scan; LiteLLM reads the bearer again in
+  _prepare_request, which a manager-side audit alone could tell apart.
+
+
+  The recording reader below is B10470's RecordingReader with live_with_reader (betterlite-secret-managers feature
+  testing as a dev-dependency; add it to betterlite-bedrock, and to betterlite-provider and betterlite-server-guardrails
+  where B10476 or B10474 have not); write no fake of your own. Tests in aws_endpoints/live_reads/tests.rs, names
+  starting `live_reads_`: with every name answered by the reader, [RegionNames, BearerToken, RuntimeEndpoint] records
+  AWS_REGION_NAME, AWS_REGION, AWS_BEARER_TOKEN_BEDROCK, AWS_BEDROCK_RUNTIME_ENDPOINT in that order and fills all four
+  fields; a slice without BearerToken records no AWS_BEARER_TOKEN_BEDROCK and leaves the field None; AWS_REGION held
+  as "true" in the map with hosted_keys unset answers None for region; an empty AWS_BEARER_TOKEN_BEDROCK answers None
+  and an empty AWS_REGION_NAME answers Some(""); with hosted_keys [AWS_BEARER_TOKEN_BEDROCK] the bearer comes from the
+  reader and AWS_REGION_NAME from the map, and the reader records no region read.
+
+
+  Tests in bedrock_dispatch/tests/live_environment.rs (declared in bedrock_dispatch/tests.rs), names starting
+  `live_aws_`, over tests/execution.rs's configured_deployment and install with an AnthropicRuntime whose secrets come
+  from live_with_reader, calling Provider::prepare_call and, where a test says so, execute against
+  betterlite_http_fixture's mock upstream: a bedrock/chat_completions deployment with api_base on the mock and no
+  api_key, the reader answering AWS_BEARER_TOKEN_BEDROCK, sends `Authorization: Bearer` with that value; changing the
+  reader's answer between two calls changes the second call's header; a deployment with api_key records no
+  AWS_BEARER_TOKEN_BEDROCK read and sends its own key; a deployment with litellm_params aws_region_name records no
+  region read; a converse deployment with no api_base and the reader's AWS_BEDROCK_RUNTIME_ENDPOINT on the mock sends
+  its request to the mock, and the startup map's endpoint is not used; AWS_REGION_NAME written into the map after the
+  runtime was built reaches the next call's region; bedrock_mantle and amazon_nova deployments record no read; plain
+  prepare and execute (no stage) keep the startup section values, so the Python binding and the wizard are unchanged.
+  Tests in betterlite-server-guardrails guardrail_dispatch/builtin_kinds/tests/bedrock_live.rs (declared in
+  builtin_kinds/tests.rs), names starting `bedrock_live_`, over a Bedrock guardrail built through ClassPorts whose
+  secrets come from live_with_reader and the mock transport tests/bedrock_hooks.rs uses: a scan with no request
+  api_key sends the reader's bearer and a changed answer reaches the next scan; a request api_key records no bearer
+  read; a guardrail with aws_region_name records no region read, and without it AWS_REGION_NAME then AWS_REGION are
+  recorded; the reader's AWS_BEDROCK_RUNTIME_ENDPOINT is the apply URL's base; scan_call and apply_batch_guardrail both
+  read; a reader error answers the scan failure naming the variable, and no value appears in it.
+
+
+  HTTP case tools/oracle/cases/secret-managers/bedrock/vault-held-bearer-token.yaml, shaped like
+  chat/bedrock_provider-dispatch-http.yaml's runtime-model step: `native_feature_eligibility: true` (LiteLLM's Vault
+  manager needs premium_user, hashicorp_secret_manager.py L96-L125); model_list bedrock-vault-model with model
+  bedrock/chat_completions/openai.gpt-oss-20b, api_base "{{upstream}}" and no api_key; router_settings num_retries 0;
+  general_settings.key_management_system hashicorp_vault and key_management_settings.hosted_keys
+  [AWS_BEARER_TOKEN_BEDROCK]; env HCP_VAULT_ADDR "{{upstream}}", HCP_VAULT_TOKEN oracle-vault-token and
+  AWS_REGION_NAME us-east-1, with no AWS_BEARER_TOKEN_BEDROCK; the upstream answers the KV v2 read
+  (/v1/secret/data/AWS_BEARER_TOKEN_BEDROCK) with {"data": {"data": {"key": "vault-bedrock-token"}}} and then the chat
+  completion; POST /v1/chat/completions compares content-type and the upstream authorization header, "Bearer
+  vault-bedrock-token" on both sides.
+scope:
+  paths:
+    - crates/betterlite-bedrock/Cargo.toml
+    - crates/betterlite-bedrock/src/aws_endpoints.rs
+    - crates/betterlite-bedrock/src/aws_endpoints/live_reads.rs
+    - crates/betterlite-bedrock/src/aws_endpoints/live_reads/**
+    - crates/betterlite-provider/Cargo.toml
+    - crates/betterlite-provider/src/prepared/deployment.rs
+    - crates/betterlite-provider/src/bedrock_dispatch.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/credentials.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/gateway.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/gateway/**
+    - crates/betterlite-provider/src/bedrock_dispatch/runtime.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/request.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/environment.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/wire.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/wire/agent.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/urls.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/converse.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/transform.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/tests.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/tests/execution.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/tests/live_environment.rs
+    - crates/betterlite-provider/src/vertex_dispatch/tests.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/tests/gateway/support.rs
+    - crates/betterlite-provider/src/openai_dispatch/recovery/tests.rs
+    - crates/betterlite-provider/src/embedding_rerank_providers/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/embedding_gateway/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/nlp_cloud_gateway/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/native/tests.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/provider/tests/openai.rs
+    - crates/betterlite-provider/src/operation/tests.rs
+    - crates/betterlite-provider/src/hosted_platform_dispatch/perplexity/tests.rs
+    - crates/betterlite-provider/src/aiohttp_openai_dispatch/tests.rs
+    - crates/betterlite-provider/src/legacy_dispatch/tests.rs
+    - crates/betterlite-server/src/server/chat_setup/provider_call/embedding.rs
+    - crates/betterlite-server/src/routes/completions/streaming/tests.rs
+    - crates/betterlite-server/src/routes/embeddings/tests.rs
+    - crates/betterlite-server/src/routes/embeddings/tests/regional.rs
+    - crates/betterlite-server-guardrails/Cargo.toml
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/bedrock.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/bedrock_runtime.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/bedrock_scan.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/tests/bedrock_live.rs
+    - tools/oracle/cases/secret-managers/bedrock/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L190-L194
+    why: The bearer token, the call's api_key or get_secret_str("AWS_BEARER_TOKEN_BEDROCK"), with an empty one dropped.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L732-L785
+    why: The chat region, explicit, then the model ARN, then AWS_REGION_NAME and AWS_REGION through get_secret, both read when the call names no region.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L845-L872
+    why: The non-LLM region the guardrail uses, where AWS_REGION overrides AWS_REGION_NAME and us-west-2 is the default.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L1471-L1500
+    why: AWS_BEDROCK_RUNTIME_ENDPOINT is read through get_secret before api_base is checked.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L364-L395
+    why: get_credentials' os.getenv fallbacks, the AWS names this task leaves on the environment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/chat/converse_handler.py#L322-L345
+    why: The chat order, region, then the bearer, then the runtime endpoint.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/chat/chat_completions/transformation.py#L290-L320
+    why: The chat_completions route the HTTP case uses, whose bearer and runtime endpoint come from the same base reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/bedrock_guardrails.py#L758-L833
+    why: The guardrail's non-LLM region, runtime endpoint and bearer reads per request.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/bedrock_guardrails.py#L955-L962
+    why: The bearer is read from the request's api_key before the region, once per scan.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L316-L395
+    why: get_secret's manager branch, the hosted_keys allowlist and the access_mode gate, and the bool conversion LiteLLM's str checks then drop.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/hashicorp_secret_manager.py#L96-L125
+    why: The Vault manager's premium_user gate, which the HTTP case's native_feature_eligibility satisfies.
+dod:
+  - text: betterlite-bedrock has one async reader for the four names over LiveSecrets that reads only the names it is asked for, in the given order, and drops a Bool answer.
+    proof: [reader-tests]
+  - text: A Bedrock runtime chat reads the four names through B10493's credentials stage per call, only where LiteLLM's chain reaches the bearer and the region, and prepare and execute use those values instead of the startup section copy.
+    proof: [chat-tests, provider-regression, oracle]
+  - text: The Bedrock guardrail reads the four names per scan through ClassPorts.secrets, and its build no longer copies them from the environment.
+    proof: [guardrail-tests, guardrail-regression]
+  - text: Callers that never run the stage (the Python binding, the wizard, Mantle and Nova) keep the startup values, and the new Deployment field breaks no other dispatch.
+    proof: [chat-tests, provider-regression, server-regression]
+checks:
+  optional: [mutants]
+  commands:
+    - id: reader-tests
+      why: the reader is missing, reads a name it was not asked for, reads out of order, or keeps a Bool answer
+      run: cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/^aws_endpoints::live_reads::/)'
+    - id: chat-tests
+      why: the Bedrock chat still reads the startup section copy, reads the bearer or region past LiteLLM's chain, or loses the values between prepare and execute
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^bedrock_dispatch::tests::live_environment::/)'
+    - id: provider-regression
+      why: the call view or the Deployment field changed what another Bedrock route or provider dispatch prepares
+      run: >-
+        grep -q 'aws_environment: Option<AwsEnvironment>' crates/betterlite-provider/src/prepared/deployment.rs
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^bedrock_dispatch::/) | test(/^bedrock_dispatch_contract::/) | test(/^provider::/) | test(/^prepared::/) | test(/^operation::/)'
+    - id: server-regression
+      why: the Deployment field broke the server's chat, completions or embeddings calls
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/)'
+    - id: guardrail-tests
+      why: the Bedrock guardrail still copies the four names at build, or reads the bearer or region past LiteLLM's chain
+      run: >-
+        ! grep -q 'lookup("AWS_BEARER_TOKEN_BEDROCK")' crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/bedrock.rs
+        && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::builtin_kinds::tests::bedrock_live::/)'
+    - id: guardrail-regression
+      why: the per-scan read broke the Bedrock or Lakera guardrail hooks
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::builtin_kinds::/)'
+oracle_cases:
+  - tools/oracle/cases/secret-managers/bedrock/vault-held-bearer-token.yaml
+  - tools/oracle/cases/chat/bedrock_provider-dispatch-http.yaml
+deviations: []
+out_of_scope:
+  - "LiveSecrets, live_with_reader and RecordingReader: B10470. The credentials stage and Provider::prepare_call: B10493. AnthropicRuntime.secrets and the Claude platform's ANTHROPIC_AWS_* and workspace reads: B10495. ClassPorts.secrets and the async guardrail build: B10474. The guardrail runtime's catalog store: B10427."
+  - "AwsSettings.region_name mixes litellm_params aws_region_name with get_credentials' os.getenv AWS_REGION_NAME (sections/bedrock_settings.rs L97-L98), so a chat whose process environment sets AWS_REGION_NAME keeps that value and asks the manager for no region; splitting the two belongs to the bedrock_settings section: unowned."
+  - "Bedrock Mantle's BEDROCK_MANTLE_REGION, BEDROCK_MANTLE_API_BASE, BEDROCK_MANTLE_API_KEY and its AWS_REGION_NAME, AWS_REGION and AWS_BEARER_TOKEN_BEDROCK chain (bedrock_mantle/common_utils.py L38-L62), and amazon_nova's AMAZON_NOVA_API_BASE and AMAZON_NOVA_API_KEY (amazon_nova/chat/transformation.py L58-L61): B10516."
+  - "The other betterlite-bedrock features that take the section copy: embeddings (embed/embedding.py L91-L96, no server route), image generation and edit, rerank, files, batches, vector stores, count_tokens (B10516), realtime, passthrough (betterlite-bedrock passthrough/sdk_call.rs L73-L84), responses (responses/transformation.py L85, L205), AgentCore search's AGENTCORE_* names, Sagemaker (sagemaker/chat/handler.py L33-L38) and init_bedrock_client (bedrock/common_utils.py L569-L618): no server route or router path reaches the others (B10516's out_of_scope), and init_bedrock_client has no caller at the pin."
+  - "Polly's region (aws_polly/text_to_speech/transformation.py L97-L139 through the non-LLM reader; betterlite-core api/speech_providers/operations/polly.rs L67-L68): it lives in betterlite-core, which betterlite-bedrock depends on, under the audio routes B10429 rewrites: B10509, through the same secret_if_text reader."
+  - "AWS_ROLE_ARN, AWS_WEB_IDENTITY_TOKEN_FILE, the STS region and the SigV4 credential names: os.getenv in LiteLLM (base_aws_llm.py L364-L395, L818-L828, L938-L939), so they stay environment reads."
+pitfalls:
+  - "get_runtime_endpoint reads AWS_BEDROCK_RUNTIME_ENDPOINT before it looks at api_base, so the stage reads it on every Runtime call, a deployment with api_base included."
+  - "LiteLLM's region checks are `isinstance(..., str)`, so AWS_REGION held as \"true\" is unset, but an empty AWS_REGION_NAME is a str and fails region validation; keep the empty text and drop only the Bool."
+  - "The guardrail's region is the non-LLM one, where AWS_REGION wins over AWS_REGION_NAME; non_llm_region_name already orders them, so hand it both values and do not pick one in the reader."
+  - "Deployment derives Debug and now carries a per-call bearer; keep it a SecretString so Debug prints it redacted, and never put it into deployment.api_key, which the Claude platform reads as its own key."
+  - "deployment.bedrock() borrows the whole Deployment, so clone the LiveSecrets and choose the reads before the await, then write aws_environment."
+  - "gateway.rs is at 294 lines and bedrock_dispatch.rs at 276; the override and the mod line must leave both under 300."
+  - "LiteLLM's Vault manager and betterlite's both cache a read body for a day, so the HTTP case sees one KV read; hosted_keys lists only AWS_BEARER_TOKEN_BEDROCK, so AWS_REGION_NAME and the endpoint come from the environment on both sides."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -45,7 +45,9 @@ description: >-
   params, as B10196 does for GenericOutcome::Json; an AsyncAnswer::Stream becomes MessagesOutcome::Stream over a
   SharedSource of its chunks with the stream's hidden_params. A RouterError becomes `MessagesCallError::Call` with
   the class's status, message, type, param, code and headers (betterlite-error's ErrorClass metadata), and
-  `cooldown` from B10405's `no_deployment.cooldown_time`.
+  `cooldown` from B10405's `no_deployment.cooldown_time`, and `provider_headers` from B10457's `response_headers`, so
+  handle_llm_api_exception answers the provider's llm_provider- and x-ratelimit- headers as LiteLLM does; the
+  existing chat upstream-401, upstream-422, upstream-429 and upstream-500 cases prove it.
 
 
   Answers. A Message answers the body as JSON with success_headers built from the hidden params instead of the one
@@ -178,6 +180,10 @@ checks:
 oracle_cases:
 - tools/oracle/cases/routing/router-chat/retry-same-deployment.yaml
 - tools/oracle/cases/routing/router-chat/fallback-to-backup.yaml
+- tools/oracle/cases/chat/upstream-401.yaml
+- tools/oracle/cases/chat/upstream-422.yaml
+- tools/oracle/cases/chat/upstream-429.yaml
+- tools/oracle/cases/chat/upstream-500.yaml
 - tools/oracle/cases/routing/router-cooldowns/auth-failure-cools-the-deployment.yaml
 - tools/oracle/cases/routing/router-cooldowns/disabled-cooldowns-keep-calling.yaml
 - tools/oracle/cases/http/router-budgets/provider-budget-crossed.yaml
@@ -189,7 +195,7 @@ deviations: []
 out_of_scope:
 - "The router's target, the per-attempt logging and the one RouterCalls instance: B9946. The cooldown read and the no-deployment facts: B10405. The budget filter: B10417. Scoped weights in the router's simple shuffle: B10425."
 - "Completions and embeddings on the router: B10419. Images: B10420. Audio: B10429. Responses create: B10421. Responses reads by id and moderations: B10430. Realtime, realtime secrets and token counting, and deleting routing::simple_shuffle: B10422."
-- "route_request's acompletion batch branch (a comma-separated model to abatch_completion or abatch_completion_fastest_response, route_llm_request.py L499-L510) and the user_config branch: no task owns them; MessagesCallSteps answers them as B9800 does today."
+- "route_request's acompletion batch branch (a comma-separated model to abatch_completion or abatch_completion_fastest_response, route_llm_request.py L499-L510): B10432, through the router's batch calls. The user_config branch: B10433. Until they land, MessagesCallSteps answers both as B9800 does today."
 - "The CLI user_model on the direct branch: B10320."
 pitfalls:
 - 'Build the router routing and the logging handle per request; the RouterCalls inside is the one instance from B9946''s slot, so counters and the scheduler stay shared.'
