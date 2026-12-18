@@ -53,6 +53,7 @@ fn healthy(input: &Input) -> Result<Value, Failure> {
     };
     let settings = Settings {
         model_list_healthy_only: arguments.model_list_healthy_only,
+        use_team_public_model_name: true,
     };
     let router = matches!(
         arguments.router,
