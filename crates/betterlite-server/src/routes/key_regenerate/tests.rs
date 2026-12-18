@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
@@ -7,13 +8,31 @@ use axum::extract::Extension;
 use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_context_sources::router_settings::MAX_ROUTER_SETTINGS_BYTES;
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_postgres_fixture::connection::PostgresFixture;
+use betterlite_postgres_fixture::pinned_schema;
 use betterlite_server_base::auth_context::AuthContext;
+use clap::Parser;
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
+use crate::app::spend::cli_writer_store;
 use crate::routes::tests::state_for;
+use crate::state::ServerState;
+use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
+
+const SEED_DUE_KEY_SQL: &str = r#"INSERT INTO "LiteLLM_VerificationToken" ("token", "models", "auto_rotate", "rotation_interval", "rotation_count", "key_rotation_at") VALUES ('hash-due', ARRAY[]::TEXT[], true, '30d', 0, NULL)"#;
+const AUDIT_ROWS_SQL: &str = r#"SELECT "action", "object_id" FROM "LiteLLM_AuditLog""#;
+
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
 
 #[tokio::test]
 async fn regenerate_route_evicts_through_the_slot_invalidation() {
@@ -65,4 +84,59 @@ async fn oversized_router_settings_are_rejected_before_decode() {
         text.contains("router settings exceed one MiB"),
         "got {text}"
     );
+}
+
+#[test]
+fn rotated_events_read_the_shared_audit_sink() {
+    let state = state_for(&shared_config());
+    let collabs = super::wiring::collaborators(&state, None);
+    let parts = AuditSinkSlot::parts(&state);
+    assert!(Arc::ptr_eq(&collabs.events.audit.settings, &parts.settings));
+    assert!(Arc::ptr_eq(
+        &collabs.events.audit.scheduler,
+        &parts.scheduler
+    ));
+}
+
+async fn database_state() -> (PostgresFixture, Arc<ServerState>, Arc<PostgresStore>) {
+    let url = Environment::parse_from(["key-regenerate-tests"])
+        .url
+        .map(SecretString::from);
+    let statements = pinned_schema::statements().await.unwrap();
+    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
+        .resolve()
+        .await
+        .unwrap();
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!(
+        "general_settings:\n  master_key: secret-master-key\n  database_url: {}\nmodel_list:\n  - model_name: seeded-model\n    litellm_params: {{model: openai/seeded-model-upstream}}\nlitellm_settings:\n  store_audit_logs: true\n",
+        fixture.options.url.expose_secret()
+    ))
+    .unwrap();
+    let state = state_for(&config);
+    let store = cli_writer_store(&state).expect("the writer store builds");
+    (fixture, state, store)
+}
+
+#[tokio::test]
+async fn scheduled_rotation_schedules_one_rotated_audit() {
+    let (fixture, state, store) = database_state().await;
+    let tasks = TaskTracker::new();
+    let _parts = AuditSinkSlot::parts_with_tracker(&state, &tasks);
+    assert!(Slot::install(&state).await.is_some(), "the slot installs");
+    let client = store.session().await.unwrap();
+    client.batch_execute(SEED_DUE_KEY_SQL).await.unwrap();
+    drop(client);
+    super::scheduler::rotation_once(state, Arc::clone(&store), tasks.clone()).await;
+    tasks.close();
+    tasks.wait().await;
+    let reader = store.session().await.unwrap();
+    let rows = reader.query(AUDIT_ROWS_SQL, &[]).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get::<_, String>(0), "rotated");
+    assert_eq!(rows[0].get::<_, String>(1), "hash-due");
+    drop(reader);
+    fixture.close_async().await.unwrap();
 }

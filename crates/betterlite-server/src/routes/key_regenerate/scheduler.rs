@@ -25,7 +25,6 @@ use jiff::tz::TimeZoneDatabase;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use super::events::RotatedSink;
 use super::run;
 use super::wiring::{self, Collaborators};
 use crate::state::ServerState;
@@ -60,9 +59,13 @@ pub(super) fn install(collabs: &Collaborators) {
     }
 }
 
-// One rotation cycle: the due keys, their regenerations and the hook, over the production store.
+// One rotation cycle: the due keys and their regenerations, over the production store.
 #[cfg_attr(test, mutants::skip)]
-async fn rotation_once(server: Arc<ServerState>, store: Arc<PostgresStore>, tasks: TaskTracker) {
+pub(super) async fn rotation_once(
+    server: Arc<ServerState>,
+    store: Arc<PostgresStore>,
+    tasks: TaskTracker,
+) {
     let job_settings = server.key_rotation.settings.clone();
     let reset = server.config.sections.budget_reset.clone();
     let database = TimeZoneDatabase::from_env();
@@ -76,7 +79,6 @@ async fn rotation_once(server: Arc<ServerState>, store: Arc<PostgresStore>, task
         store: Arc::clone(&store),
         tasks,
     };
-    let hook = RotatedSink;
     let clock = SystemRotationClock;
     let manager = KeyRotationManager {
         due_keys: &due,
@@ -84,7 +86,6 @@ async fn rotation_once(server: Arc<ServerState>, store: Arc<PostgresStore>, task
         schedule: &due,
         lock,
         regenerator: &regenerator,
-        hook: &hook,
         clock: &clock,
         settings: &job_settings,
         reset: &reset,

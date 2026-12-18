@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
-use axum::extract::State;
+use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
@@ -10,10 +10,12 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
 use serde::Serialize;
+use tokio_util::task::TaskTracker;
 
-use super::deps::KeyDeleteState;
+use super::deps::{DeletedHookValues, KeyDeleteState};
 use super::failure::{DeleteFailure, error_response};
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::{AuthenticationFailure, authentication_error};
@@ -25,6 +27,7 @@ use crate::management_effects::wrapper::{
 };
 use crate::management_payload::otel_span::ManagementSpanDeps;
 use crate::proxy_request_contracts::key::KeyRequest;
+use crate::routes::key_update::events::KeyEventDispatch;
 use crate::state::auth_key_lookup::SharedCacheEviction;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 
@@ -34,6 +37,9 @@ use betterlite_server_management::key_delete::postgres::{
     AuthStoreInvalidation, PostgresKeyDelete, PostgresKeyGroups,
 };
 use betterlite_server_management::key_delete::service::KeyDeleteService;
+use betterlite_server_management::ui_session_cleanup::ports::{
+    DeletedKeyHook as _, DeletedKeyHookCall,
+};
 
 const KEY_DELETE_PATH: &str = "/key/delete";
 const FUNCTION_NAME: &str = "delete_key_fn";
@@ -65,11 +71,16 @@ struct Incoming {
     headers: HeaderMap,
     source_key: Option<UserAPIKeyAuth>,
     request: KeyRequest,
+    tasks: TaskTracker,
 }
 
 #[cfg_attr(test, mutants::skip)]
-async fn delete(State(state): State<Arc<KeyDeleteState>>, request: Request<Body>) -> Response {
-    let incoming = match read_request(request).await {
+async fn delete(
+    State(state): State<Arc<KeyDeleteState>>,
+    Extension(tasks): Extension<TaskTracker>,
+    request: Request<Body>,
+) -> Response {
+    let incoming = match read_request(request, tasks).await {
         Ok(incoming) => incoming,
         Err(response) => return *response,
     };
@@ -97,7 +108,10 @@ async fn delete(State(state): State<Arc<KeyDeleteState>>, request: Request<Body>
 }
 
 #[cfg_attr(test, mutants::skip)]
-async fn read_request(request: Request<Body>) -> Result<Incoming, Box<Response>> {
+async fn read_request(
+    request: Request<Body>,
+    tasks: TaskTracker,
+) -> Result<Incoming, Box<Response>> {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
     let headers = request.headers().clone();
@@ -125,6 +139,7 @@ async fn read_request(request: Request<Body>) -> Result<Incoming, Box<Response>>
         headers,
         source_key: auth_context.principal.source_key.0,
         request: validated,
+        tasks,
     })
 }
 
@@ -150,7 +165,7 @@ async fn invoke(
     };
     let deps = management_deps(&state.cache, auth, &body_settings, &limits);
     let handler = async move {
-        run_delete(state, &incoming.request, caller, changed_by)
+        run_delete(state, incoming, caller, changed_by)
             .await
             .map_err(|error| {
                 let failure = DeleteFailure::from_key_delete(&error, &state.notices);
@@ -210,7 +225,7 @@ fn unprocessable(message: &str) -> Response {
 #[cfg_attr(test, mutants::skip)]
 async fn run_delete(
     state: &KeyDeleteState,
-    request: &KeyRequest,
+    incoming: &Incoming,
     caller: &DeleteCaller,
     changed_by: Option<&str>,
 ) -> Result<DeleteKeysBody, KeyDeleteError> {
@@ -220,11 +235,8 @@ async fn run_delete(
     let Some(shared) = state.invalidation.as_deref() else {
         return Err(KeyDeleteError::NoDatabase);
     };
-    let clock = SystemArchiveClock;
-    let tables = PostgresKeyDelete {
-        store,
-        clock: &clock,
-    };
+    let clock = &SystemArchiveClock;
+    let tables = PostgresKeyDelete { store, clock };
     let invalidation = AuthStoreInvalidation {
         invalidation: shared,
     };
@@ -239,8 +251,42 @@ async fn run_delete(
         invalidation: &invalidation,
         groups: &groups,
     };
+    let request = &incoming.request;
     let outcome = service.delete(request, caller, changed_by).await?;
+    let values = DeletedHookValues {
+        request: incoming.request.clone(),
+        rows: outcome.rows,
+        response: outcome.response,
+        caller: caller.clone(),
+        changed_by: changed_by.map(str::to_owned),
+    };
+    schedule_deleted_hook(&incoming.tasks, Arc::clone(&state.events), values);
     Ok(DeleteKeysBody {
         deleted_keys: outcome.echo,
     })
+}
+
+pub(super) fn schedule_deleted_hook(
+    tasks: &TaskTracker,
+    dispatch: Arc<KeyEventDispatch>,
+    values: DeletedHookValues,
+) {
+    tasks.spawn(async move {
+        let Ok(response) =
+            serde_json::to_value(&values.response).and_then(serde_json::from_value::<JsonData>)
+        else {
+            tracing::warn!("deleted key event dispatch failed");
+            return;
+        };
+        let call = DeletedKeyHookCall {
+            request: &values.request,
+            rows: &values.rows,
+            response: &response,
+            caller: &values.caller,
+            litellm_changed_by: values.changed_by.as_deref(),
+        };
+        if let Err(error) = dispatch.deleted(call).await {
+            tracing::warn!(error = %error, "deleted key event dispatch failed");
+        }
+    });
 }
