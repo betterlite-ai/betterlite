@@ -1,0 +1,13 @@
+id: B10489
+milestone: M8 platform
+title: The server builds the llm_v2 and JEV classifiers over the gateway router, with JEV's decisions client and response log
+status: todo
+depends_on: [B10455, B10488, B10474, B10428, B8634, B021]
+file: tasks/B10489-llm-v2-and-jev-in-production.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

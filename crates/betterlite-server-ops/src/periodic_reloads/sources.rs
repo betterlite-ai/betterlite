@@ -1,17 +1,21 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use betterlite_config::sections::catalog_source;
 use betterlite_core::api::anthropic_beta_config::BetaConfigLoader;
 use betterlite_core::api::anthropic_beta_config::matrix::BetaMatrix;
 use betterlite_db::gateway_request_tracking::GatewayRequestClock;
-use betterlite_models::catalog::CatalogError;
+use betterlite_models::catalog::{BundledCatalog, CatalogError};
 use betterlite_models::fetch_policy::client::CatalogClient;
 use betterlite_models::fetch_policy::retry::CatalogSleeper;
 use betterlite_models::fetch_policy::retry::JitterSource;
 use betterlite_models::reload::CatalogService;
 use betterlite_models::reload::FetchLimits;
+use betterlite_models::reload::NoRuntimeRegistrations;
 use betterlite_models::reload::ReloadOutcome;
+use betterlite_models::source::{CatalogSource, CatalogStore};
+use chrono::Utc;
 
 pub type CostMapFuture<'call> = Pin<Box<dyn Future<Output = ReloadOutcome> + Send + 'call>>;
 pub type BetaMatrixFuture<'call> = Pin<Box<dyn Future<Output = Arc<BetaMatrix>> + Send + 'call>>;
@@ -73,4 +77,16 @@ where
                 .await
         })
     }
+}
+
+// the one cost map service a pod reloads into, built the same way above and below the betterlite crate
+#[must_use]
+pub fn catalog_service(settings: &catalog_source::Settings) -> Arc<CatalogService> {
+    Arc::new(CatalogService {
+        source: CatalogSource::from_settings(settings.local, &settings.url),
+        bundled: Mutex::new(BundledCatalog::default()),
+        clock: Arc::new(Utc::now),
+        registrations: Arc::new(NoRuntimeRegistrations),
+        current: CatalogStore::default(),
+    })
 }

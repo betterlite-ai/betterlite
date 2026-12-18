@@ -1,8 +1,8 @@
 id: B9946
 milestone: R2 bug fixes
-title: The chat, completions and embeddings routes pick deployments from the proxy router
+title: The router's completion target runs the deployment the router picked through the gateway's chat call, on the request's logging state
 status: todo
-depends_on: [B8610, B8611, B9947]
+depends_on: [B10463, B8630, B8631, B10353, B10435, B8611, B9947, B10457]
 file: tasks/B9946-routes-pick-from-router.yaml
 covers: []
 parent: null

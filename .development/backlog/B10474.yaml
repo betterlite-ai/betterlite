@@ -1,0 +1,13 @@
+id: B10474
+milestone: M8 platform
+title: Guardrail initializers read their get_secret names through LiveSecrets, and the guardrails' own secret port goes
+status: todo
+depends_on: [B10470, B8613, B10305, B10307, B10308, B8668]
+file: tasks/B10474-guardrails-read-live-secrets.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

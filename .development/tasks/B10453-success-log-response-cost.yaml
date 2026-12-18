@@ -1,0 +1,172 @@
+id: B10453
+title: The success helper's full-reply step records the response cost, the provider headers and the metadata's hidden params through a SuccessCost port
+description: >-
+  LiteLLM's success helper (_success_handler_helper_fn, litellm_logging.py L2497-L2577) runs
+  _process_hidden_params_and_response_cost (L2395-L2438) on a recognized full reply before it builds the standard
+  logging payload. That step surfaces the provider's response headers into model_call_details["response_headers"]
+  when none are there (_surface_response_headers_from_result L2361-L2368, get_provider_response_headers_from_hidden_params
+  core_helpers.py L793-L799), copies the result's `_hidden_params` into litellm_params.metadata.hidden_params, and
+  sets model_call_details["response_cost"]: 0.0 on a cache hit; else the hidden params' response_cost whenever the key
+  is there, null included, with _record_zero_cost_diagnostic; else the cost already set when it is not null and not
+  0 (a pass-through handler's); else _response_cost_calculator(result). The StandardLoggingPayload's response_cost,
+  the spend callback, the budgets and every logger read that value.
+
+
+  B250 ported the helper without this step: its oracle adapter patches these functions out
+  (tools/oracle/helpers/logging_success.py `_probe_patches`), and betterlite-logging's prepare
+  (logging_success/prepare.rs) builds the payload with nothing in model_call_details["response_cost"], so every
+  success log carries a cost of 0 and no cost_breakdown. This task builds the full-reply step in betterlite-logging
+  behind a port. B10469 implements the port with the production recorder, wires it into the server and adds the
+  stream branches. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  The port. betterlite-logging can't name betterlite-core, where CostRecorder lives, so the calculator comes through
+  `SuccessCost` in logging_success/ports.rs: `async fn response_cost(&self, state: &mut LoggingState, result:
+  &SuccessResult) -> Option<Decimal>`, LiteLLM's _response_cost_calculator(result) on the call's own log, and `fn
+  hidden_cost(&self, state: &mut LoggingState, result: &SuccessResult, cost: Decimal)`, its zero cost diagnostic for a
+  cost the result carried. SuccessHandler, OwnedSuccessHandler (owned.rs), SuccessInputs
+  (logging_service_events/wiring.rs) and LoggingLifecycleConfig (payload/lifecycle.rs) gain `cost: Option<Arc<dyn
+  SuccessCost>>`. None is a handler built without a cost service: the step still writes 0.0 on a cache hit and a
+  hidden cost, and where it would call the calculator it keeps what the log holds and seeds null only when the key is
+  absent, so a handler without a port logs what it logs today. Every builder passes None in this task: the server's
+  logging start (server/logging_start.rs), until B10469 gives it the production port; the callback replayer
+  (routes/callback_replay/build.rs), whose replayed row carries its stored response_cost; betterlite-python's
+  realtime lifecycle (realtime_calls/wiring.rs), since it has no cost service; and the test supports and two oracle
+  helper fixtures in scope.
+
+
+  The step, in logging_success/response_cost.rs (declare it in logging_success.rs) with tests in
+  response_cost/tests.rs. prepare runs it in its first branch, before the payload build: headers, then the metadata's
+  hidden params, then the cost. Hidden params come only from a typed result (Chat, Embeddings): LiteLLM's getattr on
+  a dict result finds none, so SuccessResult::Other has no hidden params. The async success handler awaits the port.
+  The sync handler runs for sync SDK requests and for legacy sync callbacks after the async run; it polls the port
+  once with futures_util's now_or_never and keeps the stored cost when the poll is pending, a cost the step's own
+  nonzero rule keeps anyway. handler.rs is at 290 lines, so the code that splits begin into its two paths goes in
+  response_cost.rs too. Write the cost as a JSON number, the shape payload/compose/costs.rs parses.
+
+
+  Tests in response_cost/tests.rs over a recording SuccessCost, names starting `success_cost_`: a cache hit writes 0.0
+  and never calls the port; a hidden response_cost wins and runs hidden_cost; a hidden response_cost of null writes
+  null without the calculator; an existing 0.25 is kept; an existing 0 is priced again; a Chat result without the key
+  calls the port; an Other result carrying a `_hidden_params` key still calls the port; provider headers in
+  `_hidden_params.headers` land in response_headers unless one is there, and a non-string header value leaves it
+  unset; litellm_params.metadata.hidden_params is the result's hidden params, with the metadata created when it is
+  null; the sync path takes a ready answer and keeps the stored cost on a pending one; a None port seeds null and keeps
+  an existing cost.
+
+
+  Oracle. No route logs success through the wiring on main, so helper cases in tools/oracle/cases/helpers/success-cost/
+  compare LiteLLM's _success_handler_helper_fn on a non-streaming log, with `_build_standard_logging_payload` and
+  `_response_cost_calculator` stood in (the stand-in answers the case's configured cost), with betterlite's success
+  helper over a stand-in SuccessCost that answers the same. Each reports model_call_details' response_cost and
+  response_headers, litellm_params.metadata.hidden_params and how many times the calculator ran: cache-hit-zero,
+  hidden-cost-wins, hidden-null-cost, existing-cost-kept, zero-cost-recalculated, provider-headers,
+  metadata-hidden-params and dict-result-no-hidden-params.
+scope:
+  paths:
+  - crates/betterlite-logging/src/logging_success.rs
+  - crates/betterlite-logging/src/logging_success/response_cost.rs
+  - crates/betterlite-logging/src/logging_success/response_cost/**
+  - crates/betterlite-logging/src/logging_success/ports.rs
+  - crates/betterlite-logging/src/logging_success/owned.rs
+  - crates/betterlite-logging/src/logging_success/prepare.rs
+  - crates/betterlite-logging/src/logging_success/handler.rs
+  - crates/betterlite-logging/src/logging_success/tests/support.rs
+  - crates/betterlite-logging/src/logging_success/tests/delivery.rs
+  - crates/betterlite-logging/src/logging_service_events/wiring.rs
+  - crates/betterlite-logging/src/logging_service_events/tests/**
+  - crates/betterlite-logging/src/payload/lifecycle.rs
+  - crates/betterlite-logging/src/payload/tests.rs
+  - crates/betterlite-logging/src/cache_observer/logger/tests.rs
+  - crates/betterlite-logging/src/logging_interactions/tests.rs
+  - crates/betterlite-logging/src/logging_streams/tests/support.rs
+  - crates/betterlite-logging/src/passthrough_logging_state/tests/support.rs
+  - crates/betterlite-logging/src/passthrough_stream_logging/tests/support.rs
+  - crates/betterlite-core/src/api/passthrough_call/tests/success/support.rs
+  - crates/betterlite-core/src/caching/hit_callbacks/tests/support.rs
+  - crates/betterlite-core/src/caching/lookup/tests/support.rs
+  - crates/betterlite-core/src/api/realtime_session_logging/tests.rs
+  - crates/betterlite-server/src/server/logging_start.rs
+  - crates/betterlite-server/src/routes/callback_replay/build.rs
+  - crates/betterlite-server/src/passthrough_runtime/tests.rs
+  - crates/betterlite-server-ops/src/callback_replay/tests.rs
+  - crates/betterlite-sdk/src/router_passthrough/tests/support/fixtures.rs
+  - crates/betterlite-python/src/realtime_calls/wiring.rs
+  - tools/oracle/src/helpers/core_ops/b4305/fixtures/handlers.rs
+  - tools/oracle/src/helpers/logging/success/scenario.rs
+  - tools/oracle/cases/helpers/success-cost/**
+  - tools/oracle/fuzz/corpus/helper_case/success-cost-*
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2395-L2438
+  why: _process_hidden_params_and_response_cost, the full-reply step this task ports.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2361-L2368
+  why: _surface_response_headers_from_result.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2497-L2577
+  why: _success_handler_helper_fn, where the step runs and what gates it.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/core_helpers.py#L793-L799
+  why: get_provider_response_headers_from_hidden_params, the headers the step surfaces.
+dod:
+- text: >-
+    The success helper's full-reply step writes response_headers, the metadata's hidden params and the response cost
+    in LiteLLM's order of rules, through the SuccessCost port on both handler paths.
+  proof: [success-step-tests, oracle, helper-python, helper-case-corpus]
+- text: >-
+    Every builder of a success handler, a success input or a logging lifecycle compiles with its cost port, and the
+    logging, core, SDK, server, ops and Python tests that build one still pass.
+  proof: [regressions]
+checks:
+  optional: []
+  commands:
+  - id: success-step-tests
+    why: The step is missing, breaks LiteLLM's order of rules, or skips the header or metadata write.
+    run: cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_success::response_cost::tests::success_cost_/)'
+  - id: helper-python
+    why: The b10453 adapter is missing or fails the strict Python checks.
+    run: >-
+      test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/b10453.py tools/oracle/helpers/b10453)"
+      && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers
+      && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
+  - id: helper-case-corpus
+    why: No new b10453 seed reaches the shared helper case parser.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/success-cost-*")"
+      && grep -lE 'b10453"?:' tools/oracle/fuzz/corpus/helper_case/success-cost-*
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-logging --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+  - id: regressions
+    why: The new handler field broke a test that builds a success handler, a success input or a logging lifecycle.
+    run: >-
+      test -s crates/betterlite-logging/src/logging_success/response_cost.rs
+      && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_success::/) | test(/^logging_streams::/) | test(/^logging_interactions::/) | test(/^cache_observer::/) | test(/^passthrough_logging_state::/) | test(/^passthrough_stream_logging::/) | test(/^payload::/) | test(/^logging_service_events::/)'
+      && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^caching::/) | test(/^api::passthrough_call::/) | test(/^api::realtime_session_logging::/)'
+      && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_passthrough::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_runtime::/) | test(/^routes::callback_replay::/) | test(/^server::/)'
+      && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^callback_replay::/)'
+      && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^realtime_calls::/)'
+      && cargo run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-logging -- tools/oracle/cases/helpers/logging-success/*.yaml
+oracle_cases:
+- tools/oracle/cases/helpers/success-cost/cache-hit-zero.yaml
+- tools/oracle/cases/helpers/success-cost/hidden-cost-wins.yaml
+- tools/oracle/cases/helpers/success-cost/hidden-null-cost.yaml
+- tools/oracle/cases/helpers/success-cost/existing-cost-kept.yaml
+- tools/oracle/cases/helpers/success-cost/zero-cost-recalculated.yaml
+- tools/oracle/cases/helpers/success-cost/provider-headers.yaml
+- tools/oracle/cases/helpers/success-cost/metadata-hidden-params.yaml
+- tools/oracle/cases/helpers/success-cost/dict-result-no-hidden-params.yaml
+deviations: []
+out_of_scope:
+- "The production SuccessCost over CostRecorder, its three port adapters, the server wiring and the two stream branches with their metadata merge (L2806-L2813, L3321-L3351, L2370-L2393): B10469."
+- "The standard logging payload build and the rest of the success helper: B250 on main."
+- "A cost port for betterlite-python's realtime lifecycle: B10492, after B10469; this task passes None there."
+- "SuccessResult variants for image, audio, rerank and moderation results: no route logs those calls' success yet (B10434's notes); until one adds a variant they reach the step as Other, the way LiteLLM prices a dict."
+pitfalls:
+- "`\"response_cost\" in hidden_params` tests the key, so a hidden null is written as null and the calculator never runs; never hand a null hidden cost to the port, whose recorder needs a value."
+- "The kept-cost rule is `existing_cost is not None and existing_cost != 0`: a stored 0 from an earlier failed attempt is priced again, a stored 0.25 is kept."
+- "The step runs only when standard_logging_object is None, the log does not stream and the result is a recognized type or a dict or list; prepare_payload already holds that gate, so put the step inside it."
+- "The metadata write sets a missing metadata to {} and replaces a null one with {} before it sets hidden_params (L2406-L2411)."
+- "The step holds `&mut LoggingState` across the port's await, so take no lock around it; the async handler awaits it in place."
+- "OwnedSuccessHandler and LoggingLifecycleConfig are also edited by B10376 and B10324, and handler.rs by B10332; take each file as main has it when this task starts."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,149 @@
+id: B10440
+title: Key events write, rotate, rename and delete virtual keys in the selected secret manager when store_virtual_keys is on
+description: >-
+  With general_settings.key_management_settings.store_virtual_keys true, LiteLLM keeps every virtual key in the
+  secret manager it selected: the generated hook writes it under prefix_for_stored_virtual_keys plus the key alias
+  (or virtual-key-{token_id}), the rotated hook moves it to the new name with the new value, the updated hook renames
+  it when the alias changes, and the deleted hook deletes it with a 7-day recovery window
+  (key_management_event_hooks.py L86-L94, L171-L193, L118-L126, L245, L288-L438). Each runs only when
+  litellm.secret_manager_client is a BaseSecretManager. At the pin those are HashicorpSecretManager,
+  AWSSecretsManagerV2, CyberArkSecretManager and a custom manager; a team's metadata.secret_manager_settings is passed as optional_params
+  (L440-L484). betterlite has all of it but the manager: B898's SecretSink (betterlite-server-management
+  key_event_sinks/secrets.rs) stores, rotates, renames and deletes over any `BaseSecretManager` whose Params convert
+  from TeamSecretSettings, and B10391's KeyEventDispatch (betterlite-server routes/key_update/events.rs), the one
+  dispatch every key route uses after B10391 and B10439, builds it with `manager: None` over NoSecretManager and `teams: None`. The
+  selected manager never reaches the server: config_boot (crates/betterlite/src/config_boot/secret_manager.rs) builds
+  the Vault, CyberArk and AWS managers, then stores them in ManagerState's SecretManagerClient as read-only trait
+  objects. This task carries a write handle beside the read client and lets the dispatch use it.
+
+
+  The writer. In betterlite-secret-managers add `secret_contracts/stored_keys.rs` (declared `pub mod stored_keys;` in
+  secret_contracts.rs) with an object-safe `StoredKeyWriter: Send + Sync` trait whose four methods mirror
+  BaseSecretManager's async read, write, delete and rotate over one fixed params type, a JSON map
+  (`serde_json::Map<String, serde_json::Value>`), and one closed error enum in stored_keys/error.rs. Implement it for
+  `HashicorpSecretManager<T>` and `CyberArkSecretManager<T>` there by deserializing the map into VaultSecretParams or ()
+  and calling their BaseSecretManager methods, and for the AWS Secrets Manager client in betterlite-bedrock
+  (credentials/chain/secret_manager/stored_keys.rs, declared in secret_manager.rs) on a newtype over the
+  `Arc<AwsSecretsManager<AwsCredentialChain, AwsHttpTransport>>` that `secret_manager_client` returns, deserializing into
+  AwsOptionalParams and going through AwsSecretClient. The AWS error is generic over the chain, so its variant carries
+  the source the way secret_read_dispatch's AwsSecretsManagerError::Transport carries an io::Error; no Box<dyn Error>,
+  no String. ManagerState (secret_lookup/manager.rs) gains `writer: Option<Arc<dyn StoredKeyWriter>>`.
+  select_secret_manager fills it from the same Arc it puts in the client for hashicorp_vault, cyberark and
+  aws_secret_manager, and leaves None for azure_key_vault, google_kms, aws_kms, google_secret_manager, custom (B10462
+  gives the Python custom manager its writer) and the unselected state. Every ManagerState literal adds `writer: None`. Vault
+  and CyberArk reloads already go through select_secret_manager and the cell swap, so the writer follows them.
+
+
+  The sink. In betterlite-server-management key_event_sinks/stored_manager.rs (declared in key_event_sinks.rs) write
+  `StoredKeyManager { writer: Arc<dyn StoredKeyWriter> }` implementing BaseSecretManager with `Params =
+  StoredKeyParams`, a newtype over the JSON map with `TryFrom<TeamSecretSettings>` (each JsonData value to a JSON value),
+  so SecretSink takes it unchanged. In KeyEventDispatch add `secrets: Arc<SecretLookup>` (`Arc::clone(&state.shared.secrets)`,
+  which B8610 adds) and `teams: TeamLookup` (built from the writer store as key_update's UpdateState builds it), and in
+  the one dispatch method read the manager cell once per event: a writer present builds `SecretSink { manager:
+  Some(&StoredKeyManager), teams: Some(&teams) }`, none builds it with `manager: None`. Delete NoSecretManager. The
+  cell is read per event because the config load, the Vault and CyberArk reloads and the config overrides replace it.
+
+
+  Tests. stored_keys/tests.rs in betterlite-secret-managers (names `stored_`): the Vault writer writes, reads back,
+  rotates and deletes through a recording VaultTransport with team params {"namespace": ...} reaching the request, and
+  the CyberArk writer the same over a recording Conjur transport. betterlite-bedrock
+  secret_manager/stored_keys/tests.rs (`stored_keys_`): the AWS writer sends CreateSecret, GetSecretValue and DeleteSecret through the existing AWS test
+  transport and maps a transport failure to the AWS variant. crates/betterlite config_boot/secret_manager/tests.rs
+  (`writer_`): a writer for each of the three systems, none for the others. key_event_sinks/tests/stored_manager.rs
+  (`stored_manager_`): team settings convert to the writer's map and a non-object value fails as Params.
+  routes/key_update/events/tests.rs (`stored_`), over a SecretLookup whose cell holds a recording writer: a generated
+  event with store_virtual_keys true writes "litellm/<alias>", and "litellm/virtual-key-<token id>" without an alias;
+  store_virtual_keys false writes nothing; a rotated event rotates to the new name; an updated alias renames; a
+  deleted event deletes each row with an alias; swapping the cell's ManagerState between two events sends the second
+  to the new writer; a team whose metadata holds secret_manager_settings passes them to the writer. No HTTP case: the
+  write runs after the response on the tracker, the answer does not change, and a booted-proxy capture of a request
+  sent after the response would race.
+scope:
+  paths:
+    - crates/betterlite-secret-managers/src/secret_contracts.rs
+    - crates/betterlite-secret-managers/src/secret_contracts/stored_keys.rs
+    - crates/betterlite-secret-managers/src/secret_contracts/stored_keys/**
+    - crates/betterlite-secret-managers/src/secret_lookup/manager.rs
+    - crates/betterlite-secret-managers/src/secret_lookup/tests/support.rs
+    - crates/betterlite-bedrock/src/credentials/chain/secret_manager.rs
+    - crates/betterlite-bedrock/src/credentials/chain/secret_manager/**
+    - crates/betterlite-bedrock/src/bedrock_embedding_io/tests/fixture.rs
+    - crates/betterlite-bedrock/src/credentials/tests/support.rs
+    - crates/betterlite-bedrock/src/web_identity/tests/fixture.rs
+    - crates/betterlite-config/src/ptu_pricing/tests.rs
+    - crates/betterlite/src/config_boot/secret_manager.rs
+    - crates/betterlite/src/config_boot/secret_manager/**
+    - crates/betterlite/src/config_boot/raw_secret_manager/tests.rs
+    - crates/betterlite/src/config_boot/tests/support.rs
+    - crates/betterlite/src/background_jobs/adapters/tests/capture_rate.rs
+    - crates/betterlite/src/lifespan/router_boot/tests/startup.rs
+    - crates/betterlite/src/startup_checks/database_steps/tests/lifecycle_tests.rs
+    - tools/oracle/src/helpers/bedrock/credentials/fixtures.rs
+    - tools/oracle/src/helpers/bedrock/web_identity/ports.rs
+    - crates/betterlite-server-management/src/key_event_sinks.rs
+    - crates/betterlite-server-management/src/key_event_sinks/stored_manager.rs
+    - crates/betterlite-server-management/src/key_event_sinks/tests.rs
+    - crates/betterlite-server-management/src/key_event_sinks/tests/stored_manager.rs
+    - crates/betterlite-server/src/routes/key_update/events.rs
+    - crates/betterlite-server/src/routes/key_update/events/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/key_management_event_hooks.py#L288-L356
+    why: The store and rotate halves, gated on store_virtual_keys and an isinstance check, never on access_mode.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/key_management_event_hooks.py#L358-L438
+    why: The rename that reads before it moves, the prefix join and the delete that skips rows without an alias.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/key_management_event_hooks.py#L440-L484
+    why: The team's metadata.secret_manager_settings become the manager's optional_params.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7179-L7240
+    why: Which key_management_system installs which client; only Vault, AWS Secrets Manager, CyberArk and custom are BaseSecretManager.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/secret_managers/main.py#L19-L40
+    why: store_virtual_keys false, prefix_for_stored_virtual_keys "litellm/", tags and description defaults.
+dod:
+  - text: The Vault, CyberArk and AWS Secrets Manager clients implement one object-safe StoredKeyWriter, and select_secret_manager puts a writer in ManagerState for exactly those three systems.
+    proof: [writer-tests, selection-tests]
+  - text: KeyEventDispatch reads the manager cell per event and hands SecretSink a StoredKeyManager over the writer and the production team lookup, so generated, rotated, renamed and deleted keys reach the selected manager when store_virtual_keys is on.
+    proof: [dispatch-tests]
+  - text: The new ManagerState field and the removed NoSecretManager break no secret, bedrock, config boot or key route test.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: writer-tests
+      why: a manager has no writer, or a writer drops the team params or the AWS failure
+      run: >-
+        cargo nextest run --locked -p betterlite-secret-managers --no-tests=fail -E 'test(/^secret_contracts::stored_keys::tests::stored_/)'
+        && cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/^credentials::chain::secret_manager::stored_keys::tests::stored_keys_/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^key_event_sinks::tests::stored_manager::stored_manager_/)'
+    - id: selection-tests
+      why: select_secret_manager gives a writer to a system that is not a BaseSecretManager, or none to one that is
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^config_boot::secret_manager::tests::writer_/)'
+    - id: dispatch-tests
+      why: the dispatch still stores nothing, reads the cell once, or loses the team params
+      run: "! grep -q 'struct NoSecretManager' crates/betterlite-server/src/routes/key_update/events.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_update::events::tests::stored_/)'"
+    - id: regressions
+      why: the ManagerState field or the dispatch change broke secret lookup, bedrock credentials, config boot or the key routes
+      run: >-
+        grep -q 'writer: Option<Arc<dyn StoredKeyWriter>>' crates/betterlite-secret-managers/src/secret_lookup/manager.rs
+        && cargo nextest run --locked -p betterlite-secret-managers --no-tests=fail -E 'test(/^secret_lookup::/) | test(/^secret_contracts::/)'
+        && cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/^credentials::/) | test(/^web_identity::/) | test(/^bedrock_embedding_io::/)'
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^ptu_pricing::/)'
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^config_boot::/) | test(/^background_jobs::adapters::/) | test(/^lifespan::router_boot::/) | test(/^startup_checks::/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^key_event_sinks::/) | test(/^key_events::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_update::/) | test(/^routes::key_delete::/) | test(/^routes::key_regenerate::/) | test(/^routes::key_bulk_update::/) | test(/^routes::key_management::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The hooks' bodies, SecretSink and the team params lookup: B784 and B898. KeyEventDispatch and its routes: B10391 and B10439."
+  - "Shared.secrets, the one SecretLookup the server holds: B8610."
+  - "The Python custom manager's writer and the writer_ test's custom case: B10462, after B10461 loads the class. Here custom installs no writer."
+  - "The manager operations themselves (Vault, CyberArk, AWS write, delete and rotate): B4412 to B4421."
+pitfalls:
+  - "LiteLLM writes even when access_mode is read_only; access_mode gates get_secret reads only, so the writer must not check it."
+  - "Vault and CyberArk report failures inside their response (Error = Infallible), so only the AWS writer can fail; do not turn a Vault error status into a warning LiteLLM never logs."
+  - "SecretSink adds the prefix itself; a writer that prefixes again stores litellm/litellm/<alias>."
+  - "ReqwestExchange refuses send_blocking inside the runtime, so the writer uses only the async BaseSecretManager methods."
+  - "The bedrock client is built once in config_boot; share that Arc between the read client and the writer instead of building a second AWS client."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

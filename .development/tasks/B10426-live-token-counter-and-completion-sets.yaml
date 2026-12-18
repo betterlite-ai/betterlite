@@ -1,0 +1,174 @@
+id: B10426
+title: The token counter and the completion model sets read the live cost map
+description: >-
+  Two readers of LiteLLM's model_cost still keep the startup copy after B10410 to B10413. The token counter:
+  betterlite-tokenizer's `runtime_counter(config, client, catalog)` (count/runtime.rs L24) hands one
+  `Arc<ModelCatalog>` to the Selector (engine/selection.rs L54, read at L211), the Counter (count.rs L27, read at
+  L91 and L113) and ModelCapabilities (model_capabilities.rs L43, read at L68 and L91), and the runtimes build it once.
+  LiteLLM's token_counter reads litellm.model_cost and the anthropic_models and cohere_models sets on every call
+  (utils.py _select_tokenizer_helper, L2403-L2440), and a reload grows those sets (get_model_cost_map.py L564). The
+  completion model sets: completion_chat_bridge.rs keeps `static TEXT_COMPLETION_MODELS: LazyLock` over a fresh
+  bundled parse (L27-L28), a global the inject-dependencies rule forbids, and SdkSuggestModel
+  (betterlite-server-ops policy_catalog_routes/sdk.rs L76-L80) builds its own CompletionCatalog from another parse.
+  Both are LiteLLM's open_ai_text_completion_models and open_ai_chat_completion_models, one append-only global
+  (litellm/__init__.py L753-L760).
+
+
+  Token counter. Selector::new, Counter::new and ModelCapabilities::new take `Arc<CatalogStore>` in place of the
+  catalog, and each loads the snapshot once per select, count or capability query and lends `&snapshot.catalog` to the
+  free functions it calls (message_params, openai_tokenizer_encoding_name, find_info), which keep their signatures.
+  The Selector's engine caches (kinds, encodings, custom) stay across swaps: they key on tokenizer names, not on map
+  entries. `runtime_counter(config, client, model_cost: &Arc<CatalogStore>)` and its production callers pass the
+  server's store: routes/chat/streaming.rs ChatCalls::new (L71), routes/anthropic_messages/gateway/context.rs
+  GatewayPolyfill (L74), server/chat_setup/vertex_embedding.rs vertex_mesh (L149), and betterlite-provider
+  anthropic_dispatch/gateway/runtime.rs (L137) and self_hosted_dispatch/runtime.rs (L68), which keep the store after
+  B10413. utility_routes/local_count.rs builds a Selector and Counter per request over the executor's store.
+  betterlite-python's tokens/runtime.rs, a2a/setup.rs and completion/session.rs seed a store with
+  `CatalogSnapshot::bundled` (B10410). The 30 test supports and oracle helpers that build a Selector or Counter pass
+  `Arc::default()` where they passed an empty catalog and a store seeded the same way where they passed the bundled one.
+
+
+  Completion model sets. The `CatalogDerived<CompletionCatalog>` B10412 keeps in CompletionExecutor becomes one
+  `Arc` made where the executor's store is, so the completions route, ChatCalls' bridged executor, the chat bridge and
+  SdkSuggestModel read one append-only set. `chat_endpoint(deployment, text_models: &BTreeSet<String>)` and
+  `text_endpoint_model(deployment, text_models)` take the current text set in place of the static, which goes; their
+  callers are routes/chat/streaming.rs (L187 and L227), which pass the set ChatCalls' executor derives for the loaded
+  snapshot, and the bridge's tests. SdkSuggestModel::new takes the store and that derived Arc instead of parsing, and its two
+  callers pass them: `production_routes` (policy_catalog_routes.rs L102-L112) and B10406's `judge_sdk`
+  (betterlite-server app/inference/shadow_eval), which builds it from Shared.
+
+
+  Tests, each named `<reader>_follows_a_swapped_cost_map` and swapping the store with `store` between two calls:
+  betterlite-tokenizer count/tests.rs (a model the new map gives legacy message accounting counts with it),
+  engine/tests/selection_follows_litellm.rs (an anthropic model only the new map lists selects the Anthropic
+  tokenizer) and model_capabilities/tests.rs; betterlite-openai completion_chat_bridge/tests.rs (an untagged model the
+  new map lists as text-completion-openai routes to the text endpoint, and one it drops still does); betterlite-server-ops
+  policy_catalog_routes tests (the suggestion's chat model set grows with the swap).
+scope:
+  paths:
+    - crates/betterlite-tokenizer/src/engine/selection.rs
+    - crates/betterlite-tokenizer/src/count.rs
+    - crates/betterlite-tokenizer/src/count/runtime.rs
+    - crates/betterlite-tokenizer/src/count/runtime/tests.rs
+    - crates/betterlite-tokenizer/src/model_capabilities.rs
+    - crates/betterlite-tokenizer/src/model_capabilities/tests.rs
+    - crates/betterlite-tokenizer/src/count/tests.rs
+    - crates/betterlite-tokenizer/src/count/tests/**
+    - crates/betterlite-tokenizer/src/engine/tests.rs
+    - crates/betterlite-tokenizer/src/engine/tests/**
+    - crates/betterlite-tokenizer/src/reservation/tests/support.rs
+    - crates/betterlite-a2a/src/a2a_text/request_utils/tests/support.rs
+    - crates/betterlite-a2a/src/send/tests/support.rs
+    - crates/betterlite-a2a/src/streaming_iterator/tests/support.rs
+    - crates/betterlite-bedrock/src/agentcore_response/tests/counter.rs
+    - crates/betterlite-bedrock/src/pegasus/tests/counter.rs
+    - crates/betterlite-compression/src/compress/counting/tests.rs
+    - crates/betterlite-core/src/message_utilities/tests/support.rs
+    - crates/betterlite-core/src/api/summary_history/tests.rs
+    - crates/betterlite-openai/src/output_limits/tests.rs
+    - crates/betterlite-rate-limit/src/token_estimation/tests/precise_input_counter.rs
+    - crates/betterlite-router/src/semantic_embeddings/tests/support.rs
+    - crates/betterlite-router/src/semantic_embedding_inputs/tests/support.rs
+    - crates/betterlite-router/src/prompt_affinity/tests/support.rs
+    - crates/betterlite-router/src/io_token_reservations/tests/support.rs
+    - crates/betterlite-streaming/src/stream_usage_assembly/tests/support.rs
+    - crates/betterlite-vertex/src/cache_create/tests/support.rs
+    - crates/betterlite-vertex/src/gemini_call/tests/support.rs
+    - crates/betterlite-vertex/src/gemini_request/tests/support.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/runtime.rs
+    - crates/betterlite-provider/src/vertex_dispatch/tests/execution.rs
+    - crates/betterlite-python/src/tokens/runtime.rs
+    - crates/betterlite-python/src/a2a/setup.rs
+    - crates/betterlite-python/src/completion/session.rs
+    - crates/betterlite-python/src/completion/ports/tests.rs
+    - crates/betterlite-server/src/routes/chat/streaming.rs
+    - crates/betterlite-server/src/routes/chat/streaming/tests.rs
+    - crates/betterlite-server/src/routes/completions.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/context.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests.rs
+    - crates/betterlite-server/src/server/chat_setup/vertex_embedding.rs
+    - crates/betterlite-server/src/server/chat_setup/vertex_embedding/tests.rs
+    - crates/betterlite-server/src/server/chat_setup/tests.rs
+    - crates/betterlite-server/src/utility_routes/local_count.rs
+    - crates/betterlite-server/src/api/responses_routes/tests.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/tests/fixtures/support.rs
+    - crates/betterlite-server/src/routing/io_token_limits/tests.rs
+    - crates/betterlite-server/src/spend/estimates/tests/counter.rs
+    - crates/betterlite-openai/src/completion_chat_bridge.rs
+    - crates/betterlite-openai/src/completion_chat_bridge/tests.rs
+    - crates/betterlite-openai/src/openrouter_image/tests/edit.rs
+    - crates/betterlite-openai/src/openrouter_image/tests/generation.rs
+    - crates/betterlite-openai/src/text_completion_execution.rs
+    - crates/betterlite-openai/src/text_completion_execution/tests.rs
+    - crates/betterlite-server-ops/src/policy_catalog_routes.rs
+    - crates/betterlite-server-ops/src/policy_catalog_routes/sdk.rs
+    - crates/betterlite-server-ops/src/policy_catalog_routes/sdk/tests.rs
+    - crates/betterlite-server/src/app/inference/shadow_eval.rs
+    - crates/betterlite-server/src/app/inference/shadow_eval/**
+    - crates/betterlite-server-ops/src/policy_catalog_routes/tests.rs
+    - crates/betterlite-server-ops/src/policy_catalog_routes/tests/**
+    - tools/oracle/src/router_probes/prompt_affinity/counter.rs
+    - tools/oracle/src/helpers/tokenizer/token_count/fixture.rs
+    - tools/oracle/src/helpers/tokenizer/reservation_tokens/fixture.rs
+    - tools/oracle/src/helpers/router/b4381/selector.rs
+    - tools/oracle/src/helpers/router/b4310.rs
+    - tools/oracle/src/helpers/core_ops/messages_context_clear/real_counter.rs
+    - tools/oracle/src/helpers/core_ops/b5366/fixture.rs
+    - tools/oracle/src/helpers/core_ops/b3636/counter.rs
+    - tools/oracle/src/helpers/core_ops/summary_history/counter.rs
+    - tools/oracle/src/helpers/openai/output_limits.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2403-L2440
+    why: Tokenizer selection reads the anthropic and cohere model sets on every call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L556-L567
+    why: A swap replaces model_cost and grows the provider sets through add_known_models.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L753-L760
+    why: open_ai_text_completion_models and the other provider sets only ever add a key.
+dod:
+  - text: Selector, Counter and ModelCapabilities keep the store and read the snapshot current at each call, and runtime_counter's production callers pass the server's store.
+    proof: [tokenizer-follows-swaps, tokenizer-regression]
+  - text: The chat bridge, the completions executors and SdkSuggestModel read one append-only completion set derived from the live map, and the static and SdkSuggestModel's parse are gone.
+    proof: [completion-sets-follow-swaps, no-static-set, bridge-regression]
+checks:
+  optional: []
+  commands:
+    - id: tokenizer-follows-swaps
+      why: the counter, the selector or the capabilities keep their build-time catalog
+      run: cargo nextest run --locked -p betterlite-tokenizer --no-tests=fail -E 'test(/follows_a_swapped_cost_map$/)'
+    - id: completion-sets-follow-swaps
+      why: the bridge or the suggestion route reads a build-time set, or a swap drops a model
+      run: cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^completion_chat_bridge::.*follows_a_swapped_cost_map$/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^policy_catalog_routes::.*follows_a_swapped_cost_map$/)'
+    - id: no-static-set
+      why: the static text set or a private bundled parse is still there
+      run: >-
+        test -z "$(git grep -n -E 'LazyLock|BundledCatalog' -- crates/betterlite-openai/src/completion_chat_bridge.rs crates/betterlite-server-ops/src/policy_catalog_routes/sdk.rs)"
+        && test -z "$(git grep -n 'Arc<ModelCatalog>' -- crates/betterlite-tokenizer/src/count.rs crates/betterlite-tokenizer/src/count/runtime.rs crates/betterlite-tokenizer/src/engine/selection.rs crates/betterlite-tokenizer/src/model_capabilities.rs)"
+    - id: tokenizer-regression
+      why: the store argument broke the tokenizer's counting or a caller's tests
+      run: >-
+        grep -q 'CatalogStore' crates/betterlite-tokenizer/src/count/runtime.rs
+        && cargo nextest run --locked -p betterlite-tokenizer --no-tests=fail
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^utility_routes::/) | test(/^routes::chat::/) | test(/^routes::anthropic_messages::/) | test(/^server::chat_setup::/) | test(/^routing::io_token_limits::/) | test(/^spend::estimates::/) | test(/^api::responses_routes::/) | test(/^proxy_logging::v3_limiter::/)'
+        && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^semantic_embeddings::/) | test(/^semantic_embedding_inputs::/) | test(/^prompt_affinity::/) | test(/^io_token_reservations::/)'
+    - id: bridge-regression
+      why: the set argument broke the bridge, openrouter image or completion tests
+      run: >-
+        test -z "$(git grep -n 'TEXT_COMPLETION_MODELS' -- crates/betterlite-openai/src/completion_chat_bridge.rs)"
+        && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^completion_chat_bridge::/) | test(/^openrouter_image::/) | test(/^text_completion_execution::/) | test(/^output_limits::/)'
+        && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^policy_catalog_routes::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The store and CatalogDerived: B10410 and B10411. The CompletionExecutor's derived sets: B10412. The runtimes that call runtime_counter: B10413."
+  - "The private bundled copies outside the completion sets, the remaining holders and ClassPorts: B10427. The proxy router's registry: B10428."
+pitfalls:
+  - "Load the snapshot once per count and pass the catalog down; Counter::count calls message_params and the encoding lookup in one request, and two loads can pair two maps."
+  - "The custom tokenizer LRU keys on the tokenizer name and source; clearing it on a swap refetches from the Hub for nothing."
+  - "chat_endpoint is called inside text_endpoint_model; both take the same set, so the bridged send reads one snapshot."
+  - "Most test supports pass an empty catalog; `Arc::default()` gives an empty store with the same answers."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

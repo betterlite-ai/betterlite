@@ -92,6 +92,9 @@ description: >-
   Errors before common_processing_pre_call_logic may have no call id; request_litellm_call_id returns None in that
   case and B2400 adds no x-litellm-call-id header. Later failures retain the id established by common processing.
   B1100 registers routes/batch_read.rs as a stub, so fill only crates/betterlite-server/src/routes/batch_read.rs and leave routes.rs and state.rs as they are.
+
+
+  Credential fallbacks: a call that leaves its Azure base, version or key, its Vertex project, location or credentials, or the Anthropic batch base or key unset reads them through ResourceSdkSettings' async azure_credentials, vertex_target and vertex_credential_text over Shared.live_secrets (B10479), never the section's environment fields.
 scope:
   paths:
   - crates/betterlite-server/Cargo.toml

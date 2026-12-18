@@ -1,0 +1,188 @@
+id: B10412
+title: Route, auth, budget and completion state read the live cost map, and the provider model sets grow on a swap
+description: >-
+  After B10410 these server values still keep the catalog they loaded once at build: B10410 left each of them on
+  `Arc::clone(&state.shared.model_cost.load().catalog)` (or the executor's), which is the startup map for the life of
+  the process. In LiteLLM every one of these reads litellm.model_cost when it runs, so a reload reaches them
+  (get_model_cost_map.py L562). Each holder below keeps the store, `Arc<CatalogStore>` from Shared.model_cost or the
+  executor's model_cost, in place of its `Arc<ModelCatalog>`, and loads the snapshot once per call, holding it for that
+  call. Where a holder lends `&ModelCatalog` to a ResolutionContext or a provider lookup, the call loads first and
+  lends from the loaded snapshot.
+
+
+  The holders, by file in crates/betterlite-server/src: routes/model_management/state.rs (RouteState.catalog, L22);
+  routes/team_update/state.rs (TeamUpdateRouteState.catalog, L35); routes/realtime/transport.rs (Transport.catalog,
+  L64); api/file_content_route/open.rs (ProductionOpener.catalog, L43); api/rerank_routes/direct.rs
+  (DirectRerank.catalog, L37); auth/auth_admission/install/key_model.rs (BundledProvider, L22);
+  state/entity_model_access/content.rs and content/view.rs (ProviderCatalog, L56); state/central_auth_checks
+  collaborators.rs and model_access.rs (BundledProvider, L89); routing/io_token_limits.rs with betterlite-router's
+  io_token_reservations/service.rs (IoTokenReservations.catalog, L24); routing/routing_budgets.rs (Providers);
+  budget_services/production.rs (the budget catalog and CatalogBedrock, L35 and L47, which B8610 fills from Shared).
+
+
+  Resolution tables. B10372 moves RuntimeApiBase's tables (alerting/runtime/api_base.rs L19-L56) into `CatalogTables`
+  in betterlite-models resolution.rs, built over `Arc<ModelCatalog>`, and builds the pass-through ProviderResolver
+  (`catalog_provider_resolver`, betterlite-server-passthrough pass_through_credentials.rs) over tables from the chat
+  executor's catalog in lifespan/startup/non_llm.rs. CatalogTables keeps the store instead, and `context` takes the
+  loaded snapshot, `context<'call>(&'call self, snapshot: &'call CatalogSnapshot) -> ResolutionContext<'call>`, so the
+  alerting api_base resolver (built in alerting/runtime/assemble.rs) and the pass-through resolver load per call.
+
+
+  Server copies of the bundled asset. Two server values parse the bundled catalog themselves and never saw even the
+  startup map: routes/shadow_eval_lifecycle.rs (start_job
+  parses it on every job start, L219; B10407 moves that recipe into JudgeResolution in betterlite-server-inference
+  judge_targets/resolution.rs, and start_job then builds the JudgeResolution over the loaded snapshot's catalog) and routing/routing_state.rs (the fallback generalizations of the loaded cost
+  map, L38). Each takes the store where the server builds it and loads per call; RoutingState keeps the
+  generalizations of the snapshot it last applied in a CatalogDerived, so a swapped map's fallback_generalizations
+  reach routing on the next call, as LiteLLM reads them from model_cost.
+
+
+  Completion routing. CompletionExecutor (betterlite-openai text_completion_execution.rs L70) keeps
+  `model_cost: Arc<CatalogStore>` and a `CatalogDerived<CompletionCatalog>` (B10411) in place of `bundled_catalog` and
+  its OnceCell. The text and chat model sets are LiteLLM's open_ai_text_completion_models and
+  open_ai_chat_completion_models, which add_known_models only grows on a reload (litellm/__init__.py L753-L760 and
+  L1009-L1015): the rebuild unions the new snapshot's sets into the previous value, so a model the new map drops stays
+  routable. routes/completions.rs builds one executor over the store, and routes/chat/streaming.rs keeps one in
+  ChatCalls for bridged_send instead of building a CompletionCatalog on every bridged call.
+
+
+  Provider model sets. state/auth_model_lists.rs (CatalogModels::from_config, L53-L56) folds the startup catalog into
+  ProviderModelSets once, and state/auth_model_lists/endpoint.rs builds the Ollama list from it (L71). LiteLLM's
+  adopt_model_cost_map calls add_known_models on every swap, which grows models_by_provider in place. CatalogModels
+  keeps the store and a CatalogDerived<ProviderModelSets> whose rebuild calls add_known_models over the previous sets,
+  and the wildcard and Ollama listings read the derived value per request.
+
+
+  Tests, each named `<holder>_follows_a_swapped_cost_map` in the holder's own tests module (a new transport/tests.rs for the realtime transport and content/tests.rs for entity_model_access, which have none) and each swapping the store
+  with `store` between two calls: model_management (a model listing reads a model only the new map has),
+  team_update, realtime transport, file_content open, rerank direct, key_model, entity_model_access,
+  central_auth_checks, routing_budgets and budget_services (the provider the call resolves changes), io_token_limits
+  and betterlite-router's io_token_reservations (the max output tokens reserved follow the new map),
+  shadow_eval_lifecycle and routing_state (fallback_generalizations from the new map apply), betterlite-openai
+  text_completion_execution (a text model only the new map has routes to the text endpoint, and one the new map drops
+  still does), and auth_model_lists (a wildcard key lists a model only the new map has and keeps the old ones). In
+  betterlite-models resolution/tests.rs, `catalog_tables_follow_a_swapped_cost_map` (a context built after the swap
+  resolves a model only the new map lists), and in betterlite-server-passthrough pass_through_credentials tests,
+  `provider_resolver_follows_a_swapped_cost_map`.
+scope:
+  paths:
+    - crates/betterlite-server/src/routes/model_management/state.rs
+    - crates/betterlite-server/src/routes/model_management/tests.rs
+    - crates/betterlite-server/src/routes/model_management/tests/**
+    - crates/betterlite-server/src/routes/team_update/state.rs
+    - crates/betterlite-server/src/routes/team_update/tests.rs
+    - crates/betterlite-server/src/routes/team_update/tests/**
+    - crates/betterlite-server/src/routes/realtime/transport.rs
+    - crates/betterlite-server/src/routes/realtime/transport/tests.rs
+    - crates/betterlite-server/src/api/file_content_route/open.rs
+    - crates/betterlite-server/src/api/file_content_route/catalog.rs
+    - crates/betterlite-server/src/api/file_content_route/tests.rs
+    - crates/betterlite-server/src/api/file_content_route/tests/**
+    - crates/betterlite-server/src/api/rerank_routes/direct.rs
+    - crates/betterlite-server/src/api/rerank_routes/tests.rs
+    - crates/betterlite-server/src/api/rerank_routes/tests/**
+    - crates/betterlite-server/src/auth/auth_admission/install/key_model.rs
+    - crates/betterlite-server/src/auth/auth_admission/install/tests.rs
+    - crates/betterlite-server/src/auth/auth_admission/install/tests/**
+    - crates/betterlite-server/src/state/entity_model_access/content.rs
+    - crates/betterlite-server/src/state/entity_model_access/content/**
+    - crates/betterlite-server/src/state/central_auth_checks/collaborators.rs
+    - crates/betterlite-server/src/state/central_auth_checks/model_access.rs
+    - crates/betterlite-server/src/state/central_auth_checks/tests.rs
+    - crates/betterlite-server/src/state/central_auth_checks/tests/**
+    - crates/betterlite-server/src/routing/io_token_limits.rs
+    - crates/betterlite-server/src/routing/io_token_limits/tests.rs
+    - crates/betterlite-server/src/routing/routing_budgets.rs
+    - crates/betterlite-server/src/routing/routing_budgets/**
+    - crates/betterlite-server/src/routing/routing_state.rs
+    - crates/betterlite-server/src/routing/routing_state/**
+    - crates/betterlite-server/src/budget_services/production.rs
+    - crates/betterlite-server/src/budget_services/production/tests.rs
+    - crates/betterlite-server/src/alerting/runtime/api_base.rs
+    - crates/betterlite-server/src/alerting/runtime/assemble.rs
+    - crates/betterlite-models/src/resolution.rs
+    - crates/betterlite-models/src/resolution/tests.rs
+    - crates/betterlite-server-passthrough/src/pass_through_credentials.rs
+    - crates/betterlite-server-passthrough/src/pass_through_credentials/**
+    - crates/betterlite/src/lifespan/startup/non_llm.rs
+    - crates/betterlite-server/tests/text_streaming/mod.rs
+    - crates/betterlite-server/src/alerting/runtime/tests.rs
+    - crates/betterlite-server/src/alerting/runtime/tests/**
+    - crates/betterlite-server/src/routes/shadow_eval_lifecycle.rs
+    - crates/betterlite-server/src/routes/shadow_eval_lifecycle/**
+    - crates/betterlite-server/src/routes/completions.rs
+    - crates/betterlite-server/src/routes/completions/tests.rs
+    - crates/betterlite-server/src/routes/chat/streaming.rs
+    - crates/betterlite-server/src/routes/chat/streaming/tests.rs
+    - crates/betterlite-server/src/state/auth_model_lists.rs
+    - crates/betterlite-server/src/state/auth_model_lists/endpoint.rs
+    - crates/betterlite-server/src/state/auth_model_lists/tests.rs
+    - crates/betterlite-server/src/auth/auth_model_lists/tests.rs
+    - crates/betterlite-server/src/state.rs
+    - crates/betterlite-router/src/io_token_reservations/service.rs
+    - crates/betterlite-router/src/io_token_reservations/tests.rs
+    - crates/betterlite-router/src/io_token_reservations/tests/**
+    - crates/betterlite-openai/src/text_completion_execution.rs
+    - crates/betterlite-openai/src/text_completion_execution/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L556-L567
+    why: A swap assigns litellm.model_cost and calls add_known_models over the new map.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L753-L760
+    why: The provider model sets only ever add a key, so a swap grows them.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L1009-L1015
+    why: add_known_models refreshes models_by_provider in place, so the wildcard listings see the additions.
+dod:
+  - text: Every route, auth, routing and budget holder listed keeps the store and reads the snapshot it loads per call.
+    proof: [holders-follow-swaps, holders-keep-no-copy, server-regression]
+  - text: The io token reservations read the max tokens of the current map.
+    proof: [reservations-follow-swaps, router-regression]
+  - text: CatalogTables keeps the store, so the alerting api_base and pass-through resolvers load per call, and the shadow eval start and the routing state stop parsing the bundled asset and read the live map.
+    proof: [holders-follow-swaps, tables-follow-swaps, holders-keep-no-copy]
+  - text: The completion executor's text and chat model sets and the auth provider model sets grow with each swap and never drop a model a swap removes.
+    proof: [completion-sets-grow, holders-follow-swaps]
+checks:
+  mutants_tests: 'test(/^io_token_reservations::/) | test(/^text_completion_execution::/) | test(/^resolution::/) | test(/^pass_through_credentials::/) | test(/^routes::/) | test(/^api::file_content_route::/) | test(/^api::rerank_routes::/) | test(/^auth::/) | test(/^state::/) | test(/^routing::/) | test(/^budget_services::/) | test(/^alerting::/) | test(/^lifespan::startup::/)'
+  optional:
+    - mutants
+  commands:
+    - id: holders-follow-swaps
+      why: a server holder still reads the catalog it loaded at build
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^(routes::(model_management|team_update|realtime|shadow_eval_lifecycle|completions)|api::(file_content_route|rerank_routes)|auth::(auth_admission|auth_model_lists)|state::(entity_model_access|central_auth_checks|auth_model_lists)|routing::(io_token_limits|routing_budgets|routing_state)|budget_services|alerting::runtime)::.*follows_a_swapped_cost_map$/)'
+    - id: tables-follow-swaps
+      why: CatalogTables or the pass-through resolver keep the catalog they were built with
+      run: cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^resolution::tests::catalog_tables_follow_a_swapped_cost_map$/)' && cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^pass_through_credentials::.*provider_resolver_follows_a_swapped_cost_map$/)'
+    - id: reservations-follow-swaps
+      why: the io token reservations keep their build-time catalog
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^io_token_reservations::.*follows_a_swapped_cost_map$/)'
+    - id: completion-sets-grow
+      why: the completion sets are built once, rebuilt per call, or drop a model a swap removes
+      run: cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^text_completion_execution::.*follows_a_swapped_cost_map$/)'
+    - id: holders-keep-no-copy
+      why: a listed holder still keeps a catalog Arc or parses the bundled asset
+      run: >-
+        test -z "$(git grep -n -E 'model_cost\.load\(\)\.catalog\)|BundledCatalog' -- crates/betterlite-server/src/routes/model_management/state.rs crates/betterlite-server/src/routes/team_update/state.rs crates/betterlite-server/src/routes/realtime/transport.rs crates/betterlite-server/src/api/file_content_route/open.rs crates/betterlite-server/src/api/rerank_routes/direct.rs crates/betterlite-server/src/auth/auth_admission/install/key_model.rs crates/betterlite-server/src/state/entity_model_access/content.rs crates/betterlite-server/src/state/central_auth_checks/collaborators.rs crates/betterlite-server/src/routing/io_token_limits.rs crates/betterlite-server/src/routing/routing_budgets.rs crates/betterlite-server/src/routing/routing_state.rs crates/betterlite-server/src/alerting/runtime/assemble.rs crates/betterlite-server/src/routes/shadow_eval_lifecycle.rs crates/betterlite-server/src/routes/completions.rs crates/betterlite-server/src/state/auth_model_lists.rs)"
+        && test -z "$(git grep -n 'catalog: Arc<ModelCatalog>' -- crates/betterlite-router/src/io_token_reservations/service.rs crates/betterlite-openai/src/text_completion_execution.rs)"
+    - id: server-regression
+      why: a holder change broke the routes, auth, routing, budget or alerting tests around it
+      run: >-
+        grep -q 'CatalogStore' crates/betterlite-server/src/routes/model_management/state.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::/) | test(/^api::file_content_route::/) | test(/^api::rerank_routes::/) | test(/^auth::/) | test(/^state::/) | test(/^routing::/) | test(/^budget_services::/) | test(/^alerting::/)'
+    - id: router-regression
+      why: the reservation change broke the router's io token tests
+      run: grep -q 'CatalogStore' crates/betterlite-router/src/io_token_reservations/service.rs && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^io_token_reservations::/)' && cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^resolution::/)' && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^text_completion_execution::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The store, its seeding and the per-call readers: B10410. CatalogDerived, CostService and its lookup: B10411."
+  - "The regional, self-hosted, Vertex and Anthropic runtimes and the Anthropic gateway: B10413. The token counter and the private bundled copies outside betterlite-server: unowned (planner notes)."
+  - "completion_chat_bridge's static TEXT_COMPLETION_MODELS (betterlite-openai completion_chat_bridge.rs L27-L28), read by the free function chat_endpoint across core dispatch: making it live means passing the executor's set to every caller; no task owns it yet (planner notes)."
+pitfalls:
+  - "The CompletionCatalog and ProviderModelSets rebuilds must union with the previous value; a plain rebuild drops a model the new map removed, which LiteLLM keeps routable."
+  - "Hold the loaded snapshot in a local binding for the whole call; loading twice in one call can pair two maps, and the no-copy check rejects `model_cost.load().catalog)` in the listed files."
+  - "A struct literal that grows past clippy's 40 lines in a builder needs the store taken in one field, not new flat fields."
+  - "ChatCalls::new is the only place the bridged CompletionExecutor may be built; a per-call build rebuilds the sets on every bridged request."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

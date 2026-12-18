@@ -18,7 +18,19 @@ description: 'Implement StrategyRegistration over B327 semantic, B334 complexity
   and structural accessors reuse the same primitive instead of separate ports. Function coverage in litellm/router_strategy/complexity_router/complexity_router.py:
   ComplexityRouter.__init__ (L1324-L1479). Implement these behaviors through the typed Rust services above;
   synchronous facades and structural accessors reuse the same primitive instead of separate ports.
-  Leave strategy.rs, context.rs, routes.rs and state.rs as they are and build only in the modules this task owns; B362 calls this service.'
+  Leave strategy.rs, context.rs, routes.rs and state.rs as they are and build only in the modules this task owns; B362 calls this service.
+
+  The LLM classifiers. LiteLLM makes no classifier call while it builds the strategy (ComplexityRouter.__init__ only
+  prepares the prompt and the response format), and today a complexity router deployment starts and answers an error
+  per request, so a missing classifier call must not stop startup. The router-side service takes the
+  ClassifierCompletion and CapabilityCompletion it hands ClassifierService and CapabilityClassifierService through its
+  constructor, and no production implementation exists until B10455. So the server registration puts, in
+  routing/strategy_registration/pending_classifier.rs, the one check that names the classifier kinds whose call has
+  no production implementation (ClassifierKind::Llm, LlmV2, Capability and Jev, and HeuristicFirst and Hybrid with
+  classifier_llm_config set; Jev''s deployment client and response log have none yet), and skips registering such a deployment with one startup warning naming it and its
+  classifier_type; its requests keep answering as today. Never build a fake completion for it. B10455 replaces the
+  skip with its RouterClassifier for every kind but LlmV2 and Jev, and B10489 builds those two over B10488''s
+  services.'
 scope:
   paths:
   - crates/betterlite-router/src/strategy_registration.rs

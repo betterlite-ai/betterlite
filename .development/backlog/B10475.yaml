@@ -1,0 +1,13 @@
+id: B10475
+milestone: M8 platform
+title: Zerobus reads its connection settings through LiveSecrets on every flush, and its own secret port goes
+status: todo
+depends_on: [B10470, B8742]
+file: tasks/B10475-zerobus-reads-live-secrets.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

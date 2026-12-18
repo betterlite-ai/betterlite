@@ -1,0 +1,203 @@
+id: B10438
+title: router_settings updates from the database reach the running router's cooldown, retry, timeout and fallback reads
+description: >-
+  LiteLLM applies router_settings at runtime through Router.update_settings (router.py L12227-L12291): the proxy's
+  database sync calls it after every add_deployment with the config and database values merged
+  (_add_router_settings_from_db_config and _apply_router_settings, proxy_server.py L7727-L7760), and /config/update
+  writes the router_settings row and then runs the same add_deployment (L18139-L18151). Each key in
+  RUNTIME_UPDATABLE_ROUTER_SETTINGS (constants.py L13-L34) becomes a Router attribute, the five in _int_settings cast
+  with int(), and the router reads the attribute again on the next call. betterlite runs the write side already:
+  crates/betterlite/src/deployment_sync/router_settings.rs merges the row into the live config and runs B9711's
+  RouterRuntimeSettings::update_settings over LiveSettingsTarget (deployment_sync/router_port/settings.rs), and
+  /config/update reaches it (betterlite-server-ops config_update/route.rs L88). But the values stay in
+  DeploymentSync's private RouterRuntimeSettings, and LiveSettingsTarget only validates, so nothing the running router
+  reads changes. This task makes nine of the eighteen keys live, the ones LiteLLM reads as plain values on the next
+  call: allowed_fails, cooldown_time, num_retries, timeout, retry_after, retry_policy, model_group_retry_policy,
+  fallbacks and context_window_fallbacks. max_retries has no reader at the pin, so storing it, as today, is all
+  LiteLLM does with it. Paths without a crate are under crates/betterlite-router/src/.
+
+
+  Applied values. In router_runtime_settings/applied.rs (declare `pub mod applied;` in router_runtime_settings.rs)
+  write `AppliedSettings`, one Option per live key, None meaning no runtime value so the reader keeps its startup
+  value: allowed_fails, cooldown_time, num_retries, timeout and retry_after as the integers int_setting already
+  stores; retry_policy and model_group_retry_policy as the retry policy types B306's retry_policy module reads; fallbacks
+  and context_window_fallbacks as betterlite-config's FallbackChainEntry lists. `AppliedSettings::from_values(&values)`
+  reads them from RouterRuntimeSettings.values and parses each through the parser the config section already runs for
+  the same key (sections/retry_policy.rs, sections/fallback_plans.rs and fallback_plans/chains.rs); where a section
+  parses only from its whole Raw view, add a pub function there that takes the one value and let the section's own
+  convert call it, never a second parser. A value that does not parse is RouterSettingsError::Target naming the key,
+  as RetryPolicy(**value) raising stops LiteLLM's update. Add `pub trait AppliedSource: Send + Sync` with one method,
+  `applied(&self) -> Arc<AppliedSettings>`.
+
+
+  Publishing. RouterSettingsTarget gains `publish(&mut self, values: &BTreeMap<String, JsonValue>) -> Result<(),
+  RouterSettingsError>`, with a default that answers Ok for a target that keeps no applied values.
+  RouterRuntimeSettings::update_settings calls it once after the pass; when a pair fails it publishes the values the
+  pass stored before that pair and then returns the error, since LiteLLM's earlier setattr calls already took effect.
+  ProxyRouter (betterlite-router-ports proxy_router/router.rs) gains `pub applied: RwLock<Arc<AppliedSettings>>`,
+  empty when it is built; LiveSettingsTarget::publish builds AppliedSettings::from_values and swaps it in.
+
+
+  Readers. Every reader takes the Arc under the read guard and drops the guard before it awaits.
+  Cooldown: CooldownPolicyService (cooldown_policy/service.rs, B10403's production one in io_token_limits::Runtime)
+  gains an `Option<Arc<dyn AppliedSource>>` and reads the effective allowed_fails and cooldown_time on every decision
+  (write that read in cooldown_policy/applied.rs and declare it in cooldown_policy.rs),
+  the override over its CooldownPolicy value, as should_cooldown_based_on_allowed_fails_policy and
+  _is_allowed_fails_set_on_router read the router's attributes (cooldown_handlers.py L561-L640) and the failure
+  callback and the pre-call rate limit read self.cooldown_time (router.py L8314, L8683). Add `cooldown_time(&self) ->
+  Seconds`, the effective router cooldown time, and let B10437's RouterHealthWriter
+  (crates/betterlite-server/src/routing/cooldown_state/health_writer.rs) and B10402's direct callers take it from
+  there. In the server, `RouterApplied { router: Arc<RouterHandle> }` implements AppliedSource over the installed
+  router's applied value, an empty one while the handle holds none; io_token_limits::Runtime::new takes the handle and
+  hands it to the service, and ServerState::new passes `Arc::clone(&shared.router)`.
+  Retries, timeout and fallbacks: B8630's adapters in crates/betterlite-router-ports/src/completion_ports and B8631's
+  in call_ports already read the router through RouterSource::current() on every call; the retry adapters use
+  applied num_retries, retry_after, retry_policy and model_group_retry_policy over their constructor values
+  (async_function_with_retries and _time_to_sleep_before_retry, router.py L7677-L7760 and L8010-L8053), and the
+  RouterTimeouts the adapters build with routing_timeouts/plan.rs resolve_router_timeouts take the applied timeout as
+  their `timeout`, where _get_non_stream_timeout falls back to self.timeout (L4132-L4143); setattr replaces only
+  self.timeout, so request_timeout keeps its startup value. A request's own num_retries still wins.
+
+
+  Fallback chains. RouterCompletion::fallback_run (betterlite-sdk router_completion.rs L122-L136) merges the
+  request's chain over settings.fallbacks and settings.context_window_fallbacks before the adapter sees the FallbackRun,
+  so the adapter cannot tell a request's chain from the router's. FallbackRuns (router_completion/ports.rs) gains
+  `router_chains(&self) -> RouterChains`, the applied fallbacks and context_window_fallbacks as Json, each None where no
+  runtime value is set, and fallback_run uses an answered chain in place of the settings value, so the request's own
+  chain still wins, as kwargs.get("fallbacks", self.fallbacks) does (router.py L7573-L7574). B8630's adapter answers
+  it from the current router's applied value; the fakes in the sdk test supports answer None.
+
+
+  Tests. router_runtime_settings tests named `applied_`: from_values parses every live key and the int() truncation,
+  an invalid retry_policy names its key, update_settings publishes after a clean pass and publishes the earlier keys
+  before returning a failing pair's error. cooldown_policy tests named `applied_`: a service whose AppliedSource sets
+  cooldown_time 60 cools for 60 seconds and cooldown_time() answers 60; an allowed_fails override changes the
+  decision for a 500 on a two-deployment group. deployment_sync tests named `applied_` (router_port/tests): a database
+  router_settings row with cooldown_time 60, num_retries 3 and fallbacks lands in the built ProxyRouter's applied
+  value. completion_ports and call_ports tests named `applied_`: the retry adapter retries a failing attempt the
+  applied num_retries times when its constructor value is 0, and router_chains answers the applied
+  chains. sdk router_completion tests named `applied_chains_`: fallback_run walks a chain router_chains answers when the
+  settings named none, and a request's own chain still wins over it. Server tests: routing::io_token_limits tests named `applied_` check the Runtime's service reads
+  the handle's router; app::inference::router_completion tests named `applied_` install applied num_retries 1 on the
+  live router of a ServerState against a betterlite_http_fixture mock upstream answering 500 then 200 and get the 200.
+scope:
+  paths:
+    - crates/betterlite-router/src/router_runtime_settings.rs
+    - crates/betterlite-router/src/router_runtime_settings/**
+    - crates/betterlite-router/src/cooldown_policy/service.rs
+    - crates/betterlite-router/src/cooldown_policy/applied.rs
+    - crates/betterlite-router/src/cooldown_policy.rs
+    - crates/betterlite-router/src/cooldown_policy/tests.rs
+    - crates/betterlite-router/src/cooldown_policy/tests/**
+    - crates/betterlite-config/src/sections/retry_policy.rs
+    - crates/betterlite-config/src/sections/retry_policy/**
+    - crates/betterlite-config/src/sections/fallback_plans.rs
+    - crates/betterlite-config/src/sections/fallback_plans/**
+    - crates/betterlite-router-ports/src/proxy_router/router.rs
+    - crates/betterlite-router-ports/src/proxy_router/construction.rs
+    - crates/betterlite-router-ports/src/completion_ports.rs
+    - crates/betterlite-router-ports/src/completion_ports/**
+    - crates/betterlite-router-ports/src/call_ports.rs
+    - crates/betterlite-router-ports/src/call_ports/**
+    - crates/betterlite-sdk/src/router_completion.rs
+    - crates/betterlite-sdk/src/router_completion/**
+    - crates/betterlite-sdk/src/router_single_calls/tests/**
+    - crates/betterlite-sdk/src/router_generic/tests/**
+    - crates/betterlite/src/deployment_sync/router_port/settings.rs
+    - crates/betterlite/src/deployment_sync/router_port/tests.rs
+    - crates/betterlite/src/deployment_sync/router_port/tests/**
+    - crates/betterlite-server/src/routing/io_token_limits.rs
+    - crates/betterlite-server/src/routing/io_token_limits/**
+    - crates/betterlite-server/src/routing/cooldown_state/health_writer.rs
+    - crates/betterlite-server/src/state.rs
+    - crates/betterlite-server/src/app/inference/router_completion.rs
+    - crates/betterlite-server/src/app/inference/router_completion/**
+    - crates/betterlite-server/src/routing/cooldown_state.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12227-L12291
+    why: update_settings, the setattr per key and the int() cast of the five integer settings.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L13-L34
+    why: RUNTIME_UPDATABLE_ROUTER_SETTINGS.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7727-L7760
+    why: The database sync applies the merged router_settings after every add_deployment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18139-L18151
+    why: /config/update writes the row and runs the same add_deployment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_handlers.py#L561-L640
+    why: The cooldown decision reads the router's allowed_fails and cooldown_time on every failure.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7677-L7760
+    why: The retry loop reads num_retries, retry_policy and model_group_retry_policy per call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8010-L8053
+    why: The backoff reads retry_after per call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4132-L4143
+    why: The router's timeout is the last fallback of the per-call timeout.
+dod:
+  - text: >-
+      RouterRuntimeSettings publishes the applied values after every update, also before a failing pair's error, and
+      AppliedSettings parses the nine live keys through the config sections' own parsers.
+    proof: [applied-parse-tests]
+  - text: The database sync's settings target stores the applied values on the live ProxyRouter.
+    proof: [sync-tests]
+  - text: >-
+      The production cooldown service reads allowed_fails and cooldown_time through the installed router's applied
+      values on every decision, and the health writer and direct callers take the router cooldown time from it.
+    proof: [cooldown-tests, server-tests]
+  - text: >-
+      The completion and call adapters retry, back off, time out and fall back with the applied values over their
+      startup ones, and a request's own values still win.
+    proof: [adapter-tests, server-tests]
+  - text: The router settings, cooldown policy, deployment sync, adapter and server routing tests still pass.
+    proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+    - id: applied-parse-tests
+      why: the live keys are not parsed, use a second parser, or a failing pair hides the keys applied before it
+      run: grep -q 'pub mod applied;' crates/betterlite-router/src/router_runtime_settings.rs && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^router_runtime_settings::/) & test(/applied_/)'
+    - id: sync-tests
+      why: the database sync still only validates, so the router never sees the applied values
+      run: grep -q 'fn publish' crates/betterlite/src/deployment_sync/router_port/settings.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::router_port::/) & test(/applied_/)'
+    - id: cooldown-tests
+      why: the cooldown service still decides with its startup allowed_fails or cooldown_time
+      run: grep -rq 'AppliedSource' crates/betterlite-router/src/cooldown_policy && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^cooldown_policy::/) & test(/applied_/)'
+    - id: adapter-tests
+      why: an adapter keeps its constructor retries or fallbacks after an update
+      run: >-
+        cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::/) & test(/applied_/)'
+        && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^call_ports::/) & test(/applied_/)'
+        && grep -q 'fn router_chains' crates/betterlite-sdk/src/router_completion/ports.rs
+        && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_completion::/) & test(/applied_chains_/)'
+    - id: server-tests
+      why: the server's Runtime or router completion ignores the installed router's applied values
+      run: >-
+        grep -rq 'AppliedSource for RouterApplied' crates/betterlite-server/src/routing
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::io_token_limits::/) & test(/applied_/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::/) & test(/applied_/)'
+    - id: regressions
+      why: the publish step, the applied field or the new Runtime argument broke an existing caller
+      run: >-
+        grep -q 'pub mod applied;' crates/betterlite-router/src/router_runtime_settings.rs
+        && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^router_runtime_settings::/) | test(/^cooldown_policy::/)'
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::retry_policy::/) | test(/^sections::fallback_plans::/)'
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::/)'
+        && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::/) | test(/^call_ports::/) | test(/^proxy_router::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::io_token_limits::/) | test(/^routing::cooldown_state::/) | test(/^app::inference::router_completion::/)'
+        && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_completion::/) | test(/^router_single_calls::/) | test(/^router_generic::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The other eight keys, which rebuild router structures rather than replace a value: routing_strategy and routing_strategy_args (a new selector and its callbacks, B10424's StrategyState and B10431's loggers), routing_groups and model_group_alias (ProxyRouter's RoutingGroupIndex and AliasMap), enable_weighted_failover, enable_tag_filtering, tag_routing_prefix and optional_pre_call_checks: B10446 for the strategy, its args and the group selectors, B10464 for optional_pre_call_checks, B10447 for the rest."
+  - "max_retries: no reader at the pin; RouterRuntimeSettings keeps storing it for get_settings."
+  - "update_settings, get_settings and the database sync itself: B9711 and the deployment sync, as built. Key- and team-level router_settings (_get_hierarchical_router_settings): the request path's owner."
+  - "An HTTP case through /config/update: the booted oracle proxy reaches the database sync only through the lifespan's sync wiring (crates/betterlite/src/lifespan/sync_wiring/port.rs), so this task proves the path with integration tests."
+pitfalls:
+  - "update_settings casts timeout, num_retries, retry_after, allowed_fails and cooldown_time with int(), and the database sync applies the merged config and database values, so once a sync ran even a config cooldown_time of 30.5 cools for 30 seconds; without a database nothing is applied and the startup value keeps its fraction. int_setting already stores the truncated integer."
+  - "A runtime value persists until another update replaces it, as setattr does; a database row that drops a key does not restore the startup value."
+  - "A request's own num_retries, fallbacks or context_window_fallbacks still override the router's, so apply the override only where the adapter falls back to its router value."
+  - "Never hold the ProxyRouter's applied lock across an await; clone the Arc and drop the guard."
+  - "AppliedSettings derives Default and is built only through from_values or AppliedSettings::default(), never a struct literal outside applied.rs, since B10446 and B10447 add fields to it."
+  - "cooldown_policy/service.rs is near the 300-line cap after B10403; put the effective-policy read in cooldown_policy/applied.rs."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

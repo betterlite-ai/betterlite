@@ -51,7 +51,9 @@ description: >-
   Arc<ProxyLogging> and an Arc<RouterViews> when built. Bind them here from
   `state.shared.proxy_logging` and `state.shared.router_views`, the two Shared fields B8610 adds,
   and build them per event from the upgraded Weak handle, since a logger that keeps that Arc
-  inside ProxyLogging is a strong cycle. Project LoggerEvent.payload into the typed input B8656's SlackAlertingEvents
+  inside ProxyLogging is a strong cycle. Their `catalog` field takes the catalog of one
+  `state.shared.model_cost.load()` per event (B10410's live store), so an alert after a cost map reload
+  reads the new map. Project LoggerEvent.payload into the typed input B8656's SlackAlertingEvents
   accepts: model_id (empty when absent), start/end seconds, completion token count and response
   kind, error class and status. B8656 still decides daily_reports and APIError gating. Retain the
   distinction between a provider APIError and a proxy exception with a numeric code; do not
