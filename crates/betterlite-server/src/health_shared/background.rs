@@ -100,11 +100,13 @@ pub(crate) async fn run_cycle<Store, L, S>(
     deps.results.publish(&result);
     persist_cycle(deps, models.as_slice(), &result).await;
     if let Some(writer) = &deps.health_state {
-        writer.write(
-            &result.healthy_endpoints,
-            &result.unhealthy_endpoints,
-            &result.exceptions_by_model_id,
-        );
+        writer
+            .write(
+                &result.healthy_endpoints,
+                &result.unhealthy_endpoints,
+                &result.exceptions_by_model_id,
+            )
+            .await;
     }
 }
 

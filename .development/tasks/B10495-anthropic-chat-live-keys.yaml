@@ -1,0 +1,196 @@
+id: B10495
+title: Anthropic chat and the Bedrock Claude platform read their ANTHROPIC_* and workspace names per call through LiveSecrets
+description: >-
+  LiteLLM resolves an Anthropic chat call's key and base on every call. _complete_anthropic reads `api_key or
+  litellm.anthropic_key or litellm.api_key or os.environ.get("ANTHROPIC_API_KEY")`, then `api_base or litellm.api_base
+  or get_secret("ANTHROPIC_API_BASE") or get_secret("ANTHROPIC_BASE_URL")` or the public default, then
+  get_secret_bool("LITELLM_ANTHROPIC_DISABLE_URL_SUFFIX") (main.py L2899-L2914); _complete_anthropic_text does the same
+  (L2845-L2857). The handler's validate_environment then falls back to `get_secret_str("ANTHROPIC_API_KEY")` when that
+  key is falsy and to `get_secret_str("ANTHROPIC_AUTH_TOKEN")` when it is still unset (anthropic/common_utils.py
+  L1048-L1121, L1135-L1148). The Bedrock Claude platform reads its workspace (ANTHROPIC_AWS_WORKSPACE_ID then
+  ANTHROPIC_WORKSPACE_ID), its key (ANTHROPIC_AWS_API_KEY) and its base (ANTHROPIC_AWS_BASE_URL then
+  ANTHROPIC_AWS_API_BASE) through get_secret_str per call (bedrock/claude_platform/common_utils.py L91-L104,
+  L125-L139, L147-L158; transformation.py L37, L48). get_secret asks the configured secret manager first when it is
+  consulted (secret_managers/main.py L316-L395); os.environ.get reads only the live environment. betterlite reads all
+  of these once, at config load: the anthropic_credentials section feeds AnthropicRuntime's bases and settings
+  (betterlite-provider anthropic_dispatch/gateway/runtime.rs), and the claude_platform_inputs section's
+  PlatformEnvironment feeds BedrockRuntime.platform. So a key held only in a secret manager never reaches an
+  anthropic/ or bedrock claude_platform deployment, and a rotated one never refreshes. Both paths already read their
+  credentials in async code (gateway/call.rs send and completion::complete, and bedrock_dispatch's platform execute),
+  so this task reads them there through B10470's LiveSecrets and needs no step before prepare. B10473 does the same for
+  the /v1/messages gateway's hosts.
+
+
+  One reader on the runtime. AnthropicRuntime gains `secrets: LiveSecrets` as the last parameter of its constructor;
+  the server's builder (state/anthropic_runtime.rs, through state/bedrock_runtime.rs's install) passes
+  `shared.live_secrets.clone()`, and the setup wizard's probe (crates/betterlite/src/setup_wizard/runtime/probe.rs)
+  passes an environment-only LiveSecrets over the map it already holds. Every other caller of the constructor
+  (the gateway test support, bedrock_dispatch/tests/execution.rs, runtime/tests.rs, xai_mistral/tests.rs and the
+  bedrock_agent_dispatch oracle helper) passes one over its test or case map. runtime.rs is at 300 lines: AnthropicBases
+  loses its `environment` and `disable_suffix` fields and settings() stops copying api_key and auth_token, which frees
+  the lines. server/chat_setup.rs and chat_setup/anthropic_defaults.rs, which compute the startup endpoint the deployment
+  reports, build their own base::Environment and suffix flag from the anthropic_credentials section, which keeps its fields for that and for its other
+  readers.
+
+
+  The chat reads. Create anthropic_dispatch/gateway/live_credentials.rs (declare it in gateway.rs; call.rs is at 300
+  lines, so the reads live here and send only calls them). `pub(crate) async fn environment(secrets, explicit_key,
+  explicit_base, globals) -> Result<(base::Environment, bool), OperationError>` fills the per-call Environment
+  lazily: api_key from the live map behind `secrets.environment` (clone under the lock, drop the guard; os.environ is
+  never the manager, and an empty value is kept as today's resolve_key keeps it) only when the explicit key,
+  anthropic_key and api_key are all unset or empty; api_base through `secret_text("ANTHROPIC_API_BASE")` only when the
+  explicit base and litellm api_base are unset, and base_url through `secret_text("ANTHROPIC_BASE_URL")` only when that
+  read is unset too; and the bool from `secret_bool("LITELLM_ANTHROPIC_DISABLE_URL_SUFFIX")` on every call.
+  base.rs's resolve_key and resolve_base stay sync and pure over that Environment. The
+  fallback is B10473's `anthropic_settings(secrets, reads)` (betterlite-core messages_host_binding/live.rs; make it pub if
+  it is not), which reads ANTHROPIC_API_KEY and then ANTHROPIC_AUTH_TOKEN through LiveSecrets::secret, keeping an empty
+  text and dropping only a boolean, as validate_environment's get_secret_str does: when the stage-one key is None or
+  empty, send() awaits it with only the key reached and hands the handler a per-call AnthropicSettings copy with its
+  api_key and auth_token, whose api_base is the stage-one base (never the messages default), so betterlite-anthropic's
+  headers keep choosing x-api-key before Bearer as they do. Write no second reader of these two names. A Bool answer for ANTHROPIC_API_BASE
+  or ANTHROPIC_BASE_URL is secret_text's NotText (docs/compatibility.md), and every read error answers B10493's
+  provider::credentials::read_failure.
+
+
+  The Claude platform reads. bedrock_dispatch/platform.rs gains `async fn live_platform_environment(secrets, input) ->
+  Result<PlatformEnvironment, OperationError>` that reads each name through secret_str only where LiteLLM's chain reaches it: the two
+  workspace names when no deployment or litellm_settings workspace alias is set, ANTHROPIC_WORKSPACE_ID only when
+  ANTHROPIC_AWS_WORKSPACE_ID is unset; ANTHROPIC_AWS_API_KEY when the call carries no api_key; ANTHROPIC_AWS_BASE_URL
+  when neither the call's api_base nor litellm api_base is set, then ANTHROPIC_AWS_API_BASE. The platform execute path
+  awaits it once per call over AnthropicRuntime.secrets and hands the value to workspace() (platform.rs), urls.rs's
+  complete_url and wire.rs's signing skip in place of `runtime.platform.environment`. The claude_platform_inputs section
+  keeps the PlatformEnvironment type, which betterlite-bedrock's functions and the oracle helpers take, and loses its
+  load-time read and its `environment` field; the betterlite-bedrock tests and the claude_platform_inputs oracle helper
+  that built Settings with it build the PlatformEnvironment they pass on their own. The AWS region names (AWS_REGION_NAME, AWS_REGION, AWS_DEFAULT_REGION) and
+  the SigV4 credentials stay on the bedrock sections.
+
+
+  The recording reader in the tests below is B10470's RecordingReader with live_with_reader (betterlite-secret-managers
+  feature testing as a dev-dependency); write no fake of your own. anthropic_dispatch/tests/live_keys.rs (declared in
+  anthropic_dispatch/tests.rs), names starting `live_`, over the gateway test support's loopback upstream and an
+  AnthropicRuntime whose secrets come from live_with_reader, for a deployment with no api_key and no api_base: with
+  hosted_keys [ANTHROPIC_API_KEY] and nothing in the map the upstream sees x-api-key with the reader's value; with
+  ANTHROPIC_API_KEY in the map too the map's value is sent and the reader records no read (os.environ wins in stage
+  one); a changed reader answer reaches the next call; ANTHROPIC_AUTH_TOKEN is asked only when the key reads unset and
+  then goes out as Bearer; litellm_settings api_key set leaves both names unasked; ANTHROPIC_API_BASE in the map
+  (not hosted) is the upstream and ANTHROPIC_BASE_URL is never asked; a value written into the map after the runtime
+  was built reaches the next call; LITELLM_ANTHROPIC_DISABLE_URL_SUFFIX flipped in the map between two calls changes
+  the second URL; ANTHROPIC_API_BASE held as "true" answers an error naming it. bedrock_dispatch/tests/live_platform.rs
+  (declared in bedrock_dispatch/tests.rs), names starting `live_platform_`: the reader's ANTHROPIC_AWS_WORKSPACE_ID
+  reaches the request and ANTHROPIC_WORKSPACE_ID is never asked; a deployment workspace alias asks neither; the reader's
+  ANTHROPIC_AWS_API_KEY skips the SigV4 signing and a changed answer reaches the next call; a call api_base asks for no
+  base name. The existing anthropic_dispatch and bedrock_dispatch tests that put these variables in their config
+  environment put them in the runtime's LiveSecrets map instead.
+
+
+  HTTP case tools/oracle/cases/secret-managers/anthropic-chat/vault-held-anthropic-key.yaml, modeled on
+  chat/anthropic_provider-dispatch-http.yaml: `native_feature_eligibility: true`; model_list claude-vault with model
+  anthropic/claude-3-5-sonnet-20240620, api_base "{{upstream}}" and no api_key; router_settings num_retries 0;
+  general_settings.key_management_system hashicorp_vault and key_management_settings.hosted_keys [ANTHROPIC_API_KEY];
+  env HCP_VAULT_ADDR "{{upstream}}" and HCP_VAULT_TOKEN oracle-vault-token, with no ANTHROPIC_API_KEY; the upstream
+  answers the KV v2 read (/v1/secret/data/ANTHROPIC_API_KEY) with {"data": {"data": {"key": "vault-anthropic-key"}}}
+  and then the messages reply; POST /v1/chat/completions compares content-type and the upstream x-api-key header.
+scope:
+  paths:
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/live_credentials.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/live_credentials/**
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime/**
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/call.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/completion.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/base.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/tests.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/tests/**
+    - crates/betterlite-provider/src/bedrock_dispatch/platform.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/urls.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/wire.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/tests.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/tests/**
+    - crates/betterlite-config/src/sections/claude_platform_inputs.rs
+    - crates/betterlite-config/src/sections/claude_platform_inputs/**
+    - crates/betterlite-server/src/state/anthropic_runtime.rs
+    - crates/betterlite-server/src/state/bedrock_runtime.rs
+    - crates/betterlite-server/src/server/chat_setup.rs
+    - crates/betterlite-server/src/server/chat_setup/anthropic_defaults.rs
+    - crates/betterlite-provider/src/xai_mistral/tests.rs
+    - crates/betterlite-bedrock/src/claude_platform/tests/**
+    - crates/betterlite-bedrock/src/claude_platform_inputs/tests.rs
+    - crates/betterlite-bedrock/src/claude_platform_inputs/tests/**
+    - crates/betterlite-core/src/messages_host_binding/live.rs
+    - tools/oracle/src/helpers/bedrock/claude_platform_inputs/**
+    - tools/oracle/src/helpers/provider/bedrock_agent_dispatch/deployment.rs
+    - crates/betterlite/src/setup_wizard/runtime/probe.rs
+    - tools/oracle/cases/secret-managers/anthropic-chat/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2899-L2914
+    why: _complete_anthropic's stage-one key through os.environ, the two get_secret base names and the per-call suffix flag.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2845-L2857
+    why: _complete_anthropic_text runs the same reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/common_utils.py#L1048-L1121
+    why: validate_environment's fallback order, the key before the auth token.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/common_utils.py#L1135-L1148
+    why: The get_secret_str reads of ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/claude_platform/common_utils.py#L91-L158
+    why: The Claude platform's workspace, base and signing-key reads, each get_secret_str per call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/claude_platform/transformation.py#L37-L48
+    why: validate_environment's workspace and ANTHROPIC_AWS_API_KEY reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L316-L395
+    why: get_secret's manager branch, the hosted_keys allowlist and the access_mode gate.
+dod:
+  - text: >-
+      An Anthropic chat call reads ANTHROPIC_API_KEY from the live map in stage one, the two base names and the suffix
+      flag through LiveSecrets, and validate_environment's ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN fallbacks through
+      the manager, each only where LiteLLM's chain reaches it.
+    proof: [anthropic-live-tests, oracle]
+  - text: The Claude platform reads its workspace, key and base names per call through LiveSecrets in chain order.
+    proof: [platform-live-tests]
+  - text: AnthropicRuntime carries the server's LiveSecrets, and neither the chat path nor BedrockRuntime.platform holds a load-time copy of these names.
+    proof: [runtime-shape]
+  - text: The Anthropic dispatch, Bedrock dispatch, chat setup, setup wizard and section tests still pass.
+    proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+    - id: anthropic-live-tests
+      why: the chat path still reads the load-time section, lets the manager beat os.environ in stage one, or reads a name its chain does not reach
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^anthropic_dispatch::tests::live_keys::live_/)'
+    - id: platform-live-tests
+      why: the Claude platform still reads the load-time PlatformEnvironment, or asks for names out of order
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^bedrock_dispatch::tests::live_platform::live_platform_/)'
+    - id: runtime-shape
+      why: the runtime keeps the snapshot fields, or the platform section still reads at load
+      run: >-
+        grep -q 'LiveSecrets' crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs
+        && ! grep -q 'disable_suffix' crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs
+        && ! grep -q 'ANTHROPIC_AWS_API_KEY' crates/betterlite-config/src/sections/claude_platform_inputs.rs
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::claude_platform_inputs::/) | test(/^sections::anthropic_credentials::/)'
+    - id: regressions
+      why: the runtime parameter or the per-call reads broke a dispatch, chat setup or setup wizard test
+      run: >-
+        test -s crates/betterlite-provider/src/anthropic_dispatch/gateway/live_credentials.rs
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^anthropic_dispatch::/) | test(/^bedrock_dispatch::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::/) | test(/^routes::chat::/)'
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^setup_wizard::/)'
+oracle_cases:
+  - tools/oracle/cases/secret-managers/anthropic-chat/vault-held-anthropic-key.yaml
+  - tools/oracle/cases/chat/anthropic_provider-dispatch-http.yaml
+deviations: []
+out_of_scope:
+  - "LiveSecrets, secret_text, Shared.live_secrets and RecordingReader: B10470. read_failure: B10493. The /v1/messages gateway's Anthropic reads and anthropic_settings: B10473. The batch handler's Anthropic chain: B10479. The /anthropic pass-through route: B10393."
+  - "The Python binding's messages and skill sessions: B10529. The provider token counters (utility_routes/provider_counter.rs): Anthropic and OpenAI are os.getenv reads, Bedrock is B10516's. The shadow eval judge's AnthropicSettings (routes/shadow_eval_lifecycle.rs), still read from anthropic_credentials at load: unowned, reported to the architect."
+  - "Moving LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS: an os.getenv read (anthropic_beta_headers_manager.py L137), never the manager."
+  - "The AWS region and SigV4 credential names the Claude platform signs with: the bedrock credential sections, unowned."
+pitfalls:
+  - "LiteLLM's HashicorpSecretManager refuses a proxy without premium_user (hashicorp_secret_manager.py L122-L124), so the Vault case sets `native_feature_eligibility: true`."
+  - "Stage one is os.environ.get, so ANTHROPIC_API_KEY in the live map beats the manager there; only validate_environment's fallback asks the manager, and only when stage one came back unset or empty."
+  - "get_secret_str returns \"\" for an empty variable, so the two fallback names keep an empty text and drop only a boolean; LiveSecrets::secret_str would turn \"\" into None."
+  - "runtime.rs and call.rs are both at the 300-line file limit; the reads go in live_credentials.rs and the removed snapshot fields pay for the new one."
+  - "B10323, B10375, B10413 and B10426 also edit runtime.rs; build on what main holds when the task starts and keep their fields."
+  - "Clone the live map under the lock and drop the guard before any await, as LiveSecrets does."
+  - "Never put a key, a token or a manager answer in an error message or a log line; name the variable only."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,13 @@
+id: B10420
+milestone: M8 platform
+title: Image generation and image edits route through route_request and the router
+status: todo
+depends_on: [B10419, B9946, B8631, B10178, B10434, B10532, B10534]
+file: tasks/B10420-image-audio-run-the-router.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

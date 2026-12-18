@@ -1,0 +1,133 @@
+id: B10423
+title: The router's deployment selection runs the pre-routing hook before it resolves the model group and the strategy
+description: >-
+  Router.async_get_available_deployment (router.py L13282-L13431) runs async_pre_routing_hook first (L13311-L13334):
+  the auto-router, the complexity router and the other pre-routing strategies (L13796-L13980) may replace the model
+  and the messages, record_pre_routing_selection stamps the choice into the request metadata,
+  _pin_tier_params_onto_request writes the chosen tier's litellm_params onto request_kwargs and
+  _restore_client_ceiling_no_tier_pins puts the caller's own values back when nothing is pinned. Only then does it
+  resolve the routing strategy (L13338-L13341, "AFTER the pre-routing hook, since the hook can replace `model`") and
+  filter the healthy deployments. betterlite's selection is router_core::pipeline::prepare (catalog and strategy,
+  synchronous) followed by route (crates/betterlite-router/src/router_core/pipeline.rs), which B8630's selection
+  adapter in betterlite-router-ports completion_ports calls, and no code calls a pre-routing hook: B021 builds
+  Router.async_pre_routing_hook as the automatic_router_pipeline service, but router_core/pipeline.rs is outside
+  its scope, and the pieces it would hand back already exist unused (fallback_plans/groups.rs
+  record_pre_routing_selection, complexity_placement/params_on_request.rs pin_tier_params_onto_request and the
+  restore beside it). So a model_list entry with an auto_router or complexity_router marker is selected as a plain
+  model group. This task puts the hook where LiteLLM has it. Paths without a crate are under crates/betterlite-router/src/.
+
+
+  The seam. In router_core/pipeline/pre_routing.rs (declare it in pipeline.rs) declare `PreRoutingHook`, an
+  async_trait with one method over the model, the messages, the input, specific_deployment and the request kwargs,
+  answering B021's PreRoutingHookResponse (model, messages, litellm_params) or None, and implement it for B021's
+  service in its module (automatic_router_pipeline/). RouteServices (router_core/services.rs) gains a
+  `pre_routing(&self) -> Option<&dyn PreRoutingHook>` accessor, default None.
+
+
+  The order. Add `pipeline::select` beside prepare and route: run the hook when the accessor answers one; with a
+  response, replace the model and messages and call record_pre_routing_selection and pin_tier_params_onto_request
+  on the request; with none or no pins, call the restore; then prepare with the final model, then route. The hook
+  only runs on the async path: LiteLLM's sync get_available_deployment has no pre-routing call, so the sync facade
+  stays prepare and route. B8630's selection adapter calls `pipeline::select` instead of prepare and route.
+
+
+  Request writes. The tier pins and the metadata stamp are in-place writes on request_kwargs that the attempt then
+  sends. betterlite's Routing::select (betterlite-sdk router_completion/ports.rs) takes `&Selection` with the request
+  as `&RequestMap`, and B6020 keeps its own copy of the request for the stream fallback, so an adapter must not write
+  the map it is lent (B8630's pitfall). Change select to answer `Selected { deployment, request_writes: JsonObject }`
+  (router_completion/types.rs), the keys the stamp and the pins set, and have each caller merge request_writes into
+  its attempt's own request after the selection and before the deployment update (_update_kwargs_with_deployment),
+  where LiteLLM's attempt kwargs carry them: router_completion/acompletion.rs and completion.rs, router_generic/
+  attempt.rs and blocking.rs, router_single_calls/attempts.rs and blocking.rs, the adapters in betterlite-router-ports
+  and the sdk test fakes. select_sync answers no writes, since the sync path runs no hook.
+
+
+  Server. RouterServices (crates/betterlite-server/src/routing/router_core.rs) gets `with_pre_routing` over the
+  service B021's server module (routing/automatic_router_pipeline.rs) builds, and B8630's router_completion assembly
+  passes it when the config registers a pre-routing strategy.
+
+
+  Tests. router_core::tests::pre_routing (router_core/tests/pre_routing.rs, declared in router_core/tests.rs): a fake
+  hook that replaces the model makes prepare resolve the replacement's group and strategy; a hook answer with
+  litellm_params pins them on the request; no hook leaves the request and the group alone; the sync facade never
+  calls the hook. In betterlite-server, app::inference::router_completion tests named `pre_routing_` build a
+  RouterCompletion from a config.yaml whose model_list has an auto-router marker over two tiers against a
+  betterlite_http_fixture mock upstream and check that the call reaches the tier's deployment and its pinned params.
+  No HTTP oracle case: B021's own cases cover the auto-router's answers, and they run through this seam once both
+  land.
+scope:
+  paths:
+  - crates/betterlite-router/src/router_core/pipeline.rs
+  - crates/betterlite-router/src/router_core/pipeline/pre_routing.rs
+  - crates/betterlite-router/src/router_core/pipeline/select.rs
+  - crates/betterlite-router/src/router_core/services.rs
+  - crates/betterlite-router/src/router_core/tests.rs
+  - crates/betterlite-router/src/router_core/tests/pre_routing.rs
+  - crates/betterlite-router/src/automatic_router_pipeline.rs
+  - crates/betterlite-router/src/automatic_router_pipeline/**
+  - crates/betterlite-router-ports/src/completion_ports.rs
+  - crates/betterlite-router-ports/src/completion_ports/**
+  - crates/betterlite-router-ports/src/call_ports.rs
+  - crates/betterlite-router-ports/src/call_ports/**
+  - crates/betterlite-sdk/src/router_completion/types.rs
+  - crates/betterlite-sdk/src/router_completion/ports.rs
+  - crates/betterlite-sdk/src/router_completion/acompletion.rs
+  - crates/betterlite-sdk/src/router_completion/completion.rs
+  - crates/betterlite-sdk/src/router_completion/tests/**
+  - crates/betterlite-sdk/src/router_generic/attempt.rs
+  - crates/betterlite-sdk/src/router_generic/blocking.rs
+  - crates/betterlite-sdk/src/router_generic/tests/**
+  - crates/betterlite-sdk/src/router_single_calls/attempts.rs
+  - crates/betterlite-sdk/src/router_single_calls/blocking.rs
+  - crates/betterlite-sdk/src/router_single_calls/tests/**
+  - crates/betterlite-server/src/routing/router_core.rs
+  - crates/betterlite-server/src/routing/router_core/**
+  - crates/betterlite-server/src/app/inference/router_completion.rs
+  - crates/betterlite-server/src/app/inference/router_completion/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13282-L13431
+  why: async_get_available_deployment runs the hook, the metadata stamp and the tier pins before the strategy.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13796-L13980
+  why: async_pre_routing_hook, the B021 service this task calls.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13200-L13240
+  why: _pin_tier_params_onto_request and _restore_client_ceiling_no_tier_pins.
+dod:
+- text: >-
+    The async selection runs the pre-routing hook before it resolves the catalog and the strategy, and a replaced
+    model selects from its own group with its own strategy.
+  proof: [pipeline-tests]
+- text: A hook answer's tier params and selection stamp reach the request the attempt sends, and no answer restores the caller's values.
+  proof: [pipeline-tests, server-tests]
+- text: RouterCompletion's selection runs B021's service through the seam, and the sync path and the existing router tests are unchanged.
+  proof: [server-tests, regressions]
+checks:
+  optional: [mutants]
+  commands:
+  - id: pipeline-tests
+    why: The selection resolves the group before the hook, ignores its answer or loses the pins.
+    run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^router_core::tests::pre_routing::/)'
+  - id: server-tests
+    why: RouterCompletion's selection never reaches the auto-router's tiers.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::tests::pre_routing_/)'
+  - id: regressions
+    why: The new select answer or the new entry broke a router, port or sdk router test.
+    run: >-
+      test -s crates/betterlite-router/src/router_core/pipeline/pre_routing.rs
+      && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^router_core::/) | test(/^automatic_router_pipeline::/)'
+      && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::/) | test(/^call_ports::/)'
+      && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_completion::/) | test(/^router_generic::/) | test(/^router_single_calls::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::/) | test(/^routing::router_core::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The hook's own logic (strategy selection, the auto-router, the complexity router, compaction arming): B021, B362 and B366."
+- "The routes that reach the selection: B10418 to B10422."
+pitfalls:
+- 'Resolve the strategy only after the hook; prepare reads the routing group by model name, and the hook may hand back another model.'
+- 'The hook runs once per selection, so a retry or a fallback attempt runs it again, as each attempt calls async_get_available_deployment.'
+- 'Merge request_writes into the attempt''s request, never into the map B6020 keeps for the stream fallback; select is called from six sdk files, so change its answer type once and let the compiler list the callers.'
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

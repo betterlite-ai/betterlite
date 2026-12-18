@@ -226,6 +226,7 @@ pub mod health_probe_policy;
 pub mod health_readiness;
 pub mod health_services;
 pub mod hiddenlayer_evaluation;
+pub mod hook_callback_args;
 pub mod host_identity_settings;
 pub mod hosted_chat_settings;
 pub mod hosted_platform_keys;
@@ -317,6 +318,7 @@ pub mod model_rate_limits;
 pub mod model_visibility;
 pub mod moderation_model;
 pub mod native_messages_hosts_settings;
+pub mod non_llm_config;
 pub mod oauth_tokens;
 pub mod ollama_model_metadata;
 pub mod openai_chat_content;
@@ -631,7 +633,7 @@ sections! {
     gcs_response_cache, gdc_settings, gemini_cache_create, gemini_cache_prefix, generic_guardrail_api, gigachat_auth, gigachat_route, grayswan,
     guardrail_identity, guardrail_judge, guardrail_message_skip, guardrail_modes, guardrail_params, guardrail_scan_cache, guardrail_translation,
     headroom_compression, headroom_hiddenlayer_support, health_check_settings, health_probe_policy, health_readiness,
-    health_services, hiddenlayer_evaluation, host_identity_settings, hosted_chat_settings, huggingface_hub,
+    health_services, hiddenlayer_evaluation, hook_callback_args, host_identity_settings, hosted_chat_settings, huggingface_hub,
     huggingface_oidc, ibm_guardrails, image_edit_call, image_generation_call, image_url_download,
     image_variations, includes, io_token_reservations, jev_classifier, jina_infinity_rerank,
     jwt_keys, jwt_settings, jwt_team_authorization, jwt_verification, key_access, key_context, key_create, key_event_sinks, key_limit_policy,
@@ -646,7 +648,7 @@ sections! {
     migration_recovery, mistral_credentials, mistral_options, mistral_resources, mock_response, mock_testing_params,
     model_create, model_effective_fields, model_generalizations, model_info_v1, model_management,
     model_patch, model_public_settings, model_rate_limits, model_visibility, moderation_model,
-    native_messages_hosts_settings, oauth_tokens, ollama_model_metadata, openai_chat_content,
+    native_messages_hosts_settings, non_llm_config, oauth_tokens, ollama_model_metadata, openai_chat_content,
     openai_credentials, openai_like_settings, openai_mock_transport, openai_provider,
     openai_realtime, openai_workload_identity, org_admin_keys, otel_settings, panw_prisma_airs,
     pass_through_registry, passthrough_request_policies, passthrough_runtime, passthrough_websocket, password_login, password_policy, payload_exclusions, pillar_runtime, pointfive_params, policy_engine,

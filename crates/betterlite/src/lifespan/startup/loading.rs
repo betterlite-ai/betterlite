@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use betterlite_config::sections::includes::ConfigMap;
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 
@@ -23,6 +24,15 @@ pub(super) struct Loaded {
     pub(super) cache: CacheBoot,
     pub(super) prompts: Prompts,
     pub(super) proxy_config: Arc<ProxyConfigState>,
+    pub(super) values: SyncValues,
+}
+
+// the one config read Started.proxy_config came from, kept for the overlay so the file is read once
+pub(super) struct ConfigRead {
+    pub(super) file: ConfigMap,
+    pub(super) source: ConfigSource,
+    // the path as the CLI gave it, for the pass-through routes registered from this file
+    pub(super) config_file_path: Option<String>,
 }
 
 // load_config's lines: litellm_config_cache first, get_config's file state, the cache, alerting, the router, then the prompts
@@ -31,12 +41,12 @@ pub(super) async fn load(
     first: &First,
     shared: &Shared,
     config_path: Option<&str>,
-) -> Result<Loaded, LifespanError> {
+) -> Result<(Loaded, ConfigRead), LifespanError> {
     let settings = &runner.inputs.config;
     let param_cache = settings.sections.config_param_cache;
     let clock = Arc::clone(&first.clock);
     let values = sync_values(&settings.general_settings, param_cache, clock)?;
-    let config_state = file_state(runner, &values, config_path).await?;
+    let (config_state, read) = file_state(runner, &values, config_path).await?;
     let cache = caches(runner, first, shared, &values)?;
     apply_alerting(&runner.inputs.config, Arc::clone(&shared.proxy_logging))?;
     let timezones = runner.inputs.startup.timezones();
@@ -51,11 +61,13 @@ pub(super) async fn load(
     let file = config_path.map(Path::new);
     let callbacks = Arc::clone(&shared.callbacks);
     let prompts = load_prompts(&runner.inputs.config, file, callbacks).await?;
-    Ok(Loaded {
+    let loaded = Loaded {
         cache,
         prompts,
         proxy_config: config_state,
-    })
+        values,
+    };
+    Ok((loaded, read))
 }
 
 // configuration already refused LITELLM_CONFIG_BUCKET_NAME, so the source has no bucket reader
@@ -63,7 +75,7 @@ async fn file_state(
     runner: &Runner<'_>,
     values: &SyncValues,
     config_path: Option<&str>,
-) -> Result<Arc<ProxyConfigState>, LifespanError> {
+) -> Result<(Arc<ProxyConfigState>, ConfigRead), LifespanError> {
     let path = config_path.map(PathBuf::from);
     let source = ConfigSource {
         config_file_path: path.clone(),
@@ -79,7 +91,12 @@ async fn file_state(
         .model_public_settings
         .store_model_in_db;
     let state = proxy_config(&file, path.unwrap_or_default(), store)?;
-    Ok(Arc::new(state))
+    let read = ConfigRead {
+        file,
+        source,
+        config_file_path: config_path.map(str::to_owned),
+    };
+    Ok((Arc::new(state), read))
 }
 
 fn caches(

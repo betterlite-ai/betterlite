@@ -1,0 +1,106 @@
+id: B10405
+title: The router's selection skips cooling deployments, and its no-deployment error keeps its type and cooldown time
+description: >-
+  LiteLLM's route reads the cooling ids after the health filter and drops them before the strategy (router.py
+  L13049-L13078, cooldown_handlers.py L492-L531), and when nothing is left raises RouterRateLimitError through
+  async_raise_no_deployment_exception (handle_error.py L71-L97) with the group's minimum cooldown time, the cooling
+  list and the model ids. The proxy answers it with a retry-after header of ceil(cooldown_time)
+  (common_request_processing.py L3621-L3623) and the error's own type, all_deployments_in_cooldown or
+  rate_limit_error (openai_error_payload.py L39-L50). After B10403 betterlite's router_core pipeline does the read
+  through RouteServices::cooling_deployments and builds NoDeployment (crates/betterlite-router/src/router_core/
+  no_deployment.rs), but only when the server's RouterServices was built with B10403's `with_cooldowns` over the
+  production CooldownPolicyService in io_token_limits::Runtime (`state.token_limits`). The only production builder of RouterServices is B8630's router_completion assembly, and it hands the service only to the pre-call adapter. And
+  RouterError (betterlite-sdk router_completion/types.rs), the error RouterCompletion's caller sees, has no place for
+  NoDeployment's type or cooldown_time, so a route could not answer the retry-after. This task wires the read into
+  the router's selection and carries those two facts to the caller. The routes answer them when they move onto the
+  router (B10418 chat, B10419 completions and embeddings), and B10418 carries the HTTP cases that show a cooldown
+  end to end. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Selection. In app/inference/router_completion.rs (or the child file B8630 builds RouterServices in), build the
+  selection's RouterServices with `with_cooldowns(Arc::clone(&runtime.cooldowns))` when `state.token_limits` is
+  Some; with no routing Runtime nothing cools, as today. A read error stays B10403's warning and drops nothing.
+
+
+  The error. Add `no_deployment: Option<Box<NoDeploymentFacts>>` to RouterError (boxed, since RouterError stays
+  under clippy's 128-byte result_large_err limit), with `NoDeploymentFacts { error_type: String, cooldown_time: f64 }`
+  in router_completion/types.rs; every other constructor sets None (the struct literals in router_completion, router_generic,
+  router_single_calls and router_call_contract, found with a grep for failed_deployment_id). betterlite-sdk cannot name betterlite-router's
+  NoDeployment, so B8630's selection adapter in betterlite-router-ports completion_ports maps a
+  RoutingError carrying NoDeployment into RouterError with class Unclassified over NoDeployment's message (a
+  RouterRateLimitError is a plain exception with no status_code, handle_error.py L91-L97, types/router.py
+  L959-L990) and no_deployment set from its wire_name and cooldown_time. RouterCompletion's retry and fallback code
+  passes the error on unchanged, so the field reaches the caller; check that B6020's fallback walk keeps it when no
+  fallback applies.
+
+
+  Tests. app::inference::router_completion tests named `cooldown_`, over a ServerState with a routing Runtime and a
+  two-deployment group against a betterlite_http_fixture mock upstream: one deployment cooled through the runtime's
+  service is never picked over twenty seeded calls; both cooled answers a RouterError whose no_deployment has type
+  all_deployments_in_cooldown and the service's minimum cooldown time, with no upstream request; a cooling
+  deployment of another group does not change this group's pick. completion_ports tests named `no_deployment_` check
+  the adapter's mapping keeps the type, the cooldown time and the message. No HTTP case here: the routes still pick
+  outside the router until B10418, which owns router-cooldowns/auth-failure-cools-the-deployment and
+  disabled-cooldowns-keep-calling.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/inference/router_completion.rs
+    - crates/betterlite-server/src/app/inference/router_completion/**
+    - crates/betterlite-router-ports/src/completion_ports.rs
+    - crates/betterlite-router-ports/src/completion_ports/**
+    - crates/betterlite-sdk/src/router_completion.rs
+    - crates/betterlite-sdk/src/router_completion/**
+    - crates/betterlite-sdk/src/router_generic/**
+    - crates/betterlite-sdk/src/router_single_calls/**
+    - crates/betterlite-sdk/src/router_call_contract/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13049-L13078
+    why: The route reads the cooling ids after the health filter and drops them before the strategy.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/handle_error.py#L71-L97
+    why: The no-deployment error's cooldown time, cooling list and model ids.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L959-L990
+    why: RouterRateLimitError's type, message and the missing status_code.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3621-L3623
+    why: The retry-after header the route answers from cooldown_time, the reason the caller needs it.
+dod:
+  - text: >-
+      RouterCompletion's selection drops deployments the production cooldown service holds, and a group whose
+      deployments all cool answers the no-deployment error without an upstream call.
+    proof: [cooldown-tests]
+  - text: >-
+      The no-deployment error reaches RouterCompletion's caller with NoDeployment's message, its type and its
+      cooldown time.
+    proof: [cooldown-tests, mapping-tests]
+  - text: The router completion and sdk router tests still pass.
+    proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+    - id: cooldown-tests
+      why: the selection is built without the cooldown service, or the error loses its type or cooldown time
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::tests::cooldown_/)'
+    - id: mapping-tests
+      why: the selection adapter maps NoDeployment to an error without its type or cooldown time
+      run: grep -q 'no_deployment' crates/betterlite-sdk/src/router_completion/types.rs && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::tests::no_deployment_/)'
+    - id: regressions
+      why: the new RouterError field or the cooldown read broke a router completion or sdk router test
+      run: >-
+        grep -q 'no_deployment' crates/betterlite-sdk/src/router_completion/types.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::/)'
+        && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_completion::/) | test(/^router_single_calls::/) | test(/^router_generic::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The routes' answer to the error (429, error.type, retry-after) and the HTTP cases router-cooldowns/auth-failure-cools-the-deployment and disabled-cooldowns-keep-calling: B10418 for chat, B10419 for completions and embeddings."
+  - "Stamping the picked deployment on the request's logging state: B9946's target, per attempt, as LiteLLM's wrapper updates the logging object."
+  - "The production service and the awaited read: B10403. Feeding it from request logging: B10404."
+  - "The health filter before the cooldown read: B10437 wires the production health cache into the route's health inputs after this task."
+pitfalls:
+  - "The cooling list in the message covers every deployment of the router, the minimum cooldown only the group's ids; B10403's local reads already split them, so call them rather than reading the cache again."
+  - "RouterError's size is checked by clippy's result_large_err at 128 bytes; box the new field."
+  - "A RouterRateLimitError has no status_code; the 429 comes from the route's ProxyException rule on the message text, so never put a status on the mapped class."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -31,7 +31,8 @@ case ${name}:${kind} in
     printf '+' >&9
     CARGO_MAKEFLAGS="-j2 --jobserver-auth=fifo:${jobs}" exec flock --exclusive "${solo}" "${@}"
     ;;
-  betterlite_server_management:test | betterlite_core:test | betterlite_logging:test | betterlite_db:test | betterlite_guardrails:test | betterlite_config:test | betterlite_openai:test | betterlite_oracle:test | betterlite_oracle:lib | betterlite_config:lib | betterlite_server:lib)
+  # edited shards died with exit 137 compiling betterlite-python beside the other builds in queue runs 50245033019 and 50253453978
+  betterlite_server_management:test | betterlite_core:test | betterlite_logging:test | betterlite_db:test | betterlite_guardrails:test | betterlite_config:test | betterlite_openai:test | betterlite_oracle:test | betterlite_oracle:lib | betterlite_config:lib | betterlite_server:lib | betterlite_python:lib | betterlite_python:test)
     exec flock --shared "${solo}" flock "${turns}/betterlite-heavy-rustc.lock" "${@}"
     ;;
   *) ;;

@@ -1,0 +1,13 @@
+id: B10449
+milestone: M8 platform
+title: Image edits and the Responses reads by id log success and failure on the request's state, and a generic call's fallback walk cools a failed target
+status: todo
+depends_on: [B10434, B10436, B10346, B10353, B10420, B10430, B8631, B10453, B10469]
+file: tasks/B10449-edit-and-read-exits-and-generic-walk-cooldowns.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

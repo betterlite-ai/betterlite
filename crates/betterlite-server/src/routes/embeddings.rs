@@ -1,6 +1,7 @@
+use crate::api::request_intake::IntakeCaller;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -27,6 +28,7 @@ use uuid::Uuid;
 
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::route_read_through::ModelReadThrough;
+use crate::routing::router_weights::strip_untrusted_root_controls;
 use crate::server::chat_setup::provider_call::{CallError, Runtimes};
 use crate::server::{ErrorBody, ErrorObject, RouterErrorFields};
 
@@ -84,16 +86,17 @@ fn embedding_port_failure(error: CallError<EmbeddingError>) -> EmbeddingFailure 
 async fn embeddings(
     State(state): State<EmbeddingState>,
     path_model: Option<Path<String>>,
-    headers: HeaderMap,
+    caller: IntakeCaller,
     body: Bytes,
 ) -> Response {
     let started = Instant::now();
     let call_id = resolve_call_id(
-        headers
+        caller
+            .headers
             .get("x-litellm-call-id")
             .and_then(|value| value.to_str().ok()),
     );
-    let request = match EmbeddingRequest::parse(&body) {
+    let mut request = match EmbeddingRequest::parse(&body) {
         Ok(request) => request,
         Err(error) => {
             return render(
@@ -104,10 +107,11 @@ async fn embeddings(
             );
         }
     };
+    strip_untrusted_root_controls(&mut request.passthrough);
     let model = path_model
         .map(|Path(model)| model)
         .or_else(|| request.model.clone());
-    let deployment = match read_through::deployment_or_answer(&state, model.as_deref()).await {
+    let deployment = match read_through::route(&state, model.as_deref(), &caller).await {
         Ok(deployment) => deployment,
         Err(not_found) => return read_through::not_found_response(not_found, &call_id),
     };

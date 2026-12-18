@@ -174,7 +174,7 @@ out_of_scope:
   - "Registering the spend jobs over this slot and reading flush.daily from the attached parts: B10387."
   - "Starting the spend callback with SpendTrackerParts and a RuntimeCallbackSpendWrite over this runtime: B8662 starts the callback, but its text does not name SpendTrackerParts or the runtime yet (architect note). The booted spend log cases: B8663."
   - "Filling the leases' events slot with the server's service pipeline: B10375."
-  - "Request-time auto-router turn and baseline capture, and the shadow eval funnel recorder: not planned yet (B10389 notes)."
+  - "Request-time auto-router turn and baseline capture: not planned yet (B10389 notes). The shadow eval funnel recorder over this runtime's slot: B10408."
 pitfalls:
   - "A second slot anywhere (a fresh SpendRuntimeSlot in started(), in production_parts' ProductionShutdown, or in the server) makes every stop port answer Ok over an empty slot; production_spend_stop_drains_queued_spend fails only on the one slot."
   - "startup_event gets RedisSelection.buffer, which is the usage Redis or the buffer fallback; the runtime takes the same Redis, never RedisSelection.usage alone."

@@ -1,0 +1,13 @@
+id: B10417
+milestone: M8 platform
+title: Provider, deployment and tag budgets filter the router's deployment selection, with the provider remaining budget gauge
+status: todo
+depends_on: [B10416, B8630, B10341, B10376, B020]
+file: tasks/B10417-router-budget-filter.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

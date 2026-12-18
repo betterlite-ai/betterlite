@@ -44,6 +44,7 @@ use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
+use crate::routing::router_weights;
 use crate::state::ServerState;
 
 // a caller router may already serve POST /team/new, so the method is checked here instead of in an explicit method route
@@ -86,6 +87,13 @@ async fn new_team(
     let Some((principal, presented)) = caller_identity(caller, token) else {
         return unauthenticated();
     };
+    if let Err(error) = router_weights::parse_request_settings(body.as_ref()) {
+        let failure = TeamCreateError::Http {
+            status: 400,
+            message: error.to_string(),
+        };
+        return respond::render(&engine.notices, &failure);
+    }
     let request = match request::decode(body.as_ref()) {
         Ok(request) => request,
         Err(response) => return *response,

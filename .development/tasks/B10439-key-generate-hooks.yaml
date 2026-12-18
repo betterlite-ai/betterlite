@@ -1,0 +1,171 @@
+id: B10439
+title: /key/generate runs custom_key_generate, custom_key_policy and the generated key event hook
+description: >-
+  Both generate routes, /key/generate and /key/service-account/generate (betterlite-server routes/key_management),
+  skip three things LiteLLM runs. route_settings in handlers.rs passes `hook: None`, so a configured
+  general_settings.custom_key_generate never runs. LiteLLM awaits it in both routes before any team work and answers
+  403 with the hook's message when its decision is false (key_management_endpoints.py L2063-L2074, L2275-L2286).
+  generation.rs passes `policy_hook: None`, so general_settings.custom_key_policy never runs on a generate, where
+  LiteLLM awaits _enforce_custom_key_policy with operation "generate" (L1340-L1348). And create_events hands the
+  GeneratedEvent to `KeyEventLog`. It only logs, where LiteLLM schedules KeyManagementEventHooks.async_key_generated_hook
+  after the key is written (L1552-L1560): the created email when send_invite_email is true and general_settings.alerting
+  lists "email", the created audit row, then the secret-manager store (key_management_event_hooks.py L35-L94). B055
+  recorded the first and last as deviations; this task closes them. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  Config. general_settings.custom_key_generate joins the key_policy_fields section (betterlite-config
+  sections/key_policy_fields.rs) beside custom_key_update and custom_key_policy: a `generate_hook: Option<String>` in
+  Settings, read and resolved the way update_hook is, with a `GENERATE_HOOK_PATH` constant "general_settings.custom_key_generate".
+  LiteLLM loads all three with get_instance_fn in load_config (proxy_server.py L6781-L6791). Add config_yaml corpus
+  seeds named key-generate-hook-*.
+
+
+  Hooks. routes/key_update/wiring.rs loads custom_key_update and custom_key_policy once per route state through
+  `load_hooks` and `load_slot` over PythonHooks into a `LoadedHooks { hooks: KeyHooks, error }`. Move LoadedHooks,
+  load_hooks and load_slot into a new routes/key_update/hooks.rs (declared `pub(in crate::routes) mod hooks;` in
+  key_update.rs) so both routes call one loader, and have load_hooks also fill `KeyHooks.generate` from
+  HookSlot::CustomKeyGenerate with the new setting (KeyHooks already has the field; /key/update leaves it unread).
+  UpdateState keeps its OnceCell and calls the moved loader. KeyManagementState (routes/key_management.rs) gains the
+  same `OnceCell<Arc<LoadedHooks>>`, read on each generate: handlers.rs's route_settings takes `hooks.generate`
+  as `KeyManagementSettings.hook`, so B055's flow (betterlite-server-management key_management/flow.rs) runs
+  enforce_key_generate_hook, and generation.rs's ServerKeyCreateEffects takes `hooks.policy` as policy_hook. A load
+  failure answers the caught failure the way /key/update answers its LoadedHooks.error.
+
+
+  The event. Delete KeyEventLog. B10391's `KeyEventDispatch` (routes/key_update/events.rs) implements
+  GeneratedDelivery (key_create/effects.rs) through its one private dispatch method with KeyEvent::Generated, and
+  create_events hands it `Arc::new(configured(state))`, so a generated key gets the created audit row over the shared
+  audit sink and the SecretSink path the other key events take. The email: B10391 left the dispatch on NoEmail.
+  Replace NoEmail with B898's LegacyEmail (betterlite-server-management key_event_sinks/email.rs) for every event:
+  `alerting` is config.sections.user_delete.alerting (general_settings.alerting), `mailer` the production
+  KeyCreatedMailer, and `tasks` the server tracker. The audit sink slot already holds that tracker in its `tasks`
+  field (state/audit_sink.rs), and install replaces it with the server's; make the field pub(crate), keep its Arc in
+  the dispatch and clone the tracker out per event as SlotSpawner does, so the mail drains with the audit callbacks.
+  Add no getter for it: a one-line getter breaks the no-one-line-functions rule. LegacyEmail's rotated arm only logs,
+  as LiteLLM's v0 path sends no rotated email (L591-L611), so rotated keys behave as today. The production
+  KeyCreatedMailer is `Mailer` in routes/user_management/hook.rs, built over that route's Engine. Move it to
+  routes/user_management/mailer.rs (declared `pub(in crate::routes) mod mailer;` in user_management.rs) as
+  `InviteMailer { server: Arc<ServerState>, store: Option<Arc<PostgresStore>> }` with its KeyCreatedMailer and
+  EmailSender impls unchanged in body; the user creation hook builds it from engine.server and engine.store, and
+  KeyEventDispatch builds it from the state and `cli_writer_store(state)`. No second mailer.
+
+
+  Remove the two B055 rows this closes from docs/deviations/B055.yaml ("A configured user_custom_key_generate hook
+  never runs" and "The key-generated event is logged at debug and dropped").
+
+
+  Tests. key_policy_fields/tests.rs, names starting `generate_hook_`: the key loads as text, an os.environ/ reference
+  resolves, absent is None. routes/key_update/tests.rs, `hooks_load_generate_update_and_policy`: one loader call fills
+  all three slots from a config naming three module paths. routes/key_management/tests.rs (new, `mod tests;` in
+  key_management.rs), names starting `generate_`: `generate_runs_the_generate_hook` (a hook answering decision false
+  stops /key/generate and /key/service-account/generate with 403 and the hook's message before any write),
+  `generate_runs_the_policy_hook` (a denying custom_key_policy stops it with its error) and
+  `generate_schedules_the_generated_event` (a generated key with store_audit_logs on schedules one Created audit
+  record over the shared audit sink, object_id the token id). Load real Python hooks the way
+  betterlite-server-management key_management/tests.rs does: a module written to a temp directory beside a config
+  path handed to PythonHooks::new. routes/key_update/events/tests.rs, `dispatch_generated_sends_the_created_email`:
+  with alerting [email] and send_invite_email true a recording KeyCreatedMailer gets one key_created WebhookEvent;
+  with alerting empty it gets none. routes/user_management tests keep passing over the moved mailer.
+
+
+  No HTTP case. The oracle's config_files tree takes only .yaml and .yml destinations
+  (tools/oracle/src/config_include_fixtures.rs config_file_reason), so a case cannot put the hook module beside the
+  config where get_instance_fn resolves its dotted path. LiteLLM's MIT build writes no audit row (audit_logs.py
+  L216-L217) and the email goes to SMTP after the response, so neither shows in an answer.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections/key_policy_fields.rs
+    - crates/betterlite-config/src/sections/key_policy_fields/tests.rs
+    - "crates/betterlite-config/fuzz/corpus/config_yaml/key-generate-hook-*"
+    - crates/betterlite-server/src/routes/key_update.rs
+    - crates/betterlite-server/src/routes/key_update/hooks.rs
+    - crates/betterlite-server/src/routes/key_update/wiring.rs
+    - crates/betterlite-server/src/routes/key_update/http.rs
+    - crates/betterlite-server/src/routes/key_update/tests.rs
+    - crates/betterlite-server/src/routes/key_update/events.rs
+    - crates/betterlite-server/src/routes/key_update/events/**
+    - crates/betterlite-server/src/routes/key_management.rs
+    - crates/betterlite-server/src/routes/key_management/handlers.rs
+    - crates/betterlite-server/src/routes/key_management/generation.rs
+    - crates/betterlite-server/src/routes/key_management/tests.rs
+    - crates/betterlite-server/src/routes/user_management.rs
+    - crates/betterlite-server/src/routes/user_management/hook.rs
+    - crates/betterlite-server/src/routes/user_management/mailer.rs
+    - crates/betterlite-server/src/state/audit_sink.rs
+    - docs/deviations/B055.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L1940-L1954
+    why: The /key/generate decorators; /key/service-account/generate starts at L2153 and reaches the same helper.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L2063-L2074
+    why: custom_key_generate is awaited, must be a coroutine, and a false decision answers 403 with the hook's message.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L2275-L2286
+    why: The service account route runs the same hook.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L1340-L1348
+    why: The generate path awaits custom_key_policy with operation generate.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L1552-L1560
+    why: The generated hook is scheduled after the key is written, the only caller of async_key_generated_hook.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/key_management_event_hooks.py#L35-L94
+    why: The generated hook's order, email then audit then the secret-manager store, each failure a warning.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/key_management_event_hooks.py#L516-L589
+    why: The v0 created email runs only when general_settings.alerting lists email.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6781-L6791
+    why: The three key hooks load from general_settings at config load.
+dod:
+  - text: general_settings.custom_key_generate loads into key_policy_fields and one loader fills the generate, update and policy hooks for both key routes.
+    proof: [section-tests, config-corpus, hook-tests]
+  - text: Both generate routes run custom_key_generate and custom_key_policy, and a denial answers LiteLLM's status and detail with no key written.
+    proof: [generate-tests]
+  - text: A generated key reaches KeyEventDispatch. It schedules the created audit record and sends the created email through the one moved InviteMailer; KeyEventLog and NoEmail are gone.
+    proof: [generate-tests, dispatch-tests, regressions]
+  - text: The two B055 deviation rows this closes are removed.
+    proof: [deviation-rows]
+checks:
+  optional: [mutants]
+  commands:
+    - id: section-tests
+      why: custom_key_generate is not loaded, or loads wrong
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::key_policy_fields::tests::generate_hook_/)'
+    - id: config-corpus
+      why: no custom_key_generate seed was added, or the config decoder fails on one
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-config/fuzz/corpus/config_yaml/key-generate-hook-*')"
+        && grep -rlq 'custom_key_generate' crates/betterlite-config/fuzz/corpus/config_yaml
+        && test -f crates/betterlite-config/fuzz/fuzz_targets/config_yaml.rs
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
+    - id: hook-tests
+      why: the shared loader does not fill the generate slot, or the two routes load through different code
+      run: test -f crates/betterlite-server/src/routes/key_update/hooks.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_update::tests::hooks_load_generate_update_and_policy$/)'
+    - id: generate-tests
+      why: a generate route skips a hook or the generated event
+      run: "! grep -q 'KeyEventLog' crates/betterlite-server/src/routes/key_management/generation.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_management::tests::generate_/)'"
+    - id: dispatch-tests
+      why: the dispatch sends no created email or keeps a mailer of its own
+      run: "! grep -q 'struct NoEmail' crates/betterlite-server/src/routes/key_update/events.rs && ! grep -q 'struct Mailer' crates/betterlite-server/src/routes/user_management/hook.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_update::events::tests::dispatch_generated_sends_the_created_email$/)'"
+    - id: deviation-rows
+      why: B055 still lists the generate hook or the dropped generated event
+      run: "! grep -q 'user_custom_key_generate hook never runs' docs/deviations/B055.yaml && ! grep -q 'key-generated event is logged at debug' docs/deviations/B055.yaml"
+    - id: regressions
+      why: moving the loader, the mailer or the email broke the key or user routes
+      run: >-
+        test -f crates/betterlite-server/src/routes/user_management/mailer.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_update::/) | test(/^routes::key_management::/) | test(/^routes::user_management::/) | test(/^routes::key_delete::/) | test(/^routes::key_regenerate::/) | test(/^routes::key_bulk_update::/)'
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::key_policy_fields::/) - test(replays_the_config_yaml_corpus)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Writing generated keys to a configured secret manager: B10440. This task leaves the dispatch's SecretSink as B10391 builds it."
+  - "The enterprise email loggers (key_management_event_hooks.py L494-L506, L534-L565, L604-L645): enterprise only, not built."
+  - "KeyEventDispatch itself and the updated, rotated and deleted deliveries: B10391. The hooks' bodies and the legacy email: B784 and B898."
+  - "custom_key_update on /key/update: already loaded by key_update's wiring; this task only moves the loader."
+pitfalls:
+  - "LiteLLM checks inspect.iscoroutinefunction before calling custom_key_generate and raises 'user_custom_key_generate must be a coroutine' (GENERATE_NOT_COROUTINE already holds it); keep that check, it is not the 403 path."
+  - "A missing decision key means allow and a missing message falls back to 'Authentication Failed - Custom Auth Rule'; enforce_key_generate_hook already does both, so wire it in rather than reading the result again."
+  - "The generated hook runs after the response; awaiting it in the handler would turn an email or secret-manager failure into a failed generate."
+  - "send_invite_email is Option<Option<bool>> on GenerateKeyRequest; only Some(Some(true)) sends, and generated.rs already checks it."
+  - "The audit sink's tracker is a placeholder until install swaps in the server's; read it per event, never once when the route is built."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

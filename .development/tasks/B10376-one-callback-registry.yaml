@@ -312,7 +312,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "Routing legacy hook names (lakera_prompt_injection, aporia_prompt_injection, azure_content_safety, presidio, hide_secrets and the moderation hooks) and the plan's callback_args to the hook builders: no owner yet, the architect routes it (B107's out_of_scope). Until then a legacy guardrail naming one stops startup: the ten hook names through fill_registry's check, the rest through the resolver's UnavailableAdapter."
+  - "Routing the legacy hook names (lakera_prompt_injection, aporia_prompt_injection, azure_content_safety, detect_prompt_injection and presidio) and the plan's callback_args to the hook builders: B10414, which takes them from the legacy plan in hooks::configured and narrows fill_registry's LegacyHookCallback walk to the three interception names. The presidio arm and the booted-proxy cases for the legacy route: B10415. hide_secrets and the moderation hooks import enterprise code and stay refused. Until B10414 lands a legacy guardrail naming one of the five stops startup: the ten hook names through fill_registry's check, the rest through the resolver's UnavailableAdapter."
   - "B8742's resolver slot, hooks::configured and init_callbacks: B8742. The builtin hooks and their loggers: B10336. The limiter install before the fill: B10374. BudgetServices: B10311 and B8610."
   - "The tracing step's spend logger and its start_tracing signature over the std lock: B110."
   - "The deployment sync builders and their first pass: B10375. A register_configured on Started.callbacks before application() attaches the resolver still answers UnavailableAdapter."

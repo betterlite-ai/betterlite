@@ -1,0 +1,13 @@
+id: B10530
+milestone: M8 platform
+title: The proxy's pre-call and during-call hooks take the route type's name when CallTypes does not name it, so every route type runs them
+status: todo
+depends_on: [B8399, B8393, B10317]
+file: tasks/B10530-hooks-take-optional-call-type.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

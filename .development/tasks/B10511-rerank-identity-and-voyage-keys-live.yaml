@@ -1,0 +1,194 @@
+id: B10511
+title: Rerank's get_llm_provider reads and the Voyage embedding key go through the live secret reader on every call
+description: >-
+  Two leftovers of B10478's rerank family read startup copies where LiteLLM reads the manager on every call.
+
+
+  Rerank's get_llm_provider. arerank runs get_llm_provider once with no api_key to name the provider (rerank_api/
+  main.py L48-L60, skipped when declared_authenticating_provider answers), and rerank runs it again with the call's
+  key and base (L144-L155). get_llm_provider reads a provider's default names through get_secret and get_secret_str,
+  the base first: deepinfra DEEPINFRA_API_BASE then DEEPINFRA_API_KEY (get_llm_provider_logic.py L620-L624),
+  nvidia_nim NVIDIA_NIM_API_BASE then NVIDIA_NIM_API_KEY (L643-L646), hosted_vllm (L699-L703), fireworks_ai
+  (L732-L737), jina_ai (L764-L769), together_ai (L780-L787) and the others in that file, so the first pass reads the
+  key names even when the call names a key. betterlite models both passes: rerank_call.rs `attribution` resolves with
+  api_key None and rerank_provider_plan/plan/stages.rs `prepare` resolves again with the call's key, both through
+  RerankIdentity. But the server's identity is CatalogIdentity over DirectRerank's ResolutionContext, whose
+  environment is a map built once when the routes are built (betterlite-server api/rerank_routes/direct.rs
+  `environment`, Shared.environment plus the config's environment_variables). A DEEPINFRA_API_KEY in that map wins
+  over B10478's live dispatcher read, because providers.rs uses the resolved key first, and a manager is never asked.
+
+
+  The Voyage embedding key. LiteLLM's Voyage embedding config reads VOYAGE_API_KEY, VOYAGE_AI_API_KEY and
+  VOYAGE_AI_TOKEN through get_secret_str when the call has no key (voyage/embedding/transformation.py L78-L96), and
+  get_llm_provider has no voyage branch. betterlite's EmbeddingRerank adapter copies the voyage_credentials section's
+  load-time key into the request when the deployment has none (betterlite-provider embedding_rerank_providers.rs
+  L173-L175, FamilySettings.voyage filled in regional_host_dispatch/gateway/runtime.rs L87-L91).
+
+
+  The identity. In betterlite-core api/rerank_provider_plan/plan.rs, RerankIdentity::resolve becomes `fn
+  resolve(&self, request: &ResolutionRequest<'_>) -> impl Future<Output = Result<ResolvedModel, ResolutionError>> +
+  Send`; CatalogIdentity answers its sync resolve at once, so the Python binding and the oracle natives, which have no
+  manager, keep their behavior. plan/stages.rs `prepare` and rerank_call.rs `attribution` become async and await it,
+  and the FakeIdentity impls in rerank_provider_plan/tests.rs and rerank_call/tests.rs follow. In betterlite-server add
+  api/rerank_routes/live_identity.rs (declare `mod live_identity;` in rerank_routes.rs) with `LiveIdentity`, which
+  holds what DirectRerank's ResolutionContext borrows today (the catalog Arc, the known model names and custom
+  providers behind Arcs, the JSON registry and GlobalCredentials) plus a clone of `state.shared.live_secrets`. Its
+  resolve copies the request into owned values, builds B10471's ManagedEnvironment over that LiveSecrets with nothing
+  withheld (an empty slice once B10508 makes `withheld` a slice), and runs betterlite-models' resolve over a ResolutionContext whose environment is the ManagedEnvironment
+  inside a JoinSet::spawn_blocking it awaits at once, the way B10471's attempt step does (block_on is only allowed off
+  the runtime's worker threads). Make ManagedEnvironment and its constructor pub(crate) if B10471 left them private;
+  write no second managed environment. DirectRerank::arerank hands LiveIdentity to AsyncRerankPlan and RerankPlan in
+  place of CatalogIdentity. A JoinError answers ResolutionError's internal failure with its text; a lookup failure
+  inside ManagedEnvironment is logged and read as unset, as B10460 does. DirectRerank keeps its startup map for
+  RerankContext.environment, which the hosted_vllm leaf still reads (B10478's out_of_scope) and the Watsonx branch
+  until B10512.
+
+
+  The Voyage stage. B10493 gives Adapter a `credentials(&self, request, deployment)` stage that
+  Provider::prepare_with_secrets awaits before prepare. Override it for EmbeddingRerank: for ProviderId::Voyage and a
+  deployment whose api_key is None, await `runtime.secrets.first_str(&[VOYAGE_API_KEY, VOYAGE_AI_API_KEY,
+  VOYAGE_AI_TOKEN])` over B10476's RegionalRuntime.secrets and write the answer into deployment.api_key; every other
+  provider and a deployment with a key read nothing. Declare the three names once as pub consts in betterlite-openai
+  voyage_embedding.rs, whose voyage_credentials reads them as literals today, and read them from there in both places. prepare drops the section fallback at
+  L173-L175, and FamilySettings loses its `voyage` field and gateway/runtime.rs its fill. The voyage_credentials
+  section then has no reader, and its Raw parses no config.yaml key (one skipped field), so delete it: remove
+  crates/betterlite-config/src/sections/voyage_credentials.rs, and in sections.rs only the `pub mod
+  voyage_credentials;` line and the name in the sections! list (run rustfmt on sections.rs and change nothing else there). A SecretLookupError
+  answers the stage's OperationError the way B10493's other credential reads do.
+
+
+  The recording reader below is B10470's RecordingReader with live_with_reader (betterlite-secret-managers feature
+  testing as a dev-dependency of betterlite-server and betterlite-provider; add the line where no earlier task did);
+  write no fake of your own. Tests. betterlite-server api/rerank_routes/tests/live_identity.rs (declared in
+  api/rerank_routes/tests.rs), names starting `live_identity_`, through `routes` against a betterlite_http_fixture
+  upstream with the reader installed in the lookup Shared.live_secrets holds: a deepinfra/rerank-model call with no key,
+  DEEPINFRA_API_BASE pointing at the fixture in the live map and hosted_keys [DEEPINFRA_API_KEY] sends the reader's
+  Bearer while the startup map holds another DEEPINFRA_API_KEY; a changed answer reaches the next call; with
+  hosted_keys unset and no base in the live map, the reader records DEEPINFRA_API_BASE and DEEPINFRA_API_KEY for the
+  first pass before any read the second pass or the dispatcher makes; a call naming its api_key still records the
+  first pass's DEEPINFRA_API_KEY read, as arerank's keyless get_llm_provider does. The existing rerank_routes tests
+  keep passing with their values in the live map. betterlite-provider
+  embedding_rerank_providers/tests/voyage_credentials.rs (declared in embedding_rerank_providers/tests.rs), names
+  starting `voyage_credentials_`: a voyage deployment with no key and hosted_keys [VOYAGE_API_KEY] prepares a request
+  carrying the reader's Bearer; with only VOYAGE_AI_TOKEN answered the reader records the three names in order; a
+  deployment with a key records nothing; a jina_ai deployment records nothing.
+
+
+  HTTP cases, plain cases (top-level request, upstream and compare) with `native_feature_eligibility: true`, since
+  LiteLLM's Vault manager needs premium. tools/oracle/cases/secret-managers/rerank-identity/vault-held-deepinfra-key.yaml,
+  modeled on providers/compatible-a-l/deepinfra-rerank-aliases.yaml: model_list deepinfra/rerank-model with only its
+  model; environment_variables DEEPINFRA_API_BASE "{{upstream}}/v1/openai"; router_settings num_retries 0;
+  general_settings master_key, key_management_system hashicorp_vault and key_management_settings.hosted_keys
+  [DEEPINFRA_API_KEY]; env HCP_VAULT_ADDR "{{upstream}}", HCP_VAULT_TOKEN oracle-vault-token and DEEPINFRA_API_KEY
+  env-stale-key, which LiteLLM never sends because the name is hosted; the upstream answers the KV v2 read
+  (/v1/secret/data/DEEPINFRA_API_KEY) with {"data": {"data": {"key": "vault-deepinfra-key"}}} and then that case's
+  rerank reply; POST /v1/rerank compares content-type and the upstream authorization header.
+  tools/oracle/cases/secret-managers/voyage/vault-held-voyage-embedding-key.yaml, modeled on
+  providers/embedding-rerank-route/voyage-embedding.yaml: the voyage/voyage-3 row with api_base "{{upstream}}/v1" and
+  no key, hosted_keys [VOYAGE_API_KEY], env VOYAGE_API_KEY env-stale-key besides the Vault pair, the KV answer
+  "vault-voyage-key" and then that case's embedding reply; POST /v1/embeddings compares content-type and the
+  upstream authorization header.
+scope:
+  paths:
+    - Cargo.lock
+    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-provider/Cargo.toml
+    - crates/betterlite-core/src/api/rerank_provider_plan/plan.rs
+    - crates/betterlite-core/src/api/rerank_provider_plan/plan/**
+    - crates/betterlite-core/src/api/rerank_provider_plan/tests.rs
+    - crates/betterlite-core/src/api/rerank_provider_plan/tests/**
+    - crates/betterlite-core/src/api/rerank_call.rs
+    - crates/betterlite-core/src/api/rerank_call/**
+    - crates/betterlite-server/src/api/rerank_routes.rs
+    - crates/betterlite-server/src/api/rerank_routes/direct.rs
+    - crates/betterlite-server/src/api/rerank_routes/live_identity.rs
+    - crates/betterlite-server/src/api/rerank_routes/live_identity/**
+    - crates/betterlite-server/src/api/rerank_routes/tests.rs
+    - crates/betterlite-server/src/api/rerank_routes/tests/live_identity.rs
+    - crates/betterlite-server/src/app/inference/default_keys/managed_environment.rs
+    - crates/betterlite-provider/src/embedding_rerank_providers.rs
+    - crates/betterlite-provider/src/embedding_rerank_providers/tests.rs
+    - crates/betterlite-provider/src/embedding_rerank_providers/tests/voyage_credentials.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/runtime.rs
+    - crates/betterlite-config/src/sections.rs
+    - crates/betterlite-config/src/sections/voyage_credentials.rs
+    - crates/betterlite-config/src/sections/voyage_credentials/**
+    - crates/betterlite-openai/src/voyage_embedding.rs
+    - tools/oracle/cases/secret-managers/rerank-identity/**
+    - tools/oracle/cases/secret-managers/voyage/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rerank_api/main.py#L48-L60
+    why: arerank's first get_llm_provider passes no api_key, so it reads the provider's key names even when the call names a key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rerank_api/main.py#L144-L155
+    why: rerank's get_llm_provider with the call's key and base, whose dynamic values the dispatcher uses first.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L620-L624
+    why: deepinfra's base and key reads, the ones the tests and the HTTP case use.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L643-L787
+    why: The other rerank providers' default reads in get_llm_provider, base first.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/voyage/embedding/transformation.py#L78-L96
+    why: Voyage's embedding key chain, read only when the call has no key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L316-L395
+    why: get_secret's manager branch, the hosted_keys allowlist and the access_mode gate.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/hashicorp_secret_manager.py#L120-L125
+    why: The Vault manager needs premium_user, so the HTTP cases set native_feature_eligibility.
+dod:
+  - text: >-
+      The server's rerank identity resolves both get_llm_provider passes over the live reader, so a manager-held
+      provider key beats a startup value and a changed answer reaches the next call.
+    proof: [identity-tests, server-regression, oracle]
+  - text: RerankIdentity is async, and the core rerank plan and call tests still pass over it.
+    proof: [core-regression]
+  - text: >-
+      The Voyage embedding reads its three key names per call through RegionalRuntime.secrets in B10493's stage,
+      prepare no longer falls back to the section's load-time key, and the voyage_credentials section is gone.
+    proof: [voyage-tests, provider-regression, oracle]
+checks:
+  optional: [mutants]
+  commands:
+    - id: identity-tests
+      why: the rerank identity still resolves over the startup map or skips the keyless first pass
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::rerank_routes::tests::live_identity::/)'
+    - id: server-regression
+      why: the live identity broke the rerank routes
+      run: >-
+        grep -q 'LiveIdentity' crates/betterlite-server/src/api/rerank_routes/direct.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::rerank_routes::/) | test(/^app::inference::default_keys::/)'
+    - id: core-regression
+      why: the async identity broke the rerank plan or the arerank facade
+      run: grep -q 'impl Future<Output = Result<ResolvedModel' crates/betterlite-core/src/api/rerank_provider_plan/plan.rs && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::rerank_provider_plan::/) | test(/^api::rerank_call::/)' && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^rerank::/)'
+    - id: voyage-tests
+      why: the Voyage key is still the section's load-time copy, or read when the deployment has a key
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^embedding_rerank_providers::tests::voyage_credentials::/)'
+    - id: provider-regression
+      why: the stage or the dropped fallback broke the embedding and rerank providers
+      run: >-
+        ! grep -q 'family.voyage' crates/betterlite-provider/src/embedding_rerank_providers.rs
+        && ! grep -qw 'voyage_credentials' crates/betterlite-config/src/sections.rs
+        && test ! -e crates/betterlite-config/src/sections/voyage_credentials.rs
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^embedding_rerank_providers::/) | test(/^regional_host_dispatch::/)'
+oracle_cases:
+  - tools/oracle/cases/secret-managers/rerank-identity/vault-held-deepinfra-key.yaml
+  - tools/oracle/cases/secret-managers/voyage/vault-held-voyage-embedding-key.yaml
+  - tools/oracle/cases/providers/compatible-a-l/deepinfra-rerank-aliases.yaml
+  - tools/oracle/cases/providers/embedding-rerank-route/voyage-embedding.yaml
+deviations: []
+out_of_scope:
+  - "LiveSecrets and Shared.live_secrets: B10470. ManagedEnvironment and the attempt step: B10471. The rerank dispatcher and provider-config reads: B10478. Adapter::credentials and prepare_with_secrets: B10493. RegionalRuntime.secrets: B10476."
+  - "The router branch of /v1/rerank (B8636's RerankRouter over calls.single), whose attempts resolve their deployment over the startup map until an arerank executor takes B10471's step: unowned."
+  - "get_llm_provider's USE_LITELLM_PROXY read (get_secret_bool on every call, get_llm_provider_logic.py L179-L184), which no ProviderPolicies field models: unowned for every route."
+  - "Watsonx rerank's names: B10512. Vertex rerank's VERTEXAI_PROJECT and VERTEXAI_CREDENTIALS, which the vertex_credential_sources section merges with litellm_settings at load and every Vertex path shares: unowned, with the Vertex section family (B10517 starts it for chat)."
+  - "Jina AI embedding's host.jina_ai_api_base and jina_ai_api_key fallbacks in the same prepare, get_llm_provider reads the embedding attempt step fills: B10471."
+  - "Voyage's multimodal embedding error for a missing key (voyage/embedding/transformation_multimodal.py L92-L98), which betterlite does not raise: unowned, found here."
+  - "B10512 drops RerankPlan.environment in the same plan.rs, plan/stages.rs and direct.rs, and B10410, B10412, B10450 and B9561 touch direct.rs; none moves these reads, so merge with whichever lands first."
+pitfalls:
+  - "The first get_llm_provider pass has no api_key, so a call naming its key still reads the provider's key names there; keep attribution's resolve keyless."
+  - "ManagedEnvironment blocks on the runtime, so resolve only inside spawn_blocking; calling it on a worker thread panics."
+  - "LiteLLM's get_secret with the name in hosted_keys asks Vault first, so the cases set a stale value in the environment that LiteLLM never sends; betterlite must not let the startup map win either."
+  - "providers.rs picks the resolved key before the dispatcher's live read; a test that only checks the dispatcher passes while the identity still reads the startup map."
+  - "first_str answers the value, not the name, and deployment.api_key takes the value only; Voyage's three names stop at the first set one."
+  - "Both Vault managers cache a read body, so each case sees one KV read before the provider call."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

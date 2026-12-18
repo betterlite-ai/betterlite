@@ -1,0 +1,13 @@
+id: B10446
+milestone: M8 platform
+title: A routing_strategy or routing_strategy_args update re-inits the running router's selectors and services, for the strategies startup accepts
+status: todo
+depends_on: [B10424, B10438, B10447]
+file: tasks/B10446-runtime-routing-strategy-switch.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

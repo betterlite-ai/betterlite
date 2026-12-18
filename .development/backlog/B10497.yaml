@@ -1,0 +1,13 @@
+id: B10497
+milestone: M8 platform
+title: Assistant calls read the Azure base, version, keys and AZURE_AD_TOKEN per call through LiveSecrets
+status: todo
+depends_on: [B10479, B10470]
+file: tasks/B10497-assistants-read-azure-live.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

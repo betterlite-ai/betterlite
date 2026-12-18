@@ -37,8 +37,9 @@ description: >-
   executor or translation registry. B3249 takes the same
   classes as its `ContentFilterRunner`, and whatever policy registries its impact route reads. B3251 takes the classes
   as `ComplianceGuardrails`, their `custom_code().module` (B10331's Python host) as its ModuleHost, and an `AgentChat` (agent_chat.rs: one chat completion through the router completion B8630
-  assembles from `state`, the same call path as /v1/chat/completions). B3253 takes its own `SdkSuggestModel` built with
-  `state.shared.http`. Take the database handles from `routes`, B8667's shared route state. Build everything once in
+  assembles from `state`, the same call path as /v1/chat/completions). B3253's routes take B10451's ChatSuggestModel
+  (app/inference/suggest_model.rs), built once from the state and passed to policy_catalog_routes::production_routes
+  as its model, so the suggester's completion logs on a state of its own; never SdkSuggestModel. Take the database handles from `routes`, B8667's shared route state. Build everything once in
   mount, never per request, and never a second GuardrailClasses.
 
 
@@ -102,7 +103,7 @@ checks:
 deviations: []
 out_of_scope:
   - "The handlers and their unit tests: B3247, B3249, B3251 and B3253."
-  - "The guardrail class dispatch, ComplianceGuardrails, ContentFilterRunner and the embedder slot type: B8666. The completion slot type and the kinds that read it: B10304. SdkSuggestModel: B3253. The router embedder: B8631."
+  - "The guardrail class dispatch, ComplianceGuardrails, ContentFilterRunner and the embedder slot type: B8666. The completion slot type and the kinds that read it: B10304. SdkSuggestModel: B3253. ChatSuggestModel and its logging: B10451. The router embedder: B8631."
   - "The shared route state and the area file: B8667."
 pitfalls:
   - "The compliance call sends unset fields as explicit null, and a handler that treats null differently from absent changes the result."

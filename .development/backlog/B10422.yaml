@@ -1,0 +1,13 @@
+id: B10422
+milestone: M8 platform
+title: Realtime calls, realtime secrets and token counting use the router, and the gateway's own deployment picks are deleted
+status: todo
+depends_on: [B10418, B10419, B10420, B10429, B10421, B10430, B8804, B8354, B10425, B023, B10434, B10513]
+file: tasks/B10422-realtime-token-count-run-the-router.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

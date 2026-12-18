@@ -1,0 +1,248 @@
+id: B10435
+title: Router answers carry the call id, model name, response cost and timings that update_response_metadata writes
+description: >-
+  LiteLLM's @client wrapper ends every served attempt with update_response_metadata (utils.py L2125-L2140 for a
+  stream, L2190-L2205 otherwise; litellm_core_utils/llm_response_utils/response_metadata.py L223-L256). On a result
+  that holds `_hidden_params` it first writes the timings (set_timing_metrics, L158-L215). `_response_ms` runs from the
+  proxy's receive time, stamped in the request metadata as litellm_received_at, else from the wrapper's start, to the
+  moment the call answered. `litellm_overhead_time_ms` is that total minus the cache read on a cache hit, else minus
+  the provider call (llm_api_duration_ms, or the union of the metadata's llm_api_timing_windows inside the window when
+  the window is receive-anchored), rounded to 4 places, and left out when neither duration was recorded
+  (response_timing_metrics, L57-L101). Then come the logging object's callback_duration_ms rounded to 4 and, with
+  LITELLM_DETAILED_TIMING, timing_llm_api_ms, timing_message_copy_ms, timing_pre_processing_ms and
+  timing_post_processing_ms. set_hidden_params (L118-L137) then writes litellm_call_id, api_base, model_id,
+  response_cost (the logging object's _response_cost_calculator with litellm_model_name and router_model_id),
+  additional_headers run again through process_response_headers with the internal headers kept, and
+  litellm_model_name, the model the wrapper was called with. A result without `_hidden_params` gets only the timings,
+  on the logging object (L242-L251). The proxy reads them back into x-litellm-response-cost,
+  x-litellm-response-duration-ms, x-litellm-overhead-duration-ms and x-litellm-callback-duration-ms
+  (get_custom_headers, common_request_processing.py L1728-L1830).
+
+
+  No production code in betterlite runs that step. B8630 writes model_id and api_base in the SDK's router attempt.
+  The SDK's port for it, ResponseMetadataUpdater (betterlite-sdk call_wrapper/metadata.rs), has no implementation,
+  and its `update(&self, logging, MetadataUpdate)` gets the outcome as `&CallOutcome`, so an implementation could not
+  write the answer's hidden params anyway. betterlite-python writes the keys by hand twice (embeddings/response.rs
+  `metadata`, rerank/convert.rs `hidden_params`), and the moderations route writes `_response_ms` and
+  callback_duration_ms by hand (routes/moderations.rs `answered`). B10418 builds the chat route's headers from the
+  router answer's hidden params, and the chat cases on main compare x-litellm-model-name and require
+  x-litellm-overhead-duration-ms and x-litellm-callback-duration-ms (tools/oracle/cases/chat/openai-extra-param.yaml
+  and 23 more). This task builds the port and its step once and wires every call site that exists now. B10463 later
+  passes the attempt's logging handle, B9946 ChatCalls' counter, and each executor task (B10419, B10420, B10421, B10429,
+  B10430, B8636) runs the step at its own call site. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Shared port. In crates/betterlite-models/src/call_helpers/response_metadata.rs (declare `pub mod
+  response_metadata;` in call_helpers.rs), with tests in response_metadata/tests.rs, write `response_timing_metrics`
+  over a `ResponseTiming` (start, end, received_at, the cache read duration on a hit, llm_api_duration_ms and the
+  timing windows JSON), answering an ordered map with `_response_ms` and, when known, `litellm_overhead_time_ms`.
+  Next to it write `stamp_response_metadata`, which writes litellm_call_id, response_cost, litellm_model_name, the
+  timing map, callback_duration_ms and the detailed timing keys into a hidden params map in LiteLLM's order: the
+  timings first, then the set_hidden_params keys. include_overhead is always true at the wrapper's call sites; its
+  false branch belongs only to the Responses streaming iterator, so it is not ported. betterlite-python's embeddings
+  and rerank answers and the moderations route call stamp_response_metadata for the keys they write and keep their
+  own timing numbers, model_id, api_base, additional_headers, custom_llm_provider and python's `wrapped` filter, so no
+  second copy of the key list stays.
+
+
+  The SDK port. Reshape ResponseMetadataUpdater to `update(&self, hidden: Option<&mut JsonObject>, update:
+  MetadataUpdate<'_>)`, where `hidden` is the answer's hidden params map and None stands for a result without one,
+  and MetadataUpdate carries `logging: Option<&LoggingHandle>`, the call type, the model, the request map and the
+  CallTimes. The CallWrapper's update_metadata step (call_wrapper/steps.rs, called from order_async.rs and
+  order_sync.rs) hands it the outcome's map and keeps returning early without a handle, as it does today; its test
+  fake (call_wrapper/tests/support.rs RecordingMetadata) follows the new shape. RouterCompletionParts gains `metadata:
+  Arc<dyn ResponseMetadataUpdater>`. The router attempt (router_completion/acompletion.rs and completion.rs) reads
+  the router clock before and after its target call and runs the port on a Response body's `_hidden_params` after
+  B8630's model_id and api_base, on a ResponsesStream body's, and on the ChatStream takeover seed it builds from
+  initial_hidden_params, with `logging` None until B10463 hands the attempt the request's handle. The three SDK test
+  supports that build RouterCompletionParts (router_completion/tests/support.rs, router_single_calls/tests/support.rs,
+  router_generic/tests/support/setup.rs) get a fake, and betterlite-python's router_call too if B6022 or B8355
+  landed.
+
+
+  The server step. In app/inference/attempt_metadata.rs (declare it in app/inference.rs), with tests in
+  attempt_metadata/tests.rs, write `AttemptMetadata`, the server's ResponseMetadataUpdater. Its constructor takes
+  the cost service (None when the cost slot holds an error), an `Arc<dyn BillingTokenCounter>` and the
+  config.sections.detailed_timing flag. It reads litellm_call_id from the handle's state, else from the request;
+  litellm_model_name from the update's model; received_at from the metadata get_litellm_metadata_from_kwargs answers
+  (core_helpers.py L349-L366: the state's litellm_params, else the request's litellm_metadata over metadata). When
+  the map already holds `_response_ms`, that is the provider call's own time, read as llm_api_duration_ms before it
+  is replaced; when it holds additional_headers, they go through betterlite-models' process_response_headers again
+  with the internal headers kept. The cache read, callback duration, message copy duration and api_call_start_time
+  come from the state, and without one they are what a fresh Logging object holds: no cache hit, 0.0, no copy time
+  and no call start. response_cost is priced for every call type by B10468's ServiceCost (cost_service/calculation.rs) over the
+  step's service and counter, with a betterlite-core CostRequest the step builds from the request: model the update's
+  model, custom_llm_provider, the call type, the request's optional params, the speech input as the prompt for speech
+  and aspeech (litellm_logging.py L2055-L2066), router_model_id the request's model_info.id, base_model and the custom
+  pricing flag from the request, the map as body with its view from B10452's answer_view(answer_kind(call type),
+  body), and the logging view's model, litellm_params and the attempt's start and end. An unbilled call (B10452's
+  unbilled_call over the call type, the request's litellm params and the answer's background flag) writes 0.0; else a
+  response_cost the map already carries wins when it is not null (L1852-L1866); else ServiceCost prices it, and a
+  pricing error writes null, as _response_cost_calculator answers None when it cannot price (L1798-L1961). A result without a map gets the timing on the state with
+  logging_state::events::set_response_timing_metrics when there is one, and nothing otherwise. B10469's success cost
+  port shares the slot's service, so state/cost_service.rs's Slot keeps its service as `Result<Arc<CostService<..>>, SlotError>`;
+  its readers keep compiling through deref. Where B8630's assembly builds RouterCompletionParts (router_completion,
+  or B8631's completion_parts when it is the one), pass an AttemptMetadata with the slot's service, a
+  TokenizerCounter (spend/estimates/counter.rs) over a counter from betterlite-tokenizer's runtime_counter, built over
+  the config, the outbound client and the bundled catalog as ChatCalls::new builds its own, and the detailed timing
+  flag. B9946 swaps that counter for ChatCalls' one.
+
+
+  Tests. betterlite-models response_metadata tests: a receive-anchored window with two overlapping provider windows
+  and one outside it, a start-anchored window with llm_api_duration_ms, a cache hit, no provider duration, the
+  rounding to 4 places, the detailed keys with and without a call start, and the key order. betterlite-sdk
+  router_completion::tests::metadata: a recording port gets a Response's, a ResponsesStream's and a stream seed's
+  map with the clock's times around the target call and no handle, and the seed keeps model_id and api_base.
+  attempt_metadata tests over fixed times: a gpt-4o chat answer with usage gets a response_cost above zero, the
+  request's call id and the model, `_response_ms` from received_at and the overhead from the `_response_ms` it
+  replaced; a state's callback_duration_ms wins over 0.0; a result without a map writes the timing on the state only;
+  an image answer without a response_cost gets ServiceCost's price and one that carries 0.5 keeps it; an unbilled
+  aget_responses answer writes 0.0; additional_headers come back prefixed. app::inference::
+  router_completion tests named `metadata_`: an assembled RouterCompletion's answer from a stand-in target carries
+  the keys. The call wrapper, python embeddings and rerank, and moderations tests still pass.
+
+
+  Oracle. No route answers from the router until B10418, so there is no HTTP case here; once B10418 reads these keys,
+  its chat cases and the chat cases on main that compare x-litellm-model-name and the timing headers prove them over
+  HTTP. Helper cases in tools/oracle/cases/helpers/response-metadata/ compare response_timing_metrics and
+  stamp_response_metadata with LiteLLM's response_timing_metrics and ResponseMetadata over fixed datetimes and a
+  stand-in logging object that holds model_call_details, caching_details and the durations: receive-anchored-windows,
+  start-anchored-provider-duration, cache-hit-overhead, no-provider-duration, detailed-timing and stamp-key-order.
+scope:
+  paths:
+  - crates/betterlite-models/src/call_helpers.rs
+  - crates/betterlite-models/src/call_helpers/response_metadata.rs
+  - crates/betterlite-models/src/call_helpers/response_metadata/**
+  - crates/betterlite-sdk/src/call_wrapper/metadata.rs
+  - crates/betterlite-sdk/src/call_wrapper/steps.rs
+  - crates/betterlite-sdk/src/call_wrapper/order_async.rs
+  - crates/betterlite-sdk/src/call_wrapper/order_sync.rs
+  - crates/betterlite-sdk/src/call_wrapper/tests/**
+  - crates/betterlite-sdk/src/router_completion.rs
+  - crates/betterlite-sdk/src/router_completion/**
+  - crates/betterlite-sdk/src/router_single_calls/tests/support.rs
+  - crates/betterlite-sdk/src/router_generic/tests/support/setup.rs
+  - crates/betterlite-python/src/embeddings/response.rs
+  - crates/betterlite-python/src/embeddings/call.rs
+  - crates/betterlite-python/src/rerank/convert.rs
+  - crates/betterlite-python/src/rerank/call.rs
+  - crates/betterlite-python/src/router_call.rs
+  - crates/betterlite-python/src/router_call/**
+  - crates/betterlite-server/src/app/inference.rs
+  - crates/betterlite-server/src/app/inference/attempt_metadata.rs
+  - crates/betterlite-server/src/app/inference/attempt_metadata/**
+  - crates/betterlite-server/src/app/inference/router_completion.rs
+  - crates/betterlite-server/src/app/inference/router_completion/**
+  - crates/betterlite-server/src/app/inference/router_calls.rs
+  - crates/betterlite-server/src/state/cost_service.rs
+  - crates/betterlite-server/src/routes/moderations.rs
+  - crates/betterlite-server/src/routes/moderations/**
+  - tools/oracle/cases/helpers/response-metadata/**
+  - tools/oracle/fuzz/corpus/helper_case/response-metadata-*
+  - tools/oracle/src/helpers/models/b10435.rs
+  - tools/oracle/src/helpers/models/b10435/**
+  - tools/oracle/helpers/b10435.py
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/response_metadata.py#L20-L256
+  why: response_timing_metrics, set_hidden_params, set_timing_metrics and update_response_metadata, the behavior this task ports.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2125-L2205
+  why: The async wrapper runs update_response_metadata on a stream when it is returned and on a full answer before the success log.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L1798-L1961
+  why: _response_cost_calculator, which answers None whenever it cannot price.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/core_helpers.py#L349-L366
+  why: get_litellm_metadata_from_kwargs, the metadata the receive time is read from.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L1673-L1830
+  why: _timing_values and get_custom_headers, the headers that read these keys.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L2418-L2422
+  why: The proxy stamps litellm_received_at into the request metadata.
+dod:
+- text: >-
+    betterlite-models holds the one port of response_timing_metrics and of the call id, cost, model name and timing
+    keys update_response_metadata writes, it answers what LiteLLM answers for the same inputs, and betterlite-python's
+    embeddings and rerank answers and the moderations route write those keys through it.
+  proof: [metadata-port-tests, python-stamp, moderations-stamp, oracle, helper-python, helper-case-corpus]
+- text: >-
+    ResponseMetadataUpdater can write an answer's hidden params, the call wrapper hands it the outcome's map, and
+    RouterCompletion's attempt runs it on every answer shape, stream seed included, with the clock's times.
+  proof: [sdk-attempt-tests, regressions]
+- text: >-
+    AttemptMetadata reads the call id, model, receive time and provider duration, prices every call type's
+    answer through B10468's ServiceCost, and puts the timing on the request's state for a
+    result without hidden params.
+  proof: [attempt-metadata-tests]
+- text: The server's RouterCompletion assembly hands the attempt an AttemptMetadata, so its answers carry the keys.
+  proof: [assembly-tests]
+- text: The call wrapper, SDK router, router completion, cost service and models call helper tests still pass.
+  proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+  - id: metadata-port-tests
+    why: The timing or key port is missing, or answers a different window, overhead, rounding or order.
+    run: cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^call_helpers::response_metadata::/)'
+  - id: sdk-attempt-tests
+    why: The router attempt skips the port for an answer shape, loses the seed's model_id or api_base, or passes the wrong times.
+    run: cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_completion::tests::metadata::/)'
+  - id: attempt-metadata-tests
+    why: The server step reads a key from the wrong place, prices with something else, or drops the timing of a result without hidden params.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::attempt_metadata::/)'
+  - id: assembly-tests
+    why: The server's RouterCompletion is assembled without the step, so its answers lack the keys.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::tests::metadata_/)'
+  - id: python-stamp
+    why: betterlite-python keeps its own copy of the key list, or its embeddings and rerank answers changed.
+    run: >-
+      grep -q 'stamp_response_metadata' crates/betterlite-python/src/embeddings/response.rs
+      && grep -q 'stamp_response_metadata' crates/betterlite-python/src/rerank/convert.rs
+      && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^embeddings::/) | test(/^rerank::/)'
+  - id: moderations-stamp
+    why: The moderations route keeps writing the timing keys by hand, or its answers changed.
+    run: >-
+      grep -q 'stamp_response_metadata' crates/betterlite-server/src/routes/moderations.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::moderations::/)'
+  - id: helper-python
+    why: The b10435 adapter is missing or fails the strict Python checks.
+    run: >-
+      test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/b10435.py tools/oracle/helpers/b10435)"
+      && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers
+      && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
+  - id: helper-case-corpus
+    why: No new b10435 seed reaches the shared helper case parser.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/response-metadata-*")"
+      && grep -lE 'b10435"?:' tools/oracle/fuzz/corpus/helper_case/response-metadata-*
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-models --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+  - id: regressions
+    why: The reshaped port, the new parts field, the Arc slot or the stamp broke a call wrapper, SDK router, router completion, cost or call helper test.
+    run: >-
+      test -s crates/betterlite-server/src/app/inference/attempt_metadata.rs
+      && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^call_wrapper::/) | test(/^router_completion::/) | test(/^router_single_calls::/) | test(/^router_generic::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::/) | test(/^cost_service::/) | test(/^cost_estimate_route::/) | test(/^savings::/)'
+      && cargo nextest run --locked -p betterlite-models --no-tests=fail -E 'test(/^call_helpers::/)'
+oracle_cases:
+- tools/oracle/cases/helpers/response-metadata/receive-anchored-windows.yaml
+- tools/oracle/cases/helpers/response-metadata/start-anchored-provider-duration.yaml
+- tools/oracle/cases/helpers/response-metadata/cache-hit-overhead.yaml
+- tools/oracle/cases/helpers/response-metadata/no-provider-duration.yaml
+- tools/oracle/cases/helpers/response-metadata/detailed-timing.yaml
+- tools/oracle/cases/helpers/response-metadata/stamp-key-order.yaml
+deviations: []
+out_of_scope:
+- "model_id and api_base on router answers: B8630. Passing the attempt's logging handle: B10463. ChatCalls' counter: B9946. The upstream headers and time the chat dispatch writes: B10463."
+- "Running the step at each executor's call site: B10419, B10420, B10421, B10429, B10430 and B8636. Handing the executors the request's state: B10434."
+- "Reading these keys into the chat route's headers: B10418. The other routes read them through their own header code once they answer from the router (B10419 to B10430)."
+- "include_overhead false, which only the Responses streaming iterator passes (responses/streaming_iterator.py L833-L842): that iterator's own task; no router target passes it."
+- "The calculator and the answer parts it reads: B10468 and B10452. Reading the stamped cost into the image, speech and transcription headers: B10420 and B10429."
+- "The cache replay's ReplayConversions::update_response_metadata (betterlite-cache replay.rs) and the Responses stream hooks' port (betterlite-core responses_stream_hooks/ports.rs): no implementation exists; their owners call this task's port when they write one."
+pitfalls:
+- "Read the map's `_response_ms` as the provider duration before you overwrite it with the window total; overwrite first and the overhead is always 0."
+- "LiteLLM rounds the overhead and callback_duration_ms with round(x, 4) but leaves `_response_ms` unrounded; match it, and the helper cases compare the exact floats."
+- "The router attempt builds the stream's takeover seed after the target answers; run the port on that seed, since a key written on the ChatStream itself is replaced there."
+- "_response_cost_calculator takes the map's response_cost only when it is not null (L1857-L1858); a null one is priced."
+- "A Slot reader that stops compiling with the Arc outside this scope is a blocker to report, not a file to add."
+- "Check what _response_cost_calculator answers for a CustomStreamWrapper at the pin before writing the stream seed's cost."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,139 @@
+id: B10492
+title: The Python package's realtime sessions price their success log as LiteLLM's realtime stream cost, and print it on request
+description: >-
+  LiteLLM's SDK realtime call logs its transcript as one success whose result is the list of session events. The
+  success helper first normalizes it (normalize_logging_result, litellm_logging.py L2309-L2345): for call type
+  _arealtime it combines the usage of the events (RealtimeAPITokenUsageProcessor, cost_calculator.py L2818-L2864) into a
+  LiteLLMRealtimeStreamLoggingObject, and for _aresponses_websocket it does the same with the service tier the events
+  share. The cost step then prices that object (_process_hidden_params_and_response_cost, L2395-L2438): completion_cost
+  takes the realtime branch (cost_calculator.py L1748-L1764) and handle_realtime_stream_cost_calculation
+  (L2984-L3042) sums the response.done usage at the first priced model of the deployment's custom pricing, its base
+  model, the session.created model and the call's model, plus transcription cost. The payload carries that
+  response_cost, and emit_standard_logging_payload prints the payload when LITELLM_PRINT_STANDARD_LOGGING_PAYLOAD is set
+  (L2438, L6774-L6777), which is what an SDK user without callbacks sees.
+
+
+  After B10453 and B10469 the success helper prices through a SuccessCost port, the server's port is ProxySuccessCost,
+  and B10469 puts the record call, from a SuccessResult to the recorder's input, in betterlite-core
+  cost/recording/success.rs. Two holes stay. That mapping records SuccessResult::Other as RecordResponse::Json, so a
+  realtime transcript (core api/realtime_session_logging/success.rs hands SuccessResult::Other of the event list) is
+  priced as a plain mapping, which is no realtime cost at all, on the server and in the Python package alike. And
+  betterlite-python's realtime session (realtime_calls/wiring.rs `lifecycle`) builds its LoggingLifecycle with cost
+  None and EmitSettings::default(), so its success log carries no cost and never prints. This task closes both.
+
+
+  Core. In cost/recording/success.rs, before the Json arm, read an Other list whose log call type is _arealtime or
+  _aresponses_websocket as LiteLLM's normalization does: combine the events' usage with cost/realtime's realtime_stream
+  collection, build a RealtimeBilling (results, usage, and for _aresponses_websocket the service tier when all events
+  share one, cost/realtime/responses_ws), and record it through a new `RecordResponse::Realtime(&RealtimeBilling)`,
+  which the recorder views as ResponseView::Realtime with the combined usage. completion_cost prepares the realtime
+  session from that view itself (cost/completion.rs L86, completion/attempt.rs L222), so the calculator needs no new
+  argument: B10452's AnswerParts::read answers no parts for a Realtime view, since a realtime answer has no image,
+  transcription or rerank parts, and completion_args keeps the request's view. ProxySuccessCost gets the arms for free.
+
+
+  Python. betterlite-python's cost Engine (src/cost/engine.rs) implements core's CostCalculation in
+  src/cost/calculation.rs (declare it in cost.rs): read B10452's AnswerParts from the request, build the arguments with
+  completion_args, and charge through the Engine's completion_cost path, as B10468's ServiceCost does over the server's
+  CostService, with no breakdown target beyond the one the recorder writes. In src/realtime_calls/cost.rs (declare it in
+  realtime_calls.rs) write `RealtimeSuccessCost`, the package's SuccessCost: response_cost builds a CostRecorder over
+  the Engine with the Engine's CatalogLookup as lookup and inference and calls core's record_success; hidden_cost runs
+  the recorder's hidden cost diagnostic. The session's wire (realtime_calls/session.rs SessionWire) gains the cost
+  settings, the same SettingsWire the cost module reads (model_cost, cost_discount_config, cost_margin_config), and
+  builds the Engine once per session; realtime_api/main.py's realtime_session adds them from betterlite._settings.cost
+  as _cost/engine.py does. wiring::lifecycle takes the port and builds its emitter with
+  EmitSettings::from_env(environment's LITELLM_PRINT_STANDARD_LOGGING_PAYLOAD). The vertex region, generateContent and
+  mantle ports the recorder takes come from B10469's adapters in betterlite-vertex and betterlite-bedrock; reuse them.
+  SessionSections reads their settings from the session's loaded config as ProxySuccessCost reads the server's:
+  bedrock_mantle_inputs, the region inputs of bedrock_aws_endpoints and deployment_construction.ptu_cost_attribution.
+
+
+  Tests. core cost::recording tests named `realtime_success_`: an _arealtime list with two response.done events records
+  the sum of their usage priced at gpt-4o-realtime-preview's rates; a list whose session.created names another model
+  prices at that model; an _aresponses_websocket list with one service tier records it; a list under another call type
+  stays a Json record. betterlite-python realtime_calls::cost tests named `realtime_cost_`: the port answers the same
+  cost as core's recorder over the bundled map; a session built with model_cost overriding the model's input rate
+  prices at the override. The Python test crates/betterlite-python/tests/test_realtime.py gains
+  test_realtime_websocket_cost: with LITELLM_PRINT_STANDARD_LOGGING_PAYLOAD=1 and the file's websocket mock sending
+  session.created and a response.done with usage, betterlite's printed payload carries the response_cost LiteLLM's
+  printed payload carries for the same session, and without the variable nothing is printed.
+scope:
+  paths:
+  - crates/betterlite-core/src/cost/recording.rs
+  - crates/betterlite-core/src/cost/recording/success.rs
+  - crates/betterlite-core/src/cost/recording/success/**
+  - crates/betterlite-core/src/cost/recording/view.rs
+  - crates/betterlite-core/src/cost/recording/answer_parts.rs
+  - crates/betterlite-core/src/cost/recording/answer_parts/**
+  - crates/betterlite-core/src/cost/recording/tests/**
+  - crates/betterlite-python/src/cost.rs
+  - crates/betterlite-python/src/cost/calculation.rs
+  - crates/betterlite-python/src/cost/calculation/**
+  - crates/betterlite-python/src/realtime_calls.rs
+  - crates/betterlite-python/src/realtime_calls/cost.rs
+  - crates/betterlite-python/src/realtime_calls/cost/**
+  - crates/betterlite-python/src/realtime_calls/session.rs
+  - crates/betterlite-python/src/realtime_calls/wiring.rs
+  - crates/betterlite-python/python/betterlite/realtime_api/main.py
+  - crates/betterlite-python/tests/test_realtime.py
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2309-L2345
+  why: normalize_logging_result turns a realtime or Responses websocket event list into the object the cost step prices.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2497-L2545
+  why: The success helper normalizes before the cost step and prices the normalized result.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1748-L1764
+  why: completion_cost's realtime branch.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L2818-L2864
+  why: RealtimeAPITokenUsageProcessor, the usage combination and the logging object.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L2984-L3042
+  why: handle_realtime_stream_cost_calculation, the model order and the transcription cost.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L6774-L6777
+  why: emit_standard_logging_payload prints only when LITELLM_PRINT_STANDARD_LOGGING_PAYLOAD is set.
+dod:
+- text: >-
+    The shared success record prices an _arealtime or _aresponses_websocket event list as LiteLLM's realtime stream
+    cost, for the server's port and the Python package's alike.
+  proof: [realtime-success-tests]
+- text: >-
+    betterlite-python's realtime session logs its success with that cost through its own SuccessCost over the package's
+    cost settings, and prints the payload when LITELLM_PRINT_STANDARD_LOGGING_PAYLOAD is set, as LiteLLM does.
+  proof: [python-cost-tests, python-session-cost, python-lint]
+checks:
+  optional: []
+  commands:
+  - id: realtime-success-tests
+    why: a realtime transcript is still recorded as a plain mapping, or priced differently from LiteLLM
+    run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^cost::recording::/) & test(/realtime_success_/)'
+  - id: python-cost-tests
+    why: the package's realtime port is missing or prices differently from core's recorder
+    run: >-
+      test -z "$(grep -n 'cost: None' crates/betterlite-python/src/realtime_calls/wiring.rs)" &&
+      cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^realtime_calls::cost::tests::realtime_cost_/)'
+  - id: python-session-cost
+    why: a realtime session's printed payload carries no cost, another cost than LiteLLM's, or prints without the variable
+    run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_realtime.py -k realtime_websocket_cost
+  - id: python-lint
+    why: the Python side fails ruff or basedpyright
+    run: >-
+      grep -q 'model_cost' crates/betterlite-python/python/betterlite/realtime_api/main.py &&
+      uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/python crates/betterlite-python/tests &&
+      uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/pyrightconfig.json &&
+      uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/tests/pyrightconfig.json
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The SuccessCost port, the full-reply step and the stream branches: B10453 and B10469. The server's ProxySuccessCost: B10469."
+- "The recorder's answer body, AnswerParts and completion_args: B10452; this task only carries a Realtime view's session through them."
+- "Python callbacks for the package's realtime sessions: B10528, after this task; the printed payload is what an SDK user without callbacks sees here."
+- "The callback replayer's lifecycle, whose replayed row carries its stored cost."
+pitfalls:
+- "LiteLLM normalizes only a list result; a realtime success whose result is anything else keeps the Json arm."
+- "handle_realtime_stream_cost_calculation reads the session.created model from every session.created event in order and appends each; the first priced model in the candidate list wins, so keep the order custom pricing, base model, session models, call model."
+- "The success work runs on the session's logging worker after the socket closes; the pytest waits for the printed line before it compares, and fails on a timeout rather than passing on an empty capture."
+- "The payload is written by Rust to file descriptor 1, so the pytest reads it with capfd; capsys sees only Python's sys.stdout and stays empty."
+- "os.getenv is truthy for any non-empty value, so LITELLM_PRINT_STANDARD_LOGGING_PAYLOAD=0 still prints; EmitSettings::from_env already reads it that way."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,13 @@
+id: B10461
+milestone: M8 platform
+title: key_management_system custom loads the user's Python CustomSecretManager and reads secrets through it
+status: todo
+depends_on: [B10441, B10372]
+file: tasks/B10461-python-custom-secret-manager.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

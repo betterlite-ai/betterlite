@@ -1,13 +1,13 @@
 id: B10372
 milestone: M8 platform
 title: "The lifespan's sync values: passthrough resolver, non-LLM load, pass-through, overlay, config overlay, runtime overrides and object sync"
-status: todo
-depends_on: [B10298, B10299, B10289, B10295, B10300, B10175, B8890, B8614, B3602, B3616, B174, B10288, B8384, B8379, B10296, B10393]
+status: done
+depends_on: [B10298, B10299, B10289, B10295, B10300, B10175, B8890, B8614, B3602, B3616, B174, B10288, B8384, B8379, B10296]
 file: tasks/B10372-lifespan-sync-values.yaml
 covers: []
 parent: null
 split_from: B10298
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4193

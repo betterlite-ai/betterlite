@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::jwt_claims::handler::JwtHandler;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 
@@ -17,6 +18,8 @@ use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::ports::{Env, TracingSession};
+use crate::lifespan::started::config_sync::ConfigSync;
+use crate::lifespan::started::model_sync::ModelSync;
 use crate::lifespan::started::{Started, StopParts};
 use crate::startup_checks::database_steps::OpenDatabase;
 
@@ -39,6 +42,9 @@ pub(super) struct Booted {
     pub(super) database: Option<DatabaseHandle>,
     pub(super) stop: StopParts,
     pub(super) reloads: Arc<PeriodicReloads>,
+    pub(super) agents: Arc<AgentRegistry>,
+    pub(super) config_sync: ConfigSync,
+    pub(super) model_sync: ModelSync,
 }
 
 pub(super) fn stop_parts(
@@ -98,14 +104,16 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         callbacks: shared.callbacks,
         proxy_logging: shared.proxy_logging,
         prompts: booted.loaded.prompts.registry,
-        agents: shared.agents,
+        agents: booted.agents,
         plugins: shared.plugins,
         credentials: shared.credentials,
         jwt_signer: shared.jwt_signer,
         python_hooks: shared.python_hooks,
         gateway_requests: shared.gateway_requests,
         proxy_config: booted.loaded.proxy_config,
+        config_sync: booted.config_sync,
         periodic_reloads: booted.reloads,
+        model_sync: booted.model_sync,
         model_reconcile_lock: shared.model_reconcile_lock,
         vantage_loggers: shared.vantage_loggers,
         prometheus_registry: shared.prometheus_registry,

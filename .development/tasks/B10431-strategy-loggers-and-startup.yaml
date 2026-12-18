@@ -1,0 +1,150 @@
+id: B10431
+title: Router callbacks write every strategy's selector state, and startup accepts every routing_strategy
+description: >-
+  LiteLLM's _register_router_selector (router.py L1381-L1389) puts the least-busy selector in litellm.input_callback
+  and every selector in litellm.callbacks, so each call's logging feeds it: least_busy.py counts in-flight calls
+  (log_pre_api_call L122, success and failure L125-L150), lowest_latency.py records latencies (L61, L184, L243),
+  lowest_tpm_rpm.py and lowest_tpm_rpm_v2.py count tokens and requests per minute (L30, L84; L252, L294) and
+  lowest_cost.py counts spend (L22, L97). The selectors register in Router.__init__ before the router's deployment
+  callbacks and the budget limiter (L1156-L1193). After B10424 betterlite builds those services and the strategy arms
+  read them, but nothing writes them, and startup still refuses every strategy but simple-shuffle
+  (crates/betterlite-server/src/server/chat_setup.rs reject_other_strategies, L240-L247). Since B10418 to B10422 every
+  route selects through router_core's pipeline, this task writes the state and lets every strategy boot. Paths
+  without a crate are under crates/betterlite-server/src/.
+
+
+  Writers. In routing/router_core/strategy_state/loggers.rs (declare it in B10424's strategy_state.rs) write one
+  betterlite-logging CallbackLogger per selector with LiteLLM's class name as callback_name: LeastBusyLoggingHandler
+  (see below), LowestLatencyLoggingHandler (success and failure through LatencyObservations), LowestTPMLoggingHandler
+  (success through usage_routing::record::record_success), LowestTPMLoggingHandler_v2 (success through
+  UsageV2Accounting::log_success) and LowestCostLoggingHandler (success through CostRouter::record_success). Each
+  reads the deployment and model group from the event's litellm_params (model_info.id and the metadata model_group
+  B9946's target stamps) and its usage, latency or cost from the standard logging payload. In B10376's fill_registry
+  (server/logging_start.rs) register the loggers of the services B10424 built, right after the legacy start and
+  before B10404's router callbacks and B10416's BudgetLogger: the least-busy one in CallbackList::Input and
+  CallbackList::Callbacks, the others in Callbacks.
+
+
+  Least-busy counts. betterlite-logging's log_pre_api_call is synchronous (logging_pre_post/hooks.rs L25), while
+  LeastBusy::pre_call is async and answers an InFlightCall guard that would have to outlive the hook. LiteLLM's
+  handler keeps no guard: _increment adds 1 under {model_group}_{deployment id} on pre-call and adds -1 on success
+  and on failure (least_busy.py L122-L150). Do the same: give LeastBusy (betterlite-router least_busy.rs) a
+  synchronous local add and an async shared add over the increment it already has, let log_pre_api_call add 1 to
+  this worker's count at once and spawn the shared add on `state.shared.http.tracker`, and let the success and
+  failure hooks add -1 to both tiers under the same key. A failed shared write stays LeastBusy's warning.
+
+
+  Startup. B10446 moved reject_other_strategies into one accept rule, betterlite-router
+  strategy_dispatch/accepted.rs, which startup (server/chat_setup.rs) and the runtime switch (the database sync's
+  LiveSettingsTarget) both call. Widen that one rule so every routing_strategy LiteLLM accepts passes it at startup and at
+  runtime; once it refuses nothing, delete it, its StrategyDispatchError::NotAccepted variant, its two call sites and
+  the ChatSetupError variant (server/error.rs) rather than keep a check that always answers Ok. provider-budget-routing
+  keeps answering no deployment from the pipeline, as Strategy::of says.
+
+
+  Runtime switches. B10446 applies a runtime routing_strategy or routing_strategy_args change to the selection's
+  StrategyDispatch, builds the new kind's service, and hands each new SelectorState to its SelectorChanges
+  implementation (routing/router_core/strategy_state/switch.rs). Extend that implementation so the loggers follow:
+  a retired selector's logger leaves CallbackList::Callbacks (and CallbackList::Input for least-busy) through
+  CallbackRegistry::remove_from_list and the new selector's logger joins the same lists, as
+  _unregister_router_selectors and _register_router_selector do (router.py L1381-L1407), on the one live registry
+  fill_registry filled; find how the database callback sync (crates/betterlite/src/deployment_sync/callbacks.rs)
+  reaches that registry after start and use the same path. Least-busy counts after a switch start from what the cache
+  holds, as a new LeastBusyLoggingHandler does. routing::router_core::strategy_state tests named `switch_loggers_`
+  check a switch to latency-based-routing registers LowestLatencyLoggingHandler and a switch back removes it.
+
+
+  Tests. routing::router_core::strategy_state::loggers tests: each logger writes its service from a success event,
+  least-busy from a pre-call and a failure too; registration puts them in the lists above for each routing_strategy
+  and before the budget logger. app::inference::router_completion tests named `strategy_logged_` drive two
+  deployments against a betterlite_http_fixture mock upstream with least-busy and with latency-based-routing through
+  the registry and check that the state the first call wrote steers the second. server::chat_setup tests named
+  `strategy_` check that every strategy boots.
+
+
+  HTTP cases in tools/oracle/cases/routing/routing-strategies/, one per strategy (least-busy, usage-based-routing,
+  usage-based-routing-v2, latency-based-routing, cost-based-routing), each with general_settings.master_key and one
+  deployment at {{upstream}} so the pick is fixed: the proxy boots with that router_settings.routing_strategy and a
+  chat call answers 200 through it; compare status, body and x-litellm-model-id.
+scope:
+  paths:
+  - crates/betterlite-router/src/least_busy.rs
+  - crates/betterlite-router/src/least_busy/**
+  - crates/betterlite-server/src/routing/router_core/strategy_state.rs
+  - crates/betterlite-server/src/routing/router_core/strategy_state/**
+  - crates/betterlite-router/src/strategy_dispatch.rs
+  - crates/betterlite-router/src/strategy_dispatch/accepted.rs
+  - crates/betterlite-router/src/strategy_dispatch/error.rs
+  - crates/betterlite-router/src/strategy_dispatch/tests.rs
+  - crates/betterlite-router/src/strategy_dispatch/tests/**
+  - crates/betterlite/src/deployment_sync/router_port/settings.rs
+  - crates/betterlite-server/src/server/chat_setup.rs
+  - crates/betterlite-server/src/server/chat_setup/tests.rs
+  - crates/betterlite-server/src/server/error.rs
+  - crates/betterlite-server/src/server/logging_start.rs
+  - crates/betterlite-server/src/server/logging_start/**
+  - crates/betterlite-server/src/app/inference/router_completion/**
+  - tools/oracle/cases/routing/routing-strategies/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1381-L1389
+  why: _register_router_selector, the lists each selector joins.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1150-L1193
+  why: The order of the selectors, the router's deployment callbacks and the budget limiter in Router.__init__.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/least_busy.py#L122-L150
+  why: The least-busy selector's pre-call, success and failure hooks.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lowest_latency.py#L61-L300
+  why: The latency selector's success and failure hooks.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lowest_tpm_rpm_v2.py#L252-L340
+  why: The usage v2 selector's success hooks.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/lowest_cost.py#L22-L140
+  why: The cost selector's success hooks.
+dod:
+- text: >-
+    Each selector's service is written by a callback logger registered in LiteLLM's lists and order, so state one
+    routed call writes steers the next pick.
+  proof: [logger-tests, selection-tests]
+- text: Least-busy counts a call in flight from its synchronous pre-call hook and releases it on success and failure.
+  proof: [logger-tests]
+- text: Every routing_strategy LiteLLM accepts boots and serves a chat call, and a runtime switch moves the selector loggers with it.
+  proof: [boot-tests, oracle]
+checks:
+  optional: []
+  commands:
+  - id: logger-tests
+    why: A selector's logger is missing, writes nothing or sits in the wrong list.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::router_core::strategy_state::loggers::/)'
+  - id: selection-tests
+    why: The state one routed call writes through the registry does not reach the next selection.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::tests::strategy_logged_/)'
+  - id: boot-tests
+    why: Startup still refuses a routing strategy.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/routing-strategies)"
+      && test -z "$(grep -rn 'NotAccepted' crates/betterlite-router/src/strategy_dispatch)"
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::chat_setup::tests::strategy_/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::router_core::strategy_state::/) & test(/switch_loggers_/)'
+  - id: regressions
+    why: The registration or the least-busy adds broke a logging start, chat setup or router test.
+    run: >-
+      test -z "$(grep -rn 'NotAccepted' crates/betterlite-router/src/strategy_dispatch)"
+      && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^least_busy::/) | test(/^strategy::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routing::router_core::/) | test(/^app::inference::router_completion::/)'
+oracle_cases:
+- tools/oracle/cases/routing/routing-strategies/least-busy.yaml
+- tools/oracle/cases/routing/routing-strategies/usage-based-routing.yaml
+- tools/oracle/cases/routing/routing-strategies/usage-based-routing-v2.yaml
+- tools/oracle/cases/routing/routing-strategies/latency-based-routing.yaml
+- tools/oracle/cases/routing/routing-strategies/cost-based-routing.yaml
+deviations: []
+out_of_scope:
+- "The read seams and the services: B10424. The strategy algorithms: B395, B016 and the strategy owners."
+- "Applying a runtime routing_strategy change to the dispatch and building its service: B10446; this task makes the loggers follow it and widens the shared accept rule."
+pitfalls:
+- 'Register the least-busy logger in both the Input and the Callbacks list; LiteLLM puts it in input_callback for log_pre_api_call and in callbacks for the rest.'
+- 'Never feed the services from a route, only from the callback loggers, as LiteLLM does; the routes'' picks are gone after B10422.'
+- 'Register only the loggers of services B10424 built; a strategy nobody configured gets no logger.'
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
