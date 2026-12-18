@@ -1,0 +1,13 @@
+id: B10536
+milestone: M8 platform
+title: The resource_sdk_settings AZURE_* and AZURE_AD_TOKEN fields and the sync azure accessors go, and the batch cancel sends only the call's AD token
+status: todo
+depends_on: [B10513, B10479, B10497, B10498, B10502]
+file: tasks/B10536-resource-sdk-azure-fields-go.yaml
+covers: []
+parent: null
+split_from: B10513
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

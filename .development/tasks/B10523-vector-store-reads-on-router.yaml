@@ -1,0 +1,139 @@
+id: B10523
+title: Vector store retrieve, list and delete run on the router, so a completion_model or --model picks its deployment
+description: >-
+  LiteLLM's vector store retrieve, list and delete routes (vector_store_endpoints/endpoints.py L286-L346, L349-L416
+  and L485-L545, on /v1/vector_stores/{id} and /vector_stores/{id} for GET and DELETE, and /v1/vector_stores and
+  /vector_stores for GET) build their data from the path or the query, lay the managed store's params over it and hand
+  it to base_process_llm_request with model None and route types avector_store_retrieve, avector_store_list and
+  avector_store_delete. The pre-call writes data.model from resolve_inference_model (common_request_processing.py
+  L2076-L2082, http_parsing_utils.py L32-L63): general_settings.completion_model, else the launch --model, else None.
+  route_request then sends all three to the proxy router: through the api_key or api_base branch when the managed
+  store put either into the data (route_llm_request.py L493-L497), otherwise through the router branch (L545), where a
+  router model name takes the recognized-model arm (L638-L649) and any other model or none takes the "with or without
+  model" list (L650-L716). The Router registers all three through factory_function (router.py L1978-L1984); its async
+  wrapper sends them to _init_vector_store_api_endpoints (L6954-L6978, L7017-L7048), which picks a deployment with
+  retries and fallbacks when the data has a model and calls the SDK directly when it has none. So with a
+  completion_model or a --model, LiteLLM reads and deletes stores with that model group's deployment credentials.
+  betterlite's retrieve, list and delete (B1068, api/vector_store_routes.rs `Call::run` and vector_store_routes/sdk.rs)
+  always call the SDK, and the filled model only rides along in the SDK's kwargs. B8636 gave search and create the
+  router port and B10484 gives update the same; this task does it for the other three. The pre-call already fills the
+  model: vector_search_routes.rs Routes::new hands completion_model and user_model to the step, and
+  pre_call_step/request_setup.rs rewrite_model writes data.model, so resolve nothing again here; B10320 makes the
+  launch --model reach that step. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Router side. B8636's `VectorStoreRouter` (api/vector_search_routes/router_port.rs) gets retrieve, list and delete,
+  and its impl in app::inference::route_ports answers each with a `calls.call_types` call for its call type, B8354's
+  VectorStore branch, which picks a deployment when the data has a model and calls the executor directly when it has
+  none. Add `read_executors(state)`, three B10154 executors named avector_store_retrieve, avector_store_list and
+  avector_store_delete, in B10484's vector_store_routes/executor.rs, and put them in B8636's `vector_store_executors`
+  list. Each reads the GenericRequest arguments (the picked deployment's litellm_params merged in when there was a
+  pick) and runs the same read or delete the direct branch runs: move the parts of sdk.rs that bind the Arguments and
+  run Provider::read_store (retrieve, list) and Provider::write_store (delete) into functions both branches call, never
+  a copy, the way B10484 moved the update. Before it answers, each runs B10435's AttemptMetadata on the reply's
+  `_hidden_params` with the arguments, its call type, its own start and end and the GenericRequest's logging handle
+  (B10434's field), as B8636's vector executors do.
+
+
+  The route. In Call::run, after the pre-call, Operation::Retrieve, List and Delete hand the prepared data to the route
+  state's VectorStoreRouter, which B8636 builds for every startup router, as search, create and update do, after the
+  mock-param check and the override merge Arguments::parse runs today; otherwise they keep the direct branch. A router
+  failure answers through the error response B8636's search and create router branch uses, with the failure's status.
+
+
+  Tests. api::vector_store_routes::tests::read_router (vector_store_routes/tests/read_router.rs, declared in tests.rs)
+  over a ServerState from a config whose model_list has one deployment in group vs-group with `model:
+  openai/text-embedding-3-small`, `api_key: sk-deployment` and its api_base on mock A, whose litellm_settings.api_base
+  points at mock B, and whose environment lookup sets OPENAI_API_KEY to sk-direct: with general_settings
+  completion_model vs-group, a retrieve, a list and a delete reach mock A with `Authorization: Bearer sk-deployment`
+  and mock B gets nothing; without completion_model each reaches mock B once with sk-direct (the router's no-model
+  branch); with completion_model naming no group the three answer the router's no-deployment error and send nothing;
+  a managed store whose registry row sets api_key sk-registered keeps that key upstream while completion_model still
+  picks vs-group, as LiteLLM's kwargs win over the deployment's litellm_params. app::inference::route_ports::tests
+  named `vector_read_`: the router's call types answer the three call types through the new executors and never
+  UnknownCallType.
+
+
+  HTTP cases in tools/oracle/cases/routing/vector-store-reads/, kind http_scenario, each with general_settings
+  master_key sk-test and completion_model vs-group, and the config row vs-group `{model: openai/text-embedding-3-small,
+  api_base: "{{upstream}}/config/v1", api_key: sk-config}`: completion-model-retrieve-list.yaml (GET
+  /v1/vector_stores/vs_oracle and GET /v1/vector_stores?limit=5; compare status, the body and the upstream path, query,
+  method and authorization); completion-model-delete.yaml (DELETE /vector_stores/vs_oracle, the same comparison);
+  completion-model-unknown.yaml (completion_model no-such-group; compare status, error type, param and code, and that
+  no upstream request is made).
+scope:
+  paths:
+    - crates/betterlite-server/src/api/vector_store_routes.rs
+    - crates/betterlite-server/src/api/vector_store_routes/**
+    - crates/betterlite-server/src/api/vector_search_routes/router_port.rs
+    - crates/betterlite-server/src/api/vector_search_routes/router_port/**
+    - crates/betterlite-server/src/app/inference/route_ports.rs
+    - crates/betterlite-server/src/app/inference/route_ports/**
+    - tools/oracle/cases/routing/vector-store-reads/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L286-L416
+    why: Retrieve and list build their data and call base_process_llm_request with model None.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_endpoints/endpoints.py#L485-L545
+    why: Delete does the same with avector_store_delete.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2073-L2082
+    why: The pre-call writes data.model from completion_model, the launch --model or the endpoint model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L493-L497
+    why: A managed store's api_key or api_base sends the call to the router before any model branch.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L638-L716
+    why: A router model name or any other model sends the three call types to the proxy router.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1978-L1985
+    why: The Router registers aretrieve, alist and adelete through factory_function.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7017-L7048
+    why: A model picks a deployment with retries and fallbacks; no model calls the SDK directly.
+dod:
+  - text: >-
+      With a filled model, a vector store retrieve, list or delete reaches the model group's deployment through the
+      router's call types, and without one it reaches the SDK through the router's no-model branch, over executors
+      that share the direct branch's read and delete.
+    proof: [read-router-tests, executor-tests, oracle]
+  - text: >-
+      A model that names no group answers the router's error with no upstream call, and a managed store's own key
+      still wins over the picked deployment's.
+    proof: [read-router-tests, oracle]
+  - text: The vector store routes, vector search routes and route port tests still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: read-router-tests
+      why: retrieve, list or delete ignore the filled model, send the wrong key, or call upstream for an unknown model
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/vector-store-reads)"
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::vector_store_routes::tests::read_router::/)'
+    - id: executor-tests
+      why: the router has no executor for the three call types, so a routed read answers UnknownCallType
+      run: >-
+        grep -q 'read_executors' crates/betterlite-server/src/api/vector_search_routes/router_port.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::route_ports::tests::vector_read_/)'
+    - id: regressions
+      why: the new port methods, the moved read and delete or the route branch broke a neighbor's tests
+      run: >-
+        grep -q 'read_executors' crates/betterlite-server/src/api/vector_search_routes/router_port.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::vector_store_routes::/) | test(/^api::vector_search_routes::/) | test(/^app::inference::route_ports::/)'
+oracle_cases:
+  - tools/oracle/cases/routing/vector-store-reads/completion-model-retrieve-list.yaml
+  - tools/oracle/cases/routing/vector-store-reads/completion-model-delete.yaml
+  - tools/oracle/cases/routing/vector-store-reads/completion-model-unknown.yaml
+  - tools/oracle/cases/api/vector-store-routes/retrieve-and-delete-use-path.yaml
+  - tools/oracle/cases/api/vector-store-routes/list-query-defaults.yaml
+deviations: []
+out_of_scope:
+  - "The router port, its search and create calls and vector_store_executors: B8636. Update on the router and executor.rs: B10484. The call type table: B8354."
+  - "The launch --model reaching the vector routes' pre-call step: B10320."
+  - "The vector store file routes: B10485, B10486 and B10487."
+  - "user_config: retrieve, list and delete carry no body, so LiteLLM's user_config branch never runs for them."
+pitfalls:
+  - "The managed store overlay already ran in Operation::data before the pre-call; the router branch takes that data as it is, and its api_key or api_base wins over the picked deployment's."
+  - "The executor gets the deployment's api_key and api_base merged into its arguments; it must not run a destination check that would refuse the deployment's own api_base."
+  - "List's limit and order defaults (20 and desc) are already in the data list() builds; the executor must not add them a second time."
+  - "B1068's cases run with model_list [] and no completion_model, so they now go through the router's no-model branch, which calls the SDK directly; they must keep passing unchanged."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

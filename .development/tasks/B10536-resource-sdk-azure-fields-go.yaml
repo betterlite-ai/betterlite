@@ -1,0 +1,168 @@
+id: B10536
+title: The resource_sdk_settings AZURE_* and AZURE_AD_TOKEN fields and the sync azure accessors go, and the batch cancel sends only the call's AD token
+description: >-
+  The resource_sdk_settings section copies AZURE_API_BASE, AZURE_API_VERSION, AZURE_OPENAI_API_KEY, AZURE_API_KEY and
+  AZURE_AD_TOKEN from the environment at config load (betterlite-config sections/resource_sdk_settings.rs
+  apply_environment L135-L156), and ResourceSdkSettings (betterlite-core api/resource_sdk_settings.rs) carries them
+  with the sync accessors azure_base, azure_version and azure_api_key. Those copies are the snapshot the live-secret
+  family replaces: B10479 moves files and batches onto its live chains, B10497 the assistants, B10498 fine-tuning,
+  B10502 speech and transcription, and B10513 the realtime HTTP calls and the realtime websocket. After them, one reader
+  is left, and it reads a value LiteLLM never sends: the batch cancel's AD token. This task removes that reader and
+  then the fields, so no load-time copy of an AZURE_* name survives beside the live reads. Paths without a crate are
+  under crates/betterlite-core/src/api/.
+
+
+  The batch cancel token. cancel_batch's Azure branch reads AZURE_AD_TOKEN only for an explicit null extra_body and
+  drops the value (batches/main.py L1018-L1044), and the Azure client takes the AD token from litellm_params only
+  (azure/common_utils.py initialize_azure_sdk_client L602-L665). betterlite's batch_provider_cancel/connection.rs
+  `azure_ad_token` (L83-L96) falls back to the section's AZURE_AD_TOKEN copy and service.rs's cancel_target (L133)
+  sends it, which LiteLLM never does. The fallback goes: the cancel uses the call's own non-empty azure_ad_token or
+  none. The dropped read is not ported, since its value never reaches a request. No oracle case seeds AZURE_AD_TOKEN
+  for an azure cancel, and no deviation row describes the fallback.
+
+
+  The fields. Delete azure_api_base, azure_api_version, azure_openai_api_key, azure_api_key and azure_ad_token from the
+  section's Settings, its From<ConfiguredSettings> and apply_environment, and from ResourceSdkSettings with its
+  azure_base, azure_version and azure_api_key accessors. Then remove every line that only names them: the From impls
+  in batch_provider_cancel/connection.rs and batch_provider_list.rs, batch_provider_create/provider.rs, the literal in
+  betterlite-server proxy_logging/v3_limiter/batch/ports/files.rs and api/file_content_route/open/environment.rs if
+  B10479 left it there, the Python tuning_calls session, the oracle's sdk_http/assistant_create.rs,
+  sdk_http/assistant_read_delete.rs, sdk_http/assistant_threads.rs, sdk_http/fine_tuning_cancel.rs,
+  sdk_http/fine_tuning_create/native.rs and helpers/core_ops/batch_provider_cancel.rs, batch_provider_create.rs,
+  batch_provider_list.rs and batch_provider_read.rs, and the tests in scope. Remove the five fields first and let the
+  compiler list the rest. A call-level `azure_ad_token` parameter (CancelParams, the batch list transport, the
+  assistant handlers) is not a section field and stays. The vertexai_* fields and the vertex accessors stay, since the
+  realtime websocket's Vertex branch reads them, and betterlite-config providers/vertex.rs until B10517 lands; the
+  openai_* fields stay for the os.getenv branches; azure_key and azure_organization stay.
+
+
+  Tests. batch_provider_cancel/tests/cancel.rs: replace batch_cancel_resolves_the_azure_ad_token with
+  `batch_cancel_sends_only_the_call_azure_ad_token`: a call token is sent, and an empty call token with AZURE_AD_TOKEN
+  in the test environment sends none. sections/resource_sdk_settings/tests.rs gains
+  `resource_sdk_settings_reads_no_azure_environment`: a load with AZURE_API_BASE, AZURE_API_VERSION,
+  AZURE_OPENAI_API_KEY, AZURE_API_KEY and AZURE_AD_TOKEN set still loads, and the settings carry none of them while
+  OPENAI_API_KEY still lands in openai_api_key. The other tests in scope drop their lines for the deleted fields; a
+  value a test still needs goes into the LiveSecrets map the way the predecessor tasks' tests do.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections/resource_sdk_settings.rs
+    - crates/betterlite-config/src/sections/resource_sdk_settings/**
+    - crates/betterlite-config/src/sections/batch_provider_cancel/**
+    - crates/betterlite-config/src/sections/batch_provider_list/**
+    - crates/betterlite-config/src/sections/batch_provider_read/**
+    - crates/betterlite-core/src/api/resource_sdk_settings.rs
+    - crates/betterlite-core/src/api/resource_sdk_settings/tests.rs
+    - crates/betterlite-core/src/api/resource_sdk_settings/tests/**
+    - crates/betterlite-core/src/api/batch_provider_cancel/**
+    - crates/betterlite-core/src/api/batch_provider_list.rs
+    - crates/betterlite-core/src/api/batch_provider_list/**
+    - crates/betterlite-core/src/api/batch_provider_create/provider.rs
+    - crates/betterlite-core/src/api/batch_provider_create/tests.rs
+    - crates/betterlite-core/src/api/batch_provider_read/tests.rs
+    - crates/betterlite-core/src/api/batch_provider_read/tests/**
+    - crates/betterlite-core/src/api/batch_route_support/tests.rs
+    - crates/betterlite-core/src/api/assistant_messages/tests.rs
+    - crates/betterlite-core/src/api/assistant_messages/tests/**
+    - crates/betterlite-core/src/api/assistant_records/tests.rs
+    - crates/betterlite-core/src/api/assistant_records/tests/**
+    - crates/betterlite-core/src/api/assistant_run_sdk/tests.rs
+    - crates/betterlite-core/src/api/assistant_run_sdk/tests/**
+    - crates/betterlite-core/src/api/assistant_threads/tests.rs
+    - crates/betterlite-core/src/api/assistant_threads/tests/**
+    - crates/betterlite-core/src/api/assistant_read_delete/tests.rs
+    - crates/betterlite-core/src/api/assistant_read_delete/tests/**
+    - crates/betterlite-core/src/api/file_provider_read/tests.rs
+    - crates/betterlite-core/src/api/file_provider_write/tests.rs
+    - crates/betterlite-core/src/api/file_provider_write/tests/**
+    - crates/betterlite-core/src/api/file_content_stream/tests.rs
+    - crates/betterlite-core/src/api/file_content_stream/tests/**
+    - crates/betterlite-core/src/api/fine_tuning_create/tests.rs
+    - crates/betterlite-core/src/api/fine_tuning_read/tests.rs
+    - crates/betterlite-core/src/api/fine_tuning_cancel_call/tests.rs
+    - crates/betterlite-core/src/api/transcription_call/plan.rs
+    - crates/betterlite-core/src/api/transcription_call/tests.rs
+    - crates/betterlite-core/src/api/transcription_call/tests/**
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/batch/tests/files_tests.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/batch/ports/files.rs
+    - crates/betterlite-server/src/api/file_content_route/open/environment.rs
+    - crates/betterlite-server/src/api/file_content_route/tests/environment.rs
+    - crates/betterlite-python/src/tuning_calls/session.rs
+    - crates/betterlite-python/src/tuning_calls/convert/tests.rs
+    - tools/oracle/src/sdk_http/assistant_create.rs
+    - tools/oracle/src/sdk_http/assistant_read_delete.rs
+    - tools/oracle/src/sdk_http/assistant_threads.rs
+    - tools/oracle/src/sdk_http/fine_tuning_cancel.rs
+    - tools/oracle/src/sdk_http/fine_tuning_create/native.rs
+    - tools/oracle/src/helpers/core_ops/batch_provider_cancel.rs
+    - tools/oracle/src/helpers/core_ops/batch_provider_create.rs
+    - tools/oracle/src/helpers/core_ops/batch_provider_list.rs
+    - tools/oracle/src/helpers/core_ops/batch_provider_read.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/batches/main.py#L1018-L1044
+    why: cancel_batch's Azure branch reads AZURE_AD_TOKEN only for a null extra_body and drops the value.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/common_utils.py#L602-L665
+    why: initialize_azure_sdk_client takes the AD token from litellm_params only, so the cancel never sends an environment token.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L316-L395
+    why: get_secret, the read the live chains replace these load-time copies with.
+dod:
+  - text: The batch cancel sends only the call's own non-empty AD token, never the environment's.
+    proof: [cancel-tests]
+  - text: >-
+      resource_sdk_settings no longer reads AZURE_API_BASE, AZURE_API_VERSION, AZURE_OPENAI_API_KEY, AZURE_API_KEY or
+      AZURE_AD_TOKEN at load, and ResourceSdkSettings has no azure field or sync azure accessor.
+    proof: [fields-gone, config-regression]
+  - text: Every crate that named the fields still passes its tests, and the oracle adapters still match LiteLLM.
+    proof: [core-regression, server-regression, python-regression, oracle-regressions]
+checks:
+  optional: [mutants]
+  commands:
+    - id: cancel-tests
+      why: the batch cancel still sends the environment's AD token
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/batch_cancel_sends_only_the_call_azure_ad_token$/)' && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::batch_provider_cancel::/)'
+    - id: fields-gone
+      why: an AZURE_* section field, its environment read or a sync azure accessor survives
+      run: >-
+        ! grep -q 'AZURE_API_BASE' crates/betterlite-config/src/sections/resource_sdk_settings.rs
+        && ! grep -q 'AZURE_AD_TOKEN' crates/betterlite-config/src/sections/resource_sdk_settings.rs
+        && ! grep -q 'fn azure_base' crates/betterlite-core/src/api/resource_sdk_settings.rs
+        && ! grep -q 'azure_openai_api_key' crates/betterlite-core/src/api/resource_sdk_settings.rs
+    - id: config-regression
+      why: the trimmed section broke a config test
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/resource_sdk_settings_reads_no_azure_environment$/)' && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::resource_sdk_settings::/) | test(/^sections::batch_provider_/)'
+    - id: core-regression
+      why: the deletion broke a resource, batch, assistant, file, fine-tuning or transcription path
+      run: >-
+        ! grep -q 'azure_api_base' crates/betterlite-core/src/api/resource_sdk_settings.rs
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::resource_sdk_settings::/) | test(/^api::batch_/) | test(/^api::assistant_/) | test(/^api::file_/) | test(/^api::fine_tuning_/) | test(/^api::transcription_call::/)'
+    - id: server-regression
+      why: the deletion broke the batch limiter or the file content route
+      run: >-
+        ! grep -q 'azure_api_base' crates/betterlite-core/src/api/resource_sdk_settings.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::v3_limiter::batch::/) | test(/^api::file_content_route::/) | test(/^api::batch_list_route::/)'
+    - id: python-regression
+      why: the Python tuning session still names a deleted field
+      run: >-
+        ! grep -q 'azure_api_base' crates/betterlite-python/src/tuning_calls/session.rs
+        && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^tuning_calls::/) | test(/^file_calls::/) | test(/^file_content::/)'
+    - id: oracle-regressions
+      why: an oracle adapter lost a deleted field, so the helpers and natives stop matching LiteLLM
+      run: >-
+        ! grep -q 'azure_api_base' tools/oracle/src/helpers/core_ops/batch_provider_cancel.rs
+        && cargo run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops -- tools/oracle/cases/helpers/batch-provider-cancel tools/oracle/cases/helpers/batch-provider-create tools/oracle/cases/helpers/batch-provider-list tools/oracle/cases/helpers/batch-provider-read
+        && cargo run --locked -p betterlite-oracle -- tools/oracle/cases/sdk-http/assistant-create tools/oracle/cases/sdk-http/assistant-read-delete tools/oracle/cases/sdk-http/assistant-threads tools/oracle/cases/sdk-http/fine-tuning-cancel tools/oracle/cases/sdk-http/fine-tuning-create
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The live chains and readers that replace these copies: B10479 (files and batches), B10497 (assistants), B10498 (fine-tuning), B10502 (speech and transcription), B10513 (realtime). LiveSecrets: B10470."
+  - "The vertexai_* fields and the vertex accessors: their readers remain (the realtime websocket's Vertex branch, and providers/vertex.rs until B10517); unowned until the Vertex section family moves them."
+  - "The openai_* fields: the OpenAI arms of files, batches, assistants and fine-tuning read them with os.getenv at the pin, so they stay snapshot reads."
+pitfalls:
+  - "B10479, B10497, B10498, B10502 and B10513 rewrite many of the tests in scope; edit only the lines that name a deleted field."
+  - "A call parameter named azure_ad_token (CancelParams, the batch list transport, the assistant run handler's names list) is not the section field; leave it."
+  - "Remove the fields only after the five predecessors landed; if the compiler finds a reader outside this scope, answer blocked naming the file instead of keeping a field."
+  - "apply_environment keeps its OPENAI_* and VERTEXAI_* lines; only the five AZURE names go."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
