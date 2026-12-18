@@ -17,9 +17,6 @@ use tempfile::TempDir;
 
 use super::PythonPlugin;
 
-// stands in for the wheel's pydantic RoutingContext: the adapter only calls model_validate_json and model_dump_json
-const CONTEXT: &str = "import json\n\n\nclass RoutingContext:\n    def __init__(self, fields):\n        self.__dict__.update(fields)\n\n    @classmethod\n    def model_validate_json(cls, text):\n        return cls(json.loads(text))\n\n    def model_dump_json(self):\n        return json.dumps(self.__dict__)\n";
-
 const PLUGINS: &str = "import asyncio\n\n\nclass Narrow:\n    async def run(self, context):\n        context.candidate_models = [m for m in context.candidate_models if m != 'b']\n        context.signals['messages'] = len(context.raw_messages)\n        return context\n\n    async def classify(self, context):\n        return context.candidate_models[0]\n\n\nclass Answer:\n    def __init__(self, value):\n        self.value = value\n\n    async def classify(self, context):\n        return self.value\n\n\nclass Raises:\n    async def run(self, context):\n        raise ValueError('the prompt was: secret')\n\n    async def classify(self, context):\n        raise ValueError('the prompt was: secret')\n\n\nclass Cancels:\n    async def run(self, context):\n        raise asyncio.CancelledError()\n\n    async def classify(self, context):\n        raise asyncio.CancelledError()\n\n\nclass Hangs:\n    async def classify(self, context):\n        await asyncio.sleep(60)\n\n\nnarrow = Narrow()\ndeclines = Answer(None)\nnumber = Answer(7)\nraises = Raises()\ncancels = Cancels()\nhangs = Hangs()\n";
 
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -28,10 +25,6 @@ async fn plugin(name: &str, slot: HookSlot) -> (TempDir, PythonHooks, PythonPlug
     let folder = tempfile::tempdir().unwrap();
     let config = folder.path().join("config.yaml");
     fs::write(&config, "model_list: []\n").unwrap();
-    let package = folder.path().join("betterlite");
-    fs::create_dir(&package).unwrap();
-    fs::write(package.join("__init__.py"), "\n").unwrap();
-    fs::write(package.join("_router_types.py"), CONTEXT).unwrap();
     fs::write(folder.path().join("b363_plugins.py"), PLUGINS).unwrap();
     let hooks = PythonHooks::new(Some(config));
     let path = format!("b363_plugins.{name}");

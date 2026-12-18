@@ -10,12 +10,10 @@ use betterlite_router::routing_plugins::{
 };
 use betterlite_server_management::python_hooks::deadline::HOOK_DEADLINE;
 use betterlite_server_management::python_hooks::slots::LoadedHook;
-use pyo3::types::{PyAnyMethods as _, PyTypeMethods as _};
-use pyo3::{Bound, Py, PyAny};
+use pyo3::types::{PyAnyMethods as _, PyDict, PyTypeMethods as _};
+use pyo3::{Py, PyAny, PyResult, Python};
 
 mod tests;
-
-const CONTEXT_MODULE: &str = "betterlite._router_types";
 
 // One operator plugin B8587 loaded; the router sees it only through the two plugin ports.
 pub struct PythonPlugin {
@@ -23,7 +21,7 @@ pub struct PythonPlugin {
 }
 
 impl PythonPlugin {
-    // the context goes in as a pydantic RoutingContext, so the plugin reads and mutates attributes as LiteLLM's does
+    // the context goes in as an attribute namespace, so the plugin reads and mutates fields as on LiteLLM's RoutingContext
     async fn call(
         &self,
         method: &str,
@@ -36,10 +34,7 @@ impl PythonPlugin {
             .hook
             .tracker
             .run(&self.hook.host, deadline, move |py| {
-                py.import(CONTEXT_MODULE)
-                    .and_then(|module| module.getattr("RoutingContext"))
-                    .and_then(|class| class.call_method1("model_validate_json", (payload,)))
-                    .map(Bound::unbind)
+                context_object(py, &payload)
                     .map_err(|error| python_failure(&PythonError::from_pyerr(py, &error)))
             })
             .await
@@ -67,7 +62,8 @@ impl RoutingPlugin for PythonPlugin {
             .run(&self.hook.host, HOOK_DEADLINE, move |py| {
                 reply
                     .bind(py)
-                    .call_method0("model_dump_json")
+                    .getattr("__dict__")
+                    .and_then(|fields| py.import("json")?.call_method1("dumps", (fields,)))
                     .and_then(|json| json.extract::<String>())
                     .map_err(|error| python_failure(&PythonError::from_pyerr(py, &error)))
             })
@@ -106,6 +102,13 @@ impl ClassifierPlugin for PythonPlugin {
             .await
             .map_err(|_error| PluginCallError::Unavailable)
     }
+}
+
+// the proxy's Python may lack the betterlite wheel, so the context is a SimpleNamespace of the decoded fields
+fn context_object(py: Python<'_>, payload: &str) -> PyResult<Py<PyAny>> {
+    let fields = py.import("json")?.call_method1("loads", (payload,))?;
+    let namespace = py.import("types")?.getattr("SimpleNamespace")?;
+    Ok(namespace.call((), Some(fields.cast::<PyDict>()?))?.unbind())
 }
 
 // only the exception's class leaves Python: its message may carry the prompt or a credential
