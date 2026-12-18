@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -11,7 +10,7 @@ use betterlite_router::cooldown_decisions::policy::{
     AllowedFailsPolicy, CooldownPolicy, FailureThresholds,
 };
 use betterlite_router::cooldown_policy::counter::AllowedFailsStore;
-use betterlite_router::cooldown_policy::error::CooldownPolicyError;
+use betterlite_router::cooldown_policy::direct::SetCooldownFuture;
 use betterlite_router::cooldown_policy::event::{
     CooldownEvent, CooldownObservationError, CooldownObserver,
 };
@@ -276,11 +275,8 @@ impl ProbeFixture {
         })
     }
 
-    // the lookup's dyn Fn provider is not Sync, so it stays inside this sync call and never reaches the future's await
-    pub(crate) fn cooling<'call>(
-        &'call self,
-        source: CooldownSource<'_>,
-    ) -> impl Future<Output = Result<bool, CooldownPolicyError>> + Send + 'call {
+    // the lookup's dyn Fn provider is not Sync, so it stays inside this sync call; boxing the service future keeps the probe futures shallow
+    pub(crate) fn cooling(&self, source: CooldownSource<'_>) -> SetCooldownFuture<'_> {
         let no_provider = |_model: &str| -> Option<String> { None };
         let lookup = CatalogLookup {
             catalog: &self.catalog,
@@ -288,6 +284,6 @@ impl ProbeFixture {
             routing_groups: &self.groups,
             inferred_provider: &no_provider,
         };
-        self.service.cool_deployment(&lookup, source)
+        Box::pin(self.service.cool_deployment(&lookup, source))
     }
 }
