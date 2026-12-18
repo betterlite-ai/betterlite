@@ -36,15 +36,10 @@ async fn handoff_model_sync_reloads_with_database() {
         Arc::as_ptr(&sync.reload_sources.beta_headers),
         Arc::as_ptr(&sync.beta_headers)
     ));
-    let Err(error) = sync.config_params.read("general_settings").await else {
-        panic!("the read must fail against the empty database");
-    };
-    assert_eq!(error.name, "general_settings");
-    let cause = error
-        .source
-        .downcast_ref::<ConfigParamCacheError<Infallible>>()
-        .unwrap();
-    assert!(cause.database_source().is_some());
+    assert_eq!(
+        sync.config_params.read("general_settings").await.unwrap(),
+        None
+    );
     handoff.stop().await;
 }
 
