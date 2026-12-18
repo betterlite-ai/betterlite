@@ -1,10 +1,10 @@
+use crate::api::request_intake::IntakeCaller;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::HeaderMap;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -33,7 +33,7 @@ use uuid::Uuid;
 use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
 use crate::pre_call::rewrites::resolve_call_id;
-use crate::routing::simple_shuffle::pick_deployment;
+use crate::routing::router_weights;
 use crate::state::ServerState;
 
 use self::render::{dispatch_failure, refusal, render_failure};
@@ -104,12 +104,13 @@ impl ModerationCall for ModerationCalls {
 
 async fn moderations(
     State(state): State<ModerationState>,
-    headers: HeaderMap,
+    caller: IntakeCaller,
     body: Bytes,
 ) -> Response {
     let started = Instant::now();
     let call_id = resolve_call_id(
-        headers
+        caller
+            .headers
             .get("x-litellm-call-id")
             .and_then(|value| value.to_str().ok()),
     );
@@ -127,7 +128,8 @@ async fn moderations(
     else {
         return render_failure(&refusal(None), &call_id, state.include_call_id);
     };
-    let Ok(deployment) = pick_deployment(&state.calls.executor, &model) else {
+    let scope = router_weights::scope(&caller, Some(&model)).await;
+    let Ok(deployment) = scope.pick(&state.calls.executor) else {
         return render_failure(&refusal(Some(&model)), &call_id, state.include_call_id);
     };
     execute(&state, request, deployment, &call_id, started).await

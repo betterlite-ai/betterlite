@@ -1,3 +1,4 @@
+use crate::routing::router_weights;
 use std::sync::Arc;
 
 use crate::state::auth_key_lookup::{Composed, Slot};
@@ -75,7 +76,7 @@ pub(super) async fn build_context<'deps>(
             stored_cipher(state.server.as_ref()),
         )
     });
-    let deployments = DeploymentSet::from_config(&state.server.config)
+    let deployments = router_weights::deployments(&state.server)
         .inspect_err(|error| tracing::warn!(%error, "the configured deployments could not be indexed for a key update"))
         .ok();
     let reads = state

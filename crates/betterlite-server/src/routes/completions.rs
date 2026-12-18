@@ -1,3 +1,4 @@
+use crate::api::request_intake::IntakeCaller;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
@@ -146,16 +147,13 @@ async fn completions(
     State(mut state): State<CompletionState>,
     counter: Option<Extension<Arc<Counter>>>,
     path_model: Option<Path<String>>,
-    headers: HeaderMap,
+    caller: IntakeCaller,
     body: Bytes,
 ) -> Response {
     state.counter = counter.map(|Extension(shared)| shared);
     let started = Instant::now();
-    let call_id = resolve_call_id(
-        headers
-            .get("x-litellm-call-id")
-            .and_then(|value| value.to_str().ok()),
-    );
+    let header = caller.headers.get("x-litellm-call-id");
+    let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
     let request = match CompletionRequest::parse(&body) {
         Ok(request) => request,
         Err(error) => {
@@ -176,8 +174,7 @@ async fn completions(
     let model = path_model
         .map(|Path(model)| model)
         .or_else(|| request.model.clone());
-    let deployment = match read_through::deployment_or_answer(&state.state, model.as_deref()).await
-    {
+    let deployment = match read_through::route(&state.state, model.as_deref(), &caller).await {
         Ok(deployment) => deployment,
         Err(answer) => return render(&answer, &call_id, state.include_call_id),
     };
