@@ -7,9 +7,7 @@ use betterlite_db::budget_sweep::settings::BudgetResetSettings;
 use betterlite_db::spend_retention::runner::clock::CleanupClock as SpendCleanupClock;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_server::spend::runtime::SpendRuntime;
-use betterlite_server_management::key_rotation::ports::{
-    KeyRegenerator, RotatedHook, RotationClock,
-};
+use betterlite_server_management::key_rotation::ports::{KeyRegenerator, RotationClock};
 use betterlite_server_management::ui_session_cleanup::ports::{
     CleanupClock, DeletedKeyHook, VerificationTokenDeleter,
 };
@@ -52,7 +50,6 @@ pub struct JobBodyInputs {
     pub fallback_metric: Arc<dyn FallbackMetricPort>,
     pub model_alert: Arc<dyn ModelAlertPort>,
     pub key_regenerator: Arc<dyn KeyRegenerator>,
-    pub rotated_hook: Arc<dyn RotatedHook>,
     pub key_rotation_settings: KeyRotationSettings,
     pub rotation_reset_settings: RotationResetSettings,
     pub rotation_clock: Arc<dyn RotationClock>,
