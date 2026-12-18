@@ -16,20 +16,30 @@ use betterlite_http::url_path::encode_segment;
 use betterlite_models::decisions::Json;
 use betterlite_openai::fine_tuning::job::FineTuneCreate;
 use http::Method;
-use http::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
+use http::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
 
-use super::super::error::WireError;
 use super::azure::{azure_headers, azure_jobs_url, azure_query, azure_version};
-use super::insert_header;
+use super::error::FineTuningDispatchError;
 
 pub(super) const JSON_CONTENT: &str = "application/json";
 const DEFAULT_DEADLINE: Duration = Duration::from_secs(600);
 
+pub(super) fn insert_header(
+    headers: &mut HeaderMap,
+    name: &'static str,
+    value: &str,
+) -> Result<(), FineTuningDispatchError> {
+    let parsed = HeaderValue::from_str(value)
+        .map_err(|source| FineTuningDispatchError::Header { name, source })?;
+    headers.insert(HeaderName::from_static(name), parsed);
+    Ok(())
+}
+
 // One fine-tuning call the native side can send, whichever provider or operation named it.
 #[derive(Clone, Copy)]
-pub(crate) enum WireCall<'call> {
+pub(super) enum WireCall<'call> {
     OpenAiCreate(&'call OpenAiCreateCall),
     AzureCreate(&'call AzureCreateCall),
     OpenAiRead(&'call OpenAiReadCall<'call>),
@@ -39,22 +49,24 @@ pub(crate) enum WireCall<'call> {
 }
 
 // The create target's two supported providers; the vertex gap stays the caller's to answer.
-pub(crate) const fn create_call(call: &FineTuningCreateTarget) -> Result<WireCall<'_>, WireError> {
+pub(super) const fn create_call(
+    call: &FineTuningCreateTarget,
+) -> Result<WireCall<'_>, FineTuningDispatchError> {
     match call {
         FineTuningCreateTarget::OpenAi(inner) => Ok(WireCall::OpenAiCreate(inner)),
         FineTuningCreateTarget::Azure(inner) => Ok(WireCall::AzureCreate(inner)),
-        FineTuningCreateTarget::Vertex(_) => Err(WireError::Vertex),
+        FineTuningCreateTarget::Vertex(_) => Err(FineTuningDispatchError::Vertex),
     }
 }
 
-pub(crate) const fn read_call<'call>(call: &'call ReadTarget<'call>) -> WireCall<'call> {
+pub(super) const fn read_call<'call>(call: &'call ReadTarget<'call>) -> WireCall<'call> {
     match call {
         ReadTarget::OpenAi(inner) => WireCall::OpenAiRead(inner),
         ReadTarget::Azure(inner) => WireCall::AzureRead(inner),
     }
 }
 
-pub(crate) const fn cancel_call<'call>(
+pub(super) const fn cancel_call<'call>(
     call: &'call FineTuningCancelTarget<'call>,
 ) -> WireCall<'call> {
     match call {
@@ -63,13 +75,13 @@ pub(crate) const fn cancel_call<'call>(
     }
 }
 
-type OutboundResult = Result<OutboundRequest, WireError>;
+type OutboundResult = Result<OutboundRequest, FineTuningDispatchError>;
 
 // The one request builder: every operation and provider fills the same outbound shape.
-pub(crate) fn request_for(
+pub(super) fn request_for(
     call: WireCall<'_>,
     integrations: Option<&[Json]>,
-) -> Result<(OutboundRequest, bool), WireError> {
+) -> Result<(OutboundRequest, bool), FineTuningDispatchError> {
     match call {
         WireCall::OpenAiCreate(inner) => Ok((openai_create(inner, integrations)?, false)),
         WireCall::AzureCreate(inner) => Ok((azure_create(inner, integrations)?, true)),
@@ -174,9 +186,9 @@ fn openai_headers(
     key: Option<&SecretString>,
     organization: Option<&str>,
     is_json: bool,
-) -> Result<HeaderMap, WireError> {
+) -> Result<HeaderMap, FineTuningDispatchError> {
     let Some(found_key) = key else {
-        return Err(WireError::MissingOpenAiKey);
+        return Err(FineTuningDispatchError::MissingOpenAiKey);
     };
     let mut headers = HeaderMap::new();
     if is_json {
@@ -199,22 +211,22 @@ fn azure_api<'call>(
     key: Option<&'call SecretString>,
     api_base: Option<&'call str>,
     api_version: Option<&'call str>,
-) -> Result<(&'call SecretString, &'call str, &'call str), WireError> {
+) -> Result<(&'call SecretString, &'call str, &'call str), FineTuningDispatchError> {
     let Some(found_key) = key else {
-        return Err(WireError::MissingAzureKey);
+        return Err(FineTuningDispatchError::MissingAzureKey);
     };
     let Some(found_base) = api_base else {
-        return Err(WireError::MissingAzureBase);
+        return Err(FineTuningDispatchError::MissingAzureBase);
     };
     Ok((found_key, found_base, azure_version(api_version)))
 }
 
-fn openai_jobs_url(api_base: &str, suffix: &str) -> Result<Url, WireError> {
+fn openai_jobs_url(api_base: &str, suffix: &str) -> Result<Url, FineTuningDispatchError> {
     Url::parse(&format!(
         "{}/fine_tuning/jobs{suffix}",
         api_base.trim_end_matches('/')
     ))
-    .map_err(|source| WireError::Url { source })
+    .map_err(|source| FineTuningDispatchError::Url { source })
 }
 
 // The SDK merges create.extra_body into the request body, and Azure always sends a trainingType.
@@ -222,14 +234,15 @@ pub(super) fn create_body(
     data: &FineTuneCreate,
     is_azure: bool,
     integrations: Option<&[Json]>,
-) -> Result<Vec<u8>, WireError> {
+) -> Result<Vec<u8>, FineTuningDispatchError> {
     let mut record = data.clone();
     if is_azure {
         ensure_training_type(&mut record);
     }
-    let bytes = serde_json::to_vec(&record).map_err(|source| WireError::Encode { source })?;
-    let mut body =
-        serde_json::from_slice::<Json>(&bytes).map_err(|source| WireError::Body { source })?;
+    let bytes =
+        serde_json::to_vec(&record).map_err(|source| FineTuningDispatchError::Encode { source })?;
+    let mut body = serde_json::from_slice::<Json>(&bytes)
+        .map_err(|source| FineTuningDispatchError::Body { source })?;
     if let Json::Object(fields) = &mut body {
         // the loose list[str] the Python call declares never reaches the stricter SDK record
         if let Some(values) = integrations {
@@ -239,10 +252,10 @@ pub(super) fn create_body(
             fields.extend(extra);
         }
     }
-    serde_json::to_vec(&body).map_err(|source| WireError::Encode { source })
+    serde_json::to_vec(&body).map_err(|source| FineTuningDispatchError::Encode { source })
 }
 
-fn read_suffix(operation: ReadOperation<'_>) -> Result<String, WireError> {
+fn read_suffix(operation: ReadOperation<'_>) -> Result<String, FineTuningDispatchError> {
     match operation {
         ReadOperation::List { .. } => Ok(String::new()),
         ReadOperation::Retrieve { job_id } => Ok(format!("/{}", encode_segment(job_id, "job_id")?)),
