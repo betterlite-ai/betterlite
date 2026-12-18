@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::Arc;
 
 use betterlite_config::sections::model_visibility::Settings as ListingSettings;
 use betterlite_models::decisions::Json;
@@ -92,19 +93,19 @@ pub fn write_health_state<'state>(
     unhealthy: &'state [JsonObject],
     exceptions: &'state BTreeMap<String, ProbeFailure>,
 ) -> impl Future<Output = ()> + Send + 'state {
-    let router = router.map(|state| SendRouter {
+    let send_router = router.map(|state| SendRouter {
         settings: state.settings,
         health_states: state.health_states,
         counters: state.counters,
         cooldowns: state.cooldowns,
         lookup: SendLookup::new(state.lookup),
-        clock: state.clock.clone(),
+        clock: Arc::clone(&state.clock),
     });
     async move {
-        let Some(router) = router else {
+        let Some(router_state) = send_router else {
             return;
         };
-        if let Err(error) = publish(&router, listing, healthy, unhealthy, exceptions).await {
+        if let Err(error) = publish(&router_state, listing, healthy, unhealthy, exceptions).await {
             tracing::warn!("Failed to write health state to router cache: {error}");
         }
     }

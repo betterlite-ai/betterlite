@@ -108,40 +108,53 @@ impl PreCallChecks<'_> {
         lookup: &'call CatalogLookup<'_>,
         cooldown_time: Seconds,
     ) -> impl Future<Output = Result<(), PreCallError>> + Send + 'call {
-        let lookup = SendLookup::new(lookup);
-        async move {
-            for check in self.checks {
-                let Err(failure) = check.async_check(self.deployment).await else {
-                    continue;
-                };
-                let Some((deployment_id, status)) = rate_limit(&failure) else {
-                    return Err(failure);
-                };
-                let facts = FailureFacts {
-                    class: FailureClass::RateLimit,
-                    status: ErrorStatus::Code(i64::from(status)),
-                    advisor_orchestration: false,
-                    background_response_cost_poll: false,
-                    wrapped_exception: None,
-                    caller_timeout: None,
-                };
-                let message = failure.to_string();
-                let call = CooldownCall {
-                    deployment_id,
-                    failure: &facts,
-                    exception: &message,
-                    time_to_cooldown: Some(cooldown_time),
-                    requested_model_group: None,
-                };
-                let Err(error) = lookup.set_cooldown(cooldown, &call).await else {
-                    return Err(failure);
-                };
-                tracing::debug!("the pre-call rate limit cooldown could not be set: {error}");
-                return Err(failure);
-            }
-            Ok(())
+        let direct = SendLookup::new(lookup);
+        async move { run_async_checks(self, cooldown, &direct, cooldown_time).await }
+    }
+}
+
+async fn run_async_checks(
+    calls: &PreCallChecks<'_>,
+    cooldown: &dyn SetCooldown,
+    lookup: &SendLookup<'_>,
+    cooldown_time: Seconds,
+) -> Result<(), PreCallError> {
+    for check in calls.checks {
+        if let Err(failure) = check.async_check(calls.deployment).await {
+            return cool_rate_limit(failure, cooldown, lookup, cooldown_time).await;
         }
     }
+    Ok(())
+}
+
+async fn cool_rate_limit(
+    failure: PreCallError,
+    cooldown: &dyn SetCooldown,
+    lookup: &SendLookup<'_>,
+    cooldown_time: Seconds,
+) -> Result<(), PreCallError> {
+    if let Some((deployment_id, status)) = rate_limit(&failure) {
+        let facts = FailureFacts {
+            class: FailureClass::RateLimit,
+            status: ErrorStatus::Code(i64::from(status)),
+            advisor_orchestration: false,
+            background_response_cost_poll: false,
+            wrapped_exception: None,
+            caller_timeout: None,
+        };
+        let message = failure.to_string();
+        let call = CooldownCall {
+            deployment_id,
+            failure: &facts,
+            exception: &message,
+            time_to_cooldown: Some(cooldown_time),
+            requested_model_group: None,
+        };
+        if let Err(error) = lookup.set_cooldown(cooldown, &call).await {
+            tracing::debug!("the pre-call rate limit cooldown could not be set: {error}");
+        }
+    }
+    Err(failure)
 }
 
 const fn rate_limit(failure: &PreCallError) -> Option<(&str, u16)> {

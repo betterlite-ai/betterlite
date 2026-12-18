@@ -213,7 +213,7 @@ pub(super) fn deployment_descriptions(payload: &Payload) -> Vec<DeploymentDescri
     deployments
 }
 
-fn base_description(id: String, model_name: String, model: String) -> DeploymentDescription {
+const fn base_description(id: String, model_name: String, model: String) -> DeploymentDescription {
     DeploymentDescription {
         id,
         model_name,

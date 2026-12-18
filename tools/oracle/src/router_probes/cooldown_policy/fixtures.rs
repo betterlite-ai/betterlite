@@ -116,10 +116,10 @@ fn insert_cooldown_time(
     object: &mut JsonObject,
     cooldown_time: Option<Seconds>,
 ) -> Result<(), String> {
-    let Some(cooldown_time) = cooldown_time else {
+    let Some(configured) = cooldown_time else {
         return Ok(());
     };
-    let seconds = cooldown_time.0;
+    let seconds = configured.0;
     let number = Number::from_f64(seconds)
         .ok_or_else(|| format!("{seconds} cannot be represented as a JSON number"))?;
     object.insert("cooldown_time".to_owned(), Json::Number(number));
