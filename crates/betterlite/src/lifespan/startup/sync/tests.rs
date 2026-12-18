@@ -17,6 +17,7 @@ use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
 use betterlite_server::server::chat_setup::chat_executor;
+use betterlite_server::server_registries::PassThroughState;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
 use rand::SeedableRng as _;
@@ -141,6 +142,23 @@ async fn handoff_sync_shared_overlay() {
     handoff.stop().await;
 }
 
+fn custom_route(pass_through: &PassThroughState) -> (bool, Vec<Option<String>>) {
+    let methods = BTreeSet::from(["GET".to_owned()]);
+    let table = pass_through
+        .routes
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let found = table.table.is_path_registered("/custom-route", &methods);
+    let stored = table
+        .endpoints
+        .values()
+        .filter(|params| params.target == "https://example.test")
+        .map(|params| params.config_file_path.clone())
+        .collect();
+    drop(table);
+    (found, stored)
+}
+
 #[tokio::test]
 async fn handoff_sync_pass_through() {
     let folder = tempfile::tempdir().unwrap();
@@ -167,21 +185,7 @@ async fn handoff_sync_pass_through() {
     assert_eq!(default.vertex_project.as_deref(), Some("env-project"));
     assert_eq!(default.vertex_location.as_deref(), Some("europe-west1"));
     assert_eq!(provider.as_deref(), Some("openai"));
-    let methods = BTreeSet::from(["GET".to_owned()]);
-    let (registered, file_paths) = {
-        let table = pass_through
-            .routes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let found = table.table.is_path_registered("/custom-route", &methods);
-        let stored: Vec<Option<String>> = table
-            .endpoints
-            .values()
-            .filter(|params| params.target == "https://example.test")
-            .map(|params| params.config_file_path.clone())
-            .collect();
-        (found, stored)
-    };
+    let (registered, file_paths) = custom_route(pass_through);
     assert!(registered);
     assert_eq!(file_paths, vec![Some(path)]);
     handoff.stop().await;
