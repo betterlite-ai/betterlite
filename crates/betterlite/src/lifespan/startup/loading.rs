@@ -31,6 +31,8 @@ pub(super) struct Loaded {
 pub(super) struct ConfigRead {
     pub(super) file: ConfigMap,
     pub(super) source: ConfigSource,
+    // the path as the CLI gave it, for the pass-through routes registered from this file
+    pub(super) config_file_path: Option<String>,
 }
 
 // load_config's lines: litellm_config_cache first, get_config's file state, the cache, alerting, the router, then the prompts
@@ -89,7 +91,12 @@ async fn file_state(
         .model_public_settings
         .store_model_in_db;
     let state = proxy_config(&file, path.unwrap_or_default(), store)?;
-    Ok((Arc::new(state), ConfigRead { file, source }))
+    let read = ConfigRead {
+        file,
+        source,
+        config_file_path: config_path.map(str::to_owned),
+    };
+    Ok((Arc::new(state), read))
 }
 
 fn caches(

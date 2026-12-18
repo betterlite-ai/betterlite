@@ -18,7 +18,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_logging::testing::proxy_logging as test_proxy_logging;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
-use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort as _, ConfigOverlayPortError};
+use betterlite_server_ops::config_overlay_port::ConfigOverlayPortError;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -29,7 +29,7 @@ use super::super::non_llm;
 use super::super::shared::Resolved;
 use super::{FileOverlay, SyncInputs, build_sync};
 use crate::db_config_overlay::source::{ConfigSource, parse_config_file};
-use crate::db_config_overlay::state::{RuntimeEffect, RuntimeSink as _};
+use crate::db_config_overlay::state::RuntimeEffect;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::config_load::prompts::load_prompts;
 use crate::lifespan::error::{LifespanError, StepError};
@@ -156,31 +156,34 @@ async fn handoff_sync_pass_through() {
     };
     let handoff = start_handoff(with_file).await;
     let pass_through = &handoff.started().config_sync.pass_through;
-    let router = pass_through
-        .credentials
-        .read()
-        .unwrap_or_else(PoisonError::into_inner);
-    let default = router.default_vertex_config.clone().unwrap();
-    let provider = (router.resolve_provider)("gpt-4o", None);
-    drop(router);
+    let (default, provider) = {
+        let credentials = pass_through
+            .credentials
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let vertex = credentials.default_vertex_config.clone().unwrap();
+        (vertex, (credentials.resolve_provider)("gpt-4o", None))
+    };
     assert_eq!(default.vertex_project.as_deref(), Some("env-project"));
     assert_eq!(default.vertex_location.as_deref(), Some("europe-west1"));
     assert_eq!(provider.as_deref(), Some("openai"));
-    let routes = pass_through
-        .routes
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
     let methods = BTreeSet::from(["GET".to_owned()]);
-    let registered = routes.table.is_path_registered("/custom-route", &methods);
-    let file_paths: Vec<Option<String>> = routes
-        .endpoints
-        .values()
-        .filter(|params| params.target == "https://example.test")
-        .map(|params| params.config_file_path.clone())
-        .collect();
-    drop(routes);
+    let (registered, file_paths) = {
+        let table = pass_through
+            .routes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let found = table.table.is_path_registered("/custom-route", &methods);
+        let stored: Vec<Option<String>> = table
+            .endpoints
+            .values()
+            .filter(|params| params.target == "https://example.test")
+            .map(|params| params.config_file_path.clone())
+            .collect();
+        (found, stored)
+    };
     assert!(registered);
-    assert_eq!(file_paths, vec![Some(path.clone())]);
+    assert_eq!(file_paths, vec![Some(path)]);
     handoff.stop().await;
 }
 
@@ -217,7 +220,7 @@ async fn handoff_sync_rows_follow_db(#[case] with_database: bool) {
     let param_cache = config.sections.config_param_cache;
     let values = sync_values(&config.general_settings, param_cache, clock).unwrap();
     let parts = resolved(&config, BTreeMap::new());
-    let non_llm = non_llm::load(&config, None, &parts).await.unwrap();
+    let loaded = non_llm::load(&config, None, &parts).await.unwrap();
     let callbacks = Arc::new(AsyncRwLock::new(CallbackRegistry::new(8_usize)));
     let prompts = load_prompts(&config, None, callbacks).await.unwrap();
     let logging = test_proxy_logging().unwrap().logging;
@@ -232,6 +235,7 @@ async fn handoff_sync_rows_follow_db(#[case] with_database: bool) {
             config_file_path: Some(Path::new(&path).to_path_buf()),
             bucket_reader: None,
         },
+        config_file_path: Some(path),
     };
     let lock = ModelReconcileLock::default();
     let sync = build_sync(SyncInputs {
@@ -244,8 +248,8 @@ async fn handoff_sync_rows_follow_db(#[case] with_database: bool) {
             environment: &parts.environment,
             database: with_database.then_some(&handle),
         },
-        pass_through: non_llm.pass_through,
-        agents: &non_llm.agents,
+        pass_through: loaded.pass_through,
+        agents: &loaded.agents,
         prompts,
         search_tools: None,
         reconcile_lock: &lock,

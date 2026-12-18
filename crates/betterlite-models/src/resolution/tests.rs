@@ -598,7 +598,10 @@ fn small_tables() -> CatalogTables {
     CatalogTables::new(Arc::new(catalog))
 }
 
-fn bare(model: &str, api_base: Option<&'static str>) -> ResolutionRequest<'_> {
+fn bare<'request>(
+    model: &'request str,
+    api_base: Option<&'request str>,
+) -> ResolutionRequest<'request> {
     ResolutionRequest {
         model,
         custom_llm_provider: None,
@@ -621,14 +624,14 @@ fn catalog_tables_resolve_over_the_catalog_they_were_given() {
 #[test]
 fn catalog_tables_hold_no_configured_names_or_custom_providers() {
     let tables = small_tables();
-    let context = tables.context();
-    assert!(context.known_model_names.is_empty());
-    assert!(context.custom_providers.is_empty());
-    assert!(context.environment.is_empty());
-    let custom = resolve(&bare("my-provider/some-model", None), &context).unwrap_err();
+    let empty = tables.context();
+    assert!(empty.known_model_names.is_empty());
+    assert!(empty.custom_providers.is_empty());
+    assert!(empty.environment.is_empty());
+    let custom = resolve(&bare("my-provider/some-model", None), &empty).unwrap_err();
     assert!(matches!(custom, ResolutionError::MissingProvider { .. }));
     let groq = bare("not-a-known-model", Some("https://api.groq.com/openai/v1"));
-    let resolved = resolve(&groq, &context).unwrap();
+    let resolved = resolve(&groq, &empty).unwrap();
     assert_eq!(resolved.provider.slug(), "groq");
     assert!(resolved.api_key.is_none());
 }

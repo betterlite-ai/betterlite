@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::Arc;
 
 use betterlite_auth::agent_registry::AgentRegistry;
@@ -91,19 +90,24 @@ pub(super) async fn step(
 pub(super) async fn build_sync(inputs: SyncInputs<'_>) -> Result<ConfigSync, LifespanError> {
     let runtime_overrides = Arc::new(RuntimeOverrides::default());
     let (secrets, environment) = (inputs.overlay.secrets, inputs.overlay.environment);
-    let config_path = inputs.overlay.read.source.config_file_path.clone();
+    let config_path = inputs.overlay.read.config_file_path.clone();
     let overlay = file_overlay(inputs.overlay, &inputs.pass_through, &runtime_overrides)?;
     // load_config registers the file's list with its path; RouteInstaller::install passes none
     let startup = overlay.state.lock().await.startup_pass_through.clone();
     if !startup.is_empty() {
         let endpoints = decode_endpoints(&startup)
             .map_err(|error| StepError::new("pass_through_endpoints", error))?;
-        let path = config_path.as_deref().map(Path::to_string_lossy);
         let current = environment.lock().await.clone();
         let routes = &inputs.pass_through.routes;
         // ast-grep-ignore: no-long-names
-        initialize_pass_through_endpoints(routes, &endpoints, path.as_deref(), secrets, &current)
-            .map_err(|error| StepError::new("pass_through_endpoints", error))?;
+        initialize_pass_through_endpoints(
+            routes,
+            &endpoints,
+            config_path.as_deref(),
+            secrets,
+            &current,
+        )
+        .map_err(|error| StepError::new("pass_through_endpoints", error))?;
     }
     let object_sync = build_object_sync(ObjectSyncInputs {
         overlay: &overlay.state,
