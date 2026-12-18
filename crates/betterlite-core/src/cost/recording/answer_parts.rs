@@ -9,7 +9,7 @@ use serde::de::value::Error as ParseError;
 use serde_json::Deserializer;
 use std::num::TryFromIntError;
 
-use super::CostRequest;
+use super::identity::object_value;
 use super::view::{self, JsonResponseError};
 use crate::cost::context::CostResponse;
 use crate::cost::prepare::{RerankUnits, ResponseView};
