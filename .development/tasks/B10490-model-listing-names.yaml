@@ -63,6 +63,8 @@ description: >-
   alias-listing-entries, claude-code-view-ids and display-names-blank.
 scope:
   paths:
+  - "tools/oracle/src/helpers/server/model_visibility/output.rs"
+  - "crates/betterlite-server-management/src/model_visibility/tests.rs"
   - crates/betterlite-server-management/src/model_listing.rs
   - crates/betterlite-server-management/src/model_listing/team_names.rs
   - crates/betterlite-server-management/src/model_listing/team_names/**
