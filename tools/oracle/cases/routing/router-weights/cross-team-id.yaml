@@ -8,3 +8,4 @@ call:
     team_id: red
     stored: {model_name: g, model_info: {team_id: blue}}
     configured: {model_name: g, model_info: {}}
+compare: {ignore: []}

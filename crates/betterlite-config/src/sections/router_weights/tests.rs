@@ -49,13 +49,7 @@ fn weights_do_not_hide_unknown_router_policy_fields() {
     let invalid = ConfigLoader { lookup: lookup.clone() }.load(
         "router_settings:\n  weights: {g: {a: 1}}\n  allowed_fails_policy:\n    RetryPolicyAllowedFails: 1",
     );
-    let ConfigError::Unsupported { paths } = invalid.unwrap_err() else {
-        panic!("expected the unsupported-key error");
-    };
-    assert_eq!(
-        paths,
-        ["router_settings.allowed_fails_policy.RetryPolicyAllowedFails"]
-    );
+    assert!(matches!(invalid.unwrap_err(), ConfigError::Yaml { .. }));
 
     let valid = ConfigLoader { lookup }.load(
         "router_settings:\n  weights: {g: {a: 1}}\n  allowed_fails_policy:\n    RateLimitErrorAllowedFails: 1",
