@@ -45,14 +45,6 @@ pub(super) fn parameters(request: &CostRequest<'_>) -> Result<BuiltInToolParams,
     Ok(tools)
 }
 
-pub(super) fn usage(
-    kind: ResponseKind,
-    fields: &IndexMap<String, Json>,
-) -> Result<ToolUsage, AnswerPartsError> {
-    let logged = logged_usage(kind, fields)?;
-    tool_usage_from_log(logged)
-}
-
 fn logged_usage(
     kind: ResponseKind,
     fields: &IndexMap<String, Json>,
@@ -86,24 +78,17 @@ pub(super) fn response(
     fields: &IndexMap<String, Json>,
 ) -> Result<ToolBillingResponse, AnswerPartsError> {
     let usage = object(fields, "usage")?
-        .map(|record| usage(kind, record))
+        .map(|record| tool_usage_from_log(logged_usage(kind, record)?))
         .transpose()?;
     if kind == ResponseKind::Chat {
-        return chat_response(fields, usage);
+        let choices = field_as(fields, "choices")?.unwrap_or_default();
+        return Ok(ToolBillingResponse::Chat(ChatView { choices, usage }));
     }
     Ok(ToolBillingResponse::Responses(ResponsesView {
         output: output_items(fields)?,
         tool_usage: fields.get("tool_usage").cloned(),
         usage,
     }))
-}
-
-fn chat_response(
-    fields: &IndexMap<String, Json>,
-    usage: Option<ToolUsage>,
-) -> Result<ToolBillingResponse, AnswerPartsError> {
-    let choices = field_as(fields, "choices")?.unwrap_or_default();
-    Ok(ToolBillingResponse::Chat(ChatView { choices, usage }))
 }
 
 fn output_items(fields: &IndexMap<String, Json>) -> Result<Vec<OutputItem>, AnswerPartsError> {
