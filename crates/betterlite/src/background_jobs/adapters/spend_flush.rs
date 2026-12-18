@@ -155,7 +155,7 @@ pub async fn commit_redis_spend(
         },
         publisher: &runtime.publisher,
         buffer: &runtime.redis_buffer,
-        lease: runtime.leases.as_ref(),
+        lease: &*runtime.leases,
         entity_writer: &writers.entity,
         entity_cache: &writers.cache,
         policy: writers.policy,
