@@ -1,14 +1,8 @@
 use betterlite_core::model_catalog_fetch::FetchError;
-use http::HeaderMap;
 use pyo3::PyErr;
 use pyo3::exceptions::PyValueError;
 
 use super::error::ModelInfoError;
-
-pub(crate) use betterlite_core::model_catalog_fetch::header_pairs;
-
-// Keeps the moved header pair helper reachable under this module's previous path.
-const _: fn(&HeaderMap) -> Vec<(String, String)> = header_pairs;
 
 // Runtime::new builds the HTTP client before parsing the bundled map, so Python sees one error type for both.
 #[derive(Debug, thiserror::Error)]
