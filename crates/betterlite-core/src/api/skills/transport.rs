@@ -106,6 +106,7 @@ pub struct HttpSkills {
 
 impl HttpSkills {
     #[must_use]
+    // ast-grep-ignore: no-one-line-functions - B10525 builds the shared http transport through this fixed constructor
     pub const fn new(client: ProxiedClient) -> Self {
         Self { client }
     }

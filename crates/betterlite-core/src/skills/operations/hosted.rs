@@ -90,24 +90,29 @@ impl<R: SkillRepository> HostedSkillsLister for HostedSkillOps<R> {
         &self,
         request: HostedListSkillsRequest<'_>,
     ) -> impl Future<Output = Result<ListSkillsResponse, SkillsHandlerError>> + Send {
-        async move {
-            let principal = caller_principal(request.user_api_key_auth)?;
-            let mut logging = call_logging("list_skills", request.litellm_call_id)?;
-            let page = SkillPage {
-                limit: request.limit,
-                offset: request.offset,
-            };
-            HostedSkillOps::list_skills(
-                self,
-                &mut logging,
-                page,
-                principal.as_ref(),
-                request.litellm_call_id,
-            )
-            .await
-            .map_err(|error| internal_error(error.to_string()))
-        }
+        list_hosted(self, request)
     }
+}
+
+async fn list_hosted<R: SkillRepository>(
+    operations: &HostedSkillOps<R>,
+    request: HostedListSkillsRequest<'_>,
+) -> Result<ListSkillsResponse, SkillsHandlerError> {
+    let principal = caller_principal(request.user_api_key_auth)?;
+    let mut logging = call_logging("list_skills", request.litellm_call_id)?;
+    let page = SkillPage {
+        limit: request.limit,
+        offset: request.offset,
+    };
+    HostedSkillOps::list_skills(
+        operations,
+        &mut logging,
+        page,
+        principal.as_ref(),
+        request.litellm_call_id,
+    )
+    .await
+    .map_err(|error| internal_error(error.to_string()))
 }
 fn call_logging(
     call_type: &str,
