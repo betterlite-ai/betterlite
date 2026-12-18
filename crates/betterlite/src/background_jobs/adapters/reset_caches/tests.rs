@@ -88,7 +88,12 @@ async fn reset_caches_delete_user_api_keys() {
     cache_user_api_key(&caches.user_api_keys, "team_membership:u1:t1").await;
     cache_user_api_key(&caches.user_api_keys, KEY_OBJECT).await;
     cache_user_api_key(&caches.user_api_keys, "project_id:p1").await;
-    let keys = ["team_membership:u1:t1".to_owned(), KEY_OBJECT.to_owned()];
+    cache_user_api_key(&caches.user_api_keys, "team_membership:u2:t1").await;
+    let keys = [
+        "team_membership:u1:t1".to_owned(),
+        KEY_OBJECT.to_owned(),
+        "project_id:p1".to_owned(),
+    ];
     caches.delete_user_api_keys(&keys).await.unwrap();
     assert_eq!(
         caches
@@ -98,10 +103,14 @@ async fn reset_caches_delete_user_api_keys() {
         None
     );
     assert_eq!(caches.user_api_keys.async_get(KEY_OBJECT, true).await, None);
+    assert_eq!(
+        caches.user_api_keys.async_get("project_id:p1", true).await,
+        None
+    );
     assert!(
         caches
             .user_api_keys
-            .async_get("project_id:p1", true)
+            .async_get("team_membership:u2:t1", true)
             .await
             .is_some()
     );
