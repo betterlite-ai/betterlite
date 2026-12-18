@@ -3,6 +3,10 @@
 use std::str::FromStr as _;
 
 use async_trait::async_trait;
+use betterlite_core::cost::call_price::policy::{
+    CharacterPriceRequest, ProviderPricePolicy as _, RerankPriceRequest, TokenPriceRequest,
+    VertexRoute,
+};
 use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_core::cost::recording::answer_parts::{answer_kind, answer_view};
 use betterlite_core::cost::recording::breakdown::CalculatedCost;
@@ -10,7 +14,12 @@ use betterlite_core::cost::recording::{CostCalculation as _, CostRequest, PortFa
 use betterlite_core::cost::special::request::LoggingView;
 use betterlite_core::routes::CallType;
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::decisions::Json;
+use betterlite_models::price_lookup::PriceRecord;
+use betterlite_models::token_cost::GenericCostResult;
+use betterlite_models::token_cost::prompt_overlap::PromptExtras;
+use betterlite_openai::api::rerank_contracts::records::RerankBilledUnits;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_tokenizer::count::error::CountError;
 use indexmap::IndexMap;
@@ -19,6 +28,7 @@ use serde::Deserialize as _;
 use serde::de::value::{Error as ParseError, StrDeserializer};
 
 use super::ServiceCost;
+use super::pricing::NativePricing;
 use crate::cost_estimate_route::testing::service_from;
 use crate::cost_service::CostService;
 
@@ -341,4 +351,170 @@ async fn service_cost_unmapped_model_returns_port_failure() {
         error.to_string(),
         "the model is not registered in the pricing catalog"
     );
+}
+
+#[test]
+fn service_cost_native_policy_delegates_vertex_routes() {
+    let pricing = NativePricing;
+    assert_eq!(
+        pricing
+            .vertex_route("gemini-2.0-flash", CallType::Completion)
+            .expect("gemini is priced"),
+        VertexRoute::Token
+    );
+    assert_eq!(
+        pricing
+            .vertex_route("chirp", CallType::Embedding)
+            .expect("chirp embedding is priced"),
+        VertexRoute::Token
+    );
+    assert_eq!(
+        pricing
+            .vertex_route("chirp", CallType::Completion)
+            .expect("chirp speech is priced"),
+        VertexRoute::Character
+    );
+}
+
+#[test]
+fn service_cost_native_policy_delegates_token_and_character_cost() {
+    let pricing = NativePricing;
+    let usage = CostUsage {
+        prompt_tokens: 1000,
+        completion_tokens: 500,
+        total_tokens: 1500,
+        ..CostUsage::default()
+    };
+    let extras = PromptExtras::default();
+    let token = TokenPriceRequest {
+        provider: "vertex_ai",
+        model: "gemini-2.0-flash",
+        usage: &usage,
+        prompt_extras: &extras,
+        service_tier: None,
+        vertex_location: None,
+    };
+    let token_cost = pricing.token_cost(&token).expect("the token cost prices");
+    assert_eq!(token_cost.prompt_cost, dec("0.00015"));
+    assert_eq!(token_cost.completion_cost, dec("0.0003"));
+    let character = CharacterPriceRequest {
+        provider: "vertex_ai",
+        model: "chirp",
+        prompt_characters: Some(1000),
+        completion_characters: Some(2000),
+        usage: &usage,
+        prompt_extras: &extras,
+        service_tier: None,
+        vertex_location: None,
+    };
+    let char_cost = pricing
+        .character_cost(&character)
+        .expect("the character cost prices");
+    assert_eq!(char_cost.prompt_cost, dec("0.03"));
+    assert_eq!(char_cost.completion_cost, dec("0"));
+}
+
+fn price_record(json: &str) -> PriceRecord {
+    serde_json::from_str(json).expect("the price record is JSON")
+}
+
+fn rerank_price(
+    provider: &str,
+    billed_units: Option<&RerankBilledUnits>,
+    model_info: Option<&PriceRecord>,
+) -> GenericCostResult {
+    let request = RerankPriceRequest {
+        provider,
+        model: "rerank-model",
+        billed_units,
+        model_info,
+    };
+    NativePricing
+        .rerank_cost(&request)
+        .expect("the rerank cost prices")
+}
+
+#[test]
+fn service_cost_native_policy_prices_rerank_search_units() {
+    let record = price_record(r#"{"input_cost_per_query": 0.002, "input_cost_per_token": 0.5}"#);
+    let units = RerankBilledUnits {
+        search_units: Some(Some(2)),
+        total_tokens: Some(Some(100)),
+    };
+    let cost = rerank_price("cohere", Some(&units), Some(&record));
+    assert_eq!(cost.prompt_cost, dec("0.004"));
+    assert_eq!(cost.completion_cost, dec("0"));
+    let missing_units = RerankBilledUnits::default();
+    let unpriced = rerank_price("cohere", Some(&missing_units), Some(&record));
+    assert_eq!(unpriced.prompt_cost, dec("0"));
+    let no_units = rerank_price("cohere", None, Some(&record));
+    assert_eq!(no_units.prompt_cost, dec("0"));
+}
+
+#[test]
+fn service_cost_native_policy_reads_every_rerank_rate_shape() {
+    let units = RerankBilledUnits {
+        search_units: Some(Some(3)),
+        total_tokens: None,
+    };
+    let flag = price_record(r#"{"input_cost_per_query": true}"#);
+    assert_eq!(
+        rerank_price("cohere", Some(&units), Some(&flag)).prompt_cost,
+        dec("3")
+    );
+    for shape in [
+        r#"{"input_cost_per_query": "0.5"}"#,
+        r#"{"input_cost_per_query": []}"#,
+        r#"{"input_cost_per_query": {}}"#,
+        r#"{"input_cost_per_query": null}"#,
+        "{}",
+    ] {
+        let record = price_record(shape);
+        let cost = rerank_price("cohere", Some(&units), Some(&record));
+        assert_eq!(cost.prompt_cost, dec("0"), "{shape}");
+    }
+    let missing = rerank_price("cohere", Some(&units), None);
+    assert_eq!(missing.prompt_cost, dec("0"));
+}
+
+#[test]
+fn service_cost_native_policy_prices_jina_rerank_total_tokens() {
+    let record = price_record(r#"{"input_cost_per_token": 0.0001, "input_cost_per_query": 9.0}"#);
+    let units = RerankBilledUnits {
+        search_units: Some(Some(7)),
+        total_tokens: Some(Some(100)),
+    };
+    let cost = rerank_price("jina_ai", Some(&units), Some(&record));
+    assert_eq!(cost.prompt_cost, dec("0.01"));
+    assert_eq!(cost.completion_cost, dec("0"));
+    let unpriced_units = RerankBilledUnits {
+        search_units: Some(Some(7)),
+        total_tokens: None,
+    };
+    let unpriced = rerank_price("jina_ai", Some(&unpriced_units), Some(&record));
+    assert_eq!(unpriced.prompt_cost, dec("0"));
+    let query_only = price_record(r#"{"input_cost_per_query": 9.0}"#);
+    let no_rate = rerank_price("jina_ai", Some(&units), Some(&query_only));
+    assert_eq!(no_rate.prompt_cost, dec("0"));
+}
+
+#[test]
+fn service_cost_native_policy_prices_voyage_rerank_total_tokens() {
+    let record = price_record(r#"{"input_cost_per_token": 0.0001, "input_cost_per_query": 9.0}"#);
+    let units = RerankBilledUnits {
+        search_units: Some(Some(7)),
+        total_tokens: Some(Some(50)),
+    };
+    let cost = rerank_price("voyage", Some(&units), Some(&record));
+    assert_eq!(cost.prompt_cost, dec("0.005"));
+    assert_eq!(cost.completion_cost, dec("0"));
+    let unpriced_units = RerankBilledUnits {
+        search_units: Some(Some(7)),
+        total_tokens: None,
+    };
+    let unpriced = rerank_price("voyage", Some(&unpriced_units), Some(&record));
+    assert_eq!(unpriced.prompt_cost, dec("0"));
+    let query_only = price_record(r#"{"input_cost_per_query": 9.0}"#);
+    let no_rate = rerank_price("voyage", Some(&units), Some(&query_only));
+    assert_eq!(no_rate.prompt_cost, dec("0"));
 }
