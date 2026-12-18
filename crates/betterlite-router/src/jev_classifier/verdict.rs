@@ -12,7 +12,7 @@ use crate::tier_definitions::model::TierSet;
 use super::dispatch::deployment_verdict;
 use super::logging::JevLogRecord;
 use super::service::{Attempt, JevClassifierService, Outbound};
-use super::transport::{JevHttpReply, JevReply, JevTransport, JevTransportError};
+use super::transport::{JevHttpReply, JevReply, JevTransportError};
 use super::wire::{JevSystemOneRequest, JevSystemOneResponse, parse_verdict};
 
 // jev_classifier.py's JevVerdict: what the chosen answer said, for downstream attribution
@@ -38,10 +38,9 @@ pub(super) async fn evaluate(
     service: &JevClassifierService,
     call: &Outbound,
     request: &ClassifierRequest<'_>,
-    transport: &mut dyn JevTransport,
 ) -> Attempt {
     let started_at = SystemTime::now();
-    let reply = match transport.call(call.borrow()).await {
+    let reply = match service.transport.call(call.borrow()).await {
         Ok(reply) => reply,
         Err(JevTransportError::Timeout) => return Attempt::TimedOut,
         Err(JevTransportError::Failed { .. } | JevTransportError::Unsupported { .. }) => {

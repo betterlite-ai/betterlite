@@ -30,7 +30,12 @@ pub(super) async fn drive(payload: &Payload) -> Result<Fields, OperationError> {
     let clock = Arc::new(AtomicU64::new(0));
     let sink: Arc<Logs> = Arc::clone(&logs);
     let observer: Arc<dyn JevResponseObserver> = sink;
-    let classifier = service(payload, observer, Arc::clone(&clock))?;
+    let classifier = service(
+        payload,
+        observer,
+        Arc::<Shared>::clone(&shared),
+        Arc::clone(&clock),
+    )?;
     let steps = if payload.steps.is_empty() {
         vec![Step::default()]
     } else {
@@ -47,7 +52,7 @@ pub(super) async fn drive(payload: &Payload) -> Result<Fields, OperationError> {
     let mut outcomes = Vec::with_capacity(steps.len());
     for step in &steps {
         clock.fetch_add(step.advance_ms, Ordering::SeqCst);
-        outcomes.push(run_step(&classifier, &request, &shared, step).await?);
+        outcomes.push(run_step(&classifier, &request, step).await?);
     }
     shared.release.notify_waiters();
     Ok(Fields {
@@ -61,14 +66,9 @@ pub(super) async fn drive(payload: &Payload) -> Result<Fields, OperationError> {
 async fn run_step(
     classifier: &JevClassifierService,
     request: &ClassifierRequest<'_>,
-    shared: &Arc<Shared>,
     step: &Step,
 ) -> Result<Outcome, OperationError> {
-    let mut transport = Scripted {
-        shared: Arc::clone(shared),
-    };
-    let mut call: Detached<'_> =
-        Box::pin(async move { classifier.classify(request, &mut transport).await });
+    let mut call: Detached<'_> = Box::pin(classifier.classify(request));
     if step.cancel {
         let polled = poll_fn(|context| match call.as_mut().poll(context) {
             Poll::Ready(result) => Poll::Ready(Some(result)),
@@ -122,23 +122,18 @@ impl Shared {
 }
 
 // the scripted transport: records the call, then serves the next reply or fails the way it says
-struct Scripted {
-    shared: Arc<Shared>,
-}
-
 #[async_trait]
-impl JevTransport for Scripted {
-    async fn call(&mut self, call: JevCall<'_>) -> Result<JevReply, JevTransportError> {
-        self.shared.record(call_out(call));
+impl JevTransport for Shared {
+    async fn call(&self, call: JevCall<'_>) -> Result<JevReply, JevTransportError> {
+        self.record(call_out(call));
         let reply = self
-            .shared
             .replies
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .pop_front()
             .unwrap_or_default();
         if reply.hang {
-            self.shared.release.notified().await;
+            self.release.notified().await;
         }
         if reply.timeout {
             return Err(JevTransportError::Timeout);

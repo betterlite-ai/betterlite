@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use betterlite_auth::agent_registry::AgentRegistry;
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_config::ui_settings::HEALTH_DETAILS_SETTING;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
@@ -46,7 +46,6 @@ pub(super) struct Shared {
     pub(super) plugins: Arc<PluginRegistry>,
     pub(super) credentials: Arc<CredentialRegistry>,
     pub(super) jwt_signer: Arc<JwtSignerSlot>,
-    pub(super) agents: Arc<AgentRegistry>,
     pub(super) python_hooks: Arc<PythonHooks>,
     pub(super) prometheus_registry: Arc<CollectorRegistry>,
     pub(super) in_flight: Arc<InFlightRequests>,
@@ -61,9 +60,10 @@ pub(super) struct Resolved {
     pub(super) environment: Arc<AsyncMutex<Env>>,
     pub(super) chat: ChatExecutor,
     pub(super) redis_factory: Arc<LiveClientFactory>,
+    pub(super) aws: AwsCredentialChain,
 }
 
-// bootstrap_secrets and the env overlay, then the one executor and the Redis factory over its client
+// bootstrap_secrets and the env overlay, then the one executor, the Redis factory and the AWS chain over its client
 pub(super) async fn resolve(
     runner: &mut Runner<'_>,
     config_path: Option<&str>,
@@ -80,6 +80,12 @@ pub(super) async fn resolve(
     let random = StdRng::try_from_rng(&mut SysRng).map_err(|_error| ServeError::Random)?;
     let chat = chat_executor(&inputs.config, &inputs.environment, random)
         .map_err(ServeError::ChatSetup)?;
+    let aws = AwsCredentialChain::from_environment(
+        inputs.environment.clone(),
+        &chat.client,
+        Arc::clone(&secrets),
+    )
+    .map_err(|error| StepError::new("aws_credentials", error))?;
     let redis_auth =
         production_cloud_redis_auth(&inputs.config, &inputs.environment, chat.client.clone())
             .await?;
@@ -88,6 +94,7 @@ pub(super) async fn resolve(
         environment,
         chat,
         redis_factory: Arc::new(LiveClientFactory::new(redis_auth)),
+        aws,
     })
 }
 
@@ -138,7 +145,6 @@ pub(super) fn shared(
         plugins: Arc::new(PluginRegistry::default()),
         credentials: Arc::new(CredentialRegistry::default()),
         jwt_signer: Arc::new(JwtSignerSlot::new()),
-        agents: Arc::new(AgentRegistry::default()),
         python_hooks: Arc::clone(&runner.inputs.python_hooks),
         prometheus_registry,
         shutdown: Arc::new(ShutdownState::new(counter, drain)),

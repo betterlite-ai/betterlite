@@ -1,5 +1,6 @@
 use super::run::UNAVAILABLE;
 use super::{events::Diagnostics, run::Executor};
+use crate::routing::router_weights;
 use crate::{cost_estimate_route::deployments::DeploymentSet, state::auth_key_lookup::Slot};
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_pubsub::{endpoint::RedisAuthPubSub, publish::PublishTasks};
@@ -40,8 +41,7 @@ pub(super) async fn with_models(
             diagnostics: TracingDiagnostics,
         },
     );
-    let deployments =
-        DeploymentSet::from_config(&executor.state.config).map_err(|_source| UNAVAILABLE)?;
+    let deployments = router_weights::deployments(executor.state).map_err(|_source| UNAVAILABLE)?;
     with_ports(executor, deps, teams, (&models, &deployments)).await
 }
 

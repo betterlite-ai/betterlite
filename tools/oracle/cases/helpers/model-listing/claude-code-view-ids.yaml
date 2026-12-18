@@ -1,0 +1,13 @@
+kind: helper
+name: claude-code-view-ids
+call:
+  b10490:
+    operation: claude_code_view_ids
+    model_list:
+      - {model_name: claude-3-haiku}
+      - {model_name: gpt-4o, max_input_tokens: 1000000}
+      - {model_name: openai/*, max_input_tokens: 1000000}
+    headers: {user-agent: claude-code/2.0}
+    routing_names: [claude-3-haiku, gpt-4o, openai/*]
+env: {}
+compare: {ignore: []}

@@ -16,7 +16,7 @@ use indexmap::IndexMap;
 use serde_json::Number;
 
 use super::call::JudgeCall;
-use super::dispatcher::JudgeDispatcher;
+use super::dispatcher::{JudgeDispatcher, JudgeResolver};
 use super::error::{JudgeCallError, JudgeDispatchError};
 use super::router::JudgeRouter;
 use super::sdk::JudgeSdk;
@@ -180,13 +180,15 @@ fn judge_target_takes_the_router_path_when_the_router_serves_the_model() {
     }]);
     let sdk = SdkFake::default();
     let dispatcher = JudgeDispatcher {
-        router: Some(&router),
+        resolver: JudgeResolver {
+            router: Some(&router),
+            cache: &cache,
+            context: &context,
+        },
         sdk: &sdk,
-        cache: &cache,
-        context: &context,
     };
 
-    let target = judge_target(&dispatcher, "judge", None);
+    let target = judge_target(&dispatcher.resolver, "judge", None);
 
     assert_eq!(target.via, JudgeVia::Router);
     assert_eq!(
@@ -203,13 +205,15 @@ fn judge_target_takes_the_sdk_path_for_a_public_provider_name() {
     let cache = ProviderCache::default();
     let sdk = SdkFake::default();
     let dispatcher = JudgeDispatcher {
-        router: None,
+        resolver: JudgeResolver {
+            router: None,
+            cache: &cache,
+            context: &context,
+        },
         sdk: &sdk,
-        cache: &cache,
-        context: &context,
     };
 
-    let target = judge_target(&dispatcher, "gpt-4o", None);
+    let target = judge_target(&dispatcher.resolver, "gpt-4o", None);
 
     assert_eq!(target.via, JudgeVia::Sdk);
     assert_eq!(target.models, targets(&["openai/gpt-4o"]));
@@ -224,13 +228,15 @@ fn judge_target_reports_nothing_when_no_path_resolves() {
     let router = RouterFake::new(Vec::new());
     let sdk = SdkFake::default();
     let dispatcher = JudgeDispatcher {
-        router: Some(&router),
+        resolver: JudgeResolver {
+            router: Some(&router),
+            cache: &cache,
+            context: &context,
+        },
         sdk: &sdk,
-        cache: &cache,
-        context: &context,
     };
 
-    let target = judge_target(&dispatcher, "brand-new-unknown", None);
+    let target = judge_target(&dispatcher.resolver, "brand-new-unknown", None);
 
     assert_eq!(target.via, JudgeVia::Nothing);
     assert!(target.models.is_empty());
@@ -256,16 +262,18 @@ fn judge_target_asks_the_router_for_the_callers_team() {
     ]);
     let sdk = SdkFake::default();
     let dispatcher = JudgeDispatcher {
-        router: Some(&router),
+        resolver: JudgeResolver {
+            router: Some(&router),
+            cache: &cache,
+            context: &context,
+        },
         sdk: &sdk,
-        cache: &cache,
-        context: &context,
     };
 
-    let own_team = judge_target(&dispatcher, "team-judge", Some("team-a"));
-    let no_team = judge_target(&dispatcher, "team-judge", None);
-    let other_team = judge_target(&dispatcher, "team-judge", Some("team-b"));
-    let public = judge_target(&dispatcher, "public-judge", Some("team-b"));
+    let own_team = judge_target(&dispatcher.resolver, "team-judge", Some("team-a"));
+    let no_team = judge_target(&dispatcher.resolver, "team-judge", None);
+    let other_team = judge_target(&dispatcher.resolver, "team-judge", Some("team-b"));
+    let public = judge_target(&dispatcher.resolver, "public-judge", Some("team-b"));
 
     assert_eq!(own_team.via, JudgeVia::Router);
     assert_eq!(own_team.models, targets(&["openai/gpt-4o"]));
@@ -288,10 +296,12 @@ async fn judge_acompletion_dispatches_through_the_router_without_retries_or_fall
     }]);
     let sdk = SdkFake::default();
     let dispatcher = JudgeDispatcher {
-        router: Some(&router),
+        resolver: JudgeResolver {
+            router: Some(&router),
+            cache: &cache,
+            context: &context,
+        },
         sdk: &sdk,
-        cache: &cache,
-        context: &context,
     };
 
     let response = judge_acompletion(&dispatcher, "judge", message(), None, params())
@@ -319,10 +329,12 @@ async fn judge_acompletion_dispatches_through_the_sdk_without_retries() {
     let cache = ProviderCache::default();
     let sdk = SdkFake::default();
     let dispatcher = JudgeDispatcher {
-        router: None,
+        resolver: JudgeResolver {
+            router: None,
+            cache: &cache,
+            context: &context,
+        },
         sdk: &sdk,
-        cache: &cache,
-        context: &context,
     };
 
     let response = judge_acompletion(&dispatcher, "gpt-4o", message(), None, params())
@@ -349,10 +361,12 @@ async fn judge_acompletion_declines_a_model_that_resolves_to_nothing() {
     let cache = ProviderCache::default();
     let sdk = SdkFake::default();
     let dispatcher = JudgeDispatcher {
-        router: None,
+        resolver: JudgeResolver {
+            router: None,
+            cache: &cache,
+            context: &context,
+        },
         sdk: &sdk,
-        cache: &cache,
-        context: &context,
     };
 
     let result =
@@ -375,10 +389,12 @@ async fn judge_acompletion_resolves_the_target_under_the_callers_team() {
     }]);
     let sdk = SdkFake::default();
     let dispatcher = JudgeDispatcher {
-        router: Some(&router),
+        resolver: JudgeResolver {
+            router: Some(&router),
+            cache: &cache,
+            context: &context,
+        },
         sdk: &sdk,
-        cache: &cache,
-        context: &context,
     };
 
     let without_team =
@@ -407,10 +423,12 @@ async fn judge_acompletion_reports_a_backend_failure() {
     let router = RouterFake::failing();
     let sdk = SdkFake::default();
     let dispatcher = JudgeDispatcher {
-        router: Some(&router),
+        resolver: JudgeResolver {
+            router: Some(&router),
+            cache: &cache,
+            context: &context,
+        },
         sdk: &sdk,
-        cache: &cache,
-        context: &context,
     };
 
     let result = judge_acompletion(&dispatcher, "judge", message(), None, params()).await;
@@ -435,10 +453,12 @@ async fn judge_acompletion_reports_an_sdk_backend_failure() {
         calls: Mutex::new(Vec::new()),
     };
     let dispatcher = JudgeDispatcher {
-        router: None,
+        resolver: JudgeResolver {
+            router: None,
+            cache: &cache,
+            context: &context,
+        },
         sdk: &sdk,
-        cache: &cache,
-        context: &context,
     };
 
     let result = judge_acompletion(&dispatcher, "gpt-4o", message(), None, params()).await;

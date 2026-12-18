@@ -16,7 +16,9 @@ use betterlite_router::complexity_scoring::config as scoring_config;
 use betterlite_router::jev_classifier::logging::JevResponseObserver;
 use betterlite_router::jev_classifier::service::{JevClassifierService, JevServiceDeps};
 use betterlite_router::jev_classifier::settings::{Settings, SettingsInputs};
-use betterlite_router::jev_classifier::transport::{JevHttpCall, JevHttpReply, JevTransportError};
+use betterlite_router::jev_classifier::transport::{
+    JevHttpCall, JevHttpReply, JevTransport, JevTransportError,
+};
 use betterlite_router::tier_definitions::checks::ClassifierFallback;
 use betterlite_router::tier_definitions::model::{
     TierDefinition, TierModelEntry, TierPool, TierSet,
@@ -32,6 +34,7 @@ use crate::router_probes::error::OperationError;
 pub(super) fn service(
     payload: &Payload,
     observer: Arc<dyn JevResponseObserver>,
+    transport: Arc<dyn JevTransport>,
     clock: Arc<AtomicU64>,
 ) -> Result<JevClassifierService, OperationError> {
     let scoring = scoring_config::Config::resolve(&scoring_section::Config::default())
@@ -60,6 +63,7 @@ pub(super) fn service(
     Ok(JevClassifierService::new(
         settings,
         JevServiceDeps {
+            transport,
             scorer,
             catalog: BundledCatalog::default().get(),
             observer: Some(observer),

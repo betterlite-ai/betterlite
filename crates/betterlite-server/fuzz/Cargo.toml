@@ -392,3 +392,10 @@ path = "fuzz_targets/websocket_content_type.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "weights"
+path = "fuzz_targets/weights.rs"
+test = false
+doc = false
+bench = false

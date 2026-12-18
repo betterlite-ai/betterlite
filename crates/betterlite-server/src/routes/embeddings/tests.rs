@@ -439,6 +439,37 @@ async fn a_stripped_client_mock_field_never_reaches_the_embedding_provider() {
     assert!(!sent.contains("mock_tool_calls"), "{sent}");
 }
 
+#[tokio::test]
+async fn router_controls_never_reach_the_embedding_provider() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let source = format!(
+        "model_list:\n  - {{model_name: embed, litellm_params: {{model: openai/embed, api_base: '{base}', api_key: k}}}}\n"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .expect("config");
+    let executor =
+        chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
+    let request = Request::post("/v1/embeddings")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"model":"embed","input":"hello","weights":{"g":{"d":1}},"_router_weights":{"g":{"d":1}},"router_settings_override":{"weights":{}},"keep_field":"kept"}"#,
+        ))
+        .expect("request");
+    let call =
+        embedding_router(Arc::new(executor), None, None, &azure_composition()).oneshot(request);
+    let (sent, answered) = tokio::join!(provider(listener), call);
+    let response = answered.expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(sent.contains("keep_field"), "{sent}");
+    assert!(!sent.contains(r#""weights""#), "{sent}");
+    assert!(!sent.contains("_router_weights"), "{sent}");
+    assert!(!sent.contains("router_settings_override"), "{sent}");
+}
+
 #[rstest]
 #[case::mismatched_operation(CallError::Mismatched, 500, "internal_server_error")]
 #[case::transform_retry(

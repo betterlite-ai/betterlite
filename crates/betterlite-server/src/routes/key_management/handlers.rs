@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use crate::routing::router_weights;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Extension, OriginalUri, State};
@@ -16,6 +17,7 @@ use betterlite_db::team_repository::repository::{
 };
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_management::key_management::caller::{CallerFlag, KeyCaller};
+use betterlite_server_management::key_management::error::{CaughtFailure, DetailValue};
 use betterlite_server_management::key_management::flow::{
     KeyManagementSettings, RouteCall, generate_key, generate_service_account_key,
 };
@@ -58,18 +60,17 @@ pub(super) async fn generate(
     Extension(tasks): Extension<TaskTracker>,
     body: Bytes,
 ) -> Response {
-    let Some(context) = caller else {
+    let Some(Extension(AuthContext { principal })) = caller else {
         return unauthenticated();
     };
-    let principal = context.0.principal;
     let Ok(auth) = default_management_auth(principal.source_key.0.as_ref()) else {
         return internal_response();
     };
-    let data = match decode(&body) {
+    let service = uri.path() == SERVICE_ACCOUNT_GENERATE_PATH;
+    let data = match decode_request(&state, service, body.as_ref()) {
         Ok(data) => data,
         Err(response) => return *response,
     };
-    let service = uri.path() == SERVICE_ACCOUNT_GENERATE_PATH;
     let settings = route_settings(&state);
     let call = Call {
         state: &state,
@@ -193,7 +194,24 @@ fn failure(call: &Call<'_>, service: bool, message: String) -> ManagementFailure
     management_failure(error)
 }
 
-fn decode(body: &[u8]) -> Result<GenerateKeyRequest, Box<Response>> {
+// Both generate routes reject router_settings values over the one MiB bound before decoding either request shape.
+fn decode_request(
+    state: &KeyManagementState,
+    service: bool,
+    body: &[u8],
+) -> Result<GenerateKeyRequest, Box<Response>> {
+    if let Err(error) = router_weights::parse_request_settings(body) {
+        let failure = CaughtFailure::Http {
+            status: StatusCode::BAD_REQUEST.as_u16(),
+            detail: DetailValue::Text(error.to_string()),
+        };
+        let route = if service {
+            RouteError::Service(failure)
+        } else {
+            RouteError::Normal(caught_proxy(&state.server, &failure))
+        };
+        return Err(Box::new(render(route)));
+    }
     decode_key_request(body)
         .and_then(|value| GenerateKeyRequest::read(&value))
         .map_err(|error| {

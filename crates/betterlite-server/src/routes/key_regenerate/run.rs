@@ -1,3 +1,4 @@
+use crate::routing::router_weights;
 use std::sync::{Arc, Mutex};
 
 use betterlite_auth::auth_identity::records::Principal;
@@ -33,7 +34,9 @@ use betterlite_server_management::key_regenerate::grants::{
 };
 use betterlite_server_management::key_regenerate::ports::{DatabaseDeps, EarlyDeps};
 use betterlite_server_management::key_regenerate::postgres::PostgresKeyRows;
-use betterlite_server_management::key_rotation_write::effects::SupervisedRotationEvents;
+use betterlite_server_management::key_rotation_write::effects::{
+    RotatedDelivery, SupervisedRotationEvents,
+};
 use betterlite_server_management::key_rotation_write::server::ServerRotationEffects;
 use betterlite_server_management::key_rotation_write::token::SystemRandom;
 use jiff::tz::TimeZoneDatabase;
@@ -41,7 +44,6 @@ use secrecy::ExposeSecret;
 use tokio_util::task::TaskTracker;
 
 use super::errors::plain_exception;
-use super::events::RotatedSink;
 use super::master::RotatingMaster;
 use super::wiring::{
     Collaborators, KeyCache, limit_reads, rotation_settings, rotation_time, stored_cipher,
@@ -145,7 +147,7 @@ async fn with_database(
     let deadline = state.config.sections.database_failures.deadline_seconds;
     let teams = team_lookup(store, deadline, call.tasks.clone());
     let parts = row_parts(state, invalidation, store, call.auth, prisma);
-    let runtime = row_runtime(state, store, call.tasks, cache, prisma);
+    let runtime = row_runtime(collabs, store, call.tasks, cache, prisma);
     let effects = row_effects(&parts, &runtime, cipher);
     let randomness = SystemRandom;
     let settings = rotation_settings(state, &randomness);
@@ -197,7 +199,7 @@ fn row_parts<'deps>(
         None,
         stored_cipher(state),
     );
-    let deployments = DeploymentSet::from_config(&state.config)
+    let deployments = router_weights::deployments(state)
         .inspect_err(|error| {
             tracing::warn!(%error, "the configured deployments could not be indexed for key regeneration");
         })
@@ -217,17 +219,20 @@ fn row_parts<'deps>(
 
 #[cfg_attr(test, mutants::skip)]
 fn row_runtime<'deps>(
-    state: &'deps ServerState,
+    collabs: &'deps Collaborators,
     store: &'deps PostgresStore,
     tasks: &'deps TaskTracker,
     cache: &'deps Arc<KeyCache>,
     prisma: PrismaClient<'deps>,
 ) -> Runtime<'deps> {
+    let state = collabs.server.as_ref();
     let deadline = state.config.sections.database_failures.deadline_seconds;
     let tracker = Arc::new(DbLookupStallTracker {
         clock: DatabaseClock,
         last_hit: Mutex::new(None),
     });
+    let dispatch = Arc::clone(&collabs.events);
+    let rotated_events: Arc<dyn RotatedDelivery> = dispatch;
     Runtime {
         hooks: KeyHooks::default(),
         jwt: DatabaseJwtMappings {
@@ -243,7 +248,7 @@ fn row_runtime<'deps>(
         },
         events: SupervisedRotationEvents {
             tasks,
-            delivery: Arc::new(RotatedSink),
+            delivery: rotated_events,
         },
         reads: limit_reads(
             state,

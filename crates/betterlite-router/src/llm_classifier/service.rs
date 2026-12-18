@@ -192,14 +192,27 @@ impl ClassifierService {
             vision: Some(&self.settings.vision),
         })?;
         let messages = messages_for_call(&context, &llm.system_prompt)?;
-        classifier_call(&CallRequest {
+        let format = serde_json::from_value(serde_json::to_value(&llm.response_format)?)?;
+        let parts = classifier_call::<ClassifierError>(&CallRequest {
             kwargs: request.request_kwargs,
             model: &llm.model,
             messages: &messages,
-            response_format: &llm.response_format,
+            response_format: &format,
+            max_output_tokens: None,
             reasoning_effort: llm.reasoning_effort.as_deref(),
             encrypted_task: request.encrypted_task,
+        })?;
+        Ok(ClassifierCall {
+            model: llm.model.clone(),
+            messages,
+            response_format: llm.response_format.clone(),
             timeout: llm.timeout,
+            reasoning_effort: llm.reasoning_effort.clone(),
+            native: parts.native,
+            metadata: parts.metadata,
+            proxy_server_request: parts.proxy_server_request,
+            turn_off_message_logging: parts.turn_off_message_logging,
+            session: parts.session,
         })
     }
 }

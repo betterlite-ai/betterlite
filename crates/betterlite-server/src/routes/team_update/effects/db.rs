@@ -1,3 +1,5 @@
+use crate::routing::router_weights;
+use crate::state::ServerState;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -93,7 +95,7 @@ pub(super) async fn validate_router_weights(
     store: Option<&Arc<PostgresStore>>,
     team_id: &str,
     router_settings: &BTreeMap<String, JsonData>,
-    cipher: &CipherSettings,
+    server: &ServerState,
 ) -> Result<(), TeamUpdateError> {
     let Some(database) = store else {
         return Err(TeamUpdateError::plain("the database is not connected"));
@@ -107,9 +109,13 @@ pub(super) async fn validate_router_weights(
         Some(prisma(database.as_ref(), &availability)),
         redis_config_change_publisher::<TableError>(None),
         None,
-        db_cipher(cipher),
+        db_cipher(&server.config.general_settings.cipher),
     );
-    validate_settings_weights(Some(&settings), Some(team_id), Some(&models), None)
+    let set = router_weights::deployments(server)
+        .inspect_err(|error| tracing::warn!(%error, "cannot index team deployments"))
+        .ok();
+    let catalog = set.as_ref().map(|view| &view.catalog);
+    validate_settings_weights(Some(&settings), Some(team_id), Some(&models), catalog)
         .await
         .map_err(TeamUpdateError::from)
 }

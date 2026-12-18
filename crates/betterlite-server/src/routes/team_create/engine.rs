@@ -1,3 +1,4 @@
+use crate::routing::router_weights;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,7 +24,6 @@ use jiff::tz::TimeZoneDatabase;
 
 use crate::api::proxy_diagnostics::BugReportNotices;
 use crate::app::spend::cli_writer_store;
-use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::state::ServerState;
 use crate::state::audit_sink;
 use crate::state::auth_key_lookup::Slot;
@@ -55,7 +55,7 @@ pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
     let store = cli_writer_store(state);
     let users = state.auth_key_validation.user_lookup(state, None);
     let audit = store.as_ref().map(|_writer| team_audit(state));
-    let catalog = DeploymentSet::from_config(&state.config)
+    let catalog = router_weights::deployments(state)
         .map(|set| set.catalog)
         .ok();
     Engine {
