@@ -51,18 +51,18 @@ impl BillingTokenCounter for FixedCounter {
 
 const COUNTER: FixedCounter = FixedCounter;
 
-struct Call<'a> {
-    model: &'a str,
-    call_type: &'a str,
-    answer: &'a str,
-    prompt: &'a str,
+struct Call<'fixture> {
+    model: &'fixture str,
+    call_type: &'fixture str,
+    answer: &'fixture str,
+    prompt: &'fixture str,
     cache_hit: Option<bool>,
-    provider: Option<&'a str>,
-    tools: Option<&'a str>,
+    provider: Option<&'fixture str>,
+    tools: Option<&'fixture str>,
 }
 
-impl<'a> Call<'a> {
-    fn new(model: &'a str, call_type: &'a str, answer: &'a str) -> Self {
+impl<'fixture> Call<'fixture> {
+    fn new(model: &'fixture str, call_type: &'fixture str, answer: &'fixture str) -> Self {
         Self {
             model,
             call_type,
