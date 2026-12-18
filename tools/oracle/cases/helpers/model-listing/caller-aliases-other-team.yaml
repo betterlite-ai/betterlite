@@ -1,0 +1,14 @@
+kind: helper
+name: caller-aliases-other-team
+call:
+  b10490:
+    operation: caller_aliases
+    key_aliases: {key-alias: listed-target}
+    team_aliases: {team-alias: listed-target}
+    key_team_id: team-a
+    listed_team_id: team-b
+    entries: [[listed-target, internal]]
+    model_names: [team-alias, key-alias]
+    listed: [listed-target]
+env: {}
+compare: {ignore: []}
