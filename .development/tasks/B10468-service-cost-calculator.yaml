@@ -47,6 +47,7 @@ description: >-
   params).
 scope:
   paths:
+  - "crates/betterlite-server/src/cost_estimate_route/testing.rs"
   - crates/betterlite-server/src/cost_service.rs
   - crates/betterlite-server/src/cost_service/calculation.rs
   - crates/betterlite-server/src/cost_service/calculation/**
