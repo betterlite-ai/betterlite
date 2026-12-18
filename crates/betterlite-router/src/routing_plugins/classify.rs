@@ -57,23 +57,25 @@ impl PluginClassifier<'_> {
             metadata,
             signals: JsonObject::new(),
         };
-        let answer = timeout(self.timeout, plugin.classify(&context, self.timeout)).await;
+        let answer = timeout(self.timeout, plugin.classify(&context, self.timeout))
+            .await
+            .unwrap_or(Err(PluginCallError::TimedOut));
         let label = match answer {
-            Err(_elapsed) | Ok(Err(PluginCallError::TimedOut)) => {
+            Err(PluginCallError::TimedOut) => {
                 return self.failed(request, "classifier plugin timed out");
             }
             // CancelledError is not an Exception, so LiteLLM's broad handler lets it through
-            Ok(Err(PluginCallError::Cancelled)) => return Err(ClassifierError::Cancelled),
-            Ok(Err(PluginCallError::Raised { .. } | PluginCallError::Unavailable)) => {
+            Err(PluginCallError::Cancelled) => return Err(ClassifierError::Cancelled),
+            Err(PluginCallError::Raised { .. } | PluginCallError::Unavailable) => {
                 return self.failed(request, "classifier plugin failed");
             }
-            Ok(Ok(Verdict::Declined)) => {
+            Ok(Verdict::Declined) => {
                 return self.failed(request, "classifier plugin declined to classify");
             }
-            Ok(Ok(Verdict::NotText { .. })) => {
+            Ok(Verdict::NotText { .. }) => {
                 return self.failed(request, "classifier plugin returned a non-string verdict");
             }
-            Ok(Ok(Verdict::Tier(label))) => label,
+            Ok(Verdict::Tier(label)) => label,
         };
         let Some(tier) = self.tiers.resolve_classified_tier(&label) else {
             return self.failed(request, "classifier plugin returned an unknown tier");

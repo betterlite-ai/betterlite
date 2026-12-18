@@ -27,12 +27,12 @@ fn complexity(fields: &str) -> String {
     )
 }
 
-fn plugins(millis: u64, plugin: Option<&str>) -> Option<ComplexityPlugins> {
-    Some(ComplexityPlugins {
+fn plugins(millis: u64, plugin: Option<&str>) -> ComplexityPlugins {
+    ComplexityPlugins {
         plugins: Vec::new(),
         classifier_plugin: plugin.map(str::to_owned),
         classifier_timeout: Duration::from_millis(millis),
-    })
+    }
 }
 
 #[test]
@@ -54,10 +54,10 @@ fn router_plugins_keep_config_order() {
 fn classifier_budget_resolves(
     #[case] fields: &str,
     #[case] variables: &[(&str, &str)],
-    #[case] expected: Option<ComplexityPlugins>,
+    #[case] expected: ComplexityPlugins,
 ) {
     let settings = load(&complexity(fields), variables).unwrap();
-    assert_eq!(settings.deployments, vec![expected]);
+    assert_eq!(settings.deployments, vec![Some(expected)]);
 }
 
 #[rstest]
@@ -88,6 +88,6 @@ fn replays_the_config_yaml_corpus(
         let settings = loaded.unwrap();
         assert_eq!(settings.router_plugins, vec!["policy.plugins.budget"]);
     } else {
-        assert!(loaded.is_err(), "{name} must not load");
+        loaded.unwrap_err();
     }
 }

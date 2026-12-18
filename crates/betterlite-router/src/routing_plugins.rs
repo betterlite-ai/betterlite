@@ -15,7 +15,7 @@ pub mod tier_pick;
 mod tests;
 
 // the reply cap the plugin_json parser checks before serde reads a byte of it
-pub const MAX_PLUGIN_JSON_BYTES: usize = 1_048_576;
+pub const MAX_PLUGIN_JSON_BYTES: usize = 0x0010_0000;
 
 // RoutingContext: what one plugin reads and hands back; the next plugin sees the reply
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

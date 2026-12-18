@@ -214,7 +214,8 @@ async fn routing_plugins_behaviors(#[case] behavior: Behavior) {
     match behavior {
         Behavior::OrderAndSignals => {
             let (first, second) = (keep(&["a", "b"], "first"), keep(&["b", "c"], "second"));
-            let plugins: Vec<Arc<dyn RoutingPlugin>> = vec![first, Arc::clone(&second)];
+            let shared = Arc::clone(&second);
+            let plugins: Vec<Arc<dyn RoutingPlugin>> = vec![first, shared];
             let mut metadata = JsonObject::from([("user".to_owned(), Json::Text("u".to_owned()))]);
             let context = run_routing_plugins(
                 &plugins,
@@ -309,7 +310,8 @@ async fn routing_plugins_behaviors(#[case] behavior: Behavior) {
         }
         Behavior::TierPick => {
             let only = keep(&["m-c2"], "budget");
-            let plugins: Vec<Arc<dyn RoutingPlugin>> = vec![Arc::clone(&only)];
+            let shared = Arc::clone(&only);
+            let plugins: Vec<Arc<dyn RoutingPlugin>> = vec![shared];
             let set = tiers(None);
             let request = TierRequest {
                 tiers: &set,
@@ -392,7 +394,7 @@ async fn routing_plugins_boundaries(#[case] boundary: Boundary) {
         Boundary::ReplyOverLimit => {
             let error = parse_plugin_context(&padded_reply(MAX_PLUGIN_JSON_BYTES + 1)).unwrap_err();
             assert!(
-                matches!(error, RoutingPluginError::ReplyTooLarge { size, limit } if size == MAX_PLUGIN_JSON_BYTES + 1 && limit == 1_048_576)
+                matches!(error, RoutingPluginError::ReplyTooLarge { size, limit } if size == MAX_PLUGIN_JSON_BYTES + 1 && limit == 0x0010_0000)
             );
         }
         Boundary::ReplyNotContext => {
@@ -436,7 +438,8 @@ async fn routing_plugins_boundaries(#[case] boundary: Boundary) {
         Boundary::NoModelsForTier => {
             let none: Vec<String> = Vec::new();
             let watcher = keep(&["m-c1"], "never");
-            let plugins: Vec<Arc<dyn RoutingPlugin>> = vec![Arc::clone(&watcher)];
+            let shared = Arc::clone(&watcher);
+            let plugins: Vec<Arc<dyn RoutingPlugin>> = vec![shared];
             let error = pick_with_plugins(
                 &plugins,
                 tier_request(&set, Some(&none)),
@@ -451,7 +454,8 @@ async fn routing_plugins_boundaries(#[case] boundary: Boundary) {
         }
         Boundary::AllowedNarrowsPool => {
             let watcher = keep(&["m-c1", "m-c2"], "all");
-            let plugins: Vec<Arc<dyn RoutingPlugin>> = vec![Arc::clone(&watcher)];
+            let shared = Arc::clone(&watcher);
+            let plugins: Vec<Arc<dyn RoutingPlugin>> = vec![shared];
             let allowed = names(&["m-c1"]);
             let picked = pick_with_plugins(
                 &plugins,
@@ -522,10 +526,9 @@ async fn routing_plugins_boundaries(#[case] boundary: Boundary) {
 fn replays_the_plugin_json_corpus(#[files("fuzz/corpus/plugin_json/*")] path: PathBuf) {
     let bytes = fs::read(&path).unwrap();
     let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-    let outcome = parse_plugin_context(&bytes);
     if name.contains("-valid") {
-        assert!(outcome.is_ok(), "{name} must decode");
+        parse_plugin_context(&bytes).unwrap();
     } else {
-        assert!(outcome.is_err(), "{name} must not decode");
+        parse_plugin_context(&bytes).unwrap_err();
     }
 }
