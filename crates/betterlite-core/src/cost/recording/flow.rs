@@ -2,11 +2,13 @@ use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use rust_decimal::Decimal;
 
+use super::breakdown::{self, CalculatedCost};
 use super::diagnostics::{self, DiagnosticInput};
 use super::identity::{self, BillingIdentity, PreparationError};
 use super::view::{self, JsonResponseError};
-use super::{CostRecorder, CostRequest};
+use super::{CostRecorder, PortFailure};
 use crate::cost::context::ProviderInference;
+use crate::cost::context::storage::store_cost_breakdown;
 use crate::cost::prepare::ResponseView;
 
 // The per-call values every entry point passes, before anything is resolved.
@@ -15,6 +17,7 @@ pub(super) struct ViewRequest<'names> {
     pub(super) litellm_model_name: Option<&'names str>,
     pub(super) router_model_id: Option<&'names str>,
     pub(super) background: bool,
+    pub(super) body: Option<&'names Json>,
 }
 
 // One call's dependencies and inputs, so each step below names only what it adds.
@@ -49,7 +52,13 @@ where
             .request
             .cache_hit
             .or_else(|| identity::stored_cache_hit(self.log));
-        if cache_hit == Some(true) || identity::unbilled(self.log, self.request.background) {
+        if cache_hit == Some(true)
+            || identity::unbilled_call(
+                &self.log.call_type,
+                &self.log.litellm_params,
+                self.request.background,
+            )
+        {
             return Some(Decimal::ZERO);
         }
         match self.hidden_cost() {
@@ -95,17 +104,29 @@ where
                 return None;
             }
         };
-        let calculated = {
-            let calculation = cost_request(&billing, self.log, self.view);
-            self.recorder.calculator.calculate(&calculation).await
-        };
-        let router_model_id = billing.router_model_id.clone();
+        let times = breakdown::Times::read(self.log);
+        let calculation =
+            breakdown::cost_request(&billing, self.log, self.view, self.request.body, &times);
+        let calculated = self.recorder.calculator.calculate(&calculation).await;
+        self.finish(billing, calculated)
+    }
+
+    fn finish(
+        &mut self,
+        billing: BillingIdentity,
+        calculated: Result<CalculatedCost, PortFailure>,
+    ) -> Option<Decimal> {
         let calculation_failed = calculated.is_err();
         let total = match calculated {
-            Ok(amount) => Some(identity::total_with_additional(
-                amount,
-                identity::additional_cost(self.log),
-            )),
+            Ok(charge) => {
+                if let Some(input) = charge.breakdown {
+                    store_cost_breakdown(Some(self.log), &input);
+                }
+                Some(identity::total_with_additional(
+                    charge.amount,
+                    identity::additional_cost(self.log),
+                ))
+            }
             Err(error) => {
                 let info = identity::failure_information(
                     &error.to_string(),
@@ -118,7 +139,7 @@ where
                 None
             }
         };
-        self.diagnose(total, calculation_failed, router_model_id);
+        self.diagnose(total, calculation_failed, billing.router_model_id);
         total
     }
 
@@ -238,27 +259,4 @@ pub(super) fn preparation_failure(log: &mut LoggingState, message: &str) {
     let info = identity::failure_information(message, None, &log.call_type);
     log.model_call_details
         .insert(diagnostics::FAILURE_KEY.to_owned(), info);
-}
-
-fn cost_request<'request>(
-    billing: &'request BillingIdentity,
-    log: &'request LoggingState,
-    view: &'request ResponseView<'request>,
-) -> CostRequest<'request> {
-    CostRequest {
-        model: &billing.model,
-        cache_hit: billing.cache_hit,
-        custom_llm_provider: billing.custom_llm_provider.as_deref(),
-        base_model: billing.base_model.as_deref(),
-        call_type: &log.call_type,
-        optional_params: &log.optional_params,
-        custom_pricing: billing.custom_pricing,
-        prompt: &billing.prompt,
-        standard_built_in_tools_params: &log.standard_built_in_tools_params,
-        router_model_id: billing.router_model_id.as_deref(),
-        data_residency: billing.data_residency.as_deref(),
-        vertex_location: billing.vertex_location.as_deref(),
-        region_name: billing.region_name.as_deref(),
-        response: view,
-    }
 }

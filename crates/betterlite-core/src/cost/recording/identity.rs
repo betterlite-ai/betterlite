@@ -215,10 +215,15 @@ pub(super) fn amount(value: &Json) -> Option<Decimal> {
 }
 
 // is_unbilled_non_inference_call: only management reads are free, minus background responses and the poller.
-pub(super) fn unbilled(log: &LoggingState, background: bool) -> bool {
+#[must_use]
+pub fn unbilled_call(
+    call_type: &str,
+    litellm_params: &IndexMap<String, Json>,
+    background: bool,
+) -> bool {
     is_unbilled(
-        call_category(Some(log.call_type.as_str())),
-        cost_poll_origin(&log.litellm_params),
+        call_category(Some(call_type)),
+        cost_poll_origin(litellm_params),
         background,
     )
 }
