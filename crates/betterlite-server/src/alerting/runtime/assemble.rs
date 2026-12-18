@@ -20,6 +20,8 @@ use betterlite_logging::latency_alerts::settings::{
     RequestAlertSettings, RequestAlertSettingsSource,
 };
 use betterlite_logging::latency_alerts::sink::AlertSink;
+use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::resolution::CatalogTables;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
@@ -168,7 +170,9 @@ where
     });
     Arc::new(AlertingHangingRequestCheck::new(HangingCheckParts {
         sink,
-        api_base: Arc::new(RuntimeApiBase::bundled()),
+        api_base: Arc::new(RuntimeApiBase {
+            tables: CatalogTables::new(BundledCatalog::default().get()),
+        }),
         settings,
         completed,
         caches,

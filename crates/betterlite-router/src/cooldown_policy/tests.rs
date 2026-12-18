@@ -6,6 +6,7 @@ use rstest::rstest;
 
 mod behaviors;
 mod boundaries;
+mod direct;
 mod support;
 
 #[rstest]

@@ -174,6 +174,7 @@ impl Fixture {
 
 pub(super) struct Harness {
     pub service: CooldownPolicyService<RoutingStateStore>,
+    pub counters: Arc<RouterCounters<RoutingStateStore>>,
     pub fixture: Fixture,
     pub events: Arc<RecordingObserver>,
     pub shared: Arc<FakeCooldowns>,
@@ -260,7 +261,7 @@ fn harness_built(
         Arc::clone(&clock_fn),
     );
     let local = Arc::new(RoutingValueStore::new(store_settings(), clock_fn).unwrap());
-    let counters = counters_for(&local);
+    let counters = Arc::new(counters_for(&local));
     let events = Arc::new(RecordingObserver::default());
     let observer: Arc<dyn CooldownObserver> = Arc::<RecordingObserver>::clone(&events);
     let mut observers: Vec<Arc<dyn CooldownObserver>> = vec![observer];
@@ -268,12 +269,13 @@ fn harness_built(
     let service = CooldownPolicyService::new(
         policy,
         cooldowns,
-        counters,
+        Arc::clone(&counters),
         AllowedFailsStore { local, remote },
         observers,
     );
     Harness {
         service,
+        counters,
         fixture,
         events,
         shared,
