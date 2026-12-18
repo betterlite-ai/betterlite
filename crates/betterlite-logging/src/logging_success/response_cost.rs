@@ -194,16 +194,7 @@ fn cost_json(value: Decimal) -> Json {
     }
 }
 
-pub(super) fn begin_sync(
-    handler: &SuccessHandler<'_>,
-    state: &mut LoggingState,
-    request: &SuccessRequest,
-) -> Option<DeliveryPlan> {
-    let prepared = prepare_if_sync_runs(handler, state, request)?;
-    finish_begin(handler, state, prepared, SuccessMode::Sync)
-}
-
-fn prepare_if_sync_runs(
+pub(super) fn prepare_if_sync_runs(
     handler: &SuccessHandler<'_>,
     state: &mut LoggingState,
     request: &SuccessRequest,
@@ -228,7 +219,7 @@ pub(super) async fn begin_async(
     finish_begin(handler, state, prepared, SuccessMode::Async)
 }
 
-fn finish_begin(
+pub(super) fn finish_begin(
     handler: &SuccessHandler<'_>,
     state: &mut LoggingState,
     prepared: Prepared,

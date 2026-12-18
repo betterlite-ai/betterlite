@@ -14,7 +14,7 @@ use super::ports::{StandardPayloadBuilder, StreamAssembler, SuccessClock, Succes
 use super::prepare::{Prepared, store_payload};
 use super::redaction::redacted_payload;
 use super::request_redaction::redact_payload;
-use super::response_cost::{begin_async, begin_sync};
+use super::response_cost::{begin_async, finish_begin, prepare_if_sync_runs};
 use super::types::{PASS_THROUGH_CALL_TYPE, SuccessMode, SuccessRequest};
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::event::{LoggerEvent, SuccessCall};
@@ -44,12 +44,15 @@ pub fn success_handler(
     request: &SuccessRequest,
 ) {
     let slot = state.request_slot.clone();
-    enter_request_slot_sync(slot, move || {
-        if let Some(plan) = begin_sync(handler, state, request) {
+    let run = || {
+        if let Some(prepared) = prepare_if_sync_runs(handler, state, request)
+            && let Some(plan) = finish_begin(handler, state, prepared, SuccessMode::Sync)
+        {
             run_sync_callbacks(handler, state, &plan);
         }
-        restore_correlation_context(state, correlation);
-    });
+    };
+    enter_request_slot_sync(slot, run);
+    restore_correlation_context(state, correlation);
 }
 
 pub async fn async_success_handler(
