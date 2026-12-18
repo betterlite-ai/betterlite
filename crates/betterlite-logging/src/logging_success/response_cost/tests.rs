@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::future::pending;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -265,7 +266,7 @@ impl SuccessCost for RecordingCost {
             metadata: state.litellm_params.get("metadata").cloned(),
         });
         if self.pending {
-            std::future::pending::<()>().await;
+            pending::<()>().await;
         }
         self.answer
     }
@@ -446,8 +447,7 @@ async fn success_cost_other_result_with_hidden_key_calls_port() {
 #[tokio::test]
 async fn success_cost_provider_headers_surface() {
     let harness = Harness::new();
-    let recording = RecordingCost::answering(Decimal::new(1, 1));
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = RecordingCost::answering(Decimal::new(1, 1));
     let mut state = state();
     let call = request(chat(Some(json(
         r#"{"headers": {"x-one": "a", "x-two": "b"}}"#,
@@ -604,8 +604,7 @@ async fn success_cost_port_runs_after_headers_and_metadata() {
 #[tokio::test]
 async fn success_cost_step_runs_before_payload_build() {
     let harness = Harness::new();
-    let recording = RecordingCost::answering(Decimal::new(5, 1));
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = RecordingCost::answering(Decimal::new(5, 1));
     let mut state = state();
     let call = request(chat(Some(json(r#"{"headers": {"x-one": "a"}}"#))));
     run_async(&harness, &mut state, &call, Some(port)).await;
@@ -691,8 +690,7 @@ async fn success_cost_port_without_answer_writes_null() {
 #[tokio::test]
 async fn success_cost_computed_zero_is_written_with_fraction() {
     let harness = Harness::new();
-    let recording = RecordingCost::answering(Decimal::ZERO);
-    let port: Arc<dyn SuccessCost> = Arc::clone(&recording);
+    let port: Arc<dyn SuccessCost> = RecordingCost::answering(Decimal::ZERO);
     let mut state = state();
     let call = request(chat(None));
     run_async(&harness, &mut state, &call, Some(port)).await;

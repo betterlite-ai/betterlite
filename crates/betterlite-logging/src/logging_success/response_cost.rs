@@ -33,7 +33,7 @@ pub(super) async fn apply_async(
     merge_hidden_params(state, hidden);
     let choice = choose_cost(state, hidden);
     let port = handler.cost.as_deref();
-    if apply_settled_choice(choice, port, state, result) {
+    if apply_settled_choice(&choice, port, state, result) {
         return;
     }
     let Some(cost_port) = port else {
@@ -149,7 +149,7 @@ fn keeps_existing_cost(existing: Option<&Json>) -> bool {
 }
 
 fn apply_settled_choice(
-    choice: CostChoice<'_>,
+    choice: &CostChoice<'_>,
     port: Option<&dyn SuccessCost>,
     state: &mut LoggingState,
     result: &SuccessResult,
@@ -160,7 +160,7 @@ fn apply_settled_choice(
             true
         }
         CostChoice::Hidden(cost) => {
-            set_response_cost(state, cost.clone());
+            set_response_cost(state, Json::clone(*cost));
             if let Some(cost_port) = port
                 && let Json::Number(number) = cost
                 && let Ok(parsed) = parse_decimal_lexeme(&number.to_string())
