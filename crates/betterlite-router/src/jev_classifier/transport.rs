@@ -73,5 +73,5 @@ pub enum JevTransportError {
 // the one primitive both concrete clients implement; the call and reply types differ by branch
 #[async_trait]
 pub trait JevTransport: Send + Sync {
-    async fn call(&mut self, call: JevCall<'_>) -> Result<JevReply, JevTransportError>;
+    async fn call(&self, call: JevCall<'_>) -> Result<JevReply, JevTransportError>;
 }
