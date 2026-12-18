@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -21,6 +21,7 @@ use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_lookups::access_groups::AccessGroups;
 use betterlite_router::model_group_lookups::group_info::GroupInfoCache;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
+use betterlite_router::routing_plugins::{RoutingPlugin, TierPlugins};
 use betterlite_router::search_tool_routing::entry::SearchToolList;
 
 use super::build::{
@@ -62,6 +63,9 @@ pub struct ProxyRouter {
     pub settings: RouterSettings,
     pub cache_responses: AtomicBool,
     pub redis: RwLock<Option<Arc<RedisCache>>>,
+    // startup's resolved operator plugins: router_settings.plugins in order, and each complexity router's own by its deployment id
+    pub routing_plugins: Vec<Arc<dyn RoutingPlugin>>,
+    pub tier_plugins: BTreeMap<String, TierPlugins>,
 }
 
 impl ProxyRouter {
@@ -108,6 +112,8 @@ impl ProxyRouter {
             settings: parts.settings,
             cache_responses: AtomicBool::new(parts.cache_responses),
             redis: RwLock::new(None),
+            routing_plugins: Vec::new(),
+            tier_plugins: BTreeMap::new(),
         })
     }
 

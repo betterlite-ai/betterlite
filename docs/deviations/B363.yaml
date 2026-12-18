@@ -3,9 +3,9 @@ deviations:
   - what: A routing plugin's reply larger than 1048576 bytes is refused as reply_too_large before it is decoded, and the request stops there.
     why: The task bounds the plugin_json parser so a plugin can't make the proxy decode an unbounded document; LiteLLM keeps any context object the plugin returns.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13606-L13607
-  - what: The candidate filter stage narrows the pool whenever the request metadata carries _routing_plugin_candidate_models, without checking that the router has plugins configured.
-    why: The router's services carry no plugin list for the stage to test (router_core/services.rs is outside this task), so a client that sends the key in its own metadata narrows its own request to deployments of the group it already asked for, where LiteLLM ignores the key on a router without plugins.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13626-L13627
+  - what: Startup loads every configured plugin before it runs the model_list deployment checks, so a config that has both a deployment check failure and a plugin that won't load stops on the plugin error.
+    why: Plugin loading awaits the Python host while the deployment checks and the router build are synchronous; both stop startup, and only the reported error differs when the config has both faults.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6911-L6925
   - what: When the plugins leave no deployment, the stage returns an empty pool and the request gets the router's no-deployments error instead of a bare ValueError.
     why: LiteLLM's ValueError reaches the client as a 500 for what is a policy refusal; the router's own no-deployments outcome answers with its 4xx error and the same refusal.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13640-L13641

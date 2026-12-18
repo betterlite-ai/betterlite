@@ -11,12 +11,12 @@ mod tests;
 
 pub(super) const CONFIGURED: bool = true;
 
-// _filter_by_routing_plugin_candidates through a route: a specific deployment and an unnarrowed pool pass through
+// _filter_by_routing_plugin_candidates through a route: a router without plugins, a specific deployment and an unnarrowed pool pass through
 pub(super) fn apply(
     candidates: CandidateSet,
     route: &RouteContext<'_>,
 ) -> Ready<Result<CandidateSet, RoutingError>> {
-    if route.request.specific_deployment {
+    if route.services.routing_plugins().is_empty() || route.request.specific_deployment {
         return ready(Ok(candidates));
     }
     let Some(kept) = route

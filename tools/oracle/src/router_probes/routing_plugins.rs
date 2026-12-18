@@ -225,7 +225,7 @@ async fn router_stage(
     if let Some(Json::List(names)) = metadata.get(CANDIDATES_KEY) {
         output.candidates = Some(names.iter().filter_map(text).collect());
     }
-    let deployments: Vec<DeploymentSpec> = input
+    let deployments: Vec<_> = input
         .models
         .iter()
         .map(String::as_str)

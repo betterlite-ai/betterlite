@@ -9,6 +9,7 @@ use crate::model_rate_limits::service::ModelRateLimits;
 use crate::prompt_affinity::service::PromptAffinity;
 use crate::request_scheduler::service::RequestScheduler;
 use crate::routing_groups::group::RoutingGroup;
+use crate::routing_plugins::RoutingPlugin;
 
 // The one failure a route service reports: the caller cancelled while the deployments were filtered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -80,6 +81,12 @@ pub trait RouteServices: Send + Sync {
     #[must_use]
     fn least_busy(&self) -> Option<Arc<LeastBusy>> {
         None
+    }
+
+    // Router.routing_plugins, which _filter_by_routing_plugin_candidates skips the pool for when empty
+    #[must_use]
+    fn routing_plugins(&self) -> Vec<Arc<dyn RoutingPlugin>> {
+        vec![]
     }
 
     // Router.scheduler, absent on a router that never queues a priority request

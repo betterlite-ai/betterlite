@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -56,6 +57,14 @@ pub trait ClassifierPlugin: Send + Sync {
         context: &RoutingContext,
         deadline: Duration,
     ) -> Result<Verdict, PluginCallError>;
+}
+
+// one complexity router's own plugins as startup resolved them, in config order
+#[derive(Clone)]
+pub struct TierPlugins {
+    pub plugins: Vec<Arc<dyn RoutingPlugin>>,
+    pub classifier: Option<Arc<dyn ClassifierPlugin>>,
+    pub classifier_timeout: Duration,
 }
 
 // the plugin_json parser: a reply past the cap is refused before it is decoded
