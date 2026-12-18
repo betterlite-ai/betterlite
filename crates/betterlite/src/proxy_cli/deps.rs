@@ -15,7 +15,7 @@ use tracing_subscriber::util::SubscriberInitExt as _;
 use tracing_subscriber::{fmt, reload};
 
 use super::run_cli;
-use crate::collector::PendingHandler;
+use crate::collector::{PendingHandler, environment_log_level};
 use crate::diagnostic_commands::ProcessLauncher;
 use crate::lifespan::ports::{ComponentServe, ProxyServe, ShutdownSteps, StartupSteps};
 use crate::lifespan::production::ProductionStartup;
@@ -139,10 +139,11 @@ pub(crate) struct Ports<'run> {
     pub(crate) parts: &'run CliParts,
 }
 
-// the lifespan steps every binary runs; the JSON stderr subscriber gets the reload layer apply_verbose_levels sets
+// the lifespan steps every binary runs; the JSON stderr subscriber starts at LITELLM_LOG and apply_verbose_levels reloads it
 #[must_use]
 pub fn production_parts(serve: Arc<dyn ProxyServe>) -> CliParts {
-    let (levels, reload) = reload::Layer::new(Targets::new().with_default(LevelFilter::INFO));
+    let level = environment_log_level(&process_environment()).unwrap_or(LevelFilter::INFO);
+    let (levels, reload) = reload::Layer::new(Targets::new().with_default(level));
     let json = fmt::layer()
         .json()
         .flatten_event(true)

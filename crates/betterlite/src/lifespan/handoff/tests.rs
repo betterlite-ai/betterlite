@@ -20,10 +20,12 @@ impl ProxyServe for CapturingServe {
         &'serve self,
         app: ServeApp,
         _environment: &'serve BTreeMap<String, String>,
-        _address: ServeAddress<'serve>,
+        address: ServeAddress<'serve>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
-        let startup = &app.startup;
+        let inputs = app.inputs(address);
+        let startup = &inputs.startup;
         let handed = [
+            format!("serves on {}:{}", inputs.host, inputs.port),
             format!("startup_event router {}", address(&startup.router)),
             format!("startup_event logging {}", address(&startup.proxy_logging)),
             format!(
@@ -127,8 +129,9 @@ async fn handoff_outputs_reach_the_server() {
     };
     let pointers = run_with_serve(Arc::new(serve)).await;
     let handed = seen.lock().unwrap().clone();
-    assert_eq!(handed.len(), 4_usize);
-    for entry in &handed {
+    assert_eq!(handed.len(), 5_usize);
+    assert_eq!(handed[0], "serves on 127.0.0.1:4000");
+    for entry in &handed[1..] {
         assert!(pointers.contains(entry), "{entry} is not in {pointers:?}");
     }
 }

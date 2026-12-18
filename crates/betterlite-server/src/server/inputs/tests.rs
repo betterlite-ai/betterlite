@@ -213,7 +213,7 @@ async fn inputs_application_registers_the_limiter_first() {
     tasks.wait().await;
 }
 
-// reservations are on by default, and a proxy without DATABASE_URL still serves as LiteLLM's does
+// the budget build never refuses a missing settlement backend, so a proxy without DATABASE_URL serves as LiteLLM's does
 #[tokio::test]
 async fn inputs_run_serves_without_a_database() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
