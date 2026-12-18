@@ -5,7 +5,7 @@ from typing import Final, Literal, TypedDict
 
 import httpx
 import litellm
-from litellm.cost_calculator import response_cost_calculator
+from litellm.cost_calculator import response_cost_calculator  # pyright: ignore[reportUnknownVariableType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L2020
 from litellm.types.llms.openai import HttpxBinaryResponseContent, OpenAIModerationResponse
 from litellm.types.utils import (
     ImageResponse,
@@ -100,10 +100,7 @@ STATUS: Final[TypeAdapter[int]] = TypeAdapter(int)
 
 
 def without_hidden(answer: dict[str, JsonValue]) -> dict[str, JsonValue]:
-    body = dict(answer)
-    if "_hidden_params" in body:
-        del body["_hidden_params"]
-    return body
+    return {key: value for key, value in answer.items() if key != "_hidden_params"}
 
 
 def hidden_of(answer: dict[str, JsonValue]) -> dict[str, JsonValue]:
