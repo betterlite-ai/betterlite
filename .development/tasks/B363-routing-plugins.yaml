@@ -51,7 +51,6 @@ scope:
   - tools/oracle/helpers/b363/**
   - tools/oracle/src/helpers/router/b363.rs
   - tools/oracle/src/helpers/router/b363/**
-  - crates/betterlite/src/lifespan.rs
   - crates/betterlite/src/lifespan/router_boot.rs
   - crates/betterlite/src/lifespan/router_boot/**
   lint_tables: false
