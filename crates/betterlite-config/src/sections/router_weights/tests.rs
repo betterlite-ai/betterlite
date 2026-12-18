@@ -72,7 +72,7 @@ fn an_unknown_policy_key_beside_weights_is_unsupported() {
         )
         .unwrap();
     let weights = config.sections.router_weights.as_ref().unwrap();
-    assert_eq!(weights["g"]["a"], 1.0_f64);
+    assert_eq!(weights["g"]["a"].to_bits(), 1.0_f64.to_bits());
     assert_eq!(
         config.sections.cooldown_decisions.allowed_fails_policy,
         Some(AllowedFailsPolicy {
