@@ -213,45 +213,45 @@ pub(super) fn deployment_descriptions(payload: &Payload) -> Vec<DeploymentDescri
     deployments
 }
 
-fn target_description(payload: &Payload, index: u32) -> DeploymentDescription {
-    let (provider_default, allowed_fails, params_cooldown_time, info_cooldown_time) = if index == 0
-    {
-        (
-            payload.deployment.provider_default,
-            payload.deployment.allowed_fails,
-            payload.deployment.params_cooldown_time,
-            payload.deployment.info_cooldown_time,
-        )
-    } else {
-        (false, None, None, None)
-    };
+fn base_description(id: String, model_name: String, model: String) -> DeploymentDescription {
     DeploymentDescription {
-        id: group_id(&payload.catalog.target_id, index),
-        model_name: payload.catalog.model_group.clone(),
-        model: payload.catalog.model.clone(),
-        api_base: None,
-        provider_default,
-        allowed_fails,
-        params_cooldown_time,
-        info_cooldown_time,
-        team_id: None,
-        team_public_model_name: None,
-    }
-}
-
-fn alternative_description(payload: &Payload, index: u32) -> DeploymentDescription {
-    DeploymentDescription {
-        id: format!("{}-alternative-{index}", payload.catalog.target_id),
-        model_name: format!("{}-alternative", payload.catalog.model_group),
-        model: payload.catalog.model.clone(),
+        id,
+        model_name,
+        model,
         api_base: None,
         provider_default: false,
         allowed_fails: None,
         params_cooldown_time: None,
         info_cooldown_time: None,
-        team_id: Some("probe-team".to_owned()),
-        team_public_model_name: Some("probe-public-model".to_owned()),
+        team_id: None,
+        team_public_model_name: None,
     }
+}
+
+fn target_description(payload: &Payload, index: u32) -> DeploymentDescription {
+    let mut description = base_description(
+        group_id(&payload.catalog.target_id, index),
+        payload.catalog.model_group.clone(),
+        payload.catalog.model.clone(),
+    );
+    if index == 0 {
+        description.provider_default = payload.deployment.provider_default;
+        description.allowed_fails = payload.deployment.allowed_fails;
+        description.params_cooldown_time = payload.deployment.params_cooldown_time;
+        description.info_cooldown_time = payload.deployment.info_cooldown_time;
+    }
+    description
+}
+
+fn alternative_description(payload: &Payload, index: u32) -> DeploymentDescription {
+    let mut description = base_description(
+        format!("{}-alternative-{index}", payload.catalog.target_id),
+        format!("{}-alternative", payload.catalog.model_group),
+        payload.catalog.model.clone(),
+    );
+    description.team_id = Some("probe-team".to_owned());
+    description.team_public_model_name = Some("probe-public-model".to_owned());
+    description
 }
 
 pub(super) fn group_id(target_id: &str, index: u32) -> String {

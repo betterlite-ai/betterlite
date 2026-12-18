@@ -86,12 +86,7 @@ fn params(input: &DeploymentDescription) -> Result<JsonObject, String> {
     if let Some(api_base) = &input.api_base {
         params.insert("api_base".to_owned(), Json::Text(api_base.clone()));
     }
-    if let Some(cooldown_time) = input.params_cooldown_time {
-        params.insert(
-            "cooldown_time".to_owned(),
-            Json::Number(float_number(cooldown_time.0)?),
-        );
-    }
+    insert_cooldown_time(&mut params, input.params_cooldown_time)?;
     Ok(params)
 }
 
@@ -104,12 +99,7 @@ fn model_info(input: &DeploymentDescription) -> Result<JsonObject, String> {
             Json::Number(Number::from(allowed_fails)),
         );
     }
-    if let Some(cooldown_time) = input.info_cooldown_time {
-        info.insert(
-            "cooldown_time".to_owned(),
-            Json::Number(float_number(cooldown_time.0)?),
-        );
-    }
+    insert_cooldown_time(&mut info, input.info_cooldown_time)?;
     if let Some(team_id) = &input.team_id {
         info.insert("team_id".to_owned(), Json::Text(team_id.clone()));
     }
@@ -122,8 +112,18 @@ fn model_info(input: &DeploymentDescription) -> Result<JsonObject, String> {
     Ok(info)
 }
 
-fn float_number(value: f64) -> Result<Number, String> {
-    Number::from_f64(value).ok_or_else(|| format!("{value} cannot be represented as a JSON number"))
+fn insert_cooldown_time(
+    object: &mut JsonObject,
+    cooldown_time: Option<Seconds>,
+) -> Result<(), String> {
+    let Some(cooldown_time) = cooldown_time else {
+        return Ok(());
+    };
+    let seconds = cooldown_time.0;
+    let number = Number::from_f64(seconds)
+        .ok_or_else(|| format!("{seconds} cannot be represented as a JSON number"))?;
+    object.insert("cooldown_time".to_owned(), Json::Number(number));
+    Ok(())
 }
 
 fn build_catalog(deployments: &[DeploymentDescription]) -> Result<DeploymentCatalog, String> {

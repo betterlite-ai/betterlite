@@ -1,4 +1,4 @@
-use std::sync::PoisonError;
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_models::decisions::Json;
 use rstest::rstest;
@@ -790,8 +790,8 @@ async fn async_pre_call_checks_keep_the_rate_limit_when_the_cooldown_fails() {
     };
     let view: &dyn DeploymentPreCallCheck = &check;
     let cooldown = Cooldown {
+        recorded: Mutex::new(Vec::new()),
         fail: true,
-        ..Cooldown::default()
     };
     let deployment = spec("gpt", "d1", "openai/gpt-4o", "");
     let checks = [view];
