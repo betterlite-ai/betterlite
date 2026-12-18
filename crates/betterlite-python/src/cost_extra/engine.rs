@@ -126,19 +126,23 @@ impl Engine {
 
     pub(crate) fn rerank_cost(&self, request: &RerankRequest) -> Result<Pair, RerankFailure> {
         let (provider, model_info) = support::rerank_record(&self.settings, request)?;
-        let cost = betterlite_provider::pricing::rerank::rerank_price(&RerankPriceRequest {
+        let cost = match betterlite_provider::pricing::rerank::rerank_price(&RerankPriceRequest {
             provider: &provider,
             model: &request.model,
             billed_units: request.billed_units.as_ref(),
             model_info: model_info.as_ref(),
-        })
-        .map_err(|error| match error {
-            PolicyError::InvalidPrice(source) => RerankFailure::Rate(source),
-            PolicyError::Overflow => RerankFailure::Overflow,
-            PolicyError::UnavailableAdapter(provider) => {
-                RerankFailure::UnknownProvider { provider }
+        }) {
+            Ok(cost) => cost,
+            Err(error) => {
+                return Err(match error {
+                    PolicyError::InvalidPrice(source) => RerankFailure::Rate(source),
+                    PolicyError::Overflow => RerankFailure::Overflow,
+                    PolicyError::UnavailableAdapter(provider) => {
+                        RerankFailure::UnknownProvider { provider }
+                    }
+                });
             }
-        })?;
+        };
         Ok((Amount(cost.prompt_cost), Amount(cost.completion_cost)))
     }
 
