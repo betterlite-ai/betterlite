@@ -78,6 +78,7 @@ description: >-
   error, since its handle has no pool.
 scope:
   paths:
+    - "crates/betterlite-python/src/model_info/state/tests.rs"
     - "crates/betterlite/src/lifespan/startup/loading.rs"
     - crates/betterlite/src/lifespan/sync_wiring.rs
     - crates/betterlite/src/lifespan/sync_wiring/reload_sources.rs
