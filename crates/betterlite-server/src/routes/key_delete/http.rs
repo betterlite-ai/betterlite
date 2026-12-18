@@ -165,7 +165,7 @@ async fn invoke(
     };
     let deps = management_deps(&state.cache, auth, &body_settings, &limits);
     let handler = async move {
-        run_delete(state, &incoming, caller, changed_by)
+        run_delete(state, incoming, caller, changed_by)
             .await
             .map_err(|error| {
                 let failure = DeleteFailure::from_key_delete(&error, &state.notices);
