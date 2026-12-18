@@ -108,10 +108,13 @@ impl<'answer> AnswerParts<'answer> {
     }
 }
 
-fn field_as<Value: DeserializeOwned>(
+fn field_as<Value>(
     fields: &IndexMap<String, Json>,
     field: &'static str,
-) -> Result<Option<Value>, AnswerPartsError> {
+) -> Result<Option<Value>, AnswerPartsError>
+where
+    Value: DeserializeOwned,
+{
     let Some(value) = fields.get(field) else {
         return Ok(None);
     };

@@ -52,13 +52,7 @@ where
             .request
             .cache_hit
             .or_else(|| identity::stored_cache_hit(self.log));
-        if cache_hit == Some(true)
-            || identity::unbilled_call(
-                &self.log.call_type,
-                &self.log.litellm_params,
-                self.request.background,
-            )
-        {
+        if cache_hit == Some(true) || identity::unbilled(self.log, self.request.background) {
             return Some(Decimal::ZERO);
         }
         match self.hidden_cost() {

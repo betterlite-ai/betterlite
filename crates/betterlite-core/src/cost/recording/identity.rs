@@ -228,6 +228,15 @@ pub fn unbilled_call(
     )
 }
 
+pub(super) fn unbilled(log: &LoggingState, background: bool) -> bool {
+    let LoggingState {
+        call_type,
+        litellm_params,
+        ..
+    } = log;
+    unbilled_call(call_type, litellm_params, background)
+}
+
 // The origin is looked up in metadata first, then litellm_metadata, as LiteLLM's merge does.
 fn cost_poll_origin(litellm_params: &IndexMap<String, Json>) -> Option<Origin> {
     let found = ["metadata", "litellm_metadata"].iter().find_map(|name| {

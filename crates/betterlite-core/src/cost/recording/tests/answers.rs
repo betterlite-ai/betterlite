@@ -6,7 +6,7 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::super::breakdown::{CalculatedCost, Capture};
-use super::super::identity::unbilled_call;
+use super::super::identity::{unbilled, unbilled_call};
 use super::super::{CostCalculation, CostRequest, PortFailure, RecordInput, RecordResponse};
 use super::support::{
     Fakes, INIT, MANAGEMENT, decimal, json_text, object_fields, record, run, state, stored_failure,
@@ -211,6 +211,7 @@ fn answer_retrieval_billing(
     let free = expected.is_zero();
     let mut log = state(MANAGEMENT);
     log.litellm_params = object_fields(params);
+    assert_eq!(unbilled(&log, background), free);
     assert_eq!(
         unbilled_call(&log.call_type, &log.litellm_params, background),
         free
