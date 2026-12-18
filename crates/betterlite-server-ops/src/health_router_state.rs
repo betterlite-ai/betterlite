@@ -44,19 +44,6 @@ struct SendRouter<'router> {
     clock: Clock,
 }
 
-impl<'router> SendRouter<'router> {
-    fn from_state(router: &RouterState<'router>) -> Self {
-        Self {
-            settings: router.settings,
-            health_states: router.health_states,
-            counters: router.counters,
-            cooldowns: router.cooldowns,
-            lookup: SendLookup::new(router.lookup),
-            clock: router.clock.clone(),
-        }
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum HealthStateError {
     #[error("the deployment health states could not be stored: {0}")]
@@ -105,7 +92,14 @@ pub fn write_health_state<'state>(
     unhealthy: &'state [JsonObject],
     exceptions: &'state BTreeMap<String, ProbeFailure>,
 ) -> impl Future<Output = ()> + Send + 'state {
-    let router = router.map(SendRouter::from_state);
+    let router = router.map(|state| SendRouter {
+        settings: state.settings,
+        health_states: state.health_states,
+        counters: state.counters,
+        cooldowns: state.cooldowns,
+        lookup: SendLookup::new(state.lookup),
+        clock: state.clock.clone(),
+    });
     async move {
         let Some(router) = router else {
             return;
