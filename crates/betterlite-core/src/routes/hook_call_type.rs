@@ -21,10 +21,10 @@ impl HookCallType {
 }
 
 impl fmt::Debug for HookCallType {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Known(call_type) => fmt::Debug::fmt(call_type, formatter),
-            Self::Unlisted(name) => formatter.debug_tuple("Unlisted").field(name).finish(),
+            Self::Known(call_type) => fmt::Debug::fmt(call_type, f),
+            Self::Unlisted(name) => f.debug_tuple("Unlisted").field(name).finish(),
         }
     }
 }
