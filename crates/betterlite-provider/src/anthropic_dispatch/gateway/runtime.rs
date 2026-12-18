@@ -185,7 +185,8 @@ const fn request_flags(config: &Config) -> RequestFlags {
     }
 }
 
-fn beta_config(config: &Config, client: &ProxiedClient) -> BetaConfigLoader {
+#[must_use]
+pub fn beta_config(config: &Config, client: &ProxiedClient) -> BetaConfigLoader {
     BetaConfigLoader::new(
         client.clone(),
         config.sections.anthropic_beta_config.clone(),
