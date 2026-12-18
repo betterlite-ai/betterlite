@@ -1,5 +1,6 @@
 kind: helper
 name: router-weights-stale-db-model-not-config-fallback
+env: {}
 call:
   router_weight_references:
     model_group: g
@@ -7,3 +8,4 @@ call:
     team_id: red
     stored: null
     configured: {model_name: g, model_info: {db_model: true}}
+compare: {ignore: []}

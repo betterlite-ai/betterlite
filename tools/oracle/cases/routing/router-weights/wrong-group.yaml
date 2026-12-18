@@ -1,5 +1,6 @@
 kind: helper
 name: router-weights-wrong-group
+env: {}
 call:
   router_weight_references:
     model_group: g
@@ -7,3 +8,4 @@ call:
     team_id: red
     stored: {model_name: internal, model_info: {team_id: red, team_public_model_name: h}}
     configured: {model_name: g, model_info: {}}
+compare: {ignore: []}

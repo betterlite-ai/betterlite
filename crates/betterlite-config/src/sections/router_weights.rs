@@ -18,10 +18,11 @@ type Input = BTreeMap<String, BTreeMap<String, RawNumber>>;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
-    router_settings: Option<Router>,
+    #[serde(default)]
+    router_settings: Router,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct Router {
     weights: Option<Source>,
     #[serde(default, rename = "allowed_fails_policy")]
@@ -66,10 +67,7 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let Some(router) = self.router_settings else {
-            return Ok(None);
-        };
-        let Some(source) = router.weights else {
+        let Some(source) = self.router_settings.weights else {
             return Ok(None);
         };
         tracing::warn!(

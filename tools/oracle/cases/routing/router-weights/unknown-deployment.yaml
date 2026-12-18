@@ -1,5 +1,6 @@
 kind: helper
 name: router-weights-unknown-deployment
+env: {}
 call:
   router_weight_references:
     model_group: g
@@ -7,3 +8,4 @@ call:
     team_id: red
     stored: null
     configured: null
+compare: {ignore: []}
