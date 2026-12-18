@@ -9,7 +9,7 @@ use rust_decimal::Decimal;
 
 use super::first::First;
 use super::handoff::{Booted, Ending, started, stop_parts};
-use super::loading::{self, Loaded};
+use super::loading::{self, ConfigRead, Loaded};
 use super::redis::{RedisSelection, Selecting, select_redis};
 use super::shared::{self, Shared};
 use super::{
@@ -39,12 +39,10 @@ impl Booting<'_, '_> {
         let directory = prometheus_directory.as_deref();
         let shared = shared::shared(self.runner, first, &resolved, directory)?;
         boot::run(self.runner, config_path.as_deref()).await?;
-        let (loaded, read) =
-            loading::load(self.runner, first, &shared, config_path.as_deref()).await?;
-        let config = &self.runner.inputs.config;
-        let non_llm = non_llm::load(config, config_path.as_deref(), &resolved).await?;
+        let (loaded, read, non_llm) = self
+            .load_then_open_database(first, &shared, &resolved, config_path.as_deref())
+            .await?;
         let agents = &non_llm.agents;
-        database::open(self.runner, first, &shared, agents, &mut self.opened).await?;
         let built = model_sync::build(
             &self.runner.inputs.config,
             &self.runner.inputs.environment,
@@ -73,6 +71,26 @@ impl Booting<'_, '_> {
             started: started(first, shared, booted),
             chat: resolved.chat,
         })
+    }
+
+    async fn load_then_open_database(
+        &mut self,
+        first: &First,
+        shared: &Shared,
+        resolved: &shared::Resolved,
+        config_path: Option<&str>,
+    ) -> Result<(Loaded, ConfigRead, non_llm::LoadedNonLlm), LifespanError> {
+        let (loaded, read) = loading::load(self.runner, first, shared, config_path).await?;
+        let non_llm = non_llm::load(&self.runner.inputs.config, config_path, resolved).await?;
+        database::open(
+            self.runner,
+            first,
+            shared,
+            &non_llm.agents,
+            &mut self.opened,
+        )
+        .await?;
+        Ok((loaded, read, non_llm))
     }
 
     async fn serving(
