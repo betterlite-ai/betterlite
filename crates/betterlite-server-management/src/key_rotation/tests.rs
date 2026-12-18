@@ -32,12 +32,11 @@ use uuid::Uuid;
 
 use super::manager::KeyRotationManager;
 use super::ports::{
-    DueKeys, ExpiredDeprecatedRows, KeyRegenerator, RotatedHook, RotationClock, RotationLock,
+    DueKeys, ExpiredDeprecatedRows, KeyRegenerator, RotationClock, RotationLock,
     RotationScheduleWrites, RotationStoreError,
 };
 use super::registration::{Registration, SetupError, register, spawn_rotation};
 use crate::key_create_caller::CreateCaller;
-use crate::key_events::types::RotatedEvent;
 use crate::key_management::error::CaughtFailure;
 use crate::key_regenerate::ports::Regenerated;
 use crate::key_regenerate::tests::log_capture::capture;
@@ -79,7 +78,6 @@ struct Recorded {
     releases: usize,
     requests: Vec<(RegenerateKeyRequest, CreateCaller, String)>,
     schedules: Vec<(String, i64, DateTime<Utc>, DateTime<Utc>)>,
-    hooks: Vec<(RotatedEvent, CreateCaller, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,7 +85,6 @@ enum Fault {
     Due,
     Cleanup,
     Schedule,
-    Hook,
 }
 
 struct Fake {
@@ -254,27 +251,6 @@ impl KeyRegenerator for Fake {
     }
 }
 
-#[async_trait]
-impl RotatedHook for Fake {
-    async fn rotated(
-        &self,
-        event: RotatedEvent,
-        caller: &CreateCaller,
-        changed_by: &str,
-    ) -> Result<(), CaughtFailure> {
-        self.recorded()
-            .hooks
-            .push((event, caller.clone(), changed_by.to_owned()));
-        if self.failures.contains(&Fault::Hook) {
-            return Err(CaughtFailure::Failure {
-                class: "Exception",
-                message: String::from("the hook failed"),
-            });
-        }
-        Ok(())
-    }
-}
-
 impl RotationClock for Fake {
     fn now(&self) -> DateTime<Utc> {
         self.now
@@ -302,7 +278,6 @@ fn manager<'run>(
         schedule: fake,
         lock: Some(fake),
         regenerator: fake,
-        hook: fake,
         clock: fake,
         settings: settled,
         reset,
@@ -327,7 +302,6 @@ async fn null_schedule_due() {
         .process_rotations()
         .await;
     assert_eq!(fake.recorded().requests.len(), 1);
-    assert_eq!(fake.recorded().hooks.len(), 1);
 }
 
 #[tokio::test]
@@ -520,7 +494,6 @@ async fn new_token_schedule() {
     assert_eq!(*count, 3);
     assert_eq!(*last, now());
     assert_eq!(*next, now() + TimeDelta::days(30));
-    assert_eq!(state.hooks.len(), 1);
 }
 
 #[tokio::test]
@@ -539,11 +512,10 @@ async fn missing_interval_skips_write() {
         .await;
     let state = fake.recorded();
     assert!(state.schedules.is_empty());
-    assert_eq!(state.hooks.len(), 1);
 }
 
 #[tokio::test]
-async fn untyped_response_skips_hook() {
+async fn untyped_response_skips_schedule() {
     let fake = Fake {
         typed: false,
         due: vec![rotating("hash-plain", Some("30d"), 0)],
@@ -558,7 +530,6 @@ async fn untyped_response_skips_hook() {
         .process_rotations()
         .await;
     assert!(fake.recorded().schedules.is_empty());
-    assert!(fake.recorded().hooks.is_empty());
 }
 
 #[tokio::test]
@@ -585,7 +556,6 @@ async fn internal_jobs_principal() {
     );
     assert!(caller.is_proxy_admin());
     assert_eq!(changed_by, "litellm_internal_jobs");
-    assert_eq!(state.hooks[0].2, "litellm_internal_jobs");
 }
 
 #[tokio::test]

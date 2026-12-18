@@ -23,6 +23,7 @@ use tokio::sync::RwLock;
 use tokio_util::task::TaskTracker;
 
 use crate::key_limit_policy::reads::PostgresKeyLimitReads;
+use crate::routes::key_update::events::{KeyEventDispatch, configured};
 use crate::spend::runtime::SpendRuntime;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::{SharedCacheEviction, Slot};
@@ -37,6 +38,7 @@ pub(crate) struct Collaborators {
     pub(crate) invalidation: Option<Arc<AuthInvalidation>>,
     pub(crate) eviction: SharedCacheEviction,
     pub(crate) registry: SharedRegistry,
+    pub(crate) events: Arc<KeyEventDispatch>,
 }
 
 // The spend runtime the server drains; the rotation job and its event deliveries join its tracker when it is installed.
@@ -69,6 +71,7 @@ pub(crate) fn collaborators(
         },
         invalidation,
         registry: empty_registry(),
+        events: Arc::new(configured(state)),
     }
 }
 

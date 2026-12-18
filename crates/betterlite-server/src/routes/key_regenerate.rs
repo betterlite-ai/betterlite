@@ -6,7 +6,6 @@ use crate::app::spend::cli_writer_store;
 use crate::state::ServerState;
 
 mod errors;
-mod events;
 pub(crate) mod fastapi_envelope;
 mod http;
 mod master;
