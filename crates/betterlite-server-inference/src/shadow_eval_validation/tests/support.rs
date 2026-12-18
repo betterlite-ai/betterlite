@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use async_trait::async_trait;
 use betterlite_anthropic::credentials::{ANTHROPIC_VERSION, AnthropicSettings};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::anthropic_credentials::DEFAULT_API_BASE;
@@ -17,9 +16,6 @@ use betterlite_secret_managers::secret_helpers::SecretManagerReadState;
 use betterlite_secret_managers::secret_types::SecretAccessMode;
 use secrecy::SecretString;
 
-use crate::judge_targets::call::JudgeCall;
-use crate::judge_targets::error::JudgeDispatchError;
-use crate::judge_targets::sdk::JudgeSdk;
 use crate::shadow_eval_validation::error::{ShadowEvalRequestError, ShadowEvalValidationError};
 use crate::shadow_eval_validation::request::{StartShadowEvalRequest, parse_shadow_eval_request};
 use crate::shadow_eval_validation::router_view::{AnthropicCredentials, ShadowEvalRouter};
@@ -188,7 +184,6 @@ pub(super) fn validate_with(
     let catalog = bundled.get();
     let resolution = resolution_context(catalog.as_ref());
     let cache = ProviderCache::default();
-    let sdk = NoSdk;
     let fixture = snapshot(deployments, aliases);
     let provider = |_model: &str| -> Option<String> { None };
     let context = StartContext {
@@ -198,7 +193,6 @@ pub(super) fn validate_with(
             routing_groups: &fixture.groups,
             inferred_provider: &provider,
         }),
-        sdk: &sdk,
         cache: &cache,
         resolution: &resolution,
         credentials: AnthropicCredentials {
@@ -210,15 +204,4 @@ pub(super) fn validate_with(
         records: *records,
     };
     validate_start(request, &context)
-}
-
-struct NoSdk;
-
-#[async_trait]
-impl JudgeSdk for NoSdk {
-    async fn acompletion(&self, _call: JudgeCall) -> Result<Json, JudgeDispatchError> {
-        Err(JudgeDispatchError {
-            message: "validation dispatches no judge call".to_owned(),
-        })
-    }
 }
