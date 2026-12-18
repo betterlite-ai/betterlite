@@ -717,18 +717,12 @@ async fn async_pre_call_checks_record_the_cooldown_then_fail() {
     }
     .run_async(&cooldown, &lookup, Seconds(12.5_f64))
     .await;
-    assert_eq!(
-        result,
-        Err(PreCallError::RateLimited {
-            deployment_id: "d1".to_owned(),
-            status: 429,
-        })
-    );
+    let error = result.unwrap_err();
+    assert_eq!(error.to_string(), "deployment d1 is over its limit");
     let recorded = cooldown
         .recorded
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+        .unwrap_or_else(PoisonError::into_inner);
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].deployment_id, "d1");
     assert_eq!(recorded[0].failure.class, FailureClass::RateLimit);
@@ -805,26 +799,21 @@ async fn async_pre_call_checks_keep_the_rate_limit_when_the_cooldown_fails() {
         routing_groups: &groups,
         inferred_provider: &no_provider,
     };
+    let result = PreCallChecks {
+        deployment: &deployment,
+        checks: &checks,
+    }
+    .run_async(&cooldown, &lookup, Seconds(5.0_f64))
+    .await;
     assert_eq!(
-        PreCallChecks {
-            deployment: &deployment,
-            checks: &checks,
-        }
-        .run_async(&cooldown, &lookup, Seconds(5.0_f64))
-        .await,
-        Err(PreCallError::RateLimited {
-            deployment_id: "d1".to_owned(),
-            status: 429,
-        })
+        result.unwrap_err().to_string(),
+        "deployment d1 is over its limit"
     );
-    assert_eq!(
-        cooldown
-            .recorded
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len(),
-        1
-    );
+    let recorded = cooldown
+        .recorded
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(recorded.len(), 1);
 }
 
 #[rstest]

@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
+use std::future::Future;
 
 use async_trait::async_trait;
 
 use crate::cooldown_decisions::failure::{ErrorStatus, FailureClass, FailureFacts, Seconds};
-use crate::cooldown_policy::direct::SetCooldown;
+use crate::cooldown_policy::direct::{SendLookup, SetCooldown};
 use crate::cooldown_policy::service::CooldownCall;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::model_catalog_lookup::lookup::CatalogLookup;
@@ -101,17 +102,21 @@ impl PreCallChecks<'_> {
     }
 
     // async_routing_strategy_checks: a rate limit sets the cooldown before the same error goes up.
-    pub async fn run_async(
-        &self,
-        cooldown: &dyn SetCooldown,
-        lookup: &CatalogLookup<'_>,
+    pub fn run_async<'call>(
+        &'call self,
+        cooldown: &'call dyn SetCooldown,
+        lookup: &'call CatalogLookup<'_>,
         cooldown_time: Seconds,
-    ) -> Result<(), PreCallError> {
-        for check in self.checks {
-            let Err(failure) = check.async_check(self.deployment).await else {
-                continue;
-            };
-            if let Some((deployment_id, status)) = rate_limit(&failure) {
+    ) -> impl Future<Output = Result<(), PreCallError>> + Send + 'call {
+        let lookup = SendLookup::new(lookup);
+        async move {
+            for check in self.checks {
+                let Err(failure) = check.async_check(self.deployment).await else {
+                    continue;
+                };
+                let Some((deployment_id, status)) = rate_limit(&failure) else {
+                    return Err(failure);
+                };
                 let facts = FailureFacts {
                     class: FailureClass::RateLimit,
                     status: ErrorStatus::Code(i64::from(status)),
@@ -128,13 +133,14 @@ impl PreCallChecks<'_> {
                     time_to_cooldown: Some(cooldown_time),
                     requested_model_group: None,
                 };
-                if let Err(error) = cooldown.set_cooldown_deployments(lookup, &call).await {
-                    tracing::debug!("the pre-call rate limit cooldown could not be set: {error}");
-                }
+                let Err(error) = lookup.set_cooldown(cooldown, &call).await else {
+                    return Err(failure);
+                };
+                tracing::debug!("the pre-call rate limit cooldown could not be set: {error}");
+                return Err(failure);
             }
-            return Err(failure);
+            Ok(())
         }
-        Ok(())
     }
 }
 
