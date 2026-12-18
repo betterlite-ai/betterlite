@@ -36,13 +36,17 @@ use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::config_load::non_llm::LoadedNonLlm;
 use crate::lifespan::config_load::prompts::load_prompts;
 use crate::lifespan::error::{LifespanError, StepError};
-use crate::lifespan::router_boot::tests::support::{config_from, inject, list, object, text};
+use crate::lifespan::router_boot::tests::support::config_from;
 use crate::lifespan::sync_wiring::values::{SyncValues, sync_values};
 use crate::lifespan::tests::handoff_support::{Extra, HandoffSetup, PLAIN, address, start_handoff};
 
 const BASE_CONFIG: &str = "general_settings:\n  master_key: sk-test\n";
 
-const ROUTE_CONFIG: &str = "general_settings:\n  master_key: sk-test\n  pass_through_endpoints:\n    - path: /custom-route\n      target: https://example.test\n";
+const AGENT_CONFIG: &str = "general_settings:\n  master_key: sk-test\nagents:\n  - agent_name: alpha\n    agent_card_params:\n      model: gpt-4o\n";
+
+const NON_LLM_CONFIG: &str = "general_settings:\n  master_key: sk-test\nagents:\n  - agent_name: alpha\n    agent_card_params:\n      model: gpt-4o\ndefault_vertex_config:\n  vertex_project: os.environ/VERTEX_PROJECT\n  vertex_location: us-central1\n";
+
+const PASS_THROUGH_CONFIG: &str = "general_settings:\n  master_key: sk-test\n  pass_through_endpoints:\n    - path: /custom-route\n      target: https://example.test\ndefault_vertex_config:\n  vertex_project: file-project\n  vertex_location: us-central1\n";
 
 const PATHLESS_ROUTE_CONFIG: &str = "general_settings:\n  master_key: sk-test\n  pass_through_endpoints:\n    - target: https://example.test\n";
 
@@ -71,6 +75,7 @@ fn config_file(folder: &tempfile::TempDir, text: &str) -> String {
 #[tokio::test]
 async fn handoff_sync_one_registry() {
     let with_database = HandoffSetup {
+        config: AGENT_CONFIG,
         extras: &[Extra::Database],
         ..PLAIN
     };
@@ -80,26 +85,16 @@ async fn handoff_sync_one_registry() {
     assert_eq!(handoff.pointer("grant_registry"), registry);
     assert_eq!(handoff.pointer("jwt_registry"), registry);
     assert_eq!(address(&started.config_sync.object_sync.agents), registry);
+    assert!(started.agents.get_agent_by_name("alpha").is_some());
     let held = started.agents.get_agent_list(None).len();
-    assert_eq!(handoff.pointer("grant_agent_count"), held);
+    assert_eq!(held, 1);
+    assert_eq!(handoff.pointer("grant_agent_count"), 1);
     handoff.stop().await;
 }
 
-// the config loader refuses a top-level agents or default_vertex_config key, so the step reads them injected
 #[tokio::test]
 async fn handoff_sync_non_llm_step_loads_the_configured_values() {
-    let mut config = config_from(BASE_CONFIG);
-    let card = object(vec![("model", text("gpt-4o"))]);
-    let alpha = object(vec![
-        ("agent_name", text("alpha")),
-        ("agent_card_params", card),
-    ]);
-    inject(&mut config, "agents", list(vec![alpha]));
-    let vertex = object(vec![
-        ("vertex_project", text("os.environ/VERTEX_PROJECT")),
-        ("vertex_location", text("us-central1")),
-    ]);
-    inject(&mut config, "default_vertex_config", vertex);
+    let config = config_from(NON_LLM_CONFIG);
     let environment = BTreeMap::from([("VERTEX_PROJECT".to_owned(), "my-project".to_owned())]);
     let parts = resolved(&config, environment);
     let loaded = non_llm::load(&config, None, &parts).await.unwrap();
@@ -159,12 +154,8 @@ fn custom_route(pass_through: &PassThroughState) -> (bool, Vec<Option<String>>) 
 #[tokio::test]
 async fn handoff_sync_pass_through() {
     let folder = tempfile::tempdir().unwrap();
-    let path = config_file(&folder, ROUTE_CONFIG);
-    let environment = [
-        ("CONFIG_FILE_PATH", path.as_str()),
-        ("DEFAULT_VERTEXAI_PROJECT", "env-project"),
-        ("DEFAULT_VERTEXAI_LOCATION", "europe-west1"),
-    ];
+    let path = config_file(&folder, PASS_THROUGH_CONFIG);
+    let environment = [("CONFIG_FILE_PATH", path.as_str())];
     let with_file = HandoffSetup {
         environment: &environment,
         ..PLAIN
@@ -179,8 +170,8 @@ async fn handoff_sync_pass_through() {
         let vertex = credentials.default_vertex_config.clone().unwrap();
         (vertex, (credentials.resolve_provider)("gpt-4o", None))
     };
-    assert_eq!(default.vertex_project.as_deref(), Some("env-project"));
-    assert_eq!(default.vertex_location.as_deref(), Some("europe-west1"));
+    assert_eq!(default.vertex_project.as_deref(), Some("file-project"));
+    assert_eq!(default.vertex_location.as_deref(), Some("us-central1"));
     assert_eq!(provider.as_deref(), Some("openai"));
     let (registered, file_paths) = custom_route(pass_through);
     assert!(registered);
