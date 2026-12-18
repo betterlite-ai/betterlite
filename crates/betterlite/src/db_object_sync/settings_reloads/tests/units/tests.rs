@@ -17,6 +17,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
 use betterlite_core::api::messages_native_execute::seams::PreRequestHook as _;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::database_faults::ErrorType;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::DbError as NativeDbError;
@@ -316,11 +317,61 @@ async fn semantic_filter_callback_passes_requests() {
     let mut request = RequestObject::new();
     assert_eq!(
         listed[0]
-            .pre_call(&principal, &mut request, CallType::Completion)
+            .pre_call(
+                &principal,
+                &mut request,
+                HookCallType::Known(CallType::Completion),
+            )
             .await
             .expect("requests without tools pass through"),
         PreCallReturn::Unchanged
     );
+}
+
+#[tokio::test]
+async fn semantic_filter_callback_skips_unlisted_call_types_before_filtering() {
+    let proxy = test_proxy_logging().expect("the proxy logging builds");
+    let slot = SemanticFilterSlotReload::new(proxy.logging.as_ref());
+    let runtime = Arc::new(FakeRuntime::new(false));
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
+    let config = SemanticFilterConfig {
+        enabled: true,
+        embedding_model: None,
+        top_k: None,
+        similarity_threshold: None,
+    };
+    assert!(slot.rebuild(&config, Some(&router)).await);
+    let listed = callbacks::callbacks(proxy.logging.as_ref()).await;
+    let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
+        .expect("the empty auth fixture builds");
+    let request_text = r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy"}],"messages":[{"role":"user","content":"weather"}]}"#;
+    let mut unlisted: RequestObject = serde_json::from_str(request_text).unwrap();
+    let before = unlisted.clone();
+    assert_eq!(
+        listed[0]
+            .pre_call(
+                &principal,
+                &mut unlisted,
+                HookCallType::Unlisted("alist_skills"),
+            )
+            .await
+            .expect("an unlisted call type skips the filter"),
+        PreCallReturn::Unchanged
+    );
+    assert_eq!(unlisted, before);
+    let mut listed_request: RequestObject = serde_json::from_str(request_text).unwrap();
+    assert_eq!(
+        listed[0]
+            .pre_call(
+                &principal,
+                &mut listed_request,
+                HookCallType::Known(CallType::Completion),
+            )
+            .await
+            .expect("a listed call type runs the filter"),
+        PreCallReturn::Unchanged
+    );
+    assert_ne!(listed_request, before);
 }
 
 #[tokio::test]
@@ -448,6 +499,53 @@ async fn websearch_callbacks_install_a_request_hook() {
     websearch.apply(None);
     assert!(!websearch.is_registered());
     assert!(callbacks::callbacks(logging.as_ref()).await.is_empty());
+}
+
+#[tokio::test]
+async fn websearch_callback_rewrites_unlisted_call_types_and_skips_anthropic_messages() {
+    let proxy = test_proxy_logging().expect("the proxy logging builds");
+    let logging = proxy.logging;
+    let websearch = WebsearchCallbacks::new(logging.as_ref());
+    let params = WebsearchParams {
+        enabled_providers: vec!["bedrock".to_owned()],
+        search_tool_name: None,
+        max_agentic_loops: None,
+    };
+    websearch.apply(Some(&params));
+    let listed = callbacks::callbacks(logging.as_ref()).await;
+    let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
+        .expect("the empty auth fixture builds");
+    let mut request: RequestObject = serde_json::from_str(
+        r#"{"model":"bedrock/anthropic.claude-v2","tools":[{"type":"web_search_20250305","name":"web_search"}],"stream":true}"#,
+    )
+    .unwrap();
+    let before = request.clone();
+    let outcome = listed[0]
+        .pre_call(
+            &principal,
+            &mut request,
+            HookCallType::Known(CallType::AnthropicMessages),
+        )
+        .await
+        .expect("anthropic messages skip the rewrite");
+    assert_eq!(outcome, PreCallReturn::Unchanged);
+    assert_eq!(request, before);
+    let outcome = listed[0]
+        .pre_call(
+            &principal,
+            &mut request,
+            HookCallType::Unlisted("alist_skills"),
+        )
+        .await
+        .expect("an unlisted call type reaches the logger as no call type");
+    let PreCallReturn::Data(changed) = outcome else {
+        panic!("the unlisted call type skipped the rewrite");
+    };
+    assert_eq!(changed.get("stream"), Some(&JsonValue::Bool(false)));
+    assert_eq!(
+        changed.get("_websearch_interception_emit_native_blocks"),
+        Some(&JsonValue::Bool(true))
+    );
 }
 
 #[tokio::test]

@@ -4,7 +4,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_logging::state::callbacks::add_proxy_callbacks;
@@ -148,7 +148,7 @@ impl ProxyCallback for SemanticFilterCallback {
         &self,
         user_api_key_dict: &UserAPIKeyAuth,
         data: &mut JsonMap,
-        call_type: CallType,
+        call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         self.hook
             .pre_call(user_api_key_dict, data, call_type)
