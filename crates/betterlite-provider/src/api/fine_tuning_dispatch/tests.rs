@@ -470,6 +470,34 @@ fn request_azure_list_names_the_api_version() {
 }
 
 #[test]
+fn request_azure_retrieve_quotes_the_job_id() {
+    let key = SecretString::from("sk-azure");
+    let timeout = openai_timeout();
+    let call = AzureReadCall {
+        values: ReadValues {
+            is_async: false,
+            operation: ReadOperation::Retrieve { job_id: "a/b" },
+            timeout: &timeout,
+            max_retries: None,
+        },
+        api_base: Some("https://example.openai.azure.com"),
+        api_key: Some(&key),
+        api_version: Some("2024-10-01"),
+        organization: None,
+    };
+    let request = request_of(WireCall::AzureRead(&call));
+    assert_eq!(request.method, Method::GET);
+    assert_eq!(
+        request.url.as_str(),
+        "https://example.openai.azure.com/openai/fine_tuning/jobs/a%2Fb"
+    );
+    assert_eq!(
+        request.query,
+        vec![("api-version".to_owned(), "2024-10-01".to_owned())]
+    );
+}
+
+#[test]
 fn request_cancel_posts_without_a_body() {
     let key = SecretString::from("sk-test");
     let timeout = openai_timeout();
