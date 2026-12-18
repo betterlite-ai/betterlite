@@ -18,6 +18,8 @@ use betterlite_db::spend_queues::daily::DailySpendUpdateQueue;
 use betterlite_db::spend_queues::events::SpendQueueEventSink;
 use betterlite_db::spend_writer::SpendWriterFailureSink;
 use betterlite_db::tool_policy_store::deadline::StatementCanceller;
+use betterlite_db::window_spend::sql::SqlWindowSpendLogs;
+use betterlite_db::window_spend::store::WindowSpendStore;
 use betterlite_models::tool_spend::ToolUsageTransaction;
 use betterlite_redis::redis_cache::RedisCache;
 
@@ -97,4 +99,6 @@ pub struct SpendFlushParts {
     pub spend_counters: Arc<DualCache<LocalMemoryOps>>,
     pub daily: Arc<DailyCommitParts<PostgresDailyChunks>>,
     pub canceller: Arc<dyn StatementCanceller>,
+    pub window_store: WindowSpendStore,
+    pub window_logs: SqlWindowSpendLogs,
 }

@@ -40,6 +40,8 @@ use betterlite_db::spend_writer::accounting::{
 use betterlite_db::spend_writer::settings::SpendWriterSettings;
 use betterlite_db::tool_policy_store::deadline::TlsCanceller;
 use betterlite_db::tool_spend::TokioPause;
+use betterlite_db::window_spend::sql::SqlWindowSpendLogs;
+use betterlite_db::window_spend::store::WindowSpendStore;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::payload::deps::SystemPayloadClock;
@@ -691,6 +693,10 @@ fn flush_parts() -> Arc<SpendFlushParts> {
             600.0_f64,
         )),
         spend_counters: Arc::new(DualCache::new(memory_tier(), None, settings)),
+        window_store: WindowSpendStore::from_store(PostgresStore::clone(&store)),
+        window_logs: SqlWindowSpendLogs {
+            store: PostgresStore::clone(&store),
+        },
         daily: Arc::new(DailyCommitParts {
             writer: Arc::new(PostgresDailyChunks { store }),
             retries: 3,

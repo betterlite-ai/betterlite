@@ -23,6 +23,8 @@ use betterlite_db::spend_writer::NoSpendWriterFailureSink;
 use betterlite_db::spend_writer::settings::SpendWriterSettings;
 use betterlite_db::tool_policy_store::deadline::TlsCanceller;
 use betterlite_db::tool_spend::TokioPause;
+use betterlite_db::window_spend::sql::SqlWindowSpendLogs;
+use betterlite_db::window_spend::store::WindowSpendStore;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::savings_pricing::context::ModelIdentity;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -228,6 +230,10 @@ pub(crate) fn flush_parts(
             failures,
         }),
         canceller: Arc::new(TlsCanceller { tls: NoTls }),
+        window_store: WindowSpendStore::from_store(PostgresStore::clone(store)),
+        window_logs: SqlWindowSpendLogs {
+            store: PostgresStore::clone(store),
+        },
     })
 }
 
