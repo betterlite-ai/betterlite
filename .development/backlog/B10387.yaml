@@ -2,7 +2,7 @@ id: B10387
 milestone: M8 platform
 title: Start registers LiteLLM's scheduled jobs on one scheduler at initialize_scheduled_background_jobs' position
 status: todo
-depends_on: [B10382, B10383, B10384, B10385, B10386, B10381, B10380, B10379, B10378, B10372, B10376, B10366, B10298, B10299, B10291, B8372, B051, B10388, B10390]
+depends_on: [B10382, B10383, B10384, B10385, B10386, B10381, B10380, B10379, B10378, B10372, B10376, B10366, B10298, B10299, B10291, B8372, B051, B10388, B10390, B10392]
 file: tasks/B10387-register-jobs-in-start.yaml
 covers: []
 parent: null

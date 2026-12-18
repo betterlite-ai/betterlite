@@ -1,0 +1,13 @@
+id: B10391
+milestone: M8 platform
+title: /key/delete, /key/bulk_update and key rotation run LiteLLM's key event hooks through the /key/update dispatch
+status: todo
+depends_on: [B777, B779, B784, B775, B898, B2333]
+file: tasks/B10391-key-route-event-hooks.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

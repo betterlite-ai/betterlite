@@ -1,0 +1,128 @@
+id: B10401
+title: Deleting a team evicts its models from the auto-router catalog and the live router under the shared reconcile lock
+description: >-
+  When /team/delete removes a team, LiteLLM's delete_team_models deletes the team's model rows in one transaction,
+  publishes the config change on the coordination Redis (redis_usage_cache, config_sync_pubsub.py L73-L76) and then,
+  under the module-wide MODEL_RECONCILE_LOCK, drops those ids from proxy_config's auto_router_db_catalog
+  (remove_auto_router_catalog_entries, proxy_server.py L8067-L8071) and calls llm_router.delete_deployment for each
+  id (model_management_endpoints.py L1769-L1809). betterlite ports that order in
+  crates/betterlite-server-management/src/model_team_assignment/delete.rs, but production fills none of its effects:
+  team_delete/models.rs passes `NoCatalog` (an AutoRouterCatalog that does nothing, the only production impl of that
+  trait), `router: None` and a publisher over `cache: None`, and the server's team delete engine
+  (crates/betterlite-server/src/routes/team_delete/engine.rs) makes its own `ModelReconcileLock::default()`, so the
+  eviction would not even serialize against the deployment sync's reconcile. A deleted team's models stay in the
+  catalog and in the router until the next full reconcile, and other pods never hear of the change. The catalog
+  lives in the lifespan's DeploymentSync (crates/betterlite/src/deployment_sync.rs `catalog`, with an inherent
+  `remove_catalog_entries`), which the management crate cannot name. B10375 carries the DeploymentSync into the
+  server as `shared.model_sync` and names this gap in its out_of_scope.
+
+
+  The port. In model_team_assignment/types.rs rename the management trait `AutoRouterCatalog` to `ModelEviction`
+  (betterlite-server-inference already has a different AutoRouterCatalog that B10375 puts in Shared) and give it two
+  `&self` methods: `remove_catalog_entries(&self, model_ids: &BTreeSet<String>)` and `delete_deployment(&self,
+  model_id: &str)`. DeleteEffects drops `catalog` and `router` and takes `eviction: &'effects dyn ModelEviction`, and
+  delete_team_models, still under the lock, calls remove_catalog_entries with every deleted id and then
+  delete_deployment for each id in the order the rows came back. `NoCatalog` goes. Update the fakes and literals in
+  model_team_assignment/tests (support.rs, delete.rs, postgres.rs) to one recording ModelEviction.
+
+
+  The implementation. In crates/betterlite/src/deployment_sync.rs, `impl ModelEviction for DeploymentSync`:
+  remove_catalog_entries takes the body of today's inherent method (the inherent one goes, and its test in
+  deployment_sync/tests.rs imports the trait), and delete_deployment calls `self.ports.router.delete_deployment`
+  (DeploymentRouter in deployment_sync/ports.rs; HandleRouter's delete already skips when no router is installed, as
+  LiteLLM's `if llm_router is not None` does).
+
+
+  Into the server. B10375's SharedModelSync (crates/betterlite-server/src/state/shared.rs) gains `eviction: Arc<dyn
+  ModelEviction>`; `impl From<&ModelSync> for SharedModelSync` (crates/betterlite/src/lifespan/handoff.rs) sets it from
+  the group's `Arc<DeploymentSync>` cloned and coerced, the same instance as `auto_router_catalog`. The offline group
+  (crates/betterlite-server/src/server/inputs/model_sync_offline.rs, cfg testing) gets an eviction with no catalog and
+  no router, as its AutoRouterCatalog answers None. The team delete engine takes `reconcile_lock:
+  state.shared.model_reconcile_lock.clone()` (B8610's Shared field), `eviction:
+  Arc::clone(&state.shared.model_sync.eviction)` and `usage_redis: state.shared.redis.usage.clone()`, and
+  routes/team_delete.rs builds PostgresModelDeletion with `cache: engine.usage_redis.as_deref()` and the eviction.
+  PostgresModelDeletion (team_delete/models.rs) gains `pub eviction: &'deps dyn ModelEviction` and passes it into
+  DeleteEffects.
+
+
+  Tests. model_team_assignment/tests/delete.rs: `delete_team_models_evicts_catalog_then_router` (a recording eviction
+  sees remove_catalog_entries with both deleted ids, then delete_deployment for each, and a `try_lock` on the reconcile
+  lock fails inside both calls) and `delete_team_models_without_rows_evicts_no_deployment` (no rows: the eviction gets
+  an empty set and no delete). deployment_sync/tests.rs: `model_eviction_drops_catalog_and_router_deployment` (a
+  DeploymentSync over the test ports: after the eviction, catalog() lacks the id and the test DeploymentRouter
+  recorded the delete). routes/team_delete/tests.rs: `team_delete_engine_shares_the_server_values` (the engine's lock
+  is the Shared lock, checked with `std::ptr::eq` on the derefed Mutex, and its eviction is Arc::ptr_eq with
+  shared.model_sync.eviction). lifespan/handoff/tests.rs (B10375's file):
+  `handoff_outputs_model_sync_eviction_is_the_deployment_sync` (`std::ptr::addr_eq` on the Arcs).
+scope:
+  paths:
+    - crates/betterlite-server-management/src/model_team_assignment/types.rs
+    - crates/betterlite-server-management/src/model_team_assignment/delete.rs
+    - crates/betterlite-server-management/src/model_team_assignment/tests/support.rs
+    - crates/betterlite-server-management/src/model_team_assignment/tests/delete.rs
+    - crates/betterlite-server-management/src/model_team_assignment/tests/postgres.rs
+    - crates/betterlite-server-management/src/team_delete/models.rs
+    - crates/betterlite-server-management/src/team_delete/tests.rs
+    - crates/betterlite/src/deployment_sync.rs
+    - crates/betterlite/src/deployment_sync/tests.rs
+    - crates/betterlite/src/lifespan/handoff.rs
+    - crates/betterlite/src/lifespan/handoff/**
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/server/inputs/model_sync_offline.rs
+    - crates/betterlite-server/src/routes/team_delete.rs
+    - crates/betterlite-server/src/routes/team_delete/engine.rs
+    - crates/betterlite-server/src/routes/team_delete/tests.rs
+  lint_tables: false
+references:
+  - why: delete_team_models deletes the rows, publishes the change, then evicts the catalog entries and the router deployments under MODEL_RECONCILE_LOCK.
+    url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L1769-L1809
+  - why: remove_auto_router_catalog_entries filters the catalog when one is loaded.
+    url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8067-L8071
+  - why: The coordination Redis the publish goes to is redis_usage_cache.
+    url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/config_sync_pubsub.py#L73-L76
+dod:
+  - text: delete_team_models evicts every deleted id from the catalog and then from the router through one ModelEviction port, under the lock, and NoCatalog is gone.
+    proof: [management-delete]
+  - text: DeploymentSync implements ModelEviction over its catalog and its router port, with no second catalog filter.
+    proof: [deployment-sync]
+  - text: >-
+      The team delete engine uses Shared's reconcile lock, Shared's eviction and the usage Redis for the publish, and
+      the handoff points the eviction at the lifespan's DeploymentSync.
+    proof: [server-wiring, regression]
+checks:
+  optional: []
+  commands:
+    - id: management-delete
+      why: the eviction port is missing, runs outside the lock, skips the router, or evicts in another order
+      run: >-
+        test -z "$(grep -rn 'NoCatalog' crates/betterlite-server-management/src)" &&
+        cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_team_assignment::tests::delete::delete_team_models_(evicts_catalog_then_router|without_rows_evicts_no_deployment)$/)'
+    - id: deployment-sync
+      why: DeploymentSync does not implement the port or does not reach its router
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::tests::model_eviction_drops_catalog_and_router_deployment$/)'
+    - id: server-wiring
+      why: the engine keeps a private lock or eviction, or the handoff points the eviction elsewhere
+      run: >-
+        test -z "$(grep -n 'ModelReconcileLock::default()' crates/betterlite-server/src/routes/team_delete/engine.rs)" &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::team_delete::tests::team_delete_engine_shares_the_server_values$/)' &&
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff::/) & test(/handoff_outputs_model_sync_eviction_is_the_deployment_sync/)'
+    - id: regression
+      why: the port change broke the team assignment, team delete or deployment sync tests
+      run: >-
+        cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_team_assignment::/) | test(/^team_delete::/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::team_delete::/)' &&
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The /model/delete eviction: B838 owns delete_model and evicts through `shared.model_sync.eviction` under `shared.model_reconcile_lock` (edge in the planner notes)."
+  - "SharedModelSync itself and the offline group: B10375. Shared's reconcile lock and the usage Redis: B8610."
+  - "A production ServingRouter for model reload and clear_cache (model_reload/cache.rs): not changed here; only `()` and test fakes implement it."
+pitfalls:
+  - "Keep the publish before the lock: LiteLLM publishes right after the transaction and only then takes MODEL_RECONCILE_LOCK for the eviction."
+  - "Two traits are called AutoRouterCatalog today; after the rename, check every import names the one it means."
+  - "DeploymentSync's catalog is None until the first successful row read, and remove_catalog_entries must leave it None then, as LiteLLM's `if self.auto_router_db_catalog is not None` does."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

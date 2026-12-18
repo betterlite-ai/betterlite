@@ -1,0 +1,129 @@
+id: B10396
+title: Start registers the config file's plugins, and stop joins the config overlay's worker threads
+description: >-
+  Two lifespan gaps left after B10298's cut, one at start and one at stop.
+
+
+  Plugins from the config file. LiteLLM's load_config calls `register_plugins_from_config(general_settings)` right
+  after `_load_alerting_settings` and before the database URL (proxy_server.py L6686-L6689). It validates every entry
+  of `general_settings.plugins` as a PluginConfig, a value that is not a list counts as no plugins, and the registry is
+  replaced, never merged (plugin_routes.py L180-L190). An invalid entry raises a pydantic ValidationError inside
+  load_config, so the proxy does not start. By then get_config has resolved every `os.environ/` reference in the file
+  (L6071), so a `plugin_key: os.environ/NAME` arrives resolved. B8374 planned this call and B8230 left it to B8374, but
+  no lifespan calls it: B10298's start builds `Arc::new(PluginRegistry::default())` (lifespan/startup/shared.rs), and
+  the only `replace_from_settings` caller at start is db_config_overlay/general.rs, for a plugins row the database
+  owns. So /api/plugins lists nothing for a plugin the file configures, and its plugin proxy answers 404.
+
+
+  In lifespan/startup/loading.rs, `load` calls `shared.plugins.replace_from_settings` right after
+  `apply_alerting(...)`, with the whole resolved general_settings as LiteLLM passes it: the `Arc<ProxyConfigState>`
+  that load builds with file_state (it becomes Loaded.proxy_config) holds them in `general_settings`, and
+  `SettingsStore::resolved()` collected into a JsonObject is that map. A
+  PluginError becomes `StepError::new("register_plugins", error)` and stops start, as LiteLLM's raise does. The same
+  Arc stays Started.plugins, so the database overlay's later replace (L7894) still wins when the database owns the key.
+
+
+  Overlay worker threads at stop. db_config_overlay/environ.rs' `Workers` runs the config read and the overlay
+  reloads' secret resolution on std threads; a reload cancelled midway leaves its thread running there, and
+  `Workers::shutdown` joins them. B10298's config read already starts those threads (read_config over the loading
+  step's `values.workers`), the overlay port B10372 builds keeps the same Arc, and nothing calls shutdown, so a
+  thread can still be resolving a secret while stop disconnects the database and the runtime ends. LiteLLM has no
+  such pool; Python's asyncio.run joins the default executor's threads when the loop closes, bounded by
+  THREAD_JOIN_TIMEOUT (300 s) with a warning when they don't finish.
+
+
+  Carry `Arc::clone(&values.workers)` from the loading step through `Loaded` and `Ending` into a new
+  `StopParts.config_workers: Arc<Workers>` (lifespan/started.rs), the way B10373 carries the audit service, so no
+  stop_parts argument and no started() line is added. Add `ShutdownStep::JoinConfigWorkers` in
+  ports/shutdown_step.rs with the tolerated message "Error joining the config overlay worker threads", and
+  `ShutdownSteps::join_config_workers<'run>(&'run self, workers: &'run Workers) -> StepUnit<'run>` as a default method
+  that awaits `workers.shutdown()` inside `tokio::time::timeout` of `CONFIG_WORKER_JOIN_TIMEOUT` (300 s, a const next
+  to it), warns "the config overlay worker threads did not finish joining within 300 seconds" and answers Ok(()) on
+  the timeout, and maps an OverlayError to the step error. Workers::shutdown keeps its drain stored when the timeout
+  drops it, so this is safe. In shutdown.rs the step runs once, right after StopAuthInvalidation, in both the database
+  and the no-database path: after the config sync and, with a database, the in-flight jobs have stopped, and before
+  DeregisterHeartbeat, DisconnectDatabase and the Redis and cache steps. It runs even when a start step failed, as
+  stop_worker_tasks does. The proxy CLI doubles keep the default; RecordingShutdown traces it with `trace_step`.
+
+
+  Tests. crates/betterlite/src/lifespan/tests/lifecycle_cases.rs: DATABASE_SEQUENCE and NO_DATABASE_SEQUENCE get
+  `step JoinConfigWorkers` right after `step StopAuthInvalidation`; `plugins_load_from_the_config_file` (start_handoff
+  with general_settings.plugins holding `{name: docs, url: "http://plugin.test", plugin_key: os.environ/PLUGIN_KEY}`
+  and PLUGIN_KEY in the environment: Started.plugins holds docs with the resolved key);
+  `plugins_refuse_an_invalid_entry` (an entry without url: start fails with the register_plugins step error and runs
+  the stop steps a failed start runs); `stop_joins_a_tracked_config_thread` (after start_handoff, push the JoinHandle of a std
+  thread that waits on a std channel into `started.stop.config_workers.live`, signal it, run stop, and the thread's
+  finished flag is set and `live` is empty). In
+  lifespan/production/tests/shutdown_cases.rs under `#[tokio::test(start_paused = true)]`:
+  `join_config_workers_ends_within_the_bound` (a thread blocked until the test releases it after the step returned;
+  the step returns Ok after at least 300 s of paused time). Under a plain `#[tokio::test]`, not paused, since the
+  runtime would otherwise jump to the 300 s timeout while the std thread still runs:
+  `join_config_workers_waits_for_a_running_thread` (spawn the step on a tracked thread's Workers, yield and see the
+  task unfinished, signal the thread, and the task answers Ok). Release every blocked thread before the test ends. No oracle case here: /api/plugins answers only once
+  B8675 mounts plugin_routes, and B8675 adds the case for a configured plugin.
+scope:
+  paths:
+    - crates/betterlite/src/lifespan/startup/loading.rs
+    - crates/betterlite/src/lifespan/startup/handoff.rs
+    - crates/betterlite/src/lifespan/startup/runner.rs
+    - crates/betterlite/src/lifespan/started.rs
+    - crates/betterlite/src/lifespan/ports.rs
+    - "crates/betterlite/src/lifespan/ports/**"
+    - crates/betterlite/src/lifespan/shutdown.rs
+    - crates/betterlite/src/lifespan/tests/fakes.rs
+    - crates/betterlite/src/lifespan/tests/lifecycle_cases.rs
+    - crates/betterlite/src/lifespan/production/tests/shutdown_cases.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6686-L6689
+    why: register_plugins_from_config runs right after the alerting settings in load_config.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/plugin_routes.py#L180-L190
+    why: Validate every entry, treat a non-list as empty, replace the registry whole.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6071-L6071
+    why: get_config resolves os.environ references before load_config reads general_settings.
+dod:
+  - text: >-
+      Start replaces the plugin registry from the file's resolved general_settings.plugins right after the alerting
+      step, and an invalid entry stops start.
+    proof: [file-plugins]
+  - text: >-
+      Stop joins the config overlay's worker threads once, right after StopAuthInvalidation in both paths, waits for a
+      running thread and gives up after 300 s with a warning.
+    proof: [worker-join, join-bound]
+  - text: The lifespan, collector and proxy CLI tests pass with the new step and the plugins call.
+    proof: [lifespan-regression]
+checks:
+  optional: []
+  commands:
+    - id: file-plugins
+      why: the file's plugins never reach the registry, or an invalid entry starts the proxy anyway
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::tests::lifecycle_cases::plugins_/)'
+    - id: worker-join
+      why: stop never joins the threads, joins them twice, or joins them before the config sync stopped
+      run: >-
+        grep -q 'JoinConfigWorkers' crates/betterlite/src/lifespan/ports/shutdown_step.rs &&
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::tests::lifecycle_cases::/) | test(/^lifespan::production::tests::shutdown_cases::join_config_workers_waits_for_a_running_thread$/)'
+    - id: join-bound
+      why: a hung reload thread holds stop forever
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::tests::shutdown_cases::join_config_workers_ends_within_the_bound$/)'
+    - id: lifespan-regression
+      why: the new step or the plugins call broke the handoff, production, collector or proxy CLI tests
+      run: >-
+        grep -q 'JoinConfigWorkers' crates/betterlite/src/lifespan/ports/shutdown_step.rs &&
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^collector::/) | test(/^proxy_cli::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The HTTP case for a configured plugin on /api/plugins: B8675 mounts plugin_routes and adds it."
+  - "Where the overlay port and its reloads take the Workers Arc: B10372 and B10299. The job adapters that also hold it get the SyncValues workers through B10387's register_jobs, and StopInFlightJobs stops them before this step."
+  - "The database plugins row and the config field update's reload: B8379 and B8595, unchanged."
+pitfalls:
+  - "load(), serving() and started() sit at clippy's 40-line limit; the plugins call is one line in load, and the Workers Arc rides in Loaded and Ending, never a sixth stop_parts argument or a new started() line."
+  - "replace_from_settings reads the plugins key of the object it gets, so pass the whole general_settings map; passing the plugins list itself registers nothing and passes a test that only checks for no error."
+  - "Read the plugins from the resolved file state, not from Config.document: the document keeps os.environ references, and the registry would hold the reference text as the plugin key."
+  - "A std thread blocked in a test outlives the test unless the test releases it; release it before the last assert so nextest does not report a leak."
+  - "The no-database path has no StopInFlightJobs step; anchor the new step on StopAuthInvalidation, which both paths run."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
