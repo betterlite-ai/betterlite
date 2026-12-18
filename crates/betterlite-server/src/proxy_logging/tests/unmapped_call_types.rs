@@ -314,7 +314,7 @@ impl ProxyCallback for ProbeCallback {
         hook_overrides(true, RequestHooks::default())
     }
 
-    fn class_name(&self) -> &str {
+    fn class_name(&self) -> &'static str {
         "unmapped-probe"
     }
 
