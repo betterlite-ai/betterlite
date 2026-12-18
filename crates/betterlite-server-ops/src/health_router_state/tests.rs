@@ -378,7 +378,7 @@ fn capture_logs() -> (LogBuffer, DefaultGuard) {
     (buffer, set_default(subscriber))
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn no_router_writes_nothing() {
     let (logs, _guard) = capture_logs();
     let healthy = [object(vec![("model_id", text("a"))])];
@@ -388,7 +388,7 @@ async fn no_router_writes_nothing() {
     assert!(logs.text().is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn both_switches_off_write_nothing() {
     let fixture = Fixture::new(settings(false));
     let healthy = [object(vec![("model_id", text("a"))])];
@@ -400,7 +400,7 @@ async fn both_switches_off_write_nothing() {
     assert!(fixture.cooldowns.recorded().is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn routing_alone_publishes_the_states_and_counts_the_failure() {
     let fixture = Fixture::new(settings(true));
     let unhealthy = [object(vec![("model_id", text("b"))])];
@@ -413,7 +413,7 @@ async fn routing_alone_publishes_the_states_and_counts_the_failure() {
     assert_eq!(fixture.counters.value("b:fails"), Some(1));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn listing_alone_publishes_the_states_without_counting() {
     let fixture = Fixture::new(settings(false));
     let unhealthy = [object(vec![("model_id", text("b"))])];
@@ -424,7 +424,7 @@ async fn listing_alone_publishes_the_states_without_counting() {
     assert!(fixture.cooldowns.recorded().is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn the_published_states_carry_each_verdict_and_the_clock_timestamp() {
     let fixture = Fixture::new(settings(false));
     let healthy = [object(vec![("model_id", text("ok"))])];
@@ -446,7 +446,7 @@ async fn the_published_states_carry_each_verdict_and_the_clock_timestamp() {
     assert_eq!(down.reason, "background_health_check_failed");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn ignored_transient_failures_stay_out_of_the_published_states() {
     let fixture = Fixture::new(ignoring_settings(false));
     let unhealthy = [
@@ -490,7 +490,7 @@ async fn ignored_transient_failures_stay_out_of_the_published_states() {
     assert!(snapshot.contains_key("kept"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn transient_failures_stay_unhealthy_without_the_ignore_flag() {
     let fixture = Fixture::new(settings(false));
     let unhealthy = [object(vec![
@@ -504,7 +504,7 @@ async fn transient_failures_stay_unhealthy_without_the_ignore_flag() {
     assert!(!state.is_healthy);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn rows_without_an_id_publish_nothing() {
     let fixture = Fixture::new(settings(false));
     let (logs, _guard) = capture_logs();
@@ -514,7 +514,7 @@ async fn rows_without_an_id_publish_nothing() {
     assert!(!logs.text().contains("health_check_routing_state_updated"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn the_debug_line_reports_each_verdict_count() {
     let fixture = Fixture::new(settings(false));
     let (logs, _guard) = capture_logs();
@@ -536,7 +536,7 @@ async fn the_debug_line_reports_each_verdict_count() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn a_live_failure_counts_a_failure_and_asks_for_a_cooldown() {
     let fixture = Fixture::new(settings(true));
     fixture.counters.write("dep:successes", 3, None);
@@ -564,7 +564,7 @@ async fn a_live_failure_counts_a_failure_and_asks_for_a_cooldown() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn the_failure_loop_needs_an_id_and_a_live_exception() {
     let fixture = Fixture::new(settings(true));
     let unhealthy = [
@@ -589,7 +589,7 @@ async fn the_failure_loop_needs_an_id_and_a_live_exception() {
     assert_eq!(recorded[0].deployment_id, "counted");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn ignored_transients_are_not_counted() {
     let fixture = Fixture::new(ignoring_settings(true));
     let unhealthy = [
@@ -617,7 +617,7 @@ async fn ignored_transients_are_not_counted() {
     assert_eq!(recorded[0].deployment_id, "broken");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn transient_failures_are_counted_without_the_ignore_flag() {
     let fixture = Fixture::new(settings(true));
     let unhealthy = [object(vec![
@@ -632,7 +632,7 @@ async fn transient_failures_are_counted_without_the_ignore_flag() {
     assert_eq!(recorded[0].status, ErrorStatus::Code(429));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn a_count_failure_logs_the_warning_and_skips_the_rest() {
     let fixture =
         Fixture::with_counters(settings(true), RecordingCounters::rejecting("first:fails"));
@@ -662,7 +662,7 @@ async fn a_count_failure_logs_the_warning_and_skips_the_rest() {
     assert_eq!(fixture.counters.value("second:fails"), None);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn a_cooldown_failure_logs_the_warning_and_skips_the_rest() {
     let mut fixture = Fixture::new(settings(true));
     fixture.cooldowns.reject = true;
@@ -698,7 +698,7 @@ async fn a_cooldown_failure_logs_the_warning_and_skips_the_rest() {
     assert_eq!(recorded[0].deployment_id, "first");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn a_state_failure_logs_the_warning_and_still_counts_the_failure() {
     let fixture = Fixture::with_staleness(settings(true), f64::NAN);
     let (logs, _guard) = capture_logs();
