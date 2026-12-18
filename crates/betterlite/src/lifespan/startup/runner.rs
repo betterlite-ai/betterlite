@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_models::source::CatalogProvenance;
 use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
@@ -11,7 +12,7 @@ use super::handoff::{Booted, Ending, started, stop_parts};
 use super::loading::{self, Loaded};
 use super::redis::{RedisSelection, Selecting, select_redis};
 use super::shared::{self, Shared};
-use super::{Runner, Startup, boot, database, limiter, prometheus_directory};
+use super::{Runner, Startup, boot, database, limiter, non_llm, prometheus_directory, sync};
 use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
@@ -36,9 +37,14 @@ impl Booting<'_, '_> {
         let directory = prometheus_directory.as_deref();
         let shared = shared::shared(self.runner, first, &resolved, directory)?;
         boot::run(self.runner, config_path.as_deref()).await?;
-        let loaded = loading::load(self.runner, first, &shared, config_path.as_deref()).await?;
-        database::open(self.runner, first, &shared, &mut self.opened).await?;
-        let (redis, ending) = self.serving(&shared, &loaded).await?;
+        let (loaded, read) =
+            loading::load(self.runner, first, &shared, config_path.as_deref()).await?;
+        let config = &self.runner.inputs.config;
+        let non_llm = non_llm::load(config, config_path.as_deref(), &resolved).await?;
+        let agents = &non_llm.agents;
+        database::open(self.runner, first, &shared, agents, &mut self.opened).await?;
+        let config_sync = sync::step(self, &shared, &loaded, read, &non_llm).await?;
+        let (redis, ending) = self.serving(&shared, &loaded, agents).await?;
         limiter::install(self.runner, first, &shared)?;
         let environment = &self.runner.inputs.environment;
         let opened = self.opened.take();
@@ -50,6 +56,8 @@ impl Booting<'_, '_> {
             database,
             stop,
             reloads: Arc::new(reloads),
+            agents: non_llm.agents,
+            config_sync,
         };
         Ok(Startup {
             started: started(first, shared, booted),
@@ -61,6 +69,7 @@ impl Booting<'_, '_> {
         &self,
         shared: &Shared,
         loaded: &Loaded,
+        agents: &Arc<AgentRegistry>,
     ) -> Result<(RedisSelection, Ending), LifespanError> {
         let startup = self.runner.inputs.startup.as_ref();
         let config = &self.runner.inputs.config;
@@ -77,8 +86,10 @@ impl Booting<'_, '_> {
         let mock = &config.sections.mock_testing_params;
         warnings::warn_mock_testing(mock, &GATED_MOCK_PARAM_NAMES);
         self.runner.semantic_filter().await?;
-        let agents = Arc::clone(&shared.agents);
-        let jwt_handler = startup.jwt_auth(&shared.auth_cache, config, agents).await?;
+        let jwt_agents = Arc::clone(agents);
+        let jwt_handler = startup
+            .jwt_auth(&shared.auth_cache, config, jwt_agents)
+            .await?;
         startup.prompt_injection(config).await?;
         let max_budget = startup.max_budget(config);
         if let Some(handle) = database.filter(|_| max_budget > Decimal::ZERO) {

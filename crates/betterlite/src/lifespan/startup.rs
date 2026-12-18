@@ -24,9 +24,11 @@ mod handoff;
 mod limiter;
 mod loading;
 pub mod migrations;
+mod non_llm;
 pub mod redis;
 mod runner;
 mod shared;
+mod sync;
 
 const PROMETHEUS_DIR: &str = "PROMETHEUS_MULTIPROC_DIR";
 const STARTUP_HOOKS: &str = "LITELLM_WORKER_STARTUP_HOOKS";

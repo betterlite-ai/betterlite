@@ -4,7 +4,7 @@ use std::io;
 use std::mem::take;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_auth::agent_registry::AgentRegistry;
+use betterlite_auth::agent_registry::{AgentRegistry, AgentRegistryApi as _};
 use betterlite_auth::jwt_claims::handler::JwtHandler;
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
@@ -315,9 +315,11 @@ impl StartupSteps for RecordingStartup {
     fn agent_grant_migration<'run>(
         &'run self,
         _database: &'run DatabaseHandle,
-        _agents: Arc<AgentRegistry>,
+        agents: Arc<AgentRegistry>,
     ) -> StepFuture<'run, AgentGrantMigration> {
         self.log.push("agent_grant_migration");
+        self.point("grant_registry", address(&agents));
+        self.point("grant_agent_count", agents.get_agent_list(None).len());
         let outcome = grant_outcome(self.next_grant());
         Box::pin(async move { outcome })
     }
@@ -353,8 +355,9 @@ impl StartupSteps for RecordingStartup {
         &'run self,
         cache: &'run Arc<GatewayAuthCache>,
         _config: &'run Config,
-        _agents: Arc<AgentRegistry>,
+        agents: Arc<AgentRegistry>,
     ) -> BoxFuture<'run, Result<JwtHandler, StepError>> {
+        self.point("jwt_registry", address(&agents));
         let memory = cache.memory_ttl;
         let redis = cache.redis_ttl;
         self.log
