@@ -1,0 +1,13 @@
+id: B10398
+milestone: M8 platform
+title: Request-time spend writes enqueue the auto-router turn and its captured baseline into the runtime's queues
+status: todo
+depends_on: [B10389]
+file: tasks/B10398-request-turn-capture.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

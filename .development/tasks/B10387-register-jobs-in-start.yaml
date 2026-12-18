@@ -53,8 +53,9 @@ description: >-
   register_on calls it, starting the monitor when a runtime is there and logging at debug when none is.
 
 
-  JobParts: `additional_caches` holds the memory tier of Started.spend_counter_cache (LiteLLM also passes
-  byok_credential_cache, L8228, which betterlite builds nowhere); `logging` Started.proxy_logging; `slack_alerting` the
+  JobParts: `additional_caches` holds the memory tier of Started.spend_counter_cache; `byok_credentials` is
+  `Arc::clone(&started.mcp_registry.byok_credentials)`, B10392's one BYOK credential cache in the boot MCP registry,
+  which auth_pubsub hands to the subscriber as LiteLLM passes byok_credential_cache (L8228); `logging` Started.proxy_logging; `slack_alerting` the
   alert runtime's alerting_args when ProxyLogging's alerting is set (LiteLLM's `slack_alerting_instance.alerting is not
   None`, L11237-L11241), None otherwise; `tasks`; `clock` job_scheduler's SystemClock; `defaults` `JobDefaults::from_env`;
   `spend_lock`; `current_general_settings`; `gateway_flush` below; `gateway_requests` Started.gateway_requests;
@@ -172,7 +173,7 @@ out_of_scope:
   - "The ROI calculator's scheduled sync on this scheduler: B8677."
   - "RuntimeSpendPass and its two passes: B10381. The production SpendLogsPort and installing the SpendRuntime: B10388. Building and attaching SpendFlushParts: B10388. Until a runtime is installed the spend jobs take the memory path and the spend log monitor stays off."
   - "The budget_reset section's budget_rollover key and rollover_reader over it and its stored override: B10383, before this task."
-  - "byok_credential_cache in the auth invalidation subscriber: betterlite builds no production BYOK credential cache."
+  - "The BYOK credential cache, its LocalEviction and the subscriber's eviction list: B10392."
   - "Key rotation and the UI session cleanup: the server (B779, B10386). CheckBatchCost and CheckResponsesCost: litellm_enterprise only."
 pitfalls:
   - "started(), serving() and runtime() sit at clippy's 40-line limit; build the inputs in startup/jobs.rs over one borrowed group of start's values and give runtime() one line for the call."
