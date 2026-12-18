@@ -44,14 +44,20 @@ pub fn success_handler(
     request: &SuccessRequest,
 ) {
     let slot = state.request_slot.clone();
-    enter_request_slot_sync(slot, || {
-        if let Some(prepared) = prepare_if_sync_runs(handler, state, request)
-            && let Some(plan) = finish_begin(handler, state, prepared, SuccessMode::Sync)
-        {
-            run_sync_callbacks(handler, state, &plan);
-        }
-    });
+    enter_request_slot_sync(slot, || run_sync_success(handler, state, request));
     restore_correlation_context(state, correlation);
+}
+
+fn run_sync_success(
+    handler: &SuccessHandler<'_>,
+    state: &mut LoggingState,
+    request: &SuccessRequest,
+) {
+    if let Some(prepared) = prepare_if_sync_runs(handler, state, request)
+        && let Some(plan) = finish_begin(handler, state, prepared, SuccessMode::Sync)
+    {
+        run_sync_callbacks(handler, state, &plan);
+    }
 }
 
 pub async fn async_success_handler(
