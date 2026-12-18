@@ -45,7 +45,7 @@ use betterlite_secret_managers::secret_contracts::BaseSecretManager as _;
 use betterlite_secret_managers::secret_contracts::options::{
     DeleteOptions, SecretOptions, SecretWrite,
 };
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 
 fn event(response: Option<&Row>) -> UpdatedEvent {
     let decoded = decode_key_request(br#"{"key":"sk-event","key_alias":"new"}"#).unwrap();

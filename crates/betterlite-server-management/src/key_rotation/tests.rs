@@ -487,9 +487,9 @@ async fn new_token_schedule() {
     manager(&fake, &settled, &reset, &database)
         .process_rotations()
         .await;
-    let state = fake.recorded();
-    assert_eq!(state.schedules.len(), 1);
-    let (token_id, count, last, next) = &state.schedules[0];
+    let schedules = fake.recorded().schedules.clone();
+    assert_eq!(schedules.len(), 1);
+    let (token_id, count, last, next) = &schedules[0];
     assert_eq!(token_id, "new-hash");
     assert_eq!(*count, 3);
     assert_eq!(*last, now());
@@ -510,8 +510,7 @@ async fn missing_interval_skips_write() {
     manager(&fake, &settled, &reset, &database)
         .process_rotations()
         .await;
-    let state = fake.recorded();
-    assert!(state.schedules.is_empty());
+    assert!(fake.recorded().schedules.is_empty());
 }
 
 #[tokio::test]
@@ -546,8 +545,8 @@ async fn internal_jobs_principal() {
     manager(&fake, &settled, &reset, &database)
         .process_rotations()
         .await;
-    let state = fake.recorded();
-    let (_, caller, changed_by) = &state.requests[0];
+    let caller = fake.recorded().requests[0].1.clone();
+    let changed_by = fake.recorded().requests[0].2.clone();
     assert_eq!(caller.user_id.as_deref(), Some("system"));
     assert_eq!(caller.team_id.as_deref(), Some("system"));
     assert_eq!(

@@ -34,7 +34,9 @@ use betterlite_server_management::key_regenerate::grants::{
 };
 use betterlite_server_management::key_regenerate::ports::{DatabaseDeps, EarlyDeps};
 use betterlite_server_management::key_regenerate::postgres::PostgresKeyRows;
-use betterlite_server_management::key_rotation_write::effects::SupervisedRotationEvents;
+use betterlite_server_management::key_rotation_write::effects::{
+    RotatedDelivery, SupervisedRotationEvents,
+};
 use betterlite_server_management::key_rotation_write::server::ServerRotationEffects;
 use betterlite_server_management::key_rotation_write::token::SystemRandom;
 use jiff::tz::TimeZoneDatabase;
@@ -229,6 +231,8 @@ fn row_runtime<'deps>(
         clock: DatabaseClock,
         last_hit: Mutex::new(None),
     });
+    let dispatch = Arc::clone(&collabs.events);
+    let rotated_events: Arc<dyn RotatedDelivery> = dispatch;
     Runtime {
         hooks: KeyHooks::default(),
         jwt: DatabaseJwtMappings {
@@ -244,7 +248,7 @@ fn row_runtime<'deps>(
         },
         events: SupervisedRotationEvents {
             tasks,
-            delivery: Arc::clone(&collabs.events),
+            delivery: rotated_events,
         },
         reads: limit_reads(
             state,

@@ -38,7 +38,7 @@ pub(crate) struct Collaborators {
     pub(crate) invalidation: Option<Arc<AuthInvalidation>>,
     pub(crate) eviction: SharedCacheEviction,
     pub(crate) registry: SharedRegistry,
-    pub(crate) events: Arc<KeyEventDispatch>,
+    pub(in crate::routes) events: Arc<KeyEventDispatch>,
 }
 
 // The spend runtime the server drains; the rotation job and its event deliveries join its tracker when it is installed.
