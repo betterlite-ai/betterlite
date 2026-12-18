@@ -192,6 +192,8 @@ scope:
     - crates/betterlite/src/lifespan/production/shutdown.rs
     - crates/betterlite/src/lifespan/production/shutdown_ports.rs
     - crates/betterlite/src/lifespan/production/tests/doubles.rs
+    - crates/betterlite-server/src/virtual_key_auth/tests/oracle_support.rs
+    - crates/betterlite-server/src/virtual_key_auth/tests/oracle/error.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2584-L2661
