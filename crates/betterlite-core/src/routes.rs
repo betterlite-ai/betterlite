@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, strum::IntoStaticStr)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum CallType {
     Embedding,
     Aembedding,
@@ -29,8 +30,10 @@ pub enum CallType {
     Systemone,
     Asystemone,
     #[serde(rename = "_arealtime")]
+    #[strum(serialize = "_arealtime")]
     PrivateArealtime,
     #[serde(rename = "_aresponses_websocket")]
+    #[strum(serialize = "_aresponses_websocket")]
     PrivateAresponsesWebsocket,
     CreateBatch,
     AcreateBatch,
@@ -178,6 +181,7 @@ pub enum RouteMetadataError {
 }
 
 pub mod catalog;
+pub mod hook_call_type;
 pub mod pattern;
 
 mod tests;
