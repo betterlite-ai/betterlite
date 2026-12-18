@@ -12,9 +12,12 @@ use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_redis::redis_cache::RedisCache;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
+use betterlite_server::proxy_logging::state::ProxyLogging;
+use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server::spend::startup::SpendProducerHandle;
@@ -38,10 +41,12 @@ use crate::verbose_levels::LevelPlan;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 
 use super::super::error::StepError;
+use super::super::ports::shutdown_step::ShutdownStep;
 use super::super::ports::{
-    AgentGrantMigration, ModelInfoRefreshRequest, ShutdownStep, ShutdownSteps, StartupSteps,
+    AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, ShutdownSteps, StartupSteps,
     StepFuture, StepUnit, TracingSession, UsageRedisInputs,
 };
+use super::handoff_support::{address, address_of};
 use super::support;
 use super::{Answer, GrantAnswer, Langfuse, Log};
 
@@ -118,6 +123,7 @@ impl TracingSession for FakeTracing {
 
 pub(super) struct RecordingStartup {
     pub(super) log: Log,
+    pub(super) pointers: Log,
     pub(super) database: Answer,
     pub(super) model_info: Answer,
     pub(super) usage_redis: Answer,
@@ -130,6 +136,7 @@ pub(super) struct RecordingStartup {
     pub(super) password_error: Mutex<Option<&'static str>>,
     pub(super) grants: Mutex<VecDeque<GrantAnswer>>,
     pub(super) track_worker_task: bool,
+    pub(super) opened_store: Mutex<Option<Arc<PostgresStore>>>,
     fixtures: Mutex<Vec<PostgresFixture>>,
 }
 
@@ -137,6 +144,7 @@ impl RecordingStartup {
     pub(super) fn new(log: &Log) -> Self {
         Self {
             log: log.clone(),
+            pointers: Log::default(),
             database: Answer::No,
             model_info: Answer::No,
             usage_redis: Answer::No,
@@ -149,6 +157,7 @@ impl RecordingStartup {
             password_error: Mutex::new(None),
             grants: Mutex::new(VecDeque::new()),
             track_worker_task: false,
+            opened_store: Mutex::new(None),
             fixtures: Mutex::new(Vec::new()),
         }
     }
@@ -161,6 +170,10 @@ impl RecordingStartup {
             .unwrap_or_else(PoisonError::into_inner)
             .contains(&step);
         Box::pin(async move { recorded_step(fails, "startup step") })
+    }
+
+    fn point(&self, name: &str, location: usize) {
+        self.pointers.push(&format!("{name} {location}"));
     }
 
     fn next_grant(&self) -> Option<GrantAnswer> {
@@ -184,6 +197,11 @@ impl RecordingStartup {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(opened.fixture);
+        let store = Some(Arc::clone(&opened.database.handle.store));
+        *self
+            .opened_store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = store;
         Ok(Some(opened.database))
     }
 
@@ -227,6 +245,21 @@ impl StartupSteps for RecordingStartup {
         });
     }
 
+    fn startup_event<'run>(
+        &'run self,
+        logging: &'run ProxyLogging,
+        router: Arc<RouterHandle>,
+        usage_redis: Option<Arc<RedisCache>>,
+    ) -> StepUnit<'run> {
+        self.log.push("startup_event");
+        self.point("startup_event logging", address_of(logging));
+        self.point("startup_event router", address(&router));
+        if let Some(redis) = &usage_redis {
+            self.point("startup_event redis", address(redis));
+        }
+        Box::pin(async { Ok(()) })
+    }
+
     fn coordination_settings(
         &self,
         _config: &Config,
@@ -243,12 +276,19 @@ impl StartupSteps for RecordingStartup {
 
     fn database_setup<'run>(
         &'run self,
-        config: &'run Config,
-        env: &'run BTreeMap<String, String>,
-        _lookup: &'run SecretLookup,
-        reporter: Arc<dyn HealthFailureReporter>,
+        inputs: DatabaseSetupInputs<'run>,
     ) -> StepFuture<'run, Option<OpenDatabase>> {
         self.log.push("database_setup");
+        self.point("database_setup reporter", address(&inputs.reporter));
+        self.point("database_setup state", address(&inputs.state));
+        self.point("database_setup availability", address(&inputs.availability));
+        self.point("database_setup lookup", address_of(inputs.lookup));
+        let DatabaseSetupInputs {
+            config,
+            env,
+            reporter,
+            ..
+        } = inputs;
         Box::pin(self.open_recording_database(config, env, reporter))
     }
 
@@ -284,10 +324,17 @@ impl StartupSteps for RecordingStartup {
 
     fn select_usage_redis<'run>(
         &'run self,
-        _inputs: UsageRedisInputs<'run>,
+        inputs: UsageRedisInputs<'run>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         let usage = self.usage_redis;
         self.log.push("select_usage_redis");
+        self.point("select_usage_redis factory", address(inputs.factory));
+        if let Some(targets) = inputs.targets {
+            self.point("targets spend_counter", address(&targets.spend_counter));
+            self.point("targets cli_sso", address(&targets.cli_sso));
+            self.point("targets config", address(&targets.config));
+            self.point("targets auth", address(&targets.auth));
+        }
         Box::pin(redis_answer(usage))
     }
 
@@ -296,7 +343,9 @@ impl StartupSteps for RecordingStartup {
         _usage_redis: Option<&'run Arc<RedisCache>>,
         _config: &'run Config,
         _environment: &'run BTreeMap<String, String>,
+        factory: &'run Arc<LiveClientFactory>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
+        self.point("build_buffer_redis factory", address(factory));
         self.redis_step("build_buffer_redis", self.buffer_redis)
     }
 
@@ -579,7 +628,7 @@ impl ShutdownSteps for RecordingShutdown {
     fn disconnect_response_cache<'run>(
         &'run self,
         _tracker: &'run CacheWriteTracker,
-        _runtime: Option<&'run Arc<CacheRuntime>>,
+        _runtime: &'run CacheRuntime,
     ) -> BoxFuture<'run, Result<(), StepError>> {
         self.trace_step(ShutdownStep::DisconnectResponseCache, async {})
     }

@@ -1,16 +1,24 @@
+use std::future;
 use std::{collections::BTreeMap, sync::Arc};
 
+use crate::proxy_state::ProxyState;
 use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
+use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
+use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::health_readiness::shutdown_state::ShutdownState;
-use betterlite_server::server::chat_setup::chat_executor;
+use betterlite_server::proxy_logging::startup::startup_event;
+use betterlite_server::proxy_logging::state::ProxyLogging;
+use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::router_views::RouterViews;
 use betterlite_server::server::error::ChatSetupError;
 use betterlite_server::server::{self, ServerError};
 use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime};
@@ -18,8 +26,7 @@ use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHand
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::native::Running;
-use rand::SeedableRng as _;
-use rand::rngs::{StdRng, SysRng};
+use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use thiserror::Error;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -31,59 +38,7 @@ use crate::job_scheduler::{BoxFuture, JobFn, ProxyScheduler};
 use crate::startup_checks::database_steps::{OpenDatabase, lifecycle::DatabaseLifecycle};
 use crate::verbose_levels::LevelPlan;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShutdownStep {
-    RemoveModelInfoJob,
-    PauseScheduledJobs,
-    StartShutdown,
-    WaitForDrain,
-    StopTokenRefresh,
-    StopHealthWatchdog,
-    StopViewSetup,
-    DrainSpendProducer,
-    StopInFlightJobs,
-    FlushSpendCounters,
-    DrainSpendLogs,
-    StopConfigSync,
-    StopAuthInvalidation,
-    DeregisterHeartbeat,
-    FlushGatewayRequests,
-    DisconnectDatabase,
-    DrainPostCallRedisBatches,
-    DisconnectResponseCache,
-    CloseJwtHandler,
-    CloseWriterClient,
-    BillingMetricsShutdown,
-}
-
-impl ShutdownStep {
-    #[must_use]
-    pub const fn tolerated_message(self) -> Option<&'static str> {
-        match self {
-            Self::StopTokenRefresh => Some("Error stopping token refresh task"),
-            Self::StopHealthWatchdog => Some("Error stopping DB health watchdog task"),
-            Self::StopViewSetup => Some("Error stopping the spend view setup task"),
-            Self::StopInFlightJobs => Some("Error stopping in-flight scheduled jobs"),
-            Self::FlushSpendCounters => Some("Error flushing spend counters on shutdown"),
-            Self::DrainSpendLogs => Some("Error flushing spend logs queue on shutdown"),
-            Self::RemoveModelInfoJob
-            | Self::PauseScheduledJobs
-            | Self::StartShutdown
-            | Self::WaitForDrain
-            | Self::DrainSpendProducer
-            | Self::StopConfigSync
-            | Self::StopAuthInvalidation
-            | Self::DeregisterHeartbeat
-            | Self::FlushGatewayRequests
-            | Self::DisconnectDatabase
-            | Self::DrainPostCallRedisBatches
-            | Self::DisconnectResponseCache
-            | Self::CloseJwtHandler
-            | Self::CloseWriterClient
-            | Self::BillingMetricsShutdown => None,
-        }
-    }
-}
+pub mod shutdown_step;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentGrantMigration {
@@ -122,6 +77,16 @@ pub struct UsageRedisInputs<'run> {
     pub lookup: &'run SecretLookup,
     pub previous: Option<&'run Arc<RedisCache>>,
     pub targets: Option<&'run CacheAttachTargets>,
+    pub factory: &'run Arc<LiveClientFactory>,
+}
+
+pub struct DatabaseSetupInputs<'run> {
+    pub config: &'run Config,
+    pub env: &'run Env,
+    pub lookup: &'run SecretLookup,
+    pub reporter: Arc<dyn HealthFailureReporter>,
+    pub state: Arc<ProxyState>,
+    pub availability: Arc<Availability>,
 }
 
 pub struct ModelInfoRefreshRequest<'run> {
@@ -138,13 +103,19 @@ pub struct ServeAddress<'serve> {
     pub port: u16,
 }
 
+// what the server takes over from start
+pub struct ServeApp {
+    pub config: Config,
+    pub chat: ChatExecutor,
+    pub python_hooks: Arc<PythonHooks>,
+}
+
 pub trait ProxyServe: Send + Sync {
     fn run<'serve>(
         &'serve self,
-        config: Config,
+        app: ServeApp,
         environment: &'serve BTreeMap<String, String>,
         address: ServeAddress<'serve>,
-        python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>>;
 }
 
@@ -154,14 +125,16 @@ impl ProxyServe for RealProxyServe {
     #[cfg_attr(test, mutants::skip)]
     fn run<'serve>(
         &'serve self,
-        config: Config,
-        environment: &'serve BTreeMap<String, String>,
+        app: ServeApp,
+        _environment: &'serve BTreeMap<String, String>,
         address: ServeAddress<'serve>,
-        python_hooks: Arc<PythonHooks>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
+        let ServeApp {
+            config,
+            chat,
+            python_hooks,
+        } = app;
         Box::pin(async move {
-            let random = StdRng::try_from_rng(&mut SysRng).map_err(|_error| ServeError::Random)?;
-            let chat = chat_executor(&config, environment, random)?;
             server::run(config, chat, address.host, address.port, python_hooks).await?;
             Ok(())
         })
@@ -177,18 +150,27 @@ pub trait StartupSteps: Send + Sync {
     fn configure_timezones<'run>(&'run self, _config: &'run Config) -> StepUnit<'run> {
         Box::pin(async { Ok(()) })
     }
+    fn timezones(&self) -> TimeZoneDatabase {
+        TimeZoneDatabase::bundled()
+    }
     fn configure_runtime(&self, _tasks: TaskTracker, _health_cancel: CancellationToken) {}
-    fn cache_inputs(&self) -> (Option<Arc<CacheAttachTargets>>, Option<Arc<RedisCache>>) {
-        (None, None)
+    fn startup_event<'run>(
+        &'run self,
+        logging: &'run ProxyLogging,
+        router: Arc<RouterHandle>,
+        usage_redis: Option<Arc<RedisCache>>,
+    ) -> StepUnit<'run> {
+        let views = Arc::new(RouterViews { handle: router });
+        let started = startup_event(logging, Some(views), usage_redis);
+        Box::pin(future::ready(
+            started.map_err(|error| StepError::new("startup_event", error)),
+        ))
     }
     fn coordination_settings(&self, config: &Config) -> StepResult<CoordinationGeneralSettings>;
     fn max_budget(&self, config: &Config) -> Decimal;
     fn database_setup<'run>(
         &'run self,
-        config: &'run Config,
-        env: &'run Env,
-        lookup: &'run SecretLookup,
-        reporter: Arc<dyn HealthFailureReporter>,
+        inputs: DatabaseSetupInputs<'run>,
     ) -> StepFuture<'run, Option<OpenDatabase>>;
     fn migrations<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
     fn password_migration<'run>(&'run self, db: Db<'run>) -> StepFuture<'run, String>;
@@ -206,6 +188,7 @@ pub trait StartupSteps: Send + Sync {
         usage_redis: Option<&'run Arc<RedisCache>>,
         cfg: &'run Config,
         env: &'run Env,
+        factory: &'run Arc<LiveClientFactory>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>>;
     fn jwt_auth<'run>(
         &'run self,
@@ -289,7 +272,7 @@ pub trait ShutdownSteps: Send + Sync {
     fn disconnect_response_cache<'run>(
         &'run self,
         tracker: &'run CacheWriteTracker,
-        runtime: Option<&'run Arc<CacheRuntime>>,
+        runtime: &'run CacheRuntime,
     ) -> StepUnit<'run>;
     fn close_jwt_handler(&self, handler: &JwtHandler) -> StepUnit<'_>;
     fn close_writer_client(&self) -> StepUnit<'_>;

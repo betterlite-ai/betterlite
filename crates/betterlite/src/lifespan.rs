@@ -16,6 +16,7 @@ pub mod started;
 pub mod startup;
 pub mod sync_wiring;
 
+mod handoff_tests;
 mod tests;
 
 use std::collections::BTreeMap;
@@ -33,8 +34,10 @@ use crate::job_scheduler::BoxFuture;
 use error::LifespanError;
 use ports::ProxyServe;
 use ports::ServeAddress;
+use ports::ServeApp;
 use ports::ShutdownSteps;
 use ports::StartupSteps;
+use shutdown::ShutdownInputs;
 
 pub trait SemanticFilterStartup: Send + Sync {
     fn run<'filter>(
@@ -78,7 +81,7 @@ pub struct LifespanInputs {
 }
 
 pub async fn run_proxy(mut inputs: LifespanInputs) -> Result<(), LifespanError> {
-    let started = startup::run(&mut inputs).await?;
+    let startup::Startup { started, chat } = startup::start(&mut inputs).await?;
     let LifespanInputs {
         config,
         environment,
@@ -89,22 +92,18 @@ pub async fn run_proxy(mut inputs: LifespanInputs) -> Result<(), LifespanError> 
         python_hooks,
         ..
     } = inputs;
-    let served = serve
-        .run(
-            config,
-            &environment,
-            ServeAddress { host: &host, port },
-            Arc::clone(&python_hooks),
-        )
-        .await;
-    let stopped = shutdown::run(
-        shutdown::ShutdownInputs {
-            steps: shutdown.as_ref(),
-            python_hooks: python_hooks.as_ref(),
-        },
-        started,
-    )
-    .await;
+    let app = ServeApp {
+        config,
+        chat,
+        python_hooks: Arc::clone(&python_hooks),
+    };
+    let address = ServeAddress { host: &host, port };
+    let served = serve.run(app, &environment, address).await;
+    let steps = ShutdownInputs {
+        steps: shutdown.as_ref(),
+        python_hooks: python_hooks.as_ref(),
+    };
+    let stopped = shutdown::stop(steps, started).await;
     match (served, stopped) {
         (Ok(()), Ok(())) => Ok(()),
         (Ok(()), Err(error)) => Err(error),

@@ -4,10 +4,15 @@ use std::io;
 use betterlite_auth::master_key_boot::enforce::BootError;
 use betterlite_config::sections::includes::LoadError;
 use betterlite_logging::metrics_cleanup::CleanupError;
+use betterlite_prometheus::multiprocess::MultiprocessError;
+use betterlite_server_ops::redis_cloud_auth::production::CloudRedisAuthSetupError;
 
 use super::StartupHookError;
+use super::config_load::error::ConfigLoadError;
 use super::config_source::ConfigSourceError;
 use super::ports::ServeError;
+use super::router_boot::RouterBootError;
+use super::sync_wiring::error::SyncWiringError;
 use crate::banner::BannerError;
 use crate::startup_checks::error::StartupCheckError;
 
@@ -51,6 +56,19 @@ pub enum LifespanError {
     AuthCache,
     #[error("{feature} is configured but no implementation is installed for it")]
     NotBuilt { feature: &'static str },
+    #[error(transparent)]
+    ConfigLoad(#[from] ConfigLoadError),
+    #[error(transparent)]
+    SyncWiring(#[from] SyncWiringError),
+    #[error(transparent)]
+    RouterBoot(#[from] RouterBootError),
+    #[error(transparent)]
+    CloudRedisAuth(#[from] CloudRedisAuthSetupError),
+    #[error("the Prometheus multiprocess writer could not be built: {source}")]
+    Multiprocess {
+        #[source]
+        source: MultiprocessError,
+    },
     #[error(transparent)]
     Serve(#[from] ServeError),
 }

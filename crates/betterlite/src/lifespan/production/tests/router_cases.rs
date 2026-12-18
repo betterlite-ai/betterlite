@@ -257,13 +257,13 @@ async fn runner_refreshes_discovered_limits_into_the_installed_router() {
     let mut inputs = lifespan_inputs(config, env, Arc::clone(&startup));
     let (launch, requests) = timeout(EXCHANGE_TIMEOUT, async {
         tokio::join!(
-            startup_lifespan::run(&mut inputs),
+            startup_lifespan::start(&mut inputs),
             serve(&listener, 1, 200, ONE_MODEL, ServeMode::Separate)
         )
     })
     .await
     .expect("the runner and its discovery request finish together");
-    let started = launch.expect("the lifespan starts");
+    let started = launch.expect("the lifespan starts").started;
     assert_eq!(requests.len(), 1);
     assert!(requests[0].starts_with("GET /v1/models HTTP/1.1"));
     let router = handle.get().expect("the router stays installed");

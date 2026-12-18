@@ -24,7 +24,7 @@ use super::doubles::{recording_targets, test_shutdown};
 use super::support::{
     batch_execute, capture_logs, close_opened, config_with_litellm, detached_startup,
     environment_map, execute_sql, gateway_cache, load_config, open_fixture, provision, query_value,
-    refused_port, reporter, secret_lookup, set_general_settings,
+    redis_factory, refused_port, secret_lookup, set_general_settings, setup_inputs,
 };
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::auth_cache::GatewayAuthCache;
@@ -67,7 +67,7 @@ async fn open_with_flag() -> (PostgresFixture, OpenDatabase) {
     let startup = detached_startup();
     let lookup = secret_lookup();
     let opened = startup
-        .database_setup(&config, &env, &lookup, reporter())
+        .database_setup(setup_inputs(&config, &env, &lookup))
         .await
         .unwrap()
         .expect("the database opens");
@@ -193,6 +193,7 @@ async fn select_from_database(
             lookup,
             previous: None,
             targets: None,
+            factory: &redis_factory(),
         })
         .await
 }
@@ -292,6 +293,7 @@ async fn select_persisted_usage_redis(case: UsageRedisCase<'_>) {
             lookup: case.lookup,
             previous: None,
             targets: Some(targets.as_ref()),
+            factory: &redis_factory(),
         })
         .await
         .unwrap()

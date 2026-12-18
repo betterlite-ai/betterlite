@@ -3,8 +3,7 @@ use std::sync::{Arc, PoisonError};
 
 use super::{ProductionStartup, PromptDetectors, TimezoneFailure, VERBOSE_TARGETS};
 use crate::lifespan::error::StepError;
-use crate::lifespan::ports::{Db, Env, StepResult};
-use crate::proxy_state::ProxyState;
+use crate::lifespan::ports::{DatabaseSetupInputs, Db, StepResult};
 use crate::startup_checks::database_steps::{
     OpenDatabase, lifecycle::LifecycleInputs, open_database, run_migrations, settings,
 };
@@ -13,9 +12,7 @@ use crate::startup_checks::ui_settings::sync_ui_settings;
 use crate::verbose_levels::{LevelPlan, LogLevel};
 use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
 use betterlite_config::{types::Config, ui_settings as ui};
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::{auth_reconnect::clock::SystemClock, db_lifecycle::HealthFailureReporter};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_db::auth_reconnect::clock::SystemClock;
 use betterlite_server_management::ui_settings_state::projection::GeneralSettingsTarget::Store;
 use betterlite_server_management::ui_settings_state::repository::DatabaseUiSettingsRepository;
 use jiff::tz::TimeZoneDatabase;
@@ -73,11 +70,16 @@ pub(super) async fn configure_timezones(
 
 pub(super) async fn database_setup(
     startup: &ProductionStartup,
-    config: &Config,
-    env: &Env,
-    lookup: &SecretLookup,
-    reporter: Arc<dyn HealthFailureReporter>,
+    setup: DatabaseSetupInputs<'_>,
 ) -> StepResult<Option<OpenDatabase>> {
+    let DatabaseSetupInputs {
+        config,
+        env,
+        lookup,
+        reporter,
+        state,
+        availability,
+    } = setup;
     let secrets = settings::startup_secrets(config, env, lookup)
         .map_err(|error| StepError::new("database_setup", error))?;
     *startup
@@ -91,9 +93,9 @@ pub(super) async fn database_setup(
         clock: Arc::new(SystemClock),
         health_check_disabled: secrets.health_check_disabled,
         reader: None,
-        state: Arc::new(ProxyState::default()),
+        state,
     };
-    open_database(config, env, None, Arc::new(Availability::default()), inputs)
+    open_database(config, env, None, availability, inputs)
         .await
         .map_err(|error| StepError::new("database_setup", error))
 }
