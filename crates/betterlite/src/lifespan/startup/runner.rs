@@ -11,7 +11,7 @@ use super::handoff::{Booted, Ending, started, stop_parts};
 use super::loading::{self, Loaded};
 use super::redis::{RedisSelection, Selecting, select_redis};
 use super::shared::{self, Shared};
-use super::{Runner, Startup, boot, database, limiter, prometheus_directory};
+use super::{Runner, Startup, boot, database, limiter, model_sync, prometheus_directory};
 use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
@@ -38,6 +38,13 @@ impl Booting<'_, '_> {
         boot::run(self.runner, config_path.as_deref()).await?;
         let loaded = loading::load(self.runner, first, &shared, config_path.as_deref()).await?;
         database::open(self.runner, first, &shared, &mut self.opened).await?;
+        let built = model_sync::build(
+            &self.runner.inputs.config,
+            &self.runner.inputs.environment,
+            &resolved.chat.client,
+            &loaded.values,
+            self.opened.as_ref().map(|open| &open.handle),
+        )?;
         let (redis, ending) = self.serving(&shared, &loaded).await?;
         limiter::install(self.runner, first, &shared)?;
         let environment = &self.runner.inputs.environment;
@@ -50,6 +57,7 @@ impl Booting<'_, '_> {
             database,
             stop,
             reloads: Arc::new(reloads),
+            model_sync: built,
         };
         Ok(Startup {
             started: started(first, shared, booted),

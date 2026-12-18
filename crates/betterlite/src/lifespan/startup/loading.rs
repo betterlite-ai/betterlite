@@ -23,6 +23,7 @@ pub(super) struct Loaded {
     pub(super) cache: CacheBoot,
     pub(super) prompts: Prompts,
     pub(super) proxy_config: Arc<ProxyConfigState>,
+    pub(super) values: SyncValues,
 }
 
 // load_config's lines: litellm_config_cache first, get_config's file state, the cache, alerting, the router, then the prompts
@@ -55,6 +56,7 @@ pub(super) async fn load(
         cache,
         prompts,
         proxy_config: config_state,
+        values,
     })
 }
 

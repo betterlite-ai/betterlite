@@ -3,6 +3,8 @@
     reason = "Started carries the store slot and the spend slots that stay empty until their owners fill them"
 )]
 
+pub mod model_sync;
+
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -44,6 +46,7 @@ use crate::deployment_sync::{DeploymentSync, ports::DatabaseHandle};
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::ports::{Env, TracingSession};
+use crate::lifespan::started::model_sync::ModelSync;
 use crate::proxy_state::ProxyState;
 use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
 
@@ -77,6 +80,7 @@ pub struct Started {
     pub gateway_requests: Arc<GatewayRequestAccumulator>,
     pub proxy_config: Arc<ProxyConfigState>,
     pub periodic_reloads: Arc<PeriodicReloads>,
+    pub model_sync: ModelSync,
     pub model_reconcile_lock: ModelReconcileLock,
     pub vantage_loggers: Arc<VantageLoggers>,
     pub prometheus_registry: Arc<CollectorRegistry>,
