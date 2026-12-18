@@ -6,6 +6,7 @@ use chrono::{DateTime, FixedOffset};
 use super::handler::SuccessHandler;
 use super::payload_state::set_standard_logging_object;
 use super::recognized::is_recognized_call_type;
+use super::response_cost::{apply_async, apply_sync};
 use super::types::{SuccessRequest, SuccessResult};
 use crate::callback_logger::event::GuardrailRequestSnapshot;
 use crate::fields::payload::StandardLoggingPayload;
@@ -21,6 +22,36 @@ pub struct Prepared {
 
 // LiteLLM's _success_handler_helper_fn: timing, the call-detail markers and the standard payload
 pub(super) fn prepare(
+    handler: &SuccessHandler<'_>,
+    state: &mut LoggingState,
+    request: &SuccessRequest,
+) -> Option<Prepared> {
+    let prepared = collect(handler, state, request)?;
+    if takes_step(state, request, &prepared.result) {
+        apply_sync(handler, state, &prepared.result);
+        build_payload(handler, state, &prepared);
+    } else {
+        store_without_step(state, request);
+    }
+    Some(prepared)
+}
+
+pub(super) async fn prepare_async(
+    handler: &SuccessHandler<'_>,
+    state: &mut LoggingState,
+    request: &SuccessRequest,
+) -> Option<Prepared> {
+    let prepared = collect(handler, state, request)?;
+    if takes_step(state, request, &prepared.result) {
+        apply_async(handler, state, &prepared.result).await;
+        build_payload(handler, state, &prepared);
+    } else {
+        store_without_step(state, request);
+    }
+    Some(prepared)
+}
+
+fn collect(
     handler: &SuccessHandler<'_>,
     state: &mut LoggingState,
     request: &SuccessRequest,
@@ -48,35 +79,32 @@ pub(super) fn prepare(
             tracing::warn!("[Non-Blocking] LiteLLM.Success_Call Error: {error}");
         })
         .ok()?;
-    let prepared = Prepared {
+    Some(Prepared {
         start_time,
         end_time,
         result,
         guardrail_snapshot: request.guardrail_snapshot.clone(),
-    };
-    prepare_payload(handler, state, request, &prepared);
-    Some(prepared)
+    })
 }
 
-fn prepare_payload(
-    handler: &SuccessHandler<'_>,
-    state: &mut LoggingState,
-    request: &SuccessRequest,
-    prepared: &Prepared,
-) {
-    let result = &prepared.result;
-    if request.standard_logging_object.is_none()
+fn takes_step(state: &LoggingState, request: &SuccessRequest, result: &SuccessResult) -> bool {
+    request.standard_logging_object.is_none()
         && state.stream != Some(true)
         && recognizes_service_call(state, result)
-    {
-        let payload = handler.payload_builder.build(
-            state,
-            result.response(),
-            prepared.start_time,
-            prepared.end_time,
-        );
-        store_payload(state, payload.as_ref());
-    } else if let Some(payload) = request.standard_logging_object.as_ref() {
+}
+
+fn build_payload(handler: &SuccessHandler<'_>, state: &mut LoggingState, prepared: &Prepared) {
+    let payload = handler.payload_builder.build(
+        state,
+        prepared.result.response(),
+        prepared.start_time,
+        prepared.end_time,
+    );
+    store_payload(state, payload.as_ref());
+}
+
+fn store_without_step(state: &mut LoggingState, request: &SuccessRequest) {
+    if let Some(payload) = request.standard_logging_object.as_ref() {
         store_payload(state, Some(payload));
     } else {
         state
