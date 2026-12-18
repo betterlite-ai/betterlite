@@ -109,7 +109,7 @@ dod:
 - text: The Claude Code user-agent prefixes and the compatibility id codec live in one place each.
   proof: [one-codec]
 checks:
-  mutants_tests: 'test(/^sections::model_visibility::/)'
+  mutants_tests: 'test(/^sections::model_visibility::/) | test(/^model_listing::/) | test(/^auth_context_sources::claude_view::/) | test(/^claude_code_client::/) | test(/^cache_defaults::/)'
   optional: [mutants]
   commands:
   - id: listing-names-tests
