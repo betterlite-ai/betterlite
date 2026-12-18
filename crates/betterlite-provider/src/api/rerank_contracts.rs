@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 
+use crate::pricing::rerank::rerank_cost;
 use betterlite_models::decisions::Json;
 use betterlite_models::price_fields::decimal_lexeme::{DecimalLexemeError, parse_decimal_lexeme};
 use betterlite_openai::api::rerank_contracts::records::{
@@ -183,7 +184,7 @@ pub trait BaseRerankConfig: Send + Sync {
         billed_units: Option<&RerankBilledUnits>,
         model_info: Option<&RerankModelInfo>,
     ) -> Result<(Decimal, Decimal), RerankCostError> {
-        crate::pricing::rerank::rerank_cost("", billed_units, |key| match key {
+        rerank_cost("", billed_units, |key| match key {
             "input_cost_per_query" => {
                 Ok(model_info.and_then(|info| info.input_cost_per_query.map(|value| value.0)))
             }

@@ -1,6 +1,5 @@
 use betterlite_core::cost::call_price::policy::RerankPriceRequest;
 use betterlite_core::cost::call_price::policy::error::PolicyError;
-use betterlite_models::decisions::Json;
 use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
 use betterlite_models::price_lookup::PriceRecord;
 use betterlite_models::tiered_pricing::Scalar;
@@ -30,14 +29,14 @@ where
         "jina_ai" | "voyage" => (TOKEN_RATE, units.total_tokens.flatten()),
         _ => (QUERY_RATE, units.search_units.flatten()),
     };
-    let (Some(price), Some(count)) = (rate(price_key)?, count) else {
+    let (Some(price), Some(units_count)) = (rate(price_key)?, count) else {
         return Ok(GenericCostResult {
             prompt_cost: Decimal::ZERO,
             completion_cost: Decimal::ZERO,
         });
     };
     let prompt_cost = price
-        .checked_mul(Decimal::from(count))
+        .checked_mul(Decimal::from(units_count))
         .ok_or(PolicyError::Overflow)?;
     Ok(GenericCostResult {
         prompt_cost,
