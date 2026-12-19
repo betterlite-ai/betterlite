@@ -1,0 +1,75 @@
+# The same zero-capped key asking for a model its model_max_budget does not name reaches the provider.
+name: budget-services-key-model-not-capped
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: budget-capped-model
+      litellm_params:
+        model: openai/budget-capped-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+    - model_name: budget-uncapped-model
+      litellm_params:
+        model: openai/budget-uncapped-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+database:
+  seed:
+    users: [{user_id: budget-owner}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-budget-uncapped}
+    body:
+      id: chatcmpl-budget-uncapped
+      object: chat.completion
+      created: 1700000000
+      model: budget-uncapped-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+steps:
+  # the fixture's key rows carry no model_max_budget, so each proxy mints the capped key itself
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: budget-owner, model_max_budget: {budget-capped-model: {max_budget: 0, budget_duration: 1d}}}
+    captures:
+      - {name: capped-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:capped-key:raw}}
+      body:
+        model: budget-uncapped-model
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

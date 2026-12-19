@@ -13,7 +13,6 @@ use betterlite_auth::auth_common_checks::context::{TeamOrganizationFailure, User
 use betterlite_auth::auth_common_checks::error::CommonChecksError;
 use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_auth::auth_key_budgets::money::Money;
-use betterlite_auth::auth_key_budgets::spend::SpendReadError;
 use betterlite_auth::auth_resource_grants::vector_store::VectorStoreCheckError;
 use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::budget_primitives::window_start::DurationParser;
@@ -63,6 +62,7 @@ use super::CentralPorts;
 use super::collaborators::CheckCollaborators;
 use super::fetches::failure;
 use crate::auth::auth_common_checks::ports::CoreMetadata;
+use crate::budget_services::tests::support::seed_spend;
 use crate::budget_services::{BudgetServices, LimiterParts, SettlementParts};
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::tests::router_from_config;
@@ -554,8 +554,13 @@ fn budgeted_end_user(user_id: &str, max_budget: i64) -> LiteLLMEndUserTable {
 }
 
 #[tokio::test]
-async fn collaborators_exist_without_a_database_or_services() {
+async fn collaborators_read_shared_spend_without_a_database() {
     let state = state_for(&empty_config());
+    seed_spend(
+        &state.shared.spend_counter_cache,
+        "spend:end_user:end-user-1",
+        7.0_f64,
+    );
     let tasks = TaskTracker::new();
     let ports = state
         .virtual_key_auth
@@ -563,7 +568,7 @@ async fn collaborators_exist_without_a_database_or_services() {
         .install(&state, || None, &tasks)
         .expect("the shared ports build without a database");
     assert_empty_router(&ports.collaborators).await;
-    assert_unverifiable_spend(&ports.collaborators).await;
+    assert_budget_reads(&ports.collaborators).await;
     assert_no_alert_cell(&ports.collaborators, &tasks);
 }
 
@@ -610,27 +615,6 @@ fn end_user_spend_query(counter_key: &str) -> SpendQuery<'_> {
             start: None,
         },
         fallback_authoritative: false,
-    }
-}
-
-async fn assert_unverifiable_spend(collaborators: &CheckCollaborators) {
-    let query = end_user_spend_query("spend:end_user:end-user-1");
-    match collaborators.spend.read_spend(&query).await {
-        Err(SpendReadError::Unverifiable { counter_key }) => {
-            assert_eq!(counter_key, "spend:end_user:end-user-1");
-        }
-        other => panic!("an empty budget cell cannot verify a spend, got {other:?}"),
-    }
-    let end_user = budgeted_end_user("end-user-1", 5);
-    match collaborators
-        .end_user_budget
-        .check_budget(&end_user, "/v1/chat/completions")
-        .await
-    {
-        Err(CommonChecksError::Spend(SpendReadError::Unverifiable { counter_key })) => {
-            assert_eq!(counter_key, "spend:end_user:end-user-1");
-        }
-        other => panic!("an unreadable budget is refused, got {other:?}"),
     }
 }
 
