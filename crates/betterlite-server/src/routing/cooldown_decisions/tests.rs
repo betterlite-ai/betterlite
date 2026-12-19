@@ -97,8 +97,15 @@ fn cooldown_policy_maps_the_loaded_defaults() {
 #[test]
 fn cooldown_policy_rejects_a_non_finite_failure_ratio() {
     let section = Settings {
+        allowed_fails: 0,
+        default_allowed_fails: 0,
+        cooldown_time: 0.0,
+        disable_cooldowns: false,
+        allowed_fails_policy: None,
+        deployments: Vec::new(),
         failure_ratio_threshold: f64::NAN,
-        ..Settings::default()
+        minimum_requests: 0,
+        single_deployment_traffic: 0,
     };
     assert!(matches!(
         cooldown_policy(&section),

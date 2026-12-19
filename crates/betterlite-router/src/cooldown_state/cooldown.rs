@@ -1,3 +1,5 @@
+mod local_reads;
+
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_redact::structured::SensitiveDataMasker;
@@ -123,49 +125,11 @@ impl CooldownCache {
 
     // the local tier's absolute expiry per model, the way InMemoryCache.ttl_dict answers it, pruned like a read
     pub fn local_expiries(&self, model_ids: &[String]) -> Result<Vec<Option<f64>>, StoreError> {
-        let now = (self.clock)();
-        let tier = &self.tier;
-        let mut state = tier.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut expiries = Vec::with_capacity(model_ids.len());
-        for model_id in model_ids {
-            let key = RouteKey::parse(&format!("{KEY_PREFIX}{model_id}{KEY_SUFFIX}"))?;
-            let expiry = state
-                .entries
-                .get(&key)
-                .map(|entry| entry.expires_at)
-                .filter(|expiry| now <= *expiry);
-            if expiry.is_none() {
-                state.entries.remove(&key);
-            }
-            expiries.push(expiry);
+        for entry in self.local_entries(model_ids)? {
+            expiries.push(entry.map(|snapshot| snapshot.expires_at));
         }
-        drop(state);
         Ok(expiries)
-    }
-
-    // the memory tier's entries per model, pruned like a read, for a synchronous caller that reads no shared tier
-    pub fn local_records(
-        &self,
-        model_ids: &[String],
-    ) -> Result<Vec<Option<CooldownRecord>>, StoreError> {
-        let now = (self.clock)();
-        let tier = &self.tier;
-        let mut state = tier.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut records = Vec::with_capacity(model_ids.len());
-        for model_id in model_ids {
-            let key = RouteKey::parse(&format!("{KEY_PREFIX}{model_id}{KEY_SUFFIX}"))?;
-            let record = state
-                .entries
-                .get(&key)
-                .filter(|entry| now <= entry.expires_at)
-                .map(|entry| entry.value.clone());
-            if record.is_none() {
-                state.entries.remove(&key);
-            }
-            records.push(record);
-        }
-        drop(state);
-        Ok(records)
     }
 
     // active_cooldowns_from_results: correct every answered entry and keep the cooldowns that are still running

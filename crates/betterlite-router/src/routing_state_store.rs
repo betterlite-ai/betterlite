@@ -107,7 +107,7 @@ impl RoutingStateStore {
         let name = redis_state::namespaced(state, key);
         let bytes = serde_json::to_vec(value)
             .map_err(|source| StateStoreError::Store(StoreError::Encoding { source }))?;
-        let write = move || async move { redis_state::typed::write_json(state, &name, &bytes, ttl).await };
+        let write = move || async move { redis_state::json::write_json(state, &name, &bytes, ttl).await };
         redis_state::run_observed(state, "async_set_cache", None, write).await
     }
 
@@ -119,7 +119,7 @@ impl RoutingStateStore {
         let state = &self.redis;
         let names: Vec<String> = keys.iter().map(|key| redis_state::namespaced(state, key)).collect();
         let fallback: Vec<Option<T>> = keys.iter().map(|_| None).collect();
-        let read = move || async move { redis_state::typed::read_json_batch(state, &names).await };
+        let read = move || async move { redis_state::json::read_json_batch(state, &names).await };
         redis_state::run_observed(state, "async_batch_get_cache", Some(fallback), read).await
     }
 

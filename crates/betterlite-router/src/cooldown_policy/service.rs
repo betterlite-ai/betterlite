@@ -219,8 +219,10 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
 
     // get_min_cooldown: the shortest configured time among the memory entries, else the router's default
     pub fn local_min_cooldown(&self, model_ids: &[String]) -> Result<f64, CooldownPolicyError> {
-        let results = self.cooldowns.local_records(model_ids)?;
-        Ok(self.cooldowns.minimum_cooldown(&results))
+        self.cooldowns
+            .local_records(model_ids)
+            .map_err(CooldownPolicyError::from)
+            .map(|results| self.cooldowns.minimum_cooldown(&results))
     }
 
     // _async_get_cooldown_deployments and _get_cooldown_deployments: the same read reduced to the cooling ids
