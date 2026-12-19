@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use chrono::DateTime;
+use rstest::rstest;
 use rust_decimal::Decimal;
 
 use crate::budget_permission_rows::JsonData;
@@ -9,6 +10,8 @@ use crate::team_rows::member::MemberRole;
 
 use super::super::view::{CombinedKeyView, ViewError, epoch_decimal};
 use super::harness::{decimal, fixed_now, number, object, text, view_fields};
+
+const TEAM_CAP: &str = r#"{"gpt-4o":{"max_budget":0,"budget_duration":"1d"}}"#;
 
 #[test]
 fn last_matching_member_not_email() {
@@ -61,12 +64,45 @@ fn null_token_columns_take_their_defaults() {
         ("spend", JsonData::Null),
         ("expires", JsonData::Null),
         ("team_max_budget", JsonData::Null),
+        ("team_model_max_budget", JsonData::Null),
     ]);
     let view = CombinedKeyView::construct(fields, epoch_decimal(fixed_now())).unwrap();
     assert!(view.token.max_budget.is_none());
     assert_eq!(view.token.spend, Decimal::ZERO);
     assert!(view.token.expires.is_none());
     assert!(view.team_max_budget.is_none());
+    assert!(view.team_model_max_budget.is_none());
+}
+
+#[rstest]
+#[case::native_object(serde_json::from_str::<JsonData>(TEAM_CAP).unwrap())]
+#[case::stored_text(text(TEAM_CAP))]
+fn team_model_budget_preserves_zero_cap(#[case] stored: JsonData) {
+    let fields = view_fields(vec![("team_model_max_budget", stored)]);
+    let view = CombinedKeyView::construct(fields, epoch_decimal(fixed_now())).unwrap();
+    let cap = object(vec![
+        ("max_budget", number(0)),
+        ("budget_duration", text("1d")),
+    ]);
+    assert_eq!(
+        view.team_model_max_budget.unwrap().0,
+        view_fields(vec![("gpt-4o", cap)])
+    );
+    assert!(view.token.model_max_budget.0.is_empty());
+}
+
+#[rstest]
+#[case::truncated(text(r#"{"gpt-4o":"#))]
+#[case::encoded_null(text("null"))]
+#[case::encoded_array(text("[]"))]
+#[case::duplicate_model(text(r#"{"gpt-4o":{},"gpt-4o":{}}"#))]
+#[case::native_array(JsonData::Array(Vec::new()))]
+fn malformed_team_model_budget_refuses_the_key(#[case] stored: JsonData) {
+    let fields = view_fields(vec![("team_model_max_budget", stored)]);
+    assert!(matches!(
+        CombinedKeyView::construct(fields, epoch_decimal(fixed_now())),
+        Err(ViewError::Json(_))
+    ));
 }
 
 #[test]

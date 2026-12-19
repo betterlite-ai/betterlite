@@ -12,6 +12,7 @@ use crate::team_rows::decoder::TeamRowError;
 use crate::team_rows::member::Member;
 
 const BUDGET_TABLE_PREFIX: &str = "litellm_budget_table_";
+const TEAM_MODEL_MAX_BUDGET: &str = "team_model_max_budget";
 
 // the same fields B2314 builds for a key view, mirrored below the auth crate that owns that model
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,6 +106,12 @@ impl CombinedKeyView {
         fields.retain(|_, value| !matches!(value, JsonData::Null));
         let member = select_team_member(&fields)?;
         apply_budget_aliases(&mut fields);
+        // Team writes can store JSON text. Decode a required object so encoded null cannot erase a cap.
+        if let Some(JsonData::String(encoded)) = fields.get(TEAM_MODEL_MAX_BUDGET) {
+            let Payload(budgets) =
+                serde_json::from_str(encoded).map_err(|error| ViewError::Json(Arc::new(error)))?;
+            fields.insert(TEAM_MODEL_MAX_BUDGET.to_owned(), JsonData::Object(budgets));
+        }
         stringify_end_user_id(&mut fields);
         promote_key_organization(&mut fields);
         let text = serde_json::to_string(&JsonData::Object(fields))
