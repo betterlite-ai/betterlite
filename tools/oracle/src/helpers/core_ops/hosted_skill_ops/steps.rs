@@ -57,11 +57,12 @@ impl Call<'_> {
                 let (decoded, content) = decoded_files(step)?;
                 let uploads: Vec<SkillUpload<'_>> = decoded.iter().map(upload_of).collect();
                 let request = creation_of(step, caller, &uploads, content.as_deref());
-                let outcome = ops.create(logging, request).await;
+                let outcome = ops.create_skill(logging, request).await;
                 Ok(record_answer("create", outcome))
             }
             Self::List => Ok(page_answer(
-                ops.list(logging, page_of(step), caller, call_id).await,
+                ops.list_skills(logging, page_of(step), caller, call_id)
+                    .await,
             )),
             Self::Get(skill_id) => {
                 let target = SkillTarget {
@@ -70,7 +71,7 @@ impl Call<'_> {
                     principal: caller,
                     call_id,
                 };
-                Ok(record_answer("get", ops.get(target).await))
+                Ok(record_answer("get", ops.get_skill(target).await))
             }
             Self::Delete(skill_id) => {
                 let target = SkillTarget {
@@ -79,7 +80,7 @@ impl Call<'_> {
                     principal: caller,
                     call_id,
                 };
-                Ok(record_answer("delete", ops.delete(target).await))
+                Ok(record_answer("delete", ops.delete_skill(target).await))
             }
         }
     }
