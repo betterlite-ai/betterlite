@@ -29,17 +29,18 @@ pub struct PreCallHookPorts<K: PreCallKey> {
     pub retrieval: Arc<dyn RetrievalPipelines<K>>,
 }
 
+// tasks is the server's tracker that shutdown drains, as the request's Extension<TaskTracker> carries it
 #[must_use]
-pub fn pre_call_hook_ports<K>(state: &Arc<ServerState>) -> PreCallHookPorts<K>
+pub fn pre_call_hook_ports<K>(state: &Arc<ServerState>, tasks: &TaskTracker) -> PreCallHookPorts<K>
 where
     K: PreCallKey + Borrow<UserAPIKeyAuth> + 'static,
 {
     let shared = &state.shared;
-    let central = state.virtual_key_auth.central_ports.install(
-        state,
-        || cli_writer_store(state),
-        &TaskTracker::new(),
-    );
+    let central =
+        state
+            .virtual_key_auth
+            .central_ports
+            .install(state, || cli_writer_store(state), tasks);
     let reads = central.map(|ports| {
         let collaborators = &ports.collaborators;
         TagReads {

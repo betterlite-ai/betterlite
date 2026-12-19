@@ -19,6 +19,7 @@ use betterlite_policy::registry::{PolicyRegistry, PolicySource};
 use betterlite_policy::values::{Policy, PolicyAttachment};
 use rstest::rstest;
 use rust_decimal::Decimal;
+use tokio_util::task::TaskTracker;
 
 use self::support::{
     BLOCKED_DETAIL, BlockingGuardrail, NoTenantAlerts, OverBudgetTag, SettledCatalog, SpendAnswer,
@@ -47,7 +48,8 @@ const PLAIN: &str = r#"{"model_name":"plain","litellm_params":{"model":"openai/p
 #[tokio::test]
 async fn fresh_server_ports_pass_data() {
     let state = server_state();
-    let ports = pre_call_hook_ports::<TestKey>(&state);
+    let tasks = TaskTracker::new();
+    let ports = pre_call_hook_ports::<TestKey>(&state, &tasks);
     let caller = key(r#"{"api_key":"key-1"}"#);
     let body = r#"{"model":"g","messages":[{"role":"user","content":"hello"}]}"#;
 
@@ -88,6 +90,8 @@ async fn fresh_server_ports_pass_data() {
     let mut retrieved = data(&retrieval);
     ports.retrieval.attach(&mut retrieved, &caller).await;
     assert_eq!(retrieved, data(&retrieval));
+    tasks.close();
+    tasks.wait().await;
 }
 
 #[tokio::test]
