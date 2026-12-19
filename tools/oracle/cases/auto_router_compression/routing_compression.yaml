@@ -1,0 +1,10 @@
+kind: helper
+name: auto-router-compression-routing-protected-turn
+call:
+  b3546:
+    function: route
+    params: {auto_router_routing_compression: route}
+    active: route
+    content: "[masked] final user instruction"
+env: {}
+compare: {ignore: []}
