@@ -79,8 +79,11 @@ const WEBHOOK: &str = "callback_settings:\n  my_webhook:\n    callback_type: gen
 const DATADOG_ENV: [(&str, &str); 2] = [("DD_API_KEY", "dd-env-key"), ("DD_SITE", "datadoghq.com")];
 const LIMITED: &str = "model_list:\n  - model_name: limited\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: sk-test\n      tpm: 100\n      rpm: 10\n";
 const NO_DB: &str = "No DB Connected. See - https://docs.litellm.ai/docs/proxy/virtual_keys";
+const TEAM_MISSING: &str =
+    "Team doesn't exist in db. Team=team-1. Create team via `/team/new` call.";
 const RESET_AT: &str = "2025-01-02T03:04:05Z";
-const CACHED_KEY: &str = r#"{"token":"hashed-1","budget_reset_at":"2025-01-02T03:04:05Z"}"#;
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const CACHED_KEY: &str = r#"{"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","budget_reset_at":"2025-01-02T03:04:05Z"}"#;
 const CACHED_CUSTOMER: &str = r#"{"user_id":"user-1","blocked":false,"spend":2.5,"litellm_budget_table":{"max_budget":10.0}}"#;
 const CACHED_TEAM: &str =
     r#"{"team_id":"team-1","max_budget":30.0,"budget_reset_at":"2025-01-02T03:04:05Z"}"#;
@@ -193,6 +196,22 @@ impl BudgetLookups for NoDatabase {
     }
 }
 
+// a fresh registry, an empty router slot and no database
+fn unwired_prometheus(lookup: &BTreeMap<String, String>) -> PrometheusPorts {
+    let memory = LocalMemoryOps::new(1024, wall_clock()).unwrap();
+    let settings = DualCacheSettings::from_environment(lookup);
+    PrometheusPorts {
+        registry: Arc::new(CollectorRegistry::default()),
+        router: Arc::new(LiveRouterPorts {
+            views: Arc::new(RouterViews {
+                handle: Arc::new(RouterHandle::new(None)),
+            }),
+            counters: Arc::new(DualCache::new(Arc::new(memory), None, settings)),
+        }),
+        budget: Arc::new(NoDatabase),
+    }
+}
+
 struct Fixture {
     catalog: CallbackLoggers,
     posts: Arc<RecordingPosts>,
@@ -216,18 +235,7 @@ fn fixture(source: &str, environment: &[(&str, &str)]) -> Fixture {
     let shutdown = Arc::new(ShutdownState::new(Arc::new(NoRequests), Duration::ZERO));
     let tasks = TaskTracker::new();
     let clock_seconds = Arc::clone(&seconds);
-    let memory = LocalMemoryOps::new(1024, wall_clock()).unwrap();
-    let settings = DualCacheSettings::from_environment(&lookup);
-    let prometheus = PrometheusPorts {
-        registry: Arc::new(CollectorRegistry::default()),
-        router: Arc::new(LiveRouterPorts {
-            views: Arc::new(RouterViews {
-                handle: Arc::new(RouterHandle::new(None)),
-            }),
-            counters: Arc::new(DualCache::new(Arc::new(memory), None, settings)),
-        }),
-        budget: Arc::new(NoDatabase),
-    };
+    let prometheus = unwired_prometheus(&lookup);
     let ports = CatalogPorts {
         environment: Arc::new(lookup),
         tasks: tasks.clone(),
@@ -513,10 +521,12 @@ async fn budget_lookups_without_a_database() {
     let (config, values) = lifespan("");
     let lookups = SharedBudgetLookups::new(&config, &values);
     assert!(!lookups.database_configured());
-    let key = lookups.key_info("hashed-1", true).await.unwrap_err();
+    let key = lookups.key_info(TOKEN, true).await.unwrap_err();
     assert_eq!(key.message, NO_DB);
-    assert!(lookups.team_info("team-1").await.is_err());
-    assert!(lookups.org_info("org-1", true).await.is_err());
+    let team = lookups.team_info("team-1").await.unwrap_err();
+    assert_eq!(team.message, NO_DB);
+    let org = lookups.org_info("org-1", true).await.unwrap_err();
+    assert_eq!(org.message, NO_DB);
     let budget = lookups.default_customer_budget("budget-1").await;
     assert_eq!(budget.unwrap(), None);
 }
@@ -527,17 +537,17 @@ async fn budget_lookups_read_the_key_and_customer_from_the_cache() {
     values.db = Some(Arc::new(PostgresStore { pool: None }));
     let lookups = SharedBudgetLookups::new(&config, &values);
     assert!(lookups.database_configured());
-    let missing = lookups.key_info("hashed-1", true).await.unwrap_err();
+    let missing = lookups.key_info(TOKEN, true).await.unwrap_err();
     assert_eq!(
         missing.message,
-        "Key doesn't exist in cache + check_cache_only=True. key=hashed-1."
+        "Key doesn't exist in cache + check_cache_only=True. key=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef."
     );
     let cache = &values.auth_cache;
     let options = WriteOptions::default();
     cache
-        .set(Some("hashed-1"), &cache_json(CACHED_KEY), options)
+        .set(Some(TOKEN), &cache_json(CACHED_KEY), options)
         .unwrap();
-    let found = lookups.key_info("hashed-1", true).await.unwrap();
+    let found = lookups.key_info(TOKEN, true).await.unwrap();
     let reset_at: DateTime<Utc> = RESET_AT.parse().unwrap();
     assert_eq!(found.budget_reset_at, Some(reset_at));
     assert_eq!(lookups.cached_customer("user-1").await.unwrap(), None);
@@ -583,10 +593,20 @@ async fn budget_lookups_read_the_user_from_the_cache_and_fail_past_it() {
         user_id_upsert: false,
         check_db_only: true,
     };
-    assert!(lookups.user_info("user-1", from_database).await.is_err());
-    assert!(lookups.team_info("team-1").await.is_err());
-    assert!(lookups.org_info("org-1", false).await.is_err());
-    assert!(lookups.default_customer_budget("budget-1").await.is_err());
+    let user = lookups
+        .user_info("user-1", from_database)
+        .await
+        .unwrap_err();
+    assert!(!user.message.is_empty());
+    let team = lookups.team_info("team-1").await.unwrap_err();
+    assert_eq!(team.message, TEAM_MISSING);
+    let org = lookups.org_info("org-1", false).await.unwrap_err();
+    assert!(!org.message.is_empty());
+    let budget = lookups
+        .default_customer_budget("budget-1")
+        .await
+        .unwrap_err();
+    assert!(!budget.message.is_empty());
 }
 
 #[tokio::test]
