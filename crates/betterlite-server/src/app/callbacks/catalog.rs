@@ -1,4 +1,5 @@
 pub mod generic_api;
+pub mod prometheus;
 pub mod prompt_factory;
 pub mod team;
 mod tests;
@@ -31,10 +32,15 @@ use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 
 use self::generic_api::{GenericLookup, GenericSlot};
+use self::prometheus::lookups::SharedBudgetLookups;
+use self::prometheus::router::LiveRouterPorts;
+use self::prometheus::{PrometheusConfig, PrometheusPorts};
 use crate::health_readiness::shutdown_state::ShutdownState;
 use crate::state::shared::Shared;
 
 pub type CacheClock = Arc<dyn Fn() -> f64 + Send + Sync>;
+
+const INIT_ERROR: &str = "[Non-Blocking Error] Error initializing custom logger";
 
 // one variant per logger type a configured callback name resolves to here
 #[derive(Clone)]
@@ -56,12 +62,14 @@ pub struct CatalogPorts {
     pub newrelic: Arc<dyn NewRelicTransport>,
     pub sleeper: Arc<dyn RetrySleeper>,
     pub clock: CacheClock,
+    pub prometheus: PrometheusPorts,
 }
 
 // LiteLLM's _in_memory_loggers for these names, the two dynamic logger caches and _generic_api_logger_cache
 pub struct CallbackLoggers {
     ports: CatalogPorts,
     batch: BatchSettings,
+    prometheus: PrometheusConfig,
     generic_entries: BTreeMap<String, GenericApiEntry>,
     compatible: CompatibleCallbacks,
     datadog: Mutex<Option<Arc<DatadogLogger>>>,
@@ -94,6 +102,14 @@ impl CallbackLoggers {
                     .duration_since(UNIX_EPOCH)
                     .map_or(0.0_f64, |elapsed| elapsed.as_secs_f64())
             }),
+            prometheus: PrometheusPorts {
+                registry: Arc::clone(&shared.prometheus_registry),
+                router: Arc::new(LiveRouterPorts {
+                    views: Arc::clone(&shared.router_views),
+                    counters: Arc::clone(&shared.cache),
+                }),
+                budget: Arc::new(SharedBudgetLookups::new(config, shared)),
+            },
         };
         Self::with_ports(config, ports)
     }
@@ -118,6 +134,7 @@ impl CallbackLoggers {
         let (datadog_cache, newrelic_cache) = team::team_caches(&ports);
         Self {
             batch,
+            prometheus: PrometheusConfig::new(config),
             generic_entries,
             compatible,
             datadog: Mutex::new(None),
@@ -143,6 +160,7 @@ impl CallbackLoggers {
             return logger.map(ResolvedLogger::GenericApi);
         }
         match name {
+            "prometheus" => prometheus::hooks(self).map(ResolvedLogger::Prometheus),
             "datadog" => team::datadog(self, params).map(ResolvedLogger::Datadog),
             "newrelic" => team::newrelic(self, params).map(ResolvedLogger::NewRelicMetrics),
             "litellm_agent" => {

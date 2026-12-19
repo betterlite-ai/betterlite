@@ -8,7 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::auth_cache::WriteOptions;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::datadog_logging::logger::DatadogLogger;
 use betterlite_logging::datadog_logging::transport::{
     PostRequest as DatadogPost, Transport, TransportFailure, TransportResponse,
@@ -23,29 +28,64 @@ use betterlite_logging::generic_api_logger::generic_logger::{ApiEventType, Gener
 use betterlite_logging::newrelic_metrics::transport::{
     NewRelicPost, NewRelicSendError, NewRelicTransport,
 };
+use betterlite_logging::prometheus::budget_gauges::lists::BudgetTableSnapshot;
+use betterlite_logging::prometheus::budget_lookups::lookups::{
+    BudgetLookupError, BudgetLookups, UserLookupOptions,
+};
+use betterlite_logging::prometheus::budget_lookups::records::{
+    CachedEndUser, KeyRecord, OrgRecord, TeamRecord, UserRecord,
+};
+use betterlite_logging::prometheus::failure::RequestedModelCatalog as _;
+use betterlite_logging::prometheus_rate_limits::RemainingModelGroupUsage as _;
 use betterlite_models::decisions::Json;
 use betterlite_models::prompt_contracts::{
     PromptAsyncCompileRequest, PromptIgnoreFlags, PromptManagementClient,
 };
+use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prompts::litellm_agent_resolver::LitellmAgentResolver;
 use betterlite_prompts::orchestration::prompt_orchestration::{
     ChatCompletionPromptRequest, PromptManagementBackend,
 };
+use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use rstest::rstest;
+use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tokio::task::yield_now;
 use tokio::time::advance;
 use tokio_util::task::TaskTracker;
 
 use super::generic_api::{self, GenericLookup};
+use super::prometheus::PrometheusPorts;
+use super::prometheus::lookups::SharedBudgetLookups;
+use super::prometheus::router::LiveRouterPorts;
 use super::prompt_factory::AgentPrompts;
 use super::{CallbackLoggers, CatalogPorts, ResolvedLogger};
 use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
+use crate::proxy_router::handle::RouterHandle;
+use crate::proxy_router::tests::{
+    TEAM_PUBLIC, install_team_deployments, load_config, router_from_config,
+};
+use crate::router_views::RouterViews;
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
+use crate::state::end_user_identity::wall_clock;
+use crate::state::shared::Shared;
 
 const PAYLOAD: &str = r#"{"id":"chatcmpl-1","trace_id":"trace-1","session_id":"session-1","call_type":"completion","response_cost":0.5,"status":"success","status_fields":{"llm_api_status":"success","guardrail_status":"not_run"},"total_tokens":5,"prompt_tokens":2,"completion_tokens":3,"startTime":1704067200.0,"endTime":1704067201.5,"completionStartTime":1704067200.5,"response_time":1.0,"model_map_information":{},"model":"gpt-4o","api_base":"https://api.openai.com","metadata":{},"saved_cache_cost":0.0,"request_tags":["team-a"],"model_parameters":{},"hidden_params":{},"end_user":"user-1","cache_hit":false,"response":{"id":"chatcmpl-resp","usage":{"total_tokens":5}}}"#;
 const WEBHOOK: &str = "callback_settings:\n  my_webhook:\n    callback_type: generic_api\n    endpoint: https://hook/one\n    headers:\n      Authorization: Bearer sk-hook\n";
 const DATADOG_ENV: [(&str, &str); 2] = [("DD_API_KEY", "dd-env-key"), ("DD_SITE", "datadoghq.com")];
+const LIMITED: &str = "model_list:\n  - model_name: limited\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: sk-test\n      tpm: 100\n      rpm: 10\n";
+const NO_DB: &str = "No DB Connected. See - https://docs.litellm.ai/docs/proxy/virtual_keys";
+const RESET_AT: &str = "2025-01-02T03:04:05Z";
+const CACHED_KEY: &str = r#"{"token":"hashed-1","budget_reset_at":"2025-01-02T03:04:05Z"}"#;
+const CACHED_CUSTOMER: &str = r#"{"user_id":"user-1","blocked":false,"spend":2.5,"litellm_budget_table":{"max_budget":10.0}}"#;
+const CACHED_TEAM: &str =
+    r#"{"team_id":"team-1","max_budget":30.0,"budget_reset_at":"2025-01-02T03:04:05Z"}"#;
+const CACHED_ORG: &str = r#"{"organization_id":"org-1","organization_alias":"Org One","budget_id":"b-1","spend":3.5,"created_by":"admin","updated_by":"admin","litellm_budget_table":{"max_budget":50.0}}"#;
+const CACHED_USER: &str = r#"{"user_id":"user-1","max_budget":20.0,"user_email":"u@example.com","user_alias":"alias","budget_reset_at":"2025-01-02T03:04:05Z"}"#;
 
 #[derive(Default)]
 struct RecordingPosts {
@@ -95,6 +135,64 @@ impl InFlightCounter for NoRequests {
     }
 }
 
+// LiteLLM's prisma_client is None, so nothing past the cache is read
+struct NoDatabase;
+
+fn not_read() -> BudgetLookupError {
+    BudgetLookupError {
+        message: "the fixture reads no database".to_owned(),
+    }
+}
+
+#[async_trait]
+impl BudgetLookups for NoDatabase {
+    fn database_configured(&self) -> bool {
+        false
+    }
+
+    async fn team_info(&self, _team_id: &str) -> Result<TeamRecord, BudgetLookupError> {
+        Err(not_read())
+    }
+
+    async fn org_info(
+        &self,
+        _org_id: &str,
+        _include_budget_table: bool,
+    ) -> Result<Option<OrgRecord>, BudgetLookupError> {
+        Ok(None)
+    }
+
+    async fn key_info(
+        &self,
+        _hashed_token: &str,
+        _check_cache_only: bool,
+    ) -> Result<KeyRecord, BudgetLookupError> {
+        Err(not_read())
+    }
+
+    async fn user_info(
+        &self,
+        _user_id: &str,
+        _options: UserLookupOptions,
+    ) -> Result<Option<UserRecord>, BudgetLookupError> {
+        Ok(None)
+    }
+
+    async fn cached_customer(
+        &self,
+        _end_user_id: &str,
+    ) -> Result<Option<CachedEndUser>, BudgetLookupError> {
+        Ok(None)
+    }
+
+    async fn default_customer_budget(
+        &self,
+        _budget_id: &str,
+    ) -> Result<Option<BudgetTableSnapshot>, BudgetLookupError> {
+        Ok(None)
+    }
+}
+
 struct Fixture {
     catalog: CallbackLoggers,
     posts: Arc<RecordingPosts>,
@@ -118,6 +216,18 @@ fn fixture(source: &str, environment: &[(&str, &str)]) -> Fixture {
     let shutdown = Arc::new(ShutdownState::new(Arc::new(NoRequests), Duration::ZERO));
     let tasks = TaskTracker::new();
     let clock_seconds = Arc::clone(&seconds);
+    let memory = LocalMemoryOps::new(1024, wall_clock()).unwrap();
+    let settings = DualCacheSettings::from_environment(&lookup);
+    let prometheus = PrometheusPorts {
+        registry: Arc::new(CollectorRegistry::default()),
+        router: Arc::new(LiveRouterPorts {
+            views: Arc::new(RouterViews {
+                handle: Arc::new(RouterHandle::new(None)),
+            }),
+            counters: Arc::new(DualCache::new(Arc::new(memory), None, settings)),
+        }),
+        budget: Arc::new(NoDatabase),
+    };
     let ports = CatalogPorts {
         environment: Arc::new(lookup),
         tasks: tasks.clone(),
@@ -127,6 +237,7 @@ fn fixture(source: &str, environment: &[(&str, &str)]) -> Fixture {
         newrelic: Arc::new(AcceptingNewRelic),
         sleeper: Arc::new(SystemSleeper),
         clock: Arc::new(move || f64::from(clock_seconds.load(Ordering::SeqCst))),
+        prometheus,
     };
     Fixture {
         catalog: CallbackLoggers::with_ports(&config, ports),
@@ -318,6 +429,194 @@ async fn litellm_agent_resolves_to_one_resolver() {
         panic!("litellm_agent resolves to the resolver");
     };
     assert!(Arc::ptr_eq(&first, &again));
+}
+
+// the in-memory lifespan values: no database and no router installed yet
+fn lifespan(source: &str) -> (Config, Shared) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .unwrap();
+    let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let values = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    (config, values)
+}
+
+fn cache_json(text: &str) -> Json {
+    serde_json::from_str(text).unwrap()
+}
+
+#[tokio::test]
+async fn prometheus_resolves_to_one_shared_hooks_value() {
+    let fixture = fixture("", &[]);
+    let Some(ResolvedLogger::Prometheus(first)) =
+        fixture.catalog.resolve("prometheus", &BTreeMap::new())
+    else {
+        panic!("prometheus resolves to the hooks");
+    };
+    let Some(ResolvedLogger::Prometheus(again)) =
+        fixture.catalog.resolve("prometheus", &BTreeMap::new())
+    else {
+        panic!("prometheus resolves to the hooks");
+    };
+    assert!(Arc::ptr_eq(&first, &again));
+}
+
+#[tokio::test]
+async fn prometheus_router_ports_read_the_router_installed_after_startup() {
+    let (config, values) = lifespan("");
+    let catalog = CallbackLoggers::new(&config, &values);
+    let ports = &catalog.ports.prometheus.router;
+    assert!(!ports.is_recognized_model("chat"));
+    assert!(!ports.is_team_public_model(TEAM_PUBLIC));
+    assert!(!ports.matches_pattern_route("wild-gpt"));
+    let before = ports.get_remaining_model_group_usage("chat").await.unwrap();
+    assert!(before.is_empty());
+    let handle = &values.router_views.handle;
+    assert!(handle.install(router_from_config(&load_config(), false)));
+    install_team_deployments(&handle.get().unwrap());
+    assert!(ports.is_recognized_model("chat"));
+    assert!(!ports.is_recognized_model("not-a-group"));
+    assert!(ports.is_team_public_model(TEAM_PUBLIC));
+    assert!(!ports.is_team_public_model("chat"));
+    assert!(ports.matches_pattern_route("wild-gpt"));
+    assert!(!ports.matches_pattern_route("plain-gpt"));
+}
+
+#[tokio::test]
+async fn prometheus_router_usage_reports_the_group_limits() {
+    let (config, values) = lifespan(LIMITED);
+    let catalog = CallbackLoggers::new(&config, &values);
+    let ports = &catalog.ports.prometheus.router;
+    let router = router_from_config(&config, false);
+    assert!(values.router_views.handle.install(router));
+    let usage = ports.get_remaining_model_group_usage("limited").await;
+    let expected = BTreeMap::from([
+        ("x-ratelimit-limit-requests".to_owned(), 10_i64),
+        ("x-ratelimit-limit-tokens".to_owned(), 100_i64),
+        ("x-ratelimit-remaining-requests".to_owned(), 10_i64),
+        ("x-ratelimit-remaining-tokens".to_owned(), 100_i64),
+    ]);
+    assert_eq!(usage.unwrap(), expected);
+    let unknown = ports.get_remaining_model_group_usage("missing").await;
+    assert!(unknown.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn budget_lookups_without_a_database() {
+    let (config, values) = lifespan("");
+    let lookups = SharedBudgetLookups::new(&config, &values);
+    assert!(!lookups.database_configured());
+    let key = lookups.key_info("hashed-1", true).await.unwrap_err();
+    assert_eq!(key.message, NO_DB);
+    assert!(lookups.team_info("team-1").await.is_err());
+    assert!(lookups.org_info("org-1", true).await.is_err());
+    let budget = lookups.default_customer_budget("budget-1").await;
+    assert_eq!(budget.unwrap(), None);
+}
+
+#[tokio::test]
+async fn budget_lookups_read_the_key_and_customer_from_the_cache() {
+    let (config, mut values) = lifespan("");
+    values.db = Some(Arc::new(PostgresStore { pool: None }));
+    let lookups = SharedBudgetLookups::new(&config, &values);
+    assert!(lookups.database_configured());
+    let missing = lookups.key_info("hashed-1", true).await.unwrap_err();
+    assert_eq!(
+        missing.message,
+        "Key doesn't exist in cache + check_cache_only=True. key=hashed-1."
+    );
+    let cache = &values.auth_cache;
+    let options = WriteOptions::default();
+    cache
+        .set(Some("hashed-1"), &cache_json(CACHED_KEY), options)
+        .unwrap();
+    let found = lookups.key_info("hashed-1", true).await.unwrap();
+    let reset_at: DateTime<Utc> = RESET_AT.parse().unwrap();
+    assert_eq!(found.budget_reset_at, Some(reset_at));
+    assert_eq!(lookups.cached_customer("user-1").await.unwrap(), None);
+    let customer = cache_json(CACHED_CUSTOMER);
+    cache
+        .set(Some("end_user_id:user-1"), &customer, options)
+        .unwrap();
+    let expected = CachedEndUser {
+        spend: Decimal::new(25, 1),
+        litellm_budget_table: Some(BudgetTableSnapshot {
+            max_budget: Some(Decimal::new(10, 0)),
+            budget_reset_at: None,
+        }),
+    };
+    let cached = lookups.cached_customer("user-1").await;
+    assert_eq!(cached.unwrap(), Some(expected));
+}
+
+#[tokio::test]
+async fn budget_lookups_read_the_user_from_the_cache_and_fail_past_it() {
+    let (config, mut values) = lifespan("");
+    values.db = Some(Arc::new(PostgresStore { pool: None }));
+    let lookups = SharedBudgetLookups::new(&config, &values);
+    let user = cache_json(CACHED_USER);
+    let options = WriteOptions::default();
+    values
+        .auth_cache
+        .set(Some("user-1"), &user, options)
+        .unwrap();
+    let from_cache = UserLookupOptions {
+        user_id_upsert: false,
+        check_db_only: false,
+    };
+    let expected = UserRecord {
+        budget_reset_at: Some(RESET_AT.parse().unwrap()),
+        max_budget: Some(Decimal::new(20, 0)),
+        user_email: Some("u@example.com".to_owned()),
+        user_alias: Some("alias".to_owned()),
+    };
+    let found = lookups.user_info("user-1", from_cache).await;
+    assert_eq!(found.unwrap(), Some(expected));
+    let from_database = UserLookupOptions {
+        user_id_upsert: false,
+        check_db_only: true,
+    };
+    assert!(lookups.user_info("user-1", from_database).await.is_err());
+    assert!(lookups.team_info("team-1").await.is_err());
+    assert!(lookups.org_info("org-1", false).await.is_err());
+    assert!(lookups.default_customer_budget("budget-1").await.is_err());
+}
+
+#[tokio::test]
+async fn budget_lookups_read_the_team_and_org_from_the_cache() {
+    let (config, mut values) = lifespan("");
+    values.db = Some(Arc::new(PostgresStore { pool: None }));
+    let lookups = SharedBudgetLookups::new(&config, &values);
+    let cache = &values.auth_cache;
+    let options = WriteOptions::default();
+    let team = cache_json(CACHED_TEAM);
+    cache.set(Some("team_id:team-1"), &team, options).unwrap();
+    let expected_team = TeamRecord {
+        budget_reset_at: Some(RESET_AT.parse().unwrap()),
+        max_budget: Some(Decimal::new(30, 0)),
+    };
+    assert_eq!(lookups.team_info("team-1").await.unwrap(), expected_team);
+    let org = cache_json(CACHED_ORG);
+    cache
+        .set(Some("org_id:org-1:with_budget"), &org, options)
+        .unwrap();
+    let expected_org = OrgRecord {
+        spend: Some(Decimal::new(35, 1)),
+        organization_alias: Some("Org One".to_owned()),
+        litellm_budget_table: Some(BudgetTableSnapshot {
+            max_budget: Some(Decimal::new(50, 0)),
+            budget_reset_at: None,
+        }),
+    };
+    let found = lookups.org_info("org-1", true).await;
+    assert_eq!(found.unwrap(), Some(expected_org));
 }
 
 #[rstest]

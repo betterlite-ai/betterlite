@@ -13,12 +13,11 @@ use betterlite_logging::newrelic_metrics::clock::system_clock;
 use betterlite_logging::newrelic_metrics::logger::{NewRelicDeps, NewRelicMetricsLogger};
 use betterlite_logging::newrelic_team_handler::newrelic_logger_for_request;
 
-use super::{CallbackLoggers, CatalogPorts, spawn_tracked};
+use super::{CallbackLoggers, CatalogPorts, INIT_ERROR, spawn_tracked};
 
 // the arm tests these three with Python truthiness, so an empty value counts as absent
 const DATADOG_TEAM_KEYS: [&str; 3] = ["dd_api_key", "dd_site", "dd_agent_host"];
 const NEWRELIC_TEAM_KEY: &str = "newrelic_api_key";
-const INIT_ERROR: &str = "[Non-Blocking Error] Error initializing custom logger";
 
 pub(super) type TeamCaches = (
     DynamicLoggerCache<Arc<DatadogLogger>>,
