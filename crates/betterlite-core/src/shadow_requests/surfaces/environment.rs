@@ -80,5 +80,8 @@ impl CompletionBridgeProbe for NoBridge {
 
 // B908's message conversion reads and writes a cache; the shadow call never asks it to store anything
 pub fn empty_cache() -> Result<DualLocalCache, RedactionError> {
-    DualLocalCache::with_clock(Arc::new(|| 0.0_f64))
+    DualLocalCache::with_clock(Arc::new(|| {
+        // A zero clock means any entry stored here never ages out; shadow calls never store tool calls.
+        0.0_f64
+    }))
 }
