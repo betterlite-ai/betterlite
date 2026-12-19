@@ -16,8 +16,8 @@ use betterlite_db::gateway_request_tracking::GatewayRequestClock;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::queues::pod_lock::NoPodLockEventSink;
 use betterlite_db::queues::pod_lock::owner::PodId;
+use betterlite_db::queues::pod_lock::{NoPodLockEventSink, PodLockManager};
 use betterlite_db::redis_spend::events::NoRedisBufferEventSink;
 use betterlite_db::reload_schedule::ReloadSchedule;
 use betterlite_db::spend_flush::monitor::SpendMonitorSettings;
@@ -797,9 +797,13 @@ pub(super) fn runtime(use_redis: bool, disable_spend_logs: Option<bool>) -> Arc<
             lookup: NoPrices,
             zone: TimeZoneDatabase::none(),
         }),
-        pod_id: PodId::try_from(Uuid::new_v4()).unwrap(),
+        leases: Arc::new(PodLockManager::new(
+            None,
+            60,
+            Arc::new(NoPodLockEventSink),
+            PodId::try_from(Uuid::new_v4()).unwrap(),
+        )),
         failures: Arc::new(NoSpendWriterFailureSink),
-        pod_lock_events: Arc::new(NoPodLockEventSink),
         queue_events: Arc::new(NoSpendQueueEventSink),
         redis_events: Arc::new(NoRedisBufferEventSink),
         usage: SpendUsageQueues::default(),

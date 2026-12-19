@@ -5,6 +5,7 @@ use chrono::{DateTime, FixedOffset};
 use rstest::rstest;
 
 use crate::logging_service_events::pipeline::{PipelineConfig, ServicePipeline};
+use crate::logging_service_events::pod_lock::PipelineSlot;
 use crate::logging_service_events::sink::{ServiceEventError, ServiceEventSink};
 use crate::logging_service_events::types::{
     ServiceEvent, ServiceEventMetadata, ServiceLoggerPayload, ServiceType,
@@ -103,5 +104,69 @@ fn assert_event(
             start_time: now,
             end_time: now,
         }
+    );
+}
+
+fn recording_pipeline(now: DateTime<FixedOffset>) -> (Arc<RecordingSink>, Arc<ServicePipeline>) {
+    let sink = Arc::new(RecordingSink::default());
+    let pipeline = ServicePipeline::start(PipelineConfig {
+        settings: WorkerSettings::default(),
+        clock: Arc::new(FixedClock(now)),
+        sink: Arc::<RecordingSink>::clone(&sink),
+        registry: Arc::new(CallbackRegistry::new(8)),
+    })
+    .unwrap();
+    (sink, Arc::new(pipeline))
+}
+
+fn released_event() -> PodLockEvent {
+    PodLockEvent {
+        call_type: PodLockCallType::Released,
+        gauge_labels: "spend:pod-1".to_owned(),
+        gauge_value: 0.0_f64,
+        duration_seconds: 60.0_f64,
+    }
+}
+
+#[tokio::test]
+async fn pipeline_slot_without_a_pipeline_reaches_nothing() {
+    let now = DateTime::parse_from_rfc3339("2026-11-18T12:34:56+01:00").unwrap();
+    let (sink, pipeline) = recording_pipeline(now);
+    let slot = PipelineSlot {
+        pipeline: Arc::default(),
+    };
+    slot.emit(released_event());
+    // the slot keeps nothing, so a pipeline set afterwards never sees the earlier event
+    let Ok(()) = slot.pipeline.set(Arc::clone(&pipeline)) else {
+        panic!("the slot starts empty");
+    };
+    let report = pipeline.stop().await;
+    assert_eq!(report.accepted, 0);
+    assert!(sink.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn pipeline_slot_forwards_a_released_lock_event_once_set() {
+    let now = DateTime::parse_from_rfc3339("2026-11-18T12:34:56+01:00").unwrap();
+    let (sink, pipeline) = recording_pipeline(now);
+    let slot = PipelineSlot {
+        pipeline: Arc::default(),
+    };
+    let Ok(()) = slot.pipeline.set(Arc::clone(&pipeline)) else {
+        panic!("the slot starts empty");
+    };
+    slot.emit(released_event());
+    let report = pipeline.stop().await;
+    assert_eq!(report.accepted, 1);
+    assert_eq!(report.completed, 1);
+    let recorded = sink.0.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].payload.service, ServiceType::PodLockManager);
+    assert_event(
+        &recorded[0],
+        "_emit_released_lock_event",
+        0.0_f64,
+        60.0_f64,
+        now,
     );
 }

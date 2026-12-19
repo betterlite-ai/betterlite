@@ -721,3 +721,12 @@ async fn runtime_attach_flush_keeps_one_parts() {
     let attached = runtime.flush.lock().unwrap().clone().unwrap();
     assert!(Arc::ptr_eq(&attached, &first));
 }
+
+#[tokio::test]
+async fn runtime_keeps_the_given_leases() {
+    let parts = support::parts_with(support::pricing());
+    let given = Arc::clone(&parts.leases);
+    let runtime = SpendRuntime::new(settings(), parts).expect("the runtime");
+    assert!(Arc::ptr_eq(&runtime.leases, &given));
+    assert_eq!(Arc::strong_count(&given), 2);
+}
