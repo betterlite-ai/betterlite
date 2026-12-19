@@ -182,22 +182,6 @@ fn tool_transaction() -> ToolUsageTransaction {
     }
 }
 
-fn model_transaction() -> ModelUsageTransaction {
-    ModelUsageTransaction {
-        key: ModelUsageKey {
-            date: "2026-01-02".to_owned(),
-            model_group: "gpt-4o".to_owned(),
-            model: "gpt-4o".to_owned(),
-            custom_llm_provider: "openai".to_owned(),
-            task_type: "uncategorized".to_owned(),
-        },
-        spend: SpendAmount(Decimal::new(25, 2)),
-        prompt_tokens: 3,
-        completion_tokens: 4,
-        successful: true,
-    }
-}
-
 fn turn_transaction() -> AutoRouterTurnTransaction {
     AutoRouterTurnTransaction {
         api_key: "sk-1".to_owned(),
@@ -223,14 +207,33 @@ fn turn_transaction() -> AutoRouterTurnTransaction {
     }
 }
 
+// One tool, one model and one turn record in the runtime's request usage queues.
+async fn queue_usage(runtime: &SpendRuntime) {
+    let usage = &runtime.usage;
+    usage.tool_usage.push(tool_transaction()).await.unwrap();
+    let key = ModelUsageKey {
+        date: "2026-01-02".to_owned(),
+        model_group: "gpt-4o".to_owned(),
+        model: "gpt-4o".to_owned(),
+        custom_llm_provider: "openai".to_owned(),
+        task_type: "uncategorized".to_owned(),
+    };
+    let model = ModelUsageTransaction {
+        key,
+        spend: SpendAmount(Decimal::new(25, 2)),
+        prompt_tokens: 3,
+        completion_tokens: 4,
+        successful: true,
+    };
+    usage.model_usage.push(model).await.unwrap();
+    usage.turns.push(turn_transaction()).await.unwrap();
+}
+
 #[tokio::test]
 async fn spend_logs_port_writes_the_logs_and_every_stage() {
     let case = Case::attached().await;
     case.enqueue("req-1");
-    let usage = &case.runtime.usage;
-    usage.tool_usage.push(tool_transaction()).await.unwrap();
-    usage.model_usage.push(model_transaction()).await.unwrap();
-    usage.turns.push(turn_transaction()).await.unwrap();
+    queue_usage(&case.runtime).await;
     case.port.run_spend_logs().await.unwrap();
     let database = &case.database;
     assert_eq!(case.logged().await.as_deref(), Some("req-1"));
@@ -313,10 +316,8 @@ async fn spend_logs_port_counts_every_queue() {
     runtime
         .logs
         .enqueue(&[spend_log_row("req-1")], QueuePosition::Tail);
+    queue_usage(&runtime).await;
     let usage = &runtime.usage;
-    usage.tool_usage.push(tool_transaction()).await.unwrap();
-    usage.model_usage.push(model_transaction()).await.unwrap();
-    usage.turns.push(turn_transaction()).await.unwrap();
     let record = decode_baseline_record(BASELINE_RECORD.as_bytes()).unwrap();
     usage.baseline.push(record).await.unwrap();
     usage.funnel.record("job-1", FunnelStage::Shed);

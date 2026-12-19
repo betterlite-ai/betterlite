@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_db::autorouter_drain::{AutoRouterDrain, PostgresTurns};
@@ -11,7 +12,7 @@ use betterlite_db::request_usage::flush::{
     GuardrailStage, ModelUsageDrain, RequestUsageQueues, SpendLogsJob, SpendLogsJobError,
     ToolUsageDrain, queued_spend_transactions,
 };
-use betterlite_db::spend_log_storage::postgres::PostgresSpendLogsWriter;
+use betterlite_db::spend_log_storage::postgres::{PostgresSpendLogsWriter, SpendLogStoreError};
 use betterlite_db::spend_log_storage::rows::parking::recover_parked_spend_logs;
 use betterlite_db::spend_log_storage::rows::writer::{
     DEFAULT_RETRIES as LOG_RETRIES, FlushPolicy, NoExternalSpendWriter, SpendLogFailureSink,
@@ -52,8 +53,8 @@ struct PassWriters {
     shadows: StoreShadowTables,
 }
 
-// The drains the job runs after its log write, over the attached retry recipe.
-struct PassStages<'run> {
+// The stages the job runs over the attached retry recipe, with the baseline store run_pass built.
+struct PassStages<'run, Accounting> {
     logs: SpendLogFlush<
         'run,
         PostgresSpendLogsWriter,
@@ -62,8 +63,10 @@ struct PassStages<'run> {
     >,
     tools: ToolUsageDrain<'run, PostgresToolSpendWriter>,
     models: ModelUsageDrain<'run, PostgresModelUsageWriter>,
-    turns: AutoRouterDrain<'run, PostgresTurns>,
+    accounting: &'run Accounting,
 }
+
+type PassError = SpendLogsJobError<SpendLogStoreError, Infallible>;
 
 // The job bodies and the shutdown take this before the runtime exists, so every call reads Started.spend_runtime's slot.
 pub struct RuntimeSpendLogs {
@@ -88,7 +91,12 @@ impl RuntimeSpendLogs {
             let Some((runtime, flush)) = attached else {
                 return Ok(());
             };
-            run_pass(runtime, &flush, pass).await
+            run_pass(runtime, &flush, pass)
+                .await
+                .map_err(|error| match error {
+                    SpendLogsJobError::Logs(source) => JobBodyError::SpendLogs(source),
+                    SpendLogsJobError::Cancelled => JobBodyError::Cancelled,
+                })
         })
     }
 }
@@ -137,7 +145,7 @@ async fn run_pass(
     runtime: &SpendRuntime,
     flush: &SpendFlushParts,
     pass: SpendLogsPass,
-) -> Result<(), JobBodyError> {
+) -> Result<(), PassError> {
     let writers = PassWriters {
         logs: PostgresSpendLogsWriter {
             store: PostgresStore::clone(&flush.store),
@@ -179,7 +187,7 @@ async fn stage_pass<Accounting>(
     writers: &PassWriters,
     accounting: &Accounting,
     pass: SpendLogsPass,
-) -> Result<(), JobBodyError>
+) -> Result<(), PassError>
 where
     Accounting: BaselineAccounting,
 {
@@ -216,56 +224,55 @@ where
             jitter,
             pause,
         },
-        turns: AutoRouterDrain::new(&writers.turns, jitter, pause),
+        accounting,
     };
-    run_job(runtime, writers, accounting, stages, pass).await
+    stages.run(runtime, writers, pass).await
 }
 
-async fn run_job<Accounting>(
-    runtime: &SpendRuntime,
-    writers: &PassWriters,
-    accounting: &Accounting,
-    stages: PassStages<'_>,
-    pass: SpendLogsPass,
-) -> Result<(), JobBodyError>
+impl<Accounting> PassStages<'_, Accounting>
 where
     Accounting: BaselineAccounting,
 {
-    let PassStages {
-        logs,
-        tools,
-        models,
-        turns,
-    } = stages;
-    // request_spend_log_flush reaches the monitor while one runs, and with none it reaches nothing, so the pass wakes a signal of its own
-    let own_signal = Notify::new();
-    let installed = runtime.logs.flush_signal();
-    // both shutdown paths cancel runtime.shutdown_signal before the drain's passes, and that token would requeue every drained batch
-    let shutdown = CancellationToken::new();
-    let job = SpendLogsJob {
-        queues: request_queues(runtime),
-        guardrails: GuardrailStage {
+    async fn run(
+        self,
+        runtime: &SpendRuntime,
+        writers: &PassWriters,
+        pass: SpendLogsPass,
+    ) -> Result<(), PassError> {
+        let Self {
+            logs,
+            tools,
+            models,
+            accounting,
+        } = self;
+        let guardrails = GuardrailStage {
             pending: &runtime.usage.guardrail_rollups,
             sink: &writers.guardrails,
             limits: runtime.settings.statement_limits,
             pause: logs.pause,
-        },
-        logs,
-        tools,
-        models,
-        turns,
-        accounting,
-        notifier: installed.as_deref().unwrap_or(&own_signal),
-        shadows: &writers.shadows,
-        write_lock: &runtime.write_lock,
-        shutdown: &shutdown,
-    };
-    let outcome = match pass {
-        SpendLogsPass::Guarded => job.update_spend_logs_job().await,
-        SpendLogsPass::Unguarded => job.run_spend_logs_job().await,
-    };
-    outcome.map_err(|error| match error {
-        SpendLogsJobError::Logs(source) => JobBodyError::SpendLogs(source),
-        SpendLogsJobError::Cancelled => JobBodyError::Cancelled,
-    })
+        };
+        let turns = AutoRouterDrain::new(&writers.turns, tools.jitter, tools.pause);
+        // request_spend_log_flush reaches the monitor while one runs, and with none it reaches nothing, so the pass wakes a signal of its own
+        let own_signal = Notify::new();
+        let installed = runtime.logs.flush_signal();
+        // both shutdown paths cancel runtime.shutdown_signal before the drain's passes, and that token would requeue every drained batch
+        let shutdown = CancellationToken::new();
+        let job = SpendLogsJob {
+            queues: request_queues(runtime),
+            logs,
+            guardrails,
+            tools,
+            models,
+            turns,
+            accounting,
+            notifier: installed.as_deref().unwrap_or(&own_signal),
+            shadows: &writers.shadows,
+            write_lock: &runtime.write_lock,
+            shutdown: &shutdown,
+        };
+        match pass {
+            SpendLogsPass::Guarded => job.update_spend_logs_job().await,
+            SpendLogsPass::Unguarded => job.run_spend_logs_job().await,
+        }
+    }
 }

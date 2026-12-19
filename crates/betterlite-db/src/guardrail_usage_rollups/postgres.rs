@@ -42,7 +42,54 @@ impl GuardrailRollupFailure for GuardrailRollupError {
     }
 }
 
+// One statement path for both daily rollups, each arm binding its own key and increments.
+enum DailyUpsert<'row> {
+    Metrics {
+        key: &'row MetricsKey,
+        counts: GuardrailCounts,
+    },
+    Units {
+        key: &'row UsageUnitKey,
+        increment: &'row UsageUnitIncrement,
+    },
+}
+
 impl PostgresGuardrailRollups {
+    async fn upsert(&self, row: DailyUpsert<'_>) -> Result<(), GuardrailRollupError> {
+        match row {
+            DailyUpsert::Metrics { key, counts } => {
+                self.execute(
+                    UPSERT_METRICS_SQL,
+                    &[
+                        &key.guardrail_id,
+                        &key.date,
+                        &counts.requests_evaluated,
+                        &counts.passed_count,
+                        &counts.blocked_count,
+                        &counts.flagged_count,
+                    ],
+                )
+                .await
+            }
+            DailyUpsert::Units { key, increment } => {
+                self.execute(
+                    UPSERT_UNITS_SQL,
+                    &[
+                        &key.guardrail_id,
+                        &key.date,
+                        &key.team_id,
+                        &key.api_key,
+                        &key.usage_unit,
+                        &increment.units,
+                        &increment.cost,
+                        &increment.untracked_units,
+                    ],
+                )
+                .await
+            }
+        }
+    }
+
     async fn execute(
         &self,
         statement: &str,
@@ -89,20 +136,7 @@ impl GuardrailRollupSink for PostgresGuardrailRollups {
         key: &'row MetricsKey,
         counts: GuardrailCounts,
     ) -> RollupFuture<'row, Self::Error> {
-        Box::pin(async move {
-            self.execute(
-                UPSERT_METRICS_SQL,
-                &[
-                    &key.guardrail_id,
-                    &key.date,
-                    &counts.requests_evaluated,
-                    &counts.passed_count,
-                    &counts.blocked_count,
-                    &counts.flagged_count,
-                ],
-            )
-            .await
-        })
+        Box::pin(self.upsert(DailyUpsert::Metrics { key, counts }))
     }
 
     fn upsert_units<'row>(
@@ -110,21 +144,6 @@ impl GuardrailRollupSink for PostgresGuardrailRollups {
         key: &'row UsageUnitKey,
         increment: &'row UsageUnitIncrement,
     ) -> RollupFuture<'row, Self::Error> {
-        Box::pin(async move {
-            self.execute(
-                UPSERT_UNITS_SQL,
-                &[
-                    &key.guardrail_id,
-                    &key.date,
-                    &key.team_id,
-                    &key.api_key,
-                    &key.usage_unit,
-                    &increment.units,
-                    &increment.cost,
-                    &increment.untracked_units,
-                ],
-            )
-            .await
-        })
+        Box::pin(self.upsert(DailyUpsert::Units { key, increment }))
     }
 }
