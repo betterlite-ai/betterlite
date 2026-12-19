@@ -6,7 +6,8 @@ mod tests;
 use std::future::{Ready, ready};
 use std::sync::Arc;
 
-use axum::Router;
+use axum::middleware::from_fn_with_state;
+use axum::{Extension, Router};
 use betterlite_config::loader::startup::process_environment;
 use betterlite_db::database_tls::options::native_connection_options;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -20,6 +21,7 @@ use betterlite_server_spend::user_agent_analytics::store::{
 use deadpool_postgres::{Manager, Pool};
 use secrecy::ExposeSecret as _;
 
+use crate::auth::auth_route_patterns::{self, AuthSettings};
 use crate::cache_activity_routes;
 use crate::cache_activity_routes::store::{CacheActivityStore, DatabaseCacheActivityStore};
 use crate::management::gateway_request_activity;
@@ -27,32 +29,24 @@ use crate::management::gateway_request_activity::GatewayActivityState;
 use crate::management::gateway_request_activity::store::{
     GatewayActivityStore, PostgresActivityStore,
 };
+use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 use crate::state::end_user_identity::{production_cache, user_lookup};
 
-// LiteLLM includes daily_activity_router, then user_agent_analytics_router, then gateway_request_router
 pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
-    let clock = &state.shared.gateway_requests.clock;
-    let database = state.shared.db.as_deref();
-    let analytics = UserAgentAnalyticsState {
-        store: database.map(|store| -> Arc<dyn UserAgentAnalyticsStore> {
-            Arc::new(PostgresAnalyticsStore {
-                store: PostgresStore::clone(store),
-            })
-        }),
-        clock: Arc::clone(clock),
-    };
     let gateway = GatewayActivityState {
-        store: database.map(|store| -> Arc<dyn GatewayActivityStore> {
-            Arc::new(PostgresActivityStore {
-                store: PostgresStore::clone(store),
-            })
-        }),
-        clock: Arc::clone(clock),
+        store: state
+            .shared
+            .db
+            .as_deref()
+            .map(|store| -> Arc<dyn GatewayActivityStore> {
+                Arc::new(PostgresActivityStore {
+                    store: PostgresStore::clone(store),
+                })
+            }),
+        clock: Arc::clone(&state.shared.gateway_requests.clock),
     };
-    daily_activity(router, state)
-        .merge(user_agent_analytics::routes(analytics))
-        .merge(gateway_request_activity::router(gateway))
+    daily_activity(router, state).merge(gateway_request_activity::router(gateway))
 }
 
 fn daily_activity(router: Router, state: &Arc<ServerState>) -> Router {
@@ -80,10 +74,28 @@ fn daily_activity(router: Router, state: &Arc<ServerState>) -> Router {
     router.merge(daily_activity_router::routes(store, &users, cache_activity))
 }
 
-#[cfg_attr(test, mutants::skip)]
-pub fn mount_public(router: Router, _state: &Arc<ServerState>) -> Router {
-    // the area owner adds its public routes
-    router.merge(Router::new())
+pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
+    let analytics = UserAgentAnalyticsState {
+        store: state
+            .shared
+            .db
+            .as_deref()
+            .map(|store| -> Arc<dyn UserAgentAnalyticsStore> {
+                Arc::new(PostgresAnalyticsStore {
+                    store: PostgresStore::clone(store),
+                })
+            }),
+        clock: Arc::clone(&state.shared.gateway_requests.clock),
+    };
+    // LiteLLM's route tables omit the six analytics paths, so they take the shared key check outside the route-match gate
+    let auth = AuthSettings {
+        master_key: state.config.general_settings.master_key.clone(),
+        routes: state.config.sections.auth_route_patterns.clone(),
+    };
+    let guarded = user_agent_analytics::routes(analytics)
+        .route_layer(from_fn_with_state(auth, auth_route_patterns::stage))
+        .layer(Extension(Arc::clone(state)));
+    router.merge(with_request_timeout(guarded))
 }
 
 #[cfg_attr(test, mutants::skip)]

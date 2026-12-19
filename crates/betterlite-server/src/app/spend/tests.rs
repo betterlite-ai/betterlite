@@ -7,13 +7,22 @@ use axum::body::Body;
 use axum::http::header::AUTHORIZATION;
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
-use super::mount;
+use super::{mount, mount_public};
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::routes::router;
 use crate::routes::tests::{empty_config, state_for};
+
+fn master_key_config() -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: sk-master\n")
+    .unwrap()
+}
 
 async fn status_of(application: Router, uri: &str, authorization: Option<&str>) -> StatusCode {
     let mut request = Request::get(uri);
@@ -29,25 +38,36 @@ async fn status_of(application: Router, uri: &str, authorization: Option<&str>) 
 
 #[rstest]
 #[case::cache_activity(CACHE_ACTIVITY_PATH)]
-#[case::distinct("/tag/distinct")]
-#[case::daily_active_users("/tag/dau")]
-#[case::weekly_active_users("/tag/wau")]
-#[case::monthly_active_users("/tag/mau")]
-#[case::summary("/tag/summary?start_date=2024-01-01&end_date=2024-01-02")]
-#[case::per_user("/tag/user-agent/per-user-analytics")]
 #[case::gateway_activity("/gateway/daily/activity")]
 #[tokio::test]
-async fn spend_mount_answers_every_route_get(#[case] uri: &str) {
+async fn spend_mount_answers_its_route_gets(#[case] uri: &str) {
     let mounted = mount(Router::new(), &state_for(&empty_config()));
     let status = status_of(mounted, uri, None).await;
     assert_ne!(status, StatusCode::NOT_FOUND);
     assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
 
+#[rstest]
+#[case::distinct("/tag/distinct")]
+#[case::daily_active_users("/tag/dau")]
+#[case::weekly_active_users("/tag/wau")]
+#[case::monthly_active_users("/tag/mau")]
+#[case::summary("/tag/summary?start_date=2024-01-01&end_date=2024-01-02")]
+#[case::per_user("/tag/user-agent/per-user-analytics")]
 #[tokio::test]
-async fn spend_mount_leaves_other_paths_unrouted() {
-    let mounted = mount(Router::new(), &state_for(&empty_config()));
-    let status = status_of(mounted, "/tag/user", None).await;
+async fn spend_mount_public_guards_every_analytics_get(#[case] uri: &str) {
+    let mounted = mount_public(Router::new(), &state_for(&master_key_config()));
+    let refused = status_of(mounted.clone(), uri, None).await;
+    assert_eq!(refused, StatusCode::UNAUTHORIZED);
+    // without a database every handler answers LiteLLM's db_not_connected 500
+    let answered = status_of(mounted, uri, Some("Bearer sk-master")).await;
+    assert_eq!(answered, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn spend_mount_public_leaves_other_tag_paths_unrouted() {
+    let mounted = mount_public(Router::new(), &state_for(&master_key_config()));
+    let status = status_of(mounted, "/tag/user", Some("Bearer sk-master")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
@@ -61,15 +81,13 @@ async fn spend_mount_leaves_other_paths_unrouted() {
 #[case::gateway_activity("/gateway/daily/activity")]
 #[tokio::test]
 async fn spend_routes_reach_their_handler_behind_auth(#[case] uri: &str) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("general_settings:\n  master_key: sk-master\n")
-    .unwrap();
-    let application = router(state_for(&config), Router::new(), Router::new());
+    let application = router(
+        state_for(&master_key_config()),
+        Router::new(),
+        Router::new(),
+    );
     let refused = status_of(application.clone(), uri, None).await;
     assert_eq!(refused, StatusCode::UNAUTHORIZED);
-    // without a database every handler answers LiteLLM's db_not_connected 500
     let answered = status_of(application, uri, Some("Bearer sk-master")).await;
     assert_eq!(answered, StatusCode::INTERNAL_SERVER_ERROR);
 }
