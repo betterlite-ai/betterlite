@@ -8,7 +8,7 @@ const INTERNAL_PARAMS_PATH: &str = "general_settings.default_internal_user_param
 const DEFAULT_ROLE_PATH: &str = "general_settings.default_internal_user_params.user_role";
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct Raw {
+struct Standalone {
     litellm_settings: Option<LitellmSettings>,
     general_settings: Option<GeneralSettings>,
 }
@@ -37,7 +37,36 @@ pub struct Settings {
     pub scim_admin_group: Option<String>,
     pub default_user_role: Option<ScimUserRole>,
 }
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            scim_upsert_user: true,
+            scim_admin_group: None,
+            default_user_role: None,
+        }
+    }
+}
+
+// The gateway already resolves user defaults through auth_user_lookup under litellm_settings.
+#[derive(Debug, Default, Deserialize)]
+pub struct Raw {
+    #[serde(default)]
+    litellm_settings: LitellmSettings,
+}
+
 impl Section for Raw {
+    type Settings = Settings;
+
+    fn convert<L: EnvironmentLookup>(self, lookup: &L) -> Result<Settings, ConfigError> {
+        Standalone {
+            litellm_settings: Some(self.litellm_settings),
+            general_settings: None,
+        }
+        .convert(lookup)
+    }
+}
+
+impl Section for Standalone {
     type Settings = Settings;
 
     fn convert<L>(self, _lookup: &L) -> Result<Settings, ConfigError>
@@ -58,7 +87,7 @@ pub fn load_scim_role_settings<L>(source: &str, lookup: &L) -> Result<Settings, 
 where
     L: EnvironmentLookup,
 {
-    let (raw, _ignored) = parse_view::<Raw>(source)?;
+    let (raw, _ignored) = parse_view::<Standalone>(source)?;
     Section::convert(raw, lookup)
 }
 // LiteLLM reads the group with litellm_settings.get("scim_admin_group") or None

@@ -1,3 +1,5 @@
+mod tests;
+
 use crate::state::ServerState;
 use axum::Router;
 use std::sync::Arc;

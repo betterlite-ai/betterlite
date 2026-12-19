@@ -487,6 +487,7 @@ use crate::api::vector_context_shaping;
 use crate::api::vector_store_registry;
 use crate::cli_login_flow;
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
+use crate::scim_role_settings;
 use crate::search_settings;
 use crate::sso_status_debug;
 
@@ -663,7 +664,7 @@ sections! {
     response_chat_request, responses_hook_policy, responses_poll_state, responses_id_security, responses_mcp_execute, responses_parameters, responses_ws_auth,
     responses_ws_native, retry_policy, router_compaction, router_core, router_weights,
     routing_budgets, routing_groups, routing_plugins, routing_state, routing_state_store,
-    routing_timeouts, s3_response_cache, sandbox_dispatch, scheduled_job_stagger, secret_manager_bootstrap,
+    routing_timeouts, s3_response_cache, sandbox_dispatch, scheduled_job_stagger, scim_role_settings, secret_manager_bootstrap,
     security_headers, self_hosted_dispatch, semantic_embedding_inputs, semantic_router, sensitive_data_routing, service_callback,
     session_iteration_limits, session_token_codec, settings, speech_call, spend_reseed,
     sso_callback_input, sso_presence, sso_status_debug, static_eligibility, stream_usage_cost, streaming_logging, studio_identity, summary_model_access, tag_matchers, tag_routing,
