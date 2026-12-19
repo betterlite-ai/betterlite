@@ -60,11 +60,13 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
     // The route table omits supported_openai_params, so apply the shared key check outside that table.
-    let auth = AuthSettings {
-        master_key: state.config.general_settings.master_key.clone(),
-        routes: state.config.sections.auth_route_patterns.clone(),
-    };
-    router.merge(utility::mount(state, auth))
+    router.merge(utility::mount(
+        state,
+        AuthSettings {
+            master_key: state.config.general_settings.master_key.clone(),
+            routes: state.config.sections.auth_route_patterns.clone(),
+        },
+    ))
 }
 
 #[cfg_attr(test, mutants::skip)]
