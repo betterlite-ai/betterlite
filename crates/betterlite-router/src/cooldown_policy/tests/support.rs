@@ -19,7 +19,7 @@ use crate::cooldown_policy::service::{
 use crate::cooldown_state::cooldown::CooldownCache;
 use crate::cooldown_state::record::CooldownRecord;
 use crate::cooldown_state::settings::Settings as CacheSettings;
-use crate::cooldown_state::shared::SharedCooldowns;
+use crate::cooldown_state::shared::{CooldownWriteFuture, SharedCooldowns};
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::model_catalog_lookup::alias::AliasMap;
 use crate::model_catalog_lookup::lookup::CatalogLookup;
@@ -56,11 +56,18 @@ impl SharedCooldowns for FakeCooldowns {
         })
     }
 
-    fn write(&self, key: &RouteKey, record: &CooldownRecord, _ttl_seconds: f64) {
-        self.records
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), record.clone());
+    fn write<'store>(
+        &'store self,
+        key: &'store RouteKey,
+        record: &'store CooldownRecord,
+        _ttl_seconds: f64,
+    ) -> CooldownWriteFuture<'store> {
+        Box::pin(async move {
+            self.records
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key.clone(), record.clone());
+        })
     }
 }
 

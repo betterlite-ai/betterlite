@@ -10,6 +10,8 @@ use crate::routing_value_store::RouteKey;
 pub type HealthReadFuture<'store> =
     Pin<Box<dyn Future<Output = Option<HealthSnapshot>> + Send + 'store>>;
 
+pub type CooldownWriteFuture<'store> = Pin<Box<dyn Future<Output = ()> + Send + 'store>>;
+
 // the shared tier cooldown records live in: Redis in production, a fake in the tests and the oracle probe
 pub trait SharedCooldowns: Send + Sync {
     fn batch_read<'store>(
@@ -17,7 +19,12 @@ pub trait SharedCooldowns: Send + Sync {
         keys: &'store [RouteKey],
     ) -> BatchReadFuture<'store, CooldownRecord>;
 
-    fn write(&self, key: &RouteKey, record: &CooldownRecord, ttl_seconds: f64);
+    fn write<'store>(
+        &'store self,
+        key: &'store RouteKey,
+        record: &'store CooldownRecord,
+        ttl_seconds: f64,
+    ) -> CooldownWriteFuture<'store>;
 }
 
 // the shared tier the one health snapshot lives in, with the raw read its merge does before the local fallback

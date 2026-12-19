@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::ready;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -27,7 +28,7 @@ use crate::router_core::pipeline::{
 use crate::router_core::route::{
     ClientAccess, PromptInputs, RouteContext, RoutePolicy, RouteRequest,
 };
-use crate::router_core::services::{Cancelled, RouteServices};
+use crate::router_core::services::{Cancelled, CoolingDeploymentsFuture, RouteServices};
 use crate::router_predicates::params::{ParamSupport, ResolvedProvider};
 use crate::routing_groups::group::RoutingGroup;
 use crate::routing_value_store::{RoutingValueStore, StoreSettings};
@@ -566,6 +567,19 @@ impl RouteServices for Cooldown {
 
     fn cooldown_list(&self) -> Vec<String> {
         self.ids.clone()
+    }
+
+    fn cooling_deployments<'read>(
+        &'read self,
+        model_ids: &'read [String],
+    ) -> CoolingDeploymentsFuture<'read> {
+        let cooling: Vec<String> = self
+            .ids
+            .iter()
+            .filter(|id| model_ids.contains(id))
+            .cloned()
+            .collect();
+        Box::pin(ready(cooling))
     }
 }
 

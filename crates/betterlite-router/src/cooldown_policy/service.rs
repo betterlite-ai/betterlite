@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::cooldown_decisions::decision::{
     CooldownDecision, CooldownRequest, DeploymentFacts, MinuteSamples, decide,
@@ -61,7 +61,7 @@ pub struct CooldownPolicyService<S: DeltaStore + 'static> {
     pub(super) counters: Arc<RouterCounters<S>>,
     pub(super) cooldowns: CooldownCache,
     pub(super) fails: AllowedFailsStore,
-    pub(super) observers: Vec<Arc<dyn CooldownObserver>>,
+    observers: RwLock<Vec<Arc<dyn CooldownObserver>>>,
 }
 
 impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
@@ -78,8 +78,16 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
             counters,
             cooldowns,
             fails,
-            observers,
+            observers: RwLock::new(observers),
         }
+    }
+
+    // B111 attaches its Prometheus logger after the server has built the service
+    pub fn attach_observer(&self, observer: Arc<dyn CooldownObserver>) {
+        self.observers
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(observer);
     }
 
     // Router.deployment_callback_on_failure and _set_cooldown_deployments: the guards, the minute failure and the decision
@@ -139,6 +147,7 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
                 prepared.failure.status.cast_code(),
                 prepared.time_to_cooldown.map(|seconds| seconds.0),
             )
+            .await
             .map_err(|source| CooldownPolicyError::Cooldown {
                 model_id: prepared.deployment_id.clone(),
                 source,
@@ -150,7 +159,12 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
             provider: &prepared.event.provider,
             exception_status: &prepared.event.exception_status,
         };
-        notify(&self.observers, &event);
+        let observers = self
+            .observers
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        notify(&observers, &event);
         Ok(true)
     }
 
@@ -188,6 +202,27 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
             time_to_cooldown: request.time_to_cooldown,
         };
         decide(&second)
+    }
+
+    // _get_cooldown_deployments: the memory tier alone, for a caller that reports without awaiting the shared read
+    pub fn local_cooling_ids(
+        &self,
+        model_ids: &[String],
+    ) -> Result<Vec<String>, CooldownPolicyError> {
+        let results = self.cooldowns.local_records(model_ids)?;
+        let active = self.cooldowns.active_from_results(model_ids, &results)?;
+        Ok(active
+            .into_iter()
+            .map(|cooldown| cooldown.model_id)
+            .collect())
+    }
+
+    // get_min_cooldown: the shortest configured time among the memory entries, else the router's default
+    pub fn local_min_cooldown(&self, model_ids: &[String]) -> Result<f64, CooldownPolicyError> {
+        self.cooldowns
+            .local_records(model_ids)
+            .map_err(CooldownPolicyError::from)
+            .map(|results| self.cooldowns.minimum_cooldown(&results))
     }
 
     // _async_get_cooldown_deployments and _get_cooldown_deployments: the same read reduced to the cooling ids
