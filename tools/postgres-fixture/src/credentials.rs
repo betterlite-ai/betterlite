@@ -38,10 +38,12 @@ pub struct CredentialSeed {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Row {
-    credential_name: String,
-    credential_values: BTreeMap<String, Secret>,
-    #[serde(default)]
-    credential_info: BTreeMap<String, JsonPayload>,
+    #[serde(rename = "credential_name")]
+    name: String,
+    #[serde(rename = "credential_values")]
+    values: BTreeMap<String, Secret>,
+    #[serde(default, rename = "credential_info")]
+    info: BTreeMap<String, JsonPayload>,
 }
 
 #[derive(Debug, Error)]
@@ -70,7 +72,7 @@ pub(crate) async fn seed(client: &Client, credentials: &CredentialSeed) -> Resul
     for (index, row) in credentials.rows.iter().enumerate() {
         let id = format!("credential-{index}");
         let mut values = BTreeMap::new();
-        for (field, secret) in &row.credential_values {
+        for (field, secret) in &row.values {
             let plain = StoredValue::<Infallible>::Text(secret.0.clone());
             let sealed = match cipher.encrypt_value(plain, None)? {
                 StoredValue::Text(text) => text,
@@ -79,9 +81,9 @@ pub(crate) async fn seed(client: &Client, credentials: &CredentialSeed) -> Resul
             values.insert(field, sealed.expose_secret().to_owned());
         }
         let encrypted = serde_json::to_string(&values)?;
-        let info = serde_json::to_string(&row.credential_info)?;
+        let info = serde_json::to_string(&row.info)?;
         client
-            .execute(INSERT, &[&id, &row.credential_name, &encrypted, &info])
+            .execute(INSERT, &[&id, &row.name, &encrypted, &info])
             .await?;
     }
     Ok(())
