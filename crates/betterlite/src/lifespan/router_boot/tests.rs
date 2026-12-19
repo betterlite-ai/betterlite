@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod plugins;
 mod startup;
 pub(crate) mod support;
 
@@ -32,7 +33,7 @@ use self::support::{
 };
 use super::RouterBootError;
 use super::cache;
-use super::plugins;
+use super::plugins::BootPlugins;
 use super::raw;
 use crate::config_boot::test_support::{capture_logs, managed_state, secret_lookup};
 use crate::db_object_sync::search_tools::error::SearchToolsError;
@@ -422,7 +423,8 @@ async fn router_is_installed_after_cache_with_cache_responses_enabled() {
     assert!(cache.runtime.slot.get().is_some());
     assert!(cache.usage_redis.is_none());
     assert!(env.router().is_none());
-    env.run(&mut config, &cache).expect("the router installs");
+    env.run(&mut config, &cache, BootPlugins::default())
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     assert!(router.cache_responses.load(Ordering::Relaxed));
     assert!(router.redis_cache().is_none());
@@ -644,174 +646,6 @@ fn pin_complexity_model_id_keeps_an_existing_id() {
     assert!(env.router().is_some());
 }
 
-#[test]
-fn complexity_plugin_refusal_keeps_the_pinned_raw_model_id() {
-    let env = BootEnv::new(environment(&[]));
-    let mut config = config_from("{}");
-    let router_config = object(vec![
-        ("classifier_type", text("heuristic")),
-        ("plugins", list(vec![text("pkg.Plugin")])),
-    ]);
-    let params = object(vec![
-        ("model", text("openai/gpt-4o")),
-        ("complexity_router_config", router_config),
-    ]);
-    inject_models(&mut config, vec![model("complexity", params)]);
-    let error = run_without_cache(&env, &mut config).expect_err("the plugin is refused");
-    assert!(matches!(
-        &error,
-        RouterBootError::RoutingPluginUnsupported { key }
-            if *key == "complexity_router_config.plugins"
-    ));
-    assert!(env.router().is_none());
-    let mut plugin_config = JsonObject::new();
-    plugin_config.insert(
-        "classifier_type".to_owned(),
-        Json::Text("heuristic".to_owned()),
-    );
-    plugin_config.insert(
-        "plugins".to_owned(),
-        Json::List(vec![Json::Text("pkg.Plugin".to_owned())]),
-    );
-    let mut expected_params = JsonObject::new();
-    expected_params.insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
-    expected_params.insert(
-        "complexity_router_config".to_owned(),
-        Json::Object(plugin_config),
-    );
-    let expected = generate_model_id("complexity", &expected_params);
-    assert_eq!(raw_model_id(&config).as_deref(), Some(expected.as_str()));
-}
-
-#[test]
-fn router_settings_plugins_refuse_startup_naming_key() {
-    let env = BootEnv::new(environment(&[]));
-    let mut config = config_from("{}");
-    let settings = object(vec![("plugins", list(vec![text("pkg.Plugin")]))]);
-    inject(&mut config, "router_settings", settings);
-    let error = run_without_cache(&env, &mut config).expect_err("startup stops");
-    assert!(matches!(
-        &error,
-        RouterBootError::RoutingPluginUnsupported { key }
-            if *key == "router_settings.plugins"
-    ));
-    assert_eq!(
-        error.to_string(),
-        "no routing plugin support is installed for 'router_settings.plugins'"
-    );
-    assert!(env.router().is_none());
-}
-
-#[test]
-fn complexity_router_config_plugins_refuse_startup_naming_key() {
-    let env = BootEnv::new(environment(&[]));
-    let mut config = config_from("{}");
-    let router_config = object(vec![
-        ("classifier_type", text("heuristic")),
-        ("plugins", list(vec![text("pkg.Plugin")])),
-    ]);
-    let params = object(vec![
-        ("model", text("openai/gpt-4o")),
-        ("complexity_router_config", router_config),
-    ]);
-    inject_models(&mut config, vec![model("simple", params)]);
-    let error = run_without_cache(&env, &mut config).expect_err("startup stops");
-    assert!(matches!(
-        &error,
-        RouterBootError::RoutingPluginUnsupported { key }
-            if *key == "complexity_router_config.plugins"
-    ));
-    assert_eq!(
-        error.to_string(),
-        "no routing plugin support is installed for 'complexity_router_config.plugins'"
-    );
-    assert!(env.router().is_none());
-}
-
-#[test]
-fn classifier_plugin_refuses_startup_naming_key() {
-    let env = BootEnv::new(environment(&[]));
-    let mut config = config_from("{}");
-    let router_config = object(vec![("classifier_plugin", text("pkg.Classifier"))]);
-    let params = object(vec![
-        ("model", text("openai/gpt-4o")),
-        ("complexity_router_config", router_config),
-    ]);
-    inject_models(&mut config, vec![model("simple", params)]);
-    let error = run_without_cache(&env, &mut config).expect_err("startup stops");
-    assert!(matches!(
-        &error,
-        RouterBootError::RoutingPluginUnsupported { key }
-            if *key == "complexity_router_config.classifier_plugin"
-    ));
-    assert_eq!(
-        error.to_string(),
-        "no routing plugin support is installed for 'complexity_router_config.classifier_plugin'"
-    );
-    assert!(env.router().is_none());
-}
-
-#[test]
-fn router_plugin_boundary_shapes_are_allowed() {
-    let absent = config_from("{}");
-    plugins::refuse_router_settings(&absent).expect("absent settings pass");
-    let mut non_object = config_from("{}");
-    inject(&mut non_object, "router_settings", text("invalid"));
-    plugins::refuse_router_settings(&non_object).expect("non-object settings pass");
-    let mut empty = config_from("{}");
-    inject(
-        &mut empty,
-        "router_settings",
-        object(vec![("plugins", list(vec![]))]),
-    );
-    plugins::refuse_router_settings(&empty).expect("an empty plugin list passes");
-    let mut null = config_from("{}");
-    inject(
-        &mut null,
-        "router_settings",
-        object(vec![("plugins", ConfigValue::Null)]),
-    );
-    plugins::refuse_router_settings(&null).expect("a null plugin list passes");
-    let mut non_list = config_from("{}");
-    inject(
-        &mut non_list,
-        "router_settings",
-        object(vec![("plugins", text("pkg.Plugin"))]),
-    );
-    plugins::refuse_router_settings(&non_list).expect("a non-list plugins value passes");
-}
-
-#[test]
-fn model_plugin_boundary_shapes_are_allowed() {
-    let absent_params = JsonObject::new();
-    plugins::refuse_model(&absent_params).expect("absent params pass");
-    let text_params = JsonObject::from_iter([(
-        "litellm_params".to_owned(),
-        Json::Text("invalid".to_owned()),
-    )]);
-    plugins::refuse_model(&text_params).expect("non-object params pass");
-    let text_config = JsonObject::from_iter([(
-        "litellm_params".to_owned(),
-        Json::Object(JsonObject::from_iter([(
-            "complexity_router_config".to_owned(),
-            Json::Text("invalid".to_owned()),
-        )])),
-    )]);
-    plugins::refuse_model(&text_config).expect("non-object complexity configs pass");
-    let router_config = Json::Object(JsonObject::from_iter([
-        ("plugins".to_owned(), Json::List(vec![])),
-        ("classifier_plugin".to_owned(), Json::Null),
-    ]));
-    let allowed = JsonObject::from_iter([(
-        "litellm_params".to_owned(),
-        Json::Object(JsonObject::from_iter([(
-            "complexity_router_config".to_owned(),
-            router_config,
-        )])),
-    )]);
-    plugins::refuse_model(&allowed).expect("empty plugins and a null classifier pass");
-}
-
 fn config_with_search_tool() -> Config {
     let source = "search_tools:\n  - search_tool_id: tool-1\n    search_tool_name: web\n    litellm_params:\n      search_provider: tavily\n      api_key: os.environ/TAVILY_KEY\n      api_base: https://search.example\n      timeout: 5\n    search_tool_info:\n      description: web search\n";
     config_with_lookup(source, &[("TAVILY_KEY", "resolved-key")])
@@ -887,7 +721,8 @@ async fn boot_router_attaches_the_response_cache_usage_redis() {
     enable_cache(&mut config, redis_params(port_guard.address.port(), None));
     let env = BootEnv::new(environment(&[]));
     let cache = env.boot(&config).expect("the cache boots");
-    env.run(&mut config, &cache).expect("the router installs");
+    env.run(&mut config, &cache, BootPlugins::default())
+        .expect("the router installs");
     let usage = cache
         .usage_redis
         .as_ref()
@@ -912,7 +747,8 @@ async fn boot_router_attaches_a_startup_usage_redis() {
         .as_ref()
         .expect("the startup usage redis is held");
     assert!(Arc::ptr_eq(usage, &initial));
-    env.run(&mut config, &cache).expect("the router installs");
+    env.run(&mut config, &cache, BootPlugins::default())
+        .expect("the router installs");
     let router = env.router().expect("the router is installed");
     assert!(!router.cache_responses.load(Ordering::Relaxed));
     let attached = router
@@ -931,7 +767,8 @@ async fn existing_router_is_kept_and_still_receives_the_usage_redis() {
     env.router = handle;
     let mut config = config_from("{}");
     let cache = env.boot(&config).expect("the disabled cache boots");
-    env.run(&mut config, &cache).expect("startup finishes");
+    env.run(&mut config, &cache, BootPlugins::default())
+        .expect("startup finishes");
     let after = env.router().expect("the existing router stays");
     assert!(Arc::ptr_eq(&before, &after));
     assert!(!after.cache_responses.load(Ordering::Relaxed));
@@ -956,7 +793,8 @@ async fn existing_router_keeps_its_own_redis_cache() {
     env.router = handle;
     let mut config = config_from("{}");
     let cache = env.boot(&config).expect("the disabled cache boots");
-    env.run(&mut config, &cache).expect("startup finishes");
+    env.run(&mut config, &cache, BootPlugins::default())
+        .expect("startup finishes");
     let router = env.router().expect("the existing router stays");
     let attached = router.redis_cache().expect("the router keeps its redis");
     assert!(Arc::ptr_eq(&attached, &first));
