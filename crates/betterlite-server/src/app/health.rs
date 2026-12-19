@@ -47,7 +47,7 @@ struct ShutdownBody {
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
-    // the area owner fills this startup step
+pub fn start(state: &Arc<ServerState>) -> Ready<()> {
+    state.health.start();
     ready(())
 }

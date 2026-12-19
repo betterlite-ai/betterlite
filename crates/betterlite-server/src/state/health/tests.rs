@@ -1,0 +1,156 @@
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use betterlite_config::loader::ConfigLoader;
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
+use tower::ServiceExt as _;
+use tracing::subscriber::{DefaultGuard, set_default};
+use tracing_subscriber::fmt::{MakeWriter, fmt};
+
+use crate::routes::router;
+use crate::routes::tests::{empty_config, state_for};
+
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl LogBuffer {
+    fn text(&self) -> String {
+        String::from_utf8(
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        )
+        .unwrap()
+    }
+}
+
+impl io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_poisoned| io::Error::other("poisoned"))?
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl MakeWriter<'_> for LogBuffer {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+fn capture_logs() -> (LogBuffer, DefaultGuard) {
+    let buffer = LogBuffer::default();
+    let subscriber = fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(buffer.clone())
+        .finish();
+    (buffer, set_default(subscriber))
+}
+
+#[tokio::test]
+async fn health_and_readiness_routes_are_composed_without_duplicate_paths() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  enable_drain_endpoint: true\n")
+    .unwrap();
+    let application = router(state_for(&config), axum::Router::new(), axum::Router::new());
+    for path in [
+        "/health",
+        "/health/history",
+        "/health/latest",
+        "/health/readiness",
+        "/health/readiness/details",
+        "/health/backlog",
+        "/health/license",
+        "/settings",
+        "/active/callbacks",
+        "/health/drain",
+    ] {
+        let response = application
+            .clone()
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_ne!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn readiness_observes_the_server_shutdown_state() {
+    let state = state_for(&empty_config());
+    let application = router(
+        std::sync::Arc::clone(&state),
+        axum::Router::new(),
+        axum::Router::new(),
+    );
+    let healthy = application
+        .clone()
+        .oneshot(
+            Request::get("/health/readiness")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(healthy.status(), StatusCode::OK);
+    state.shared.shutdown.start_shutdown();
+    let shutting_down = application
+        .oneshot(
+            Request::get("/health/readiness")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(shutting_down.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[test]
+fn start_logs_the_background_health_check_configuration() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  background_health_checks: true\n")
+    .unwrap();
+    let state = state_for(&config);
+    let (logs, _guard) = capture_logs();
+    state.health.start();
+    assert!(
+        logs.text()
+            .contains("background_health_check_config enabled=true")
+    );
+}
+
+#[tokio::test]
+async fn unavailable_health_provider_reports_its_probe_failure() {
+    use betterlite_models::model_registration::JsonObject;
+    use betterlite_server_management::health_cycle::ports::{ProbeRequest, ProviderHealth as _};
+
+    let error = super::UnavailableProvider
+        .check(ProbeRequest {
+            params: JsonObject::new(),
+            mode: None,
+            prompt: String::new(),
+            input: Vec::new(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        "health check provider adapter is unavailable"
+    );
+}
