@@ -1,0 +1,47 @@
+name: ui-agent-discovery-langgraph-assistant-form
+# A single model exposes the ephemeral mock address to the browser flow.
+config: |
+  general_settings:
+    master_key: oracle-master
+    user_url_allowed_hosts: [127.0.0.1]
+  model_list:
+    - model_name: "{{upstream}}"
+      litellm_params: {model: openai/gpt-4o}
+env: {ORACLE_CASE_GROUP: ui-agent-discovery-langgraph}
+upstream:
+  - status: 404
+    headers: {content-type: application/json}
+    body: {detail: missing}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      name: Planner
+      version: "2.0"
+      capabilities: {streaming: false}
+      skills:
+        - id: plan
+          name: Plan tasks
+          description: Organize a project
+          tags: [planning]
+steps:
+  - request:
+      method: GET
+      path: /v1/models
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    captures:
+      - {name: agent, source: {body: {pointer: /data/0/id}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/a2a/discover
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        url: "{{capture:agent:raw}}"
+        discovery_mode: langgraph_platform
+        params: {assistant_id: "plan A+B/&=?"}
+    captures:
+      - {name: echoed, source: {body: {pointer: /url}}}
+      - {name: card_name, source: {body: {pointer: /agent_card/name}}}
+      - {name: skill, source: {body: {pointer: /agent_card/skills/0/id}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [host], ignore: []}

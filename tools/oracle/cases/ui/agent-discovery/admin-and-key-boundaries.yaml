@@ -1,0 +1,50 @@
+name: ui-agent-discovery-admin-and-key-boundaries
+config: |
+  general_settings:
+    master_key: oracle-master
+    user_url_allowed_hosts: [127.0.0.1]
+  model_list:
+    - model_name: "{{upstream}}"
+      litellm_params: {model: openai/gpt-4o}
+env: {ORACLE_CASE_GROUP: ui-agent-discovery-auth}
+database:
+  seed:
+    users: [{user_id: fixture-internal}]
+    keys:
+      - token: sk-fixture-internal
+        user_id: fixture-internal
+        role: internal_user
+        # Reach the handler's role check past the virtual key's route permissions.
+        allowed_routes: [/v1/a2a/discover]
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /v1/models
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    captures:
+      - {name: agent, source: {body: {pointer: /data/0/id}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/a2a/discover
+      headers: {authorization: Bearer sk-fixture-internal, content-type: application/json}
+      body: {url: "{{capture:agent:raw}}"}
+    captures:
+      - {name: forbidden, source: {body: {pointer: /detail}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/a2a/discover
+      headers: {content-type: application/json}
+      body: {url: "{{capture:agent:raw}}"}
+    captures:
+      - {name: missing_key, source: {body: {pointer: /error/type}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own authentication message

@@ -1,0 +1,26 @@
+name: ui-agent-discovery-default-private-url-denied
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: "{{upstream}}"
+      litellm_params: {model: openai/gpt-4o}
+env: {ORACLE_CASE_GROUP: ui-agent-discovery-private}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /v1/models
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    captures:
+      - {name: private_agent, source: {body: {pointer: /data/0/id}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /v1/a2a/discover
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {url: "{{capture:private_agent:raw}}"}
+    captures:
+      - {name: blocked, source: {body: {pointer: /detail}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
