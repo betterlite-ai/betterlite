@@ -3,13 +3,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{Method, Request, StatusCode};
 use axum::response::Response;
 use axum::routing::post;
+use axum::{Json, Router};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::error::class_message;
@@ -20,6 +21,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_response::CompletionResponse;
 use rstest::rstest;
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
@@ -415,6 +417,10 @@ async fn queued_provider(model: &str, path: &str, reply: &'static str, streaming
         path,
         post(move || async move { ([(CONTENT_TYPE, media)], reply) }),
     );
+    queue_against(model, provider, body).await
+}
+
+async fn queue_against(model: &str, provider: Router, body: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut tasks = JoinSet::new();
@@ -440,6 +446,48 @@ async fn queued_provider(model: &str, path: &str, reply: &'static str, streaming
     let response_body = text(response).await;
     tasks.shutdown().await;
     response_body
+}
+
+#[rstest]
+#[case::catalog(
+    "openai/gpt-4o-mini",
+    r#"{"model":"test","priority":0,"user":"caller","messages":[{"role":"user","content":"hi"}]}"#,
+    Some("caller")
+)]
+#[case::empty_user(
+    "openai/gpt-4o-mini",
+    r#"{"model":"test","priority":0,"user":"","allowed_openai_params":[],"messages":[{"role":"user","content":"hi"}]}"#,
+    Some("")
+)]
+#[case::explicit_drop(
+    "openai/gpt-4o-mini",
+    r#"{"model":"test","priority":0,"user":"caller","additional_drop_params":["user"],"messages":[{"role":"user","content":"hi"}]}"#,
+    None
+)]
+#[case::uncatalogued(
+    "openai/custom-model",
+    r#"{"model":"test","priority":0,"user":"caller","messages":[{"role":"user","content":"hi"}]}"#,
+    None
+)]
+#[tokio::test]
+async fn queued_user_follows_deployment_policy(
+    #[case] model: &str,
+    #[case] body: &'static str,
+    #[case] expected: Option<&str>,
+) {
+    let (sender, mut received) = mpsc::channel(1);
+    let provider = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(fields): Json<JsonMap>| {
+            sender.try_send(fields).unwrap();
+            async { ([(CONTENT_TYPE, "application/json")], CHAT_REPLY) }
+        }),
+    );
+    queue_against(model, provider, body).await;
+    let fields = received.try_recv().unwrap();
+    assert_eq!(fields.get("user").and_then(JsonValue::as_str), expected);
+    assert!(!fields.contains_key("allowed_openai_params"));
+    assert!(!fields.contains_key("additional_drop_params"));
 }
 
 #[rstest]

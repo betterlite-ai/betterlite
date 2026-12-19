@@ -8,6 +8,7 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use axum::http::{HeaderMap, Uri};
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules, chat};
@@ -16,8 +17,9 @@ use betterlite_core::operation::chat::{ChatRequest as DispatchRequest, ChatResul
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_openai::chat::deployment::Provider;
 use betterlite_openai::chat::{ChatRequest, RequestError};
-use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_openai::openai_base_config::{CatalogCapabilities, Object as JsonMap};
 use betterlite_router::router_core::headers;
 use uuid::Uuid;
 
@@ -35,6 +37,7 @@ use crate::state::ServerState;
 pub(super) struct ScheduledChat {
     pub(super) state: Arc<ServerState>,
     pub(super) registry: JSONProviderRegistry,
+    pub(super) catalog: CatalogCapabilities,
     pub(super) calls: Result<Arc<ChatCalls>, ChatCallsError>,
 }
 
@@ -81,6 +84,7 @@ impl ScheduledChat {
         let deployment = selection
             .pick(&calls.executor)
             .map_err(|error| self.failure(&error))?;
+        allow_catalog_user(&mut request, &deployment.provider, &self.catalog);
         let provider = &self.state.config.sections.openai_provider;
         let shape = reply::shape(
             deployment,
@@ -132,6 +136,33 @@ impl ScheduledChat {
             body_param: None,
             body_code: None,
         }))
+    }
+}
+
+// The shared executor starts with empty capability sets. Extend its parameter policy
+// for catalog models so explicit additional_drop_params still take precedence.
+fn allow_catalog_user(
+    request: &mut ChatRequest,
+    provider: &Provider,
+    catalog: &CatalogCapabilities,
+) {
+    let Provider::OpenAi { model } = provider else {
+        return;
+    };
+    if !catalog.is_catalog_model(model) {
+        return;
+    }
+    let allowed = request
+        .passthrough
+        .entry("allowed_openai_params".to_owned())
+        .or_default();
+    let user = JsonValue::String("user".to_owned());
+    if allowed.is_null() {
+        *allowed = JsonValue::Array(vec![user]);
+    } else if let JsonValue::Array(names) = allowed
+        && !names.contains(&user)
+    {
+        names.push(user);
     }
 }
 
