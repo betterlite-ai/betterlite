@@ -512,6 +512,32 @@ async fn prometheus_input_sequence_length_label_follows_the_config(
     );
 }
 
+// a deviation: no section reads prometheus_emit_stream_label, so the stream label stays off
+#[tokio::test]
+async fn prometheus_total_requests_metric_has_no_stream_label() {
+    let fixture = fixture("", &[]);
+    assert!(
+        fixture
+            .catalog
+            .resolve("prometheus", &BTreeMap::new())
+            .is_some()
+    );
+    let total = fixture
+        .catalog
+        .ports
+        .prometheus
+        .registry
+        .get("litellm_proxy_total_requests_metric")
+        .expect("the total requests counter is registered");
+    assert!(
+        !total
+            .description
+            .label_names
+            .iter()
+            .any(|label| label == "stream")
+    );
+}
+
 #[tokio::test]
 async fn prometheus_router_ports_read_the_router_installed_after_startup() {
     let (config, values) = lifespan("");
