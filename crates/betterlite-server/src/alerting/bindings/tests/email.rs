@@ -203,14 +203,14 @@ fn quoted_printable(lines: &[String]) -> String {
 // mail-builder picks 7bit, quoted-printable or base64 for the body, so the message is read back as written
 fn decoded_body(lines: &[String]) -> String {
     let data = lines.iter().position(|line| line == "DATA").unwrap();
-    let message = &lines[data + 1..];
+    let message = &lines[data..][1..];
     let end = message.iter().position(|line| line == ".").unwrap();
     let blank = message.iter().position(String::is_empty).unwrap();
     let encoding = message[..blank]
         .iter()
         .find_map(|line| line.strip_prefix("Content-Transfer-Encoding: "))
         .unwrap_or("7bit");
-    let body: Vec<String> = message[blank + 1..end]
+    let body: Vec<String> = message[blank..end][1..]
         .iter()
         .map(|line| {
             line.strip_prefix('.')

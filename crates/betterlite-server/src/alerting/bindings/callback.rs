@@ -1,8 +1,9 @@
 use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
-use betterlite_error::error::details::ApiDetails;
-use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_core::cost::recording::answer_parts::answer_kind;
+use betterlite_core::cost::usage::ResponseKind;
+use betterlite_core::routes::CallType;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
@@ -12,44 +13,16 @@ use betterlite_logging::latency_alerts::helper::{MessagePrivacy, SlowResponseReq
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rust_decimal::prelude::ToPrimitive as _;
+use serde::Deserialize as _;
+use serde::de::value::{Error as NameError, StrDeserializer};
 
+use super::provider_error::provider_error;
 use crate::app::callbacks::alerting::events::{FailedCall, SlackAlertingEvents, SuccessfulCall};
 use crate::state::ServerState;
 
 // health introspection names a callback by its class or bound method, so neither may read "slack"
 pub const METRICS_CALLBACK_NAME: &str = "SlackAlerting";
 pub const LATENCY_CALLBACK_NAME: &str = "response_taking_too_long_callback";
-
-// the call types whose response is a ModelResponse, the only response whose completion tokens LiteLLM reads
-const MODEL_RESPONSE_CALL_TYPES: [&str; 2] = ["completion", "acompletion"];
-
-// isinstance(exception, openai.APIError): ProxyException, BudgetExceededError and the guardrail errors are plain Exceptions
-const PROVIDER_ERROR_CLASSES: [&str; 24] = [
-    "AuthenticationError",
-    "NotFoundError",
-    "BadRequestError",
-    "ImageFetchError",
-    "VectorStoreSearchError",
-    "UnprocessableEntityError",
-    "Timeout",
-    "PermissionDeniedError",
-    "RateLimitError",
-    "ContextWindowExceededError",
-    "RejectedRequestError",
-    "ContentPolicyViolationError",
-    "ServiceUnavailableError",
-    "BadGatewayError",
-    "InternalServerError",
-    "APIError",
-    "APIConnectionError",
-    "APIResponseValidationError",
-    "JSONSchemaValidationError",
-    "UnsupportedParamsError",
-    "InvalidRequestError",
-    "MockException",
-    "LiteLLMUnknownProvider",
-    "MidStreamFallbackError",
-];
 
 // SlackAlerting registered as a logger; the state is weak since the logger lives inside its ProxyLogging
 pub struct AlertMetricsLogger {
@@ -69,32 +42,11 @@ fn slack_alerting_events(state: &ServerState) -> SlackAlertingEvents {
     }
 }
 
+// only a ModelResponse carries the completion tokens LiteLLM divides by; an unknown call type has none
 fn model_response_tokens(payload: &StandardLoggingPayload) -> Option<i64> {
-    MODEL_RESPONSE_CALL_TYPES
-        .contains(&payload.call_type.as_str())
-        .then_some(payload.completion_tokens)
-}
-
-// the failed call as kwargs["exception"]: a provider APIError keeps its status, every other failure counts as no outage
-fn provider_error(payload: &StandardLoggingPayload) -> Option<ErrorClass> {
-    let information = payload.error_information.as_ref()?;
-    let class = information.error_class.as_ref()?.as_deref()?;
-    if !PROVIDER_ERROR_CLASSES.contains(&class) {
-        return None;
-    }
-    let code = information.error_code.as_ref()?.as_deref()?;
-    let status = code.parse::<u16>().ok()?;
-    let context = ErrorContext {
-        message: payload.error_str.clone().unwrap_or_default(),
-        model: Some(payload.model.clone()),
-        provider: payload.custom_llm_provider.clone(),
-        max_retries: None,
-        num_retries: None,
-        body_type: None,
-        body_param: None,
-        body_code: None,
-    };
-    Some(ErrorClass::Api(Box::new(ApiDetails { context, status })))
+    let call_type =
+        CallType::deserialize(StrDeserializer::<NameError>::new(&payload.call_type)).ok()?;
+    matches!(answer_kind(call_type), ResponseKind::Chat).then_some(payload.completion_tokens)
 }
 
 // kwargs["litellm_params"] as the latency helper reads it: the request metadata and the deployment's api_base

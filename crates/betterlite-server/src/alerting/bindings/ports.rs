@@ -30,7 +30,7 @@ use crate::failure_hook::ports::{
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
 
-const LANGFUSE_TRACE_KEY: &str = "🪢 Langfuse Trace";
+const LANGFUSE_TRACE_KEY: &str = "\u{1faa2} Langfuse Trace";
 
 #[derive(Debug, thiserror::Error)]
 pub enum BudgetSendError {

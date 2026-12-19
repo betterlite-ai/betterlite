@@ -28,11 +28,11 @@ pub struct SmtpEmailSender {
 impl EmailSender for SmtpEmailSender {
     async fn send(
         &self,
-        to: Option<&str>,
+        receiver: Option<&str>,
         subject: &str,
         html: &str,
     ) -> Result<(), SendEmailError> {
-        send_email(&self.settings, to, Some(subject), Some(html)).await
+        send_email(&self.settings, receiver, Some(subject), Some(html)).await
     }
 }
 

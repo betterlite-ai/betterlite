@@ -10,6 +10,7 @@ use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_logging::registry::{CallbackRegistry, Registration};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use rstest::rstest;
 
 use super::super::callback::{LATENCY_CALLBACK_NAME, METRICS_CALLBACK_NAME};
 use super::super::install;
@@ -170,17 +171,30 @@ async fn deliver_failures(registry: &CallbackRegistry, class: &str, code: &str) 
     }
 }
 
+// error_code is the body's code when one is set, so a class with a fixed status keeps it whatever the code reads
+#[rstest]
+#[case::proxy_exception_with_a_numeric_code("ProxyException", "500", 0_usize)]
+#[case::internal_server_error_with_a_text_code("InternalServerError", "server_error", 1_usize)]
+#[case::bad_gateway_with_a_text_code("BadGatewayError", "bad_gateway", 1_usize)]
+#[case::api_error_with_a_numeric_code("APIError", "503", 1_usize)]
+#[case::api_error_with_a_text_code("APIError", "server_error", 0_usize)]
+#[case::timeout_without_a_numeric_code("Timeout", "timeout", 1_usize)]
+#[case::mid_stream_fallback_without_a_numeric_code("MidStreamFallbackError", "fallback", 1_usize)]
+#[case::bad_request_below_the_outage_statuses("BadRequestError", "500", 0_usize)]
 #[tokio::test]
-async fn a_provider_failure_counts_toward_an_outage_and_a_proxy_failure_does_not() {
+async fn a_provider_failure_counts_toward_an_outage_and_a_proxy_failure_does_not(
+    #[case] class: &str,
+    #[case] code: &str,
+    #[case] alerts: usize,
+) {
     let (state, registry) = installed("", vec![AlertType::OutageAlerts]);
-    let logging = &state.shared.proxy_logging;
-    deliver_failures(&registry, "ProxyException", "500").await;
-    deliver_failures(&registry, "InternalServerError", "not a status").await;
-    assert!(queued(logging).is_empty());
-    deliver_failures(&registry, "InternalServerError", "500").await;
-    let sent = queued(logging);
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].0, AlertType::OutageAlerts);
+    deliver_failures(&registry, class, code).await;
+    let sent = queued(&state.shared.proxy_logging);
+    assert_eq!(sent.len(), alerts);
+    assert!(
+        sent.iter()
+            .all(|(alert_type, _text)| *alert_type == AlertType::OutageAlerts)
+    );
 }
 
 fn slow_event() -> Arc<LoggerEvent> {

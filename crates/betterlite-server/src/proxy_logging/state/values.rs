@@ -21,11 +21,8 @@ pub fn update_values(
     // failure_handler reads these three, so a change to any of them builds the db failure alerts again
     let updated_failure_alerts =
         alerting.is_some() || alerting_threshold.is_some() || alert_types.is_some();
-    let updated_slack_alerting = alerting.is_some()
-        || alerting_threshold.is_some()
-        || alert_types.is_some()
-        || alert_to_webhook_url.is_some()
-        || alert_type_config.is_some();
+    let updated_slack_alerting =
+        updated_failure_alerts || alert_to_webhook_url.is_some() || alert_type_config.is_some();
     if updated_slack_alerting {
         let alerting_configured = alerting.is_some() || logging.alerting().is_some();
         // LiteLLM schedules before the SlackAlerting update can raise, so a bad args value keeps the task
