@@ -16,6 +16,7 @@ use betterlite_core::api::skills::get_delete::error::{
 };
 use betterlite_core::api::skills::get_delete::hosted::HostedSkillsHandlers;
 use betterlite_core::api::skills::get_delete::service::SkillsService;
+use betterlite_core::api::skills::transport::HttpSkills;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
@@ -35,7 +36,6 @@ use crate::completion::setup::outbound_client;
 use crate::skill_calls::convert;
 use crate::skill_calls::error::{SessionError, SkillFailure, no_database_failure};
 use crate::skill_calls::hosted::NoDatabaseSkills;
-use crate::skill_calls::transport::HttpSkills;
 
 mod create;
 mod list;
@@ -127,21 +127,13 @@ impl SkillCore {
         let credentials = CredentialSettings::resolve_environment(&environment)?;
         let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
         Ok(Self {
-            http: HttpSkills {
-                client: client.clone(),
-            },
+            http: HttpSkills::new(client.clone()),
             client,
             hosted: HostedSkillsHandlers {
                 create: Box::new(|| Arc::new(NoDatabaseSkills)),
                 cached: Mutex::new(None),
             },
-            anthropic: AnthropicSettings {
-                api_key: credentials.api_key,
-                auth_token: credentials.auth_token,
-                api_base: credentials.api_base,
-                use_bearer_for_custom_base: credentials.use_bearer_for_custom_base,
-                anthropic_version: AnthropicSettings::default().anthropic_version,
-            },
+            anthropic: AnthropicSettings::from(&credentials),
             core: CoreSettings {
                 request_timeout_seconds: timeout.seconds,
                 request_timeout_explicit: timeout.explicitly_set,

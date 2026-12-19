@@ -2,10 +2,12 @@ use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, FixedOffset};
+use futures_util::FutureExt as _;
 
 use super::handler::SuccessHandler;
 use super::payload_state::set_standard_logging_object;
 use super::recognized::is_recognized_call_type;
+use super::response_cost::{apply_async, seed_missing_cost};
 use super::types::{SuccessRequest, SuccessResult};
 use crate::callback_logger::event::GuardrailRequestSnapshot;
 use crate::fields::payload::StandardLoggingPayload;
@@ -21,6 +23,36 @@ pub struct Prepared {
 
 // LiteLLM's _success_handler_helper_fn: timing, the call-detail markers and the standard payload
 pub(super) fn prepare(
+    handler: &SuccessHandler<'_>,
+    state: &mut LoggingState,
+    request: &SuccessRequest,
+) -> Option<Prepared> {
+    let prepared = collect(handler, state, request)?;
+    let pending = prepare_step(handler, state, request, &prepared)
+        .now_or_never()
+        .is_none();
+    if pending {
+        seed_missing_cost(state);
+        build_payload(handler, state, &prepared);
+    }
+    Some(prepared)
+}
+
+pub(super) async fn prepare_step(
+    handler: &SuccessHandler<'_>,
+    state: &mut LoggingState,
+    request: &SuccessRequest,
+    prepared: &Prepared,
+) {
+    if takes_step(state, request, &prepared.result) {
+        apply_async(handler, state, &prepared.result).await;
+        build_payload(handler, state, prepared);
+    } else {
+        store_without_step(state, request);
+    }
+}
+
+pub(super) fn collect(
     handler: &SuccessHandler<'_>,
     state: &mut LoggingState,
     request: &SuccessRequest,
@@ -48,35 +80,32 @@ pub(super) fn prepare(
             tracing::warn!("[Non-Blocking] LiteLLM.Success_Call Error: {error}");
         })
         .ok()?;
-    let prepared = Prepared {
+    Some(Prepared {
         start_time,
         end_time,
         result,
         guardrail_snapshot: request.guardrail_snapshot.clone(),
-    };
-    prepare_payload(handler, state, request, &prepared);
-    Some(prepared)
+    })
 }
 
-fn prepare_payload(
-    handler: &SuccessHandler<'_>,
-    state: &mut LoggingState,
-    request: &SuccessRequest,
-    prepared: &Prepared,
-) {
-    let result = &prepared.result;
-    if request.standard_logging_object.is_none()
+fn takes_step(state: &LoggingState, request: &SuccessRequest, result: &SuccessResult) -> bool {
+    request.standard_logging_object.is_none()
         && state.stream != Some(true)
         && recognizes_service_call(state, result)
-    {
-        let payload = handler.payload_builder.build(
-            state,
-            result.response(),
-            prepared.start_time,
-            prepared.end_time,
-        );
-        store_payload(state, payload.as_ref());
-    } else if let Some(payload) = request.standard_logging_object.as_ref() {
+}
+
+fn build_payload(handler: &SuccessHandler<'_>, state: &mut LoggingState, prepared: &Prepared) {
+    let payload = handler.payload_builder.build(
+        state,
+        prepared.result.response(),
+        prepared.start_time,
+        prepared.end_time,
+    );
+    store_payload(state, payload.as_ref());
+}
+
+fn store_without_step(state: &mut LoggingState, request: &SuccessRequest) {
+    if let Some(payload) = request.standard_logging_object.as_ref() {
         store_payload(state, Some(payload));
     } else {
         state

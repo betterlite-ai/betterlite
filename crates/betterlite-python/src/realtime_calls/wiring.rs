@@ -154,6 +154,7 @@ pub(crate) fn lifecycle(
         emitter: Arc::new(StdoutEmitter {
             settings: EmitSettings::default(),
         }),
+        cost: None,
     })))
 }
 
