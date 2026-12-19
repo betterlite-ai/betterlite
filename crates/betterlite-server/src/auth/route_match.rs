@@ -101,6 +101,14 @@ const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
     "/scim/v2/ServiceProviderConfig",
 ];
 
+// B1641's directory reads; the other SCIM methods share these two resource paths
+const SCIM_DIRECTORY_ROUTES: [&str; 4] = [
+    "/scim/v2/Users",
+    "/scim/v2/Users/{user_id}",
+    "/scim/v2/Groups",
+    "/scim/v2/Groups/{group_id}",
+];
+
 // B1208's members/me is self-managed in LiteLLM, so no admitted table carries it
 const MEMBER_SELF_ROUTE_PATTERNS: [&str; 1] = ["/team/{team_id}/members/me"];
 
@@ -163,6 +171,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || TAG_ROUTE_PATHS.contains(&route)
         || check_route_access(route, &TOOL_ROUTE_PATTERNS)
         || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
+        || check_route_access(route, &SCIM_DIRECTORY_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == DEBUG_REPORT_PATH
