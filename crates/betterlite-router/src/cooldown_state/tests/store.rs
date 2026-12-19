@@ -115,6 +115,27 @@ async fn store_absent_cache_keeps_cooling_in_memory_without_warning() {
 }
 
 #[tokio::test]
+async fn store_local_expiries_answer_the_memory_entry_deadlines() {
+    let clock = TestClock::new();
+    let shared = Arc::new(StoreCooldowns { store: None });
+    let shared_cooldowns: Arc<dyn SharedCooldowns> = Arc::clone(&shared);
+    let cache = CooldownCache::new(&settings(), shared_cooldowns, clock.handle());
+    clock.set(0.0);
+    cache.add("a", "boom", 429, Some(5.0_f64)).await.unwrap();
+    assert_eq!(
+        cache.local_expiries(&ids(&["a"])).unwrap(),
+        vec![Some(5.0_f64)]
+    );
+    clock.set(5.0);
+    assert_eq!(
+        cache.local_expiries(&ids(&["a"])).unwrap(),
+        vec![Some(5.0_f64)]
+    );
+    clock.set(5.1);
+    assert_eq!(cache.local_expiries(&ids(&["a"])).unwrap(), vec![None]);
+}
+
+#[tokio::test]
 async fn store_cooldown_added_by_one_cache_is_seen_by_another_after_the_read_interval() {
     let redis = FakeRedis::start().await;
     let shared_store = store(&redis, 5);
