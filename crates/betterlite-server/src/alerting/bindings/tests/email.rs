@@ -143,7 +143,7 @@ fn mail_state(
     state
 }
 
-fn key_created_event() -> WebhookEvent {
+pub(super) fn key_created_event() -> WebhookEvent {
     WebhookEvent {
         event: WebhookEventType::KeyCreated,
         event_message: "key_created".to_owned(),
