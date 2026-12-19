@@ -38,7 +38,9 @@ use tokio_rustls::rustls::crypto::aws_lc_rs;
 use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio_util::task::TaskTracker;
 
-use super::super::engines::{FocusEngines, MavvrikEngineError, MavvrikEngines, into_mavvrik};
+use super::super::engines::{
+    EngineParts, FocusEngines, MavvrikEngineError, MavvrikEngines, into_mavvrik,
+};
 use super::support::{Case, FixedClock, environment_from};
 
 const USAGE_INSERT: &str = r#"INSERT INTO "LiteLLM_DailyUserSpend"
@@ -454,12 +456,14 @@ async fn finops_focus_engine_exports_to_s3() {
     let env = s3_environment(address);
     let client = plain_client();
     let aws = aws_chain(&env, &client);
-    let engines = FocusEngines::new(
-        Arc::new(env),
-        Arc::new(client),
-        Arc::new(aws),
-        Arc::clone(&case.store),
-    );
+    let engines = FocusEngines {
+        parts: EngineParts {
+            environment: Arc::new(env),
+            client: Arc::new(client),
+            aws: Arc::new(aws),
+            store: Arc::clone(&case.store),
+        },
+    };
     let engine = engines
         .create(export_settings("s3", "parquet", "focus-exports"))
         .unwrap();
@@ -479,7 +483,14 @@ fn finops_focus_engine_refuses_an_unknown_provider() {
     let client = plain_client();
     let aws = aws_chain(&env, &client);
     let store = Arc::new(PostgresStore { pool: None });
-    let engines = FocusEngines::new(Arc::new(env), Arc::new(client), Arc::new(aws), store);
+    let engines = FocusEngines {
+        parts: EngineParts {
+            environment: Arc::new(env),
+            client: Arc::new(client),
+            aws: Arc::new(aws),
+            store,
+        },
+    };
     let error = engines
         .create(export_settings("unknown", "parquet", "focus-exports"))
         .err()
@@ -513,12 +524,14 @@ async fn finops_mavvrik_engine_reads_the_marker_and_delivers() {
         ("storage.googleapis.com", address),
     ]);
     let aws = aws_chain(&env, &client);
-    let engines = MavvrikEngines::from(FocusEngines::new(
-        Arc::new(env.clone()),
-        Arc::new(client),
-        Arc::new(aws),
-        Arc::clone(&case.store),
-    ));
+    let engines = MavvrikEngines::from(FocusEngines {
+        parts: EngineParts {
+            environment: Arc::new(env.clone()),
+            client: Arc::new(client),
+            aws: Arc::new(aws),
+            store: Arc::clone(&case.store),
+        },
+    });
     run_mavvrik_job(&env, engines).await;
     let requests = capture_requests(&mut server).await;
     assert_mavvrik_protocol(&requests, marker_epoch);
@@ -531,7 +544,14 @@ fn finops_mavvrik_destination_check_rejects_other_providers() {
     let client = plain_client();
     let aws = aws_chain(&env, &client);
     let store = Arc::new(PostgresStore { pool: None });
-    let engines = FocusEngines::new(Arc::new(env), Arc::new(client), Arc::new(aws), store);
+    let engines = FocusEngines {
+        parts: EngineParts {
+            environment: Arc::new(env),
+            client: Arc::new(client),
+            aws: Arc::new(aws),
+            store,
+        },
+    };
     assert_eq!(
         rejected_provider(&engines, "s3"),
         "the FOCUS destination factory returned the s3 destination instead of Mavvrik"
@@ -559,12 +579,14 @@ fn finops_mavvrik_engine_requires_mavvrik_settings() {
     let env = environment_from(&[]);
     let client = plain_client();
     let aws = aws_chain(&env, &client);
-    let engines = MavvrikEngines::from(FocusEngines::new(
-        Arc::new(env),
-        Arc::new(client),
-        Arc::new(aws),
-        Arc::new(PostgresStore { pool: None }),
-    ));
+    let engines = MavvrikEngines::from(FocusEngines {
+        parts: EngineParts {
+            environment: Arc::new(env),
+            client: Arc::new(client),
+            aws: Arc::new(aws),
+            store: Arc::new(PostgresStore { pool: None }),
+        },
+    });
     let error = engines
         .create(export_settings("s3", "csv", "mavvrik_focus_exports"))
         .err()
@@ -584,12 +606,14 @@ async fn finops_mavvrik_engine_payload_and_filename() {
     let env = mavvrik_environment();
     let client = plain_client();
     let aws = aws_chain(&env, &client);
-    let engines = MavvrikEngines::from(FocusEngines::new(
-        Arc::new(env),
-        Arc::new(client),
-        Arc::new(aws),
-        Arc::new(PostgresStore { pool: None }),
-    ));
+    let engines = MavvrikEngines::from(FocusEngines {
+        parts: EngineParts {
+            environment: Arc::new(env),
+            client: Arc::new(client),
+            aws: Arc::new(aws),
+            store: Arc::new(PostgresStore { pool: None }),
+        },
+    });
     let engine = engines
         .create(export_settings("mavvrik", "csv", "mavvrik_focus_exports"))
         .ok()

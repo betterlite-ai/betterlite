@@ -11,12 +11,12 @@ use betterlite_logging::finops::focus::destinations::factory::error::FactoryErro
 use betterlite_logging::finops::focus::destinations::factory::{
     DestinationProvider as _, FocusDestinationFactory,
 };
-use betterlite_logging::finops::focus::engine::filename::FilenameError;
+use betterlite_logging::finops::focus::engine::filename::{self, FilenameError};
 use betterlite_logging::finops::focus::engine::source::{
     PostgresUsageSource, UsageSource as _, UsageSourceError,
 };
 use betterlite_logging::finops::focus::engine::{
-    ExportError, ExportSettings, FocusExportEngine, build_filename, build_payload,
+    ExportError, ExportSettings, FocusExportEngine, build_payload,
 };
 use betterlite_logging::finops::metering::clock::SystemClock as MeteringSystemClock;
 use betterlite_logging::finops::vantage::sender::{DEFAULT_UPLOAD_TIMEOUT, HttpCsvSender};
@@ -51,11 +51,11 @@ pub type ProductionError =
     ExportError<<ProductionDestination as FocusDestination>::Error, UsageSourceError>;
 
 #[derive(Clone)]
-pub(super) struct EngineParts {
-    environment: Arc<BTreeMap<String, String>>,
-    client: Arc<ProxiedClient>,
-    aws: Arc<AwsCredentialChain>,
-    store: Arc<PostgresStore>,
+pub struct EngineParts {
+    pub environment: Arc<BTreeMap<String, String>>,
+    pub client: Arc<ProxiedClient>,
+    pub aws: Arc<AwsCredentialChain>,
+    pub store: Arc<PostgresStore>,
 }
 
 impl EngineParts {
@@ -100,26 +100,7 @@ impl EngineParts {
 
 #[derive(Clone)]
 pub struct FocusEngines {
-    pub(super) parts: EngineParts,
-}
-
-impl FocusEngines {
-    #[must_use]
-    pub const fn new(
-        environment: Arc<BTreeMap<String, String>>,
-        client: Arc<ProxiedClient>,
-        aws: Arc<AwsCredentialChain>,
-        store: Arc<PostgresStore>,
-    ) -> Self {
-        Self {
-            parts: EngineParts {
-                environment,
-                client,
-                aws,
-                store,
-            },
-        }
-    }
+    pub parts: EngineParts,
 }
 
 impl FocusEngineFactory for FocusEngines {
@@ -167,17 +148,6 @@ pub struct MavvrikEngine {
     transform: fn(&[UsageRow]) -> Result<FocusTable, TransformError>,
 }
 
-impl MavvrikEngine {
-    fn new(destination: FocusMavvrikDestination<HttpTransport>, store: PostgresStore) -> Self {
-        Self {
-            format: FocusFormat::Csv,
-            destination,
-            source: PostgresUsageSource { store },
-            transform,
-        }
-    }
-}
-
 impl MavvrikExporter for MavvrikEngine {
     type Error = MavvrikEngineError;
 
@@ -209,7 +179,7 @@ impl MavvrikExporter for MavvrikEngine {
     }
 
     fn filename(&self, window: &FocusTimeWindow) -> Result<String, MavvrikEngineError> {
-        build_filename(self.format, window).map_err(MavvrikEngineError::Filename)
+        filename::build(window, self.format.extension()).map_err(MavvrikEngineError::Filename)
     }
 
     async fn deliver(
@@ -245,10 +215,14 @@ impl MavvrikEngineFactory for MavvrikEngines {
             .create("mavvrik", &settings.prefix, &settings.destination_config)
             .map_err(MavvrikEngineError::Destination)?;
         let destination = into_mavvrik(created)?;
-        Ok(MavvrikEngine::new(
+        Ok(MavvrikEngine {
+            format: FocusFormat::Csv,
             destination,
-            self.parts.store.as_ref().clone(),
-        ))
+            source: PostgresUsageSource {
+                store: self.parts.store.as_ref().clone(),
+            },
+            transform,
+        })
     }
 }
 

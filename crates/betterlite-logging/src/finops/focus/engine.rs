@@ -168,21 +168,11 @@ where
             tracing::debug!("Focus export: serializer returned empty payload");
             return Ok(());
         }
-        let name = build_filename(self.format, window)?;
+        let name = filename::build(window, self.format.extension())?;
         self.destination
             .deliver(payload, window, &name)
             .await
             .map_err(ExportError::Delivery)
-    }
-}
-
-pub fn build_filename(
-    format: FocusFormat,
-    window: &FocusTimeWindow,
-) -> Result<String, FilenameError> {
-    match format {
-        FocusFormat::Csv => filename::build(window, FocusFormat::Csv.extension()),
-        FocusFormat::Parquet => filename::build(window, FocusFormat::Parquet.extension()),
     }
 }
 
