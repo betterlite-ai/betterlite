@@ -1,5 +1,3 @@
-// Axum requires a nonempty wildcard and selects a static lookup prefix before it checks
-// the method. These adapters cover the :path matches that selection leaves out.
 use std::future::{Future, ready};
 
 use axum::Json;
@@ -21,6 +19,7 @@ use crate::credentials::merge::{CredentialUpdate, update_db_credential};
 use crate::credentials::request::{MAX_CREDENTIAL_BODY_BYTES, decode_credential_request};
 use crate::credentials::state::CredentialState;
 
+// Axum selects a lookup prefix before checking the method, so writes need the full name from the URI.
 pub(super) struct Name(String);
 
 impl FromRequestParts<CredentialState> for Name {
@@ -47,6 +46,7 @@ pub(super) struct WriteReply {
     message: &'static str,
 }
 
+// FastAPI accepts an empty name where Axum's wildcard requires at least one character.
 pub(super) async fn empty_lookup(
     State(state): State<CredentialState>,
 ) -> Result<Json<CredentialItemFields>, CredentialError> {

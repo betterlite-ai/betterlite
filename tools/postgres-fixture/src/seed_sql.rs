@@ -72,6 +72,9 @@ pub(crate) async fn seed_database(client: &Client, seed: &FixtureSeed) -> Result
     seed_keys(client, seed).await?;
     seed_jwt_mappings(client, seed).await?;
     seed_pinned_columns(client, seed).await?;
+    if let Some(rows) = &seed.credentials {
+        credentials::seed(client, rows).await?;
+    }
     seed_extensions(client, seed).await?;
     // the organizations the memberships name come from the finops seed, which runs above
     seed_organization_memberships(client, seed).await
@@ -168,25 +171,17 @@ async fn seed_extensions(client: &Client, seed: &FixtureSeed) -> Result<(), Fixt
     if let Some(scim_seed) = &seed.scim {
         scim::seed(client, scim_seed).await?;
     }
-    seed_resources(client, seed).await?;
+    if let Some(discovery) = &seed.discovery_skills {
+        discovery_skills::seed(client, discovery).await?;
+    }
+    if let Some(search) = &seed.search_tools {
+        search_tools::seed(client, search).await?;
+    }
     if let Some(dashboard_seed) = &seed.dashboard {
         dashboard::seed(client, dashboard_seed, seed).await?;
     }
     if let Some(governance) = &seed.dashboard_governance {
         dashboard_governance::seed(client, governance, seed).await?;
-    }
-    Ok(())
-}
-
-async fn seed_resources(client: &Client, seed: &FixtureSeed) -> Result<(), FixtureError> {
-    if let Some(discovery) = &seed.discovery_skills {
-        discovery_skills::seed(client, discovery).await?;
-    }
-    if let Some(rows) = &seed.credentials {
-        credentials::seed(client, rows).await?;
-    }
-    if let Some(search) = &seed.search_tools {
-        search_tools::seed(client, search).await?;
     }
     Ok(())
 }
