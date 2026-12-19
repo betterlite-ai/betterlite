@@ -18,4 +18,7 @@ deviations:
   - what: An authorized GET /metrics serves the scrape directly. Starlette redirects the bare mount to /metrics/ first.
     why: B3886 uses axum nest_service, which accepts both spellings. The scrape oracle requests /metrics/ to compare the actual payload.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/prometheus.py#L4591
-kept_bugs: []
+kept_bugs:
+  - what: Metrics authentication defaults a missing api-key to an empty string. With a master key configured, x-api-key, x-goog-api-key and ocp-apim-subscription-key alone therefore get a 401 by default.
+    why: The credential selector accepts the first provider header even when empty. Deployments can rely on the metrics endpoint rejecting these alternative headers. An explicitly configured key header still takes precedence.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/middleware/prometheus_auth_middleware.py#L65-L75

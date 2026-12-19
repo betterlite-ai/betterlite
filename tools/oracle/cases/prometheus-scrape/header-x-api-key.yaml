@@ -23,8 +23,8 @@ scenario:
             accept-encoding: "identity"
           body: null
         compare:
-          headers: [content-type, content-encoding, transfer-encoding]
-          headers_present: [transfer-encoding]
+          headers: [content-type, content-encoding, transfer-encoding, content-length]
+          headers_present: [content-length]
           upstream_headers: []
           ignore: []
     - http:
@@ -36,8 +36,8 @@ scenario:
             accept-encoding: "identity"
           body: null
         compare:
-          headers: [content-type, content-encoding, transfer-encoding]
-          headers_present: [transfer-encoding]
+          headers: [content-type, content-encoding, transfer-encoding, content-length]
+          headers_present: [content-length]
           upstream_headers: []
           ignore: []
     - http:
@@ -49,8 +49,8 @@ scenario:
             accept-encoding: "identity"
           body: null
         compare:
-          headers: [content-type, content-encoding, transfer-encoding]
-          headers_present: [transfer-encoding]
+          headers: [content-type, content-encoding, transfer-encoding, content-length]
+          headers_present: [content-length]
           upstream_headers: []
           ignore: []
     - http:

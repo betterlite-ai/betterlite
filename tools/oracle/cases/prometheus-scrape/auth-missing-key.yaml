@@ -17,4 +17,4 @@ compare:
   headers: [content-type, content-encoding, transfer-encoding]
   headers_present: []
   upstream_headers: []
-  ignore: [{pointer: "", why: The entire JSON string is the authentication error message}]
+  ignore: []

@@ -525,7 +525,7 @@ async fn layers_metrics_auth(#[case] path: &str) {
             .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
     );
     let message = serde_json::from_str::<String>(&text(denied).await).unwrap();
-    assert!(message.contains("No api key passed in."));
+    assert!(message.contains("Malformed API Key passed in. Ensure Key has `Bearer ` prefix."));
     assert!(message.contains("require_auth_for_metrics_endpoint: false"));
     let wrong = send(
         &router,
@@ -549,6 +549,45 @@ async fn layers_metrics_auth(#[case] path: &str) {
         text(send(&router, Request::get("/v1/models")).await).await,
         "models"
     );
+}
+
+#[rstest]
+#[case::azure("api-key", "sk-master", StatusCode::OK)]
+#[case::litellm("x-litellm-api-key", "sk-master", StatusCode::OK)]
+#[case::bearer("authorization", "Bearer sk-master", StatusCode::OK)]
+#[case::anthropic("x-api-key", "sk-master", StatusCode::UNAUTHORIZED)]
+#[case::google("x-goog-api-key", "sk-master", StatusCode::UNAUTHORIZED)]
+#[case::apim("ocp-apim-subscription-key", "sk-master", StatusCode::UNAUTHORIZED)]
+#[tokio::test]
+async fn layers_metrics_headers(
+    #[case] name: &str,
+    #[case] value: &str,
+    #[case] expected: StatusCode,
+) {
+    let inner = Router::new().route(
+        METRICS,
+        get(|headers: HeaderMap| async move { headers.contains_key("api-key").to_string() }),
+    );
+    let router = wrap(inner, &configured(SCRAPE));
+    let response = send(&router, Request::get(METRICS).header(name, value)).await;
+    assert_eq!(response.status(), expected);
+    let body = text(response).await;
+    if expected == StatusCode::OK {
+        assert_eq!(body, (name == "api-key").to_string());
+    } else {
+        assert!(body.contains("Malformed API Key passed in."));
+        assert!(body.contains("require_auth_for_metrics_endpoint: false"));
+    }
+}
+
+#[tokio::test]
+async fn layers_metrics_custom_header() {
+    let state = configured(
+        "general_settings: {master_key: sk-master, litellm_key_header_name: x-api-key}\nlitellm_settings: {callbacks: [prometheus]}",
+    );
+    let request = Request::get(METRICS).header("x-api-key", "Bearer sk-master");
+    let response = send(&metrics(&state), request).await;
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[tokio::test]

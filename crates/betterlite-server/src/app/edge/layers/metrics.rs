@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::to_bytes;
 use axum::extract::Request;
+use axum::http::HeaderValue;
 use betterlite_server_ops::prometheus_auth_middleware::{
     MetricsAuthError, MetricsAuthenticator, metrics_router,
 };
@@ -14,6 +15,7 @@ use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
 
 const MAX_AUTH_ERROR_BYTES: usize = 0x0001_0000;
+const AZURE_API_KEY: &str = "api-key";
 
 pub(crate) struct VirtualKey(pub(crate) Arc<ServerState>);
 
@@ -31,6 +33,13 @@ struct Reason {
 impl MetricsAuthenticator for VirtualKey {
     async fn authenticate(&self, mut request: Request) -> Result<Request, MetricsAuthError> {
         request.extensions_mut().insert(Arc::clone(&self.0));
+        // PrometheusAuthMiddleware passes "" for a missing Azure key. Even empty,
+        // that argument wins over the remaining provider headers in get_api_key.
+        let supplied = request.headers().contains_key(AZURE_API_KEY);
+        request
+            .headers_mut()
+            .entry(AZURE_API_KEY)
+            .or_insert_with(|| HeaderValue::from_static(""));
         let master = self.0.config.general_settings.master_key.clone();
         let result = Box::pin(authorize(
             Arc::clone(&self.0),
@@ -40,7 +49,12 @@ impl MetricsAuthenticator for VirtualKey {
         ))
         .await;
         let denied = match result {
-            Ok(authenticated) => return Ok(authenticated),
+            Ok(mut authenticated) => {
+                if !supplied {
+                    authenticated.headers_mut().remove(AZURE_API_KEY);
+                }
+                return Ok(authenticated);
+            }
             Err(denied) => denied,
         };
         // Use the public error after auth hooks and redaction, including early denials.
