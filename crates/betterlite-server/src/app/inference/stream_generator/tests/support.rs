@@ -154,7 +154,7 @@ impl ProxyCallback for Probe {
         Ok(Some(JsonValue::Object(body)))
     }
 
-    fn class_name(&self) -> &str {
+    fn class_name(&self) -> &'static str {
         "Probe"
     }
 
@@ -216,6 +216,7 @@ pub(super) struct ChunkSeen {
 }
 
 // What the failure hook got: the exception, and its map after it popped the logging object
+#[derive(Clone)]
 pub(super) struct FailureSeen {
     pub(super) error: ProxyHookError,
     pub(super) data: JsonMap,

@@ -258,9 +258,8 @@ fn failure_hook() -> FailureHook {
     }
 }
 
-// The proxy's own hooks service, whose per-chunk hook runs B8394's post_call_streaming_chunk
-pub(super) fn live_hooks() -> LiveProxyHooks {
-    let execution = Arc::new(HookExecution {
+fn hook_execution() -> HookExecution {
+    HookExecution {
         unified: Arc::new(Unused),
         balancer: Arc::new(Unused),
         bases: Arc::new(Unused),
@@ -269,7 +268,12 @@ pub(super) fn live_hooks() -> LiveProxyHooks {
         sensitive_routing: None,
         sink: Arc::new(NoSpans),
         clock: Arc::new(Unused),
-    });
+    }
+}
+
+// The proxy's own hooks service, whose per-chunk hook runs B8394's post_call_streaming_chunk
+pub(super) fn live_hooks() -> LiveProxyHooks {
+    let execution = Arc::new(hook_execution());
     let executor = PipelineExecutor {
         lookup: Arc::new(Unused),
         unified: Arc::new(Unused),

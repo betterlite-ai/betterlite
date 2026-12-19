@@ -21,7 +21,9 @@ use super::hooks::hook_failure;
 use super::stream_generator;
 use super::wrap::Crossing;
 use crate::guardrails::callback_caps::errors::{ProxyHookError, is_client_error};
-use crate::guardrails::callback_caps::traits::{HookOverrides, StreamingHooks};
+use crate::guardrails::callback_caps::traits::{
+    HeaderHooks, HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
+};
 use crate::guardrails::proxy_stream_wrapper::error::{StreamWrapError, UpstreamError};
 use crate::keepalive_interval::PingSetting;
 use crate::proxy_logging::state::callbacks;
@@ -38,13 +40,29 @@ use support::{
 
 const CHAT_CHUNK: &str = r#"{"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"hi"}}]}"#;
 
-fn streaming(chunk_hook: bool, iterator: bool) -> HookOverrides {
-    let mut overrides = HookOverrides::default();
-    overrides.streaming = StreamingHooks {
-        chunk: chunk_hook,
-        iterator,
-    };
-    overrides
+const RAW_FRAME: &[u8] = b"data: {\"raw\":1}\n\n";
+
+const HIDDEN: &str = r#"{"model_id":"d1"}"#;
+
+const CHUNK_HOOK: StreamingHooks = StreamingHooks {
+    chunk: true,
+    iterator: false,
+};
+
+const ITERATOR_WRAP: StreamingHooks = StreamingHooks {
+    chunk: false,
+    iterator: true,
+};
+
+fn streaming(hooks: StreamingHooks) -> HookOverrides {
+    HookOverrides {
+        apply_guardrail: false,
+        filter_listed_models: false,
+        request: RequestHooks::default(),
+        post_call: PostCallHooks::default(),
+        headers: HeaderHooks::default(),
+        streaming: hooks,
+    }
 }
 
 async fn built(state: &ServerState) -> SseDataGenerator<UserAPIKeyAuth> {
@@ -72,8 +90,8 @@ async fn stream_generator_without_callbacks_neither_wraps_nor_hooks_chunks() {
 }
 
 #[rstest]
-#[case::chunk_override(streaming(true, false), false, true)]
-#[case::iterator_override(streaming(false, true), true, false)]
+#[case::chunk_override(streaming(CHUNK_HOOK), false, true)]
+#[case::iterator_override(streaming(ITERATOR_WRAP), true, false)]
 #[tokio::test]
 async fn stream_generator_flags_follow_the_listed_callbacks(
     #[case] overrides: HookOverrides,
@@ -90,7 +108,7 @@ async fn stream_generator_flags_follow_the_listed_callbacks(
 #[tokio::test]
 async fn stream_generator_per_chunk_hook_edits_the_chunk() {
     let state = server_state("model_list: []\n");
-    let _seen = list_callback(&state, streaming(true, false));
+    let _seen = list_callback(&state, streaming(CHUNK_HOOK));
     let hooks = Arc::new(RecordingHooks::default());
     callbacks::install_hooks_service(
         &state.shared.proxy_logging,
@@ -122,7 +140,7 @@ async fn stream_generator_per_chunk_hook_edits_the_chunk() {
 #[tokio::test]
 async fn stream_generator_live_hooks_run_the_listed_callback_chunk_hook() {
     let state = server_state("model_list: []\n");
-    let _seen = list_callback(&state, streaming(true, false));
+    let _seen = list_callback(&state, streaming(CHUNK_HOOK));
     callbacks::install_hooks_service(&state.shared.proxy_logging, Arc::new(live_hooks()));
     let generator = built(&state).await;
     let items = vec![Ok(chunk(ChunkKind::ModelStream, CHAT_CHUNK, "{}"))];
@@ -136,7 +154,7 @@ async fn stream_generator_live_hooks_run_the_listed_callback_chunk_hook() {
 #[tokio::test]
 async fn stream_generator_chunk_passes_unchanged_without_a_hooks_service() {
     let state = server_state("model_list: []\n");
-    let _seen = list_callback(&state, streaming(true, false));
+    let _seen = list_callback(&state, streaming(CHUNK_HOOK));
     let generator = built(&state).await;
     let items = vec![Ok(chunk(ChunkKind::ModelStream, CHAT_CHUNK, "{}"))];
     let written = frames(&generator, items, request("{}"), false).await;
@@ -150,17 +168,11 @@ async fn stream_generator_chunk_passes_unchanged_without_a_hooks_service() {
 #[tokio::test]
 async fn stream_generator_iterator_wrap_sees_chunk_bytes_and_text_in_their_places() {
     let state = server_state("model_list: []\n");
-    let seen = list_callback(&state, streaming(false, true));
+    let seen = list_callback(&state, streaming(ITERATOR_WRAP));
     let generator = built(&state).await;
     let items = vec![
-        Ok(chunk(
-            ChunkKind::ModelStream,
-            CHAT_CHUNK,
-            r#"{"model_id":"d1"}"#,
-        )),
-        Ok(StreamItem::Bytes(Bytes::from_static(
-            b"data: {\"raw\":1}\n\n",
-        ))),
+        Ok(chunk(ChunkKind::ModelStream, CHAT_CHUNK, HIDDEN)),
+        Ok(StreamItem::Bytes(Bytes::from_static(RAW_FRAME))),
         Ok(StreamItem::Text("plain".to_owned())),
     ];
     let written = frames(&generator, items, request("{}"), false).await;
@@ -169,37 +181,35 @@ async fn stream_generator_iterator_wrap_sees_chunk_bytes_and_text_in_their_place
         panic!("the chunk reached the guardrails as {:?}", entered[0]);
     };
     let hidden = fields.get("_hidden_params").unwrap();
-    assert_eq!(
-        serde_json::to_string(hidden).unwrap(),
-        r#"{"model_id":"d1"}"#
-    );
+    assert_eq!(serde_json::to_string(hidden).unwrap(), HIDDEN);
     assert_eq!(
         fields.get("id"),
         Some(&GuardrailValue::Text("c1".to_owned()))
     );
     assert_eq!(
-        entered[1],
-        GuardItem::Bytes(b"data: {\"raw\":1}\n\n".to_vec())
+        entered[1..],
+        [
+            GuardItem::Bytes(RAW_FRAME.to_vec()),
+            GuardItem::Json(GuardrailValue::Text("plain".to_owned())),
+        ]
     );
+    let first = frame_body(&written[0]);
+    assert_eq!(first.get("_hidden_params"), None);
+    assert_eq!(first.get("id"), Some(&Json::Text("c1".to_owned())));
     assert_eq!(
-        entered[2],
-        GuardItem::Json(GuardrailValue::Text("plain".to_owned()))
+        written[1..],
+        [
+            "data: {\"raw\":1}\n\n",
+            "data: plain\n\n",
+            "data: [DONE]\n\n"
+        ]
     );
-    assert_eq!(entered.len(), 3);
-    assert_eq!(frame_body(&written[0]).get("_hidden_params"), None);
-    assert_eq!(
-        frame_body(&written[0]).get("id"),
-        Some(&Json::Text("c1".to_owned()))
-    );
-    assert_eq!(written[1], "data: {\"raw\":1}\n\n");
-    assert_eq!(written[2], "data: plain\n\n");
-    assert_eq!(written[3], "data: [DONE]\n\n");
 }
 
 #[tokio::test]
 async fn stream_generator_without_a_wrapping_callback_skips_the_guardrails() {
     let state = server_state("model_list: []\n");
-    let seen = list_callback(&state, streaming(true, false));
+    let seen = list_callback(&state, streaming(CHUNK_HOOK));
     let generator = built(&state).await;
     let items = vec![Ok(StreamItem::Text("plain".to_owned()))];
     let written = frames(&generator, items, request("{}"), false).await;
@@ -220,7 +230,7 @@ async fn stream_generator_failure_reaches_the_hook_on_a_copy_of_the_request() {
     let items = vec![Err(failure("rate limited", Some(429)))];
     let data = request(r#"{"litellm_logging_obj":"handle","model":"gpt-4o"}"#);
     let written = frames(&generator, items, data, false).await;
-    let failures = hooks.failures.lock().unwrap();
+    let failures = hooks.failures.lock().unwrap().clone();
     assert_eq!(failures.len(), 1);
     // a provider 429 is no HTTPException or ProxyException, so the llm_exceptions alert still goes out
     assert_eq!(
@@ -229,7 +239,7 @@ async fn stream_generator_failure_reaches_the_hook_on_a_copy_of_the_request() {
     );
     assert!(!is_client_error(&failures[0].error));
     assert!(!failures[0].data.contains_key("litellm_logging_obj"));
-    let kept = cleanup.request_data.lock().unwrap();
+    let kept = cleanup.request_data.lock().unwrap().clone();
     assert!(kept[0].contains_key("litellm_logging_obj"));
     let error = frame_body(&written[0]);
     let Some(Json::Object(fields)) = error.get("error") else {
@@ -268,7 +278,7 @@ async fn stream_generator_an_http_failure_reaches_the_hook_as_an_http_exception(
 #[tokio::test]
 async fn stream_generator_a_chunk_hook_error_reaches_the_failure_hook_as_raised() {
     let state = server_state("model_list: []\n");
-    let _seen = list_callback(&state, streaming(true, false));
+    let _seen = list_callback(&state, streaming(CHUNK_HOOK));
     let raised = ProxyHookError::GuardrailRaised {
         message: "blocked".to_owned(),
         guardrail_name: None,
@@ -399,7 +409,7 @@ async fn stream_generator_fires_the_deferred_logging_after_an_unwrapped_stream()
 #[tokio::test]
 async fn stream_generator_wrapped_stream_fires_the_deferred_logging_once() {
     let state = server_state("model_list: []\n");
-    let _seen = list_callback(&state, streaming(false, true));
+    let _seen = list_callback(&state, streaming(ITERATOR_WRAP));
     let runs = Arc::new(AtomicUsize::new(0));
     let parking = armed_parking(&runs);
     let cleanup = Arc::new(RecordedCleanup::default());
@@ -418,7 +428,7 @@ fn crossing() -> Crossing {
 }
 
 #[rstest]
-#[case::model_stream(chunk(ChunkKind::ModelStream, CHAT_CHUNK, r#"{"model_id":"d1"}"#))]
+#[case::model_stream(chunk(ChunkKind::ModelStream, CHAT_CHUNK, HIDDEN))]
 #[case::event(chunk(ChunkKind::Event, r#"{"type":"response.created"}"#, "{}"))]
 #[case::bytes(StreamItem::Bytes(Bytes::from_static(b"event: ping\n\n")))]
 #[case::text(StreamItem::Text("data: oops".to_owned()))]
