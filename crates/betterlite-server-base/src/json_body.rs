@@ -163,7 +163,7 @@ impl BodyError {
         };
         if let Some((issue_type, message)) = expected {
             self.issue_type = issue_type;
-            self.msg = message.to_owned();
+            message.clone_into(&mut self.msg);
         }
         self
     }
