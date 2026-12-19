@@ -82,7 +82,7 @@ dod:
 - text: The server's cost service and pass-through runtime tests still pass.
   proof: [regressions]
 checks:
-  mutants_tests: 'test(/^cost_service::calculation::/)'
+  mutants_tests: 'test(/^cost_service::calculation::/) | test(/^cost_extra::/) | test(/^pricing::/) | test(/^api::rerank_contracts::/)'
   optional: [mutants]
   commands:
   - id: calculation-tests
