@@ -175,7 +175,9 @@ it("keeps a viewer's rejected edit open and propagates the delete denial without
   await user.click(screen.getByRole("button", { name: "Cancel" }));
 
   const { result } = renderHook(useDeleteAccessGroup, {
-    wrapper: ({ children }) => <QueryClientProvider client={testQueryClient}>{children}</QueryClientProvider>,
+    wrapper: function Wrapper({ children }) {
+      return <QueryClientProvider client={testQueryClient}>{children}</QueryClientProvider>;
+    },
   });
   await expect(result.current.mutateAsync(group.access_group_id)).rejects.toThrow("Forbidden");
   expect(expectRequest(2, "DELETE", detail).body).toBeNull();

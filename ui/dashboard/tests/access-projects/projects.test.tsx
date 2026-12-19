@@ -53,6 +53,14 @@ describe.each(reads)("Project $page", ({ searchParams, path, key }) => {
     expect(requests[0].headers.get("Content-Type")).toBe("application/json");
   });
 
+  it("preserves status when a transient error has no JSON body", async () => {
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 502 }));
+    renderWithProviders(<ProjectsPage />, { searchParams });
+    expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 502");
+    expect(testQueryClient.getQueryState(key)?.error).toMatchObject({ status: 502 });
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+  });
+
   it.each([
     [401, "Please sign in"],
     [403, "Permission denied"],
@@ -87,7 +95,7 @@ it("checks a cached project before loading its team or keys and keeps Back usabl
   expect(screen.queryByPlaceholderText("Filter by key name...")).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Back" }));
   await waitFor(() => expect(testQueryClient.getQueryState(projectKeys.list({}))?.status).toBe("error"));
-  expect(screen.getByText(unavailable)).toBeInTheDocument();
+  expect(await screen.findByText(unavailable)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Create Project" })).not.toBeInTheDocument();
   expect(requests.map((request) => new URL(request.url).pathname)).toEqual(["/project/info", "/project/list"]);
 });
