@@ -11,6 +11,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::normalize::Normalizer;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
@@ -397,7 +398,7 @@ pub(super) async fn admit(
 ) -> Result<(), ProxyHookError> {
     limiter
         .proxy_hook
-        .pre_call(auth, data, CallType::Acompletion)
+        .pre_call(auth, data, HookCallType::Known(CallType::Acompletion))
         .await
         .map(|_returned| ())
 }
@@ -459,7 +460,7 @@ pub(super) async fn run_pre_call_with_callbacks(
             Some(data.clone()),
             callbacks,
             PreCallRequest {
-                call_type: CallType::Acompletion,
+                call_type: HookCallType::Known(CallType::Acompletion),
                 mode: PreCallMode::Full,
                 endpoint_type: EndpointType::Generic,
                 logging: None,

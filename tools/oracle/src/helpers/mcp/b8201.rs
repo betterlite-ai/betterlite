@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use betterlite_semantic::Vector;
@@ -111,7 +112,7 @@ async fn pre_call(case: &PreCallInput) -> HelperResult {
     };
     let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).or_value_error()?;
     let mut data = case.request.clone();
-    hook.pre_call(&principal, &mut data, case.call_type)
+    hook.pre_call(&principal, &mut data, HookCallType::Known(case.call_type))
         .await
         .map_err(http_exception)?;
     let headers = SemanticToolFilterHook::response_headers(&data);

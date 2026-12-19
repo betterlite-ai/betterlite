@@ -11,6 +11,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::batch_enqueued_reserve::response::BatchResponseView;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
@@ -469,7 +470,7 @@ async fn limiter_pre_call_callback_edits_generic_request() {
     );
     let proxy = Arc::clone(&fixture.set.callbacks.proxy_hook);
     let answer = proxy
-        .pre_call(&auth, &mut data, CallType::Acompletion)
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Acompletion))
         .await
         .expect("the pre-call passes");
     assert!(matches!(answer, PreCallReturn::Unchanged));

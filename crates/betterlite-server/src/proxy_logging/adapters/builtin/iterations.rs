@@ -14,7 +14,7 @@ use betterlite_config::sections::session_iteration_limits::{
     DEFAULT_TTL_SECONDS, TTL_VARIABLE, max_iterations_ttl,
 };
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::rate_limit_window_store::CounterCache;
@@ -96,7 +96,7 @@ impl ProxyCallback for MaxIterationsHandler {
         &self,
         auth: &UserAPIKeyAuth,
         data: &mut JsonMap,
-        _call_type: CallType,
+        _call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         let agent_id = source_identity(auth).agent_id;
         let metadata = RouteCaller::of_key(auth).metadata;

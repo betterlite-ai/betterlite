@@ -24,6 +24,7 @@ use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
 use betterlite_core::api::skills::wiring::lookup::{SkillLookup, SkillRow};
 use betterlite_core::api::skills::wiring::messages::MessagesDispatchService as _;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_core::skills::store::SkillPage;
 use betterlite_core::skills::store::repository::{SkillRepository as _, SkillWrite};
 use betterlite_db::auxiliary_repository::repository::TableError;
@@ -169,7 +170,11 @@ async fn skills_chat_request_without_database_answers_missing_store() {
     );
     let before = data.clone();
     let outcome = hook
-        .pre_call(&principal(), &mut data, CallType::Completion)
+        .pre_call(
+            &principal(),
+            &mut data,
+            HookCallType::Known(CallType::Completion),
+        )
         .await
         .unwrap();
     assert_eq!(outcome, PreCallReturn::Unchanged);
@@ -192,7 +197,11 @@ async fn skills_chat_request_without_skills_passes_unchanged() {
     let mut data = object(r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}"#);
     let before = data.clone();
     let outcome = hook
-        .pre_call(&principal(), &mut data, CallType::Completion)
+        .pre_call(
+            &principal(),
+            &mut data,
+            HookCallType::Known(CallType::Completion),
+        )
         .await
         .unwrap();
     assert_eq!(outcome, PreCallReturn::Unchanged);
@@ -214,9 +223,13 @@ async fn skills_lookup_runs_only_for_skill_entries() {
         r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}],"container":{"skills":[{"skill_id":"litellm_skill_missing"}]}}"#,
     );
     let before = with_skill.clone();
-    hook.pre_call(&caller("alice"), &mut with_skill, CallType::Completion)
-        .await
-        .unwrap();
+    hook.pre_call(
+        &caller("alice"),
+        &mut with_skill,
+        HookCallType::Known(CallType::Completion),
+    )
+    .await
+    .unwrap();
     assert_eq!(with_skill, before);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let warnings = logs.warnings();
@@ -225,9 +238,13 @@ async fn skills_lookup_runs_only_for_skill_entries() {
     let mut without_skill =
         object(r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}"#);
     let before_without = without_skill.clone();
-    hook.pre_call(&caller("alice"), &mut without_skill, CallType::Completion)
-        .await
-        .unwrap();
+    hook.pre_call(
+        &caller("alice"),
+        &mut without_skill,
+        HookCallType::Known(CallType::Completion),
+    )
+    .await
+    .unwrap();
     assert_eq!(without_skill, before_without);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(logs.warnings().len(), warnings.len());

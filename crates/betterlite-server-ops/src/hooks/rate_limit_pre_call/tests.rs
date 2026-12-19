@@ -13,6 +13,7 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::rate_limiter_settings;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::rate_limit::{
     ProxyRateLimitError, ProxyRateLimitErrorInit, RateLimitDimension,
 };
@@ -292,7 +293,7 @@ async fn run(
     gate.pre_call(RateLimitGateRequest {
         auth,
         data,
-        call_type,
+        call_type: HookCallType::Known(call_type),
         endpoint: CapEndpoint::Generic,
         state,
     })
@@ -391,7 +392,7 @@ async fn batch_call_without_a_batch_limiter_maps_to_503() {
     assert!(matches!(
         error,
         RateLimitPreCallError::MissingBatchLimiter {
-            call_type: CallType::AcreateBatch
+            call_type: HookCallType::Known(CallType::AcreateBatch)
         }
     ));
     let message = error.to_string();

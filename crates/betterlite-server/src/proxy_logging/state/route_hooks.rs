@@ -3,7 +3,7 @@ use std::sync::{Arc, PoisonError};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use crate::failure_hook::hook::FailureHookInput;
@@ -38,7 +38,7 @@ pub async fn pre_call_hook(
     logging: &ProxyLogging,
     key: &UserAPIKeyAuth,
     data: Option<JsonMap>,
-    call_type: CallType,
+    call_type: HookCallType,
     endpoint_type: EndpointType,
 ) -> Result<Option<JsonMap>, ProxyHookError> {
     let Some((hooks, listed)) = hook_sources(logging).await else {
@@ -61,7 +61,7 @@ pub async fn during_call_hook(
     logging: &ProxyLogging,
     body: &mut JsonMap,
     key: &UserAPIKeyAuth,
-    call_type: CallType,
+    call_type: HookCallType,
 ) -> DuringHookResult {
     let Some((hooks, capabilities)) = hook_service(logging).await else {
         return Ok(());

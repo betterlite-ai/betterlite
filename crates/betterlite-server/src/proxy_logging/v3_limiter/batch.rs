@@ -24,7 +24,7 @@ use betterlite_core::api::batch_precall::result::{
     BatchCreateOutcome, BatchDiagnostic, BatchDiagnosticLevel, BatchPrecallResult,
 };
 use betterlite_core::api::batch_precall::{BatchPrecall, BatchPrecallError};
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_models::decisions::Json;
 use betterlite_rate_limit::fail_closed::RateLimitUnverifiableError;
 use betterlite_rate_limit::limiter_assembly::{
@@ -137,16 +137,14 @@ where
         &self,
         user_api_key_dict: &UserAPIKeyAuth,
         data: &RateLimitCallData,
-        call_type: CallType,
+        call_type: HookCallType,
         stash: &RequestStashSlot,
     ) -> Result<(), CallTypeRateLimitError> {
         let principal = principal_from_auth(user_api_key_dict)
             .map_err(|error| unverifiable(500_u16, &error.to_string()))?;
-        let serialized = serde_json::to_string(&call_type)
-            .map_err(|error| unverifiable(500_u16, &error.to_string()))?;
         let input = BatchPrecallInput {
             call: BatchPrecallCall::Create(BatchCreateCall {
-                call_type: serialized.trim_matches('"').to_owned(),
+                call_type: call_type.name().to_owned(),
                 principal,
                 data: data.clone(),
             }),
