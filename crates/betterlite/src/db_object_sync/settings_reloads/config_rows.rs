@@ -1,8 +1,3 @@
-#![allow(
-    private_interfaces,
-    reason = "ConfigReloadRows is the public production port while its row errors use the settings_reloads BetaRowError re-export"
-)]
-
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -11,6 +6,7 @@ use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::reload_schedule::ReloadSchedule;
 use betterlite_db::reload_schedule::store::ScheduleDeadlines;
+use betterlite_db::table_ops::TableOpsError;
 use betterlite_db::table_ops::rows::ConfigParamRow;
 use betterlite_server_ops::config_param_cache::ConfigParamCache;
 use betterlite_server_ops::config_param_cache::store::TableConfigParamStore;
@@ -19,7 +15,7 @@ use betterlite_server_ops::periodic_reloads::config_rows::{
 };
 use chrono::{DateTime, Utc};
 
-use super::beta_headers::{BetaRowError, BoundedBetaRows, ReloadPorts, config_client};
+use super::beta_headers::{BoundedBetaRows, ReloadPorts, config_client};
 use super::evictor::CacheEvictor;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::BoxFuture;
@@ -184,4 +180,12 @@ impl<Memory: MemoryCacheOps> ReloadConfigRows for ConfigReloadRows<Memory> {
     async fn evict_beta_headers(&self) -> Result<(), BetaRowError> {
         self.with_rows(EvictBetaHeaders).await
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BetaRowError {
+    #[error(transparent)]
+    Read(#[from] ConfigRowsError<Infallible>),
+    #[error("the beta-header reload request could not be cleared: {0}")]
+    Write(#[from] TableOpsError<Infallible>),
 }

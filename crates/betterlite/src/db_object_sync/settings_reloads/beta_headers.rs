@@ -30,6 +30,7 @@ use deadpool_postgres::tokio_postgres::Error as PgError;
 use deadpool_postgres::tokio_postgres::error::SqlState;
 use tokio::time::timeout;
 
+use super::config_rows::BetaRowError;
 use crate::deployment_sync::ports::DatabaseHandle;
 
 const CONFIG_ATTRIBUTES: &[&str] = &[CONFIG_ATTRIBUTE, ConfigOverrides::NAME];
@@ -110,14 +111,6 @@ pub(super) struct BoundedBetaRows<Rows> {
     pub(super) rows: Rows,
     pub(super) store: Arc<PostgresStore>,
     pub(super) settings: TableSettings,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum BetaRowError {
-    #[error(transparent)]
-    Read(#[from] ConfigRowsError<Infallible>),
-    #[error("the beta-header reload request could not be cleared: {0}")]
-    Write(#[from] TableOpsError<Infallible>),
 }
 
 impl<Rows> ReloadConfigRows for BoundedBetaRows<Rows>
