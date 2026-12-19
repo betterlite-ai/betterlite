@@ -733,15 +733,15 @@ async fn dashboard_static_bad_range(#[case] range: &str, #[case] message: &str) 
 }
 
 #[rstest]
-#[case::oversized("bytes=-10", "bytes 0-3/4", "home")]
-#[case::suffix("bytes=-2", "bytes 2-3/4", "me")]
-#[case::last("bytes=3-3", "bytes 3-3/4", "e")]
-#[case::open("bytes=1-", "bytes 1-3/4", "ome")]
-#[case::clamped("bytes=2-90", "bytes 2-3/4", "me")]
-#[case::tolerant("Bytes = 01 - 2", "bytes 1-2/4", "om")]
-#[case::adjacent("bytes=2-3,0-1", "bytes 0-3/4", "home")]
-#[case::overlap("bytes=0-1,1-2", "bytes 0-2/4", "hom")]
-#[case::mixed("bytes=bad,0-0,-", "bytes 0-0/4", "h")]
+#[case::oversized("bytes=-10", "bytes 0-3/4", "0123")]
+#[case::suffix("bytes=-2", "bytes 2-3/4", "23")]
+#[case::last("bytes=3-3", "bytes 3-3/4", "3")]
+#[case::open("bytes=1-", "bytes 1-3/4", "123")]
+#[case::clamped("bytes=2-90", "bytes 2-3/4", "23")]
+#[case::tolerant("Bytes = 01 - 2", "bytes 1-2/4", "12")]
+#[case::adjacent("bytes=2-3,0-1", "bytes 0-3/4", "0123")]
+#[case::overlap("bytes=0-1,1-2", "bytes 0-2/4", "012")]
+#[case::mixed("bytes=bad,0-0,-", "bytes 0-0/4", "0")]
 #[tokio::test]
 async fn dashboard_static_range_bounds(
     #[case] range: &str,
@@ -749,6 +749,7 @@ async fn dashboard_static_range_bounds(
     #[case] body: &str,
 ) {
     let directory = ready();
+    fs::write(directory.path().join("index.html"), "0123").unwrap();
     let request = Request::get("/ui/")
         .header(header::RANGE, range)
         .body(Body::empty())
