@@ -22,9 +22,9 @@ impl Helper for Op {
 
     fn run(input: &Self::Input) -> HelperResult {
         let parsed = parse_scim_eq_filter(&input.filter);
-        let answer = parsed.as_ref().map(|parsed| Answer {
-            attribute: parsed.attribute.as_str(),
-            value: parsed.value.as_str(),
+        let answer = parsed.as_ref().map(|found| Answer {
+            attribute: found.attribute.as_str(),
+            value: found.value.as_str(),
         });
         serde_json::to_value(answer).or_value_error()
     }
