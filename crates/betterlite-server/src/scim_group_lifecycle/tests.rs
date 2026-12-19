@@ -144,10 +144,10 @@ struct Environment {
     #[arg(long, env = "POSTGRES_TEST_URL")]
     url: Option<String>,
 }
-pub(super) struct Groups {
-    pub(super) server: Arc<ServerState>,
+struct Groups {
+    server: Arc<ServerState>,
     fixture: PostgresFixture,
-    pub(super) store: Arc<PostgresStore>,
+    store: Arc<PostgresStore>,
     app: Router,
 }
 const DEFAULTS: &str = "
@@ -168,7 +168,7 @@ INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias,members_with_roles,metadata)
  ('staff','Owners','[{"role":"user","user_id":"old"},{"role":"user","user_id":"same"}]','{"keep":1,"scim_managed":false}');
 "#;
 impl Groups {
-    pub(super) async fn open(settings: &str, seed: &str) -> Self {
+    async fn open(settings: &str, seed: &str) -> Self {
         let url = Environment::parse_from(["groups"])
             .url
             .map(SecretString::from);
@@ -259,7 +259,7 @@ impl Groups {
         assert!(row.get::<_, bool>(0), "{sql}");
     }
 
-    pub(super) async fn close(self) {
+    async fn close(self) {
         self.server.auth_key_lookup.tasks.close();
         self.server.auth_key_lookup.tasks.wait().await;
         drop(self.app);

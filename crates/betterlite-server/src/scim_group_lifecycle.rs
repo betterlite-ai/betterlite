@@ -40,7 +40,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use self::error::GroupError;
-use crate::routes::{team_create, team_member_delete, team_member_writes};
+use crate::routes::{team_create, team_member_delete, team_member_writes, user_management};
 use crate::state::ServerState;
 
 const GROUPS: &str = "/scim/v2/Groups";
@@ -50,14 +50,23 @@ struct Engine {
     create: Arc<team_create::engine::Engine>,
     add: Arc<team_member_writes::NativeEnrollment>,
     remove: team_member_delete::engine::Engine,
+    users: Arc<user_management::Engine>,
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    let (teams, audit) = team_member_writes::enrollment(state);
+    let users = user_management::Engine {
+        server: Arc::clone(state),
+        store: state.shared.db.clone(),
+        teams: Arc::clone(&teams),
+        audit,
+    };
     let engine = Engine {
         server: Arc::clone(state),
         create: Arc::new(team_create::engine::build(state)),
-        add: team_member_writes::enrollment(state).0,
+        add: teams,
         remove: team_member_delete::engine::build(state),
+        users: Arc::new(users),
     };
     Router::new()
         .route(GROUPS, post(create))
