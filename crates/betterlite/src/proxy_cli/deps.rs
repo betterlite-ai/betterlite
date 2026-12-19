@@ -95,7 +95,7 @@ impl Write for OutputBuffer {
 pub struct CliIo {
     pub output: SharedWriter,
     pub stderr: SharedWriter,
-    /// Component binaries preserve exit 1 for a reported config error and use 2 for startup failures.
+    // Component binaries preserve exit 1 for a reported config error and use 2 for startup failures.
     pub config_failed: AtomicBool,
 }
 
