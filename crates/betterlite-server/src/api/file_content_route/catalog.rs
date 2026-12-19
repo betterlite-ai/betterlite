@@ -51,12 +51,15 @@ impl ConfigCatalog {
                 .insert(ENTRY_KEY.to_owned(), Json::Text(index.to_string()));
         }
         let router = ProxyRouter::build(parts);
-        let secrets = config
+        let deployment_secrets = config
             .model_list
             .iter()
             .map(|deployment| deployment.litellm_params.api_key.clone())
             .collect();
-        Self { router, secrets }
+        Self {
+            router,
+            secrets: deployment_secrets,
+        }
     }
 }
 
