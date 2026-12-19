@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Generator
 from contextlib import contextmanager
+from functools import partial
 from typing import Literal, Protocol, TypeAlias, TypedDict
 
 import httpx
@@ -114,16 +115,18 @@ async def arm(call: Arm) -> Armed:
         }
 
 
+def compress(paths: list[str], rows: list[Message], request: httpx.Request) -> httpx.Response:
+    paths.append(request.url.path)
+    body: dict[str, list[Message]] = {"messages": rows}
+    return httpx.Response(200, json=body)
+
+
 async def route(call: Route) -> Routed:
     paths: list[str] = []
-
-    def compress(request: httpx.Request) -> httpx.Response:
-        paths.append(request.url.path)
-        return httpx.Response(200, json={"messages": call["compressed"]})
-
+    transport = httpx.MockTransport(partial(compress, paths, call["compressed"]))
     policy = compression.policy_from_litellm_params(call["params"])
     with registered(litellm.logging_callback_manager, [call["active"]]) as guards:
-        guards[0].async_handler = AsyncHTTPHandler(transport=httpx.MockTransport(compress))
+        guards[0].async_handler = AsyncHTTPHandler(transport=transport)
         messages = await compression.messages_for_routing(
             policy,
             [{"role": row["role"], "content": row["content"]} for row in call["messages"]],
