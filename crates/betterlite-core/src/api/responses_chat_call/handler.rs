@@ -8,12 +8,16 @@ use betterlite_streaming::stream_chunk_shaping::records::StreamOptions as Wrappe
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::api::api_boundaries::ApiLimits;
 use crate::api::bfl::poll::PollSleeper;
 use crate::api::chat_response_stream::driver::ChatResponseStream;
 use crate::api::chat_response_stream_items::snapshot::StreamAssembly;
+use crate::api::chat_response_stream_items::sources::EventSources;
 use crate::api::chat_response_stream_tools::state::StreamSetup;
 use crate::api::responses_chat_output::assemble_response;
-use crate::api::responses_chat_output::records::{ChatCompletionResponse, RequestFields};
+use crate::api::responses_chat_output::records::{
+    AssembledResponse, ChatCompletionResponse, RequestFields,
+};
 use crate::api::responses_session_history::{ColdStorageReader, SessionHistory, SpendLogQuery};
 use crate::api::responses_tool_results::tool_output::store_tool_calls;
 
@@ -120,7 +124,9 @@ where
     Context: StreamAssembly,
 {
     match output {
-        CompletionOutput::Response(chat) => response_outcome(&delivery, cache, &chat),
+        CompletionOutput::Response(chat) => {
+            response_outcome(&ResponseView::new(&delivery, &chat, cache))
+        }
         CompletionOutput::Stream(body) => stream_outcome(delivery, cache, body),
         CompletionOutput::Unexpected { python_type } => {
             Err(ConversionError::UnexpectedResponse { python_type })
@@ -128,21 +134,53 @@ where
     }
 }
 
+struct ResponseView<'a> {
+    input: &'a Json,
+    request: &'a Json,
+    chat: &'a ChatCompletionResponse,
+    limits: ApiLimits,
+    sources: &'a EventSources,
+    cache: &'a DualLocalCache,
+}
+
+impl<'a> ResponseView<'a> {
+    const fn new<Context>(
+        delivery: &'a Delivery<Context>,
+        chat: &'a ChatCompletionResponse,
+        cache: &'a DualLocalCache,
+    ) -> Self {
+        let input = &delivery.input;
+        let request = &delivery.request;
+        let limits = delivery.limits;
+        let sources = &delivery.sources;
+        Self {
+            input,
+            request,
+            chat,
+            limits,
+            sources,
+            cache,
+        }
+    }
+
+    fn assemble_chat(&self) -> Result<AssembledResponse, ConversionError> {
+        let encoded = serde_json::to_value(self.request)
+            .map_err(|source| ConversionError::Request { source })?;
+        let request: RequestFields = serde_json::from_value(encoded)
+            .map_err(|source| ConversionError::Request { source })?;
+        let assembled = assemble_response(self.input, &request, self.chat, self.limits, || {
+            (self.sources.ids)()
+        })?;
+        Ok(assembled)
+    }
+}
+
 // The chat answer becomes the Responses object; request_input is only there because B914 keeps LiteLLM's signature
 fn response_outcome<Context>(
-    delivery: &Delivery<Context>,
-    cache: &Arc<DualLocalCache>,
-    chat: &ChatCompletionResponse,
+    view: &ResponseView<'_>,
 ) -> Result<CallOutcome<Context>, ConversionError> {
-    let encoded = serde_json::to_value(&delivery.request)
-        .map_err(|source| ConversionError::Request { source })?;
-    let request: RequestFields =
-        serde_json::from_value(encoded).map_err(|source| ConversionError::Request { source })?;
-    let mut assembled =
-        assemble_response(&delivery.input, &request, chat, delivery.limits, || {
-            (delivery.sources.ids)()
-        })?;
-    store_tool_calls(cache.as_ref(), take(&mut assembled.cache_writes));
+    let mut assembled = view.assemble_chat()?;
+    store_tool_calls(view.cache, take(&mut assembled.cache_writes));
     Ok(CallOutcome::Response(Box::new(assembled)))
 }
 
