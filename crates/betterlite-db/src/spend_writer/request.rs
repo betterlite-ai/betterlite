@@ -189,7 +189,9 @@ where
             )
             .await;
         }
-        if let (Some(queues), Some(environment)) = (self.queues.turns, request.turn_environment) {
+        if let (Some(queues), Some(environment)) =
+            (self.queues.turns.as_ref(), request.turn_environment)
+        {
             enqueue_autorouter_turn(Some(queues), environment, payload).await;
         }
     }
