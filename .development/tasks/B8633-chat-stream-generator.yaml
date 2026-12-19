@@ -21,7 +21,6 @@ description: >-
 
   Proof. HTTP oracle cases through the booted proxy in tools/oracle/cases/chat/stream-generator/: restamp-client-model (model_name `oracle-alias` routed to `openai/gpt-4o-mini`, upstream chunks carry `"model": "gpt-4o-mini-2024-07-18"`, every streamed chunk comes back with `"model": "oracle-alias"`), null-fields-dropped (upstream chunks carry `"logprobs": null` and `"system_fingerprint": null` in the delta and choice, and the body matches LiteLLM's) and include-fallback-errors-dropped (the request carries `"include_fallback_errors": true` with no expose setting and the stream matches LiteLLM's). The existing chat stream cases must keep passing, so they are listed in oracle_cases too. The oracle mock upstream has no per-event delay, so the keepalive ping is proven by the Rust test `app::inference::chat_stream::tests::quiet_upstream_gets_ping`: boot the application against a local upstream that sends one chunk, waits 1.5 seconds and finishes, with the deployment's `keepalive_seconds: 1`, and assert one `: ping` frame sits between the two chunks. Other tests: a dropped body runs the cleanup once with client_disconnected true, releases the slot once when billing is off, and ChunkLog returns the chunks in order.
 
-  Stream guardrails. B6260 and B6370 wrote six HTTP cases that stream /v1/chat/completions with `generic_guardrail_api` post_call guardrails (B3771) against the mock: clean-stream-sampled, mid-stream-block, end-of-stream-block and end-of-stream-pending-release in tools/oracle/cases/guardrails/unified-stream-hook/, and two-guardrails-clean and second-guardrail-blocks in tools/oracle/cases/guardrails/proxy-stream-wrapper/. They passed only under --self-check, since the chat relay ran no proxy hooks. Once the chat stream goes through B8632's generator, ProxyStreamHooks.wrap_iterator runs B6370's ProxyStreamWrapper over the chunks, which is LiteLLM's ProxyLogging.async_post_call_streaming_iterator_hook (proxy/utils.py L3905-L4022, the guardrail chain at L3936-L3995) as async_data_generator calls it when needs_iterator_wrap is true (proxy_server.py L9866-L9879). That makes these cases this task's proof of the wrapper on the chat path: a clean stream relayed after sampled checks, a block in the middle and at the end of the stream as an error frame, the chunks held back until the end-of-stream check releases them, and a block by the second of two guardrails. Make them pass as they are.
 scope:
   paths:
   - "crates/betterlite-server/src/server/inputs/tests.rs"
@@ -67,8 +66,6 @@ dod:
   proof: [chat-stream-tests]
 - text: A chat stream that ends cleanly parks its assembled response through park_assembled when deferred logging is armed and dispatches success logging otherwise, as CustomStreamWrapper does.
   proof: [end-of-stream-tests]
-- text: Streamed chat requests with generic_guardrail_api post_call guardrails match LiteLLM through the booted proxy in B6260's and B6370's six cases (a clean sampled stream, mid-stream and end-of-stream blocks, the held chunks released at the end, and a block by the second of two guardrails), because the chat stream runs B6370's wrapper.
-  proof: [oracle]
 checks:
   optional: []
   commands:
@@ -89,16 +86,11 @@ oracle_cases:
 - tools/oracle/cases/chat/openai-stream-usage.yaml
 - tools/oracle/cases/chat/openai-stream-tools.yaml
 - tools/oracle/cases/chat/stream-upstream-500.yaml
-- tools/oracle/cases/guardrails/unified-stream-hook/clean-stream-sampled.yaml
-- tools/oracle/cases/guardrails/unified-stream-hook/mid-stream-block.yaml
-- tools/oracle/cases/guardrails/unified-stream-hook/end-of-stream-block.yaml
-- tools/oracle/cases/guardrails/unified-stream-hook/end-of-stream-pending-release.yaml
-- tools/oracle/cases/guardrails/proxy-stream-wrapper/two-guardrails-clean.yaml
-- tools/oracle/cases/guardrails/proxy-stream-wrapper/second-guardrail-blocks.yaml
 deviations:
 - what: The keepalive heartbeat on /chat/completions has no oracle case, only a Rust test against a local upstream.
   why: The oracle's mock upstream sends all events at once and has no per-event delay.
 out_of_scope:
+- "B6260's and B6370's six guardrail stream cases (guardrails/unified-stream-hook and proxy-stream-wrapper) and the streaming_sampling_rate and streaming_end_of_stream_only flags they set: B10540, after production boots guardrails (B8613, B10341, B10343, B10344, B10345). Production installs no guardrail callbacks or stream parts yet, so they cannot pass here (architect, 12-19)."
 - "The generator, chunk helpers, keepalive and cleanup logic: B8604, B8602, B8603 and B8605. The hook, error state and keepalive router adapters and the builder: B8632."
 - "The chat call itself (ChatExecutor, B014's dispatch and B016's route pipeline): this task does not move the call to RouterCompletion."
 - "The streaming_logging section and its readers inside CustomStreamWrapper (streaming_handler.py L1692, L1798): B5654."
