@@ -135,13 +135,17 @@ where
 
     fn mavvrik_job(&self, names: &[String]) -> Option<ExportJob> {
         let capture = MavvrikCapture::<MavvrikF>(Mutex::new(None));
-        let init = init_mavvrik_background_job(
-            &self.mavvrik_loggers,
-            names.iter().any(|callback| callback == MAVVRIK_CALLBACK),
-            self,
-            &capture,
-        );
-        finish_job(&capture, init)
+        let configured = names.iter().any(|callback| callback == MAVVRIK_CALLBACK);
+        if let Err(error) =
+            init_mavvrik_background_job(&self.mavvrik_loggers, configured, self, &capture)
+        {
+            tracing::error!(
+                %error,
+                "the Mavvrik FOCUS export background job could not be initialized"
+            );
+            return None;
+        }
+        finish_job(&capture, Ok(()))
     }
 }
 

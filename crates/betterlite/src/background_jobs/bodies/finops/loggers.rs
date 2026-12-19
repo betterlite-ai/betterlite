@@ -21,6 +21,10 @@ use super::FinopsExports;
 
 const FOCUS_CALLBACK: &str = "focus";
 
+fn names_include(names: &[String], callback: &str) -> bool {
+    names.iter().any(|name| name == callback)
+}
+
 impl<FocusF, MavvrikF, Sender, Time> FinopsExports<FocusF, MavvrikF, Sender, Time>
 where
     FocusF: FocusEngineFactory + Clone + 'static,
@@ -40,7 +44,7 @@ where
     }
 
     pub(super) fn ensure_focus_logger(&self, names: &[String]) {
-        if !names.iter().any(|name| name == FOCUS_CALLBACK) {
+        if !names_include(names, FOCUS_CALLBACK) {
             return;
         }
         let mut loggers = self
@@ -66,7 +70,7 @@ where
     }
 
     pub(super) fn ensure_cloudzero_logger(&self, names: &[String]) {
-        if !names.iter().any(|name| name == CLOUDZERO_CALLBACK) {
+        if !names_include(names, CLOUDZERO_CALLBACK) {
             return;
         }
         let mut loggers = self
@@ -76,33 +80,32 @@ where
         if !loggers.is_empty() {
             return;
         }
-        match CloudZeroSettings::resolve(None, None, None, &self.environment) {
-            Ok(settings) => {
-                let pipeline = ExportPipeline {
-                    store: self.database.store.as_ref().clone(),
-                    timezone_database: self.timezone_database.clone(),
-                    clock: self.cloudzero_clock.clone(),
-                    transport: self.cloudzero_transport.clone(),
-                };
-                loggers.push(Arc::new(CloudZeroLogger {
-                    settings,
-                    pipeline,
-                    lease: self.lease.as_ref().map(Arc::clone),
-                }));
-            }
-            Err(error) => {
+        let Ok(settings) = CloudZeroSettings::resolve(None, None, None, &self.environment)
+            .inspect_err(|error| {
                 tracing::error!(%error, "the CloudZero logger could not be created");
-            }
-        }
+            })
+        else {
+            return;
+        };
+        let pipeline = ExportPipeline {
+            store: self.database.store.as_ref().clone(),
+            timezone_database: self.timezone_database.clone(),
+            clock: self.cloudzero_clock.clone(),
+            transport: self.cloudzero_transport.clone(),
+        };
+        let lease = self.lease.as_ref().map(Arc::clone);
+        loggers.push(Arc::new(CloudZeroLogger {
+            settings,
+            pipeline,
+            lease,
+        }));
     }
 
     pub(super) fn ensure_vantage_logger(&self, names: &[String]) {
-        if !names.iter().any(|name| name == VANTAGE_CALLBACK) {
-            return;
-        }
-        if self
-            .vantage_loggers
-            .has_registered_in(VantageCallbackList::Callbacks)
+        if !names_include(names, VANTAGE_CALLBACK)
+            || self
+                .vantage_loggers
+                .has_registered_in(VantageCallbackList::Callbacks)
         {
             return;
         }

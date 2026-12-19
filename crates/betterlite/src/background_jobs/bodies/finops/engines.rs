@@ -59,20 +59,6 @@ pub(super) struct EngineParts {
 }
 
 impl EngineParts {
-    fn new(
-        environment: Arc<BTreeMap<String, String>>,
-        client: Arc<ProxiedClient>,
-        aws: Arc<AwsCredentialChain>,
-        store: Arc<PostgresStore>,
-    ) -> Self {
-        Self {
-            environment,
-            client,
-            aws,
-            store,
-        }
-    }
-
     pub(super) fn destination_factory(
         &self,
     ) -> Result<FocusDestinationFactoryType, GcsClientError<GoogleCloudAuth, PooledGcsClient>> {
@@ -122,7 +108,12 @@ impl FocusEngines {
         store: Arc<PostgresStore>,
     ) -> Self {
         Self {
-            parts: EngineParts::new(environment, client, aws, store),
+            parts: EngineParts {
+                environment,
+                client,
+                aws,
+                store,
+            },
         }
     }
 }
@@ -242,9 +233,8 @@ impl MavvrikEngines {
         aws: Arc<AwsCredentialChain>,
         store: Arc<PostgresStore>,
     ) -> Self {
-        Self {
-            parts: EngineParts::new(environment, client, aws, store),
-        }
+        let parts = FocusEngines::new(environment, client, aws, store).parts;
+        Self { parts }
     }
 }
 

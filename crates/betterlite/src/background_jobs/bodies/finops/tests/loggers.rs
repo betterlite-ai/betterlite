@@ -33,25 +33,23 @@ fn focus_deps(factory: FakeFocusFactory) -> FocusLoggerDeps<FakeFocusFactory> {
 }
 
 fn focus_logger(factory: FakeFocusFactory) -> Arc<FocusLogger<FakeFocusFactory>> {
-    let logger = FocusLogger::new(
-        &environment_from(&[]),
-        FocusLoggerParams::default(),
-        focus_deps(factory),
-    )
-    .ok()
-    .unwrap();
-    Arc::new(logger)
+    let environment = environment_from(&[]);
+    let deps = focus_deps(factory);
+    match FocusLogger::new(&environment, FocusLoggerParams::default(), deps) {
+        Ok(logger) => Arc::new(logger),
+        Err(error) => panic!("focus logger failed: {error:?}"),
+    }
 }
 
 fn vantage_logger(factory: FakeFocusFactory) -> Arc<dyn VantageExportLogger> {
-    let logger = VantageLogger::new(
+    VantageLogger::new(
         &environment_from(&[]),
         VantageLoggerParams::default(),
         focus_deps(factory),
     )
+    .map(Arc::new)
     .ok()
-    .unwrap();
-    Arc::new(logger)
+    .unwrap()
 }
 
 fn single_focus_logger(exports: &TestExports) -> Arc<FocusLogger<FakeFocusFactory>> {

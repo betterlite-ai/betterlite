@@ -147,31 +147,23 @@ where
     }
 }
 
-async fn serve_http(
-    listener: TcpListener,
-    responses: Vec<ScriptedResponse>,
-) -> Vec<CapturedRequest> {
-    let mut captured = Vec::new();
-    for response in responses {
-        let Ok(Ok((socket, _))) = timeout(Duration::from_secs(10), listener.accept()).await else {
-            break;
-        };
-        captured.push(serve_connection(socket, &response).await);
-    }
-    captured
-}
+trait FixtureStream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<S> FixtureStream for S where S: AsyncRead + AsyncWrite + Unpin + Send {}
 
-async fn serve_tls(
+async fn serve_requests(
     listener: TcpListener,
-    acceptor: TlsAcceptor,
+    acceptor: Option<TlsAcceptor>,
     responses: Vec<ScriptedResponse>,
 ) -> Vec<CapturedRequest> {
-    let mut captured = Vec::new();
+    let mut captured = Vec::with_capacity(responses.len());
     for response in responses {
         let Ok(Ok((socket, _))) = timeout(Duration::from_secs(10), listener.accept()).await else {
             break;
         };
-        let stream = acceptor.accept(socket).await.unwrap();
+        let stream: Box<dyn FixtureStream> = match acceptor.as_ref() {
+            Some(tls) => Box::new(tls.accept(socket).await.unwrap()),
+            None => Box::new(socket),
+        };
         captured.push(serve_connection(stream, &response).await);
     }
     captured
@@ -375,13 +367,20 @@ fn assert_mavvrik_register(request: &CapturedRequest) {
 }
 
 fn assert_mavvrik_upload_url(request: &CapturedRequest) {
-    assert_eq!(request.method, "GET");
     assert_eq!(
-        request.target,
-        "/metrics/agent/ai/conn-1/upload-url?name=2026-01-14&type=metrics&datetime=2026-01-14"
+        (
+            request.method.as_str(),
+            request.target.as_str(),
+            request.header("content-type"),
+            request.header("x-api-key"),
+        ),
+        (
+            "GET",
+            "/metrics/agent/ai/conn-1/upload-url?name=2026-01-14&type=metrics&datetime=2026-01-14",
+            Some("application/json"),
+            Some("test-api-key"),
+        )
     );
-    assert_eq!(request.header("content-type"), Some("application/json"));
-    assert_eq!(request.header("x-api-key"), Some("test-api-key"));
     assert!(request.body.is_empty());
 }
 
@@ -447,8 +446,9 @@ async fn finops_focus_engine_exports_to_s3() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut server = JoinSet::new();
-    server.spawn(serve_http(
+    server.spawn(serve_requests(
         listener,
+        None,
         vec![ScriptedResponse::new(200_u16, b"")],
     ));
     let env = s3_environment(address);
@@ -502,9 +502,9 @@ async fn finops_mavvrik_engine_reads_the_marker_and_delivers() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let mut server = JoinSet::new();
-    server.spawn(serve_tls(
+    server.spawn(serve_requests(
         listener,
-        tls_acceptor(),
+        Some(tls_acceptor()),
         mavvrik_responses(marker_epoch),
     ));
     let env = mavvrik_environment();
