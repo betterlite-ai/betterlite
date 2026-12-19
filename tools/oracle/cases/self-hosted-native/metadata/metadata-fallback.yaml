@@ -33,6 +33,15 @@ steps:
       headers_present: [content-type]
       upstream_headers: [authorization, content-type]
       ignore: []
+      expected_difference:
+        - pointer: /data/0/model_info/input_cost_per_token
+          reference: null
+          rust: null
+          why: &unpriced Unpriced deployments expose null token prices even when the provider defaults to zero.
+          link: &projection https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L14602
+        - {pointer: /data/0/model_info/output_cost_per_token, reference: null, rust: null, why: *unpriced, link: *projection}
+        - {pointer: /data/1/model_info/input_cost_per_token, reference: null, rust: null, why: *unpriced, link: *projection}
+        - {pointer: /data/1/model_info/output_cost_per_token, reference: null, rust: null, why: *unpriced, link: *projection}
   - request:
       method: GET
       path: /v1/model/info
