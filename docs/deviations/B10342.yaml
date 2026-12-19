@@ -1,0 +1,9 @@
+task: B10342
+deviations:
+  - what: The streaming iterator hook runs with every streaming flag at its default (no streaming_end_of_stream_only, streaming_sampling_rate or buffer setting read from the guardrail), where LiteLLM reads them from the guardrail object's attributes and its guardrail_config.
+    why: ProxyCallback exposes no streaming attribute and no guardrail_config, so the defaults LiteLLM falls back to when a guardrail sets none are the only values betterlite can read today.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L73-L102
+  - what: A streaming guardrail whose CustomGuardrail settings cannot be found, or whose caller key does not read, ends the stream with one guardrail error, where LiteLLM always has the guardrail object at hand and scans.
+    why: Letting the stream through unscanned would skip a configured guardrail, so the stream stops and the error names the guardrail.
+    link: ""
+kept_bugs: []
