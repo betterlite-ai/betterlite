@@ -101,6 +101,8 @@ scope:
   paths:
     - tools/oracle/cases/self-hosted-native/**
     - tools/oracle/fixtures/multipart-oracle/self-hosted-native/**
+    - crates/betterlite-provider/src/self_hosted_dispatch/native/chat/replies.rs
+    - crates/betterlite-openai/src/chat/response.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4458-L4573
@@ -183,6 +185,7 @@ out_of_scope:
   - "B8157 owns main.py self-hosted dispatch and Lemonade get_models; B2220 owns its constructor and B2224 its metadata. B2328/B759 own enumeration and wildcard expansion. B007/B851 own model routes, B004/B005/B006 inference routes and B8610 server composition. B10026/B8690 already own /vllm passthrough composition and HTTP cases."
   - "The executable SelfHosted provider/operation stub must be installed by B010 before B8157 runs; the planner report specifies this shared-registry correction. This task consumes that dispatch and never alters registry variants."
 pitfalls:
+  - "Architect ruling (12-20): this task fixes the two production gaps its cases found, despite the fixtures-only lines: Triton generate replies take finish_reason from the response (replies.rs:96 sets None), and the OpenAI chat message gains reasoning_content as an optional field skipped when None, as LiteLLM's Message has it (litellm/types/utils.py L1397), so Ollama reasoning survives. Every other provider's reply stays byte for byte as it is."
   - "Ollama /api/embed does not inherit the chat handler's Authorization header; compare the actual embedding request rather than imposing chat authentication on it."
   - "A catalog-known Ollama model bypasses /api/show, so a static model name cannot prove runtime metadata wiring."
   - "Lemonade metadata uses the environment base on this info route; the enrichment helper does not pass the deployment's api_base into get_model_info."
