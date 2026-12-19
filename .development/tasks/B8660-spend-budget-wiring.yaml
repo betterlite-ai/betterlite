@@ -56,7 +56,8 @@ dod:
   - text: The central checks slot's router and budget cells hold shared.router_views and shared.budget, so key, team and tag budget reads answer instead of refusing with 503.
     proof: [budget-tests]
 checks:
-  optional: []
+  mutants_tests: 'test(/^app::spend::budget::/) | test(/^auth::auth_identity::/) | test(/^auth::auth_key_validation::/) | test(/^state::auth_key_validation::/) | test(/^state::auth_model_budgets::/) | test(/^state::jwt_auth::/) | test(/^state::virtual_key_auth::/) | test(/^state::central_auth_checks::/) | test(/^auth::central_auth_checks::/)'
+  optional: [mutants]
   commands:
     - id: budget-tests
       why: an auth slot builds its own limiter, the reservation call caches or drops the router view, or the shadow pair reaches another instance

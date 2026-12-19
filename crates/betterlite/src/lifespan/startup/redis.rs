@@ -11,9 +11,10 @@ use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
 use uuid::Uuid;
 
 use super::Runner;
+use super::model_sync::leases::{SpendLeases, spend_leases};
 use super::shared::Shared;
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::lifespan::error::LifespanError;
+use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::ports::UsageRedisInputs;
 use crate::lifespan::router_boot::CacheBoot;
 use crate::startup_checks::database_steps::{
@@ -25,6 +26,7 @@ use crate::startup_checks::transaction_buffer;
 pub(super) struct RedisSelection {
     pub(super) usage: Option<Arc<RedisCache>>,
     pub(super) buffer: Option<Arc<RedisCache>>,
+    pub(super) leases: Arc<SpendLeases>,
 }
 
 impl RedisSelection {
@@ -77,21 +79,41 @@ pub(super) async fn select_redis(
     {
         let _kept = router.attach_redis(Arc::clone(redis));
     }
-    let buffer = if usage.is_some() {
-        usage.as_ref().map(Arc::clone)
-    } else if transaction_buffer::wants_buffer_redis(selecting.coordination) {
-        startup
-            .build_buffer_redis(None, config, env, &shared.redis_factory)
-            .await?
-    } else {
-        None
-    };
+    let buffer = buffer_redis(runner, &selecting, usage.as_ref()).await?;
     let router = Arc::clone(&shared.router);
     let logging = shared.proxy_logging.as_ref();
     startup
         .startup_event(logging, router, buffer.as_ref().map(Arc::clone))
         .await?;
-    Ok(RedisSelection { usage, buffer })
+    // update_values hands the startup Redis to the writer's one lock manager, so the jobs lock over the same client
+    let made = spend_leases(buffer.as_ref().map(Arc::clone), env)
+        .map_err(|source| StepError::new("spend_leases", source))?;
+    let leases = Arc::new(made);
+    Ok(RedisSelection {
+        usage,
+        buffer,
+        leases,
+    })
+}
+
+// use_redis_transaction_buffer falls back to a standalone Redis only when the usage cache is not Redis
+async fn buffer_redis(
+    runner: &Runner<'_>,
+    selecting: &Selecting<'_>,
+    usage: Option<&Arc<RedisCache>>,
+) -> Result<Option<Arc<RedisCache>>, LifespanError> {
+    if let Some(redis) = usage {
+        return Ok(Some(Arc::clone(redis)));
+    }
+    if !transaction_buffer::wants_buffer_redis(selecting.coordination) {
+        return Ok(None);
+    }
+    let (config, env) = (&runner.inputs.config, &runner.inputs.environment);
+    let factory = &selecting.shared.redis_factory;
+    let startup = runner.inputs.startup.as_ref();
+    Ok(startup
+        .build_buffer_redis(None, config, env, factory)
+        .await?)
 }
 
 pub(crate) fn redis_wiring(

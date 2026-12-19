@@ -64,6 +64,8 @@ description: >-
   slot is empty until a server fills it.
 scope:
   paths:
+    - "crates/betterlite/src/lifespan/startup.rs"
+    - "crates/betterlite/src/background_jobs/adapters/spend_flush/tests/support.rs"
     - crates/betterlite-logging/src/logging_service_events.rs
     - crates/betterlite-logging/src/logging_service_events/pod_lock.rs
     - crates/betterlite-logging/src/logging_service_events/tests/pod_lock.rs

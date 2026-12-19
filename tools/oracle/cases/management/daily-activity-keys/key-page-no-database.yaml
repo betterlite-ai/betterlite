@@ -1,0 +1,10 @@
+# the missing database comes from a dependency, so it beats the 422 for limit 0.
+name: daily-activity-keys-key-page-no-database
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+env: {ORACLE_CASE_GROUP: daily-activity-keys-no-database}
+request: {method: GET, path: "/user/daily/activity/aggregated/keys?start_date=2024-01-01&end_date=2024-01-02&limit=0", headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
