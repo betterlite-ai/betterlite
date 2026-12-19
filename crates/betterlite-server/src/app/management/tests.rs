@@ -475,19 +475,29 @@ async fn queued_user_follows_deployment_policy(
     #[case] body: &'static str,
     #[case] expected: Option<&str>,
 ) {
-    let (sender, mut received) = mpsc::channel(1);
-    let provider = Router::new().route(
-        "/v1/chat/completions",
-        post(move |Json(fields): Json<JsonMap>| {
-            sender.try_send(fields).unwrap();
-            async { ([(CONTENT_TYPE, "application/json")], CHAT_REPLY) }
-        }),
-    );
-    queue_against(model, provider, body).await;
-    let fields = received.try_recv().unwrap();
+    let (_response, fields) =
+        capture_queued_request(model, "/v1/chat/completions", CHAT_REPLY, body).await;
     assert_eq!(fields.get("user").and_then(JsonValue::as_str), expected);
     assert!(!fields.contains_key("allowed_openai_params"));
     assert!(!fields.contains_key("additional_drop_params"));
+}
+
+async fn capture_queued_request(
+    model: &str,
+    path: &str,
+    reply: &'static str,
+    body: &'static str,
+) -> (String, JsonMap) {
+    let (sender, mut received) = mpsc::channel(1);
+    let provider = Router::new().route(
+        path,
+        post(move |Json(fields): Json<JsonMap>| {
+            sender.try_send(fields).unwrap();
+            async move { ([(CONTENT_TYPE, "application/json")], reply) }
+        }),
+    );
+    let response = queue_against(model, provider, body).await;
+    (response, received.try_recv().unwrap())
 }
 
 #[rstest]
@@ -507,9 +517,18 @@ async fn queued_text_deployments_return_chat_messages(#[case] model: &str) {
     );
 }
 
+#[rstest]
+#[case::babbage("openai/ft:babbage-002")]
+#[case::davinci("openai/ft:davinci-002")]
 #[tokio::test]
-async fn queued_fine_tune_retains_text_choices() {
-    let body = queued_provider("openai/ft:babbage-002", TEXT_PATH, TEXT_REPLY, false).await;
+async fn queued_fine_tune_retains_text_choices(#[case] model: &str) {
+    let input = r#"{"model":"test","priority":0,"user":"caller","messages":[{"role":"user","content":"hi"}]}"#;
+    let (body, fields) = capture_queued_request(model, TEXT_PATH, TEXT_REPLY, input).await;
+    assert_eq!(
+        fields.get("user").and_then(JsonValue::as_str),
+        Some("caller")
+    );
+    assert!(!fields.contains_key("allowed_openai_params"));
     assert!(body.contains(r#""system_fingerprint":null"#));
     assert!(body.contains(r#""logprobs":null"#));
     assert!(!body.contains("moderation"));

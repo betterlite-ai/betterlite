@@ -19,6 +19,7 @@ use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_openai::chat::{ChatRequest, RequestError};
+use betterlite_openai::completion_chat_bridge::{ChatEndpoint, chat_endpoint};
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object as JsonMap};
 use betterlite_router::router_core::headers;
 use uuid::Uuid;
@@ -84,7 +85,9 @@ impl ScheduledChat {
         let deployment = selection
             .pick(&calls.executor)
             .map_err(|error| self.failure(&error))?;
-        allow_catalog_user(&mut request, &deployment.provider, &self.catalog);
+        if chat_endpoint(deployment) == ChatEndpoint::Chat {
+            allow_catalog_user(&mut request, &deployment.provider, &self.catalog);
+        }
         let provider = &self.state.config.sections.openai_provider;
         let shape = reply::shape(
             deployment,
