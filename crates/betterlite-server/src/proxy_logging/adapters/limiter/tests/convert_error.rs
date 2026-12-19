@@ -186,7 +186,7 @@ fn limiter_hidden_params_presence_includes_explicit_null() {
 #[test]
 fn limiter_gate_error_maps_missing_batch_limiter() {
     let error = gate_error(RateLimitPreCallError::MissingBatchLimiter {
-        call_type: CallType::AcreateBatch,
+        call_type: HookCallType::Known(CallType::AcreateBatch),
     });
     let exception = support::proxy_exception(error);
     assert_eq!(

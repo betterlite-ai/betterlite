@@ -4,7 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
@@ -106,7 +106,7 @@ pub trait ProxyCallback: Send + Sync {
         &self,
         _user_api_key_dict: &UserAPIKeyAuth,
         _data: &mut JsonMap,
-        _call_type: CallType,
+        _call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         Ok(PreCallReturn::Unchanged)
     }
@@ -115,7 +115,7 @@ pub trait ProxyCallback: Send + Sync {
         &self,
         _data: &mut JsonMap,
         _user_api_key_dict: Option<&UserAPIKeyAuth>,
-        _call_type: CallType,
+        _call_type: HookCallType,
     ) -> Result<(), ProxyHookError> {
         Ok(())
     }

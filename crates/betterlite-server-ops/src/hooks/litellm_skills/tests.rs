@@ -25,6 +25,7 @@ use betterlite_core::api::skills::hook::settings::{
 use betterlite_core::api::skills::wiring::lookup::{SkillLookup, SkillRow};
 use betterlite_core::api::skills::wiring::messages::MessagesDispatchService;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use serde_json::Value;
@@ -237,12 +238,41 @@ async fn proxy_hook_pre_call_edits_data_in_place_and_returns_unchanged() {
         r#"{"messages":[{"role":"user","content":"hi"}],"container":{"skills":[{"skill_id":"litellm_skill_a"}]}}"#,
     );
     let result = subject
-        .pre_call(&principal(), &mut data, CallType::Completion)
+        .pre_call(
+            &principal(),
+            &mut data,
+            HookCallType::Known(CallType::Completion),
+        )
         .await
         .unwrap();
     assert_eq!(result, PreCallReturn::Unchanged);
     assert!(data.get("container").is_none());
     assert_eq!(data["tools"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn proxy_hook_pre_call_leaves_an_unlisted_call_type_unchanged() {
+    let subject = hook(
+        StubLookup {
+            found: Some(row("litellm_skill_a", "Use the skill.")),
+        },
+        StubSandbox::default(),
+        StubDispatch::default(),
+    );
+    let mut data = object(
+        r#"{"messages":[{"role":"user","content":"hi"}],"container":{"skills":[{"skill_id":"litellm_skill_a"}]}}"#,
+    );
+    let before = data.clone();
+    let result = subject
+        .pre_call(
+            &principal(),
+            &mut data,
+            HookCallType::Unlisted("alist_skills"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result, PreCallReturn::Unchanged);
+    assert_eq!(data, before);
 }
 
 #[tokio::test]
@@ -257,7 +287,11 @@ async fn proxy_hook_pre_call_answers_a_bad_tools_value_with_400() {
     let mut data =
         object(r#"{"tools":"nope","container":{"skills":[{"skill_id":"litellm_skill_a"}]}}"#);
     let result = subject
-        .pre_call(&principal(), &mut data, CallType::Completion)
+        .pre_call(
+            &principal(),
+            &mut data,
+            HookCallType::Known(CallType::Completion),
+        )
         .await;
     assert_eq!(
         result,

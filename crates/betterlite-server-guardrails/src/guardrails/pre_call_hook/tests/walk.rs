@@ -6,6 +6,7 @@ use std::time::Duration;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use rstest::rstest;
 
@@ -29,7 +30,7 @@ fn walking<'call>(
     PreCallWalk {
         hook,
         user_api_key_dict: key,
-        call_type,
+        call_type: HookCallType::Known(call_type),
         mode,
         endpoint_type: EndpointType::OpenAi,
     }

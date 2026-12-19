@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_ops::hooks::cache_control_permissions::{
@@ -46,7 +46,7 @@ impl ProxyCallback for CacheControlCheck {
         &self,
         auth: &UserAPIKeyAuth,
         data: &mut JsonMap,
-        _call_type: CallType,
+        _call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         let call_data = cache_call_data(data);
         CacheControlPermissions

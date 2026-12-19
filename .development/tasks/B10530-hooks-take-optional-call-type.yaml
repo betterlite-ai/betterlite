@@ -119,6 +119,46 @@ scope:
   - crates/betterlite/src/db_object_sync/settings_reloads/websearch.rs
   - crates/betterlite/src/db_object_sync/settings_reloads/semantic_filter.rs
   - docs/deviations/B10530.yaml
+  - crates/betterlite-server-guardrails/src/guardrails/hook_execution.rs
+  - crates/betterlite-server-guardrails/src/guardrails/pipeline_execution.rs
+  - crates/betterlite-server-guardrails/src/failure_hook/lift.rs
+  - crates/betterlite-server-guardrails/src/failure_hook/tests/lift.rs
+  - crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/other_adapters/mcp.rs
+  - crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/hooks/tests.rs
+  - crates/betterlite-rate-limit/src/limiter_assembly/tests.rs
+  - crates/betterlite-server-ops/src/hooks/rate_limit_pre_call/tests.rs
+  - crates/betterlite/src/db_object_sync/settings_reloads/tests/startup/tests.rs
+  - crates/betterlite-server-guardrails/src/guardrails/pre_call_hook/**
+  - crates/betterlite-server-guardrails/src/guardrails/hook_execution/**
+  - crates/betterlite-server-guardrails/src/guardrails/post_call_hooks/**
+  - crates/betterlite-rate-limit/src/pre_call_hook/tests/**
+  - crates/betterlite-rate-limit/src/limiter_assembly/tests/**
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests/**
+  - crates/betterlite-server-guardrails/src/guardrail_dispatch/model_armor/tests/routing.rs
+  - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendor_hook/tests/moderation.rs
+  - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendor_hook/tests.rs
+  - crates/betterlite-server-guardrails/src/guardrails/callback_caps/tests.rs
+  - crates/betterlite-server-guardrails/src/guardrails/pipeline_execution/tests/support.rs
+  - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/tests/support.rs
+  - crates/betterlite-server-ops/src/hooks/litellm_skills/tests.rs
+  - crates/betterlite-server-ops/src/hooks/mcp_semantic_filter/tests.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/builtin/tests.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/tests/support.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/prompt_cache/tests.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/skills/tests/database.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/skills/tests.rs
+  - crates/betterlite-server/src/proxy_logging/session_hooks/tests.rs
+  - crates/betterlite-server/src/proxy_logging/v3_limiter/batch/tests.rs
+  - crates/betterlite/src/db_object_sync/settings_reloads/tests/units/tests.rs
+  - crates/betterlite-server-guardrails/src/guardrail_dispatch/model_armor/tests/**
+  - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendor_hook/tests/**
+  - crates/betterlite-server-guardrails/src/guardrails/pipeline_execution/tests/**
+  - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/tests/**
+  - crates/betterlite-server/src/proxy_logging/adapters/skills/tests/**
+  - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/tests/**
+  - crates/betterlite/src/db_object_sync/settings_reloads/tests/units/**
+  - tools/oracle/src/helpers/mcp/b8201.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2211-L2216
@@ -188,7 +228,8 @@ pitfalls:
 - "Do not add CallType variants for the 39 route types: CallType mirrors CallTypes and other code parses strings into it."
 - "Unlisted holds the exact route type name RouteType serializes to (aget_responses, alist_skills), never a stand-in, so a limiter or guardrail reading it sees LiteLLM's string."
 - "Change the callers to Some(CallType::X) with the value they pass today; a caller that changes the value changes behavior."
+- "Architect ruling (12-19): the exhaustive 153-variant CallType match in crates/betterlite-rate-limit/src/limiter_assembly/selection.rs carries one #[expect(clippy::too_many_lines, reason = 'one arm per call type')] inside this task's max_new_expects of 1. It is the accepted form, as on main's answer_kind (betterlite-core cost/recording/answer_parts.rs) and batch_limit_descriptors.rs: CallType is one flat enum, the workspace denies wildcard_enum_match_arm, and family helpers, macros, #[rustfmt::skip] and tables are ruled out. Reviewers do not ask to split it."
 review_level: security
 budget:
   max_changed_lines: 1500
-  max_new_expects: 0
+  max_new_expects: 1

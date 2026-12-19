@@ -17,6 +17,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::websearch_request_hooks::Settings as WebsearchParams;
 use betterlite_core::api::messages_native_execute::seams::PreRequestHook as _;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::database_faults::ErrorType;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::DbError as NativeDbError;
@@ -316,11 +317,50 @@ async fn semantic_filter_callback_passes_requests() {
     let mut request = RequestObject::new();
     assert_eq!(
         listed[0]
-            .pre_call(&principal, &mut request, CallType::Completion)
+            .pre_call(
+                &principal,
+                &mut request,
+                HookCallType::Known(CallType::Completion),
+            )
             .await
             .expect("requests without tools pass through"),
         PreCallReturn::Unchanged
     );
+}
+
+#[rstest]
+#[case::unlisted(HookCallType::Unlisted("alist_skills"), false)]
+#[case::listed(HookCallType::Known(CallType::Completion), true)]
+#[tokio::test]
+async fn semantic_filter_callback_filters_only_listed_call_types(
+    #[case] call_type: HookCallType,
+    #[case] filtered: bool,
+) {
+    let proxy = test_proxy_logging().expect("the proxy logging builds");
+    let slot = SemanticFilterSlotReload::new(proxy.logging.as_ref());
+    let runtime = Arc::new(FakeRuntime::new(false));
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<FakeRuntime>::clone(&runtime);
+    let config = SemanticFilterConfig {
+        enabled: true,
+        embedding_model: None,
+        top_k: None,
+        similarity_threshold: None,
+    };
+    assert!(slot.rebuild(&config, Some(&router)).await);
+    let listed = callbacks::callbacks(proxy.logging.as_ref()).await;
+    let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
+        .expect("the empty auth fixture builds");
+    let request_text = r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy"}],"messages":[{"role":"user","content":"weather"}]}"#;
+    let mut request: RequestObject = serde_json::from_str(request_text).unwrap();
+    let before = request.clone();
+    assert_eq!(
+        listed[0]
+            .pre_call(&principal, &mut request, call_type)
+            .await
+            .expect("the pre-call hook runs"),
+        PreCallReturn::Unchanged
+    );
+    assert_eq!(request != before, filtered);
 }
 
 #[tokio::test]
@@ -448,6 +488,46 @@ async fn websearch_callbacks_install_a_request_hook() {
     websearch.apply(None);
     assert!(!websearch.is_registered());
     assert!(callbacks::callbacks(logging.as_ref()).await.is_empty());
+}
+
+#[rstest]
+#[case::anthropic_messages(HookCallType::Known(CallType::AnthropicMessages), false)]
+#[case::unlisted(HookCallType::Unlisted("alist_skills"), true)]
+#[tokio::test]
+async fn websearch_callback_rewrites_only_what_the_call_type_allows(
+    #[case] call_type: HookCallType,
+    #[case] rewritten: bool,
+) {
+    let proxy = test_proxy_logging().expect("the proxy logging builds");
+    let logging = proxy.logging;
+    let websearch = WebsearchCallbacks::new(logging.as_ref());
+    let params = WebsearchParams {
+        enabled_providers: vec!["bedrock".to_owned()],
+        search_tool_name: None,
+        max_agentic_loops: None,
+    };
+    websearch.apply(Some(&params));
+    let listed = callbacks::callbacks(logging.as_ref()).await;
+    let principal = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new()))
+        .expect("the empty auth fixture builds");
+    let mut request: RequestObject = serde_json::from_str(
+        r#"{"model":"bedrock/anthropic.claude-v2","tools":[{"type":"web_search_20250305","name":"web_search"}],"stream":true}"#,
+    )
+    .unwrap();
+    let before = request.clone();
+    let outcome = listed[0]
+        .pre_call(&principal, &mut request, call_type)
+        .await
+        .expect("the pre-call hook runs");
+    assert_eq!(request, before);
+    assert_eq!(matches!(outcome, PreCallReturn::Data(_)), rewritten);
+    if let PreCallReturn::Data(changed) = outcome {
+        assert_eq!(changed.get("stream"), Some(&JsonValue::Bool(false)));
+        assert_eq!(
+            changed.get("_websearch_interception_emit_native_blocks"),
+            Some(&JsonValue::Bool(true))
+        );
+    }
 }
 
 #[tokio::test]

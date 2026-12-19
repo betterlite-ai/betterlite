@@ -7,7 +7,7 @@ use betterlite_auth::session_budget::SuccessEvent;
 use betterlite_auth::session_budget::error::SessionBudgetError;
 use betterlite_auth::source_auth::source_identity;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::{LoggerEvent, SuccessCall};
@@ -54,7 +54,7 @@ impl ProxyCallback for SessionBudgetHook {
         &self,
         auth: &UserAPIKeyAuth,
         data: &mut JsonMap,
-        _call_type: CallType,
+        _call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         let agent_id = source_identity(auth).agent_id;
         let request = budget_request(data);

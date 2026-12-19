@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_records::record::GuardrailSpanSink;
 use betterlite_guardrails::router_guardrail_selection::error::GuardrailSelectionError;
@@ -53,7 +54,7 @@ pub enum HookPath {
 #[derive(Clone, Copy)]
 pub struct CallContext<'call> {
     pub user_api_key_dict: Option<&'call UserAPIKeyAuth>,
-    pub call_type: CallType,
+    pub call_type: HookCallType,
 }
 
 pub struct HookCall<'call> {
@@ -178,7 +179,7 @@ impl HookExecution {
 pub fn process_pre_call_response(
     response: PreCallReturn,
     data: &mut JsonMap,
-    call_type: CallType,
+    call_type: HookCallType,
 ) -> Result<(), ProxyHookError> {
     match response {
         PreCallReturn::Unchanged => Ok(()),
@@ -190,7 +191,10 @@ pub fn process_pre_call_response(
             Ok(())
         }
         PreCallReturn::Text(message) => {
-            if matches!(call_type, CallType::Completion | CallType::TextCompletion) {
+            if matches!(
+                call_type,
+                HookCallType::Known(CallType::Completion | CallType::TextCompletion)
+            ) {
                 let model = data.get("model").and_then(JsonValue::as_str);
                 return Err(ProxyHookError::RejectedRequest {
                     message,

@@ -9,7 +9,7 @@ use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::ProxyTrust;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_env::EnvError;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
@@ -47,7 +47,7 @@ pub enum TestingError {
 #[derive(Clone, Debug, Default)]
 pub struct RecordedCalls {
     pub pre_calls: usize,
-    pub during: Vec<CallType>,
+    pub during: Vec<HookCallType>,
     pub successes: usize,
     pub headers: usize,
     pub failures: usize,
@@ -113,7 +113,7 @@ impl RecordingProxyHooks {
         self.answers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn record_during(&self, call_type: CallType) -> Result<(), ProxyHookError> {
+    fn record_during(&self, call_type: HookCallType) -> Result<(), ProxyHookError> {
         self.lock_calls().during.push(call_type);
         let answer = self.lock_answers().during.clone();
         answer.unwrap_or(Ok(()))
