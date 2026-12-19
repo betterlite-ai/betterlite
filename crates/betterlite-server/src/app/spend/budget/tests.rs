@@ -1,0 +1,258 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::spend_increments::error::SpendIncrementError;
+use betterlite_auth::spend_writes::error::{LayersError, SpendWriteError};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::{Config, ProxyTrust};
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::BudgetExceededDetails;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::callback_logger::event::LoggerEvent;
+use betterlite_logging::fields::payload::StandardLoggingPayload;
+use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
+use rust_decimal::Decimal;
+use tokio_util::task::TaskTracker;
+
+use super::shadow_spend;
+use crate::budget_services::production::{ProductionBudget, build};
+use crate::budget_services::tests::support::{disabled_services, seed_spend};
+use crate::server::shared_state::shared;
+use crate::state::auth_model_budgets::Slot as ModelBudgetSlot;
+use crate::state::shared::Shared;
+
+const KEY_HASH: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+const USER: &str = "budget-user";
+const TEAM: &str = "budget-team";
+const MODEL: &str = "gpt-4o";
+const CAP: &str = r#"{"gpt-4o": {"max_budget": 2, "budget_duration": "1d"}}"#;
+const SHADOW_KEY: &str = "spend:shadow_eval_job:job-1";
+const CHARGED: &str = r#"{"id": "charge", "trace_id": "trace", "session_id": "session", "call_type": "completion",
+    "response_cost": 3, "status": "success",
+    "status_fields": {"llm_api_status": "success", "guardrail_status": "not_run"},
+    "total_tokens": 0, "prompt_tokens": 0, "completion_tokens": 0,
+    "startTime": 0, "endTime": 0, "completionStartTime": 0, "response_time": 0,
+    "model_map_information": {}, "model": "gpt-4o", "model_group": "gpt-4o", "api_base": "",
+    "metadata": {"user_api_key_hash": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+        "user_api_key_team_id": "budget-team", "user_api_key_user_id": "budget-user"},
+    "saved_cache_cost": 0, "request_tags": [], "model_parameters": {}, "hidden_params": {}}"#;
+
+fn runtime_shared() -> Shared {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    shared(BundledCatalog::default().get(), client, BTreeMap::new()).unwrap()
+}
+
+fn empty_config() -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("")
+    .unwrap()
+}
+
+fn caps() -> BTreeMap<String, JsonData> {
+    serde_json::from_str(CAP).unwrap()
+}
+
+fn capped_token() -> UserAPIKeyAuth {
+    let fields = BTreeMap::from([
+        ("token".to_owned(), JsonData::String(KEY_HASH.to_owned())),
+        ("user_id".to_owned(), JsonData::String(USER.to_owned())),
+        ("team_id".to_owned(), JsonData::String(TEAM.to_owned())),
+        ("model_max_budget".to_owned(), JsonData::Object(caps())),
+    ]);
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
+}
+
+// the success event the limiter's callback charges: the named caps decide which entities pay the cost
+fn charge(cap_fields: &[&str], cost: i32) -> Arc<LoggerEvent> {
+    let mut payload: StandardLoggingPayload = serde_json::from_str(CHARGED).unwrap();
+    payload.response_cost = Decimal::from(cost);
+    let cap: Json = serde_json::from_str(CAP).unwrap();
+    let metadata = cap_fields
+        .iter()
+        .map(|&field| (field.to_owned(), cap.clone()))
+        .collect::<IndexMap<String, Json>>();
+    Arc::new(LoggerEvent {
+        payload: Arc::new(payload),
+        dynamic_params: Arc::new(Json::Object(IndexMap::new())),
+        litellm_metadata: Arc::new(metadata),
+        stream: false,
+        guardrail_snapshot: None,
+    })
+}
+
+fn refusal(error: ErrorClass) -> Box<BudgetExceededDetails> {
+    let ErrorClass::BudgetExceeded(details) = error else {
+        panic!("expected a model budget refusal, got {error:?}");
+    };
+    details
+}
+
+// a store without a pool: the settlement engine runs, and nothing in these tests reaches the database
+fn settled_shared() -> Shared {
+    let mut resources = runtime_shared();
+    let budget = build(ProductionBudget {
+        db: Some(Arc::new(PostgresStore { pool: None })),
+        auth_cache: Arc::clone(&resources.auth_cache),
+        catalog: Arc::clone(&resources.bundled_catalog),
+        tasks: TaskTracker::new(),
+        reservations_enabled: false,
+        spend_counter_cache: Arc::clone(&resources.spend_counter_cache),
+    })
+    .unwrap();
+    resources.budget = budget.services;
+    resources
+}
+
+#[tokio::test]
+async fn budget_auth_slots_see_the_callback_charge() {
+    let resources = runtime_shared();
+    let slot = ModelBudgetSlot::new(&empty_config(), &resources);
+    let token = capped_token();
+    let key_port = slot.key_limiter.as_deref().unwrap();
+    let user_port = slot.user_limiter.as_deref().unwrap();
+    let team_port = slot.team_limiter.as_deref().unwrap();
+    assert!(
+        key_port
+            .is_key_within_model_budget(&token, MODEL)
+            .await
+            .unwrap()
+    );
+
+    let callback = resources.budget.callback();
+    let key_and_user = [
+        "user_api_key_model_max_budget",
+        "user_api_key_user_model_max_budget",
+    ];
+    callback
+        .async_log_success_event(charge(&key_and_user, 3_i32))
+        .await
+        .unwrap();
+    let team_only = ["user_api_key_team_model_max_budget"];
+    callback
+        .async_log_success_event(charge(&team_only, 4_i32))
+        .await
+        .unwrap();
+
+    let key = refusal(
+        key_port
+            .is_key_within_model_budget(&token, MODEL)
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(key.entity_id.as_deref(), Some(KEY_HASH));
+    assert_eq!(key.current_cost, Decimal::from(3_i32));
+    assert_eq!(key.max_budget, Decimal::from(2_i32));
+    let user = refusal(
+        user_port
+            .is_user_within_model_budget(USER, &caps(), MODEL)
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(user.entity_id.as_deref(), Some(USER));
+    assert_eq!(user.current_cost, Decimal::from(3_i32));
+    let team = refusal(
+        team_port
+            .is_team_within_model_budget(TEAM, &caps(), None, MODEL)
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(team.entity_id.as_deref(), Some(TEAM));
+    assert_eq!(team.current_cost, Decimal::from(4_i32));
+}
+
+#[tokio::test]
+async fn budget_auth_slot_fallback_port_is_the_shared_limiter() {
+    let resources = runtime_shared();
+    let slot = ModelBudgetSlot::new(&empty_config(), &resources);
+    let token = capped_token();
+    let fallback = slot
+        .key_limiter
+        .as_deref()
+        .unwrap()
+        .fallback_model_within_budget(&token, MODEL)
+        .await
+        .unwrap();
+    let direct = resources
+        .budget
+        .key_limiter()
+        .fallback_model_within_budget(&token, MODEL)
+        .await
+        .unwrap();
+    assert_eq!(fallback, None);
+    assert_eq!(fallback, direct);
+}
+
+#[tokio::test]
+async fn budget_shadow_pair_writes_through_the_shared_counter_cache() {
+    let resources = settled_shared();
+    let pair = shadow_spend(&resources);
+    (pair.write_spend)(SHADOW_KEY.to_owned(), Decimal::from(2_i32))
+        .await
+        .unwrap();
+    (pair.write_spend)(SHADOW_KEY.to_owned(), Decimal::from(3_i32))
+        .await
+        .unwrap();
+
+    let read = (pair.read_spend)(SHADOW_KEY.to_owned(), Decimal::ZERO, Decimal::from(100_i32))
+        .await
+        .unwrap();
+    assert_eq!(read, Decimal::from(5_i32));
+    // a second reader over the same cache, with no engine of its own, proves the write landed in shared.spend_counter_cache
+    let counters = disabled_services(&resources.spend_counter_cache)
+        .spend_counters()
+        .unwrap();
+    let stored = counters
+        .reader
+        .read_spend(SHADOW_KEY, Decimal::ZERO, Decimal::MAX)
+        .await
+        .unwrap();
+    assert_eq!(stored, Decimal::from(5_i32));
+}
+
+#[tokio::test]
+async fn budget_shadow_pair_reads_the_shared_counter_cache() {
+    let resources = runtime_shared();
+    seed_spend(&resources.spend_counter_cache, SHADOW_KEY, 1.5_f64);
+    let pair = shadow_spend(&resources);
+
+    let seeded = (pair.read_spend)(SHADOW_KEY.to_owned(), Decimal::from(9_i32), Decimal::MAX)
+        .await
+        .unwrap();
+    assert_eq!(seeded, Decimal::new(15_i64, 1_u32));
+    let missing = (pair.read_spend)(
+        "spend:shadow_eval_job:other".to_owned(),
+        Decimal::from(7_i32),
+        Decimal::MAX,
+    )
+    .await
+    .unwrap();
+    assert_eq!(missing, Decimal::from(7_i32));
+}
+
+#[tokio::test]
+async fn budget_shadow_write_returns_the_counter_error_unchanged() {
+    let resources = runtime_shared();
+    let pair = shadow_spend(&resources);
+    let error = (pair.write_spend)(SHADOW_KEY.to_owned(), Decimal::ONE)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        SpendIncrementError::Write(SpendWriteError::Layers(LayersError::Unavailable))
+    ));
+    let read = (pair.read_spend)(SHADOW_KEY.to_owned(), Decimal::ONE, Decimal::MAX)
+        .await
+        .unwrap();
+    assert_eq!(read, Decimal::ONE);
+}

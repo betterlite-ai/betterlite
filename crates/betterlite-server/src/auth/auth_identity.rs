@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::http::Request;
-use betterlite_auth::auth_identity::errors::AuthError;
 use betterlite_auth::auth_request_models::catalog::RequestModelResolver;
 use betterlite_auth::central_auth_checks::exemptions::Exemption;
 pub(crate) use betterlite_server_base::auth_context::AuthContext;
@@ -245,22 +244,6 @@ pub(crate) fn stage_input(
         AuthBackend::CentralAuthChecks => central_auth_checks::stage_input(request, authenticated, body),
         AuthBackend::KeyContext => key_context::stage_input(request, authenticated, body),
     }
-}
-
-#[derive(Clone, Debug)]
-pub struct RequestScope {
-    pub route: String,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AdmissionLease;
-
-pub trait BudgetAdmission {
-    fn admit(
-        &self,
-        context: &AuthContext,
-        scope: &RequestScope,
-    ) -> Result<AdmissionLease, AuthError>;
 }
 
 pub mod credential_stages;
