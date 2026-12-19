@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -8,7 +9,6 @@ use betterlite_anthropic::credentials::{ANTHROPIC_VERSION, AnthropicSettings, ge
 use betterlite_auth::passthrough::caller_headers::caller_filter::FilterSettings;
 use betterlite_auth::passthrough::caller_headers::upstream::anthropic_upstream_headers;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -29,20 +29,21 @@ pub(super) async fn anthropic_route(
     let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
         return internal_error(MISSING_AUTHENTICATION);
     };
-    let base = anthropic_base(deps.credentials.environment.as_ref());
+    let environment = deps.credentials.secrets.environment_map().await;
+    let base = anthropic_base(&environment);
     let target = match provider_target(&deps, &base, &endpoint) {
         Ok(target) => target,
         Err(response) => return *response,
     };
-    let api_key = deps
-        .credentials
-        .get_credentials("anthropic", None)
-        .filter(|secret| !secret.expose_secret().is_empty());
+    let api_key = match deps.credentials.get_credentials("anthropic", None).await {
+        Ok(api_key) => api_key.filter(|secret| !secret.expose_secret().is_empty()),
+        Err(error) => return internal_error(&error.to_string()),
+    };
     let streaming = match deps.streaming.is_streaming(&mut request).await {
         Ok(streaming) => streaming,
         Err(response) => return response,
     };
-    let headers = match upstream_headers(&deps, &request, &key, api_key.as_ref(), &base) {
+    let headers = match upstream_headers(&deps, &request, &key, api_key.as_ref(), &base).await {
         Ok(headers) => headers,
         Err(response) => return *response,
     };
@@ -65,34 +66,57 @@ pub(super) async fn anthropic_route(
 }
 
 // ANTHROPIC_API_BASE, then ANTHROPIC_BASE_URL, then the default; an empty value counts as unset
-fn anthropic_base(environment: &dyn EnvironmentLookup) -> String {
+fn anthropic_base(environment: &BTreeMap<String, String>) -> String {
     environment
-        .lookup("ANTHROPIC_API_BASE")
+        .get("ANTHROPIC_API_BASE")
         .filter(|value| !value.is_empty())
         .or_else(|| {
             environment
-                .lookup("ANTHROPIC_BASE_URL")
+                .get("ANTHROPIC_BASE_URL")
                 .filter(|value| !value.is_empty())
         })
+        .cloned()
         .unwrap_or_else(|| DEFAULT_ANTHROPIC_BASE.to_owned())
 }
 
 // get_auth_header's proxy header, then the caller merge that refuses a request with no credential
-fn upstream_headers(
+async fn upstream_headers(
     deps: &CommonRoutesDeps,
     request: &Request,
     key: &UserAPIKeyAuth,
     api_key: Option<&SecretString>,
     base: &str,
 ) -> RouteResult<HeaderMap> {
-    let environment = deps.credentials.environment.as_ref();
+    let (environment_key, auth_token) = if api_key.is_some() {
+        (None, None)
+    } else {
+        let account_key = match deps
+            .credentials
+            .secrets
+            .raw_secret_str("ANTHROPIC_API_KEY")
+            .await
+        {
+            Ok(account_key) => account_key,
+            Err(error) => return Err(Box::new(internal_error(&error.to_string()))),
+        };
+        let bearer_token = if account_key.is_some() {
+            None
+        } else {
+            match deps
+                .credentials
+                .secrets
+                .raw_secret_str("ANTHROPIC_AUTH_TOKEN")
+                .await
+            {
+                Ok(token) => token,
+                Err(error) => return Err(Box::new(internal_error(&error.to_string()))),
+            }
+        };
+        (account_key, bearer_token)
+    };
     let settings = AnthropicSettings {
-        api_key: environment
-            .lookup("ANTHROPIC_API_KEY")
-            .map(SecretString::from),
-        auth_token: environment
-            .lookup("ANTHROPIC_AUTH_TOKEN")
-            .map(SecretString::from),
+        api_key: environment_key,
+        auth_token,
         api_base: base.to_owned(),
         use_bearer_for_custom_base: false,
         anthropic_version: ANTHROPIC_VERSION.to_owned(),

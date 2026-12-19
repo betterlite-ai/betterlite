@@ -2,22 +2,20 @@
 
 use rstest::rstest;
 
-use super::{Json, obj, router, text};
+use super::{Json, obj, router, set_vertex_default, text};
 
 #[test]
 fn environment_variables_fill_the_default() {
-    let mut resolver = router(
-        vec![],
-        &[
-            ("DEFAULT_VERTEXAI_PROJECT", "environment-project"),
-            ("DEFAULT_VERTEXAI_LOCATION", "environment-location"),
-            (
-                "DEFAULT_GOOGLE_APPLICATION_CREDENTIALS",
-                "/environment.json",
-            ),
-        ],
-    );
-    resolver.set_default_vertex_config(None).unwrap();
+    let env = [
+        ("DEFAULT_VERTEXAI_PROJECT", "environment-project"),
+        ("DEFAULT_VERTEXAI_LOCATION", "environment-location"),
+        (
+            "DEFAULT_GOOGLE_APPLICATION_CREDENTIALS",
+            "/environment.json",
+        ),
+    ];
+    let mut resolver = router(vec![], &env);
+    set_vertex_default(&mut resolver, None, &env).unwrap();
     let config = resolver
         .get_vertex_credentials(None, None)
         .expect("environment default");
@@ -34,20 +32,21 @@ fn environment_variables_fill_the_default() {
 
 #[test]
 fn provided_values_resolve_os_environ_references() {
-    let mut resolver = router(
-        vec![],
-        &[
-            ("PROJECT", "resolved-project"),
-            ("GOOGLE_CREDS", "resolved-credentials"),
-        ],
-    );
-    resolver
-        .set_default_vertex_config(Some(obj(&[
+    let env = [
+        ("PROJECT", "resolved-project"),
+        ("GOOGLE_CREDS", "resolved-credentials"),
+    ];
+    let mut resolver = router(vec![], &env);
+    set_vertex_default(
+        &mut resolver,
+        Some(obj(&[
             ("vertex_project", text("os.environ/PROJECT")),
             ("vertex_location", text("us-central1")),
             ("vertex_credentials", text("os.environ/GOOGLE_CREDS")),
-        ])))
-        .unwrap();
+        ])),
+        &env,
+    )
+    .unwrap();
     let config = resolver
         .get_vertex_credentials(None, None)
         .expect("provided default");
@@ -61,13 +60,17 @@ fn provided_values_resolve_os_environ_references() {
 
 #[test]
 fn an_unset_reference_leaves_the_field_absent() {
-    let mut resolver = router(vec![], &[("EMPTY", "")]);
-    resolver
-        .set_default_vertex_config(Some(obj(&[
+    let env = [("EMPTY", "")];
+    let mut resolver = router(vec![], &env);
+    set_vertex_default(
+        &mut resolver,
+        Some(obj(&[
             ("vertex_project", text("os.environ/MISSING")),
             ("vertex_location", text("os.environ/EMPTY")),
-        ])))
-        .unwrap();
+        ])),
+        &env,
+    )
+    .unwrap();
     let config = resolver
         .get_vertex_credentials(None, None)
         .expect("provided default");
@@ -77,15 +80,13 @@ fn an_unset_reference_leaves_the_field_absent() {
 
 #[test]
 fn empty_environment_variables_count_as_unset() {
-    let mut resolver = router(
-        vec![],
-        &[
-            ("DEFAULT_VERTEXAI_PROJECT", ""),
-            ("DEFAULT_VERTEXAI_LOCATION", ""),
-            ("DEFAULT_GOOGLE_APPLICATION_CREDENTIALS", ""),
-        ],
-    );
-    resolver.set_default_vertex_config(None).unwrap();
+    let env = [
+        ("DEFAULT_VERTEXAI_PROJECT", ""),
+        ("DEFAULT_VERTEXAI_LOCATION", ""),
+        ("DEFAULT_GOOGLE_APPLICATION_CREDENTIALS", ""),
+    ];
+    let mut resolver = router(vec![], &env);
+    set_vertex_default(&mut resolver, None, &env).unwrap();
     let config = resolver
         .get_vertex_credentials(None, None)
         .expect("empty default");
@@ -97,12 +98,15 @@ fn empty_environment_variables_count_as_unset() {
 #[test]
 fn stored_credentials_beat_the_default_for_their_key() {
     let mut resolver = router(vec![], &[]);
-    resolver
-        .set_default_vertex_config(Some(obj(&[
+    set_vertex_default(
+        &mut resolver,
+        Some(obj(&[
             ("vertex_project", text("default-project")),
             ("vertex_location", text("default-location")),
-        ])))
-        .unwrap();
+        ])),
+        &[],
+    )
+    .unwrap();
     resolver.add_vertex_credentials("other-project", "us-central1", None);
     let by_key = resolver
         .get_vertex_credentials(Some("other-project"), Some("us-central1"))
@@ -121,11 +125,13 @@ fn stored_credentials_beat_the_default_for_their_key() {
 #[case::unknown("unknown")]
 fn invalid_config_keeps_the_previous_default(#[case] field: &str) {
     let mut resolver = router(vec![], &[]);
-    resolver
-        .set_default_vertex_config(Some(obj(&[("vertex_project", text("kept"))])))
-        .unwrap();
-    let error = resolver
-        .set_default_vertex_config(Some(obj(&[(field, Json::Bool(true))])))
+    set_vertex_default(
+        &mut resolver,
+        Some(obj(&[("vertex_project", text("kept"))])),
+        &[],
+    )
+    .unwrap();
+    let error = set_vertex_default(&mut resolver, Some(obj(&[(field, Json::Bool(true))])), &[])
         .unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -144,17 +150,21 @@ fn invalid_config_keeps_the_previous_default(#[case] field: &str) {
 
 #[test]
 fn explicit_null_empty_and_object_values_do_not_read_defaults() {
-    let mut resolver = router(vec![], &[("DEFAULT_VERTEXAI_PROJECT", "ignored")]);
-    resolver
-        .set_default_vertex_config(Some(obj(&[
+    let env = [("DEFAULT_VERTEXAI_PROJECT", "ignored")];
+    let mut resolver = router(vec![], &env);
+    set_vertex_default(
+        &mut resolver,
+        Some(obj(&[
             ("vertex_project", Json::Null),
             ("vertex_location", text("")),
             (
                 "vertex_credentials",
                 Json::Object(obj(&[("key", text("value"))])),
             ),
-        ])))
-        .unwrap();
+        ])),
+        &env,
+    )
+    .unwrap();
     let record = resolver.default_vertex_config.as_ref().unwrap();
     assert!(record.vertex_project.is_none());
     assert_eq!(record.vertex_location.as_deref(), Some(""));
@@ -162,7 +172,7 @@ fn explicit_null_empty_and_object_values_do_not_read_defaults() {
         record.vertex_credentials,
         Some(Json::Object(obj(&[("key", text("value"))])))
     );
-    resolver.set_default_vertex_config(Some(obj(&[]))).unwrap();
+    set_vertex_default(&mut resolver, Some(obj(&[])), &env).unwrap();
     assert!(
         resolver
             .default_vertex_config

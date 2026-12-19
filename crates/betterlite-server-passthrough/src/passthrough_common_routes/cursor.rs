@@ -57,7 +57,7 @@ pub(super) async fn cursor_route(
     let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
         return internal_error(MISSING_AUTHENTICATION);
     };
-    let (base, upstream_key) = match cursor_upstream(&deps) {
+    let (base, upstream_key) = match cursor_upstream(&deps).await {
         Ok(upstream) => upstream,
         Err(response) => return *response,
     };
@@ -89,13 +89,13 @@ pub(super) async fn cursor_route(
 }
 
 // the base and upstream key, the first cursor entry filling in what the environment leaves unset
-fn cursor_upstream(deps: &CommonRoutesDeps) -> RouteResult<(String, SecretString)> {
-    let mut base = environment_base(
-        deps.credentials.environment.as_ref(),
-        "CURSOR_API_BASE",
-        DEFAULT_CURSOR_BASE,
-    );
-    let mut api_key = deps.credentials.get_credentials("cursor", None);
+async fn cursor_upstream(deps: &CommonRoutesDeps) -> RouteResult<(String, SecretString)> {
+    let environment = deps.credentials.secrets.environment_map().await;
+    let mut base = environment_base(&environment, "CURSOR_API_BASE", DEFAULT_CURSOR_BASE);
+    let mut api_key = match deps.credentials.get_credentials("cursor", None).await {
+        Ok(secret) => secret,
+        Err(error) => return Err(Box::new(internal_error(&error.to_string()))),
+    };
     if api_key.is_none()
         && let Some(record) = cursor_credential(&deps.cursor_credentials)
     {

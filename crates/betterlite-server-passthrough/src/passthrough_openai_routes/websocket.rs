@@ -47,10 +47,19 @@ pub async fn openai_websocket_route(
     if let Some(refusal) = openai_ws_refusal(deps.settings, &auth, deps.allowlists).await {
         return refuse_openai_socket(socket.as_ref(), subprotocol.as_deref(), refusal).await;
     }
-    let base_url = openai_base_target_url(deps.credentials);
-    let Some(api_key) = deps.credentials.get_credentials("openai", None) else {
-        close_socket(socket.as_ref(), 1011, MISSING_OPENAI_KEY).await;
-        return Response::new(Body::empty());
+    let environment = deps.credentials.secrets.environment_map().await;
+    let base_url = openai_base_target_url(&environment);
+    let api_key = match deps.credentials.get_credentials("openai", None).await {
+        Ok(Some(api_key)) => api_key,
+        Ok(None) => {
+            close_socket(socket.as_ref(), 1011, MISSING_OPENAI_KEY).await;
+            return Response::new(Body::empty());
+        }
+        Err(error) => {
+            let failure = error.to_string();
+            close_socket(socket.as_ref(), 1011, &failure).await;
+            return Response::new(Body::empty());
+        }
     };
     let target = match openai_websocket_target(&base_url, endpoint, socket.query()) {
         Ok(target) => target,

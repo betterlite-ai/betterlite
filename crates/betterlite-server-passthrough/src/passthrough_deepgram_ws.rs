@@ -72,17 +72,38 @@ pub async fn deepgram_listen_route(socket: Arc<dyn RouteSocket>, deps: &Deepgram
         ModelAuth::Key(key) => *key,
         ModelAuth::Closed => return Response::new(Body::empty()),
     };
-    let Some(api_key) = deps.credentials.get_credentials("deepgram", None) else {
-        close_socket(socket.as_ref(), 1011, MISSING_KEY).await;
-        return Response::new(Body::empty());
+    let api_key = match deps.credentials.get_credentials("deepgram", None).await {
+        Ok(Some(api_key)) => api_key,
+        Ok(None) => {
+            close_socket(socket.as_ref(), 1011, MISSING_KEY).await;
+            return Response::new(Body::empty());
+        }
+        Err(error) => {
+            let failure = error.to_string();
+            close_socket(socket.as_ref(), 1011, &failure).await;
+            return Response::new(Body::empty());
+        }
     };
     accept_with_subprotocol(socket.as_ref()).await;
     if let Some(reason) = query_rejection(&query) {
         close_socket(socket.as_ref(), 1008, &reason).await;
         return Response::new(Body::empty());
     }
-    let api_base = deps.credentials.environment.lookup("DEEPGRAM_API_BASE");
-    let (target, parsed) = match listen_target(api_base.as_deref(), &query) {
+    let api_base = match deps
+        .credentials
+        .secrets
+        .secret_str("DEEPGRAM_API_BASE")
+        .await
+    {
+        Ok(api_base) => api_base,
+        Err(error) => {
+            let failure = error.to_string();
+            close_socket(socket.as_ref(), 1011, &failure).await;
+            return Response::new(Body::empty());
+        }
+    };
+    let base_text = api_base.as_ref().map(|base| base.expose_secret().as_str());
+    let (target, parsed) = match listen_target(base_text, &query) {
         Ok(target) => target,
         Err(error) => {
             tracing::warn!(%error, "the Deepgram listen target could not be built");

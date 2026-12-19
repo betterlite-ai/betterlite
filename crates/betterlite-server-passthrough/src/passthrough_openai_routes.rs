@@ -156,9 +156,12 @@ pub struct OpenAiProxyRouteArgs<'args> {
 }
 
 pub async fn openai_proxy_route(args: OpenAiProxyRouteArgs<'_>) -> Response {
-    let base_target_url = openai_base_target_url(args.credentials);
-    let Some(api_key) = args.credentials.get_credentials("openai", None) else {
-        return internal_error(MISSING_OPENAI_KEY);
+    let environment = args.credentials.secrets.environment_map().await;
+    let base_target_url = openai_base_target_url(&environment);
+    let api_key = match args.credentials.get_credentials("openai", None).await {
+        Ok(Some(api_key)) => api_key,
+        Ok(None) => return internal_error(MISSING_OPENAI_KEY),
+        Err(error) => return internal_error(&error.to_string()),
     };
     openai_pass_through(OpenAiPassThroughArgs {
         endpoint: args.endpoint,
