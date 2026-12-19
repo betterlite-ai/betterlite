@@ -6,7 +6,12 @@ config: |
   litellm_settings:
     callbacks: [prometheus]
 env: {}
-upstream: []
+# The scenario runner requires one scripted reply per request, including local routes.
+upstream:
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
+  - {status: 200, headers: {}, body: {}}
 scenario:
   steps:
     - http:
