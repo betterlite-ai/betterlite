@@ -1,6 +1,6 @@
 name: ui-project-update-form-unavailable
 config: |
-  general_settings: {master_key: sk-admin}
+  general_settings: {master_key: sk-admin, disable_budget_reservation: true}
 env: {ORACLE_CASE_GROUP: ui-project-update-form-unavailable}
 upstream: []
 steps:
