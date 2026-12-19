@@ -1,5 +1,5 @@
 use super::error::InteractionCreateError;
-use super::params::params_from_kwargs;
+use super::params::kwargs_pairs;
 use super::prepare::Prepared;
 use super::request::InteractionCreateRequest;
 use crate::api::agents::item::error::ProviderFailure;
@@ -54,7 +54,7 @@ where
     } = deps;
     record_call(logging, prepared).map_err(InteractionCreateError::Logging)?;
     let request_timeout = request_timeout::<Config, Call>(request)?;
-    let litellm_params = params_from_kwargs(&prepared.stripped_kwargs);
+    let litellm_params = kwargs_pairs(&prepared.stripped_kwargs).collect();
     let sent = http_request(request, prepared, kind, &litellm_params, request_timeout);
     create_interaction(config, clients, http, None, &sent)
         .map_err(|error| InteractionCreateError::Native(Box::new(error)))
@@ -87,7 +87,7 @@ where
         record_call(&mut state.logging, prepared).map_err(InteractionCreateError::Logging)?;
     }
     let request_timeout = request_timeout::<Config, Call>(request)?;
-    let litellm_params = params_from_kwargs(&prepared.stripped_kwargs);
+    let litellm_params = kwargs_pairs(&prepared.stripped_kwargs).collect();
     let sent = http_request(request, prepared, kind, &litellm_params, request_timeout);
     async_create_interaction(config, clients, http, None, &sent)
         .await

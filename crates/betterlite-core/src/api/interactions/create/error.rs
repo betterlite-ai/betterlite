@@ -112,9 +112,20 @@ where
         InteractionCreateError::Client(carried) => {
             client_class(carried.as_ref(), &error.to_string(), context, redactor)
         }
-        InteractionCreateError::Native(carried) => {
-            native_class(carried.as_ref(), &error.to_string(), context, redactor)
-        }
+        InteractionCreateError::Native(carried) => match carried.as_ref() {
+            CreateInteractionError::Client(client) | CreateInteractionError::Parameters(client) => {
+                client_class(client.as_ref(), &error.to_string(), context, redactor)
+            }
+            CreateInteractionError::Provider(provider) => {
+                let message = provider.message();
+                let mut raw = raw_exception(message, Some(provider.status_code()), context);
+                raw.status_code_is_synthesized = false;
+                dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
+            }
+            CreateInteractionError::Input(_) | CreateInteractionError::Transport(_) => {
+                value_class(error.to_string(), context, redactor)
+            }
+        },
         InteractionCreateError::Bridge(carried) => {
             let source = carried
                 .source()
@@ -143,30 +154,6 @@ fn client_class(
             ResponseDetails::for_provider(carried.to_string(), Some(String::new()), provider),
         )),
         ClientError::Tls(_) | ClientError::Build(_) => {
-            value_class(error_text.to_owned(), context, redactor)
-        }
-    }
-}
-fn native_class<Provider>(
-    carried: &CreateInteractionError<Provider>,
-    error_text: &str,
-    context: &FailureContext,
-    redactor: &Redactor,
-) -> ErrorClass
-where
-    Provider: ProviderFailure,
-{
-    match carried {
-        CreateInteractionError::Client(client) | CreateInteractionError::Parameters(client) => {
-            client_class(client.as_ref(), error_text, context, redactor)
-        }
-        CreateInteractionError::Provider(provider) => {
-            let message = provider.message();
-            let mut raw = raw_exception(message, Some(provider.status_code()), context);
-            raw.status_code_is_synthesized = false;
-            dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
-        }
-        CreateInteractionError::Input(_) | CreateInteractionError::Transport(_) => {
             value_class(error_text.to_owned(), context, redactor)
         }
     }

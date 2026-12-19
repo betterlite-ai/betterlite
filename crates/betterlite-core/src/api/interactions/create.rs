@@ -6,7 +6,6 @@ mod polling;
 mod prepare;
 pub mod request;
 mod route;
-#[cfg(test)]
 mod tests;
 use self::bridge::BridgeCall;
 use self::error::{InteractionCreateError, InteractionCreateFailure, failure};

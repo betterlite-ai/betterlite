@@ -25,16 +25,12 @@ pub(crate) fn json_to_value(value: &Json) -> JsonValue {
         ),
     }
 }
-fn kwargs_pairs(source: &IndexMap<String, Json>) -> impl Iterator<Item = (String, JsonValue)> {
+pub(crate) fn kwargs_pairs(
+    source: &IndexMap<String, Json>,
+) -> impl Iterator<Item = (String, JsonValue)> {
     source
         .iter()
         .map(|(name, value)| (name.clone(), json_to_value(value)))
-}
-pub(crate) fn params_from_kwargs(source: &IndexMap<String, Json>) -> Params {
-    kwargs_pairs(source).collect()
-}
-pub(crate) fn object_value(source: &IndexMap<String, Json>) -> JsonValue {
-    JsonValue::Object(kwargs_pairs(source).collect())
 }
 pub(crate) fn params_value(params: &Params) -> JsonValue {
     JsonValue::Object(
@@ -117,7 +113,10 @@ pub(crate) fn completion_kwargs(
 ) -> Params {
     let mut params = request_params(request, input);
     params.extend(transport_params(request));
-    params.insert("kwargs".to_owned(), object_value(stripped_kwargs));
+    params.insert(
+        "kwargs".to_owned(),
+        JsonValue::Object(kwargs_pairs(stripped_kwargs).collect()),
+    );
     params
 }
 pub(crate) fn overlay_kwargs(params: &mut Params, stripped_kwargs: &IndexMap<String, Json>) {
@@ -127,7 +126,7 @@ pub(crate) fn overlay_kwargs(params: &mut Params, stripped_kwargs: &IndexMap<Str
 }
 pub(crate) fn litellm_metadata(kwargs: &IndexMap<String, Json>) -> Params {
     match kwargs.get("litellm_metadata") {
-        Some(Json::Object(fields)) => params_from_kwargs(fields),
+        Some(Json::Object(fields)) => kwargs_pairs(fields).collect(),
         None
         | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
             Params::new()

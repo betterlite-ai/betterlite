@@ -1,7 +1,5 @@
 use super::error::{FailureContext, InteractionCreateError, InteractionCreateFailure, failure};
-use super::params::{
-    ASYNC_FLAG, completion_kwargs, input_json, overlay_kwargs, params_from_kwargs,
-};
+use super::params::{ASYNC_FLAG, completion_kwargs, input_json, kwargs_pairs, overlay_kwargs};
 use super::request::{CreateProviderError, InteractionConfigLookup, InteractionCreateRequest};
 use super::route::{RouteError, Routed, requested_provider, route};
 use crate::api::agents::item::error::ProviderFailure;
@@ -42,7 +40,7 @@ where
 {
     let mut stripped_kwargs = request.kwargs.clone();
     let _flag = stripped_kwargs.shift_remove(ASYNC_FLAG);
-    let extra_kwargs = params_from_kwargs(&stripped_kwargs);
+    let extra_kwargs = kwargs_pairs(&stripped_kwargs).collect();
     let input = input_json(request.input);
     let mut context = stage_context(
         request,
