@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::ptr::addr_eq;
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_config::loader::{ConfigLoader, EnvironmentLookup};
@@ -11,7 +12,9 @@ use betterlite_config::types::Config;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::callback_logger::resolver::LoggerResolver as _;
+use betterlite_logging::dynamic_callbacks::resolve::resolve_callback_string;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
+use betterlite_logging::logging_privacy::callbacks::TrustedCallbacks;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_logging::registry::phases::CallbackList;
@@ -20,6 +23,9 @@ use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use secrecy::SecretString;
+use tokio::task::yield_now;
+use tokio::time::{advance, timeout};
 
 use super::Slot;
 use crate::proxy_logging::adapters::builtin::{BuiltinHookInputs, builtin_hooks};
@@ -80,7 +86,10 @@ fn unavailable_name(answer: Result<Option<Arc<dyn CallbackLogger>>, RegistryErro
 #[tokio::test]
 async fn prometheus_resolves_to_the_same_logger_twice() {
     let slot = slot_with("", &[]);
-    let first = resolve(&slot, "prometheus").unwrap().unwrap();
+    let first = slot
+        .resolve("prometheus", &BTreeMap::new())
+        .unwrap()
+        .unwrap();
     let again = resolve(&slot, "prometheus").unwrap().unwrap();
     assert_eq!(first.callback_name(), "PrometheusLogger");
     assert!(first.failure_counter().is_some());
@@ -107,6 +116,7 @@ async fn litellm_agent_resolves_to_a_logger_whose_events_do_nothing() {
     };
     agent.log_success_event(&event).unwrap();
     agent.log_failure_event(&event).unwrap();
+    agent.log_stream_event(&event).unwrap();
     let shared_event = Arc::new(event);
     agent
         .async_log_success_event(Arc::clone(&shared_event))
@@ -116,6 +126,7 @@ async fn litellm_agent_resolves_to_a_logger_whose_events_do_nothing() {
         .async_log_failure_event(Arc::clone(&shared_event))
         .await
         .unwrap();
+    agent.async_log_stream_event(shared_event).await.unwrap();
     assert!(slot.existing("litellm_agent").is_none());
 }
 
@@ -143,6 +154,82 @@ async fn langsmith_comes_from_the_catalog() {
 }
 
 #[tokio::test]
+async fn catalog_initialization_failure_leaves_the_callback_unbuilt() {
+    let slot = slot_with("", &[("LANGSMITH_BATCH_SIZE", "invalid")]);
+    assert!(resolve(&slot, "langsmith").unwrap().is_none());
+    assert!(slot.existing("langsmith").is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_flush_tasks_stop_on_shared_shutdown() {
+    let state = state_for(&config(""));
+    let tracker = &state.shared.http.tracker;
+    let logger = resolve(&state.callback_loggers, "langsmith")
+        .unwrap()
+        .unwrap();
+    assert_eq!(logger.callback_name(), "langsmith");
+    yield_now().await;
+    advance(Duration::from_secs(1)).await;
+    yield_now().await;
+    assert!(!tracker.is_empty());
+    state.shared.shutdown.start_shutdown();
+    tracker.close();
+    timeout(Duration::from_secs(1), tracker.wait())
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_a_slot_also_stops_flush_tasks() {
+    let state = state_for(&config(""));
+    let tracker = state.shared.http.tracker.clone();
+    let logger = resolve(&state.callback_loggers, "langsmith")
+        .unwrap()
+        .unwrap();
+    yield_now().await;
+    drop(state);
+    tracker.close();
+    timeout(Duration::from_secs(1), tracker.wait())
+        .await
+        .unwrap();
+    assert_eq!(logger.callback_name(), "langsmith");
+}
+
+#[rstest]
+#[case::datadog("datadog", "dd_api_key")]
+#[case::newrelic("newrelic", "newrelic_api_key")]
+#[tokio::test]
+async fn team_credentials_choose_separate_cached_loggers(#[case] name: &str, #[case] key: &str) {
+    let slot = slot_with("", &[]);
+    let team = BTreeMap::from([(key.to_owned(), "team-key".to_owned())]);
+    let other = BTreeMap::from([(key.to_owned(), "another-key".to_owned())]);
+    let first = slot.resolve(name, &team).unwrap().unwrap();
+    let again = slot.resolver().resolve(name, &team).unwrap().unwrap();
+    let second = slot.resolve(name, &other).unwrap().unwrap();
+    assert_eq!(first.callback_name(), name);
+    assert!(Arc::ptr_eq(&first, &again));
+    assert!(!Arc::ptr_eq(&first, &second));
+    assert!(slot.existing(name).is_none());
+}
+
+#[tokio::test]
+async fn team_metrics_leave_the_global_newrelic_trace_logger_available() {
+    let slot = slot_with("", &[]);
+    let trusted = TrustedCallbacks {
+        values: IndexMap::from([(
+            "newrelic_api_key".to_owned(),
+            SecretString::from("team-key"),
+        )]),
+    };
+    let selected = resolve_callback_string("newrelic", &trusted, &slot).unwrap();
+    let [metrics, trace] = selected.as_slice() else {
+        panic!("a team key should select metrics and tracing");
+    };
+    assert!(!Arc::ptr_eq(metrics, trace));
+    assert!(Arc::ptr_eq(trace, &slot.existing("newrelic").unwrap()));
+}
+
+#[tokio::test]
 async fn newrelic_without_a_team_key_reaches_the_catalog() {
     let slot = slot_with("", &[]);
     let logger = resolve(&slot, "newrelic").unwrap().unwrap();
@@ -160,6 +247,14 @@ async fn newrelic_with_otel_v2_and_no_runtime_names_newrelic() {
 #[rstest]
 #[case::bare_generic_api("", "generic_api")]
 #[case::missing_headers(MISSING_HEADERS, "my_webhook")]
+#[case::missing_endpoint(
+    "callback_settings:\n  custom:\n    callback_type: generic_api\n    headers: {}\n",
+    "custom"
+)]
+#[case::init_error(
+    "callback_settings:\n  pagerduty:\n    callback_type: generic_api\n    endpoint: https://hook\n    headers: {}\n    log_format: invalid\n",
+    "pagerduty"
+)]
 #[case::compatible_without_its_variables("", "rubrik")]
 #[case::datadog_without_credentials("", "datadog")]
 #[case::websearch_interception("", "websearch_interception")]
@@ -186,12 +281,19 @@ async fn a_complete_generic_api_entry_resolves_before_the_catalog() {
     let logger = resolve(&slot, "pagerduty").unwrap().unwrap();
     assert!(slot.existing("pagerduty").is_none());
     assert_eq!(logger.callback_name(), "generic_api");
+    let underlying = slot.catalog.resolve_logger("pagerduty").unwrap().unwrap();
+    assert_eq!(underlying.callback_name(), "pagerduty");
+    assert!(slot.existing("pagerduty").is_none());
 }
 
+#[rstest]
+#[case::missing_headers("endpoint: https://hook")]
+#[case::missing_endpoint("headers: {}")]
 #[tokio::test]
-async fn an_incomplete_entry_named_after_a_catalog_logger_reaches_the_catalog() {
-    let source = "callback_settings:\n  pagerduty:\n    callback_type: generic_api\n    endpoint: https://hook\n";
-    let slot = slot_with(source, &[]);
+async fn an_incomplete_entry_named_after_a_catalog_logger_reaches_the_catalog(#[case] field: &str) {
+    let source =
+        format!("callback_settings:\n  pagerduty:\n    callback_type: generic_api\n    {field}\n");
+    let slot = slot_with(&source, &[]);
     let logger = resolve(&slot, "pagerduty").unwrap().unwrap();
     assert_eq!(logger.callback_name(), "pagerduty");
 }
@@ -203,6 +305,12 @@ async fn an_unknown_name_is_an_unavailable_adapter_naming_it() {
         unavailable_name(resolve(&slot, "not_a_logger")),
         "not_a_logger"
     );
+}
+
+#[tokio::test]
+async fn an_uninstalled_catalog_arm_preserves_its_name() {
+    let slot = slot_with("", &[]);
+    assert_eq!(unavailable_name(resolve(&slot, "bitbucket")), "bitbucket");
 }
 
 fn builtin_inputs(state: &Arc<ServerState>) -> BuiltinHookInputs {
@@ -236,12 +344,10 @@ async fn callback_loggers_fill_the_success_registry() {
     let mut registry = CallbackRegistry::new(settings.max_callbacks)
         .with_resolver(state.callback_loggers.resolver());
     register_callback_loggers(&mut registry, settings).unwrap();
-    let configured: Vec<&str> = registry
-        .list_identities(CallbackList::Callbacks)
-        .iter()
-        .map(|identity| identity.class_name.as_str())
-        .collect();
-    assert_eq!(configured, ["prometheus"]);
+    let [configured] = registry.list_identities(CallbackList::Callbacks) else {
+        panic!("only prometheus was configured");
+    };
+    assert_eq!(configured.class_name, "prometheus");
     assert!(registry.failure_counter().is_some());
     let harness = testing::proxy_logging_with_limiter().unwrap();
     harness.logging.register_limiter_loggers(&mut registry);
@@ -258,20 +364,13 @@ async fn callback_loggers_fill_the_success_registry() {
         .unwrap();
     harness.logging.register_builtin_loggers(&mut registry);
     harness.logging.register_builtin_loggers(&mut registry);
-    let classes: Vec<&str> = registry
-        .list_identities(CallbackList::Callbacks)
-        .iter()
-        .map(|identity| identity.class_name.as_str())
-        .collect();
-    let limiter = logger_identity("success").class_name;
-    assert_eq!(
-        classes,
-        [
-            "prometheus",
-            limiter.as_str(),
-            limiter.as_str(),
-            "_PROXY_MaxBudgetPerSessionHandler",
-            "PromptCacheObserver",
-        ]
-    );
+    let [first, second, third, budget, cache] = registry.list_identities(CallbackList::Callbacks)
+    else {
+        panic!("each builtin logger is registered once");
+    };
+    assert_eq!(first.class_name, "prometheus");
+    assert_eq!(second, &logger_identity("success"));
+    assert_eq!(third, &logger_identity("failure"));
+    assert_eq!(budget.class_name, "_PROXY_MaxBudgetPerSessionHandler");
+    assert_eq!(cache.class_name, "PromptCacheObserver");
 }

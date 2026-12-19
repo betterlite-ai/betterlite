@@ -1,0 +1,11 @@
+task: B8742
+deviations:
+  - what: >-
+      Startup reports the first configured dynamic_rate_limiter, dynamic_rate_limiter_v3,
+      anthropic_cache_control_hook, vector_store_pre_call_hook or compression_interception
+      by name and stops. LiteLLM initializes the hook.
+    why: >-
+      The server has no builders for these hooks yet. Continuing would silently omit the
+      configured behavior. B8747 and B8749 supply hook builders and B9821 handles SDK callbacks.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1388-L1401
+kept_bugs: []

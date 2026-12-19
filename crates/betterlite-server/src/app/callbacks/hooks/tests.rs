@@ -29,7 +29,7 @@ fn state_with(source: &str) -> Arc<ServerState> {
 #[tokio::test]
 async fn a_configured_hook_without_a_built_arm_stops_startup_naming_it(#[case] hook: &str) {
     let state = state_with(&format!(
-        "litellm_settings:\n  callbacks: [prometheus, {hook}]\n"
+        "litellm_settings:\n  callbacks: [prometheus, {hook}, dynamic_rate_limiter]\n"
     ));
     let Err(RegistryError::UnavailableAdapter { name }) = configured(&state) else {
         panic!("the hook name has no built arm");
