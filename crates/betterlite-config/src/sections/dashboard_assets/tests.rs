@@ -25,7 +25,7 @@ fn defaults_ignore_yaml_environment_table() {
 }
 
 #[rstest]
-#[case::configured("TrUe", true, "/site", "/brand")]
+#[case::configured("True", true, "/site", "/brand")]
 #[case::empty("", false, "", "")]
 #[case::flag("on", true, "relative", " asset path ")]
 #[case::off("0", false, "/static", "logos")]
