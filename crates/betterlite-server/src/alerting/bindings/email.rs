@@ -101,23 +101,24 @@ pub(super) fn legacy_email(state: &ServerState) -> Arc<dyn LegacyEmailPort> {
         settings: state.config.sections.smtp_transport.clone(),
     };
     let database = state.shared.db.clone();
-    match state.shared.db.as_deref() {
-        Some(store) => Arc::new(LegacyEmailDelivery {
+    if let Some(store) = state.shared.db.as_deref() {
+        let invitations = InvitationLinks {
+            store: PostgresStore::clone(store),
+            proxy_admin_name: LITELLM_PROXY_ADMIN_NAME.to_owned(),
+        };
+        return Arc::new(LegacyEmailDelivery {
             runtime,
             environment,
             sender,
             database,
-            invitations: InvitationLinks {
-                store: PostgresStore::clone(store),
-                proxy_admin_name: LITELLM_PROXY_ADMIN_NAME.to_owned(),
-            },
-        }),
-        None => Arc::new(LegacyEmailDelivery {
-            runtime,
-            environment,
-            sender,
-            database,
-            invitations: NoInvitations,
-        }),
+            invitations,
+        });
     }
+    Arc::new(LegacyEmailDelivery {
+        runtime,
+        environment,
+        sender,
+        database,
+        invitations: NoInvitations,
+    })
 }

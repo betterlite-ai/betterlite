@@ -15,10 +15,10 @@ use crate::proxy_logging::state::alerts::FailureAlertsRefill;
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
 
-pub struct FailureAlertInputs<'a> {
-    pub logging: &'a ProxyLogging,
-    pub environment: &'a (dyn EnvironmentLookup + Send + Sync),
-    pub tasks: &'a TaskTracker,
+pub struct FailureAlertInputs<'inputs> {
+    pub logging: &'inputs ProxyLogging,
+    pub environment: &'inputs (dyn EnvironmentLookup + Send + Sync),
+    pub tasks: &'inputs TaskTracker,
     // the server whose logging pipeline receives the db failure; the lifespan's first fill runs before it exists
     pub service_logging: Option<Weak<ServerState>>,
 }

@@ -1,7 +1,8 @@
 use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
-use betterlite_error::error::{ApiDetails, ErrorClass, ErrorContext};
+use betterlite_error::error::details::ApiDetails;
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
 use betterlite_logging::callback_logger::event::LoggerEvent;
