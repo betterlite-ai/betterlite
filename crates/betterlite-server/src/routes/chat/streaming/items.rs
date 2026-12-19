@@ -30,7 +30,7 @@ pub(crate) struct UpstreamItems {
     pub(crate) end: StreamEnd,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Ending {
     Open,
     Finished,
@@ -90,11 +90,15 @@ impl Reader {
             },
             Some(Err(error)) => return failed_read(&error),
             None => {
-                let mut last = self.decoded(self.parser.finish());
-                if last.ending == Ending::Open {
-                    last.ending = Ending::Finished;
-                }
-                return last;
+                let last = self.decoded(self.parser.finish());
+                let ending = match last.ending {
+                    Ending::Open | Ending::Finished => Ending::Finished,
+                    Ending::Failed => Ending::Failed,
+                };
+                return Read {
+                    items: last.items,
+                    ending,
+                };
             }
         };
         self.decoded(events)

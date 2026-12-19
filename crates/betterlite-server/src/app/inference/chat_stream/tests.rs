@@ -48,8 +48,8 @@ use crate::server::chat_setup::chat_executor;
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::server::shared_state::shared_from_process;
 use crate::sse_data_generator::types::{
-    CleanupOutcome, FailureKind, FailureParam, FailureType, ItemStream, StreamCleanup,
-    StreamFailure, StreamSnapshot as _, StreamSource,
+    CleanupOutcome, FailureParam, FailureType, ItemStream, StreamCleanup, StreamFailure,
+    StreamSnapshot as _, StreamSource,
 };
 use crate::state::ServerState;
 use crate::stream_chunks::StreamItem;
@@ -347,32 +347,26 @@ async fn chunk_log_keeps_chunk_order() {
     assert_eq!(chunk_log(&unlisted, deployment).collected().messages, None);
 }
 
-fn failure(
-    error_type: FailureType,
-    param: FailureParam,
-    message: &str,
-    status: u16,
-) -> StreamFailure {
-    StreamFailure {
-        message: message.to_owned(),
-        error_type,
-        param,
-        status_code: Some(status),
-        code: None,
-        body: None,
-        kind: FailureKind::Other,
+// the generator writes this as its error event, so the message, type, param and status are what reaches the client
+fn assert_relay_failure(item: Option<&Result<StreamItem, StreamFailure>>, status: Option<u16>) {
+    let Some(Err(ended)) = item else {
+        panic!("no failure at the end: {item:?}");
+    };
+    assert_eq!(ended.message, STREAM_FAILURE_MESSAGE);
+    assert!(ended.status_code.is_some(), "{ended:?}");
+    if let Some(expected) = status {
+        assert_eq!(ended.status_code, Some(expected));
+        assert_eq!(ended.error_type, FailureType::Null);
+        assert_eq!(ended.param, FailureParam::Null);
     }
 }
 
 // an openai error event goes through the provider's own envelope, broken JSON through the relay failure
 #[rstest]
 #[case::error_event(r#"{"error":{"message":"m","type":"t","code":"429"}}"#, None)]
-#[case::broken_json(
-    "{\"choices\":",
-    Some(failure(FailureType::Null, FailureParam::Null, STREAM_FAILURE_MESSAGE, 500))
-)]
+#[case::broken_json("{\"choices\":", Some(500))]
 #[tokio::test]
-async fn provider_error_ends_items(#[case] event: &str, #[case] exact: Option<StreamFailure>) {
+async fn provider_error_ends_items(#[case] event: &str, #[case] status: Option<u16>) {
     let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
     let log = ChunkLog::default();
     let framed = format!("data: {event}\n\n");
@@ -381,12 +375,7 @@ async fn provider_error_ends_items(#[case] event: &str, #[case] exact: Option<St
         .collect()
         .await;
     assert_eq!(items.len(), 2, "{items:?}");
-    let Some(Err(ended)) = items.last() else {
-        panic!("no failure at the end: {items:?}");
-    };
-    if let Some(expected) = exact {
-        assert_eq!(ended, &expected);
-    }
+    assert_relay_failure(items.last(), status);
     assert_eq!(log.collected().chunks.len(), 1);
 }
 
@@ -400,14 +389,8 @@ async fn transport_error_ends_items() {
     let items: Vec<_> = items_over(&state, upstream, &log, &TaskTracker::new())
         .collect()
         .await;
-    let expected = failure(
-        FailureType::Null,
-        FailureParam::Null,
-        STREAM_FAILURE_MESSAGE,
-        500,
-    );
     assert_eq!(items.len(), 2, "{items:?}");
-    assert_eq!(items.last(), Some(&Err(expected)));
+    assert_relay_failure(items.last(), Some(500));
 }
 
 #[tokio::test]
