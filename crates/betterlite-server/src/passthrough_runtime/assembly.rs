@@ -36,21 +36,20 @@ pub struct CredentialRouterSource {
     router: Arc<PassthroughEndpointRouter>,
 }
 impl AssemblyCredentialSource for CredentialRouterSource {
-    fn get_credentials(
+    async fn get_credentials(
         &self,
         custom_llm_provider: &str,
         region_name: Option<&str>,
-    ) -> impl Future<Output = Option<SecretString>> + Send {
-        let router = Arc::clone(&self.router);
-        let provider = custom_llm_provider.to_owned();
-        let region = region_name.map(str::to_owned);
-        async move {
-            match router.get_credentials(&provider, region.as_deref()).await {
-                Ok(secret) => secret,
-                Err(error) => {
-                    tracing::warn!(%error, "the AssemblyAI passthrough credential lookup failed");
-                    None
-                }
+    ) -> Option<SecretString> {
+        match self
+            .router
+            .get_credentials(custom_llm_provider, region_name)
+            .await
+        {
+            Ok(secret) => secret,
+            Err(error) => {
+                tracing::warn!(%error, "the AssemblyAI passthrough credential lookup failed");
+                None
             }
         }
     }
