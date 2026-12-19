@@ -166,7 +166,7 @@ impl CreateEffects for Effects<'_> {
 
     fn schedule_hook(&self, request: &NewUserRequest, response: &Fields, auth: &UserAPIKeyAuth) {
         let server = Arc::clone(&self.engine.server);
-        let parts = Slot::parts(&server);
+        let parts = Slot::parts_with_tracker(&server, &server.auth_key_lookup.tasks);
         let store = self.store.clone();
         let send_invite = request.send_invite_email;
         let caller = auth.clone();

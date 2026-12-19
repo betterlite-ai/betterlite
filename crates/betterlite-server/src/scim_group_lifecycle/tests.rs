@@ -329,6 +329,21 @@ async fn id_fallbacks() {
 }
 
 #[tokio::test]
+async fn placeholder_audit() {
+    let db = Groups::open("\n  store_audit_logs: true", "").await;
+    db.create(CREATE, StatusCode::CREATED).await;
+    let tasks = &db.server.auth_key_lookup.tasks;
+    tasks.close();
+    tasks.wait().await;
+    db.verify(
+        r#"SELECT count(*)=1 FROM "LiteLLM_AuditLog"
+        WHERE object_id='ivy@example.com' AND action='created'"#,
+    )
+    .await;
+    db.close().await;
+}
+
+#[tokio::test]
 async fn placeholder_outlives_failure() {
     let db = Groups::open(
         DEFAULTS,
