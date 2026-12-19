@@ -64,6 +64,7 @@ use http::{HeaderMap, Method, StatusCode};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
 use url::Url;
 use uuid::Uuid;
@@ -312,7 +313,7 @@ fn credential_router() -> PassthroughEndpointRouter {
         resolve_provider: Arc::new(|_model: &str, _provider: Option<&str>| None),
         credentials: CredentialSnapshot::default(),
         secrets: PassThroughSecrets {
-            environment: Arc::new(tokio::sync::Mutex::new(BTreeMap::new())),
+            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
             lookup: Arc::new(SecretLookup::environment_only()),
         },
         vertex_by_deployment_key: BTreeMap::new(),
