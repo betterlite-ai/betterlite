@@ -75,6 +75,12 @@ async fn report_route_passes_the_stage_to_its_handler() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
+#[test]
+fn agent_discovery_admission() {
+    admit("/v1/a2a/discover", "POST").unwrap();
+    admit("/v1/a2a/discover/extra", "POST").unwrap_err();
+}
+
 #[rstest]
 #[case::upper_hex("/v1/a2a/a%2Fb/message/send")]
 #[case::lower_hex("/v1/a2a/a%2fb/message/send")]

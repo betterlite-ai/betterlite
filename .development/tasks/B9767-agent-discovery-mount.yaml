@@ -57,6 +57,9 @@ scope:
     - crates/betterlite-server/src/routes/agent_discovery.rs
     - crates/betterlite-server/src/routes/agent_discovery/**
     - tools/oracle/cases/ui/agent-discovery/**
+    - crates/betterlite-server/src/routes.rs
+    - crates/betterlite-server/src/auth/route_match.rs
+    - crates/betterlite-server/src/auth/route_match/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_lazy_features.py#L109-L113
