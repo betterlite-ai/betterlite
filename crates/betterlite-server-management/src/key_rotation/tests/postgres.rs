@@ -251,7 +251,7 @@ pub(super) async fn postgres_failure_effects() {
     let schedule = PostgresRotationStore { store: &store };
     rotation.schedule = &schedule;
     rotation.process_rotations().await;
-    assert!(fake.recorded().hooks.is_empty());
+    assert_eq!(fake.recorded().requests.len(), 1);
     assert_eq!(fake.recorded().releases, 1);
     let (count, last, _next) = schedule_row(&database, "hash-due").await;
     assert_eq!(count, Some(2_i32));
@@ -377,7 +377,6 @@ async fn scheduled_due_key() {
         schedule: &adapter,
         lock: None,
         regenerator: &regenerator,
-        hook: &fake,
         clock: &fake,
         settings: &settled,
         reset: &reset,
@@ -390,6 +389,5 @@ async fn scheduled_due_key() {
     assert_eq!(count, Some(3_i32));
     assert_eq!(last, Some(stamp(now())));
     assert_eq!(next, Some(stamp(now() + TimeDelta::days(30))));
-    assert_eq!(fake.recorded().hooks.len(), 1);
     database.close().await;
 }

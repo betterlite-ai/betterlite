@@ -10,10 +10,10 @@ use betterlite_models::judge_primitives::judge_verdict_parsing::parse_json_verdi
 use betterlite_models::judge_primitives::provider_qualified::ProviderCache;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::resolution::ResolutionContext;
 use betterlite_server_inference::judge_targets::call::JudgeCall;
-use betterlite_server_inference::judge_targets::dispatcher::JudgeDispatcher;
+use betterlite_server_inference::judge_targets::dispatcher::{JudgeDispatcher, JudgeResolver};
 use betterlite_server_inference::judge_targets::error::{JudgeCallError, JudgeDispatchError};
+use betterlite_server_inference::judge_targets::resolution::JudgeResolution;
 use betterlite_server_inference::judge_targets::router::JudgeRouter;
 use betterlite_server_inference::judge_targets::sdk::JudgeSdk;
 use betterlite_server_inference::judge_targets::{judge_acompletion, judge_target};
@@ -44,18 +44,16 @@ impl Helper for Op {
 }
 
 fn run_target(target: &TargetInput) -> HelperResult {
-    let mut bundled = BundledCatalog::default();
-    let catalog = bundled.get();
-    let (known, environment, custom) = (BTreeSet::new(), BTreeMap::new(), BTreeSet::new());
-    let context = ResolutionContext {
-        catalog: catalog.as_ref(),
-        known_model_names: &known,
-        custom_providers: &custom,
-        environment: &environment,
+    let resolution = JudgeResolution {
+        catalog: BundledCatalog::default().get(),
+        known_model_names: BTreeSet::new(),
+        custom_providers: BTreeSet::new(),
+        environment: BTreeMap::new(),
         registry: JSONProviderRegistry::load(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
     };
+    let context = resolution.context();
     let cache = ProviderCache::default();
     let router_calls = Arc::new(Mutex::new(Vec::new()));
     let sdk_calls = Arc::new(Mutex::new(Vec::new()));
@@ -69,11 +67,14 @@ fn run_target(target: &TargetInput) -> HelperResult {
     let router_handle: Option<&dyn JudgeRouter> = router
         .as_ref()
         .map(|recording| -> &dyn JudgeRouter { recording });
-    let dispatcher = JudgeDispatcher {
+    let resolver = JudgeResolver {
         router: router_handle,
-        sdk: &sdk,
         cache: &cache,
         context: &context,
+    };
+    let dispatcher = JudgeDispatcher {
+        resolver,
+        sdk: &sdk,
     };
     let mut result = serde_json::Map::new();
     let queries = query_values(&dispatcher, &target.queries);
@@ -96,7 +97,7 @@ fn query_values(
 }
 
 fn query_value(dispatcher: &JudgeDispatcher<'_>, query: &QueryInput) -> serde_json::Value {
-    let target = judge_target(dispatcher, &query.model, query.team_id.as_deref());
+    let target = judge_target(&dispatcher.resolver, &query.model, query.team_id.as_deref());
     serde_json::json!({
         "via": target.via,
         "models": target.models.into_iter().collect::<Vec<String>>(),

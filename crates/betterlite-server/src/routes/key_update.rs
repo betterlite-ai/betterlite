@@ -8,7 +8,7 @@ use self::wiring::UpdateState;
 mod checks;
 mod context;
 mod effects;
-mod events;
+pub(in crate::routes) mod events;
 mod grants;
 mod http;
 pub(in crate::routes) mod support;
