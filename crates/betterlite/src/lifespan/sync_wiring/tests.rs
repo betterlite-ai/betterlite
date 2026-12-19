@@ -16,7 +16,6 @@ use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::dual_cache::{CacheOptions, DualCache};
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::alert_settings::types::SlackAlertingArgs;
 use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
 use betterlite_config::sections::config_param_cache::Settings as ParamCacheSettings;
@@ -73,7 +72,9 @@ use betterlite_server_ops::periodic_reloads::sources::{
 };
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
-use betterlite_server_passthrough::pass_through_credentials::ProviderResolver;
+use betterlite_server_passthrough::pass_through_credentials::{
+    PassThroughSecrets, ProviderResolver,
+};
 use betterlite_vertex::credential_sources::sdk::{CredentialClock, SystemClock as VertexClock};
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
@@ -373,8 +374,10 @@ impl World {
 }
 
 fn pass_through_state() -> Arc<PassThroughState> {
-    let lookup: Arc<dyn EnvironmentLookup + Send + Sync> =
-        Arc::new(BTreeMap::<String, String>::new());
+    let secrets = PassThroughSecrets {
+        environment: Arc::new(AsyncMutex::new(BTreeMap::<String, String>::new())),
+        lookup: Arc::new(SecretLookup::environment_only()),
+    };
     let clock: Arc<dyn CredentialClock> = Arc::new(VertexClock);
     let executor: Arc<dyn CredentialExecutor> = Arc::new(NoCredentials);
     let resolver: ProviderResolver = Arc::new(no_provider);
@@ -383,7 +386,7 @@ fn pass_through_state() -> Arc<PassThroughState> {
         executor,
         resolver,
         CredentialSnapshot::default(),
-        lookup,
+        secrets,
     ))
 }
 

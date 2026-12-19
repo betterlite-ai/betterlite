@@ -1,0 +1,11 @@
+# the search route gets the start_date and end_date message.
+name: daily-activity-aggregate-search-user-missing-dates
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: daily-activity-aggregate-seeded}
+request: {method: GET, path: "/user/daily/activity/aggregated/search?search=sk", headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+database:
+  seed: {users: [{user_id: admin-user}, {user_id: ordinary-user}], keys: [{token: sk-ordinary-token, user_id: ordinary-user, role: internal_user}], teams: [{team_id: team-red, team_alias: Red Team}]}
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
