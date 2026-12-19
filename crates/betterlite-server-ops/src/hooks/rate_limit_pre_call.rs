@@ -10,7 +10,9 @@ use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_rate_limit::limiter_assembly::selection::{LimiterChoice, select_call_type_limiter};
+use betterlite_rate_limit::limiter_assembly::selection::{
+    LimiterChoice, select_hook_call_type_limiter,
+};
 use betterlite_rate_limit::pre_call_hook::{
     PreCallHookError, PreCallHookRejection, PreCallHookRequest, RateLimitPreCallHook,
 };
@@ -90,7 +92,7 @@ impl RateLimitPreCallGate {
         let LimiterSelection::V3(limiter) = &self.selection else {
             return Ok(());
         };
-        if select_call_type_limiter(call_type) == LimiterChoice::Batch
+        if select_hook_call_type_limiter(call_type) == LimiterChoice::Batch
             && limiter.assembly.batch_limiter().is_none()
         {
             return Err(RateLimitPreCallError::MissingBatchLimiter { call_type });

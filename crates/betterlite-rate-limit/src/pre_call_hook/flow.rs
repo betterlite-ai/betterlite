@@ -2,7 +2,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::routes::hook_call_type::HookCallType;
 
-use crate::limiter_assembly::selection::{LimiterChoice, select_call_type_limiter};
+use crate::limiter_assembly::selection::{LimiterChoice, select_hook_call_type_limiter};
 use crate::limiter_records::{ParallelSlotAcquisition, RateLimitDescriptor, RateLimitResponse};
 use crate::model_descriptors::ModelDescriptorBuilder;
 use crate::pre_call_hook::common::{
@@ -42,7 +42,7 @@ pub(super) async fn run(
         stash: stash_slot,
     } = request;
     let stash = stash_slot.claim_for_call_id(body_text(data, "litellm_call_id"));
-    if select_call_type_limiter(call_type) == LimiterChoice::Batch {
+    if select_hook_call_type_limiter(call_type) == LimiterChoice::Batch {
         return batch_pre_call(hook, auth, data, call_type, stash_slot).await;
     }
     let call_type_name = call_type.name();

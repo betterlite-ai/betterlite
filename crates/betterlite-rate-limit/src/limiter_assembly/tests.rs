@@ -18,7 +18,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 
 use super::router_model_groups::RouterModelGroupResolver;
-use super::selection::{LimiterChoice, select_call_type_limiter};
+use super::selection::{LimiterChoice, select_hook_call_type_limiter};
 use super::{CallTypeRateLimitError, CallTypeRateLimiter, LimiterAssemblyError, RateLimitCallData};
 use crate::atomic_counter::response::ResponseDecodeError;
 use crate::atomic_counter::value::CounterValueError as AtomicCounterValueError;
@@ -189,19 +189,19 @@ fn assembly_error_converts_the_limiter_errors() {
 
 #[test]
 fn select_acreate_batch_chooses_the_batch_limiter() {
-    let choice = select_call_type_limiter(HookCallType::Known(CallType::AcreateBatch));
+    let choice = select_hook_call_type_limiter(HookCallType::Known(CallType::AcreateBatch));
     assert_eq!(choice, LimiterChoice::Batch);
 }
 
 #[test]
 fn select_unlisted_acreate_batch_chooses_the_batch_limiter() {
-    let choice = select_call_type_limiter(HookCallType::Unlisted("acreate_batch"));
+    let choice = select_hook_call_type_limiter(HookCallType::Unlisted("acreate_batch"));
     assert_eq!(choice, LimiterChoice::Batch);
 }
 
 #[test]
 fn select_unlisted_other_call_type_chooses_the_main_limiter() {
-    let choice = select_call_type_limiter(HookCallType::Unlisted("aget_responses"));
+    let choice = select_hook_call_type_limiter(HookCallType::Unlisted("aget_responses"));
     assert_eq!(choice, LimiterChoice::Main);
 }
 
@@ -359,7 +359,7 @@ fn select_unlisted_other_call_type_chooses_the_main_limiter() {
 #[case::send_message(CallType::SendMessage)]
 #[case::acreate_skill(CallType::AcreateSkill)]
 fn select_other_call_types_choose_the_main_limiter(#[case] call_type: CallType) {
-    let choice = select_call_type_limiter(HookCallType::Known(call_type));
+    let choice = select_hook_call_type_limiter(HookCallType::Known(call_type));
     assert_eq!(choice, LimiterChoice::Main);
 }
 
