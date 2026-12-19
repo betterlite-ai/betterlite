@@ -50,7 +50,7 @@ fn create_forwards_identity_metadata_and_caller_arguments() {
             principal: Some(&alice),
             litellm_call_id: Some("call-9"),
         };
-        let skill = ops.create(&mut logging, creation).await.unwrap();
+        let skill = ops.create_skill(&mut logging, creation).await.unwrap();
         assert_eq!(skill.id, support::SKILL_ID);
         assert_eq!(skill.display_title.as_deref(), Some("Title"));
         assert_eq!(skill.description.as_deref(), Some("Desc"));
@@ -100,7 +100,7 @@ fn create_encodes_nested_metadata_as_row_json() {
             principal: Some(&alice),
             litellm_call_id: None,
         };
-        ops.create(&mut logging, creation).await.unwrap();
+        ops.create_skill(&mut logging, creation).await.unwrap();
         let write = created_write(&repository);
         assert_eq!(
             write.metadata.as_deref(),
@@ -130,7 +130,7 @@ fn create_uses_the_first_uploaded_tuple_and_ignores_later_ones() {
             principal: Some(&alice),
             litellm_call_id: None,
         };
-        ops.create(&mut logging, creation).await.unwrap();
+        ops.create_skill(&mut logging, creation).await.unwrap();
         let write = created_write(&repository);
         assert_eq!(write.file_name.as_deref(), Some("first.zip"));
         assert_eq!(write.file_content.as_deref(), Some("Zmlyc3Q="));
@@ -159,7 +159,7 @@ fn create_keeps_explicit_bytes_over_the_uploaded_tuples() {
             principal: Some(&alice),
             litellm_call_id: None,
         };
-        ops.create(&mut logging, creation).await.unwrap();
+        ops.create_skill(&mut logging, creation).await.unwrap();
         let write = created_write(&repository);
         assert_eq!(write.file_name.as_deref(), Some("explicit.zip"));
         assert_eq!(write.file_content.as_deref(), Some("ZXhwbGljaXQ="));
@@ -188,7 +188,7 @@ fn create_lets_the_tuples_replace_empty_explicit_bytes() {
             principal: Some(&alice),
             litellm_call_id: None,
         };
-        ops.create(&mut logging, creation).await.unwrap();
+        ops.create_skill(&mut logging, creation).await.unwrap();
         let write = created_write(&repository);
         assert_eq!(write.file_name.as_deref(), Some("first.zip"));
         assert_eq!(write.file_content.as_deref(), Some("Zmlyc3Q="));
@@ -221,7 +221,7 @@ fn create_keeps_a_null_mime_type_from_a_three_element_tuple() {
             principal: Some(&alice),
             litellm_call_id: None,
         };
-        ops.create(&mut logging, creation).await.unwrap();
+        ops.create_skill(&mut logging, creation).await.unwrap();
         let write = created_write(&repository);
         assert_eq!(write.file_name.as_deref(), Some("first.zip"));
         assert_eq!(write.file_type, None);
@@ -249,7 +249,7 @@ fn create_ignores_an_empty_tuple_list() {
             principal: Some(&alice),
             litellm_call_id: None,
         };
-        ops.create(&mut logging, creation).await.unwrap();
+        ops.create_skill(&mut logging, creation).await.unwrap();
         let write = created_write(&repository);
         assert_eq!(write.file_name.as_deref(), Some("explicit.zip"));
         assert_eq!(write.file_type.as_deref(), Some("application/x-explicit"));
@@ -277,7 +277,7 @@ fn create_updates_the_call_context_before_the_store_fails() {
             principal: Some(&alice),
             litellm_call_id: None,
         };
-        let outcome = ops.create(&mut logging, creation).await;
+        let outcome = ops.create_skill(&mut logging, creation).await;
         assert!(matches!(
             outcome,
             Err(HostedSkillOpsError::Store(StoreError::Repository { .. }))
@@ -295,7 +295,7 @@ fn create_rejects_a_caller_without_identity_after_logging() {
         let ops = support::ops(ScriptedRepository::default());
         let mut logging = support::logging_state();
         let outcome = ops
-            .create(&mut logging, HostedSkillCreation::default())
+            .create_skill(&mut logging, HostedSkillCreation::default())
             .await;
         assert!(matches!(
             outcome,
@@ -327,7 +327,7 @@ fn create_forwards_user_id_when_the_caller_has_no_principal() {
             principal: None,
             litellm_call_id: None,
         };
-        ops.create(&mut logging, creation).await.unwrap();
+        ops.create_skill(&mut logging, creation).await.unwrap();
         let write = created_write(&repository);
         assert_eq!(write.created_by, "bob");
         assert_eq!(write.updated_by, "bob");
@@ -345,7 +345,7 @@ fn list_forwards_the_page_and_the_caller_scopes() {
             offset: 5,
         };
         let response = ops
-            .list(
+            .list_skills(
                 &mut logging,
                 page,
                 Some(&principal("alice")),
@@ -386,7 +386,7 @@ fn list_forwards_an_admin_as_an_unscoped_page() {
             limit: 1,
             offset: 0,
         };
-        ops.list(&mut logging, page, Some(&admin("root")), None)
+        ops.list_skills(&mut logging, page, Some(&admin("root")), None)
             .await
             .unwrap();
         assert_eq!(
@@ -411,7 +411,7 @@ fn get_forwards_the_principal_to_the_store() {
             principal: Some(&principal("bob")),
             call_id: None,
         };
-        let outcome = ops.get(target).await;
+        let outcome = ops.get_skill(target).await;
         assert!(matches!(
             outcome,
             Err(HostedSkillOpsError::Store(StoreError::NotFound { .. }))
@@ -435,7 +435,7 @@ fn delete_updates_the_call_context_before_the_store() {
             principal: None,
             call_id: Some("call-9"),
         };
-        let deleted = ops.delete(target).await.unwrap();
+        let deleted = ops.delete_skill(target).await.unwrap();
         assert_eq!(deleted.id, support::SKILL_ID);
         assert_eq!(
             repository.effects(),
@@ -463,7 +463,7 @@ fn delete_rejects_a_caller_who_does_not_own_the_row() {
             principal: Some(&principal("bob")),
             call_id: None,
         };
-        let outcome = ops.delete(target).await;
+        let outcome = ops.delete_skill(target).await;
         assert!(matches!(
             outcome,
             Err(HostedSkillOpsError::Store(StoreError::NotFound { .. }))
