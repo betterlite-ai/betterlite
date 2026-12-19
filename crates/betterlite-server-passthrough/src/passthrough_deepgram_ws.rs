@@ -75,9 +75,19 @@ pub async fn deepgram_listen_route(socket: Arc<dyn RouteSocket>, deps: &Deepgram
     let Some(api_key) = deepgram_api_key(socket.as_ref(), deps).await else {
         return Response::new(Body::empty());
     };
-    let Some(target) = deepgram_target(socket.as_ref(), deps, &query).await else {
+    accept_with_subprotocol(socket.as_ref()).await;
+    if let Some(reason) = query_rejection(&query) {
+        close_socket(socket.as_ref(), 1008, &reason).await;
+        return Response::new(Body::empty());
+    }
+    let Some((target, parsed)) = configured_listen_target(socket.as_ref(), deps, &query).await
+    else {
         return Response::new(Body::empty());
     };
+    if let Some(reason) = pricing_rejection(deps.catalog.as_ref(), &parsed) {
+        close_socket(socket.as_ref(), 1008, &reason).await;
+        return Response::new(Body::empty());
+    }
     let relay = deps.relay.as_ref();
     let authorization = format!("Token {}", api_key.expose_secret());
     relay_authorized_socket(socket.as_ref(), &key, relay, authorization, target).await;
@@ -99,16 +109,11 @@ async fn deepgram_api_key(socket: &dyn RouteSocket, deps: &DeepgramDeps) -> Opti
     }
 }
 
-async fn deepgram_target(
+async fn configured_listen_target(
     socket: &dyn RouteSocket,
     deps: &DeepgramDeps,
     query: &ListenQuery,
-) -> Option<String> {
-    accept_with_subprotocol(socket).await;
-    if let Some(reason) = query_rejection(query) {
-        close_socket(socket, 1008, &reason).await;
-        return None;
-    }
+) -> Option<(String, ListenTarget)> {
     let api_base = match deps
         .credentials
         .secrets
@@ -123,19 +128,14 @@ async fn deepgram_target(
         }
     };
     let base_text = api_base.as_ref().map(ExposeSecret::expose_secret);
-    let (target, parsed) = match listen_target(base_text, query) {
-        Ok(target) => target,
+    match listen_target(base_text, query) {
+        Ok(target) => Some(target),
         Err(error) => {
             tracing::warn!(%error, "the Deepgram listen target could not be built");
             close_socket(socket, 1011, INVALID_TARGET).await;
-            return None;
+            None
         }
-    };
-    if let Some(reason) = pricing_rejection(deps.catalog.as_ref(), &parsed) {
-        close_socket(socket, 1008, &reason).await;
-        return None;
     }
-    Some(target)
 }
 
 fn query_rejection(query: &ListenQuery) -> Option<String> {
