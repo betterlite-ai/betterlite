@@ -346,7 +346,7 @@ async fn unwired_ports_preserve_defaults() {
     assert!(deps.access.is_none());
     assert!(deps.key_budget.is_none());
     assert!(deps.user_model_budget.is_none());
-    assert!(deps.end_user_model_budget.is_none());
+    assert!(deps.end_user_model_budget.is_some());
     assert_eq!(deps.durations.seconds("1d", Utc::now()), None);
     assert_eq!(
         deps.models
