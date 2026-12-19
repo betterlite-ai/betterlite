@@ -1,11 +1,11 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use serde::Serialize;
 use thiserror::Error;
 
 use super::query::ScimListQueryError;
 use crate::error_body::json_error;
+use betterlite_server_management::key_list::query::{QueryIssue, ValidationBody};
 use betterlite_server_management::scim_projections::error::ProjectionError;
 
 #[derive(Debug, Error)]
@@ -27,20 +27,6 @@ impl ScimDirectoryError {
     }
 }
 
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: [ValidationIssue; 1],
-}
-
-// LiteLLM's RequestValidationError handler keeps only these three fields of each pydantic error
-#[derive(Serialize)]
-struct ValidationIssue {
-    #[serde(rename = "type")]
-    issue_type: &'static str,
-    loc: [&'static str; 2],
-    msg: &'static str,
-}
-
 // the `{"error": {...}}` envelope LiteLLM's ProxyException handler renders for every caught exception
 pub fn directory_failure(error: &ScimDirectoryError) -> Response {
     let status = error.status_code();
@@ -53,13 +39,15 @@ pub fn directory_failure(error: &ScimDirectoryError) -> Response {
 }
 
 // FastAPI rejects a query value before the handler, so its validation detail replaces the proxy envelope
-pub fn query_failure(error: &ScimListQueryError) -> Response {
-    let body = ValidationBody {
-        detail: [ValidationIssue {
-            issue_type: error.issue_type(),
+pub fn query_failure(errors: &[ScimListQueryError]) -> Response {
+    let detail = errors
+        .iter()
+        .map(|error| QueryIssue {
+            kind: error.issue_type(),
             loc: ["query", error.field()],
-            msg: error.message(),
-        }],
-    };
+            msg: String::from(error.message()),
+        })
+        .collect();
+    let body = ValidationBody { detail };
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }

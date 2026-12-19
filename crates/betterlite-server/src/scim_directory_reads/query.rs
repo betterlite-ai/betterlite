@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 use crate::list_api::plan::query::decode_list_query;
+use betterlite_server_management::user_activity::query::parse_int_text;
 
 // LiteLLM caps both SCIM directories at its own page size, whatever count the caller asked for
 pub const SCIM_MAX_PAGE_SIZE: u64 = 100;
@@ -67,88 +68,60 @@ impl ScimListQueryError {
     }
 }
 
-// pydantic reads a query int as one sign, digits with single underscores, and an all-zero fraction
-fn fastapi_integer(text: &str) -> Option<i128> {
-    let trimmed = text.trim_matches(char::is_whitespace);
-    let (negative, digits) = match trimmed.as_bytes().first() {
-        Some(b'-') => (true, trimmed.get(1..)?),
-        Some(b'+') => (false, trimmed.get(1..)?),
-        Some(_) | None => (false, trimmed),
-    };
-    if digits.is_empty() {
-        return None;
-    }
-    let mut value: i128 = 0;
-    let mut after_underscore = true;
-    let mut fraction: Option<&str> = None;
-    for (index, character) in digits.char_indices() {
-        match character {
-            '_' if after_underscore => return None,
-            '_' => after_underscore = true,
-            '0'..='9' => {
-                let Some(digit) = character.to_digit(10) else {
-                    return None;
-                };
-                value = value.saturating_mul(10).saturating_add(i128::from(digit));
-                after_underscore = false;
-            }
-            '.' => {
-                fraction = Some(digits.get(index.saturating_add(1)..)?);
-                break;
-            }
-            _ => return None,
-        }
-    }
-    if after_underscore {
-        return None;
-    }
-    if let Some(rest) = fraction
-        && (rest.is_empty() || !rest.bytes().all(|byte| byte == b'0'))
-    {
-        return None;
-    }
-    if negative {
-        return Some(value.saturating_neg());
-    }
-    Some(value)
-}
-
 fn bounded(
     value: Option<&String>,
     default: u64,
-    minimum: i128,
+    minimum: i64,
     type_error: ScimListQueryError,
     range_error: ScimListQueryError,
-) -> Result<u64, ScimListQueryError> {
+) -> Result<u64, Vec<ScimListQueryError>> {
     let Some(received) = value else {
         return Ok(default);
     };
-    let Some(parsed) = fastapi_integer(received) else {
-        return Err(type_error);
+    let Some(parsed) = parse_int_text(received) else {
+        return Err(vec![type_error]);
     };
     if parsed < minimum {
-        return Err(range_error);
+        return Err(vec![range_error]);
     }
     Ok(u64::try_from(parsed).unwrap_or(u64::MAX))
 }
 
-pub fn decode_scim_list_query(raw: &[u8]) -> Result<ScimListQuery, ScimListQueryError> {
+pub fn decode_scim_list_query(raw: &[u8]) -> Result<ScimListQuery, Vec<ScimListQueryError>> {
     let decoded = decode_list_query(raw);
+    let mut issues = Vec::new();
+    let start_index = match bounded(
+        decoded.last_value.get("startIndex"),
+        DEFAULT_START_INDEX,
+        1,
+        ScimListQueryError::StartIndexType,
+        ScimListQueryError::StartIndexRange,
+    ) {
+        Ok(value) => value,
+        Err(mut errors) => {
+            issues.append(&mut errors);
+            DEFAULT_START_INDEX
+        }
+    };
+    let count = match bounded(
+        decoded.last_value.get("count"),
+        DEFAULT_COUNT,
+        0,
+        ScimListQueryError::CountType,
+        ScimListQueryError::CountRange,
+    ) {
+        Ok(value) => value,
+        Err(mut errors) => {
+            issues.append(&mut errors);
+            DEFAULT_COUNT
+        }
+    };
+    if !issues.is_empty() {
+        return Err(issues);
+    }
     Ok(ScimListQuery {
-        start_index: bounded(
-            decoded.last_value.get("startIndex"),
-            DEFAULT_START_INDEX,
-            1,
-            ScimListQueryError::StartIndexType,
-            ScimListQueryError::StartIndexRange,
-        )?,
-        count: bounded(
-            decoded.last_value.get("count"),
-            DEFAULT_COUNT,
-            0,
-            ScimListQueryError::CountType,
-            ScimListQueryError::CountRange,
-        )?,
+        start_index,
+        count,
         filter: decoded.last_value.get("filter").cloned(),
     })
 }

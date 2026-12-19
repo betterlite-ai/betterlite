@@ -110,6 +110,113 @@ database:
       - {user_id: bulk-099}
       - {user_id: bulk-100}
       - {user_id: bulk-101}
+    scim:
+      users:
+        - {user_id: scim-legacy, created_at: '2026-03-01T00:00:00'}
+        - {user_id: u-ann, teams: [t-alpha], created_at: '2026-03-01T00:00:01'}
+        - {user_id: bulk-001, created_at: '2026-03-01T00:00:02'}
+        - {user_id: bulk-002, created_at: '2026-03-01T00:00:03'}
+        - {user_id: bulk-003, created_at: '2026-03-01T00:00:04'}
+        - {user_id: bulk-004, created_at: '2026-03-01T00:00:05'}
+        - {user_id: bulk-005, created_at: '2026-03-01T00:00:06'}
+        - {user_id: bulk-006, created_at: '2026-03-01T00:00:07'}
+        - {user_id: bulk-007, created_at: '2026-03-01T00:00:08'}
+        - {user_id: bulk-008, created_at: '2026-03-01T00:00:09'}
+        - {user_id: bulk-009, created_at: '2026-03-01T00:00:10'}
+        - {user_id: bulk-010, created_at: '2026-03-01T00:00:11'}
+        - {user_id: bulk-011, created_at: '2026-03-01T00:00:12'}
+        - {user_id: bulk-012, created_at: '2026-03-01T00:00:13'}
+        - {user_id: bulk-013, created_at: '2026-03-01T00:00:14'}
+        - {user_id: bulk-014, created_at: '2026-03-01T00:00:15'}
+        - {user_id: bulk-015, created_at: '2026-03-01T00:00:16'}
+        - {user_id: bulk-016, created_at: '2026-03-01T00:00:17'}
+        - {user_id: bulk-017, created_at: '2026-03-01T00:00:18'}
+        - {user_id: bulk-018, created_at: '2026-03-01T00:00:19'}
+        - {user_id: bulk-019, created_at: '2026-03-01T00:00:20'}
+        - {user_id: bulk-020, created_at: '2026-03-01T00:00:21'}
+        - {user_id: bulk-021, created_at: '2026-03-01T00:00:22'}
+        - {user_id: bulk-022, created_at: '2026-03-01T00:00:23'}
+        - {user_id: bulk-023, created_at: '2026-03-01T00:00:24'}
+        - {user_id: bulk-024, created_at: '2026-03-01T00:00:25'}
+        - {user_id: bulk-025, created_at: '2026-03-01T00:00:26'}
+        - {user_id: bulk-026, created_at: '2026-03-01T00:00:27'}
+        - {user_id: bulk-027, created_at: '2026-03-01T00:00:28'}
+        - {user_id: bulk-028, created_at: '2026-03-01T00:00:29'}
+        - {user_id: bulk-029, created_at: '2026-03-01T00:00:30'}
+        - {user_id: bulk-030, created_at: '2026-03-01T00:00:31'}
+        - {user_id: bulk-031, created_at: '2026-03-01T00:00:32'}
+        - {user_id: bulk-032, created_at: '2026-03-01T00:00:33'}
+        - {user_id: bulk-033, created_at: '2026-03-01T00:00:34'}
+        - {user_id: bulk-034, created_at: '2026-03-01T00:00:35'}
+        - {user_id: bulk-035, created_at: '2026-03-01T00:00:36'}
+        - {user_id: bulk-036, created_at: '2026-03-01T00:00:37'}
+        - {user_id: bulk-037, created_at: '2026-03-01T00:00:38'}
+        - {user_id: bulk-038, created_at: '2026-03-01T00:00:39'}
+        - {user_id: bulk-039, created_at: '2026-03-01T00:00:40'}
+        - {user_id: bulk-040, created_at: '2026-03-01T00:00:41'}
+        - {user_id: bulk-041, created_at: '2026-03-01T00:00:42'}
+        - {user_id: bulk-042, created_at: '2026-03-01T00:00:43'}
+        - {user_id: bulk-043, created_at: '2026-03-01T00:00:44'}
+        - {user_id: bulk-044, created_at: '2026-03-01T00:00:45'}
+        - {user_id: bulk-045, created_at: '2026-03-01T00:00:46'}
+        - {user_id: bulk-046, created_at: '2026-03-01T00:00:47'}
+        - {user_id: bulk-047, created_at: '2026-03-01T00:00:48'}
+        - {user_id: bulk-048, created_at: '2026-03-01T00:00:49'}
+        - {user_id: bulk-049, created_at: '2026-03-01T00:00:50'}
+        - {user_id: bulk-050, created_at: '2026-03-01T00:00:51'}
+        - {user_id: bulk-051, created_at: '2026-03-01T00:00:52'}
+        - {user_id: bulk-052, created_at: '2026-03-01T00:00:53'}
+        - {user_id: bulk-053, created_at: '2026-03-01T00:00:54'}
+        - {user_id: bulk-054, created_at: '2026-03-01T00:00:55'}
+        - {user_id: bulk-055, created_at: '2026-03-01T00:00:56'}
+        - {user_id: bulk-056, created_at: '2026-03-01T00:00:57'}
+        - {user_id: bulk-057, created_at: '2026-03-01T00:00:58'}
+        - {user_id: bulk-058, created_at: '2026-03-01T00:00:59'}
+        - {user_id: bulk-059, created_at: '2026-03-01T00:01:00'}
+        - {user_id: bulk-060, created_at: '2026-03-01T00:01:01'}
+        - {user_id: bulk-061, created_at: '2026-03-01T00:01:02'}
+        - {user_id: bulk-062, created_at: '2026-03-01T00:01:03'}
+        - {user_id: bulk-063, created_at: '2026-03-01T00:01:04'}
+        - {user_id: bulk-064, created_at: '2026-03-01T00:01:05'}
+        - {user_id: bulk-065, created_at: '2026-03-01T00:01:06'}
+        - {user_id: bulk-066, created_at: '2026-03-01T00:01:07'}
+        - {user_id: bulk-067, created_at: '2026-03-01T00:01:08'}
+        - {user_id: bulk-068, created_at: '2026-03-01T00:01:09'}
+        - {user_id: bulk-069, created_at: '2026-03-01T00:01:10'}
+        - {user_id: bulk-070, created_at: '2026-03-01T00:01:11'}
+        - {user_id: bulk-071, created_at: '2026-03-01T00:01:12'}
+        - {user_id: bulk-072, created_at: '2026-03-01T00:01:13'}
+        - {user_id: bulk-073, created_at: '2026-03-01T00:01:14'}
+        - {user_id: bulk-074, created_at: '2026-03-01T00:01:15'}
+        - {user_id: bulk-075, created_at: '2026-03-01T00:01:16'}
+        - {user_id: bulk-076, created_at: '2026-03-01T00:01:17'}
+        - {user_id: bulk-077, created_at: '2026-03-01T00:01:18'}
+        - {user_id: bulk-078, created_at: '2026-03-01T00:01:19'}
+        - {user_id: bulk-079, created_at: '2026-03-01T00:01:20'}
+        - {user_id: bulk-080, created_at: '2026-03-01T00:01:21'}
+        - {user_id: bulk-081, created_at: '2026-03-01T00:01:22'}
+        - {user_id: bulk-082, created_at: '2026-03-01T00:01:23'}
+        - {user_id: bulk-083, created_at: '2026-03-01T00:01:24'}
+        - {user_id: bulk-084, created_at: '2026-03-01T00:01:25'}
+        - {user_id: bulk-085, created_at: '2026-03-01T00:01:26'}
+        - {user_id: bulk-086, created_at: '2026-03-01T00:01:27'}
+        - {user_id: bulk-087, created_at: '2026-03-01T00:01:28'}
+        - {user_id: bulk-088, created_at: '2026-03-01T00:01:29'}
+        - {user_id: bulk-089, created_at: '2026-03-01T00:01:30'}
+        - {user_id: bulk-090, created_at: '2026-03-01T00:01:31'}
+        - {user_id: bulk-091, created_at: '2026-03-01T00:01:32'}
+        - {user_id: bulk-092, created_at: '2026-03-01T00:01:33'}
+        - {user_id: bulk-093, created_at: '2026-03-01T00:01:34'}
+        - {user_id: bulk-094, created_at: '2026-03-01T00:01:35'}
+        - {user_id: bulk-095, created_at: '2026-03-01T00:01:36'}
+        - {user_id: bulk-096, created_at: '2026-03-01T00:01:37'}
+        - {user_id: bulk-097, created_at: '2026-03-01T00:01:38'}
+        - {user_id: bulk-098, created_at: '2026-03-01T00:01:39'}
+        - {user_id: bulk-099, created_at: '2026-03-01T00:01:40'}
+        - {user_id: bulk-100, created_at: '2026-03-01T00:01:41'}
+        - {user_id: bulk-101, created_at: '2026-03-01T00:01:42'}
+      teams:
+        - {team_id: t-alpha, created_at: '2026-02-01T00:00:00', members_with_roles: [{user_id: u-ann, role: user}, {user_id: ghost-no-row, role: user}]}
     teams:
       - {team_id: t-alpha, team_alias: alpha}
       - {team_id: t-capital, team_alias: Alpha}
@@ -124,6 +231,4 @@ compare:
   headers: [content-type]
   headers_present: []
   upstream_headers: []
-  ignore:
-    - pointer: /Resources
-      why: every seeded row shares one transaction timestamp, so the order of the one hundred capped rows is unspecified
+  ignore: []

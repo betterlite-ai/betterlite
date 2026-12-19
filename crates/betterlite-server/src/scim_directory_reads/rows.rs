@@ -78,13 +78,6 @@ pub(super) const fn team_record_failure(source: TeamRecordError) -> ProjectionEr
     }
 }
 
-// Prisma hands LiteLLM every stored time as UTC, whatever the column type
-pub fn as_utc(times: [&mut Option<Timestamp>; 2]) {
-    for time in times.into_iter().flatten() {
-        *time = Timestamp::Aware(time.utc().fixed_offset());
-    }
-}
-
 async fn page_texts(
     store: &PostgresStore,
     sql: &str,
@@ -116,7 +109,12 @@ fn decode_users(texts: Vec<String>) -> Result<Vec<LiteLLMUserTable>, ProjectionE
         else {
             continue;
         };
-        as_utc([&mut user.created_at, &mut user.updated_at]);
+        user.created_at = user
+            .created_at
+            .map(|time| Timestamp::Aware(time.utc().fixed_offset()));
+        user.updated_at = user
+            .updated_at
+            .map(|time| Timestamp::Aware(time.utc().fixed_offset()));
         users.push(user);
     }
     Ok(users)
@@ -166,7 +164,14 @@ pub async fn teams_page(
         else {
             continue;
         };
-        as_utc([&mut team.fields.created_at, &mut team.fields.updated_at]);
+        team.fields.created_at = team
+            .fields
+            .created_at
+            .map(|time| Timestamp::Aware(time.utc().fixed_offset()));
+        team.fields.updated_at = team
+            .fields
+            .updated_at
+            .map(|time| Timestamp::Aware(time.utc().fixed_offset()));
         teams.push(team);
     }
     Ok(teams)

@@ -38,6 +38,7 @@ use betterlite_server_management::scim_projections::error::ProjectionError;
 use betterlite_server_management::scim_records::group::Group;
 use betterlite_server_management::scim_records::list_response::ListResponse;
 use betterlite_server_management::scim_records::user::User;
+use clap::Parser;
 
 fn query(start_index: u64, count: u64, filter: Option<&str>) -> ScimListQuery {
     ScimListQuery {
@@ -74,7 +75,7 @@ async fn scim_directory_reads_production_routes_are_mounted() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
-fn decode(raw: &str) -> Result<ScimListQuery, ScimListQueryError> {
+fn decode(raw: &str) -> Result<ScimListQuery, Vec<ScimListQueryError>> {
     decode_scim_list_query(raw.as_bytes())
 }
 
@@ -178,8 +179,8 @@ INSERT INTO "LiteLLM_TeamTable" (team_id, team_alias, members_with_roles, create
 "#;
 
 async fn provision(statements: Vec<String>) -> (PostgresFixture, Pool) {
-    let url = std::env::var("POSTGRES_TEST_URL")
-        .ok()
+    let url = Environment::parse_from(["scim-directory-tests"])
+        .url
         .map(SecretString::from);
     let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
         .resolve()
@@ -188,6 +189,12 @@ async fn provision(statements: Vec<String>) -> (PostgresFixture, Pool) {
     let manager = Manager::new(fixture.options.url.expose_secret().parse().unwrap(), NoTls);
     let pool = Pool::builder(manager).max_size(1).build().unwrap();
     (fixture, pool)
+}
+
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
 }
 
 async fn database() -> (PostgresFixture, Pool) {
@@ -303,25 +310,25 @@ fn scim_directory_reads_filter_decodes_form_escapes() {
 #[case::plus_sign("startIndex=%2B4", Ok(4))]
 #[case::surrounding_space("startIndex=%204%20", Ok(4))]
 #[case::single_underscores("startIndex=1_0", Ok(10))]
-#[case::leading_underscore("startIndex=_1", Err(ScimListQueryError::StartIndexType))]
-#[case::trailing_underscore("startIndex=1_", Err(ScimListQueryError::StartIndexType))]
-#[case::double_underscore("startIndex=1__0", Err(ScimListQueryError::StartIndexType))]
-#[case::empty("startIndex=", Err(ScimListQueryError::StartIndexType))]
+#[case::leading_underscore("startIndex=_1", Err(vec![ScimListQueryError::StartIndexType]))]
+#[case::trailing_underscore("startIndex=1_", Err(vec![ScimListQueryError::StartIndexType]))]
+#[case::double_underscore("startIndex=1__0", Err(vec![ScimListQueryError::StartIndexType]))]
+#[case::empty("startIndex=", Err(vec![ScimListQueryError::StartIndexType]))]
 #[case::zero_fraction("startIndex=1.0", Ok(1))]
 #[case::zero_fraction_digits("startIndex=1.00", Ok(1))]
-#[case::nonzero_fraction("startIndex=1.5", Err(ScimListQueryError::StartIndexType))]
-#[case::trailing_point("startIndex=1.", Err(ScimListQueryError::StartIndexType))]
-#[case::leading_point("startIndex=.0", Err(ScimListQueryError::StartIndexType))]
-#[case::underscore_fraction("startIndex=1.0_0", Err(ScimListQueryError::StartIndexType))]
-#[case::file_separator("startIndex=%1C4", Err(ScimListQueryError::StartIndexType))]
+#[case::nonzero_fraction("startIndex=1.5", Err(vec![ScimListQueryError::StartIndexType]))]
+#[case::trailing_point("startIndex=1.", Err(vec![ScimListQueryError::StartIndexType]))]
+#[case::leading_point("startIndex=.0", Err(vec![ScimListQueryError::StartIndexType]))]
+#[case::underscore_fraction("startIndex=1.0_0", Err(vec![ScimListQueryError::StartIndexType]))]
+#[case::file_separator("startIndex=%1C4", Err(vec![ScimListQueryError::StartIndexType]))]
 #[case::non_breaking_space("startIndex=%C2%A04%C2%A0", Ok(4))]
-#[case::text("startIndex=abc", Err(ScimListQueryError::StartIndexType))]
-#[case::zero("startIndex=0", Err(ScimListQueryError::StartIndexRange))]
-#[case::negative("startIndex=-1", Err(ScimListQueryError::StartIndexRange))]
-#[case::huge("startIndex=99999999999999999999999", Ok(u64::MAX))]
+#[case::text("startIndex=abc", Err(vec![ScimListQueryError::StartIndexType]))]
+#[case::zero("startIndex=0", Err(vec![ScimListQueryError::StartIndexRange]))]
+#[case::negative("startIndex=-1", Err(vec![ScimListQueryError::StartIndexRange]))]
+#[case::huge("startIndex=99999999999999999999999", Ok(i64::MAX as u64))]
 fn scim_directory_reads_start_index_is_a_query_integer(
     #[case] raw: &str,
-    #[case] expected: Result<u64, ScimListQueryError>,
+    #[case] expected: Result<u64, Vec<ScimListQueryError>>,
 ) {
     assert_eq!(decode(raw).map(|decoded| decoded.start_index), expected);
 }
@@ -330,14 +337,14 @@ fn scim_directory_reads_start_index_is_a_query_integer(
 #[case::absent("", Ok(10))]
 #[case::zero("count=0", Ok(0))]
 #[case::negative_zero("count=-0", Ok(0))]
-#[case::negative("count=-1", Err(ScimListQueryError::CountRange))]
-#[case::text("count=abc", Err(ScimListQueryError::CountType))]
-#[case::fraction("count=2.5", Err(ScimListQueryError::CountType))]
+#[case::negative("count=-1", Err(vec![ScimListQueryError::CountRange]))]
+#[case::text("count=abc", Err(vec![ScimListQueryError::CountType]))]
+#[case::fraction("count=2.5", Err(vec![ScimListQueryError::CountType]))]
 #[case::zero_fraction("count=2.0", Ok(2))]
 #[case::over_the_cap("count=250", Ok(250))]
 fn scim_directory_reads_count_is_a_query_integer(
     #[case] raw: &str,
-    #[case] expected: Result<u64, ScimListQueryError>,
+    #[case] expected: Result<u64, Vec<ScimListQueryError>>,
 ) {
     assert_eq!(decode(raw).map(|decoded| decoded.count), expected);
 }
@@ -387,10 +394,11 @@ fn scim_directory_reads_query_errors_name_their_field(
     #[case] issue_type: &str,
     #[case] message: &str,
 ) {
-    let error = decode(raw).err().unwrap();
-    assert_eq!(error.field(), field);
-    assert_eq!(error.issue_type(), issue_type);
-    assert_eq!(error.message(), message);
+    let errors = decode(raw).err().unwrap();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].field(), field);
+    assert_eq!(errors[0].issue_type(), issue_type);
+    assert_eq!(errors[0].message(), message);
 }
 
 #[rstest]
@@ -426,6 +434,7 @@ fn scim_directory_reads_query_errors_name_their_field(
 #[case::not_an_equality("userName ne x", None)]
 #[case::unicode_attribute("üserName eq x", Some(("üsername", "x")))]
 #[case::combining_mark("user\u{301}Name eq x", None)]
+#[case::python_word_excludes_combining_marks("a\u{301} eq x", None)]
 #[case::leading_control_space("\u{1c}userName eq x", Some(("username", "x")))]
 #[case::control_space_after_the_operator("userName eq \u{1c}abc", Some(("username", "abc")))]
 #[case::control_space_at_the_end("userName eq abc\u{1c}", Some(("username", "abc")))]
@@ -811,6 +820,36 @@ async fn scim_directory_reads_database_query_errors_keep_the_database_error() {
         .unwrap();
     assert!(matches!(error, ProjectionError::Database { .. }));
     close(fixture, pool).await;
+}
+
+#[rstest]
+fn replays_the_scim_list_query_corpus(#[files("fuzz/corpus/scim_list_query/*")] path: PathBuf) {
+    let bytes = fs::read(&path).unwrap();
+    let decoded = decode_scim_list_query(&bytes)
+        .unwrap_or_else(|error| panic!("{} is not a list query: {error:?}", path.display()));
+    assert!(decoded.start_index >= 1);
+    let (offset, limit) = decoded.window();
+    assert_eq!(
+        offset,
+        i64::try_from(decoded.start_index.saturating_sub(1)).unwrap_or(i64::MAX)
+    );
+    assert_eq!(
+        limit,
+        i64::try_from(decoded.count.min(SCIM_MAX_PAGE_SIZE)).unwrap_or(i64::MAX)
+    );
+    assert!((0..=100).contains(&limit));
+}
+
+#[test]
+fn scim_directory_reads_user_row_errors_keep_the_user_decoder_context() {
+    let error = user_record_failure(UserRecordError::NotAnObject);
+    assert_eq!(error.to_string(), "the user lookup failed");
+}
+
+#[test]
+fn scim_directory_reads_team_row_errors_keep_the_team_decoder_context() {
+    let error = team_record_failure(TeamRecordError::NotAnObject);
+    assert_eq!(error.to_string(), "the team lookup failed");
 }
 
 mod route_tests;

@@ -77,12 +77,13 @@ pub(super) async fn directory_read(
     let Some(Path(resource_id)) = resource else {
         let query = match decode_scim_list_query(raw.unwrap_or_default().as_bytes()) {
             Ok(query) => query,
-            Err(error) => return query_failure(&error),
+            Err(errors) => return query_failure(&errors),
         };
-        let Some(store) = state.store.clone() else {
+        let directory = state.directory;
+        let Some(store) = state.store else {
             return directory_failure(&ScimDirectoryError::from(ProjectionError::NoDatabase));
         };
-        let page = match state.directory {
+        let page = match directory {
             Directory::Users => directory::list_users(&store, &query)
                 .await
                 .map(scim_response),
@@ -92,10 +93,11 @@ pub(super) async fn directory_read(
         };
         return respond(page);
     };
-    let Some(store) = state.store.clone() else {
+    let directory = state.directory;
+    let Some(store) = state.store else {
         return directory_failure(&ScimDirectoryError::from(ProjectionError::NoDatabase));
     };
-    let found = match state.directory {
+    let found = match directory {
         Directory::Users => directory::get_user(&store, &resource_id)
             .await
             .map(scim_response),

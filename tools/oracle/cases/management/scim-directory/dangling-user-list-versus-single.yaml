@@ -114,6 +114,17 @@ database:
       - {team_id: t-alpha, team_alias: alpha}
       - {team_id: t-capital, team_alias: Alpha}
       - {team_id: t-beta, team_alias: beta}
+    scim:
+      users:
+        - {user_id: u-ann, teams: [t-alpha], created_at: '2026-03-01T00:00:00', updated_at: '2026-03-01T00:00:01'}
+      teams:
+        - team_id: t-alpha
+          created_at: '2026-03-03T00:00:00'
+          members_with_roles:
+            - {user_id: u-ann, role: admin}
+            - {user_id: ghost-no-row, role: user}
+        - {team_id: t-capital, created_at: '2026-03-02T00:00:00'}
+        - {team_id: t-beta, created_at: '2026-03-01T00:00:00'}
 upstream: []
 steps:
   - request:
@@ -125,11 +136,7 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore:
-        - pointer: /Resources/0/meta/created
-          why: each gateway seeds its own database at a different wall-clock instant
-        - pointer: /Resources/0/meta/lastModified
-          why: each gateway seeds its own database at a different wall-clock instant
+      ignore: []
   - request:
       method: GET
       path: /scim/v2/Groups/t-alpha
@@ -139,8 +146,4 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore:
-        - pointer: /meta/created
-          why: each gateway seeds its own database at a different wall-clock instant
-        - pointer: /meta/lastModified
-          why: each gateway seeds its own database at a different wall-clock instant
+      ignore: []

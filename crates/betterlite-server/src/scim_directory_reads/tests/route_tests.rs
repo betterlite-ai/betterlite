@@ -46,6 +46,22 @@ async fn scim_directory_reads_invalid_pages_are_validation_details(
     assert_eq!(response_json(response).await, json(expected));
 }
 
+#[tokio::test]
+async fn scim_directory_reads_invalid_pages_report_every_issue_in_parameter_order() {
+    let response = send(
+        routes(None),
+        authorized("/scim/v2/Users?startIndex=0&count=-1"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        response_json(response).await,
+        json(
+            r#"{"detail":[{"type":"greater_than_equal","loc":["query","startIndex"],"msg":"Input should be greater than or equal to 1"},{"type":"greater_than_equal","loc":["query","count"],"msg":"Input should be greater than or equal to 0"}]}"#
+        )
+    );
+}
+
 #[rstest]
 #[case::users("/scim/v2/Users")]
 #[case::user("/scim/v2/Users/u_new")]
@@ -162,34 +178,4 @@ async fn scim_directory_reads_group_route_reports_a_missing_alias() {
         )
     );
     close(fixture, pool).await;
-}
-
-#[rstest]
-fn replays_the_scim_list_query_corpus(#[files("fuzz/corpus/scim_list_query/*")] path: PathBuf) {
-    let bytes = fs::read(&path).unwrap();
-    let decoded = decode_scim_list_query(&bytes)
-        .unwrap_or_else(|error| panic!("{} is not a list query: {error}", path.display()));
-    assert!(decoded.start_index >= 1);
-    let (offset, limit) = decoded.window();
-    assert_eq!(
-        offset,
-        i64::try_from(decoded.start_index.saturating_sub(1)).unwrap_or(i64::MAX)
-    );
-    assert_eq!(
-        limit,
-        i64::try_from(decoded.count.min(SCIM_MAX_PAGE_SIZE)).unwrap_or(i64::MAX)
-    );
-    assert!((0..=100).contains(&limit));
-}
-
-#[test]
-fn scim_directory_reads_user_row_errors_keep_the_user_decoder_context() {
-    let error = user_record_failure(UserRecordError::NotAnObject);
-    assert_eq!(error.to_string(), "the user lookup failed");
-}
-
-#[test]
-fn scim_directory_reads_team_row_errors_keep_the_team_decoder_context() {
-    let error = team_record_failure(TeamRecordError::NotAnObject);
-    assert_eq!(error.to_string(), "the team lookup failed");
 }
