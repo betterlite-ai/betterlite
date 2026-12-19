@@ -39,6 +39,15 @@ const PARAMS: &str = "/utils/supported_openai_params?model=gpt-4o";
 const INFO: &str = "/utils/model_info?model=gpt-4o&custom_llm_provider=openai";
 const COUNT: &str = "/utils/token_counter";
 const TRANSFORM: &str = "/utils/transform_request";
+const CHAT: &str = r#"{
+    "call_type":"completion",
+    "request_body":{
+        "model":"openai/gpt-oss-20b",
+        "custom_llm_provider":"groq",
+        "messages":[{"role":"user","content":"Say hello."}],
+        "stream":true
+    }
+}"#;
 const MASTER: &str = "Bearer sk-utils-master";
 
 fn configured() -> Arc<ServerState> {
@@ -59,7 +68,7 @@ fn configured() -> Arc<ServerState> {
     r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hello"}]}"#,
     r#""tokenizer_type":"openai_tokenizer""#
 )]
-#[case::transform(Method::POST, TRANSFORM, r#"{"call_type":"completion","request_body":{"model":"groq/openai/gpt-oss-20b","messages":[{"role":"user","content":"hello"}]}}"#, r#""model":"openai/gpt-oss-20b""#)]
+#[case::transform(Method::POST, TRANSFORM, CHAT, r#""model":"openai/gpt-oss-20b""#)]
 #[tokio::test]
 async fn mounted_utils_require_key(
     #[case] method: Method,
@@ -91,7 +100,7 @@ async fn mounted_utils_require_key(
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
-    let text = std::str::from_utf8(&bytes).unwrap();
+    let text = str::from_utf8(&bytes).unwrap();
     assert!(text.contains(expected), "{text}");
 }
 
@@ -189,6 +198,7 @@ async fn hides_target_and_alias(#[case] path: &str) {
 async fn filter_failure_stops_listing() {
     let (status, body) = filtered("/v1/models", Filter::Fail).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(body.contains("ListingFilter.async_filter_listed_models"));
     assert!(body.contains(r#""type":"internal_server_error""#));
     assert!(body.contains(r#""code":"500""#));
     assert!(body.contains(r#""param":null"#));

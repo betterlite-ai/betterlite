@@ -1,11 +1,17 @@
 #![cfg(test)]
+use super::model_routes;
 use crate::routes::router;
 use crate::routes::tests::state_for;
-use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
+use axum::{Extension, Router};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::provider_model_sets::ProviderModelSets;
+use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use tower::ServiceExt as _;
 const CONFIG: &str = "model_list:
@@ -103,15 +109,138 @@ async fn model_list_errors_match_litellm_status(
 async fn model_list_flags_parse_like_pydantic(#[case] uri: &str, #[case] body: &str) {
     assert_eq!(send(CONFIG, uri, "x-other").await, (422, body.to_owned()));
 }
-#[rstest]
-#[case::anthropic_format(CONFIG, "anthropic-version", "the Anthropic model list")]
-#[case::wildcard(WILDCARD, "x-other", "the wildcard model openai/*")]
 #[tokio::test]
-async fn model_list_refuses_what_betterlite_lacks(
-    #[case] config: &str,
-    #[case] header: &str,
-    #[case] feature: &str,
-) {
-    let body = format!(r#"{{"detail":"betterlite does not support {feature} yet"}}"#);
-    assert_eq!(send(config, "/v1/models", header).await, (501, body));
+async fn refuses_anthropic_format() {
+    let body = r#"{"detail":"betterlite does not support the Anthropic model list yet"}"#;
+    assert_eq!(
+        send(CONFIG, "/v1/models", "anthropic-version").await,
+        (501, body.to_owned())
+    );
+}
+
+#[derive(Deserialize)]
+struct Listed {
+    object: String,
+    data: Vec<Row>,
+}
+
+#[derive(Deserialize)]
+struct Row {
+    id: String,
+}
+
+fn ids(bytes: &[u8]) -> Vec<String> {
+    let response: Listed = serde_json::from_slice(bytes).unwrap();
+    assert_eq!(response.object, "list");
+    response.data.into_iter().map(|row| row.id).collect()
+}
+
+#[rstest]
+#[case::v1("/v1/models", false)]
+#[case::bare("/models", false)]
+#[case::literal("/models?return_wildcard_routes=true", true)]
+#[tokio::test]
+async fn lists_openai_catalog(#[case] path: &str, #[case] literal: bool) {
+    let (status, body) = send(WILDCARD, path, "x-other").await;
+    assert_eq!(status, 200);
+    let mut catalog = ProviderModelSets::default();
+    catalog.add_known_models(&BundledCatalog::default().get());
+    let openai = catalog.models_by_provider.get("openai").unwrap();
+    assert!(openai.contains("gpt-4o"));
+    let mut expected = Vec::new();
+    if literal {
+        expected.push("openai/*".to_owned());
+    }
+    expected.extend(openai.iter().map(|model| {
+        if model.starts_with("openai") {
+            model.clone()
+        } else {
+            format!("openai/{model}")
+        }
+    }));
+    assert_eq!(ids(body.as_bytes()), expected);
+}
+
+const GRANTS: &str = "
+model_list:
+  - model_name: public
+    model_info: {access_groups: [first, shared]}
+    litellm_params: {model: openai/gpt-4o}
+  - model_name: protected
+    model_info: {access_groups: [shared]}
+    litellm_params: {model: openai/gpt-4o-mini}
+";
+
+async fn as_caller(request: Request<Body>) -> Vec<String> {
+    let call = {
+        let config = ConfigLoader {
+            lookup: BTreeMap::<String, String>::new(),
+        }
+        .load(GRANTS)
+        .unwrap();
+        let app = model_routes(&config.model_list).layer(Extension(state_for(&config)));
+        app.oneshot(request)
+    };
+    let response = call.await.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    ids(&bytes)
+}
+
+#[rstest]
+#[case::key_first("/models", r#"{"models":["public"],"team_models":["protected"]}"#, &["public"])]
+#[case::team_only("/v1/models", r#"{"team_models":["protected"]}"#, &["protected"])]
+#[case::team_grant("/models", r#"{"models":["all-team-models"],"team_models":["protected"]}"#, &["protected"])]
+#[case::access_grant("/models", r#"{"models":["first"]}"#, &["public"])]
+#[case::include("/models?include_model_access_groups=true", "{}", &["public", "protected", "first", "shared"])]
+#[case::only("/v1/models?include_model_access_groups=true&only_model_access_groups=true", "{}", &["first", "shared"])]
+#[case::no_expansion("/models?scope=expand", r#"{"user_role":"internal_user","models":["public"]}"#, &["public"])]
+#[case::admin_no_scope("/models", r#"{"user_role":"proxy_admin","models":["public"]}"#, &["public"])]
+#[case::admin_expansion("/v1/models?scope=expand", r#"{"user_role":"proxy_admin","models":["public"],"team_models":["public"]}"#, &["public","protected"])]
+#[case::wildcard_key("/models?return_wildcard_routes=true", r#"{"models":["unknown/*"]}"#, &["unknown/*"])]
+#[case::no_default("/models", r#"{"models":["no-default-models"]}"#, &[])]
+#[tokio::test]
+async fn honors_caller_grants(#[case] path: &str, #[case] fields: &str, #[case] expected: &[&str]) {
+    let caller =
+        UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(fields).unwrap())).unwrap();
+    let request = Request::get(path)
+        .extension(caller)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(as_caller(request).await, expected);
+}
+
+#[tokio::test]
+async fn reads_projected_key_grants() {
+    let mut context = master_caller();
+    let fields = serde_json::from_str(r#"{"models":["protected"]}"#).unwrap();
+    context.principal.source_key.0 =
+        Some(UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap());
+    let request = Request::get("/models")
+        .extension(context)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(as_caller(request).await, ["protected"]);
+}
+
+#[tokio::test]
+async fn public_list_skips_inference() {
+    let config = format!(
+        "{CONFIG}general_settings: {{master_key: sk-secret, public_routes: [/v1/models]}}\nenvironment_variables: {{OPENAI_API_KEY: test-key}}\n"
+    );
+    assert_eq!(
+        send(&config, "/v1/models", "x-other").await,
+        (200, LIST.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn infers_provider_from_keys() {
+    let config = format!(
+        "{CONFIG}general_settings: {{infer_model_from_keys: true}}\nenvironment_variables: {{OPENAI_API_KEY: test-key}}\n"
+    );
+    let (status, body) = send(&config, "/models", "x-other").await;
+    assert_eq!(status, 200);
+    let names = ids(body.as_bytes());
+    assert!(names.iter().any(|name| name == "gpt-4o"));
 }
