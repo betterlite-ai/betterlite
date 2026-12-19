@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::fs;
 use std::ptr::addr_eq;
 use std::sync::Arc;
 
@@ -21,6 +22,8 @@ use betterlite_server_inference::router_preview_validation::catalog::AutoRouterC
 use betterlite_server_ops::config_param_cache::ConfigParamCacheError;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort as _;
 use rstest::rstest;
+use tempfile::NamedTempFile;
+use tracing::subscriber::set_default;
 
 use super::build;
 use crate::deployment_sync::ports::ConfigParams as _;
@@ -33,6 +36,10 @@ const CONFIG: &str = "general_settings:\n  master_key: sk-test\n";
 const STAGGER_CONFIG: &str = "general_settings:\n  master_key: sk-test\n  scheduled_job_stagger:\n    identity: pod-config\n";
 const RUNS_METRIC: &str = "litellm_spend_log_cleanup_runs_total";
 const MISSING_SYNC: &str = "subscriber stop without a deployment sync";
+const FAIL_CLOSED_CONFIG: &str =
+    "general_settings:\n  master_key: sk-test\n  fail_closed_rate_limit_enforcement: true\n";
+const FAIL_CLOSED_WARNING: &str =
+    "general_settings.fail_closed_rate_limit_enforcement is enabled but no Redis is configured";
 
 #[tokio::test]
 async fn handoff_model_sync_reloads_with_database() {
@@ -257,4 +264,23 @@ async fn handoff_model_sync_deployment_stops_start_on_a_bad_partition_look_ahead
     assert_eq!(error.step, "spend_storage_policy");
     assert!(error.source.downcast_ref::<ConfigError>().is_some());
     handoff.close().await;
+}
+
+#[tokio::test]
+async fn handoff_model_sync_deployment_keeps_the_startup_warnings() {
+    let log = NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(log.reopen().unwrap())
+        .with_ansi(false)
+        .finish();
+    let guard = set_default(subscriber);
+    let setup = HandoffSetup {
+        config: FAIL_CLOSED_CONFIG,
+        ..PLAIN
+    };
+    let handoff = start_handoff(setup).await;
+    drop(guard);
+    let text = fs::read_to_string(log.path()).unwrap();
+    assert!(text.contains(FAIL_CLOSED_WARNING));
+    handoff.stop().await;
 }
