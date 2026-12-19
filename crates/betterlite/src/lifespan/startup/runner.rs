@@ -130,6 +130,26 @@ impl Booting<'_, '_> {
         )
     }
 
+    // proxy_startup_event's Redis selection, its transaction buffer check and then the mock testing warning
+    async fn redis_selection(
+        &self,
+        assembled: &Assembled,
+    ) -> Result<RedisSelection, LifespanError> {
+        let config = &self.runner.inputs.config;
+        let coordination = self.runner.inputs.startup.coordination_settings(config)?;
+        let selecting = Selecting {
+            coordination: &coordination,
+            database: self.opened.as_ref().map(|open| &open.handle),
+            shared: &assembled.shared,
+            cache: &assembled.loaded.cache,
+        };
+        let redis = select_redis(self.runner, selecting).await?;
+        transaction_buffer::check_transaction_buffer(&coordination, redis.buffer_presence())?;
+        let mock = &config.sections.mock_testing_params;
+        warnings::warn_mock_testing(mock, &GATED_MOCK_PARAM_NAMES);
+        Ok(redis)
+    }
+
     async fn serving(
         &self,
         assembled: &Assembled,
@@ -138,16 +158,8 @@ impl Booting<'_, '_> {
         let (shared, loaded) = (&assembled.shared, &assembled.loaded);
         let startup = self.runner.inputs.startup.as_ref();
         let config = &self.runner.inputs.config;
-        let coordination = startup.coordination_settings(config)?;
         let database = self.opened.as_ref().map(|open| &open.handle);
-        let selecting = Selecting {
-            coordination: &coordination,
-            database,
-            shared,
-            cache: &loaded.cache,
-        };
-        let redis = select_redis(self.runner, selecting).await?;
-        transaction_buffer::check_transaction_buffer(&coordination, redis.buffer_presence())?;
+        let redis = self.redis_selection(assembled).await?;
         self.runner.semantic_filter().await?;
         let jwt_handler = startup
             .jwt_auth(&shared.auth_cache, config, Arc::clone(&assembled.agents))
@@ -175,15 +187,13 @@ impl Booting<'_, '_> {
     }
 }
 
-// proxy_startup_event's warnings about mock testing, a budget without a database and fail_closed without Redis
+// proxy_startup_event's warnings about a budget without a database and fail_closed without Redis
 fn startup_warnings(
     config: &Config,
     max_budget: Decimal,
     has_database: bool,
     redis: &RedisSelection,
 ) {
-    let mock = &config.sections.mock_testing_params;
-    warnings::warn_mock_testing(mock, &GATED_MOCK_PARAM_NAMES);
     warnings::warn_budget_without_db(max_budget, boot::database_presence(has_database));
     let fail_closed = config.sections.rate_limiter_settings.fail_closed;
     warnings::warn_fail_closed_without_redis(fail_closed, redis.usage_presence());

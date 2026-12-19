@@ -4,6 +4,8 @@ use betterlite_config::sections::Section as _;
 use betterlite_config::spend_storage::Raw as SpendStorageRaw;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::queues::pod_lock::PodLockManager;
+use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_db::spend_partitions::calendar::UtcPartitionClock;
 use betterlite_db::spend_partitions::manager::SpendPartitionManager;
 use betterlite_db::spend_retention::runner::clock::SystemCleanupClock;
@@ -111,7 +113,7 @@ fn cleanup_body(step: &Step<'_>, jobs: &JobSettings) -> Result<JobFn, StepError>
     };
     Ok(cleanup_job(CleanupJobInputs {
         store,
-        lock: Arc::clone(&step.leases.manager),
+        lock: Arc::<PodLockManager<RedisLockCache>>::clone(&step.leases.manager),
         current_settings: live_general_settings(Arc::clone(&step.assembled.config_sync.overlay)),
         environment: step.environment.clone(),
         partitions: Arc::new(SpendPartitions { manager }),

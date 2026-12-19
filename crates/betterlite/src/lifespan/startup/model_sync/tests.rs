@@ -36,8 +36,8 @@ const CONFIG: &str = "general_settings:\n  master_key: sk-test\n";
 const STAGGER_CONFIG: &str = "general_settings:\n  master_key: sk-test\n  scheduled_job_stagger:\n    identity: pod-config\n";
 const RUNS_METRIC: &str = "litellm_spend_log_cleanup_runs_total";
 const MISSING_SYNC: &str = "subscriber stop without a deployment sync";
-const FAIL_CLOSED_CONFIG: &str =
-    "general_settings:\n  master_key: sk-test\n  fail_closed_rate_limit_enforcement: true\n";
+const WARNING_CONFIG: &str = "general_settings:\n  master_key: sk-test\n  fail_closed_rate_limit_enforcement: true\n  dangerously_allow_mock_testing_request_params: true\n";
+const MOCK_WARNING: &str = "DANGEROUS SETTING ENABLED";
 const FAIL_CLOSED_WARNING: &str =
     "general_settings.fail_closed_rate_limit_enforcement is enabled but no Redis is configured";
 
@@ -207,6 +207,7 @@ async fn handoff_model_sync_deployment_with_a_database_reads_through_and_hands_s
     let started = handoff.started();
     let sync = &started.model_sync;
     assert!(sync.model_read_through.is_some());
+    assert!(sync.deployment_sync.catalog().is_none());
     let stopped = started.stop.deployment_sync.as_ref().unwrap();
     assert!(Arc::ptr_eq(stopped, &sync.deployment_sync));
     assert!(started.prometheus_registry.get(RUNS_METRIC).is_none());
@@ -275,12 +276,14 @@ async fn handoff_model_sync_deployment_keeps_the_startup_warnings() {
         .finish();
     let guard = set_default(subscriber);
     let setup = HandoffSetup {
-        config: FAIL_CLOSED_CONFIG,
+        config: WARNING_CONFIG,
         ..PLAIN
     };
     let handoff = start_handoff(setup).await;
     drop(guard);
     let text = fs::read_to_string(log.path()).unwrap();
-    assert!(text.contains(FAIL_CLOSED_WARNING));
+    let mock = text.find(MOCK_WARNING).unwrap();
+    let fail_closed = text.find(FAIL_CLOSED_WARNING).unwrap();
+    assert!(mock < fail_closed);
     handoff.stop().await;
 }
