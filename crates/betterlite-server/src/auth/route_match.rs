@@ -167,9 +167,8 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == DEBUG_REPORT_PATH
         || vector_route(route, method)
-        || route == CACHE_ACTIVITY_PATH
         || KEYED_PATHS.contains(&route)
-        || route == EVENT_LOGGING_PATH
+        || [CACHE_ACTIVITY_PATH, EVENT_LOGGING_PATH].contains(&route)
         || route == MAKE_PUBLIC_PATH
         || route == USEFUL_LINKS_PATH
         || MODEL_BLOCK_ROUTES.contains(&route)

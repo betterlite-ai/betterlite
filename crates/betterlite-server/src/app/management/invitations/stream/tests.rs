@@ -38,7 +38,7 @@ async fn split_events_emit_one_chunk_and_no_done_frame(#[case] tail: &str) {
 
 #[rstest]
 #[case::timeout(Err(HttpError::Timeout), "the queued chat stream was interrupted")]
-#[case::oversized(Ok(vec![0_u8; 1_048_577]), "the queued chat event exceeded the byte limit")]
+#[case::oversized(Ok(vec![0_u8; 0x0010_0001]), "the queued chat event exceeded the byte limit")]
 #[case::malformed(Ok(b"data: secret\n\n".to_vec()), "invalid queued chat chunk")]
 #[tokio::test]
 async fn invalid_queue_streams_return_sanitized_errors(

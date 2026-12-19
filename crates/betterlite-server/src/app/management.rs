@@ -27,11 +27,11 @@ pub(crate) const KEYED_PATHS: [&str; 5] = [
 ];
 
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
-    let routes = invitation_routes::routes(InvitationRouteState {
+    let protected = invitation_routes::routes(InvitationRouteState {
         invitations: invitations::database(state),
         queue: invitations::queue(state),
     });
-    router.merge(routes)
+    router.merge(protected)
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {

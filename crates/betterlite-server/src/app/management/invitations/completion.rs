@@ -68,7 +68,7 @@ impl ScheduledChat {
         caller: &Principal,
         data: &JsonMap,
         stream: bool,
-    ) -> Result<ChatResult, Box<ErrorClass>> {
+    ) -> Result<ChatResult, ErrorClass> {
         let calls = self.calls.as_ref().map_err(|error| self.failure(error))?;
         let (mut request, has_content) =
             provider_request(data).map_err(|error| self.failure(&error))?;
@@ -101,13 +101,16 @@ impl ScheduledChat {
             .map_err(|error| self.failure(&error))
     }
 
-    fn failure<E: Display + ?Sized>(&self, error: &E) -> Box<ErrorClass> {
+    fn failure<E>(&self, error: &E) -> ErrorClass
+    where
+        E: Display + ?Sized,
+    {
         let message = self
             .state
             .executor
             .redactor
             .redact_internal_details(&error.to_string());
-        Box::new(ErrorClass::Unclassified(Box::new(ErrorContext {
+        ErrorClass::Unclassified(Box::new(ErrorContext {
             message,
             model: None,
             provider: None,
@@ -116,7 +119,7 @@ impl ScheduledChat {
             body_type: None,
             body_param: None,
             body_code: None,
-        })))
+        }))
     }
 }
 
@@ -137,7 +140,9 @@ impl QueueCompletion for ScheduledChat {
         stream: bool,
     ) -> Result<QueueAnswer, Box<ErrorClass>> {
         if self.state.shared.router.get().is_none() {
-            return Err(self.failure(CommonProxyErrors::NoLlmRouter.as_str()));
+            return Err(Box::new(
+                self.failure(CommonProxyErrors::NoLlmRouter.as_str()),
+            ));
         }
         match Box::pin(self.dispatch(caller, data, stream)).await? {
             ChatResult::Stream(answer) => Ok(QueueAnswer {

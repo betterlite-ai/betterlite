@@ -50,8 +50,10 @@ impl QueueFailureHook for FailureHook {
         // B8599 maps scheduler failures to 400, but an empty live handle is the proxy's 500.
         let mut failure = exception.clone();
         if request_data.contains_key("proxy_server_request") && self.router.get().is_none() {
-            failure.message = CommonProxyErrors::NoLlmRouter.as_str().to_owned();
-            failure.code = "500".to_owned();
+            CommonProxyErrors::NoLlmRouter
+                .as_str()
+                .clone_into(&mut failure.message);
+            "500".clone_into(&mut failure.code);
         }
         let auth = default_management_auth(caller.source_key.0.as_ref())
             .inspect_err(|error| tracing::error!(%error, "cannot build queue failure context"))
