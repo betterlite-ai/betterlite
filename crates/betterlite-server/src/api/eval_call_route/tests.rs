@@ -462,7 +462,10 @@ fn user_model_does_not_bypass_the_router_branch() {
     assert_eq!(prepared.get("model"), Some(&text("openai/routed-model")));
     assert_eq!(prepared.get("api_key"), Some(&text("sk-group")));
     assert_eq!(deployments.group_calls(), vec!["caller-model".to_owned()]);
-    assert!(blocked.calls().is_empty());
+    assert_eq!(
+        blocked.calls(),
+        vec![("caller-model".to_owned(), None::<String>)]
+    );
 }
 
 #[test]
