@@ -227,6 +227,7 @@ pitfalls:
 - "Do not add CallType variants for the 39 route types: CallType mirrors CallTypes and other code parses strings into it."
 - "Unlisted holds the exact route type name RouteType serializes to (aget_responses, alist_skills), never a stand-in, so a limiter or guardrail reading it sees LiteLLM's string."
 - "Change the callers to Some(CallType::X) with the value they pass today; a caller that changes the value changes behavior."
+- "Architect ruling (12-19): the exhaustive 153-variant CallType match in crates/betterlite-rate-limit/src/limiter_assembly/selection.rs carries one #[expect(clippy::too_many_lines, reason = 'one arm per call type')] inside this task's max_new_expects of 1. It is the accepted form, as on main's answer_kind (betterlite-core cost/recording/answer_parts.rs) and batch_limit_descriptors.rs: CallType is one flat enum, the workspace denies wildcard_enum_match_arm, and family helpers, macros, #[rustfmt::skip] and tables are ruled out. Reviewers do not ask to split it."
 review_level: security
 budget:
   max_changed_lines: 1500
