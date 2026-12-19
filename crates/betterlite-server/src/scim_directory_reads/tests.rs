@@ -27,9 +27,11 @@ use super::error::ScimDirectoryError;
 use super::filter::{parse_scim_eq_filter, team_where_conditions};
 use super::query::{SCIM_MAX_PAGE_SIZE, ScimListQuery, ScimListQueryError, decode_scim_list_query};
 use super::route::{Directory, ScimDirectoryState, directory_read};
+use super::routes as production_routes;
 use super::rows::UserPredicate;
 use super::rows::{team_record_failure, user_record_failure};
 use crate::auth::auth_identity::AuthContext;
+use crate::routes::tests::{empty_config, state_for};
 use crate::scim_projections::error::ProjectionError;
 use crate::scim_records::group::Group;
 use crate::scim_records::list_response::ListResponse;
@@ -63,6 +65,13 @@ fn routes(store: Option<Arc<PostgresStore>>) -> Router {
             directory: Directory::Groups,
         });
     users.merge(groups)
+}
+
+#[tokio::test]
+async fn scim_directory_reads_production_routes_are_mounted() {
+    let state = state_for(&empty_config());
+    let response = send(production_routes(&state), request("/scim/v2/Users")).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 fn decode(raw: &str) -> Result<ScimListQuery, ScimListQueryError> {
