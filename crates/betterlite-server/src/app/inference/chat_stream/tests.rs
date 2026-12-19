@@ -58,12 +58,12 @@ use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, SlotRelease};
 
 pub(super) const FIRST: &str = concat!(
     r#"data: {"id":"c1","object":"chat.completion.chunk","created":7,"model":"gpt-4o-mini","#,
-    r#""choices":[{"index":0,"delta":{"role":"assistant","content":"hel"},"finish_reason":null}]}"#,
+    r#""choices":[{"index":0,"delta":{"role":"assistant","content":"good"},"finish_reason":null}]}"#,
     "\n\n"
 );
 pub(super) const LAST: &str = concat!(
     r#"data: {"id":"c2","object":"chat.completion.chunk","created":7,"model":"gpt-4o-mini","#,
-    r#""choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":"stop"}]}"#,
+    r#""choices":[{"index":0,"delta":{"content":"bye"},"finish_reason":"stop"}]}"#,
     "\n\n"
 );
 pub(super) const DONE: &str = "data: [DONE]\n\n";
@@ -181,9 +181,9 @@ async fn quiet_upstream_gets_ping() {
     let body = r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
     let (status, text) = streamed(extra, body, Duration::from_millis(1500)).await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let first = text.find(r#""content":"hel""#).expect("the first chunk");
+    let first = text.find(r#""content":"good""#).expect("the first chunk");
     let ping = text.find(": ping\n\n").expect("a keepalive ping");
-    let last = text.find(r#""content":"lo""#).expect("the last chunk");
+    let last = text.find(r#""content":"bye""#).expect("the last chunk");
     assert!(first < ping && ping < last, "{text}");
     assert_eq!(text.matches(": ping").count(), 1, "{text}");
     assert!(text.ends_with(DONE), "{text}");
@@ -303,7 +303,7 @@ async fn dropped_body_cleans_up_once() {
         responses_stream_errors: false,
     });
     let first = body.next().await.unwrap().unwrap();
-    assert!(String::from_utf8_lossy(&first).contains(r#""content":"hel""#));
+    assert!(String::from_utf8_lossy(&first).contains(r#""content":"good""#));
     drop(body);
     tracker.close();
     tracker.wait().await;
