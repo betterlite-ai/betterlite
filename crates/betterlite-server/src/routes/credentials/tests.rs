@@ -231,15 +231,15 @@ async fn lookup_prefix_writes() {
     let (created, _) = call(&app, Method::POST, "/credentials", create).await;
     assert_eq!(created, StatusCode::OK);
     let path = "/credentials/by_name/demo";
-    let patch = r#"{"credential_name":"by_model/dep","credential_info":{},"model_id":"dep"}"#;
-    let (absent, _) = call(&app, Method::PATCH, path, patch).await;
+    let rename_body = r#"{"credential_name":"by_model/dep","credential_info":{},"model_id":"dep"}"#;
+    let (absent, _) = call(&app, Method::PATCH, path, rename_body).await;
     assert_eq!(absent, StatusCode::INTERNAL_SERVER_ERROR);
     install_model(&state);
     let mounted = routes(&state);
     let missing = r#"{"credential_name":"by_model/dep","credential_info":{},"model_id":"bad"}"#;
     let (unknown, _) = call(&mounted, Method::PATCH, path, missing).await;
     assert_eq!(unknown, StatusCode::NOT_FOUND);
-    let (patched, _) = call(&mounted, Method::PATCH, path, patch).await;
+    let (patched, _) = call(&mounted, Method::PATCH, path, rename_body).await;
     assert_eq!(patched, StatusCode::OK);
     let lookup = "/credentials/by_name/by_model/dep";
     let (read, view) = call(&mounted, Method::GET, lookup, "").await;
