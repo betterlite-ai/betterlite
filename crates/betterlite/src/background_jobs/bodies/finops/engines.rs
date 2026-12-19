@@ -62,9 +62,12 @@ impl EngineParts {
     pub(super) fn destination_factory(
         &self,
     ) -> Result<FocusDestinationFactoryType, GcsClientError<GoogleCloudAuth, PooledGcsClient>> {
-        let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::clone(&self.environment);
-        let gcs_source: Arc<dyn EnvironmentSource> = Arc::clone(&self.environment);
-        let credentials: Arc<dyn AwsCredentials> = Arc::clone(&self.aws);
+        let environment_for_lookup = Arc::clone(&self.environment);
+        let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = environment_for_lookup;
+        let environment_for_source = Arc::clone(&self.environment);
+        let gcs_source: Arc<dyn EnvironmentSource> = environment_for_source;
+        let aws_for_credentials = Arc::clone(&self.aws);
+        let credentials: Arc<dyn AwsCredentials> = aws_for_credentials;
         let s3_transport: Arc<dyn S3HttpClient> = Arc::new(HttpS3Client {
             client: self.client.as_ref().clone(),
         });

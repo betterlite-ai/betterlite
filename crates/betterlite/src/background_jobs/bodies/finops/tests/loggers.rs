@@ -196,7 +196,8 @@ async fn finops_cloudzero_name_builds_one_logger() {
     let names = NameList::holding(&["cloudzero"]);
     let mut exports = base_exports(handle_without_database(), names.reader());
     let lease = Arc::new(RecordingLease::granting());
-    let usage_lease: Arc<dyn UsageExportLease> = Arc::clone(&lease);
+    let lease_for_trait = Arc::clone(&lease);
+    let usage_lease: Arc<dyn UsageExportLease> = lease_for_trait;
     exports.environment = environment_from(&[
         ("CLOUDZERO_API_KEY", "cloudzero-key"),
         ("CLOUDZERO_CONNECTION_ID", "conn-1"),
@@ -281,7 +282,7 @@ async fn finops_focus_job_ignores_a_vantage_tagged_logger() {
 #[tokio::test]
 async fn finops_vantage_name_reuses_a_registered_logger() {
     let names = NameList::holding(&["vantage"]);
-    let mut exports = base_exports(handle_without_database(), names.reader());
+    let exports = base_exports(handle_without_database(), names.reader());
     let counts = Arc::clone(&exports.focus_factory.counts);
     let existing = vantage_logger(exports.focus_factory.clone());
     exports
