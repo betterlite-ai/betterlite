@@ -100,6 +100,7 @@ async fn vertex_defaults_read_the_secret_manager() {
     assert!(
         manager
             .reads()
-            .contains(&"DEFAULT_VERTEXAI_PROJECT".to_owned())
+            .iter()
+            .any(|name| name == "DEFAULT_VERTEXAI_PROJECT")
     );
 }

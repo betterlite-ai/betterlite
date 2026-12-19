@@ -63,6 +63,7 @@ use chrono::{DateTime, FixedOffset};
 use http::{HeaderMap, Method, StatusCode};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
+use secrecy::ExposeSecret as _;
 use tokio_util::task::TaskTracker;
 use url::Url;
 use uuid::Uuid;
@@ -82,6 +83,7 @@ use crate::pass_through_logging::provider_dispatch::input::{
 use crate::pass_through_logging::success_completion::early_exit::AssemblyAiCall;
 use crate::pass_through_logging::success_completion::exchange::{ExchangeBody, UpstreamExchange};
 use crate::pass_through_logging::tinyfish::billing::RunSettings;
+use crate::pass_through_logging::tinyfish::fetch::RunCredentials as _;
 use crate::pass_through_logging::transcribe_logging::{
     TRANSCRIBE_PRICED_MODEL, TranscribeRates as _,
 };
@@ -899,4 +901,47 @@ async fn a_failed_assemblyai_poll_releases_its_call() {
         1,
         "only the fresh call waits for its own delayed log"
     );
+}
+
+#[tokio::test]
+async fn tinyfish_credentials_read_the_live_router_key() {
+    let router = Arc::new(credential_router());
+    router
+        .secrets
+        .environment
+        .lock()
+        .await
+        .insert("TINYFISH_API_KEY".to_owned(), "first-key".to_owned());
+    let credentials = super::media::TinyfishCredentials {
+        router: Arc::clone(&router),
+    };
+    assert_eq!(
+        credentials
+            .api_key()
+            .await
+            .expect("the first key")
+            .expose_secret(),
+        "first-key"
+    );
+    router
+        .secrets
+        .environment
+        .lock()
+        .await
+        .insert("TINYFISH_API_KEY".to_owned(), "second-key".to_owned());
+    assert_eq!(
+        credentials
+            .api_key()
+            .await
+            .expect("the rotated key")
+            .expose_secret(),
+        "second-key"
+    );
+    router
+        .secrets
+        .environment
+        .lock()
+        .await
+        .remove("TINYFISH_API_KEY");
+    assert!(credentials.api_key().await.is_none());
 }

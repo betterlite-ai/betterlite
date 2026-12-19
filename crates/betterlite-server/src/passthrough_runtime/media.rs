@@ -85,7 +85,7 @@ impl LivePricing for AwsLivePricing {
 
 // LiteLLM reads the Agent API key from the pass-through credential router on every poll.
 pub struct TinyfishCredentials {
-    router: Arc<PassthroughEndpointRouter>,
+    pub(super) router: Arc<PassthroughEndpointRouter>,
 }
 #[async_trait]
 impl RunCredentials for TinyfishCredentials {
