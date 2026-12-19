@@ -3969,6 +3969,7 @@ dependencies = [
  "betterlite-server-passthrough",
  "betterlite-server-spend",
  "betterlite-streaming",
+ "betterlite-tokenizer",
  "betterlite-tracing",
  "betterlite-transcribe",
  "betterlite-vertex",
