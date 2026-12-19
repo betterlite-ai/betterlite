@@ -1,13 +1,13 @@
 id: B10525
 milestone: M8 platform
 title: The proxy calls the skills API through litellm's four skill functions, over the shared Anthropic transport and the hosted store
-status: todo
+status: done
 depends_on: [B3391, B3392, B3393, B1503, B7884]
 file: tasks/B10525-proxy-skill-calls.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4219

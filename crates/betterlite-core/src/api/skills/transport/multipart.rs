@@ -2,7 +2,7 @@ use betterlite_anthropic::skills::wire::CreateSkillRequest;
 use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_models::decisions::Json;
 
-use crate::skill_calls::convert::SkillFile;
+use crate::api::skills::transport::SkillFile;
 
 const FILES_FIELD: &str = "files[]";
 

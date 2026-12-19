@@ -17,12 +17,20 @@ const FIND_ONE_SQL: &str = concat!(
     "SELECT (to_jsonb(row) || jsonb_build_object('file_content', encode(row.file_content, 'base64')))::text ",
     "FROM \"LiteLLM_SkillsTable\" AS row WHERE row.skill_id = $1"
 );
-pub(super) struct OwnedSkillRepository {
+pub struct OwnedSkillRepository {
     pub(super) database: Option<Arc<PostgresStore>>,
     pub(super) replica_availability: Availability,
     pub(super) lookup_timeout: Duration,
 }
 impl OwnedSkillRepository {
+    #[must_use]
+    pub fn new(database: Option<Arc<PostgresStore>>) -> Self {
+        Self {
+            database,
+            replica_availability: Availability::default(),
+            lookup_timeout: SKILL_LOOKUP_TIMEOUT,
+        }
+    }
     fn repository(&self) -> PrismaSkillRepository<'_> {
         let client = self.database.as_deref().map(|store| PrismaClient {
             writer: store,
