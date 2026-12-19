@@ -115,6 +115,7 @@ dod:
   proof:
   - mutants
 checks:
+  mutants_tests: 'test(/routing_plugins/) | test(/^proxy_router::/) | test(/^router_core::/) | test(/^lifespan::router_boot/) | test(/^lifespan::startup::/)'
   optional:
   - mutants
   commands:

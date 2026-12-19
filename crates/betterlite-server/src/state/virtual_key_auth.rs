@@ -9,7 +9,7 @@ use betterlite_auth::auth_errors::request_state::ReceivedClock;
 use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
 use betterlite_config::types::Config;
 use chrono::{DateTime, Utc};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub struct SystemClock;
 impl ReceivedClock for SystemClock {
@@ -37,6 +37,8 @@ impl Slot {
         // one alerts slot for the central checks, the key read hook and the database health reporter
         let mut central_ports = PortsInstall::default();
         central_ports.alerts = Arc::clone(&shared.failure_alerts.alerts);
+        central_ports.router = Arc::new(Mutex::new(Some(Arc::clone(&shared.router_views))));
+        central_ports.budget = Arc::new(Mutex::new(Some(Arc::clone(&shared.budget))));
         Self {
             custom: None,
             post: None,

@@ -30,6 +30,17 @@ scope:
     - crates/betterlite-server/src/auth/auth_identity.rs
     - crates/betterlite-server/src/auth/auth_identity/tests.rs
     - tools/oracle/cases/budget-services/**
+    - crates/betterlite-server/src/state/virtual_key_auth.rs
+    - crates/betterlite-server/src/auth/auth_key_validation.rs
+    - crates/betterlite-server/src/state/jwt_auth/tests/dispatch.rs
+    - tools/postgres-fixture/src/seed.rs
+    - tools/postgres-fixture/src/seed_sql.rs
+    - crates/betterlite-server/src/virtual_key_auth/tests/oracle/database.rs
+    - crates/betterlite-server/src/state/central_auth_checks/tests.rs
+    - crates/betterlite-server/src/auth/central_auth_checks/policy/tests.rs
+    - crates/betterlite-server/src/auth/auth_key_validation/tests.rs
+    - crates/betterlite-db/src/combined_key_read/view.rs
+    - crates/betterlite-db/src/combined_key_read/tests/view.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2614-L2617
@@ -78,6 +89,7 @@ out_of_scope:
   - "BudgetServices, its adapters and its constructor: B8481. Holding it in Shared as budget: B8610."
   - "The limiter's checks and charging: B3005 and B3006. Reserve, settle and release: B8480 and B3003. RouterView: B8611."
   - "Installing B8270's release layer with the releaser: the edge part (B8680). Passing the settlement accessor and the shadow pair to B069's spend::startup::start: B8662."
+  - "Step 2 and its test (B1225's slot passes None with no router and Some after a router is installed): B10538. Production never builds ReservationParts (state/budget_admission_handoff.rs Slot::new sets reservation: None), so no reservation runs; B10538 builds the production ports over B8480 and passes shared.router_views.current() per request. Leave budget_admission_handoff.rs as it is (architect, 12-19)."
 pitfalls:
   - "Building BudgetServices or the spend counter cache again in a slot splits the counters; every slot reads shared.budget."
   - "router_views.current() must be read per request; a view taken in Slot::new never sees a router loaded later by B8381 or a config reload."

@@ -34,7 +34,7 @@ pub(crate) fn dependencies<'deps>(
         alerts: None,
         user_model_budget: None,
         key_budget: None,
-        end_user_model_budget: None,
+        end_user_model_budget: Some(slot.end_user_limiter.as_ref()),
         teams: None,
         permissions: None,
         projects: None,
