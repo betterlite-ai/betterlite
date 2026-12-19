@@ -1,12 +1,20 @@
 use crate::state::shared::Shared;
+use axum::Router;
 use betterlite_config::types::Config;
 
-pub struct HealthSlot;
+pub struct HealthSlot {
+    routes: Router,
+}
 
 impl HealthSlot {
     #[must_use]
-    pub const fn new(_config: &Config, _shared: &Shared) -> Self {
-        // the health area fills this slot
-        Self
+    pub fn new(_config: &Config, _shared: &Shared) -> Self {
+        Self {
+            routes: Router::new(),
+        }
+    }
+
+    pub(crate) fn mount(&self) -> Router {
+        self.routes.clone()
     }
 }
