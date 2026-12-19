@@ -158,9 +158,9 @@ fn allow_catalog_user(
     let user = JsonValue::String("user".to_owned());
     if allowed.is_null() {
         *allowed = JsonValue::Array(vec![user]);
-    } else if let JsonValue::Array(names) = allowed
-        && !names.contains(&user)
-    {
+        return;
+    }
+    if let Some(names) = allowed.as_array_mut().filter(|list| !list.contains(&user)) {
         names.push(user);
     }
 }
