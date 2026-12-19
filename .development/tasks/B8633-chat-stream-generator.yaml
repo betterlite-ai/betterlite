@@ -24,6 +24,7 @@ description: >-
   Stream guardrails. B6260 and B6370 wrote six HTTP cases that stream /v1/chat/completions with `generic_guardrail_api` post_call guardrails (B3771) against the mock: clean-stream-sampled, mid-stream-block, end-of-stream-block and end-of-stream-pending-release in tools/oracle/cases/guardrails/unified-stream-hook/, and two-guardrails-clean and second-guardrail-blocks in tools/oracle/cases/guardrails/proxy-stream-wrapper/. They passed only under --self-check, since the chat relay ran no proxy hooks. Once the chat stream goes through B8632's generator, ProxyStreamHooks.wrap_iterator runs B6370's ProxyStreamWrapper over the chunks, which is LiteLLM's ProxyLogging.async_post_call_streaming_iterator_hook (proxy/utils.py L3905-L4022, the guardrail chain at L3936-L3995) as async_data_generator calls it when needs_iterator_wrap is true (proxy_server.py L9866-L9879). That makes these cases this task's proof of the wrapper on the chat path: a clean stream relayed after sampled checks, a block in the middle and at the end of the stream as an error frame, the chunks held back until the end-of-stream check releases them, and a block by the second of two guardrails. Make them pass as they are.
 scope:
   paths:
+  - "crates/betterlite-server/src/server.rs"
   - crates/betterlite-server/src/app/inference/chat_stream.rs
   - crates/betterlite-server/src/app/inference/chat_stream/**
   - crates/betterlite-server/src/routes/chat.rs
