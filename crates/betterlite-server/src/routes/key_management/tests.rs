@@ -265,8 +265,19 @@ async fn generate_runs_the_generate_hook() {
     db.close().await;
 }
 
+#[rstest::rstest]
+#[case::normal(GENERATE_PATH, r#"{"key_alias":"policy-normal"}"#, false)]
+#[case::service_account(
+    SERVICE_ACCOUNT_PATH,
+    r#"{"team_id":"team-1","key_alias":"policy-service"}"#,
+    true
+)]
 #[tokio::test]
-async fn generate_runs_the_policy_hook() {
+async fn generate_runs_the_policy_hook(
+    #[case] path: &'static str,
+    #[case] request: &'static str,
+    #[case] service: bool,
+) {
     let db = Database::open(
         "  custom_key_policy: b10439_hooks.on_policy\n",
         "",
@@ -274,16 +285,7 @@ async fn generate_runs_the_policy_hook() {
     )
     .await;
     db.seed_team().await;
-    for (path, request, service) in [
-        (GENERATE_PATH, r#"{"key_alias":"policy-normal"}"#, false),
-        (
-            SERVICE_ACCOUNT_PATH,
-            r#"{"team_id":"team-1","key_alias":"policy-service"}"#,
-            true,
-        ),
-    ] {
-        assert_generation_denial(&db, path, request, "blocked by custom_key_policy", service).await;
-    }
+    assert_generation_denial(&db, path, request, "blocked by custom_key_policy", service).await;
     assert_eq!(db.token_count().await, 0);
     db.close().await;
 }
