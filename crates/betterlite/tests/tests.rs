@@ -1,6 +1,7 @@
 #![cfg(test)]
 use betterlite_server::server::test_support::port_in_line;
 use betterlite_test_ports::exited_process::exited_within;
+use rstest::rstest;
 use std::env;
 use std::mem::take;
 use std::path::{Path, PathBuf};
@@ -98,6 +99,111 @@ async fn short_config_alias_starts_server() {
     let (server, _port) = start_server("-c", &config_path, &[]).await;
     drop(server);
 }
+
+#[rstest]
+#[case::version(&["--version"], 0, "LiteLLM: Current Version =", None)]
+#[case::probe(&["--test"], 1, "Making a test ChatCompletions request", Some("Invalid test value"))]
+#[case::login(&["xai-oauth", "login"], 1, "", Some("the xAI OAuth login"))]
+#[case::validate(&["--validate_config"], 1, "", Some("LiteLLM: config validation failed:"))]
+#[tokio::test]
+async fn diagnostics_run_before_server_config_loading(
+    #[case] arguments: &[&str],
+    #[case] status: i32,
+    #[case] output_text: &str,
+    #[case] error_text: Option<&str>,
+) {
+    let (_directory, path) = fixture("general_settings:\n  unsupported: true\n").await;
+    let output = Command::new("setpriv")
+        .args(["--pdeathsig", "KILL", "--"])
+        .arg(binary_path())
+        .arg("--config")
+        .arg(path)
+        .args(arguments)
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(output.status.code(), Some(status));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    if output_text.is_empty() {
+        assert!(stdout.is_empty(), "{stdout}");
+    } else {
+        assert!(stdout.contains(output_text), "{stdout}");
+    }
+    if let Some(message) = error_text {
+        assert!(stderr.contains(message), "{stderr}");
+    } else {
+        assert!(stderr.is_empty(), "{stderr}");
+    }
+    assert!(!stderr.contains("unsupported_key"), "{stderr}");
+}
+
+#[tokio::test]
+async fn server_reports_config_warnings_once() {
+    let (_directory, path) = fixture(STANDARD_CONFIG).await;
+    let (mut server, _port) =
+        start_server("--config", &path, &[("LITELLM_DROP_PARAMS", "invalid")]).await;
+    server.terminate().await;
+    let logs = server.finish().await;
+    let warnings = logs
+        .iter()
+        .filter(|line| line.contains("LITELLM_DROP_PARAMS is not a flag value"));
+    assert_eq!(warnings.count(), 1_usize);
+}
+
+async fn answer_health_probe(listener: &TcpListener) {
+    let (mut probe, _peer) = listener.accept().await.unwrap();
+    let mut lines = BufReader::new(&mut probe).lines();
+    assert_eq!(
+        lines.next_line().await.unwrap().unwrap(),
+        "GET /health HTTP/1.1"
+    );
+    while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+    probe
+        .write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn health_probes_the_server_even_with_an_invalid_config() {
+    let (_directory, path) = fixture("general_settings: [").await;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let child = Command::new("setpriv")
+        .args(["--pdeathsig", "KILL", "--"])
+        .arg(binary_path())
+        .arg("--config")
+        .arg(path)
+        .args([
+            "--health",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+        ])
+        .env("NO_PROXY", "127.0.0.1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let output = timeout(Duration::from_secs(30), async {
+        answer_health_probe(&listener).await;
+        child.wait_with_output().await.unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("\"ok\": true")
+    );
+}
+
 #[tokio::test]
 async fn dropping_server_guard_kills_server() {
     let (_directory, config_path) = fixture(STANDARD_CONFIG).await;
