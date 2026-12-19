@@ -1,7 +1,5 @@
 pub mod chat_setup;
 
-use crate::alerting::bindings::AlertBindingError;
-use crate::app;
 use crate::middleware::request_stack;
 use crate::proxy_logging::translations::error::TranslationsError;
 use crate::proxy_logging::translations::registry::{install_translations, translation_registry};
@@ -15,14 +13,14 @@ use crate::server::connections::{
 use crate::server::filter::{ComponentRoutes, filter_route};
 use crate::shutdown::build_shutdown_signal;
 use crate::state::{ServerState, auth_key_lookup::Slot, logging_wiring, shared::Shared};
+use crate::{alerting::bindings::AlertBindingError, app};
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response as AxumResponse};
 use axum::{Extension, Json, Router, http::StatusCode};
 use betterlite_config::types::Config;
 use betterlite_error::envelope::{EnvelopeError, error_body_call_id};
 use betterlite_logging::logging_service_events::middleware::service_events;
-use betterlite_logging::logging_service_events::pipeline::PipelineError;
-use betterlite_logging::logging_service_events::wiring::LoggingWiring;
+use betterlite_logging::logging_service_events::{pipeline::PipelineError, wiring::LoggingWiring};
 use betterlite_logging::{logging_success::ports::StreamAssembler, registry::CallbackRegistry};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
