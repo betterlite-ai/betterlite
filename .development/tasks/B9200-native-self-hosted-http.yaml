@@ -99,6 +99,9 @@ description: >-
   new LiteLLM implementation lines; allow roughly 600 fixture lines including streams.
 scope:
   paths:
+    - "crates/betterlite-provider/src/stream_frames.rs"
+    - "crates/betterlite-openai/src/text_completion_stream.rs"
+    - "crates/betterlite-logging/src/logging_privacy/openai/src/tests.rs"
     - tools/oracle/cases/self-hosted-native/**
     - tools/oracle/fixtures/multipart-oracle/self-hosted-native/**
     - crates/betterlite-provider/src/self_hosted_dispatch/native/chat/replies.rs
