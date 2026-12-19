@@ -1,0 +1,22 @@
+name: scim-group-lifecycle-auth-and-duplicate-id
+native_feature_eligibility: true
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+database: {seed: {teams: [{team_id: staff, team_alias: Staff}]}}
+steps:
+  - request:
+      method: POST
+      path: /scim/v2/Groups
+      headers: {Content-Type: application/scim+json}
+      body: {schemas: [urn:ietf:params:scim:schemas:core:2.0:Group], displayName: Staff, id: staff}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /error/message, why: Authentication messages are specific to each gateway.}]}
+  - request:
+      method: POST
+      path: /scim/v2/Groups
+      headers: {Authorization: Bearer oracle-master, Content-Type: application/scim+json}
+      body: {schemas: [urn:ietf:params:scim:schemas:core:2.0:Group], displayName: Staff, id: staff, members: [{value: unknown}]}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /error/message, why: The error text is local while the status and error fields must match.}]}
