@@ -1,5 +1,8 @@
 task: B363
 deviations:
+  - what: Python strategies cannot override either deployment selector, so strategy reinitialization has no Python override to reset.
+    why: B162 owns the SDK refusal of Router.set_custom_routing_strategy with NotImplementedError. Native dispatch stays an enum and the Python plugin contracts only filter candidates or classify a tier.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14719-L14743
   - what: A routing plugin's reply larger than 1048576 bytes is refused as reply_too_large before it is decoded, and the request stops there.
     why: The task bounds the plugin_json parser so a plugin can't make the proxy decode an unbounded document; LiteLLM keeps any context object the plugin returns.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13606-L13607
