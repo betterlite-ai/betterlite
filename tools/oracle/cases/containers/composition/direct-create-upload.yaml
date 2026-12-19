@@ -3,6 +3,9 @@ config: |
   general_settings:
     master_key: sk-direct-create
 env:
+  # A directory takes precedence over WORKER_CONFIG without loading YAML and creating an empty router.
+  CONFIG_FILE_PATH: "."
+  LITELLM_MASTER_KEY: sk-direct-create
   OPENAI_API_KEY: sk-global-openai
   OPENAI_BASE_URL: "{{upstream}}/global/v1"
 upstream:
