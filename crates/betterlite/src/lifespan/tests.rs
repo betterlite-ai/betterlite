@@ -33,6 +33,7 @@ use crate::lifespan::{
 };
 
 mod config_source_cases;
+mod failure_alerts;
 mod fakes;
 pub(super) mod handoff_support;
 mod initialize_cases;

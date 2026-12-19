@@ -20,6 +20,7 @@ pub struct TurnEnvironment<'run, C> {
 }
 
 // The request-time queues one auto-router turn enqueue writes to; None stands for a run with no database client.
+#[derive(Clone, Copy)]
 pub struct AutorouterQueues<'run> {
     pub turns: &'run UsageQueue<AutoRouterTurnTransaction>,
     pub baseline: &'run BaselineQueue,

@@ -68,9 +68,9 @@ fn a_window_that_starts_before_the_calendar_reports_a_window_error() {
 }
 
 #[rstest]
-#[case::this_week(0, "Week 7 (Jan 05)", "2026-01-05", "2026-01-11")]
-#[case::last_week(1, "Week 6 (Dec 29)", "2025-12-29", "2026-01-04")]
-#[case::first_week(6, "Week 1 (Nov 24)", "2025-11-24", "2025-11-30")]
+#[case::this_week(0, "Week 7 (Jan 05)", "2026-01-05 00:00:00", "2026-01-11 00:00:00")]
+#[case::last_week(1, "Week 6 (Dec 29)", "2025-12-29 00:00:00", "2026-01-04 00:00:00")]
+#[case::first_week(6, "Week 1 (Nov 24)", "2025-11-24 00:00:00", "2025-11-30 00:00:00")]
 fn a_week_row_becomes_its_labelled_period(
     #[case] offset: i64,
     #[case] label: &str,
