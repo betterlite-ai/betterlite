@@ -487,7 +487,7 @@ use crate::api::vector_context_shaping;
 use crate::api::vector_store_registry;
 use crate::cli_login_flow;
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
-use crate::scim_role_settings;
+use crate::scim_role_settings::gateway as scim_role_settings;
 use crate::search_settings;
 use crate::sso_status_debug;
 

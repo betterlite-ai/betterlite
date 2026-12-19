@@ -2,7 +2,6 @@ use crate::error_body::json_error;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
-use betterlite_config::microsoft_group_sync::GraphSettingsError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::team_repository::decoder::TeamRecordError;
 use betterlite_server_base::key_fields::error::DecodeError;
@@ -36,8 +35,6 @@ pub(super) enum GroupError {
     Json(#[from] serde_json::Error),
     #[error("SCIM role update failed")]
     Role(#[from] ScimRoleError),
-    #[error("Invalid team settings")]
-    Settings(#[from] GraphSettingsError),
     #[error("Invalid team fields")]
     Fields(#[from] DecodeError),
     #[error("Invalid team request")]
@@ -59,7 +56,6 @@ impl IntoResponse for GroupError {
             | Self::Record(_)
             | Self::Json(_)
             | Self::Role(_)
-            | Self::Settings(_)
             | Self::Fields(_)
             | Self::Request(_)
             | Self::Auth(_) => 500,

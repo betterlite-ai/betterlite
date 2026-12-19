@@ -74,7 +74,7 @@ impl Engine {
         };
         let provisioner = Provisioner {
             store,
-            scim: &settings.scim_role_settings,
+            scim: &settings.scim_role_settings.roles,
             effects: &effects,
             org_adder: &effects,
             team_adder: self.add.as_ref(),

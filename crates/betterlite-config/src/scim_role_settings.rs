@@ -17,6 +17,8 @@ struct Standalone {
 struct LitellmSettings {
     scim_upsert_user: Option<JsonValue>,
     scim_admin_group: Option<JsonValue>,
+    default_internal_user_params: Option<JsonValue>,
+    default_team_params: Option<JsonValue>,
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -47,22 +49,71 @@ impl Default for Settings {
     }
 }
 
-// The gateway already resolves user defaults through auth_user_lookup under litellm_settings.
-#[derive(Debug, Default, Deserialize)]
-pub struct Raw {
-    #[serde(default)]
-    litellm_settings: LitellmSettings,
-}
+// The gateway keeps B1635's standalone role settings usable without a team configuration.
+pub mod gateway {
+    use super::{LitellmSettings, Settings as Roles, invalid_scalar, is_set, scim_admin_group};
+    use crate::loader::{ConfigError, EnvironmentLookup};
+    use crate::microsoft_group_sync::{GraphSettingsError, TEAM_PARAMS_PATH, load_graph_settings};
+    use crate::resolve::resolve_string;
+    use crate::sections::{Section, settings::JsonValue};
+    use betterlite_db::budget_permission_rows::JsonData;
+    use serde::Deserialize;
+    use std::collections::BTreeMap;
 
-impl Section for Raw {
-    type Settings = Settings;
+    const ROLE: &str = "litellm_settings.default_internal_user_params.user_role";
 
-    fn convert<L: EnvironmentLookup>(self, lookup: &L) -> Result<Settings, ConfigError> {
-        Standalone {
-            litellm_settings: Some(self.litellm_settings),
-            general_settings: None,
+    #[derive(Default, Deserialize)]
+    pub struct Raw {
+        #[serde(default)]
+        litellm_settings: LitellmSettings,
+    }
+
+    #[derive(Clone, Default)]
+    pub struct Settings {
+        pub roles: Roles,
+        pub default_team_params: BTreeMap<String, JsonData>,
+    }
+
+    impl Section for Raw {
+        type Settings = Settings;
+        fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
+        where
+            L: EnvironmentLookup,
+        {
+            let input = self.litellm_settings;
+            let default_user_role = input
+                .default_internal_user_params
+                .as_ref()
+                .and_then(|params| params.get("user_role"))
+                .filter(|role| !role.is_null())
+                .map(|role| {
+                    let JsonValue::String(text) = role else {
+                        return Err(invalid_scalar(ROLE, role));
+                    };
+                    let value = resolve_string(text.clone(), ROLE, lookup)?;
+                    serde_json::from_value(JsonValue::String(value))
+                        .map_err(|_error| invalid_scalar(ROLE, role))
+                })
+                .transpose()?;
+            let roles = Roles {
+                scim_upsert_user: input.scim_upsert_user.as_ref().is_none_or(is_set),
+                scim_admin_group: scim_admin_group(input.scim_admin_group.as_ref())?,
+                default_user_role,
+            };
+            let defaults = BTreeMap::from([("default_team_params", input.default_team_params)]);
+            let document = BTreeMap::from([("litellm_settings", defaults)]);
+            let source =
+                serde_json::to_string(&document).map_err(|_error| ConfigError::InvalidScalar {
+                    path: TEAM_PARAMS_PATH.to_owned(),
+                    value: false,
+                })?;
+            let graph = load_graph_settings(&source, lookup)
+                .map_err(|GraphSettingsError::Config(error)| error)?;
+            Ok(Settings {
+                roles,
+                default_team_params: graph.default_team_params.unwrap_or_default(),
+            })
         }
-        .convert(lookup)
     }
 }
 

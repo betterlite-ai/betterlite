@@ -9,7 +9,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use betterlite_auth::sso_types::records::DefaultTeamSsoParams;
 use betterlite_config::loader::{ConfigError, ConfigLoader};
-use betterlite_config::scim_role_settings::Settings;
+use betterlite_config::scim_role_settings::{ScimUserRole, Settings};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::member::MemberRole;
@@ -32,13 +32,13 @@ fn scim_settings_are_registered() {
     let loader = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     };
-    let defaults = loader.load("{}").unwrap().sections.scim_role_settings;
+    let defaults = loader.load("{}").unwrap().sections.scim_role_settings.roles;
     assert!(defaults.scim_upsert_user);
     assert_eq!(defaults, Settings::default());
     let config = loader
         .load("litellm_settings: {scim_upsert_user: false, scim_admin_group: Owners}")
         .unwrap();
-    let settings = config.sections.scim_role_settings;
+    let settings = config.sections.scim_role_settings.roles;
     assert!(!settings.scim_upsert_user);
     assert_eq!(settings.scim_admin_group.as_deref(), Some("Owners"));
     let error = loader
@@ -50,9 +50,45 @@ fn scim_settings_are_registered() {
 }
 
 #[test]
+fn defaults_resolve_at_load() {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::from([
+            ("ROLE".to_owned(), "internal_user".to_owned()),
+            ("DEPT".to_owned(), "ops".to_owned()),
+        ]),
+    };
+    let config = loader
+        .load(
+            "litellm_settings:
+  default_internal_user_params: {user_role: os.environ/ROLE}
+  default_team_params: {metadata: {dept: os.environ/DEPT}}",
+        )
+        .unwrap();
+    let settings = config.sections.scim_role_settings;
+    assert_eq!(
+        settings.roles.default_user_role,
+        Some(ScimUserRole::InternalUser)
+    );
+    let JsonData::Object(metadata) = &settings.default_team_params["metadata"] else {
+        panic!()
+    };
+    assert_eq!(metadata["dept"], JsonData::String("ops".to_owned()));
+    let role = loader
+        .load("litellm_settings: {default_internal_user_params: {user_role: bogus}}")
+        .unwrap_err();
+    assert!(
+        matches!(role,ConfigError::InvalidScalar{path,..} if path=="litellm_settings.default_internal_user_params.user_role")
+    );
+    let missing = loader
+        .load("litellm_settings: {default_team_params: {metadata: {dept: os.environ/ABSENT}}}")
+        .unwrap_err();
+    assert!(matches!(missing,ConfigError::MissingEnvironment{variable,..} if variable=="ABSENT"));
+}
+
+#[test]
 fn typed_and_mapping_nulls() {
     let params = DefaultTeamSsoParams::default();
-    let request = team_request(Some(TeamDefaults::Typed(&params)), "id", "alias", &[]).unwrap();
+    let request = team_request(TeamDefaults::Typed(&params), "id", "alias", &[]).unwrap();
     let JsonData::Object(raw) = request.raw else {
         panic!()
     };
@@ -63,7 +99,7 @@ fn typed_and_mapping_nulls() {
         ("metadata".to_owned(), JsonData::Bool(false)),
     ]);
     let mapped = team_request(
-        Some(TeamDefaults::Dictionary(&defaults)),
+        TeamDefaults::Dictionary(&defaults),
         "id",
         "alias",
         &["A".to_owned()],

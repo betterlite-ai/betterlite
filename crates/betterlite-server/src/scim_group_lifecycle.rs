@@ -19,6 +19,7 @@ use betterlite_db::team_repository::decoder::{TeamRecord, TeamRecordError, decod
 use betterlite_db::team_repository::repository::TeamTable;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
 use betterlite_server_base::key_fields::decode::to_json;
+use betterlite_server_management::microsoft_group_sync::defaults::TeamDefaults;
 use betterlite_server_management::scim_access_reconciliation::membership::{
     RosterWrite, RosterWrites,
     error::RosterWriteError,
@@ -90,7 +91,9 @@ async fn create(
         return Err(GroupError::Duplicate(id));
     }
     let members = engine.admit(store, &group).await?;
-    let request = defaults::request(&engine.server, &id, &group.display_name, &members)?;
+    let config = &engine.server.config.sections.scim_role_settings;
+    let defaults = TeamDefaults::Dictionary(&config.default_team_params);
+    let request = defaults::team_request(defaults, &id, &group.display_name, &members)?;
     let (caller, principal) = creation_identity()?;
     let team = Box::pin(team_create::call_service(
         &engine.create,
@@ -100,7 +103,7 @@ async fn create(
         None,
     ))
     .await?;
-    engine.recompute(store, &members).await?;
+    recompute_scim_member_roles(store, &members, &config.roles).await?;
     response(StatusCode::CREATED, team)
 }
 
@@ -160,7 +163,8 @@ async fn replace(
         &current | &updated
     };
     let ids: Vec<_> = affected.into_iter().collect();
-    engine.recompute(store, &ids).await?;
+    let config = &engine.server.config.sections.scim_role_settings;
+    recompute_scim_member_roles(store, &ids, &config.roles).await?;
     response(StatusCode::OK, snapshot)
 }
 
@@ -209,7 +213,8 @@ async fn remove(
                 .await?;
         }
     }
-    engine.recompute(store, &members).await?;
+    let config = &engine.server.config.sections.scim_role_settings;
+    recompute_scim_member_roles(store, &members, &config.roles).await?;
     store
         .session()
         .await?
@@ -231,22 +236,6 @@ fn response(status: StatusCode, mut team: LiteLLMTeamTable) -> Result<Response, 
     let mut result = (status, Json(project_group(&team)?)).into_response();
     set_scim_content_type(&mut result);
     Ok(result)
-}
-
-impl Engine {
-    async fn recompute(&self, store: &PostgresStore, members: &[String]) -> Result<(), GroupError> {
-        let mut settings = self.server.config.sections.scim_role_settings.clone();
-        let configured = self
-            .create
-            .member_params
-            .as_ref()
-            .and_then(|params| params.values.get("user_role"));
-        if let (Some(_), Some(role)) = (&settings.scim_admin_group, configured) {
-            settings.default_user_role = serde_json::from_slice(&serde_json::to_vec(role)?)?;
-        }
-        recompute_scim_member_roles(store, members, &settings).await?;
-        Ok(())
-    }
 }
 
 #[async_trait]
