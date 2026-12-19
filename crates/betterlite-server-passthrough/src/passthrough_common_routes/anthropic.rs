@@ -29,7 +29,7 @@ pub(super) async fn anthropic_route(
     let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
         return internal_error(MISSING_AUTHENTICATION);
     };
-    let environment = deps.credentials.secrets.environment_map().await;
+    let environment = deps.credentials.secrets.environment.lock().await.clone();
     let base = anthropic_base(&environment);
     let target = match provider_target(&deps, &base, &endpoint) {
         Ok(target) => target,

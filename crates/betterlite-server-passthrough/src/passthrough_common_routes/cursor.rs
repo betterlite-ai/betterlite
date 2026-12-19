@@ -90,7 +90,7 @@ pub(super) async fn cursor_route(
 
 // the base and upstream key, the first cursor entry filling in what the environment leaves unset
 async fn cursor_upstream(deps: &CommonRoutesDeps) -> RouteResult<(String, SecretString)> {
-    let environment = deps.credentials.secrets.environment_map().await;
+    let environment = deps.credentials.secrets.environment.lock().await.clone();
     let mut base = environment_base(&environment, "CURSOR_API_BASE", DEFAULT_CURSOR_BASE);
     let mut api_key = match deps.credentials.get_credentials("cursor", None).await {
         Ok(secret) => secret,

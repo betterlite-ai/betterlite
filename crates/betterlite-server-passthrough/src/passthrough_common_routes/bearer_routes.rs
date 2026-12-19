@@ -144,7 +144,7 @@ pub(super) async fn bearer_route(
 async fn route_base(deps: &CommonRoutesDeps, spec: &BearerRouteSpec) -> RouteResult<String> {
     match spec.base_read {
         BaseRead::Environment => {
-            let environment = deps.credentials.secrets.environment_map().await;
+            let environment = deps.credentials.secrets.environment.lock().await.clone();
             Ok(environment_base(
                 &environment,
                 spec.base_variable,

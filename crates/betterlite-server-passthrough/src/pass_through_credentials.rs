@@ -73,11 +73,6 @@ pub struct PassThroughSecrets {
 }
 
 impl PassThroughSecrets {
-    #[must_use]
-    pub async fn environment_map(&self) -> BTreeMap<String, String> {
-        self.environment.lock().await.clone()
-    }
-
     // get_secret_str off the async runtime, with an empty answer counting as unset
     pub async fn secret_str(
         &self,
@@ -168,6 +163,7 @@ impl PassthroughEndpointRouter {
             .cloned()
     }
 
+    // ast-grep-ignore: no-one-line-functions - the task names set_default_vertex_config as LiteLLM's startup default setter
     pub fn set_default_vertex_config(&mut self, record: VertexPassThroughCredentials) {
         self.default_vertex_config = Some(record);
     }

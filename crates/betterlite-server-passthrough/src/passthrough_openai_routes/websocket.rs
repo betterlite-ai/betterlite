@@ -47,7 +47,7 @@ pub async fn openai_websocket_route(
     if let Some(refusal) = openai_ws_refusal(deps.settings, &auth, deps.allowlists).await {
         return refuse_openai_socket(socket.as_ref(), subprotocol.as_deref(), refusal).await;
     }
-    let environment = deps.credentials.secrets.environment_map().await;
+    let environment = deps.credentials.secrets.environment.lock().await.clone();
     let base_url = openai_base_target_url(&environment);
     let api_key = match deps.credentials.get_credentials("openai", None).await {
         Ok(Some(api_key)) => api_key,

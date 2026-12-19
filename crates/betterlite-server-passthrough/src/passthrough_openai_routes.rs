@@ -156,7 +156,7 @@ pub struct OpenAiProxyRouteArgs<'args> {
 }
 
 pub async fn openai_proxy_route(args: OpenAiProxyRouteArgs<'_>) -> Response {
-    let environment = args.credentials.secrets.environment_map().await;
+    let environment = args.credentials.secrets.environment.lock().await.clone();
     let base_target_url = openai_base_target_url(&environment);
     let api_key = match args.credentials.get_credentials("openai", None).await {
         Ok(Some(api_key)) => api_key,

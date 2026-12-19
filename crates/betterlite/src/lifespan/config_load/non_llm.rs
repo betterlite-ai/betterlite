@@ -74,7 +74,7 @@ pub async fn load_non_llm(inputs: NonLlmInputs<'_>) -> Result<LoadedNonLlm, Conf
     let snapshot = CredentialSnapshot::new(credential_entries(items));
     let agents = Arc::new(AgentRegistry::default());
     let vertex = vertex_config(inputs.config)?;
-    let environment = inputs.secrets.environment_map().await;
+    let environment = inputs.secrets.environment.lock().await.clone();
     let lookup = Arc::clone(&inputs.secrets.lookup);
     let state = Arc::new(PassThroughState::new(
         inputs.clock,

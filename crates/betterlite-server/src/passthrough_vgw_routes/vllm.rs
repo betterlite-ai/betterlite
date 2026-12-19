@@ -121,7 +121,7 @@ async fn factory_forward<P>(
 where
     P: Send + Sync,
 {
-    let environment = deps.credentials.secrets.environment_map().await;
+    let environment = deps.credentials.secrets.environment.lock().await.clone();
     let providers = KnownProviderConfigs {
         environment: &environment,
     };

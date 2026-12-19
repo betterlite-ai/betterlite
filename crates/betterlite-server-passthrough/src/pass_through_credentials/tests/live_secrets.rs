@@ -87,7 +87,7 @@ async fn vertex_defaults_read_the_secret_manager() {
         ],
     );
     let mut resolver = router_with_secrets(vec![], secrets);
-    let environment = resolver.secrets.environment_map().await;
+    let environment = resolver.secrets.environment.lock().await.clone();
     let record = vertex_config_from(None, &environment, resolver.secrets.lookup.as_ref())
         .expect("the manager defaults resolve");
     resolver.set_default_vertex_config(record);

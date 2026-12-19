@@ -26,11 +26,8 @@ pub(super) async fn gemini_route(
         Ok(key) => key,
         Err(response) => return *response,
     };
-    let base = environment_base(
-        &deps.credentials.secrets.environment_map().await,
-        "GEMINI_API_BASE",
-        DEFAULT_GEMINI_BASE,
-    );
+    let environment = deps.credentials.secrets.environment.lock().await.clone();
+    let base = environment_base(&environment, "GEMINI_API_BASE", DEFAULT_GEMINI_BASE);
     let target = match provider_target(&deps, &base, &endpoint) {
         Ok(target) => target,
         Err(response) => return *response,
