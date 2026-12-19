@@ -158,14 +158,13 @@ fn chat_items() -> Vec<StreamItem> {
 
 // open chat chunks with no object marker, so only the request route can resolve their translation
 fn unmarked_items() -> Vec<StreamItem> {
-    ["hello ", "world"]
-        .into_iter()
-        .map(|content| {
-            let mut fields = chunk(content, None);
-            fields.remove("object");
-            StreamItem::Json(GuardrailValue::Object(fields))
-        })
-        .collect()
+    let mut items = Vec::new();
+    for content in ["hello ", "world"] {
+        let mut fields = chunk(content, None);
+        fields.remove("object");
+        items.push(StreamItem::Json(GuardrailValue::Object(fields)));
+    }
+    items
 }
 
 fn user_key() -> UserApiKey {
@@ -502,8 +501,8 @@ async fn translations_iterator_hook_forwards_the_buffer_default(
 ) {
     let (_state, translations) = installed_translations(Some(scan_base()));
     let guard = Arc::new(CountingGuard {
+        scans: Mutex::new(0_usize),
         blocks: true,
-        ..CountingGuard::default()
     });
     let feed = Feed {
         buffered,
