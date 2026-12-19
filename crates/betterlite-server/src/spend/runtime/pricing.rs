@@ -66,8 +66,8 @@ impl SpendPricingSource for CostService<ProviderFormulas> {
     }
 }
 
-// The savings context the daily builders take over the runtime's pricing source.
-pub(super) struct PricingView<'source>(pub(super) &'source dyn SpendPricingSource);
+// The savings context the daily builders and the baseline publication take over the runtime's pricing source.
+pub struct PricingView<'source>(pub &'source dyn SpendPricingSource);
 
 impl SavingsPricingContext for PricingView<'_> {
     fn resolve_model(
