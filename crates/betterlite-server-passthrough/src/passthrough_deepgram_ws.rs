@@ -64,8 +64,13 @@ async fn listen(State(deps): State<Arc<DeepgramDeps>>, request: Request) -> Resp
 
 pub async fn deepgram_listen_route(socket: Arc<dyn RouteSocket>, deps: &DeepgramDeps) -> Response {
     let query = decode_listen_query(socket.query().as_bytes());
-    let Some(key) = authenticate_socket(socket.as_ref(), deps, &query).await else {
-        return Response::new(Body::empty());
+    let key = match deps
+        .auth
+        .authenticate(socket.as_ref(), query.requested_model())
+        .await
+    {
+        ModelAuth::Key(key) => *key,
+        ModelAuth::Closed => return Response::new(Body::empty()),
     };
     let Some(api_key) = deepgram_api_key(socket.as_ref(), deps).await else {
         return Response::new(Body::empty());
@@ -77,21 +82,6 @@ pub async fn deepgram_listen_route(socket: Arc<dyn RouteSocket>, deps: &Deepgram
     let authorization = format!("Token {}", api_key.expose_secret());
     relay_authorized_socket(socket.as_ref(), &key, relay, authorization, target).await;
     Response::new(Body::empty())
-}
-
-async fn authenticate_socket(
-    socket: &dyn RouteSocket,
-    deps: &DeepgramDeps,
-    query: &ListenQuery,
-) -> Option<UserAPIKeyAuth> {
-    match deps
-        .auth
-        .authenticate(socket, query.requested_model())
-        .await
-    {
-        ModelAuth::Key(key) => Some(*key),
-        ModelAuth::Closed => None,
-    }
 }
 
 async fn deepgram_api_key(socket: &dyn RouteSocket, deps: &DeepgramDeps) -> Option<SecretString> {
