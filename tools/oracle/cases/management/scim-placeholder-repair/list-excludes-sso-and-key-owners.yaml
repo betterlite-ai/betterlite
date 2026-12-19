@@ -1,0 +1,39 @@
+name: scim-placeholder-list-excludes-sso-and-key-owners
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: rover@example.org}
+      - {user_id: rover, user_email: Rover@example.org}
+      - {user_id: signed}
+      - {user_id: signed-owner}
+      - {user_id: keyed}
+      - {user_id: key-owner}
+      - {user_id: unmatched}
+    keys:
+      - {user_id: keyed, token: sk-list-owned}
+    scim:
+      users:
+        - {user_id: rover@example.org, teams: [zeta, alpha]}
+        - {user_id: signed, sso_user_id: subject}
+        - {user_id: signed-owner, sso_user_id: signed}
+        - {user_id: key-owner, sso_user_id: keyed}
+      keys:
+        - {token: sk-list-owned, blocked: true}
+steps:
+  - request:
+      method: GET
+      path: /scim/v2/placeholders
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
