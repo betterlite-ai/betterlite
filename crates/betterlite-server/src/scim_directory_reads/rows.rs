@@ -1,4 +1,3 @@
-use betterlite_db::budget_permission_rows::Timestamp;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -10,6 +9,7 @@ use betterlite_db::user_repository::projection::{UserRecordError, decode_user_re
 use tokio_postgres::types::ToSql;
 
 use betterlite_server_management::scim_projections::error::ProjectionError;
+use betterlite_server_management::scim_projections::lookups::as_utc;
 
 // Prisma orders by the stored column and Postgres puts nulls first on DESC; skip/take become OFFSET/LIMIT
 const USERS_SQL: &str = r#"SELECT row_to_json(entry)::text FROM "LiteLLM_UserTable" AS entry ORDER BY entry."created_at" DESC LIMIT $1 OFFSET $2"#;
@@ -109,12 +109,7 @@ fn decode_users(texts: Vec<String>) -> Result<Vec<LiteLLMUserTable>, ProjectionE
         else {
             continue;
         };
-        user.created_at = user
-            .created_at
-            .map(|time| Timestamp::Aware(time.utc().fixed_offset()));
-        user.updated_at = user
-            .updated_at
-            .map(|time| Timestamp::Aware(time.utc().fixed_offset()));
+        as_utc([&mut user.created_at, &mut user.updated_at]);
         users.push(user);
     }
     Ok(users)
@@ -164,14 +159,7 @@ pub async fn teams_page(
         else {
             continue;
         };
-        team.fields.created_at = team
-            .fields
-            .created_at
-            .map(|time| Timestamp::Aware(time.utc().fixed_offset()));
-        team.fields.updated_at = team
-            .fields
-            .updated_at
-            .map(|time| Timestamp::Aware(time.utc().fixed_offset()));
+        as_utc([&mut team.fields.created_at, &mut team.fields.updated_at]);
         teams.push(team);
     }
     Ok(teams)
