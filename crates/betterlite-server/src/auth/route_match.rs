@@ -161,7 +161,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || route == TEAM_FILTER_UI_PATH
         || check_route_access(route, &management_routes::admin_viewer_routes())
         || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
-        || credential_routes::matches(route, method)
+        || credential_routes::methods(route).is_some()
         || BUDGET_ROUTES.contains(&route)
         || TAG_ROUTE_PATHS.contains(&route)
         || check_route_access(route, &TOOL_ROUTE_PATTERNS)
@@ -209,7 +209,9 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if PUBLIC_HEALTH_PATHS.contains(&route.as_str()) {
         return next.run(request).await;
     }
-    if let Some(response) = search_method_error(&route, request.method()) {
+    if let Some(response) = search_method_error(&route, request.method())
+        .or_else(|| credential_routes::method_error(&route, request.method()))
+    {
         return response;
     }
     let method = request.method().as_str().to_owned();

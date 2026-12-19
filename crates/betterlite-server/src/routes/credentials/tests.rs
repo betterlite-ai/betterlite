@@ -28,6 +28,7 @@ use super::routes;
 use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
 use crate::auth::route_match::admit;
 use crate::credentials::encryption::decrypt_credential_values;
+use crate::routes::router;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
@@ -166,6 +167,94 @@ async fn assert_saved(state: &ServerState) {
 }
 
 #[tokio::test]
+async fn empty_name_in_shared_store() {
+    let (fixture, state) = database_state().await;
+    let app = routes(&state);
+    let create = r#"{"credential_name":"","credential_info":{"owner":"demo"},"credential_values":{"api_key":"sk-original"}}"#;
+    let (missing, _) = call(&app, Method::PATCH, "/credentials/", PATCH).await;
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+    let (created, _) = call(&app, Method::POST, "/credentials", create).await;
+    assert_eq!(created, StatusCode::OK);
+    let (read, view) = call(&app, Method::GET, "/credentials/by_name/", "").await;
+    assert_eq!(read, StatusCode::OK);
+    let masked = create.replace("sk-original", "sk****al");
+    let expected: CredentialItem = serde_json::from_str(&masked).unwrap();
+    assert_eq!(
+        serde_json::from_str::<CredentialItem>(&view).unwrap(),
+        expected
+    );
+    let (patched, update) = call(&app, Method::PATCH, "/credentials/", PATCH).await;
+    assert_eq!(patched, StatusCode::OK);
+    assert_eq!(
+        update,
+        r#"{"success":true,"message":"Credential updated successfully"}"#
+    );
+    let registry = &state.shared.credentials;
+    assert!(registry.find_credential("").is_none());
+    assert!(registry.find_credential("new").is_some());
+    let (recreated, _) = call(&app, Method::POST, "/credentials", create).await;
+    assert_eq!(recreated, StatusCode::OK);
+    let (deleted, result) = call(&app, Method::DELETE, "/credentials/", "").await;
+    assert_eq!(deleted, StatusCode::OK);
+    assert_eq!(
+        result,
+        r#"{"success":true,"message":"Credential deleted successfully"}"#
+    );
+    assert!(registry.find_credential("").is_none());
+    let (again, _) = call(&app, Method::DELETE, "/credentials/", "").await;
+    assert_eq!(again, StatusCode::NOT_FOUND);
+    drop(app);
+    drop(state);
+    fixture.close_async().await.unwrap();
+}
+
+fn install_model(state: &ServerState) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(MODEL)
+    .unwrap();
+    assert!(
+        state
+            .shared
+            .router
+            .install_from_config(&config, false)
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn lookup_prefix_writes() {
+    let (fixture, state) = database_state().await;
+    let app = routes(&state);
+    let create = r#"{"credential_name":"by_name/demo","credential_info":{},"credential_values":{"api_key":"sk-original"}}"#;
+    let (created, _) = call(&app, Method::POST, "/credentials", create).await;
+    assert_eq!(created, StatusCode::OK);
+    let path = "/credentials/by_name/demo";
+    let patch = r#"{"credential_name":"by_model/dep","credential_info":{},"model_id":"dep"}"#;
+    let (absent, _) = call(&app, Method::PATCH, path, patch).await;
+    assert_eq!(absent, StatusCode::INTERNAL_SERVER_ERROR);
+    install_model(&state);
+    let mounted = routes(&state);
+    let missing = r#"{"credential_name":"by_model/dep","credential_info":{},"model_id":"bad"}"#;
+    let (unknown, _) = call(&mounted, Method::PATCH, path, missing).await;
+    assert_eq!(unknown, StatusCode::NOT_FOUND);
+    let (patched, _) = call(&mounted, Method::PATCH, path, patch).await;
+    assert_eq!(patched, StatusCode::OK);
+    let lookup = "/credentials/by_name/by_model/dep";
+    let (read, view) = call(&mounted, Method::GET, lookup, "").await;
+    assert_eq!(read, StatusCode::OK);
+    assert!(view.contains("sk****nt"));
+    let (deleted, _) = call(&mounted, Method::DELETE, "/credentials/by_model/dep", "").await;
+    assert_eq!(deleted, StatusCode::OK);
+    assert!(state.shared.credentials.credential_list().is_empty());
+    drop(mounted);
+    drop(app);
+    drop(state);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
 async fn rejects_lost_update() {
     let (fixture, state) = database_state().await;
     let handlers = state.credentials.handlers();
@@ -233,6 +322,8 @@ async fn live_deployment_lookup() {
 #[case::post(Method::POST, "/credentials", CREATE)]
 #[case::patch(Method::PATCH, "/credentials/team/key", PATCH)]
 #[case::delete(Method::DELETE, "/credentials/team/key", "")]
+#[case::patch_empty(Method::PATCH, "/credentials/", PATCH)]
+#[case::delete_empty(Method::DELETE, "/credentials/", "")]
 #[tokio::test]
 async fn no_database(#[case] method: Method, #[case] path: &str, #[case] body: &'static str) {
     let state = state_for(&empty_config());
@@ -280,22 +371,93 @@ async fn missing_values_are_invalid() {
 #[case::model("/credentials/by_model/dep", "GET")]
 #[case::patch("/credentials/team/key", "PATCH")]
 #[case::delete("/credentials/team/key", "DELETE")]
+#[case::empty_lookup("/credentials/by_name/", "GET")]
+#[case::empty_patch("/credentials/", "PATCH")]
+#[case::empty_delete("/credentials/", "DELETE")]
 fn auth_admits_registered_paths(#[case] path: &str, #[case] method: &str) {
     admit(path, method).unwrap();
 }
 
 #[rstest]
-#[case::wrong_method("PUT", "/credentials/team/key")]
-#[case::post_child("POST", "/credentials/item")]
-#[case::empty_lookup("GET", "/credentials/by_name/")]
-#[case::missing_name("PATCH", "/credentials/")]
-#[case::missing_model("GET", "/credentials/by_model/")]
-#[case::nested_model("GET", "/credentials/by_model/team/dep")]
-#[case::bare_name("GET", "/credentials/team")]
 #[case::versioned("GET", "/v1/credentials")]
 #[case::near_miss("DELETE", "/credentials-extra/key")]
 fn auth_rejects_unregistered_paths(#[case] method: &str, #[case] path: &str) {
     admit(path, method).unwrap_err();
+}
+
+#[rstest]
+#[case::collection(Method::PUT, "/credentials", "POST")]
+#[case::wrong_method(Method::PUT, "/credentials/team/key", "DELETE")]
+#[case::post_child(Method::POST, "/credentials/item", "DELETE")]
+#[case::missing_model(Method::GET, "/credentials/by_model/", "DELETE")]
+#[case::nested_model(Method::GET, "/credentials/by_model/team/dep", "DELETE")]
+#[case::bare_name(Method::GET, "/credentials/team", "DELETE")]
+#[case::lookup(Method::POST, "/credentials/by_name/", "GET")]
+#[case::model(Method::PUT, "/credentials/by_model/id", "GET")]
+#[tokio::test]
+async fn method_error_before_auth(#[case] method: Method, #[case] path: &str, #[case] allow: &str) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-credential-admin"));
+    let app = router(state_for(&config), Router::new(), Router::new());
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.headers().get(header::ALLOW).unwrap(), allow);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(&*body, br#"{"detail":"Method Not Allowed"}"#);
+}
+
+#[rstest]
+#[case::lookup(
+    Method::GET,
+    "/credentials/by_name/",
+    "",
+    StatusCode::NOT_FOUND,
+    "internal_server_error"
+)]
+#[case::patch(
+    Method::PATCH,
+    "/credentials/",
+    "{}",
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "credential_info"
+)]
+#[tokio::test]
+async fn empty_path_through_auth(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] body: &'static str,
+    #[case] expected: StatusCode,
+    #[case] detail: &str,
+) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-credential-admin"));
+    let app = router(state_for(&config), Router::new(), Router::new());
+    let denied = Request::builder()
+        .method(method.clone())
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(denied).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, "Bearer sk-credential-admin")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), expected);
+    let bytes = to_bytes(response.into_body(), 2048).await.unwrap();
+    assert!(String::from_utf8(bytes.to_vec()).unwrap().contains(detail));
 }
 
 #[rstest]
