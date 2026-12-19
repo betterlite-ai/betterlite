@@ -1,0 +1,35 @@
+name: ollama-generate
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: arithmetic
+      litellm_params: {model: ollama/llama3.1, api_base: "{{upstream}}", api_key: ollama-generate-key}
+      model_info: {id: native-generate}
+env: {DISABLE_AIOHTTP_TRANSPORT: "True"}
+request:
+  method: POST
+  path: /openai/deployments/arithmetic/chat/completions
+  headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: generate-thinking}
+  body:
+    messages: [{role: user, content: Add 1 + 1}]
+    max_tokens: 7
+    reasoning_effort: high
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      model: llama3.1
+      thinking: Add the two numbers.
+      response: Two
+      done: true
+      done_reason: stop
+      prompt_eval_count: 12
+      eval_count: 4
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /id, why: Each proxy generates its own completion ID.}
+    - {pointer: /created, why: Each proxy timestamps its reply.}

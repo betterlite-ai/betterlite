@@ -1,0 +1,57 @@
+name: ollama-chat
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: conversation
+      litellm_params: {model: ollama_chat/llama3.1, api_base: "{{upstream}}", api_key: ollama-chat-key}
+      model_info: {id: native-chat}
+# HTTPX keeps the raw JSON parseable by the mock. aiohttp labels it as binary.
+env: {DISABLE_AIOHTTP_TRANSPORT: "True"}
+request:
+  method: POST
+  path: /engines/conversation/chat/completions
+  headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: chat-tools}
+  body:
+    messages:
+      - {role: user, content: Compare the weather in Rome and Oslo.}
+      - role: assistant
+        content: Checking Rome.
+        tool_calls:
+          - id: call-rome
+            type: function
+            function: {name: weather, arguments: '{"city":"Rome"}'}
+      - {role: tool, tool_call_id: call-rome, content: Sunny}
+    max_tokens: 7
+    frequency_penalty: 1.25
+    response_format: {type: json_object}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      model: llama3.1
+      message:
+        role: assistant
+        thinking: Check the second city.
+        content: '{"next":"Oslo"}'
+        tool_calls:
+          - id: call-oslo
+            type: function
+            function: {name: weather, arguments: {city: Oslo}}
+      done: true
+      done_reason: stop
+      prompt_eval_count: 21
+      eval_count: 3
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /id, why: Each proxy generates its own completion ID.}
+    - {pointer: /created, why: Each proxy timestamps its reply.}
+  expected_difference:
+    - pointer: /choices/0/message/tool_calls/0/function/arguments
+      reference: '{"city": "Oslo"}'
+      rust: '{"city":"Oslo"}'
+      why: Both strings encode the same object. Python inserts a space after the colon.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L1200
