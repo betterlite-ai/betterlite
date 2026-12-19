@@ -113,7 +113,7 @@ pub(super) struct BoundedBetaRows<Rows> {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum BetaRowError {
+pub enum BetaRowError {
     #[error(transparent)]
     Read(#[from] ConfigRowsError<Infallible>),
     #[error("the beta-header reload request could not be cleared: {0}")]

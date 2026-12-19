@@ -35,9 +35,9 @@ enum TagCommitTarget {
 }
 
 #[derive(Clone, Copy)]
-struct TagCommitSource<'a> {
-    runtime: &'a Arc<OnceLock<Arc<SpendRuntime>>>,
-    parts: &'a Arc<DailyCommitParts<PostgresDailyChunks>>,
+struct TagCommitSource<'adapter> {
+    runtime: &'adapter Arc<OnceLock<Arc<SpendRuntime>>>,
+    parts: &'adapter Arc<DailyCommitParts<PostgresDailyChunks>>,
     target: TagCommitTarget,
 }
 
@@ -61,7 +61,10 @@ impl MemoryDailyTags {
     }
 }
 
-fn tag_commit_error<Failure: TagCommitFailure>(error: Failure) -> JobBodyError {
+fn tag_commit_error<Failure>(error: &Failure) -> JobBodyError
+where
+    Failure: TagCommitFailure,
+{
     if error.is_cancelled() {
         JobBodyError::Cancelled
     } else {
@@ -93,7 +96,9 @@ async fn commit_tags(source: TagCommitSource<'_>, retries: u32) -> Result<(), Jo
             flush
                 .commit_daily_tag_spend(retries)
                 .await
+                .as_ref()
                 .map_err(tag_commit_error)
+                .copied()
         }
         TagCommitTarget::Memory => {
             let flush = MemoryTagFlush {
@@ -105,7 +110,9 @@ async fn commit_tags(source: TagCommitSource<'_>, retries: u32) -> Result<(), Jo
             flush
                 .commit_daily_tag_spend(retries)
                 .await
+                .as_ref()
                 .map_err(tag_commit_error)
+                .copied()
         }
     }
 }

@@ -1,6 +1,6 @@
 #![allow(
     private_interfaces,
-    reason = "ConfigReloadRows is the public production port while its row errors stay in the crate-private BetaRowError"
+    reason = "ConfigReloadRows is the public production port while its row errors use the settings_reloads BetaRowError re-export"
 )]
 
 use std::convert::Infallible;
@@ -9,7 +9,6 @@ use std::sync::Arc;
 use betterlite_cache::backend::memory::MemoryCacheOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::postgres_store::table_client::StoreTableClient;
 use betterlite_db::reload_schedule::ReloadSchedule;
 use betterlite_db::reload_schedule::store::ScheduleDeadlines;
 use betterlite_db::table_ops::rows::ConfigParamRow;

@@ -16,7 +16,7 @@ use crate::background_jobs::adapters::spend_flush::tests::support::Database;
 use crate::background_jobs::bodies::ports::ReloadRowsPort as _;
 use crate::db_config_overlay::runtime_sink::ProxyLoggingFailureSink;
 use crate::db_config_overlay::runtime_sink::redaction::AlertRedactor;
-use crate::db_object_sync::settings_reloads::beta_headers::ReloadPorts;
+use crate::db_object_sync::settings_reloads::ReloadPorts;
 use crate::db_object_sync::settings_reloads::config_rows::ConfigReloadRows;
 use crate::deployment_sync::ports::DatabaseHandle;
 

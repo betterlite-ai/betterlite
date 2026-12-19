@@ -166,7 +166,9 @@ async fn http_transport_refuses_a_body_over_the_limit() {
                 TransportError::BodyTooLarge { limit: inner } if inner == limit
             ));
         }
-        other => panic!("expected the body limit error, got {other:?}"),
+        other @ HttpPrometheusError::Url(_) | other @ HttpPrometheusError::Transport(_) => {
+            panic!("expected the body limit error, got {other:?}");
+        }
     }
     tasks.shutdown().await;
 }

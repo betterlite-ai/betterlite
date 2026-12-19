@@ -25,7 +25,8 @@ use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
 
-use self::beta_headers::ReloadPorts;
+pub use self::beta_headers::BetaRowError;
+pub(crate) use self::beta_headers::ReloadPorts;
 use self::config_rows::ConfigReloadRows;
 use self::rows::{availability_snapshot, sso_settings};
 use self::secret_manager::SelectingSecretManager;
