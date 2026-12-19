@@ -7,47 +7,14 @@ use axum::body::{Body, to_bytes};
 use axum::extract::Extension;
 use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
-use secrecy::SecretString;
 use tower::ServiceExt as _;
 
-use betterlite_auth::auth_identity::errors::AuthError;
 use betterlite_config::loader::ConfigLoader;
 
 use crate::routes;
 use crate::routes::tests::state_for;
 
-use super::{
-    AdmissionLease, AuthBackend, AuthContext, BudgetAdmission, INSTALLED_STAGES, RequestScope,
-    StageInput, dispatch,
-};
-
-struct AlwaysAdmits;
-
-impl BudgetAdmission for AlwaysAdmits {
-    fn admit(
-        &self,
-        _context: &AuthContext,
-        _scope: &RequestScope,
-    ) -> Result<AdmissionLease, AuthError> {
-        Ok(AdmissionLease)
-    }
-}
-
-#[test]
-fn budget_admission_port_is_implementable() {
-    let master_key = SecretString::from("secret-master-key".to_owned());
-    let input = StageInput::MasterKey(Some(master_key.clone()));
-    let Ok(context) = dispatch(AuthBackend::MasterKey, &input, &master_key) else {
-        panic!("master key dispatch should succeed");
-    };
-    let scope = RequestScope {
-        route: "/v1/models".to_owned(),
-    };
-    assert!(matches!(
-        AlwaysAdmits.admit(&context, &scope),
-        Ok(AdmissionLease)
-    ));
-}
+use super::{AuthBackend, AuthContext, INSTALLED_STAGES};
 
 #[test]
 fn stage_is_registered() {

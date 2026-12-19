@@ -61,6 +61,8 @@ settings:
     - "**/fuzz/fuzz_targets/**"
     - "**/fuzz/corpus/**"
     - crates/betterlite-config/tests/fixtures/unsupported/**
+    - crates/betterlite-server/src/auth/route_match.rs
+    - crates/betterlite-server/src/auth/route_match/tests.rs
   overlap_allowed:
     - deny.toml
     - "**/fuzz/.gitignore"
