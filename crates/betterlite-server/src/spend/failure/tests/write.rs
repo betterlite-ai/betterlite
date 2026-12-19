@@ -1,4 +1,3 @@
-use std::future::ready;
 use std::sync::Mutex;
 
 use betterlite_config::collector::TracebackPolicy;
@@ -24,10 +23,7 @@ use betterlite_logging::spend_bodies::SpendStoragePolicy;
 use betterlite_logging::spend_bodies::session::SpendTimestamp;
 use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
-use betterlite_models::savings_pricing::context::ModelIdentity;
 use chrono::DateTime;
-use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use tokio::sync::watch;
 
@@ -35,7 +31,8 @@ use super::super::write::FailureSpendWrite as _;
 use super::super::write::{DatabaseFailureSpendWrite, FailureSpend};
 use super::support::object;
 use crate::spend::payload::SpendPayloadSettings;
-use crate::spend::runtime::pricing::{PriceFuture, SpendPricingSource};
+use crate::spend::runtime::pricing::SpendPricingSource;
+use crate::spend::runtime::tests::support as runtime_support;
 
 #[derive(Debug, thiserror::Error)]
 #[error("a failure spend row is never a batch cost row")]
@@ -131,67 +128,6 @@ fn timestamp(text: &str) -> SpendTimestamp {
     SpendTimestamp::Aware(DateTime::parse_from_rfc3339(text).expect("the fixture is rfc3339"))
 }
 
-struct NoPrices;
-
-impl PriceLookup for NoPrices {
-    fn effective_model_info(
-        &self,
-        _model: &str,
-        _custom_llm_provider: Option<&str>,
-    ) -> Option<PriceRecord> {
-        None
-    }
-
-    fn raw_cost_map_entry(&self, _key: &str) -> Option<PriceRecord> {
-        None
-    }
-
-    fn effective_priced_model(
-        &self,
-        _model: &str,
-        _custom_llm_provider: Option<&str>,
-    ) -> Option<PricedModel> {
-        None
-    }
-}
-
-struct TestPricing {
-    lookup: NoPrices,
-    zone: TimeZoneDatabase,
-}
-
-impl SpendPricingSource for TestPricing {
-    fn resolve_model(
-        &self,
-        model: &str,
-        custom_llm_provider: Option<&str>,
-    ) -> Option<ModelIdentity> {
-        Some(ModelIdentity {
-            model: model.to_owned(),
-            provider: custom_llm_provider.unwrap_or_default().to_owned(),
-        })
-    }
-
-    fn deployment_price(&self, _deployment_id: Option<&str>, _model: &str) -> PriceFuture<'_> {
-        Box::pin(ready(None::<PricedModel>))
-    }
-
-    fn public_lookup(&self) -> &dyn PriceLookup {
-        &self.lookup
-    }
-
-    fn zone(&self) -> &TimeZoneDatabase {
-        &self.zone
-    }
-}
-
-fn test_pricing() -> TestPricing {
-    TestPricing {
-        lookup: NoPrices,
-        zone: TimeZoneDatabase::none(),
-    }
-}
-
 fn failure_writer<'work>(
     table: &'work NotABatchRow,
     queue: &'work SpendLogQueue,
@@ -258,7 +194,7 @@ fn assert_failure_attribution(queue: &SpendLogQueue, admission: &RecordingAdmiss
 
 async fn record_failure(
     writer: &DbSpendUpdateWriter<'_, NotABatchRow>,
-    pricing: &TestPricing,
+    pricing: &dyn SpendPricingSource,
     session_uuid: &str,
     request_data: &JsonObject,
 ) -> bool {
@@ -283,7 +219,7 @@ async fn a_failure_row_joins_the_log_queue_and_keeps_its_project_and_org() {
     let queue = SpendLogQueue::new(usize::MAX);
     let admission = RecordingAdmission::default();
     let writer = failure_writer(&table, &queue, &admission, None);
-    let pricing = test_pricing();
+    let pricing = runtime_support::pricing();
     let request_data = object(
         r#"{"model": "gpt-4o",
             "litellm_params": {"metadata": {"status": "failure"}}}"#,
@@ -291,7 +227,7 @@ async fn a_failure_row_joins_the_log_queue_and_keeps_its_project_and_org() {
     assert!(
         record_failure(
             &writer,
-            &pricing,
+            pricing.as_ref(),
             "00000000-0000-0000-0000-000000000001",
             &request_data,
         )
@@ -318,9 +254,9 @@ async fn failure_write_enqueues_the_auto_router_turn() {
             logs: &queue,
         }),
     );
-    let pricing = test_pricing();
+    let pricing = runtime_support::pricing();
     let request_data = object(ROUTED_FAILURE_REQUEST);
-    assert!(record_failure(&writer, &pricing, "sess-failure", &request_data).await);
+    assert!(record_failure(&writer, pricing.as_ref(), "sess-failure", &request_data).await);
     let queued = turns.drain(10);
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].router_name, "auto-router");

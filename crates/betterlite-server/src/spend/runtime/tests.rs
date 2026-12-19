@@ -79,7 +79,7 @@ use crate::spend::payload::SpendPayloadSettings;
 use crate::state::cost_service::{CostInputs, build_cost_service};
 use crate::state::spend_runtime::Slot;
 
-mod support;
+pub(crate) mod support;
 
 use self::support::{FakeSpendLogs, StaticPayload};
 

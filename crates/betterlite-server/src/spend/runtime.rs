@@ -3,7 +3,7 @@ pub mod failures;
 mod handles;
 pub mod parts;
 pub mod pricing;
-mod tests;
+pub(crate) mod tests;
 mod worker;
 
 use std::collections::BTreeMap;

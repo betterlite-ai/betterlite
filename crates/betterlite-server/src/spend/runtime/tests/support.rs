@@ -96,7 +96,7 @@ impl SpendPricingSource for TestPricing {
     }
 }
 
-pub(super) fn pricing() -> Arc<dyn SpendPricingSource> {
+pub(crate) fn pricing() -> Arc<dyn SpendPricingSource> {
     Arc::new(TestPricing {
         lookup: NoPrices,
         zone: TimeZoneDatabase::none(),
