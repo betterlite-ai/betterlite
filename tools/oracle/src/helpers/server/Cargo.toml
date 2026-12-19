@@ -61,6 +61,7 @@ betterlite-server-ops = { path = "../../../../../crates/betterlite-server-ops", 
 betterlite-server-passthrough = { path = "../../../../../crates/betterlite-server-passthrough", features = ["testing"] }
 betterlite-server-spend = { path = "../../../../../crates/betterlite-server-spend", features = ["testing"] }
 betterlite-streaming = { path = "../../../../../crates/betterlite-streaming" }
+betterlite-tokenizer = { path = "../../../../../crates/betterlite-tokenizer" }
 betterlite-tracing = { path = "../../../../../crates/betterlite-tracing" }
 betterlite-transcribe = { path = "../../../../../crates/betterlite-transcribe" }
 betterlite-vertex = { path = "../../../../../crates/betterlite-vertex" }

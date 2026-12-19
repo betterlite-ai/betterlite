@@ -15,6 +15,7 @@ use thiserror::Error;
 use tokio::time::{error::Elapsed, timeout};
 use tokio_postgres::types::ToSql;
 
+use super::shutdown::SpendStopPorts;
 use crate::background_jobs::bodies::error::JobBodyError;
 use crate::background_jobs::bodies::ports::{SpendFlushPassPort, SpendLogsPort};
 use crate::lifespan::error::StepError;
@@ -90,10 +91,9 @@ impl GatewayRequestsDatabase for BoundedGatewayRequests {
 
 pub(super) async fn flush_spend(
     runtime: RuntimeRef<'_>,
-    redis_pass: &Arc<dyn SpendFlushPassPort>,
-    memory_pass: &Arc<dyn SpendFlushPassPort>,
+    ports: Option<&SpendStopPorts>,
 ) -> StepResult<()> {
-    let Some(rt) = runtime else {
+    let (Some(rt), Some(stop)) = (runtime, ports) else {
         return Ok(());
     };
     rt.sender
@@ -103,8 +103,8 @@ pub(super) async fn flush_spend(
     rt.shutdown_signal.cancel();
     rt.tasks.close();
     rt.tasks.wait().await;
-    let redis = PassAdapter(Arc::clone(redis_pass));
-    let memory = PassAdapter(Arc::clone(memory_pass));
+    let redis = PassAdapter(Arc::clone(&stop.redis_pass));
+    let memory = PassAdapter(Arc::clone(&stop.memory_pass));
     Handler::select(rt.settings.use_redis_transaction_buffer, &redis, &memory)
         .commit_spend_updates(SPEND_JOB_RETRIES)
         .await
@@ -113,15 +113,15 @@ pub(super) async fn flush_spend(
 
 pub(super) async fn drain_logs(
     runtime: RuntimeRef<'_>,
-    spend_logs: &Arc<dyn SpendLogsPort>,
+    ports: Option<&SpendStopPorts>,
 ) -> StepResult<()> {
-    match runtime {
-        Some(rt) => {
-            let logs = LogsAdapter(Arc::clone(spend_logs));
+    match (runtime, ports) {
+        (Some(rt), Some(stop)) => {
+            let logs = LogsAdapter(Arc::clone(&stop.spend_logs));
             rt.shutdown(&logs)
                 .await
                 .map_err(|error| StepError::new("drain_spend_logs", error))
         }
-        None => Ok(()),
+        (None, _) | (Some(_), None) => Ok(()),
     }
 }
