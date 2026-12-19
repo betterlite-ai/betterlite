@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::pending;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -13,24 +13,34 @@ use axum::routing::post;
 use axum::serve as serve_http;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::assistant_keepalive::PingSetting;
+use betterlite_core::operation::chat::ChatCall as _;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as ProviderRequest;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::ports::{IdSource as _, WrapperClock as _};
+use betterlite_sdk::completion_call::ports::Sleeper as _;
+use betterlite_sdk::completion_request::call::PreparedTimeout;
+use betterlite_sdk::completion_request::ports::{
+    CompletionTimeout as _, PromptManagement as _, TimeoutRequest,
+};
 use chrono::Local;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{Instant as TokioInstant, timeout};
 use tower::ServiceExt as _;
+use uuid::Uuid;
 
 use super::chat_state;
 use super::ports::{Deadline, Runtime};
+use super::stream::LiveChat;
 use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
 use crate::routes::router;
 use crate::routes::tests::{empty_config, state_for};
@@ -44,15 +54,6 @@ use crate::usage_ai_chat::model::{ModelRequest, ModelToolCall, UsageChatModel as
 use crate::usage_ai_chat::source::UsageDataSource as _;
 use crate::usage_ai_chat::tools::tools_for_role;
 use crate::usage_ai_chat_route::state::UsageChatFactory as _;
-use betterlite_sdk::call_wrapper::ports::{IdSource as _, WrapperClock as _};
-use betterlite_sdk::completion_call::ports::Sleeper as _;
-use betterlite_sdk::completion_request::call::PreparedTimeout;
-use betterlite_sdk::completion_request::ports::{
-    CompletionTimeout as _, PromptManagement as _, TimeoutRequest,
-};
-use std::time::Instant;
-use tokio::time::Instant as TokioInstant;
-use uuid::Uuid;
 
 const PATH: &str = "/usage/ai/chat";
 const MASTER: &str =
@@ -352,6 +353,22 @@ async fn oneshot_service_account() {
             .unwrap()
             .contains("Service-account keys")
     );
+}
+
+#[tokio::test]
+async fn usage_parts_stream_control() {
+    let parts = chat_state(&state_for(&empty_config())).factory.parts();
+    let client = parts.model.client.unwrap();
+    let (output, _input) = mpsc::channel(1);
+    let calls = LiveChat {
+        inner: Arc::clone(&client.calls),
+        output,
+    };
+    let request = serde_json::from_str(
+        r#"{"model":"gpt-4o-mini","messages":[],"stream":true,"stream_chunk_size":4}"#,
+    )
+    .unwrap();
+    assert_eq!(calls.prepare(&request).unwrap().stream_chunk_size, Some(4));
 }
 
 #[tokio::test]

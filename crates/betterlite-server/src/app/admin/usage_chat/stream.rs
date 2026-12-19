@@ -22,9 +22,9 @@ use super::wire;
 type DeltaResult = Result<String, CompletionError>;
 
 // The SDK collects a bounded list before returning ChatStream. Observe its reads so chat can yield each delta immediately.
-struct LiveChat {
-    inner: Arc<ChatCalls>,
-    output: mpsc::Sender<DeltaResult>,
+pub(super) struct LiveChat {
+    pub(super) inner: Arc<ChatCalls>,
+    pub(super) output: mpsc::Sender<DeltaResult>,
 }
 
 #[async_trait]
