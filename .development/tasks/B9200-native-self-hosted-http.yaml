@@ -103,6 +103,33 @@ scope:
     - tools/oracle/fixtures/multipart-oracle/self-hosted-native/**
     - crates/betterlite-provider/src/self_hosted_dispatch/native/chat/replies.rs
     - crates/betterlite-openai/src/chat/response.rs
+    - crates/betterlite-anthropic/src/completion/tests.rs
+    - crates/betterlite-bedrock/src/agentcore_response/transform.rs
+    - crates/betterlite-bedrock/src/passthrough/reply.rs
+    - crates/betterlite-bedrock/src/qwen_deepseek/reply.rs
+    - crates/betterlite-core/src/api/fal/vision_chat/reply.rs
+    - crates/betterlite-core/src/mock/chat.rs
+    - crates/betterlite-mcp/src/sampling_convert/tests/fixtures.rs
+    - crates/betterlite-openai/src/aleph_alpha/reply.rs
+    - crates/betterlite-openai/src/chat/content/tests.rs
+    - crates/betterlite-openai/src/chat/tests.rs
+    - crates/betterlite-openai/src/gigachat_chat/reply.rs
+    - crates/betterlite-openai/src/host_model_identity/reply.rs
+    - crates/betterlite-openai/src/nlp_cloud_chat/reply.rs
+    - crates/betterlite-openai/src/output_limits/build.rs
+    - crates/betterlite-openai/src/sagemaker_completion/response.rs
+    - crates/betterlite-provider/src/compatible_providers/bytez_reply.rs
+    - crates/betterlite-provider/src/embedding_rerank_providers/answer.rs
+    - crates/betterlite-provider/src/oci_chat/response.rs
+    - crates/betterlite-provider/src/oci_chat_wire/cohere/reply.rs
+    - crates/betterlite-provider/src/oci_chat_wire/tests/support.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/reply.rs
+    - crates/betterlite-server-mcp/src/mcp/sampling_handler/tests/entry.rs
+    - tools/oracle/src/helpers/bedrock/invoke_response/fixture.rs
+    - tools/oracle/src/helpers/provider/b5942.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/native/tests.rs
+    - crates/betterlite-logging/src/logging_privacy/openai/src/lib.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4458-L4573
