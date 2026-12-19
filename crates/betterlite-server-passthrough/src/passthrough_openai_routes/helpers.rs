@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::Json;
 use axum::extract::Request;
 use axum::http::header::{InvalidHeaderName, InvalidHeaderValue};
@@ -5,8 +7,6 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use indexmap::IndexMap;
 use serde::Serialize;
-
-use crate::pass_through_credentials::PassthroughEndpointRouter;
 
 pub(crate) const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com/";
 pub(crate) const INVALID_BASE_URL: &str = "the pass-through base URL is not a valid URL";
@@ -36,11 +36,11 @@ pub(crate) fn internal_error(message: &str) -> Response {
     (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
 }
 
-pub(crate) fn openai_base_target_url(credentials: &PassthroughEndpointRouter) -> String {
-    credentials
-        .environment
-        .lookup("OPENAI_API_BASE")
+pub(crate) fn openai_base_target_url(environment: &BTreeMap<String, String>) -> String {
+    environment
+        .get("OPENAI_API_BASE")
         .filter(|value| !value.is_empty())
+        .cloned()
         .unwrap_or_else(|| DEFAULT_OPENAI_BASE_URL.to_owned())
 }
 

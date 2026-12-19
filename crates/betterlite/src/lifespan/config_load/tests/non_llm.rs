@@ -9,17 +9,20 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_auth::agent_registry::AgentRegistryApi as _;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
-use betterlite_server_passthrough::pass_through_credentials::{CredentialError, ProviderResolver};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_passthrough::pass_through_credentials::{
+    CredentialError, PassThroughSecrets, ProviderResolver,
+};
 use betterlite_vertex::credential_sources::sdk::{CredentialClock, SystemClock};
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
 use betterlite_vertex::token_cache::record::CredentialSnapshot as VertexCredentialSnapshot;
 use indexmap::IndexMap;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::super::error::ConfigLoadError;
 use super::super::non_llm::{NonLlmInputs, load_non_llm};
@@ -70,7 +73,10 @@ fn no_provider(_model: &str, _provider: Option<&str>) -> Option<String> {
 }
 
 fn inputs(config: &Config, process_env: BTreeMap<String, String>) -> NonLlmInputs<'_> {
-    let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(process_env);
+    let secrets = PassThroughSecrets {
+        environment: Arc::new(AsyncMutex::new(process_env)),
+        lookup: Arc::new(SecretLookup::environment_only()),
+    };
     let clock: Arc<dyn CredentialClock> = Arc::new(SystemClock);
     let executor: Arc<dyn CredentialExecutor> = Arc::new(NoCredentials);
     let resolver: ProviderResolver = Arc::new(no_provider);
@@ -80,7 +86,7 @@ fn inputs(config: &Config, process_env: BTreeMap<String, String>) -> NonLlmInput
         clock,
         executor,
         resolve_provider: resolver,
-        environment: lookup,
+        secrets,
     }
 }
 
