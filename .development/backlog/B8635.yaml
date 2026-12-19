@@ -1,13 +1,13 @@
 id: B8635
 milestone: M8 platform
 title: Container, utils and model listing wiring
-status: todo
+status: done
 depends_on: [B8610, B8611, B1100, B8598, B003, B9740, B9942]
 file: tasks/B8635-container-utils-mounts.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4227
