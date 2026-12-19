@@ -651,3 +651,36 @@ async fn dashboard_static_rewrite_once() {
         "/first/app"
     );
 }
+
+#[tokio::test]
+async fn dashboard_static_encoded_slash() {
+    let directory = ready();
+    let route = directory.path().join("connect");
+    fs::create_dir(&route).unwrap();
+    fs::write(route.join("index.html"), "connect").unwrap();
+    let response = fetch(dashboard(&directory, ""), "/ui/connect%2F").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!response.headers().contains_key(header::LOCATION));
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(
+        to_bytes(response.into_body(), 100).await.unwrap(),
+        "connect"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dashboard_static_symlink_loop() {
+    use std::os::unix::fs::symlink;
+    let directory = ready();
+    symlink("cycle", directory.path().join("_next/cycle")).unwrap();
+    let response = fetch(dashboard(&directory, ""), "/_next/cycle").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        to_bytes(response.into_body(), 100).await.unwrap(),
+        r#"{"detail":"Not Found"}"#
+    );
+}

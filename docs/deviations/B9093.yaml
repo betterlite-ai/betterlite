@@ -12,4 +12,7 @@ deviations:
   - what: File ETags encode modification time and size directly. ServeDir handles single byte ranges and returns 416 for unsupported multiple ranges.
     why: The tag is an opaque cache validator. The gateway uses the existing streaming service and does not implement multipart framing.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2359-L2371
+  - what: Static lookup failures such as symlink loops and device I/O errors return a JSON 404. Permission denial still returns 401.
+    why: A path that cannot be resolved to a readable asset should not trigger an unhandled server error or disclose filesystem details.
+    link: https://github.com/Kludex/starlette/blob/1.9.0/starlette/staticfiles.py#L160-L179
 kept_bugs: []

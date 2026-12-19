@@ -14,3 +14,5 @@ steps:
     compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}
   - request: {method: GET, path: '/ui/onboarding/', headers: {Host: dashboard.test}, body: null}
     compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/ui/connect%2F', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}

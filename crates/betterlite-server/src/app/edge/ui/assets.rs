@@ -157,11 +157,12 @@ async fn serve(State(mount): State<Mount>, request: Request) -> Response {
         return files::detail(StatusCode::NOT_FOUND);
     };
     let html = mount.prefix == UI;
+    let directory_url = relative.is_empty() || relative.ends_with('/');
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || lookup(&mount.folder, html, &relative));
     match tasks.join_next().await {
         Some(Ok(Ok(file))) => {
-            if file.index && !path.ends_with('/') {
+            if file.index && !directory_url {
                 return redirect(&request, &mount.scalar);
             }
             files::stream(request, file).await
