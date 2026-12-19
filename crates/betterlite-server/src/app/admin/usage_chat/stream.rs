@@ -7,10 +7,10 @@ use betterlite_core::operation::chat::{
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::stream::SseParser;
-use betterlite_openai::stream::event::{StreamEvent, parse_event};
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use futures_util::future::{Either, select};
 use futures_util::{FutureExt as _, Stream, StreamExt as _};
+use serde::{Deserialize, de::IgnoredAny};
 use tokio::sync::mpsc;
 
 use crate::routes::chat::streaming::ChatCalls;
@@ -113,20 +113,37 @@ async fn forward(output: &mpsc::Sender<DeltaResult>, events: Vec<Vec<u8>>) {
         if data.is_empty() || data == b"[DONE]" {
             continue;
         }
-        let delta = match parse_event(data, "", false) {
-            Ok(Some(StreamEvent::Chunk(chunk))) => chunk
+        let delta = match serde_json::from_slice::<AnswerChunk>(data) {
+            Ok(AnswerChunk { error: Some(_), .. }) => Some(Err(CompletionError::Unexpected)),
+            Ok(chunk) => chunk
                 .choices
                 .into_iter()
                 .next()
                 .and_then(|choice| choice.delta.content)
                 .filter(|text| !text.is_empty())
                 .map(Ok),
-            Ok(None) => None,
-            Ok(Some(StreamEvent::Error(_))) => Some(Err(CompletionError::Unexpected)),
             Err(source) => Some(Err(CompletionError::from(source))),
         };
         if let Some(item) = delta {
             let _sent = output.send(item).await;
         }
     }
+}
+
+// Providers can extend deltas with metadata. Usage chat reads only the first choice's text.
+#[derive(Deserialize)]
+struct AnswerChunk {
+    error: Option<IgnoredAny>,
+    #[serde(default)]
+    choices: Vec<Choice>,
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    delta: Delta,
+}
+
+#[derive(Deserialize)]
+struct Delta {
+    content: Option<String>,
 }

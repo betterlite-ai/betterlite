@@ -275,6 +275,7 @@ const DELTAS: &str = concat!(
     "data: {\"id\":\"a\",\"created\":1,\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"}}]}\n\n",
     "data: {\"id\":\"a\",\"created\":1,\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n",
     "data: {\"id\":\"a\",\"created\":1,\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"first\"}},{\"index\":1,\"delta\":{\"content\":\"ignored\"}}]}\n\n",
+    "data: {\"id\":\"a\",\"created\":1,\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"provider_specific_fields\":{\"trace\":\"private\"},\"content\":\" from Vertex\"}}]}\n\n",
     "data: {\"id\":\"a\",\"created\":1,\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" second\"},\"finish_reason\":\"stop\"}]}\n\n",
     "data: [DONE]\n\n",
 );
@@ -296,7 +297,7 @@ async fn usage_parts_final_stream() {
     };
     let stream = Box::pin(parts.model.stream(&request)).await.unwrap();
     let chunks = stream.try_collect::<Vec<_>>().await.unwrap();
-    assert_eq!(chunks, ["first", " second"]);
+    assert_eq!(chunks, ["first", " from Vertex", " second"]);
     let fields = provider_fields(&upstream.finish().unwrap());
     assert_eq!(fields["stream"], Json::Bool(true));
     assert!(!fields.contains_key("tools"));
@@ -407,14 +408,15 @@ async fn usage_parts_yields_before_eof() {
     tasks.shutdown().await;
 }
 
+#[rstest]
+#[case::error_only("data: {\"error\":{\"message\":\"fixture-key\"}}\n\n")]
+#[case::error_with_text(
+    "data: {\"error\":{\"message\":\"fixture-key\"},\"choices\":[{\"delta\":{\"content\":\"discard\"}}]}\n\n"
+)]
 #[tokio::test]
-async fn usage_parts_stream_failure() {
+async fn usage_parts_stream_failure(#[case] event: &str) {
     let upstream = serve(
-        reply(
-            "200 OK",
-            &[("content-type", "text/event-stream")],
-            "data: {\"error\":{\"message\":\"fixture-key\"}}\n\n",
-        ),
+        reply("200 OK", &[("content-type", "text/event-stream")], event),
         Duration::ZERO,
     )
     .unwrap();

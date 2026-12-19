@@ -4,7 +4,6 @@ use std::sync::Arc;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::chat::deployment::DeploymentError;
 use betterlite_openai::stream::SseError;
-use betterlite_openai::stream::chunk::ChunkError;
 use betterlite_redact::error::RedactionError;
 use betterlite_sdk::call_wrapper::error::CallError;
 use futures_util::Stream;
@@ -49,8 +48,6 @@ pub(super) enum CompletionError {
     Json(#[from] serde_json::Error),
     #[error("invalid provider stream")]
     Event(#[from] SseError),
-    #[error("invalid provider chunk")]
-    Chunk(#[from] ChunkError),
     #[error("the model returned an unexpected completion")]
     Unexpected,
 }
