@@ -11,6 +11,7 @@ use crate::autorouter_turn_sql::transaction::AutoRouterTurnTransaction;
 use crate::baseline::flush::queue::BaselineQueue;
 use crate::key_user_writes::hash::hash_token;
 use crate::redis_spend::log_row::SpendLogValue;
+use crate::request_usage::fixtures::{turn_metadata, turn_payload};
 use crate::request_usage::queues::UsageQueue;
 use crate::request_usage::{AutorouterQueues, TurnEnvironment};
 use crate::spend_log_storage::batch_claim::{BatchChargeRow, SpendLogAttachment};
@@ -24,7 +25,6 @@ use crate::spend_writer::support::{
 };
 use crate::spend_writer::{DbSpendUpdateWriter, SpendWriterOperation, SpendWriterQueues};
 use crate::tool_discovery::ToolDiscoveryQueue;
-use crate::{turn_metadata_fixture, turn_payload_fixture};
 
 use super::{PayloadFuture, SpendPayloadSource, SpendUpdateRequest};
 
@@ -439,7 +439,7 @@ async fn update_database_enqueues_the_auto_router_turn() {
     };
     let mut request = sample_request();
     request.turn_environment = Some(&environment);
-    let payload = OwnedPayload(turn_payload_fixture!(&turn_metadata_fixture!(None)));
+    let payload = OwnedPayload(turn_payload(&turn_metadata(None)));
     assert!(
         harness
             .writer_with_turns(claim_settings(Some(false)))
@@ -466,7 +466,7 @@ async fn turn_count_without_logs(disable_spend_logs: Option<bool>) -> (usize, us
     };
     let mut request = sample_request();
     request.turn_environment = Some(&environment);
-    let payload = OwnedPayload(turn_payload_fixture!(&turn_metadata_fixture!(None)));
+    let payload = OwnedPayload(turn_payload(&turn_metadata(None)));
     assert!(
         harness
             .writer_with_turns(claim_settings(disable_spend_logs))
@@ -496,7 +496,7 @@ async fn update_database_skips_the_auto_router_turn_without_a_decision() {
     };
     let mut request = sample_request();
     request.turn_environment = Some(&environment);
-    let payload = OwnedPayload(turn_payload_fixture!("{}"));
+    let payload = OwnedPayload(turn_payload("{}"));
     assert!(
         harness
             .writer_with_turns(claim_settings(Some(false)))
