@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Literal, Protocol, TypeAlias, TypedDict
 
@@ -74,7 +74,7 @@ class Callbacks(Protocol):
 
 
 @contextmanager
-def registered(manager: Callbacks, names: list[str]) -> Iterator[None]:
+def registered(manager: Callbacks, names: list[str]) -> Generator[None]:
     guards = [
         HeadroomGuardrail(api_base="https://example.invalid", guardrail_name=name)
         for name in names
