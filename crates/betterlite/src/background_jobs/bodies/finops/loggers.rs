@@ -17,9 +17,10 @@ use betterlite_server_spend::finops::focus::export_schedule::{
 use betterlite_server_spend::finops::mavvrik::export::MavvrikEngineFactory;
 use betterlite_server_spend::finops::mavvrik::schedule::init_mavvrik_background_job;
 use betterlite_server_spend::finops::vantage::export::{VantageExportLogger, VantageLogger};
+use betterlite_server_spend::finops::vantage::export_schedule::init_vantage_background_job;
 use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
 use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
-use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
+use betterlite_server_spend::finops::vantage_settings::{VANTAGE_CALLBACK, is_vantage_setup};
 
 use super::super::super::ports::ExportJob;
 use super::super::trigger::{interval_trigger, schedule_trigger};
