@@ -165,10 +165,10 @@ fn cache_value(value: &Json) -> CacheValue {
     match value {
         Json::Null => CacheValue::Null,
         Json::Bool(flag) => CacheValue::Boolean(*flag),
-        Json::Number(number) => match number.as_i64() {
-            Some(integer) => CacheValue::Integer(integer),
-            None => number.as_f64().map_or(CacheValue::Null, CacheValue::Float),
-        },
+        Json::Number(number) => number.as_i64().map_or_else(
+            || number.as_f64().map_or(CacheValue::Null, CacheValue::Float),
+            |integer| CacheValue::Integer(integer),
+        ),
         Json::Text(text) => CacheValue::Text(text.clone()),
         Json::List(items) => CacheValue::Array(items.iter().map(cache_value).collect()),
         Json::Object(fields) => CacheValue::Object(
