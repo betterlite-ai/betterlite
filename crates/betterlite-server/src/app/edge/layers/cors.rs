@@ -5,7 +5,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_server_ops::app_setup::cors::{LITELLM_UI_ALLOW_HEADERS, cors_config, cors_layer};
-use tower::{Layer as _, ServiceExt as _};
+use tower::{Layer as _, Service as _, ServiceExt as _};
 use tower_http::cors::CorsLayer;
 
 const PRIVATE_NETWORK: &str = "access-control-request-private-network";
@@ -38,22 +38,22 @@ pub(crate) async fn apply(
             .cloned()
     {
         let private = request.headers().contains_key(PRIVATE_NETWORK);
-        let Ok(answer) = layer.layer(next).oneshot(request).await;
+        let preflight_response = layer.layer(next).call(request);
+        let Ok(answer) = preflight_response.await;
         return preflight(answer.into_parts().0.headers, &method, private);
     }
     // Tower treats every OPTIONS as preflight. Restore the actual method before routing.
-    let mut response = if request.method() == Method::OPTIONS {
+    let serving = if request.method() == Method::OPTIONS {
         *request.method_mut() = Method::GET;
         let restored = next.map_request(|mut original: Request| {
             *original.method_mut() = Method::OPTIONS;
             original
         });
-        let Ok(answer) = layer.layer(restored).oneshot(request).await;
-        answer
+        layer.layer(restored).call(request)
     } else {
-        let Ok(answer) = layer.layer(next).oneshot(request).await;
-        answer
+        layer.layer(next).call(request)
     };
+    let Ok(mut response) = serving.await;
     let headers = response.headers_mut();
     vary_origin(headers);
     if let Ok(exposed) = HeaderValue::from_str(&LITELLM_UI_ALLOW_HEADERS.join(", ")) {

@@ -453,11 +453,11 @@ async fn fail_route() -> StatusCode {
 
 #[tokio::test]
 async fn layers_vary() {
-    let routes = Router::new().route(
+    let inner = Router::new().route(
         "/",
         get(|| async { ([(header::VARY, "Accept-Encoding")], "hello") }),
     );
-    let router = wrap(routes, &state_for(&empty_config()));
+    let router = wrap(inner, &state_for(&empty_config()));
     let response = send(&router, Request::get("/").header(header::ORIGIN, CLIENT)).await;
     assert_eq!(
         response.headers().get(header::VARY).unwrap(),

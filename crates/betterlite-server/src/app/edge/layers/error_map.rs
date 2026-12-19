@@ -11,9 +11,10 @@ use betterlite_error::proxy_exception::ProxyException;
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_logging::otel::v2_callback::live_span::LiveSpan;
 use betterlite_models::decisions::Json as Detail;
+use futures_util::FutureExt as _;
 use http_body::Body as _;
 use serde::Serialize;
-use tower::{Layer as _, ServiceExt as _};
+use tower::{Layer as _, Service as _};
 use tower_http::catch_panic::CatchPanicLayer;
 
 use crate::admin_settings_views::denial::ModelAccessError;
@@ -96,11 +97,11 @@ impl Details {
     }
 }
 
-pub(crate) async fn catch(
+pub(crate) fn catch(
     State((state, otel_v2)): State<(Arc<ServerState>, bool)>,
     mut request: Request,
     next: Next,
-) -> Response {
+) -> impl Future<Output = Response> + Send {
     let details = Arc::new(Details {
         state,
         otel_v2,
@@ -112,8 +113,10 @@ pub(crate) async fn catch(
     });
     request.extensions_mut().insert(Arc::clone(&details));
     let layer = CatchPanicLayer::custom(move |panic| details.panic_response(Err(panic)));
-    let Ok(response) = layer.layer(next).oneshot(request).await;
-    response.into_response()
+    layer.layer(next).call(request).map(|result| {
+        let Ok(response) = result;
+        response.into_response()
+    })
 }
 
 #[derive(Clone, Copy)]

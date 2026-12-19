@@ -12,7 +12,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use betterlite_server_base::middleware::budget_release::BudgetReleaseLayer;
 use tokio_util::task::TaskTracker;
-use tower::{Layer as _, ServiceExt as _};
+use tower::{Layer as _, Service as _};
 
 use crate::state::ServerState;
 
@@ -30,6 +30,8 @@ pub(super) async fn release(
         releaser: state.shared.budget.releaser(),
         tasks: tasks.clone(),
     };
-    let Ok(response) = layer.layer(next).oneshot(request).await;
+    // Axum has already polled Next for readiness. Only retain the response future.
+    let serving = layer.layer(next).call(request);
+    let Ok(response) = serving.await;
     response
 }

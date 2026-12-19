@@ -13,7 +13,7 @@ use crate::auth::failures::stage_failure_response;
 use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
 
-const MAX_AUTH_ERROR_BYTES: usize = 65_536;
+const MAX_AUTH_ERROR_BYTES: usize = 0x0001_0000;
 
 pub(crate) struct VirtualKey(pub(crate) Arc<ServerState>);
 
