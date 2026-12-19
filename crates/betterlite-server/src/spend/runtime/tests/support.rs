@@ -36,7 +36,7 @@ use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use crate::spend::runtime::parts::{SpendRuntimeParts, SpendUsageQueues};
+use crate::spend::runtime::parts::SpendRuntimeParts;
 use crate::spend::runtime::pricing::{PriceFuture, PricingView, SpendPricingSource};
 
 // A pricing source over no public rates: identities resolve and every daily row prices at zero.
@@ -115,7 +115,6 @@ pub(super) fn parts_with(pricing: Arc<dyn SpendPricingSource>) -> SpendRuntimePa
         failures: Arc::new(NoSpendWriterFailureSink),
         queue_events: Arc::new(NoSpendQueueEventSink),
         redis_events: Arc::new(NoRedisBufferEventSink),
-        usage: SpendUsageQueues::default(),
     }
 }
 
