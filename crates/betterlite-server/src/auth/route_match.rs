@@ -52,7 +52,6 @@ const CUSTOMER_WRITE_ROUTES: [&str; 10] = [
 ];
 // B1709's callback-ingest path: the route and this gate must admit exactly the same string
 pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
-
 const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
     "/models/{model_id}",
     "/v1/models/{model_id}",
@@ -90,8 +89,8 @@ const TAG_ROUTE_PATHS: [&str; 4] = ["/tag/new", "/tag/info", "/tag/update", "/ta
 // The tool path converter keeps a slash, so an empty tool name reads /v1/tool//overrides.
 const TOOL_ROUTE_PATTERNS: [&str; 1] = ["/v1/tool/{tool_name:path}"];
 
-// B1642's discovery routes answer before the SCIM resource routers carry a route of their own
-const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
+// B1642's discovery routes and B1641's directory reads; the other SCIM methods share the resource paths
+const SCIM_ROUTES: [&str; 11] = [
     "/scim/v2",
     "/scim/v2/",
     "/scim/v2/ResourceTypes",
@@ -99,10 +98,6 @@ const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
     "/scim/v2/Schemas",
     "/scim/v2/Schemas/{schema_id:path}",
     "/scim/v2/ServiceProviderConfig",
-];
-
-// B1641's directory reads; the other SCIM methods share these two resource paths
-const SCIM_DIRECTORY_ROUTES: [&str; 4] = [
     "/scim/v2/Users",
     "/scim/v2/Users/{user_id}",
     "/scim/v2/Groups",
@@ -170,8 +165,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || BUDGET_ROUTES.contains(&route)
         || TAG_ROUTE_PATHS.contains(&route)
         || check_route_access(route, &TOOL_ROUTE_PATTERNS)
-        || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
-        || check_route_access(route, &SCIM_DIRECTORY_ROUTES)
+        || check_route_access(route, &SCIM_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == DEBUG_REPORT_PATH
