@@ -14,7 +14,7 @@ use crate::daily_activity_routes::{self, DailyActivityRouteState};
 use crate::daily_activity_scopes::resolvers::Entity;
 
 // the order of LiteLLM's loop over the six resolvers, which is the order FastAPI lists their paths in /openapi.json
-pub const ENTITIES: [Entity; 6] = [
+const ENTITIES: [Entity; 6] = [
     Entity::User,
     Entity::Team,
     Entity::Tag,
