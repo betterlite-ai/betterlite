@@ -7,8 +7,10 @@ use betterlite_core::cost::call_price::policy::{
 };
 use betterlite_core::routes::CallType;
 use betterlite_models::cost_usage::CostUsage;
+use betterlite_models::price_lookup::PriceRecord;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_models::usage_sum::Usage;
+use betterlite_openai::api::rerank_contracts::records::RerankBilledUnits;
 
 use super::ProviderPricing;
 
@@ -82,6 +84,23 @@ fn uninstalled_search_and_vector_formulas_are_typed_unavailable_adapters() {
     let rerank_cost = pricing.rerank_cost(&rerank).unwrap();
     assert_eq!(rerank_cost.prompt_cost, rust_decimal::Decimal::ZERO);
     assert_eq!(rerank_cost.completion_cost, rust_decimal::Decimal::ZERO);
+
+    let rerank_units: RerankBilledUnits = serde_json::from_str(r#"{"search_units":2}"#).unwrap();
+    let rerank_info: PriceRecord =
+        serde_json::from_str(r#"{"input_cost_per_query":0.002}"#).unwrap();
+    let priced_rerank = RerankPriceRequest {
+        provider: "cohere",
+        model: "rerank-v3",
+        billed_units: Some(&rerank_units),
+        model_info: Some(&rerank_info),
+    };
+    assert_eq!(
+        pricing
+            .rerank_cost(&priced_rerank)
+            .expect("installed rerank pricing is available")
+            .prompt_cost,
+        rust_decimal::Decimal::new(4, 3)
+    );
     assert_eq!(
         unavailable(pricing.vector_store_cost(&vector).unwrap_err()),
         "openai"
