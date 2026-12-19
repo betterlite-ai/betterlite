@@ -612,6 +612,29 @@ fn store_tool_calls_skips_empty_provider_fields() {
 }
 
 #[test]
+fn store_tool_calls_skips_an_empty_call_provider_map_for_the_function_map() {
+    let cache = cache(&[]);
+    let mut call = write("call_1", "lookup", Json::Null);
+    call.value.provider_specific_fields = Some(ProviderFields::Mapping(IndexMap::new()));
+    call.value.function.provider_specific_fields =
+        Some(ProviderFields::Mapping(IndexMap::from([(
+            "thought_signature".to_owned(),
+            Json::Text("sig".to_owned()),
+        )])));
+    store_tool_calls(&cache, vec![call]);
+    assert_eq!(
+        cache.get("call_1"),
+        Some(
+            serde_json::from_str::<CacheValue>(
+                r#"{"id":"call_1","type":"function","function":{"name":"lookup","arguments":""},
+                    "provider_specific_fields":{"thought_signature":"sig"}}"#
+            )
+            .unwrap()
+        )
+    );
+}
+
+#[test]
 fn store_tool_calls_repeated_id_keeps_the_last_call() {
     let cache = cache(&[]);
     store_tool_calls(

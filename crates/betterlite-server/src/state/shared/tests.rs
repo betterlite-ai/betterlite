@@ -21,8 +21,10 @@ use tokio::time::{Instant, timeout};
 use tower::ServiceExt as _;
 
 use super::Shared;
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::guarded;
 use crate::server::chat_setup::chat_executor;
+use crate::server::parallel_limiter::port_inputs;
 use crate::server::shared_state::shared_from_process;
 use crate::state::ServerState;
 use crate::state::logging_wiring;
@@ -197,6 +199,21 @@ async fn shared_logging_slot_builds_wiring_over_the_shared_assembler() {
     let stored = logging_wiring::Slot::wiring(&state).unwrap();
     assert!(Arc::ptr_eq(&wiring, &stored));
     wiring.pipeline.stop().await;
+}
+
+#[tokio::test]
+async fn parallel_limiter_inputs_share_the_tool_calls_cache() {
+    let config = config_for("");
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let shared = shared_from_process(&config, &chat, Arc::new(PythonHooks::new(None))).unwrap();
+    let executor = Arc::new(chat);
+    let state = Arc::new(ServerState::new(&config, Arc::clone(&executor), shared));
+    let calls = ChatCalls::new(&config, executor, &state).unwrap();
+    let inputs = port_inputs(&state, &calls.counter).unwrap();
+    assert!(Arc::ptr_eq(
+        &inputs.responses_cache,
+        &state.shared.tool_calls
+    ));
 }
 
 #[tokio::test]
