@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::loader::startup::process_environment;
@@ -15,6 +16,7 @@ pub trait PtuAttribution: Send + Sync {
 // The flag reads os.environ on every call, with the config's environment_variables section laid over it as startup exports that section into os.environ.
 pub struct EnvironmentAttribution {
     pub configured: BTreeMap<String, Option<SecretString>>,
+    pub secrets: Arc<SecretLookup>,
 }
 
 #[async_trait]
@@ -27,7 +29,6 @@ impl PtuAttribution for EnvironmentAttribution {
                 .map_or_else(String::new, |secret| secret.expose_secret().to_owned());
             environment.insert(name.clone(), text);
         }
-        let lookup = SecretLookup::environment_only();
-        load_ptu_cost_flag(&lookup, &environment)
+        load_ptu_cost_flag(&self.secrets, &environment)
     }
 }

@@ -32,7 +32,7 @@ pub(crate) struct RouteState {
 impl RouteState {
     pub(crate) fn from_state(state: &Arc<ServerState>) -> Self {
         let settings = &state.config.sections.model_management;
-        let router = build_router(&state.config, prepare_management);
+        let router = build_router(&state.config, prepare_management, &state.shared.secrets);
         let internal_to_public = router
             .as_deref()
             .map(internal_to_public_names)

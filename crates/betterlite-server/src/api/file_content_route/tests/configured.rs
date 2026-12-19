@@ -11,6 +11,7 @@ use betterlite_core::api::file_routing_ids::RoutingIdType;
 use betterlite_core::api::file_routing_ids::routing::encode_file_id_with_model;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -75,7 +76,7 @@ fn configured_request(
     }
     .load(source)
     .unwrap();
-    let parts = RouterParts::from_config(&config, false);
+    let parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
     let original = &parts.entries[0];
     let model = match reference {
         ModelReference::Name => original.model_name.clone(),

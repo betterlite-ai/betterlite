@@ -624,3 +624,10 @@ fn decryption_shares_the_request_tracker() {
     tracker.close();
     assert!(decryption.tasks.is_closed());
 }
+
+#[test]
+fn world_reads_the_shared_secret_lookup() {
+    let state = state_of(CONFIG);
+    let world = World::new(&state);
+    assert!(Arc::ptr_eq(&world.secrets, &state.shared.secrets));
+}

@@ -22,7 +22,6 @@ use crate::db_row_decrypt::warnings::Warnings;
 use crate::model_team_scope::lookup::Decryption;
 use crate::model_team_scope::postgres::PostgresScopeReads;
 use crate::routes::model_info_shared::{build_router, lay_over};
-use crate::shared_ports::secrets::production_secret_lookup;
 use crate::state::ServerState;
 
 use super::overlay::PendingConfigOverlay;
@@ -42,11 +41,11 @@ pub(super) struct World {
 impl World {
     pub(super) fn new(state: &Arc<ServerState>) -> Self {
         Self {
-            router: build_router(&state.config, lay_over),
+            router: build_router(&state.config, lay_over, &state.shared.secrets),
             store: cli_writer_store(state),
             availability: Availability::default(),
             cipher: stored_cipher(state.config.general_settings.cipher.clone()),
-            secrets: Arc::new(production_secret_lookup(&state.shared.environment)),
+            secrets: Arc::clone(&state.shared.secrets),
             environment: Arc::new(state.shared.environment.clone()),
             warnings: Arc::new(Warnings::default()),
             overlay: Arc::new(PendingConfigOverlay),

@@ -22,6 +22,7 @@ use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
@@ -37,8 +38,8 @@ pub(crate) struct ConfigCatalog {
 }
 
 impl ConfigCatalog {
-    pub(crate) fn from_config(config: &Config) -> Self {
-        let mut parts = RouterParts::from_config(config, false);
+    pub(crate) fn from_config(config: &Config, secrets: &SecretLookup) -> Self {
+        let mut parts = RouterParts::from_config(config, false, secrets);
         for (index, entry) in parts.entries.iter_mut().enumerate() {
             if !entry.model_info.contains_key("id") {
                 let id = generate_model_id(&entry.model_name, &entry.litellm_params);

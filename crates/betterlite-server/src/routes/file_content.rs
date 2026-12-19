@@ -15,7 +15,10 @@ pub(crate) fn state(
     state: &Arc<ServerState>,
 ) -> Arc<FileContentState<ConfigCatalog, ContentGrants<'static, ConfigCatalog>>> {
     let content = FileContentState {
-        catalog: Some(Arc::new(ConfigCatalog::from_config(&state.config))),
+        catalog: Some(Arc::new(ConfigCatalog::from_config(
+            &state.config,
+            &state.shared.secrets,
+        ))),
         grants: Arc::new(ContentGrants::Configured {
             max_recurse_depth: state.auth_model_patterns.max_recurse_depth,
         }),

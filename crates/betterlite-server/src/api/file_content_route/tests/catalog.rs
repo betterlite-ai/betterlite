@@ -6,6 +6,7 @@ use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant as _};
 use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_models::decisions::Json;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use secrecy::ExposeSecret as _;
 
 use super::super::catalog::{ConfigCatalog, ContentGrants};
@@ -35,7 +36,7 @@ fn configured() -> ConfigCatalog {
     }
     .load(DEPLOYMENTS)
     .unwrap();
-    ConfigCatalog::from_config(&config)
+    ConfigCatalog::from_config(&config, &SecretLookup::environment_only())
 }
 
 #[test]
