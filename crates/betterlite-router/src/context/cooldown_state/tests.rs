@@ -1,12 +1,14 @@
 #![cfg(test)]
 
+use std::future::ready;
+
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
 use crate::cooldown_state::filter::HealthInputs;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::router_core::candidates::CandidateSet;
-use crate::router_core::services::RouteServices;
+use crate::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use crate::router_core::tests::support::{
     NoLimits, NoServices, Providers, route_context, route_request,
 };
@@ -14,30 +16,23 @@ use crate::static_eligibility::request::RequestFacts;
 
 use super::apply;
 
-struct Cooling(Vec<String>);
-
-impl RouteServices for Cooling {
-    fn cooldown_list(&self) -> Vec<String> {
-        self.0.clone()
-    }
-}
-
-struct Health(HealthInputs);
-
-impl RouteServices for Health {
-    fn health_inputs(&self) -> HealthInputs {
-        self.0.clone()
-    }
-}
-
-struct Both {
+struct CoolingServices {
     cooling: Vec<String>,
     health: HealthInputs,
 }
 
-impl RouteServices for Both {
-    fn cooldown_list(&self) -> Vec<String> {
-        self.cooling.clone()
+impl RouteServices for CoolingServices {
+    fn cooling_deployments<'read>(
+        &'read self,
+        model_ids: &'read [String],
+    ) -> CoolingDeploymentsFuture<'read> {
+        let cooling: Vec<String> = self
+            .cooling
+            .iter()
+            .filter(|id| model_ids.contains(id))
+            .cloned()
+            .collect();
+        Box::pin(ready(cooling))
     }
 
     fn health_inputs(&self) -> HealthInputs {
@@ -45,13 +40,17 @@ impl RouteServices for Both {
     }
 }
 
-fn unhealthy(ids: &[&str]) -> HealthInputs {
+fn health_routing(has_allowed_fails_policy: bool, ids: &[&str]) -> HealthInputs {
     HealthInputs {
         enabled: true,
-        has_allowed_fails_policy: false,
+        has_allowed_fails_policy,
         scoped_groups: None,
         unhealthy: ids.iter().map(|id| (*id).to_owned()).collect(),
     }
+}
+
+fn unhealthy(ids: &[&str]) -> HealthInputs {
+    health_routing(false, ids)
 }
 
 fn deployment(model_name: &str, id: &str) -> DeploymentSpec {
@@ -78,6 +77,18 @@ fn kept(result: &CandidateSet) -> Vec<String> {
         .collect()
 }
 
+async fn apply_pool(cooling: Vec<String>, health: HealthInputs) -> CandidateSet {
+    let facts = RequestFacts::default();
+    let request = route_request("gpt-4o", &facts);
+    let services = CoolingServices { cooling, health };
+    let (limits, params) = (NoLimits, Providers::Unknown);
+    let route = route_context(&request, &services, &limits, &params);
+    let set = CandidateSet {
+        deployments: vec![deployment("gpt-4o", "a"), deployment("gpt-4o", "b")],
+    };
+    apply(set, &route).await.unwrap()
+}
+
 #[tokio::test]
 async fn no_cooling_deployment_keeps_the_pool() {
     let facts = RequestFacts::default();
@@ -95,7 +106,10 @@ async fn no_cooling_deployment_keeps_the_pool() {
 async fn a_cooling_deployment_leaves_the_pool() {
     let facts = RequestFacts::default();
     let request = route_request("gpt-4o", &facts);
-    let services = Cooling(vec![String::from("a")]);
+    let services = CoolingServices {
+        cooling: vec![String::from("a")],
+        health: HealthInputs::NONE,
+    };
     let (limits, params) = (NoLimits, Providers::Unknown);
     let route = route_context(&request, &services, &limits, &params);
     let set = CandidateSet {
@@ -109,7 +123,10 @@ async fn a_cooling_deployment_leaves_the_pool() {
 async fn an_unhealthy_deployment_leaves_the_pool() {
     let facts = RequestFacts::default();
     let request = route_request("gpt-4o", &facts);
-    let services = Health(unhealthy(&["a"]));
+    let services = CoolingServices {
+        cooling: Vec::new(),
+        health: unhealthy(&["a"]),
+    };
     let (limits, params) = (NoLimits, Providers::Unknown);
     let route = route_context(&request, &services, &limits, &params);
     let set = CandidateSet {
@@ -123,7 +140,7 @@ async fn an_unhealthy_deployment_leaves_the_pool() {
 async fn the_health_filter_runs_before_the_cooldown_filter() {
     let facts = RequestFacts::default();
     let request = route_request("gpt-4o", &facts);
-    let services = Both {
+    let services = CoolingServices {
         cooling: vec![String::from("b")],
         health: unhealthy(&["a"]),
     };
@@ -142,7 +159,10 @@ async fn an_allowed_fails_policy_keeps_unhealthy_deployments() {
     let request = route_request("gpt-4o", &facts);
     let mut inputs = unhealthy(&["a"]);
     inputs.has_allowed_fails_policy = true;
-    let services = Health(inputs);
+    let services = CoolingServices {
+        cooling: Vec::new(),
+        health: inputs,
+    };
     let (limits, params) = (NoLimits, Providers::Unknown);
     let route = route_context(&request, &services, &limits, &params);
     let set = CandidateSet {
@@ -150,4 +170,54 @@ async fn an_allowed_fails_policy_keeps_unhealthy_deployments() {
     };
     let result = apply(set.clone(), &route).await.unwrap();
     assert_eq!(result, set);
+}
+
+#[tokio::test]
+async fn all_cooling_with_health_routing_and_policy_keeps_the_pre_cooldown_pool() {
+    let facts = RequestFacts::default();
+    let request = route_request("gpt-4o", &facts);
+    let services = CoolingServices {
+        cooling: vec![String::from("a"), String::from("b")],
+        health: health_routing(true, &[]),
+    };
+    let (limits, params) = (NoLimits, Providers::Unknown);
+    let route = route_context(&request, &services, &limits, &params);
+    let set = CandidateSet {
+        deployments: vec![deployment("gpt-4o", "a"), deployment("gpt-4o", "b")],
+    };
+    let result = apply(set.clone(), &route).await.unwrap();
+    assert_eq!(result, set);
+}
+
+#[tokio::test]
+async fn all_cooling_without_a_policy_empties_the_pool() {
+    let facts = RequestFacts::default();
+    let request = route_request("gpt-4o", &facts);
+    let services = CoolingServices {
+        cooling: vec![String::from("a"), String::from("b")],
+        health: health_routing(false, &[]),
+    };
+    let (limits, params) = (NoLimits, Providers::Unknown);
+    let route = route_context(&request, &services, &limits, &params);
+    let set = CandidateSet {
+        deployments: vec![deployment("gpt-4o", "a"), deployment("gpt-4o", "b")],
+    };
+    let result = apply(set, &route).await.unwrap();
+    assert!(result.deployments.is_empty());
+}
+
+#[tokio::test]
+async fn all_cooling_with_health_routing_off_empties_the_pool_even_with_a_policy() {
+    let mut health = health_routing(true, &[]);
+    health.enabled = false;
+    let cooling = vec![String::from("a"), String::from("b")];
+    let result = apply_pool(cooling, health).await;
+    assert!(result.deployments.is_empty());
+}
+
+#[tokio::test]
+async fn partial_cooling_with_health_routing_and_a_policy_keeps_the_other_deployment() {
+    let cooling = vec![String::from("a")];
+    let result = apply_pool(cooling, health_routing(true, &[])).await;
+    assert_eq!(kept(&result), vec![String::from("b")]);
 }

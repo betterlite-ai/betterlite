@@ -1,5 +1,7 @@
 use async_trait::async_trait;
 use betterlite_config::collector::TracebackPolicy;
+use betterlite_db::daily_records::projection::DailyPricing;
+use betterlite_db::request_usage::TurnEnvironment;
 use betterlite_db::spend_log_storage::batch_claim::BatchClaimTable;
 use betterlite_db::spend_queues::entity::SpendAmount;
 use betterlite_db::spend_writer::DbSpendUpdateWriter;
@@ -13,11 +15,11 @@ use thiserror::Error;
 use tokio::sync::watch;
 
 use super::fields::completion_start;
-use crate::savings::Context as SpendContext;
 use crate::spend::payload::{
     PayloadRequest, SpendCache, SpendPayloadError, SpendPayloadSettings, SpendResponse,
     get_logging_payload,
 };
+use crate::spend::runtime::pricing::{PricingView, RouteEndpoints, SpendPricingSource};
 
 pub struct FailureSpend<'spend> {
     pub request_data: &'spend JsonObject,
@@ -46,6 +48,7 @@ pub struct DatabaseFailureSpendWrite<'call, 'work, Table: BatchClaimTable + ?Siz
     pub clock: &'call dyn PayloadClock,
     pub session_uuid: &'call str,
     pub tracebacks: &'call watch::Receiver<TracebackPolicy>,
+    pub pricing: &'call dyn SpendPricingSource,
 }
 
 #[async_trait]
@@ -64,7 +67,17 @@ where
             tracebacks: self.tracebacks,
             settings: self.settings,
         };
-        let update = SpendUpdateRequest::<SpendContext<'static>> {
+        let view = PricingView(self.pricing);
+        let pricing = DailyPricing {
+            context: &view,
+            zone: self.pricing.zone(),
+            fallback_moment: Utc::now(),
+        };
+        let turns = TurnEnvironment {
+            pricing: &pricing,
+            endpoints: &RouteEndpoints,
+        };
+        let update = SpendUpdateRequest::<PricingView<'_>> {
             response_cost: Some(SpendAmount(spend.response_cost)),
             token: spend.token,
             user_id: spend.user_id,
@@ -76,7 +89,7 @@ where
             response_names: &[],
             realtime_names: &[],
             model_access_groups: &[],
-            turn_environment: None,
+            turn_environment: Some(&turns),
         };
         self.writer.update_database(&payloads, &update).await
     }

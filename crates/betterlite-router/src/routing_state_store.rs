@@ -15,11 +15,15 @@ use std::time::Duration;
 use betterlite_config::sections::routing_state_store as config;
 use betterlite_redis::cache_primitives::protocol::AsyncRedisCommands as _;
 use secrecy::SecretString;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use self::error::{Observed, StateStoreError};
 use self::redis_state::RedisState;
 use crate::redis_failure_policy;
-use crate::routing_value_store::{CompareOutcome, RouteIncrement, RouteKey, RouteValue, StoreRead};
+use crate::routing_value_store::{
+    CompareOutcome, RouteIncrement, RouteKey, RouteValue, StoreError, StoreRead,
+};
 
 pub type BreakerClock = Arc<dyn Fn() -> Duration + Send + Sync>;
 pub type StoreResult<T> = Result<Observed<T>, StateStoreError>;
@@ -90,6 +94,32 @@ impl RoutingStateStore {
         let names: Vec<String> = keys.iter().map(|key| redis_state::namespaced(state, key)).collect();
         let fallback = vec![StoreRead::Missing; keys.len()];
         let read = move || async move { redis_state::typed::read_batch(state, &names).await };
+        redis_state::run_observed(state, "async_batch_get_cache", Some(fallback), read).await
+    }
+
+    #[rustfmt::skip]
+    pub async fn set_json<T>(&self, key: &RouteKey, value: &T, ttl_seconds: Option<f64>) -> StoreResult<()>
+    where
+        T: Serialize + Sync,
+    {
+        let state = &self.redis;
+        let ttl = redis_state::typed_ttl(state, ttl_seconds)?;
+        let name = redis_state::namespaced(state, key);
+        let bytes = serde_json::to_vec(value)
+            .map_err(|source| StateStoreError::Store(StoreError::Encoding { source }))?;
+        let write = move || async move { redis_state::json::write_json(state, &name, &bytes, ttl).await };
+        redis_state::run_observed(state, "async_set_cache", None, write).await
+    }
+
+    #[rustfmt::skip]
+    pub async fn batch_get_json<T>(&self, keys: &[RouteKey]) -> StoreResult<Vec<Option<T>>>
+    where
+        T: DeserializeOwned,
+    {
+        let state = &self.redis;
+        let names: Vec<String> = keys.iter().map(|key| redis_state::namespaced(state, key)).collect();
+        let fallback: Vec<Option<T>> = keys.iter().map(|_| None).collect();
+        let read = move || async move { redis_state::json::read_json_batch(state, &names).await };
         redis_state::run_observed(state, "async_batch_get_cache", Some(fallback), read).await
     }
 

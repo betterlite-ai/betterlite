@@ -1,0 +1,20 @@
+name: prometheus-scrape-auth-missing-key
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  litellm_settings:
+    callbacks: [prometheus]
+env: {}
+upstream: []
+request:
+  method: GET
+  path: "/metrics"
+  headers:
+    accept-encoding: "identity"
+  body: null
+compare:
+  headers: [content-type, content-encoding, transfer-encoding]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

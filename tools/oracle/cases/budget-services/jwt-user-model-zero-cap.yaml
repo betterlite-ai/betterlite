@@ -1,0 +1,65 @@
+# A verified JWT whose sub is a user with a zero model cap is refused for that model through the JWT path.
+name: budget-services-jwt-user-model-zero-cap
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+    enable_jwt_auth: true
+    litellm_jwtauth:
+      user_id_jwt_field: sub
+  model_list:
+    - model_name: budget-capped-model
+      litellm_params:
+        model: openai/budget-capped-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+    - model_name: budget-uncapped-model
+      litellm_params:
+        model: openai/budget-uncapped-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env:
+  JWT_AUDIENCE: "litellm-proxy"
+  JWT_PUBLIC_KEY_URL: "{{upstream}}/jwks"
+database:
+  seed:
+    users: [{user_id: user-1}]
+upstream:
+  # the provider publishes the key the token was signed with; the budget refusal lands before any completion
+  - status: 200
+    headers: {content-type: application/json}
+    body: {"keys": [{"kty":"RSA","kid":"rsa-key","n":"qBV4uuD4ho4EljGE_P0Mkeu4ez_KwlFScpDLtRQDxOg8Xmq-QcuML77h593QZ-K_rbWxHqD_VVHUQLKTiLuIJNeUS6QXqpbbkvwhJpNNyUFBr0d46RnnU6kQF5wH4KIfWYs2ns97lceqOLc40a8eppoap6k1aXr2l_b2NuJvKPB7qmeAbGu9qvLKzOIhqUGCjcVZFr75IXrVDrX8VXkN3LIBgtdFIbz89AGfh8hV4iNbGmCGWJxadJENmbNCmqNt0GS1zJsl9fK7ivXVnZbT8psHOxnmipU_DjXvxhIoBSZH9b1F0mrBdejxM3rP8BZPPpcZPC_sKzMyNwxTeRJQhw","e":"AQAB"}]}
+steps:
+  # the master key sets the user's cap; the JWT request then resolves that user row
+  - request:
+      method: POST
+      path: /user/update
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: user-1, model_max_budget: {budget-capped-model: {max_budget: 0, budget_duration: 1d}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /data/created_at
+          why: each server stamps the row with its own clock
+        - pointer: /data/updated_at
+          why: each server stamps the row with its own clock
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS1rZXkiLCJ0eXAiOiJKV1QifQ.eyJzdWIiOiJ1c2VyLTEiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTYwMDAwMDAwMCwibmJmIjoxNjAwMDAwMDAwLCJhdWQiOiJsaXRlbGxtLXByb3h5In0.lmtuoI42BHAJO7eRUfyQuRDrqtqFJFvh7El5zvxfuAmysIPQOgKKwU029eH27EJxdk_-EZbcT8u-HzBaJODYSA_4YtzFcmK32xZSoGNDfXykWXAxEg_5EdGZ6f22mUnR3ANFa2-mx4RbOa0pdYXv6QVhqUL1nlDesO5NABl18M2b3xrhDF93Qi0-ebKzNg7FBbTF6wTox6Q8xUuw4jbZjxFEYe6523OPMDfBd4qRn0tEmDjzmFncEz08CkJY7gtGI30mBBt_Y_XtROy0ix9ayJOvRnH_9CTR_sgHb0EkIQGtIONz9egztReqqSxt2TrI_G8ymZpKpENjf3pC_h0Mfw
+      body:
+        model: budget-capped-model
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message

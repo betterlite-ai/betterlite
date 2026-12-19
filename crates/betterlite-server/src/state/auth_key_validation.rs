@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_key_budgets::money::Money;
+use betterlite_auth::auth_key_validation::ports::EndUserModelBudgetLimiter;
 use betterlite_auth::auth_user_lookup::cache::{UserCache, UserCacheError};
 use betterlite_auth::auth_user_lookup::cadence::{Cadence, WallClock};
 use betterlite_auth::auth_user_lookup::lookup::UserLookup;
@@ -41,6 +42,7 @@ pub struct Slot {
     pub(crate) db_cache_expiry: i64,
     defaults: Option<DefaultUserParams>,
     pub(crate) users: Mutex<Installed>,
+    pub(crate) end_user_limiter: Arc<dyn EndUserModelBudgetLimiter>,
 }
 
 pub(crate) enum Installed {
@@ -76,6 +78,7 @@ impl Slot {
                 .default_internal_user_params
                 .clone(),
             users: Mutex::new(Installed::Unbuilt),
+            end_user_limiter: shared.budget.end_user_limiter(),
         }
     }
 

@@ -1,0 +1,109 @@
+id: B10539
+title: The proxy boots without a database while budget reservation is on, as LiteLLM does
+description: >-
+  Fix a startup bug on main since B8610 wired BudgetServices into the boot. With no database and the default
+  config (general_settings.disable_budget_reservation unset, so reservation is on), settlement_ports in
+  crates/betterlite-server/src/budget_services.rs returns BudgetServicesError::MissingSettlementBackend and run stops
+  before it binds. LiteLLM boots the same config: reserve_budget_for_request builds its counters from the key, team,
+  user and end-user rows, and with no database the master key carries no budget, so it finds no counter and returns
+  None (proxy/spend_tracking/budget_reservation.py L248-L290). The most common LiteLLM setup, a config with a
+  model_list and no database, cannot switch to betterlite today, and 27 oracle cases carry
+  disable_budget_reservation: true only to boot.
+
+
+  With no settlement backend, settlement_ports builds the NoSettlement ports whether reservation is on or off, and
+  when reservation is on it logs one tracing::warn! at startup: "budget reservation is on but no database is
+  configured, so no request reserves budget". BudgetServicesError::MissingSettlementBackend and its message go. The
+  tests that asserted the failure assert the boot instead: budget_services/production/tests.rs
+  production_budget_without_database_and_reservations_enabled_fails becomes a test that the build succeeds with
+  NoSettlement ports, and budget_services/tests.rs reservations_enabled_need_a_settlement_backend becomes a test that
+  a reservation-on build with no backend settles nothing and builds. The two server/inputs/tests.rs tests that use the
+  budget failure to stop run before it binds keep their intent with the other BudgetServicesError variant, Cache.
+  Remove the disable_budget_reservation: true lines from the 27 oracle cases in scope, so they boot with the default
+  config on both proxies; tools/oracle/cases/auth/budget-admission-handoff/reservation-disabled.yaml keeps its line,
+  since it tests the flag.
+scope:
+  paths:
+    - crates/betterlite-server/src/budget_services.rs
+    - crates/betterlite-server/src/budget_services/error.rs
+    - crates/betterlite-server/src/budget_services/tests.rs
+    - crates/betterlite-server/src/budget_services/production/tests.rs
+    - crates/betterlite-server/src/server/inputs/tests.rs
+    - tools/oracle/cases/chat/openai-stream-tools.yaml
+    - tools/oracle/cases/chat/openai-stream-usage.yaml
+    - tools/oracle/cases/chat/openai-stream.yaml
+    - tools/oracle/cases/chat/stream-generator/include-fallback-errors-dropped.yaml
+    - tools/oracle/cases/chat/stream-generator/null-fields-dropped.yaml
+    - tools/oracle/cases/chat/stream-generator/restamp-client-model.yaml
+    - tools/oracle/cases/chat/stream-upstream-500.yaml
+    - tools/oracle/cases/daily-activity-router/agent-export-no-credentials.yaml
+    - tools/oracle/cases/daily-activity-router/organization-model-top-keys-no-credentials.yaml
+    - tools/oracle/cases/daily-activity-router/tag-key-page-no-credentials.yaml
+    - tools/oracle/cases/daily-activity-router/tag-search-no-credentials.yaml
+    - tools/oracle/cases/guardrails/proxy-stream-wrapper/second-guardrail-blocks.yaml
+    - tools/oracle/cases/guardrails/proxy-stream-wrapper/two-guardrails-clean.yaml
+    - tools/oracle/cases/guardrails/unified-stream-hook/clean-stream-sampled.yaml
+    - tools/oracle/cases/guardrails/unified-stream-hook/end-of-stream-block.yaml
+    - tools/oracle/cases/guardrails/unified-stream-hook/end-of-stream-pending-release.yaml
+    - tools/oracle/cases/guardrails/unified-stream-hook/mid-stream-block.yaml
+    - tools/oracle/cases/management/daily-activity-aggregate/aggregated-no-credentials.yaml
+    - tools/oracle/cases/management/daily-activity-aggregate/aggregated-no-database.yaml
+    - tools/oracle/cases/management/daily-activity-aggregate/search-no-credentials.yaml
+    - tools/oracle/cases/management/daily-activity-aggregate/search-no-database-with-bad-limit.yaml
+    - tools/oracle/cases/management/daily-activity-aggregate/search-no-database.yaml
+    - tools/oracle/cases/management/daily-activity-keys/key-page-no-credentials.yaml
+    - tools/oracle/cases/management/daily-activity-keys/key-page-no-database.yaml
+    - tools/oracle/cases/utils/wiring/supported-params.yaml
+    - tools/oracle/cases/utils/wiring/token-counter.yaml
+    - tools/oracle/cases/utils/wiring/transform-request.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/budget_reservation.py#L248-L290
+    why: reserve_budget_for_request returns None when no key, team, user or end-user budget gives it a counter, so a proxy with no database reserves nothing and still serves.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3170-L3180
+    why: The reservation runs unless disable_budget_reservation is true; nothing in the startup path asks for a database first.
+dod:
+  - text: >-
+      With no database and reservation on, BudgetServices builds the NoSettlement ports and logs the one warning, and
+      MissingSettlementBackend is gone; the budget services tests prove the build.
+    proof: [budget-tests, variant-gone]
+  - text: >-
+      The server inputs tests still prove that a failing budget build stops run before it binds and with a listener
+      before it accepts, through the Cache variant.
+    proof: [server-tests]
+  - text: >-
+      No oracle case except budget-admission-handoff/reservation-disabled.yaml sets disable_budget_reservation: true,
+      and the chat stream cases boot with the default config on both proxies.
+    proof: [workarounds-gone]
+checks:
+  mutants_tests: 'test(/^budget_services::/) | test(/^server::inputs::/)'
+  optional: [mutants]
+  commands:
+    - id: budget-tests
+      why: the no-database build fails, or a reservation-on build without a backend charges or errors
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^budget_services::/)'
+    - id: server-tests
+      why: a failing budget build no longer stops run before it binds
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::inputs::tests::/)'
+    - id: variant-gone
+      why: the startup still refuses a database-less config with reservation on
+      run: "! grep -rq 'MissingSettlementBackend' crates/betterlite-server/src"
+    - id: workarounds-gone
+      why: an oracle case still disables reservation only to boot without a database
+      run: test -z "$(grep -rl 'disable_budget_reservation. true' tools/oracle/cases | grep -v 'budget-admission-handoff/reservation-disabled.yaml')"
+oracle_cases:
+  - tools/oracle/cases/chat/openai-stream.yaml
+  - tools/oracle/cases/chat/openai-stream-usage.yaml
+  - tools/oracle/cases/chat/openai-stream-tools.yaml
+  - tools/oracle/cases/chat/stream-upstream-500.yaml
+deviations: []
+out_of_scope:
+  - "Building the production reservation ports and ReservationParts: B10538, which depends on this task and reserves nothing without a database either."
+  - "The reservations_enabled plumbing through server.rs, shared_state.rs and production.rs stays; settlement_ports still reads it for the warning."
+pitfalls:
+  - "Keep the NoSettlement ports exactly as the reservation-off branch builds them today; only the error goes."
+  - "The warning fires once at build time, never per request."
+review_level: standard
+budget:
+  max_changed_lines: 300
+  max_new_expects: 0
