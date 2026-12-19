@@ -65,6 +65,62 @@ async fn failure_stops_downstream_with_the_stage_error_body() {
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
+#[rstest]
+#[case::list("GET", "/v1/access_group")]
+#[case::create("POST", "/v1/access_group")]
+#[case::detail("GET", "/v1/access_group/g1")]
+#[case::edit("PUT", "/v1/access_group/g1")]
+#[case::delete("DELETE", "/v1/access_group/g1")]
+#[tokio::test]
+async fn access_groups_require_auth_and_reach_the_database_guard(
+    #[case] method: &str,
+    #[case] path: &str,
+) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-access-admin"));
+    let router = routes::router(state_for(&config), Router::new(), Router::new());
+    let request = Request::builder().method(method).uri(path);
+    let anonymous = request.body(Body::empty()).unwrap();
+    let denied = router.clone().oneshot(anonymous).await.unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+
+    let admin = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, "Bearer sk-access-admin")
+        .body(Body::empty())
+        .unwrap();
+    let response = router.oneshot(admin).await.unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(body.starts_with(br#"{"detail":{"error":"DB not connected."#));
+}
+
+#[rstest]
+#[case::project_list("GET", "/project/list")]
+#[case::project_info("GET", "/project/info?project_id=p1")]
+#[case::project_create("POST", "/project/new")]
+#[case::project_update("POST", "/project/update")]
+#[case::encoded_separator("GET", "/v1/access_group/g%2F1")]
+#[case::extra_segment("PUT", "/v1/access_group/g1/more")]
+#[case::empty_id("DELETE", "/v1/access_group/")]
+#[case::plural("POST", "/v1/access_groups")]
+#[tokio::test]
+async fn unmatched_dashboard_paths_answer_before_auth(#[case] method: &str, #[case] path: &str) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-access-admin"));
+    let router = routes::router(state_for(&config), Router::new(), Router::new());
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(&*body, br#"{"detail":"Not Found"}"#);
+}
+
 #[tokio::test]
 async fn report_route_passes_the_stage_to_its_handler() {
     let calls = Arc::new(AtomicUsize::new(0));

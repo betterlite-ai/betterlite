@@ -1,7 +1,7 @@
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use axum::Json;
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{MatchedPath, Request};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -12,6 +12,7 @@ use betterlite_auth::route_match::classifier;
 use betterlite_auth::route_match::templates::{
     RouteValue, check_route_access, route_matches_pattern,
 };
+use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
 use betterlite_server_spend::daily_activity_router::is_registered_path;
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
@@ -135,13 +136,10 @@ pub enum RouteMatchError {
 
 impl IntoResponse for RouteMatchError {
     fn into_response(self) -> Response {
-        (
-            StatusCode::NOT_FOUND,
-            Json(NotFoundBody {
-                detail: "Not Found",
-            }),
-        )
-            .into_response()
+        let body = NotFoundBody {
+            detail: "Not Found",
+        };
+        (StatusCode::NOT_FOUND, Json(body)).into_response()
     }
 }
 
@@ -209,6 +207,17 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if let Some(response) = search_method_error(&route, request.method()) {
         return response;
     }
+    // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
+    if let Some(path) = request.extensions().get::<MatchedPath>() {
+        let pattern = path.as_str();
+        if matches!(pattern, LIST_PATH | GET_PATH)
+            && route_matches_pattern(&RouteValue::Text(&route), pattern)
+        {
+            return next.run(mark_admitted(request)).await;
+        }
+    } else if route.starts_with("/project/") {
+        return RouteMatchError::Unrecognized.into_response();
+    }
     let method = request.method().as_str().to_owned();
     if let Err(error) = admit(&route, &method) {
         return error.into_response();
@@ -262,14 +271,8 @@ async fn vector_auth(request: Request, next: Next) -> Response {
     let Some(master) = server.config.general_settings.master_key.clone() else {
         return next.run(request).await;
     };
-    match Box::pin(authorize(
-        server,
-        Some(master),
-        request,
-        stage_failure_response,
-    ))
-    .await
-    {
+    let auth = authorize(server, Some(master), request, stage_failure_response);
+    match Box::pin(auth).await {
         Ok(authorized) => next.run(authorized).await,
         Err(denial) => {
             let failure = denial.failure.as_deref();
