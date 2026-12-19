@@ -261,6 +261,7 @@ fn completion_failure(failure: CompletionFailure) -> ChatFailure {
     }
 }
 
+pub(crate) mod items;
 mod mock;
 pub(crate) mod recovery;
 mod relay;

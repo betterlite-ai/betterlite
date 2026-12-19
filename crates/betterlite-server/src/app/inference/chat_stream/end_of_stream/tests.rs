@@ -18,14 +18,13 @@ use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
 use super::{StreamEnd, finish_stream};
-use crate::app::inference::chat_stream::items::{UpstreamItems, upstream_items};
 use crate::app::inference::chat_stream::logging::{ChatRequestLogging, LoggedRequest};
 use crate::app::inference::chat_stream::snapshot::ChunkLog;
 use crate::app::inference::chat_stream::tests::{
     Counted, CountedRelease, FIRST, LAST, booted, caller, config, logging_state,
 };
-use crate::routes::completions::streaming::chunks::Origin;
-use crate::sse_data_generator::types::CleanupOutcome;
+use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
+use crate::sse_data_generator::types::{CleanupOutcome, ItemStream};
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
 use crate::stream_cleanup::cleanup::DisconnectCleanup;
@@ -163,6 +162,25 @@ async fn end_of_stream_failure_sums() {
     assert_eq!(usage.get("total_tokens"), Some(&total));
 }
 
+// the openai deployment's frames read into items that end through this run's end of stream
+fn run_items(server: &ServerState, end: &StreamEnd, frames: [&str; 2]) -> ItemStream {
+    let upstream = frames.map(|text| Ok(text.as_bytes().to_vec()));
+    let source = UpstreamItems {
+        upstream: stream::iter(upstream).boxed(),
+        model: "chat".to_owned(),
+        include_usage: false,
+        executor: Arc::clone(&server.executor),
+        hidden: JsonObject::new(),
+        end: StreamEnd {
+            logging: Arc::clone(&end.logging),
+            log: end.log.clone(),
+            request_data: JsonObject::new(),
+            tracker: end.tracker.clone(),
+        },
+    };
+    upstream_items(source, server.executor.deployments.first().unwrap())
+}
+
 #[rstest]
 #[case::armed(true)]
 #[case::unarmed(false)]
@@ -170,24 +188,10 @@ async fn end_of_stream_failure_sums() {
 async fn end_of_stream_error_skips(#[case] armed: bool) {
     let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
     let run = ended(&server, armed, &[], None);
-    let upstream = [FIRST, "data: {\"error\":{\"message\":\"m\"}}\n\n"]
-        .map(|text| Ok(text.as_bytes().to_vec()));
-    let items: Vec<_> = upstream_items(UpstreamItems {
-        upstream: stream::iter(upstream).boxed(),
-        model: "chat".to_owned(),
-        include_usage: false,
-        origin: Origin::Bedrock,
-        executor: Arc::clone(&server.executor),
-        hidden: JsonObject::new(),
-        end: StreamEnd {
-            logging: Arc::clone(&run.end.logging),
-            log: run.end.log.clone(),
-            request_data: JsonObject::new(),
-            tracker: run.end.tracker.clone(),
-        },
-    })
-    .collect()
-    .await;
+    let failed = "data: {\"error\":{\"message\":\"m\"}}\n\n";
+    let items: Vec<_> = run_items(&server, &run.end, [FIRST, failed])
+        .collect()
+        .await;
     drained(&run.end).await;
     assert!(items.last().is_some_and(Result::is_err), "{items:?}");
     assert!(parked(&run.state).is_none());
@@ -256,21 +260,7 @@ async fn end_of_stream_counts_prompt() {
 async fn end_of_stream_no_done_logs() {
     let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
     let run = ended(&server, false, &[], None);
-    let upstream = [FIRST, LAST].map(|text| Ok(text.as_bytes().to_vec()));
-    let items = upstream_items(UpstreamItems {
-        upstream: stream::iter(upstream).boxed(),
-        model: "chat".to_owned(),
-        include_usage: false,
-        origin: Origin::Bedrock,
-        executor: Arc::clone(&server.executor),
-        hidden: JsonObject::new(),
-        end: StreamEnd {
-            logging: Arc::clone(&run.end.logging),
-            log: run.end.log.clone(),
-            request_data: JsonObject::new(),
-            tracker: run.end.tracker.clone(),
-        },
-    });
+    let items = run_items(&server, &run.end, [FIRST, LAST]);
     let collected: Vec<_> = timeout(Duration::from_secs(5), items.collect())
         .await
         .expect("the items end with the upstream");

@@ -4,12 +4,13 @@ use std::sync::{Arc, PoisonError};
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::stream::SseParser;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
-use super::end_of_stream::{StreamEnd, finish_stream};
+use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, finish_stream};
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::{
@@ -24,7 +25,6 @@ pub(crate) struct UpstreamItems {
     pub(crate) upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
     pub(crate) model: String,
     pub(crate) include_usage: bool,
-    pub(crate) origin: Origin,
     pub(crate) executor: Arc<ChatExecutor>,
     pub(crate) hidden: JsonObject,
     pub(crate) end: StreamEnd,
@@ -50,9 +50,10 @@ enum Decoded {
 }
 
 // the generator writes its own [DONE], so the provider's never becomes an item
-pub(crate) fn upstream_items(source: UpstreamItems) -> ItemStream {
+pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment) -> ItemStream {
     let mut reader = Reader {
         source,
+        origin: Origin::from(deployment),
         parser: SseParser::default(),
     };
     async_stream::stream! {
@@ -76,6 +77,7 @@ pub(crate) fn upstream_items(source: UpstreamItems) -> ItemStream {
 
 struct Reader {
     source: UpstreamItems,
+    origin: Origin,
     parser: SseParser,
 }
 
@@ -131,7 +133,7 @@ impl Reader {
         }
         let source = &self.source;
         let redactor = Some(&source.executor.redactor);
-        let sanitized = match Event::decode(event, &source.model, &source.origin, redactor) {
+        let sanitized = match Event::decode(event, &source.model, &self.origin, redactor) {
             Ok(Event::Chunk(bytes)) => bytes,
             Ok(Event::Failed(envelope)) => return Decoded::Failed(provider_failure(&envelope)),
             Err(error) => return Decoded::Failed(relay_failure(&error)),
@@ -140,7 +142,7 @@ impl Reader {
             &sanitized,
             &source.model,
             source.include_usage,
-            &source.origin,
+            &self.origin,
         ) {
             Ok(Some(Json::Object(body))) => Decoded::Chunk(body),
             Ok(
@@ -224,3 +226,5 @@ fn provider_failure(envelope: &[u8]) -> StreamFailure {
     failure.status_code = Some(status.unwrap_or(500));
     failure
 }
+
+mod tests;

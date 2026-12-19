@@ -34,7 +34,6 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use super::end_of_stream::StreamEnd;
-use super::items::{UpstreamItems, upstream_items};
 use super::logging::ChatRequestLogging;
 use super::snapshot::ChunkLog;
 use super::{
@@ -43,7 +42,7 @@ use super::{
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::stream_generator::stream_generator;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
-use crate::routes::completions::streaming::chunks::Origin;
+use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::error::STREAM_FAILURE_MESSAGE;
@@ -252,11 +251,10 @@ fn items_over(
     log: &ChunkLog,
     tracker: &TaskTracker,
 ) -> ItemStream {
-    upstream_items(UpstreamItems {
+    let source = UpstreamItems {
         upstream: stream::iter(upstream).chain(stream::pending()).boxed(),
         model: "chat".to_owned(),
         include_usage: false,
-        origin: Origin::Bedrock,
         executor: Arc::clone(&state.executor),
         hidden: JsonObject::new(),
         end: StreamEnd {
@@ -268,7 +266,8 @@ fn items_over(
             request_data: JsonObject::new(),
             tracker: tracker.clone(),
         },
-    })
+    };
+    upstream_items(source, state.executor.deployments.first().unwrap())
 }
 
 #[tokio::test]
@@ -365,33 +364,15 @@ fn failure(
     }
 }
 
+// an openai error event goes through the provider's own envelope, broken JSON through the relay failure
 #[rstest]
-#[case::typed_text_code(
-    r#"{"error":{"message":"m","type":"t","param":"p","code":"429"}}"#,
-    failure(FailureType::Text("t".to_owned()), FailureParam::Text("p".to_owned()), "m", 429)
-)]
-#[case::numeric_code(
-    r#"{"error":{"message":"m","type":null,"param":null,"code":400}}"#,
-    failure(FailureType::Null, FailureParam::Null, "m", 400)
-)]
-#[case::absent_fields(
-    r#"{"error":{"message":"m"}}"#,
-    failure(FailureType::Missing, FailureParam::Missing, "m", 500)
-)]
-#[case::unreadable_code(
-    r#"{"error":{"message":7,"type":1,"param":[],"code":"rate"}}"#,
-    failure(FailureType::Null, FailureParam::Null, STREAM_FAILURE_MESSAGE, 500)
-)]
-#[case::text_error(
-    r#"{"error":"boom"}"#,
-    failure(FailureType::Null, FailureParam::Null, STREAM_FAILURE_MESSAGE, 500)
-)]
+#[case::error_event(r#"{"error":{"message":"m","type":"t","code":"429"}}"#, None)]
 #[case::broken_json(
     "{\"choices\":",
-    failure(FailureType::Null, FailureParam::Null, STREAM_FAILURE_MESSAGE, 500)
+    Some(failure(FailureType::Null, FailureParam::Null, STREAM_FAILURE_MESSAGE, 500))
 )]
 #[tokio::test]
-async fn provider_error_ends_items(#[case] event: &str, #[case] expected: StreamFailure) {
+async fn provider_error_ends_items(#[case] event: &str, #[case] exact: Option<StreamFailure>) {
     let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
     let log = ChunkLog::default();
     let framed = format!("data: {event}\n\n");
@@ -400,7 +381,12 @@ async fn provider_error_ends_items(#[case] event: &str, #[case] expected: Stream
         .collect()
         .await;
     assert_eq!(items.len(), 2, "{items:?}");
-    assert_eq!(items.last(), Some(&Err(expected)));
+    let Some(Err(ended)) = items.last() else {
+        panic!("no failure at the end: {items:?}");
+    };
+    if let Some(expected) = exact {
+        assert_eq!(ended, &expected);
+    }
     assert_eq!(log.collected().chunks.len(), 1);
 }
 

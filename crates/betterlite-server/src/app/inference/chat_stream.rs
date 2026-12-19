@@ -1,6 +1,5 @@
 mod assembly;
 pub(crate) mod end_of_stream;
-pub(crate) mod items;
 pub(crate) mod logging;
 pub(crate) mod snapshot;
 mod tests;
@@ -27,7 +26,6 @@ use futures_util::stream::BoxStream;
 use tokio_util::task::TaskTracker;
 
 use self::end_of_stream::StreamEnd;
-use self::items::{UpstreamItems, upstream_items};
 use self::logging::ChatRequestLogging;
 use self::snapshot::ChunkLog;
 use super::stream_generator::stream_generator;
@@ -36,7 +34,7 @@ use crate::api::request_intake::IntakeCaller;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
 use crate::management_effects::wrapper::default_management_auth;
 use crate::proxy_logging::state::ProxyLogging;
-use crate::routes::completions::streaming::chunks::Origin;
+use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
 use crate::sse_data_generator::types::{CollectedStream, StreamSnapshot, StreamSource};
 use crate::state::ServerState;
 use crate::stream_cleanup::cleanup::DisconnectCleanup;
@@ -185,14 +183,13 @@ fn stream_source(
     let hidden = hidden_params(input.deployment, input.upstream_headers);
     let snapshot: Arc<dyn StreamSnapshot> = Arc::new(log.clone());
     let request = input.request;
-    let items = upstream_items(UpstreamItems {
+    let source = UpstreamItems {
         upstream: input.upstream,
         model: request.model.clone().unwrap_or_default(),
         include_usage: request
             .stream_options
             .as_ref()
             .is_some_and(|chosen| chosen.include_usage == Some(true)),
-        origin: Origin::from(input.deployment),
         executor: input.executor,
         hidden: hidden.clone(),
         end: StreamEnd {
@@ -201,13 +198,13 @@ fn stream_source(
             request_data: input.caller.data,
             tracker,
         },
-    });
-    let source = StreamSource {
-        items,
+    };
+    let generated = StreamSource {
+        items: upstream_items(source, input.deployment),
         hidden,
         snapshot: Some(snapshot),
     };
-    (source, input.caller.parts)
+    (generated, input.caller.parts)
 }
 
 // get_custom_headers' get_logging_caching_headers(request_data): the guardrail and policy headers the request data carries
