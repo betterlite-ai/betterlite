@@ -22,7 +22,7 @@ use principal::caller_principal;
 use std::{future::Future, time::Duration};
 use uuid::Uuid;
 macro_rules! skill_action {
-    ($name:ident, $call_type:literal, $output:ty) => {
+    ($name:ident, $operation:ident, $call_type:literal, $output:ty) => {
         fn $name(
             &self,
             request: HostedSkillRequest<'_>,
@@ -36,7 +36,7 @@ macro_rules! skill_action {
                     principal: principal.as_ref(),
                     call_id: request.litellm_call_id,
                 };
-                Self::$name(self, target)
+                Self::$operation(self, target)
                     .await
                     .map_err(|error| internal_error(error.to_string()))
             }
@@ -44,8 +44,8 @@ macro_rules! skill_action {
     };
 }
 impl<R: SkillRepository> HostedSkillsHandler for HostedSkillOps<R> {
-    skill_action!(get_skill, "get_skill", Skill);
-    skill_action!(delete_skill, "delete_skill", DeleteSkillResponse);
+    skill_action!(get_skill, get, "get_skill", Skill);
+    skill_action!(delete_skill, delete, "delete_skill", DeleteSkillResponse);
 }
 impl<R: SkillRepository> HostedSkillsCreator for HostedSkillOps<R> {
     async fn create_skill(
@@ -69,7 +69,7 @@ impl<R: SkillRepository> HostedSkillsCreator for HostedSkillOps<R> {
             principal: principal.as_ref(),
             litellm_call_id: request.litellm_call_id,
         };
-        Self::create_skill(self, &mut logging, creation)
+        Self::create(self, &mut logging, creation)
             .await
             .map_err(|error| internal_error(error.to_string()))
     }
@@ -95,7 +95,7 @@ where
         limit: request.limit,
         offset: request.offset,
     };
-    HostedSkillOps::list_skills(
+    HostedSkillOps::list(
         operations,
         &mut logging,
         page,
