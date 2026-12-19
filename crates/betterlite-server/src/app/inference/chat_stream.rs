@@ -43,6 +43,12 @@ use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, RequestLogging, 
 
 const FALLBACK_ERRORS_FLAG: &str = "include_fallback_errors";
 const CLIENT_MODEL_KEY: &str = "_litellm_client_requested_model";
+const RATE_LIMIT_HEADERS: [&str; 4] = [
+    "x-ratelimit-limit-requests",
+    "x-ratelimit-remaining-requests",
+    "x-ratelimit-limit-tokens",
+    "x-ratelimit-remaining-tokens",
+];
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ChatStreamError {
@@ -265,6 +271,12 @@ fn hidden_params(deployment: &ChatDeployment, upstream_headers: &HeaderMap) -> J
             format!("llm_provider-{name}")
         };
         headers.insert(forwarded, Json::Text(text.to_owned()));
+    }
+    // get_response_headers also keeps OpenAI's four rate limit headers under their own names
+    for name in RATE_LIMIT_HEADERS {
+        if let Some(Ok(text)) = upstream_headers.get(name).map(HeaderValue::to_str) {
+            headers.insert(name.to_owned(), Json::Text(text.to_owned()));
+        }
     }
     JsonObject::from([
         (

@@ -411,8 +411,9 @@ async fn hidden_params_prefix_headers() {
     headers.insert("x-request-id", HeaderValue::from_static("abc"));
     headers.insert("llm_provider-kept", HeaderValue::from_static("as-is"));
     headers.insert("x-binary", HeaderValue::from_bytes(b"\xff").unwrap());
+    headers.insert("x-ratelimit-limit-tokens", HeaderValue::from_static("90"));
     let text = format!(
-        r#"{{"model_id":"{}","additional_headers":{{"llm_provider-x-request-id":"abc","llm_provider-kept":"as-is"}}}}"#,
+        r#"{{"model_id":"{}","additional_headers":{{"llm_provider-x-request-id":"abc","llm_provider-kept":"as-is","llm_provider-x-ratelimit-limit-tokens":"90","x-ratelimit-limit-tokens":"90"}}}}"#,
         deployment.model_id
     );
     let expected: JsonObject = serde_json::from_str(&text).unwrap();
