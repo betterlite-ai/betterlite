@@ -21,7 +21,7 @@ upstream:
     events:
       - '{"text_output":"One","is_finished":false}'
       - '{"text_output":" two","is_finished":false}'
-      - '{"text_output":"","is_finished":true,"stop_reason":"stop"}'
+      - '{"text_output":"","is_finished":true,"stop_reason":"length"}'
 compare:
   headers: [content-type, x-litellm-call-id]
   headers_present: [x-litellm-call-id]
