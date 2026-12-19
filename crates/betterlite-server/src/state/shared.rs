@@ -29,6 +29,7 @@ use betterlite_bedrock::credentials::chain::AwsCredentialChain;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
@@ -66,6 +67,12 @@ pub struct SharedRedis {
     pub buffer: Option<Arc<RedisCache>>,
 }
 
+pub struct SharedCacheAdmin {
+    pub reinit: Arc<ResponseCacheReinit>,
+    pub settings: Arc<CacheSettingsManager>,
+    pub writes: Arc<CacheWriteTracker>,
+}
+
 pub struct Shared {
     pub bundled_catalog: Arc<ModelCatalog>,
     pub client: ProxiedClient,
@@ -81,10 +88,9 @@ pub struct Shared {
     pub redis: SharedRedis,
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub cache: Arc<DualCache<LocalMemoryOps>>,
+    pub tool_calls: Arc<DualLocalCache>,
+    pub cache_admin: SharedCacheAdmin,
     pub response_cache: Arc<ResponseCacheSlot>,
-    pub cache_reinit: Arc<ResponseCacheReinit>,
-    pub cache_settings: Arc<CacheSettingsManager>,
-    pub cache_writes: Arc<CacheWriteTracker>,
     pub secrets: Arc<SecretLookup>,
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,

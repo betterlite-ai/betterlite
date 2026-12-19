@@ -14,12 +14,14 @@ use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::loader::startup::process_environment;
 #[cfg(any(test, feature = "testing"))]
 use betterlite_config::types::Config;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::stream_log_assembly::LoggedStreamAssembler;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::logging_success::ports::StreamAssembler;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_redact::error::RedactionError;
 #[cfg(any(test, feature = "testing"))]
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_vertex::gemini_response::logging::transform;
@@ -39,7 +41,7 @@ use crate::server::inputs::StartupOutputs;
 #[cfg(any(test, feature = "testing"))]
 use crate::server::inputs::memory::InMemoryError;
 use crate::shared_ports::agents::SharedAgents;
-use crate::state::shared::Shared;
+use crate::state::shared::{Shared, SharedCacheAdmin};
 
 // LiteLLM's InMemoryCache max_size_per_item, in KiB
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
@@ -52,6 +54,8 @@ pub enum SharedStateError {
     Budget(#[source] Box<BudgetServicesError>),
     #[error("the shared memory and Redis cache cannot be built")]
     Cache(#[source] Box<BackendError>),
+    #[error("the tool call cache cannot be built")]
+    ToolCalls(#[source] Box<RedactionError>),
     #[cfg(any(test, feature = "testing"))]
     #[error("the in-memory startup values cannot be built")]
     InMemory(#[source] Box<InMemoryError>),
@@ -71,6 +75,8 @@ struct SharedValues {
 struct Derived {
     aws_credentials: AwsCredentialChain,
     cache: Arc<DualCache<LocalMemoryOps>>,
+    tool_calls: Arc<DualLocalCache>,
+    cache_admin: SharedCacheAdmin,
     router_views: Arc<RouterViews>,
     agents: Arc<SharedAgents>,
     budget: Arc<BudgetServices>,
@@ -88,6 +94,8 @@ fn derive(values: &SharedValues) -> Result<Derived, SharedStateError> {
         .map_err(|source| SharedStateError::Cache(Box::new(source)))?;
     let settings = DualCacheSettings::from_environment(&values.environment);
     let cache = DualCache::new(Arc::new(memory), startup.redis.usage.clone(), settings);
+    let tool_calls = DualLocalCache::with_clock(wall_clock())
+        .map_err(|source| SharedStateError::ToolCalls(Box::new(source)))?;
     let budget = build(ProductionBudget {
         db: startup.db.clone(),
         auth_cache: Arc::clone(&startup.auth_cache),
@@ -107,10 +115,20 @@ fn derive(values: &SharedValues) -> Result<Derived, SharedStateError> {
     Ok(Derived {
         aws_credentials,
         cache: Arc::new(cache),
+        tool_calls: Arc::new(tool_calls),
+        cache_admin: cache_admin(startup),
         router_views: Arc::new(RouterViews { handle }),
         agents: Arc::new(agents),
         budget: budget.services,
     })
+}
+
+fn cache_admin(startup: &StartupOutputs) -> SharedCacheAdmin {
+    SharedCacheAdmin {
+        reinit: Arc::clone(&startup.cache_reinit),
+        settings: Arc::clone(&startup.cache_settings),
+        writes: Arc::clone(&startup.cache_writes),
+    }
 }
 
 fn assemble(values: SharedValues, derived: Derived) -> Shared {
@@ -129,10 +147,9 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         redis: values.startup.redis,
         auth_cache: values.startup.auth_cache,
         cache: derived.cache,
+        tool_calls: derived.tool_calls,
+        cache_admin: derived.cache_admin,
         response_cache: values.startup.response_cache,
-        cache_reinit: values.startup.cache_reinit,
-        cache_settings: values.startup.cache_settings,
-        cache_writes: values.startup.cache_writes,
         secrets: values.startup.secrets,
         plugins: values.startup.plugins,
         jwt_signer: values.startup.jwt_signer,

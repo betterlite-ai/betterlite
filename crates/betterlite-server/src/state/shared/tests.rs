@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Body;
@@ -10,6 +10,8 @@ use axum::http::{Request, StatusCode};
 use axum::routing::get;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_context::local_ttl_cache::CacheValue;
+use betterlite_context::local_ttl_cache::dual::Ttl;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -195,4 +197,28 @@ async fn shared_logging_slot_builds_wiring_over_the_shared_assembler() {
     let stored = logging_wiring::Slot::wiring(&state).unwrap();
     assert!(Arc::ptr_eq(&wiring, &stored));
     wiring.pipeline.stop().await;
+}
+
+#[tokio::test]
+async fn tool_calls_cache_reads_wall_time() {
+    let shared = shared_for(&config_for(""));
+    let before = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    shared
+        .tool_calls
+        .set("probe", CacheValue::Integer(1_i64), Ttl::Absent);
+    let entries = shared.tool_calls.memory.lock().unwrap().ttl_entries();
+    let after = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    assert_eq!(entries.len(), 1);
+    let (key, expiry) = &entries[0];
+    assert_eq!(key.as_str(), "probe");
+    assert!(
+        (before + 600.0_f64..=after + 600.0_f64).contains(expiry),
+        "expiry {expiry} is outside [{before}, {after}] plus 600s"
+    );
 }
