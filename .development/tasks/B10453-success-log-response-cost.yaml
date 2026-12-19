@@ -64,6 +64,9 @@ description: >-
   metadata-hidden-params and dict-result-no-hidden-params.
 scope:
   paths:
+  - "tools/oracle/src/helpers/logging/success/handler.rs"
+  - "tools/oracle/helpers/logging_success.py"
+  - "crates/betterlite-logging/src/logging_success/request_redaction.rs"
   - crates/betterlite-logging/src/logging_success.rs
   - crates/betterlite-logging/src/logging_success/response_cost.rs
   - crates/betterlite-logging/src/logging_success/response_cost/**

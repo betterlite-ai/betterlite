@@ -84,5 +84,6 @@ fn success_inputs(config: &Config) -> Result<SuccessInputs, SuccessInputsError> 
         },
         excluded_fields: config.sections.payload_exclusions.excluded_fields.clone(),
         known_callback: Arc::new(|name: &str| KNOWN_CALLBACKS.contains(&name)),
+        cost: None,
     })
 }

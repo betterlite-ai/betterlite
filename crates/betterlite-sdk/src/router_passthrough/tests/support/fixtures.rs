@@ -166,6 +166,7 @@ pub(crate) fn success_handler() -> Arc<OwnedSuccessHandler> {
         excluded_fields: Vec::new(),
         known_callback: Arc::new(|_name: &str| false),
         privacy: PrivacySettings::default(),
+        cost: None,
     })
 }
 

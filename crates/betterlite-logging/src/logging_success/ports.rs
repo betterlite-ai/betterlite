@@ -1,5 +1,7 @@
+use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, FixedOffset};
+use rust_decimal::Decimal;
 
 use super::types::{SuccessError, SuccessMode, SuccessResult};
 use crate::fields::payload::StandardLoggingPayload;
@@ -34,4 +36,15 @@ pub trait StreamAssembler: Send + Sync {
 
 pub trait SuccessClock: Send + Sync {
     fn now(&self) -> DateTime<FixedOffset>;
+}
+
+#[async_trait]
+pub trait SuccessCost: Send + Sync {
+    async fn response_cost(
+        &self,
+        state: &mut LoggingState,
+        result: &SuccessResult,
+    ) -> Option<Decimal>;
+
+    fn hidden_cost(&self, state: &mut LoggingState, result: &SuccessResult, cost: Decimal);
 }
