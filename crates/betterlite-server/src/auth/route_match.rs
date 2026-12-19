@@ -186,9 +186,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || MEMBER_SELF_ROUTE_PATTERNS
             .iter()
             .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern))
-        || RESOURCE_ROUTE_PATTERNS
-            .iter()
-            .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern));
+        || check_route_access(route, &RESOURCE_ROUTE_PATTERNS);
     recognized
         .then_some(())
         .ok_or(RouteMatchError::Unrecognized)

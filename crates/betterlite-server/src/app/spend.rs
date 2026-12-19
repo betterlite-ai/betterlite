@@ -33,8 +33,8 @@ pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
         .auth_key_validation
         .user_lookup(state, Some(tasks))
         .or_else(|| {
-            production_cache(&settings.cache)
-                .and_then(|memory| user_lookup(None, &memory, settings, tasks))
+            let memory = production_cache(&settings.cache)?;
+            user_lookup(None, &memory, settings, tasks)
         });
     let Some(users) = lookup else {
         tracing::error!("the daily activity routes cannot be built without a user lookup");
