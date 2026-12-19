@@ -33,7 +33,9 @@ use crate::guardrails::pipeline_slots::deferral::DeferralContext;
 use crate::guardrails::pipeline_slots::model_guardrails::DeploymentGuardrails;
 use crate::guardrails::pipeline_slots::streaming::PipelineCallbacks;
 use crate::guardrails::post_call_hooks::PostCallServices;
-use crate::guardrails::post_call_hooks::chunk::{A2aText, StreamTranslationSource};
+use crate::guardrails::post_call_hooks::chunk::{
+    A2aText, StreamTranslationSource, post_call_streaming_chunk,
+};
 use crate::guardrails::post_call_hooks::headers::response_headers_hook;
 use crate::guardrails::post_call_hooks::success::post_call_success_hook;
 use crate::guardrails::pre_call_hook::PreCallHook;
@@ -44,8 +46,10 @@ use crate::guardrails::pre_call_hook::walk::ports::{
 use crate::proxy_logging::adapters::limiter::release::V3Release;
 use crate::proxy_logging::adapters::limiter::stashes::RequestStashes;
 use crate::proxy_logging::ports::{
-    DuringCall, HeadersCall, PreCall, ProxyHooks, RequestStatusWriter, SuccessCall, SuccessFuture,
+    ChunkCall, DuringCall, HeadersCall, PreCall, ProxyHooks, RequestStatusWriter, SuccessCall,
+    SuccessFuture,
 };
+use crate::stream_chunks::StreamItem;
 
 pub struct LimiterCallbacks {
     pub success: Arc<dyn CallbackLogger>,
@@ -264,6 +268,17 @@ impl ProxyHooks for LiveProxyHooks {
             call.key,
             call.response,
             call.request_headers,
+            call.capabilities,
+        ))
+    }
+
+    fn post_call_streaming_hook<'call>(
+        &'call self,
+        call: ChunkCall<'call>,
+    ) -> BoxFuture<'call, Result<StreamItem, ProxyHookError>> {
+        Box::pin(post_call_streaming_chunk(
+            &self.post_call,
+            call.chunk,
             call.capabilities,
         ))
     }
