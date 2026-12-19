@@ -9,7 +9,7 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
@@ -27,7 +27,6 @@ use futures_util::future::BoxFuture;
 use super::hook_errors::{convert, invalid, proxy_error};
 use super::live::LiveGuardrail;
 use super::ports::StreamParts;
-use crate::failure_hook::lift::call_type_name;
 use crate::guardrails::callback_caps::errors::{GuardrailGateError, ProxyHookError};
 use crate::guardrails::callback_caps::traits::{
     FailureReply, GuardrailCallback, GuardrailEvent, HeadersContext, HookOverrides, PreCallReturn,
@@ -159,11 +158,13 @@ impl ProxyCallback for LiveCallback {
         &self,
         key: &UserAPIKeyAuth,
         data: &mut JsonMap,
-        call_type: CallType,
+        call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         let mut fields = read_fields(data)?;
-        let name = call_type_name(call_type).unwrap_or_default();
-        let outcome = self.live.pre_call(key, &mut fields.0, &name).await;
+        let outcome = self
+            .live
+            .pre_call(key, &mut fields.0, call_type.name())
+            .await;
         write_fields(&fields, data)?;
         match outcome.map_err(|failure| proxy_error(&failure))? {
             PreCallOutcome::Unchanged => Ok(PreCallReturn::Unchanged),
@@ -176,16 +177,12 @@ impl ProxyCallback for LiveCallback {
         &self,
         data: &mut JsonMap,
         user_api_key_dict: Option<&UserAPIKeyAuth>,
-        call_type: CallType,
+        call_type: HookCallType,
     ) -> Result<(), ProxyHookError> {
         let mut fields = read_fields(data)?;
         let outcome = self
             .live
-            .moderation(
-                user_api_key_dict,
-                &mut fields.0,
-                &call_type_name(call_type).unwrap_or_default(),
-            )
+            .moderation(user_api_key_dict, &mut fields.0, call_type.name())
             .await;
         write_fields(&fields, data)?;
         if let Err(failure) = outcome {

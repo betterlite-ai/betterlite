@@ -6,10 +6,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_server::server::ServerError;
-use betterlite_server::server::chat_setup::chat_executor;
-use betterlite_server::server::run_with_listener;
-use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use serde::Deserialize;
@@ -22,6 +18,11 @@ use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
+
+use crate::server::ServerError;
+use crate::server::chat_setup::chat_executor;
+use crate::server::inputs::{ServerInputs, StartupOutputs};
+use crate::server::tests::run_with_listener;
 
 // SIGTERM is process wide and each server installs its own handler, so one server runs per test
 static SERIAL: AsyncMutex<()> = AsyncMutex::const_new(());
@@ -155,20 +156,24 @@ async fn start(source: &str) -> Running {
     let mut environment = BTreeMap::new();
     environment.insert("LITELLM_LOG".to_owned(), "INFO".to_owned());
     environment.insert("JSON_LOGS".to_owned(), "true".to_owned());
-    let config = ConfigLoader {
+    let mut config = ConfigLoader {
         lookup: environment.clone(),
     }
     .load(source)
     .unwrap();
+    // no database backs this server, so a reservation would have nothing to settle against
+    let handoff = &mut config.sections.budget_admission_handoff;
+    handoff.disable_budget_reservation = true;
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(7)).unwrap();
     let mut served = JoinSet::new();
-    served.spawn(run_with_listener(
+    let inputs = ServerInputs {
         config,
         chat,
-        listener,
-        "127.0.0.1",
-        Arc::new(PythonHooks::new(None)),
-    ));
+        host: "127.0.0.1".to_owned(),
+        port: address.port(),
+        startup: StartupOutputs::in_memory().unwrap(),
+    };
+    served.spawn(run_with_listener(inputs, listener));
     Running {
         address,
         served,

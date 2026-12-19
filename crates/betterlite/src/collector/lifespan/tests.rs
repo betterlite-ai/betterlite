@@ -33,6 +33,7 @@ fn collector(
     LifespanCollector {
         inputs: LifespanInputs {
             config,
+            loaded_config_path: None,
             environment,
             host: "127.0.0.1".to_owned(),
             port: 4000,

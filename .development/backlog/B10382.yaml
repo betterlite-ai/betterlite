@@ -1,13 +1,13 @@
 id: B10382
 milestone: M8 platform
 title: Production fallback metric, alert sender, reload rows and daily tag commit ports for the scheduled job bodies
-status: todo
+status: done
 depends_on: [B10381, B3888, B4030, B10291, B10299, B8890]
 file: tasks/B10382-job-body-ports.yaml
 covers: []
 parent: null
 split_from: B10298
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4220

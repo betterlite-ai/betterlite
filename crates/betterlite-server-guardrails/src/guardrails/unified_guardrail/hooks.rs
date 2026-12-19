@@ -6,6 +6,7 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::catalog::RouteCatalog;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
@@ -77,7 +78,7 @@ pub struct HookRequest<'call> {
 pub struct InputCall<'call, G> {
     pub guardrail: Option<&'call GuardrailToRun<G>>,
     pub request: HookRequest<'call>,
-    pub call_type: CallType,
+    pub call_type: HookCallType,
 }
 
 // the kind stands in for LiteLLM's isinstance checks on the response object
@@ -141,18 +142,22 @@ where
     where
         G: GuardrailContract + Send + Sync,
     {
-        let event_type = if MCP_CALL_TYPES.contains(&call.call_type) {
-            mcp_event
-        } else {
-            plain_event
+        let known_call_type = match call.call_type {
+            HookCallType::Known(call_type) => Some(call_type),
+            HookCallType::Unlisted(_) => None,
         };
+        let mcp_call = known_call_type.is_some_and(|named| MCP_CALL_TYPES.contains(&named));
+        let event_type = if mcp_call { mcp_event } else { plain_event };
         let Some(applied) = call.guardrail else {
             return Ok(None);
         };
         let Some(to_apply) = self.admitted(applied, &call.request, event_type)? else {
             return Ok(None);
         };
-        let Some(entry) = self.registry.get(call.call_type) else {
+        let Some(call_type) = known_call_type else {
+            return Ok(None);
+        };
+        let Some(entry) = self.registry.get(call_type) else {
             return Ok(None);
         };
         let HookRequest {

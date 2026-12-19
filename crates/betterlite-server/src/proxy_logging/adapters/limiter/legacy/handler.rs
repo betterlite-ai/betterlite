@@ -7,7 +7,7 @@ use betterlite_auth::auth_limit_inputs::deployment::DeploymentLimitCatalog;
 use betterlite_auth::request_quota_view::RequestQuotaViewExt as _;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::error::LoggerError;
@@ -76,7 +76,7 @@ impl ProxyCallback for LegacyHandler {
         &self,
         user_api_key_dict: &UserAPIKeyAuth,
         data: &mut JsonMap,
-        _call_type: CallType,
+        _call_type: HookCallType,
     ) -> Result<PreCallReturn, ProxyHookError> {
         let mut request = AdmissionRequest {
             model: data

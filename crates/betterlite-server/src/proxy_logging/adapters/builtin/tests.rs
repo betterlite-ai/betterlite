@@ -16,6 +16,7 @@ use betterlite_config::loader::{ConfigLoader, EnvironmentLookup};
 use betterlite_config::sections::sensitive_data_routing::Settings as SensitiveRoutingSettings;
 use betterlite_config::types::Config;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_error::rate_limit::{
@@ -411,7 +412,7 @@ async fn builtin_cache_control_check_rejects_a_no_cache_request_without_permissi
     let mut data = request(NO_CACHE_REQUEST);
     let before = data.clone();
     let error = callback
-        .pre_call(&auth, &mut data, CallType::Completion)
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Completion))
         .await
         .expect_err("the forbidden cache control");
     assert_eq!(data, before);
@@ -432,7 +433,7 @@ async fn builtin_cache_control_check_passes_a_no_cache_request_with_permission()
     let mut data = request(NO_CACHE_REQUEST);
     let before = data.clone();
     let returned = callback
-        .pre_call(&auth, &mut data, CallType::Completion)
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Completion))
         .await
         .expect("the permitted cache control");
     assert_eq!(returned, PreCallReturn::Unchanged);
@@ -454,7 +455,7 @@ async fn builtin_responses_id_security_leaves_the_responses_request_unchanged() 
         request(r#"{"model":"gpt-4o","previous_response_id":"resp_encrypted","input":"hi"}"#);
     let before = data.clone();
     let returned = callback
-        .pre_call(&auth, &mut data, CallType::Responses)
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Responses))
         .await
         .expect("the inert response hook");
     assert_eq!(returned, PreCallReturn::Unchanged);
@@ -470,13 +471,13 @@ async fn builtin_max_iterations_limiter_rejects_over_the_key_max_iterations() {
     let auth = auth(r#"{"api_key":"sk-test","metadata":{"max_iterations":1}}"#);
     let mut data = request(r#"{"model":"gpt-4o","metadata":{"session_id":"session-1"}}"#);
     let first = callback
-        .pre_call(&auth, &mut data, CallType::Completion)
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Completion))
         .await
         .expect("the first call is under the limit");
     assert_eq!(first, PreCallReturn::Unchanged);
     let before = data.clone();
     let error = callback
-        .pre_call(&auth, &mut data, CallType::Completion)
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Completion))
         .await
         .expect_err("the second call exceeds the limit");
     assert_eq!(data, before);
@@ -506,11 +507,11 @@ async fn builtin_max_iterations_limiter_rejects_over_the_agent_max_iterations() 
         auth(r#"{"api_key":"sk-test","agent_id":"agent-1","metadata":{"max_iterations":5}}"#);
     let mut data = request(r#"{"model":"gpt-4o","metadata":{"session_id":"agent-session"}}"#);
     let _first = callback
-        .pre_call(&auth, &mut data, CallType::Completion)
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Completion))
         .await
         .expect("the first call is under the agent limit");
     let error = callback
-        .pre_call(&auth, &mut data, CallType::Completion)
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Completion))
         .await
         .expect_err("the second call exceeds the agent limit");
     let ProxyHookError::Proxy(exception) = error else {
@@ -529,7 +530,7 @@ async fn builtin_max_iterations_limiter_answers_an_invalid_key_limit_with_500() 
     let auth = auth(r#"{"api_key":"sk-test","metadata":{"max_iterations":"soon"}}"#);
     let mut data = request(r#"{"model":"gpt-4o","metadata":{"session_id":"session-invalid"}}"#);
     let error = callback
-        .pre_call(&auth, &mut data, CallType::Completion)
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Completion))
         .await
         .expect_err("the unreadable key limit");
     assert_eq!(
@@ -548,7 +549,7 @@ async fn builtin_max_iterations_limiter_ignores_a_request_without_a_session() {
     let auth = auth(r#"{"api_key":"sk-test","metadata":{"max_iterations":"soon"}}"#);
     let mut data = request(r#"{"model":"gpt-4o","metadata":{"other":"value"}}"#);
     let returned = callback
-        .pre_call(&auth, &mut data, CallType::Completion)
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Completion))
         .await
         .expect("the session-less request passes");
     assert_eq!(returned, PreCallReturn::Unchanged);
@@ -564,7 +565,7 @@ async fn builtin_max_iterations_limiter_takes_its_ttl_from_the_environment() {
     let auth = auth(r#"{"api_key":"sk-test","metadata":{"max_iterations":5}}"#);
     let mut data = request(r#"{"model":"gpt-4o","metadata":{"session_id":"session-ttl"}}"#);
     let _passed = callback
-        .pre_call(&auth, &mut data, CallType::Completion)
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Completion))
         .await
         .expect("the call under the limit");
     let key = "{session_iterations:session-ttl}:count";
@@ -582,7 +583,7 @@ async fn builtin_max_iterations_limiter_uses_the_default_ttl_for_invalid_values(
     let auth = auth(r#"{"api_key":"sk-test","metadata":{"max_iterations":5}}"#);
     let mut data = request(r#"{"model":"gpt-4o","metadata":{"session_id":"session-default"}}"#);
     let _passed = callback
-        .pre_call(&auth, &mut data, CallType::Completion)
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Completion))
         .await
         .expect("the call under the limit");
     let key = "{session_iterations:session-default}:count";
@@ -616,11 +617,11 @@ async fn builtin_max_iterations_limiter_counts_its_session_in_redis() {
     let auth = auth(r#"{"api_key":"sk-test","metadata":{"max_iterations":1}}"#);
     let mut data = request(r#"{"model":"gpt-4o","metadata":{"session_id":"redis-session"}}"#);
     let _first = callback
-        .pre_call(&auth, &mut data, CallType::Completion)
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Completion))
         .await
         .expect("the first call is under the limit");
     let error = callback
-        .pre_call(&auth, &mut data, CallType::Completion)
+        .pre_call(&auth, &mut data, HookCallType::Known(CallType::Completion))
         .await
         .expect_err("the second call exceeds the limit");
     let ProxyHookError::Proxy(exception) = error else {

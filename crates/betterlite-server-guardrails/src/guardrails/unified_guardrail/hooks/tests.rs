@@ -9,6 +9,7 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::{LitellmParamsMode, Mode, ModeTarget};
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
@@ -104,7 +105,7 @@ async fn input_without_a_guardrail_leaves_the_data() {
         .pre_call(InputCall::<FakeGuardrail> {
             guardrail: None,
             request: request(&mut data, &user, &caller),
-            call_type: CallType::TextCompletion,
+            call_type: HookCallType::Known(CallType::TextCompletion),
         })
         .await
         .unwrap();
@@ -112,7 +113,7 @@ async fn input_without_a_guardrail_leaves_the_data() {
         .moderation(InputCall::<FakeGuardrail> {
             guardrail: None,
             request: request(&mut data, &user, &caller),
-            call_type: CallType::TextCompletion,
+            call_type: HookCallType::Known(CallType::TextCompletion),
         })
         .await
         .unwrap();
@@ -142,7 +143,7 @@ async fn input_leaves_the_data_when_nothing_runs(
             .pre_call(InputCall {
                 guardrail: Some(&run),
                 request: call,
-                call_type,
+                call_type: HookCallType::Known(call_type),
             })
             .await
             .unwrap();
@@ -151,7 +152,7 @@ async fn input_leaves_the_data_when_nothing_runs(
             .moderation(InputCall {
                 guardrail: Some(&run),
                 request: call,
-                call_type,
+                call_type: HookCallType::Known(call_type),
             })
             .await
             .unwrap();
@@ -159,6 +160,41 @@ async fn input_leaves_the_data_when_nothing_runs(
     assert_eq!(data, object(PROMPT));
     assert!(guardrail.seen().is_empty());
     assert!(recorded(&hooks).is_empty());
+}
+
+#[rstest]
+#[case::pre_call(true)]
+#[case::moderation(false)]
+#[tokio::test]
+async fn input_unlisted_call_type_leaves_the_data(#[case] pre_call: bool) {
+    let (hooks, spans) = plain_hooks();
+    let guardrail = FakeGuardrail::masking();
+    let run = to_run(&guardrail, settings());
+    let (mut data, user, caller) = (object(PROMPT), object(r#"{"user_id": "u1"}"#), principal());
+    let call = request(&mut data, &user, &caller);
+    if pre_call {
+        hooks
+            .pre_call(InputCall {
+                guardrail: Some(&run),
+                request: call,
+                call_type: HookCallType::Unlisted("aget_responses"),
+            })
+            .await
+            .unwrap();
+    } else {
+        hooks
+            .moderation(InputCall {
+                guardrail: Some(&run),
+                request: call,
+                call_type: HookCallType::Unlisted("aget_responses"),
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(data, object(PROMPT));
+    assert!(guardrail.seen().is_empty());
+    assert!(recorded(&hooks).is_empty());
+    assert!(statuses(&spans).is_empty());
 }
 
 #[rstest]
@@ -176,7 +212,7 @@ async fn input_rewrites_and_adds_the_key_metadata(#[case] pre_call: bool) {
             .pre_call(InputCall {
                 guardrail: Some(&run),
                 request: call,
-                call_type: CallType::TextCompletion,
+                call_type: HookCallType::Known(CallType::TextCompletion),
             })
             .await
             .unwrap();
@@ -185,7 +221,7 @@ async fn input_rewrites_and_adds_the_key_metadata(#[case] pre_call: bool) {
             .moderation(InputCall {
                 guardrail: Some(&run),
                 request: call,
-                call_type: CallType::TextCompletion,
+                call_type: HookCallType::Known(CallType::TextCompletion),
             })
             .await
             .unwrap();
@@ -211,7 +247,7 @@ async fn input_keeps_litellm_metadata_the_request_already_has() {
         .pre_call(InputCall {
             guardrail: Some(&run),
             request: request(&mut data, &user, &caller),
-            call_type: CallType::TextCompletion,
+            call_type: HookCallType::Known(CallType::TextCompletion),
         })
         .await
         .unwrap();
@@ -250,7 +286,7 @@ async fn input_mcp_call_types_use_the_mcp_events(
             .pre_call(InputCall {
                 guardrail: Some(&run),
                 request: call,
-                call_type,
+                call_type: HookCallType::Known(call_type),
             })
             .await
             .unwrap();
@@ -259,7 +295,7 @@ async fn input_mcp_call_types_use_the_mcp_events(
             .moderation(InputCall {
                 guardrail: Some(&run),
                 request: call,
-                call_type,
+                call_type: HookCallType::Known(call_type),
             })
             .await
             .unwrap();
@@ -267,8 +303,11 @@ async fn input_mcp_call_types_use_the_mcp_events(
     assert_eq!(!guardrail.seen().is_empty(), runs);
 }
 
+#[rstest]
+#[case::known(HookCallType::Known(CallType::TextCompletion))]
+#[case::unlisted(HookCallType::Unlisted("aget_responses"))]
 #[tokio::test]
-async fn input_gate_error_is_returned() {
+async fn input_gate_error_is_returned(#[case] call_type: HookCallType) {
     let (hooks, _spans) = plain_hooks();
     let guardrail = FakeGuardrail::masking();
     let mut chosen = settings();
@@ -286,7 +325,7 @@ async fn input_gate_error_is_returned() {
         .pre_call(InputCall {
             guardrail: Some(&run),
             request: request(&mut data, &user, &caller),
-            call_type: CallType::TextCompletion,
+            call_type,
         })
         .await
         .unwrap_err();
@@ -310,7 +349,7 @@ async fn recorder_pre_call_records_the_name_unless_self_recording(
         .pre_call(InputCall {
             guardrail: Some(&run),
             request: request(&mut data, &user, &caller),
-            call_type: CallType::TextCompletion,
+            call_type: HookCallType::Known(CallType::TextCompletion),
         })
         .await
         .unwrap();
@@ -327,7 +366,7 @@ async fn recorder_moderation_never_records() {
         .moderation(InputCall {
             guardrail: Some(&run),
             request: request(&mut data, &user, &caller),
-            call_type: CallType::TextCompletion,
+            call_type: HookCallType::Known(CallType::TextCompletion),
         })
         .await
         .unwrap();
@@ -412,7 +451,7 @@ async fn apply_record_writes_one_success_per_call(#[case] hook: u8) {
             .pre_call(InputCall {
                 guardrail: Some(&run),
                 request: call,
-                call_type: CallType::TextCompletion,
+                call_type: HookCallType::Known(CallType::TextCompletion),
             })
             .await
             .unwrap(),
@@ -420,7 +459,7 @@ async fn apply_record_writes_one_success_per_call(#[case] hook: u8) {
             .moderation(InputCall {
                 guardrail: Some(&run),
                 request: call,
-                call_type: CallType::TextCompletion,
+                call_type: HookCallType::Known(CallType::TextCompletion),
             })
             .await
             .unwrap(),
@@ -449,7 +488,7 @@ async fn apply_record_failure_records_the_intervention_and_returns_it() {
         .pre_call(InputCall {
             guardrail: Some(&run),
             request: request(&mut data, &user, &caller),
-            call_type: CallType::TextCompletion,
+            call_type: HookCallType::Known(CallType::TextCompletion),
         })
         .await
         .unwrap_err();
@@ -468,7 +507,7 @@ async fn apply_record_self_recording_guardrail_writes_no_entry() {
         .pre_call(InputCall {
             guardrail: Some(&run),
             request: request(&mut data, &user, &caller),
-            call_type: CallType::TextCompletion,
+            call_type: HookCallType::Known(CallType::TextCompletion),
         })
         .await
         .unwrap();
@@ -710,7 +749,7 @@ async fn skip_system_default_applies_only_when_the_guardrail_leaves_it_unset(
         .pre_call(InputCall {
             guardrail: Some(&run),
             request: request(&mut data, &user, &caller),
-            call_type: CallType::Completion,
+            call_type: HookCallType::Known(CallType::Completion),
         })
         .await
         .unwrap();
@@ -756,7 +795,7 @@ async fn skip_tool_default_reaches_the_moderation_hook(
         .moderation(InputCall {
             guardrail: Some(&run),
             request: request(&mut data, &user, &caller),
-            call_type: CallType::Completion,
+            call_type: HookCallType::Known(CallType::Completion),
         })
         .await
         .unwrap();

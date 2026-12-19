@@ -10,6 +10,7 @@ use betterlite_core::api::batch_enqueued_reserve::{
     BatchEnqueuedTokenReservation, BatchEnqueuedTokenScope, ReservationBackend, ScopeKey,
 };
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::callback_logger::event::LoggerEvent;
@@ -132,7 +133,7 @@ pub(super) async fn admit_with_endpoint(
         .set
         .callbacks
         .endpoint_hook
-        .pre_call_with_endpoint(auth, data, call_type, endpoint)
+        .pre_call_with_endpoint(auth, data, HookCallType::Known(call_type), endpoint)
         .await
         .map(|_| ())
 }

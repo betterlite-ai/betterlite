@@ -240,8 +240,8 @@ async fn booted_server(#[case] path: &str, #[case] routes: &str, #[case] status:
 
 #[tokio::test]
 async fn stage_is_registered() {
-    use crate::server::{chat_setup::chat_executor, run_with_listener};
-    use betterlite_server_management::python_hooks::PythonHooks;
+    use crate::server::inputs::{ServerInputs, StartupOutputs};
+    use crate::server::{chat_setup::chat_executor, tests::run_with_listener};
     use rand::SeedableRng as _;
     use rand::rngs::StdRng;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -249,17 +249,18 @@ async fn stage_is_registered() {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
-    .load("general_settings: {master_key: secret, public_routes: ['/v1/models']}")
+    .load("general_settings: {master_key: secret, public_routes: ['/v1/models'], disable_budget_reservation: true}")
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(7)).unwrap();
     let mut server = JoinSet::new();
-    server.spawn(run_with_listener(
+    let inputs = ServerInputs {
         config,
         chat,
-        listener,
-        "127.0.0.1",
-        Arc::new(PythonHooks::new(None)),
-    ));
+        host: "127.0.0.1".to_owned(),
+        port: address.port(),
+        startup: StartupOutputs::in_memory().unwrap(),
+    };
+    server.spawn(run_with_listener(inputs, listener));
     let response = request_models(address).await;
     assert!(
         server.try_join_next().is_none(),

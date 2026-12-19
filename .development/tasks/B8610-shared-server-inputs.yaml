@@ -151,6 +151,8 @@ description: >-
   mount.
 scope:
   paths:
+    - "crates/betterlite/tests/tests.rs"
+    - "crates/betterlite-server/src/budget_services.rs"
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/state/shared.rs
     - crates/betterlite-server/src/state/shared/**
@@ -192,6 +194,14 @@ scope:
     - crates/betterlite/src/lifespan/production/shutdown.rs
     - crates/betterlite/src/lifespan/production/shutdown_ports.rs
     - crates/betterlite/src/lifespan/production/tests/doubles.rs
+    - crates/betterlite-server/src/virtual_key_auth/tests/oracle_support.rs
+    - crates/betterlite-server/src/virtual_key_auth/tests/oracle/error.rs
+    - crates/betterlite/src/proxy_cli/database.rs
+    - crates/betterlite/src/lifespan/initialize.rs
+    - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/proxy_cli/launch/lifespan.rs
+    - crates/betterlite/src/collector/lifespan/tests.rs
+    - crates/betterlite/src/lifespan/production/tests/lifespan_cases.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2584-L2661

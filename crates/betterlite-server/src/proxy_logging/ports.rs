@@ -9,7 +9,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_stream_logging::seams::ReportedFailure;
 use betterlite_core::api::messages_stream_logging::slots::{HookFailure, PostCallFailureHook};
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redis::redis_cache::RedisCache;
 use futures_util::future::BoxFuture;
@@ -30,7 +30,7 @@ use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 pub struct DuringCall<'call> {
     pub data: &'call mut JsonMap,
     pub key: &'call UserAPIKeyAuth,
-    pub call_type: CallType,
+    pub call_type: HookCallType,
     pub capabilities: &'call CallbackCapabilities,
 }
 
@@ -44,7 +44,7 @@ pub struct SuccessCall<'call> {
 pub struct PreCall<'call> {
     pub key: &'call UserAPIKeyAuth,
     pub data: Option<JsonMap>,
-    pub call_type: CallType,
+    pub call_type: HookCallType,
     pub endpoint_type: EndpointType,
     pub callbacks: &'call [Arc<dyn ProxyCallback>],
 }

@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::io::Write as _;
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::loader::startup::load_config;
 use betterlite_config::sections::database_startup::startup::{StartupSettings, StartupSwitch};
 use betterlite_config::sections::database_urls::Settings as DatabaseSettings;
 use betterlite_config::types::Config;
@@ -24,7 +27,6 @@ use super::deps::ports::PortError;
 use super::deps::{CliParts, Ports};
 use super::error::RunError;
 use super::style::YELLOW;
-use crate::lifespan::config_source;
 use crate::terminal_styling::{color, supports_color};
 
 mod url;
@@ -45,11 +47,20 @@ pub(crate) async fn run(
     ports: &Ports<'_>,
 ) -> Result<DatabaseSetup, RunError> {
     prepare_environment(cli, environment, ports.parts).await?;
-    let config = load_config(cli, environment)?;
-    let mut settings = if cli.config.is_some() {
-        config.sections.database_urls.clone()
+    let (config, mut settings) = if let Some(path) = cli.config.as_deref() {
+        let loaded = load_config(Path::new(path), environment.clone()).ok_or_else(|| {
+            ports.io.config_failed.store(true, Ordering::Relaxed);
+            RunError::Reported { exit_code: 1 }
+        })?;
+        let urls = loaded.sections.database_urls.clone();
+        (loaded, urls)
     } else {
-        DatabaseSettings::default()
+        let empty = ConfigLoader {
+            lookup: environment.clone(),
+        }
+        .load("")
+        .map_err(failure)?;
+        (empty, DatabaseSettings::default())
     };
     apply_writer_url(&settings, environment)?;
     let mut tasks = JoinSet::new();
@@ -129,19 +140,6 @@ fn env_flag(environment: &BTreeMap<String, String>, name: &str) -> Result<bool, 
         .get(name)
         .map(|text| FlagValue::Text(text.clone()));
     token_auth_flag_enabled(value.as_ref(), name).map_err(failure)
-}
-
-fn load_config(cli: &Cli, environment: &BTreeMap<String, String>) -> Result<Config, RunError> {
-    cli.config.as_deref().map_or_else(
-        || {
-            ConfigLoader {
-                lookup: environment.clone(),
-            }
-            .load("")
-            .map_err(failure)
-        },
-        |path| config_source::load(path, environment).map_err(RunError::from),
-    )
 }
 
 fn apply_writer_url(

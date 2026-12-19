@@ -19,11 +19,13 @@ use betterlite_server::proxy_logging::startup::startup_event;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::router_views::RouterViews;
+use betterlite_server::server::component::serve_component;
 use betterlite_server::server::error::ChatSetupError;
+use betterlite_server::server::filter::ComponentRoutes;
+use betterlite_server::server::inputs::StartupOutputs;
 use betterlite_server::server::{self, ServerError};
 use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime};
 use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHandle};
-use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::native::Running;
 use jiff::tz::TimeZoneDatabase;
@@ -50,7 +52,7 @@ pub struct AgentGrantMigration {
 pub enum ServeError {
     #[error("the deployment picker could not be seeded from the OS")]
     Random,
-    #[error(transparent)]
+    #[error("failed to set up chat completions: {0}")]
     ChatSetup(#[from] ChatSetupError),
     #[error(transparent)]
     Server(#[from] ServerError),
@@ -107,7 +109,7 @@ pub struct ServeAddress<'serve> {
 pub struct ServeApp {
     pub config: Config,
     pub chat: ChatExecutor,
-    pub python_hooks: Arc<PythonHooks>,
+    pub startup: StartupOutputs,
 }
 
 pub trait ProxyServe: Send + Sync {
@@ -129,15 +131,26 @@ impl ProxyServe for RealProxyServe {
         _environment: &'serve BTreeMap<String, String>,
         address: ServeAddress<'serve>,
     ) -> BoxFuture<'serve, Result<(), ServeError>> {
-        let ServeApp {
-            config,
-            chat,
-            python_hooks,
-        } = app;
-        Box::pin(async move {
-            server::run(config, chat, address.host, address.port, python_hooks).await?;
-            Ok(())
-        })
+        let inputs = app.inputs(address);
+        Box::pin(async move { Ok(server::run(inputs).await?) })
+    }
+}
+
+// a gateway or backend component: the proxy's lifespan around the server with its own path lists
+pub struct ComponentServe {
+    pub routes: ComponentRoutes,
+}
+
+impl ProxyServe for ComponentServe {
+    #[cfg_attr(test, mutants::skip)]
+    fn run<'serve>(
+        &'serve self,
+        app: ServeApp,
+        _environment: &'serve BTreeMap<String, String>,
+        address: ServeAddress<'serve>,
+    ) -> BoxFuture<'serve, Result<(), ServeError>> {
+        let inputs = app.inputs(address);
+        Box::pin(async move { Ok(serve_component(inputs, self.routes).await?) })
     }
 }
 

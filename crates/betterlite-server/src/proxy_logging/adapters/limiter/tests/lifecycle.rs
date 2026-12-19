@@ -113,7 +113,7 @@ async fn limiter_pre_call_walk_hands_endpoint_type_to_installed_hook(
             Some(data),
             &[callback],
             PreCallRequest {
-                call_type: CallType::Acompletion,
+                call_type: HookCallType::Known(CallType::Acompletion),
                 mode: PreCallMode::Full,
                 endpoint_type,
                 logging: None,

@@ -30,6 +30,7 @@ use deadpool_postgres::tokio_postgres::Error as PgError;
 use deadpool_postgres::tokio_postgres::error::SqlState;
 use tokio::time::timeout;
 
+use super::config_rows::BetaRowError;
 use crate::deployment_sync::ports::DatabaseHandle;
 
 const CONFIG_ATTRIBUTES: &[&str] = &[CONFIG_ATTRIBUTE, ConfigOverrides::NAME];
@@ -45,11 +46,11 @@ impl JitterSource for ZeroJitter {
     }
 }
 
-pub(super) struct ReloadPorts {
-    pub(super) clock: Arc<dyn WriteClock>,
-    pub(super) pause: Arc<dyn RetryPause>,
-    pub(super) settings: TableSettings,
-    pub(super) failures: Arc<ProxyLoggingFailureSink>,
+pub(crate) struct ReloadPorts {
+    pub(crate) clock: Arc<dyn WriteClock>,
+    pub(crate) pause: Arc<dyn RetryPause>,
+    pub(crate) settings: TableSettings,
+    pub(crate) failures: Arc<ProxyLoggingFailureSink>,
 }
 
 #[derive(Default)]
@@ -110,14 +111,6 @@ pub(super) struct BoundedBetaRows<Rows> {
     pub(super) rows: Rows,
     pub(super) store: Arc<PostgresStore>,
     pub(super) settings: TableSettings,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(super) enum BetaRowError {
-    #[error(transparent)]
-    Read(#[from] ConfigRowsError<Infallible>),
-    #[error("the beta-header reload request could not be cleared: {0}")]
-    Write(#[from] TableOpsError<Infallible>),
 }
 
 impl<Rows> ReloadConfigRows for BoundedBetaRows<Rows>

@@ -12,6 +12,7 @@ use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::sensitive_data_routing::Settings as SensitiveRoutingSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_models::decisions::Json;
 use betterlite_models::key_digest::hashing::hash_token;
@@ -119,7 +120,7 @@ fn assert_rate_limited(error: &ProxyHookError, expected_message: &str) {
 
 async fn pre_call_passes(callback: &dyn ProxyCallback, auth: &UserAPIKeyAuth, data: &mut JsonMap) {
     let outcome = callback
-        .pre_call(auth, data, CallType::Completion)
+        .pre_call(auth, data, HookCallType::Known(CallType::Completion))
         .await
         .expect("the passing pre-call");
     assert_eq!(outcome, PreCallReturn::Unchanged);
@@ -132,7 +133,7 @@ async fn budget_rejection(
 ) -> ProxyHookError {
     hooks
         .session_budget
-        .pre_call(auth, data, CallType::Completion)
+        .pre_call(auth, data, HookCallType::Known(CallType::Completion))
         .await
         .expect_err("the session budget rejection")
 }
@@ -694,7 +695,11 @@ async fn session_hooks_sensitive_routing_rejects_non_object_metadata() {
     let before = rejected.clone();
     let error = hooks
         .sensitive_routing
-        .pre_call(&auth, &mut rejected, CallType::Completion)
+        .pre_call(
+            &auth,
+            &mut rejected,
+            HookCallType::Known(CallType::Completion),
+        )
         .await
         .expect_err("the non-object metadata");
     assert_eq!(rejected, before);
