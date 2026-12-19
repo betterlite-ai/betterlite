@@ -36,6 +36,9 @@ scope:
     - tools/postgres-fixture/src/seed.rs
     - tools/postgres-fixture/src/seed_sql.rs
     - crates/betterlite-server/src/virtual_key_auth/tests/oracle/database.rs
+    - crates/betterlite-server/src/state/central_auth_checks/tests.rs
+    - crates/betterlite-server/src/auth/central_auth_checks/policy/tests.rs
+    - crates/betterlite-server/src/auth/auth_key_validation/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2614-L2617
