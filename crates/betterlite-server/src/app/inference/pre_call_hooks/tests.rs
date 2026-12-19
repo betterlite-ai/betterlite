@@ -28,8 +28,8 @@ use self::support::{
 use super::adapters::{ProxyPreCallHooks, hook_call_type, hook_failure};
 use super::budgets::{TagBudgetChecks, TagReads};
 use super::merge::{ModelGuardrailMerge, RouterDeployments};
-use super::pre_call_hook_ports;
 use super::retrieval::RetrievalAttach;
+use super::{PreCallHookPorts, pre_call_hook_ports};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pipeline_slots::model_guardrails::DeploymentGuardrails as _;
 use crate::pre_call::failure::PreCallFailure;
@@ -45,11 +45,14 @@ use crate::router_views::RouterViews;
 const GUARDED: &str = r#"{"model_name":"g","litellm_params":{"model":"openai/up","guardrails":["model-guard"]},"model_info":{"id":"dep-1"}}"#;
 const PLAIN: &str = r#"{"model_name":"plain","litellm_params":{"model":"openai/plain"},"model_info":{"id":"dep-2"}}"#;
 
+fn fresh_ports(tasks: &TaskTracker) -> PreCallHookPorts<TestKey> {
+    pre_call_hook_ports::<TestKey>(&server_state(), tasks)
+}
+
 #[tokio::test]
-async fn fresh_server_ports_pass_data() {
-    let state = server_state();
+async fn fresh_ports_pass_request_body() {
     let tasks = TaskTracker::new();
-    let ports = pre_call_hook_ports::<TestKey>(&state, &tasks);
+    let ports = fresh_ports(&tasks);
     let caller = key(r#"{"api_key":"key-1"}"#);
     let body = r#"{"model":"g","messages":[{"role":"user","content":"hello"}]}"#;
 
@@ -71,32 +74,34 @@ async fn fresh_server_ports_pass_data() {
 }
 
 #[tokio::test]
-async fn fresh_server_ports_check_none() {
-    let state = server_state();
+async fn tag_budgets_without_database() {
     let tasks = TaskTracker::new();
-    let ports = pre_call_hook_ports::<TestKey>(&state, &tasks);
+    let ports = fresh_ports(&tasks);
     let caller = key(r#"{"api_key":"key-1"}"#);
-    assert!(
-        ports
-            .tag_budgets
-            .skips_budget("/v1/models", &RequestModel::Absent)
-            .await
-    );
-    assert!(
-        !ports
-            .tag_budgets
-            .skips_budget("/chat/completions", &RequestModel::Absent)
-            .await
-    );
+    let discovery = ports
+        .tag_budgets
+        .skips_budget("/v1/models", &RequestModel::Absent);
+    assert!(discovery.await);
+    let chat = ports
+        .tag_budgets
+        .skips_budget("/chat/completions", &RequestModel::Absent);
+    assert!(!chat.await);
     ports
         .tag_budgets
         .check_tags(&[String::from("over")], &caller)
         .await
         .expect("a proxy without a database checks no tag budget");
-    let retrieval = format!(
-        r#"{{"response_id":"{}"}}"#,
-        build_response_id(Some("openai"), Some("dep-1"), "resp_x")
-    );
+    tasks.close();
+    tasks.wait().await;
+}
+
+#[tokio::test]
+async fn fresh_retrieval_attaches_none() {
+    let tasks = TaskTracker::new();
+    let ports = fresh_ports(&tasks);
+    let caller = key(r#"{"api_key":"key-1"}"#);
+    let response_id = build_response_id(Some("openai"), Some("dep-1"), "resp_x");
+    let retrieval = format!(r#"{{"response_id":"{response_id}"}}"#);
     let mut retrieved = data(&retrieval);
     ports.retrieval.attach(&mut retrieved, &caller).await;
     assert_eq!(retrieved, data(&retrieval));
