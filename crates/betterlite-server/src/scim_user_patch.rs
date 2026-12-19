@@ -1,8 +1,12 @@
 pub mod projection;
+mod route;
 mod tests;
+mod validation;
 
+use crate::routes::{team_member_delete, team_member_writes};
 use crate::state::ServerState;
 use axum::Router;
+use axum::routing::patch;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_guardrails::cisco_conversation::json::Json;
 use betterlite_server_management::scim_member_identity::member_value::json_object_fields;
@@ -111,8 +115,12 @@ fn python_text(value: &JsonData) -> Result<String, serde_json::Error> {
     Ok(Json::parse(&encoded).python_str())
 }
 
-#[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(_state: &Arc<ServerState>) -> Router {
-    // the route owner fills this router
+pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     Router::new()
+        .route("/scim/v2/Users/{user_id}", patch(route::patch_user))
+        .with_state(Arc::new(route::Services {
+            server: Arc::clone(state),
+            add: team_member_writes::enrollment(state).0,
+            remove: team_member_delete::engine::build(state),
+        }))
 }

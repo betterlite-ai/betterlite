@@ -184,3 +184,258 @@ fn whole_attributes_normalize_and_keep_duplicates() {
 fn rejects_invalid_attributes(#[case] operations: &str) {
     project(operations).unwrap_err();
 }
+
+use crate::app::spend::cli_writer_store;
+use crate::routes::tests::{empty_config, state_for};
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
+use crate::state::auth_key_lookup::Slot;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use axum::{Extension, Router};
+use betterlite_auth::auth_user_lookup::cache::UserCache;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
+use betterlite_server_management::scim_projections::lookups::ScimLookups;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use clap::Parser;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use secrecy::{ExposeSecret as _, SecretString};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use tower::ServiceExt as _;
+
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+fn authenticated(state: &Arc<ServerState>) -> Router {
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    super::routes(state).layer(Extension(caller))
+}
+
+async fn send(router: &Router, ops: &str, status: StatusCode) -> Payload {
+    let response = router
+        .clone()
+        .oneshot(
+            Request::patch("/scim/v2/Users/subject")
+                .header(header::CONTENT_TYPE, "application/scim+json")
+                .body(Body::from(format!(r#"{{"Operations":[{ops}]}}"#)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mime = if status == StatusCode::OK {
+        "application/scim+json"
+    } else {
+        "application/json"
+    };
+    assert_eq!(response.status(), status);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], mime);
+    serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn validation_precedes_user_lookup() {
+    let state = state_for(&empty_config());
+    let router = authenticated(&state);
+    send(&super::routes(&state), "", StatusCode::UNAUTHORIZED).await;
+    let invalid = send(
+        &router,
+        r#"{"op":"move"}"#,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(invalid, serde_json::from_str::<Payload>(r#"{"detail":[{"type":"value_error","loc":["body","Operations",0,"op"],"msg":"Value error, op must be add, remove, or replace"}]}"#).unwrap());
+    let error = send(&router, "", StatusCode::INTERNAL_SERVER_ERROR).await;
+    let JsonData::Object(fields) = &error.0["error"] else {
+        panic!("missing proxy error")
+    };
+    assert_eq!(fields["param"], JsonData::Null);
+    assert_eq!(
+        fields["type"],
+        JsonData::String("internal_server_error".to_owned())
+    );
+    assert_eq!(fields["code"], JsonData::String("500".to_owned()));
+}
+
+struct Database {
+    fixture: PostgresFixture,
+    state: Arc<ServerState>,
+    store: Arc<PostgresStore>,
+    router: Router,
+}
+
+impl Database {
+    async fn open(admin: Option<&str>) -> Self {
+        let url = Environment::parse_from(["scim-patch"])
+            .url
+            .map(SecretString::from);
+        let schema = pinned_schema::statements().await.unwrap();
+        let fixture = PostgresFixture::provision_with_statements(url.as_ref(), schema)
+            .resolve()
+            .await
+            .unwrap();
+        let config = ConfigLoader {
+            lookup: BTreeMap::<String, String>::new(),
+        }
+        .load(&format!(
+            "general_settings:\n  database_url: {}\n",
+            fixture.options.url.expose_secret()
+        ))
+        .unwrap();
+        let store = cli_writer_store(&state_for(&config)).unwrap();
+        let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+        let mut deps = shared(
+            Arc::clone(&executor.bundled_catalog),
+            executor.client.clone(),
+            BTreeMap::new(),
+        )
+        .unwrap();
+        deps.db = Some(Arc::clone(&store));
+        if let Some(group) = admin {
+            let mut proxy = ProxyConfigState::new(PathBuf::new(), false);
+            proxy.litellm_settings.load_yaml(BTreeMap::from([(
+                "scim_admin_group".to_owned(),
+                serde_json::to_value(group).unwrap(),
+            )]));
+            deps.proxy_config = Arc::new(proxy);
+        }
+        let state = Arc::new(ServerState::new(
+            &config,
+            Arc::new(executor),
+            Arc::new(deps),
+        ));
+        Slot::install(&state).await.unwrap();
+        let router = authenticated(&state);
+        Self {
+            fixture,
+            state,
+            store,
+            router,
+        }
+    }
+
+    async fn sql(&self, statements: &str) {
+        let client = self.store.session().await.unwrap();
+        client.batch_execute(statements).await.unwrap();
+    }
+
+    async fn flag(&self, query: &str) -> bool {
+        let client = self.store.session().await.unwrap();
+        client.query_one(query, &[]).await.unwrap().get(0)
+    }
+
+    async fn close(self) {
+        drop(self.router);
+        drop(self.state);
+        drop(self.store);
+        self.fixture.close_async().await.unwrap();
+    }
+}
+
+const USER: &str =
+    r#"INSERT INTO "LiteLLM_UserTable" (user_id,user_role) VALUES ('subject','internal_user')"#;
+const KEY: &str =
+    r#"INSERT INTO "LiteLLM_VerificationToken" (user_id, token) VALUES ('subject','hash')"#;
+const BLOCKED: &str = r#"SELECT blocked AND metadata @> '{"scim_blocked":true}' FROM "LiteLLM_VerificationToken" WHERE user_id='subject'"#;
+const DISABLE: &str = r#"{"op":"replace","path":"Active","value":false}"#;
+const ENABLE: &str = r#"{"op":"replace","path":"Active","value":true}"#;
+
+#[tokio::test]
+async fn active_changes_after_user_write() {
+    let db = Database::open(None).await;
+    send(&db.router, DISABLE, StatusCode::NOT_FOUND).await;
+    db.sql(USER).await;
+    db.sql(KEY).await;
+    let lookup = ScimLookups { store: &db.store };
+    let before = lookup.check_user_exists("subject").await.unwrap();
+    let ports = Slot::composed(&db.state.auth_key_lookup).unwrap();
+    let cache = ports.cache.as_ref();
+    cache
+        .write("subject", &before, cache.management_ttl())
+        .await
+        .unwrap();
+    assert!(cache.read("subject").await.unwrap().is_some());
+    let disabled = send(&db.router, DISABLE, StatusCode::OK).await;
+    assert_eq!(disabled.0["active"], JsonData::Bool(false));
+    assert!(db.flag(BLOCKED).await);
+    assert!(cache.read("subject").await.unwrap().is_none());
+    let removed = send(
+        &db.router,
+        r#"{"op":"remove","path":"active"}"#,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(removed.0["active"], JsonData::Bool(true));
+    assert!(db.flag(BLOCKED).await);
+    send(&db.router, ENABLE, StatusCode::OK).await;
+    assert!(db.flag(BLOCKED).await);
+    send(&db.router, DISABLE, StatusCode::OK).await;
+    send(&db.router, ENABLE, StatusCode::OK).await;
+    assert!(db.flag(r#"SELECT NOT blocked AND NOT (metadata ? 'scim_blocked') FROM "LiteLLM_VerificationToken""#).await);
+    assert!(
+        db.flag(r#"SELECT user_role='internal_user' FROM "LiteLLM_UserTable""#)
+            .await
+    );
+    drop(ports);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn role_follows_final_roster() {
+    let db = Database::open(Some("Admins")).await;
+    db.sql(USER).await;
+    db.sql(r#"INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias,members_with_roles) VALUES ('a','Admins','[]')"#).await;
+    send(&db.router, r#"{"op":"add","path":"groups","value":"a"},{"op":"add","value":{"displayName":"Alias","externalId":"id"}}"#, StatusCode::OK).await;
+    assert!(db.flag(r#"SELECT user_role='proxy_admin' AND teams=ARRAY['a'] AND user_alias='Alias' AND sso_user_id='id' FROM "LiteLLM_UserTable""#).await);
+    assert!(
+        db.flag(r#"SELECT jsonb_array_length(members_with_roles)=1 FROM "LiteLLM_TeamTable""#)
+            .await
+    );
+    send(
+        &db.router,
+        r#"{"op":"remove","path":"groups[value eq 'a']"},{"op":"remove","path":"externalId"}"#,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(db.flag(r#"SELECT user_role='internal_user_viewer' AND teams='{}' AND user_alias='Alias' AND sso_user_id IS NULL FROM "LiteLLM_UserTable""#).await);
+    assert!(
+        db.flag(r#"SELECT members_with_roles='[]' FROM "LiteLLM_TeamTable""#)
+            .await
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn failures_respect_write_order() {
+    let db = Database::open(None).await;
+    db.sql(USER).await;
+    db.sql(KEY).await;
+    send(
+        &db.router,
+        r#"{"op":"remove","path":"roles.value"}"#,
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    db.sql(r#"ALTER TABLE "LiteLLM_UserTable" ADD CONSTRAINT refuse CHECK (metadata='{}')"#)
+        .await;
+    send(&db.router, DISABLE, StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert!(
+        db.flag(r#"SELECT blocked IS NULL FROM "LiteLLM_VerificationToken""#)
+            .await
+    );
+    db.sql(r#"ALTER TABLE "LiteLLM_UserTable" DROP CONSTRAINT refuse; ALTER TABLE "LiteLLM_VerificationToken" ADD CONSTRAINT refuse CHECK (blocked IS NULL)"#).await;
+    send(&db.router, DISABLE, StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert!(
+        db.flag(r#"SELECT metadata @> '{"scim_active":false}' FROM "LiteLLM_UserTable""#)
+            .await
+    );
+    db.close().await;
+}
