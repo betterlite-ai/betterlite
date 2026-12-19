@@ -73,15 +73,10 @@ pub(super) async fn generate(
         Ok(data) => data,
         Err(response) => return *response,
     };
-    let hooks = state.loaded_hooks().await;
-    if let Some(error) = hooks.error.as_ref() {
-        let route = if service {
-            RouteError::Service(error.clone())
-        } else {
-            RouteError::Normal(caught_proxy(&state.server, error))
-        };
-        return render(route);
-    }
+    let hooks = match route_hooks(&state, service).await {
+        Ok(hooks) => hooks,
+        Err(response) => return response,
+    };
     let settings = route_settings(&state, hooks.hooks.generate.as_ref());
     let call = Call {
         state: &state,
@@ -94,20 +89,32 @@ pub(super) async fn generate(
         .get("litellm-changed-by")
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let outcome = Box::pin(wrap(
+    let function_name = service
+        .then_some(SERVICE_FUNCTION)
+        .unwrap_or(NORMAL_FUNCTION);
+    wrap(
         &call,
-        if service {
-            SERVICE_FUNCTION
-        } else {
-            NORMAL_FUNCTION
-        },
+        function_name,
         run_flow(&call, &hooks, data, changed_by.as_deref(), service),
-    ))
-    .await;
-    match outcome {
-        Ok(json) => Json(json).into_response(),
-        Err(error) => render(*error),
-    }
+    )
+    .await
+    .map_or_else(|error| render(*error), |json| Json(json).into_response())
+}
+
+async fn route_hooks(
+    state: &KeyManagementState,
+    service: bool,
+) -> Result<Arc<LoadedHooks>, Response> {
+    let hooks = state.loaded_hooks().await;
+    let Some(error) = hooks.error.as_ref() else {
+        return Ok(hooks);
+    };
+    let route = if service {
+        RouteError::Service(error.clone())
+    } else {
+        RouteError::Normal(caught_proxy(&state.server, error))
+    };
+    Err(render(route))
 }
 
 // B865's wrapper around one handler: no alert, no parent span and no cached key, as both generate routes pass.

@@ -20,8 +20,7 @@ use betterlite_server_management::key_events::audit::KeyEventAudit;
 use betterlite_server_management::key_events::effects::KeyEventEffects;
 use betterlite_server_management::key_events::error::KeyEventError;
 use betterlite_server_management::key_events::types::{
-    DeletedEvent, GeneratedEvent as GeneratedKeyEvent, KeyEvent, KeyEventCaller,
-    RotatedEvent as RotatedKeyEvent, UpdatedEvent,
+    DeletedEvent, GeneratedEvent, KeyEvent, KeyEventCaller, RotatedEvent, UpdatedEvent,
 };
 use betterlite_server_management::key_patch_fields::Row;
 use betterlite_server_management::key_rotation_write::effects::RotatedDelivery;
@@ -36,11 +35,6 @@ use crate::key_create::effects::GeneratedDelivery;
 use crate::routes::user_management::mailer::InviteMailer;
 use crate::state::ServerState;
 use crate::state::audit_sink;
-
-type Caller = KeyEventCaller;
-type Changed = Option<String>;
-type GenEvent = GeneratedKeyEvent;
-type RotateEvent = RotatedKeyEvent;
 
 pub(in crate::routes) struct KeyEventDispatch {
     pub(in crate::routes) audit: KeyEventAudit,
@@ -94,12 +88,15 @@ pub(super) fn updated(
 impl KeyEventDispatch {
     async fn dispatch_and_warn(
         &self,
-        event: &KeyEvent,
-        caller: &KeyEventCaller,
-        changed_by: Option<&str>,
+        event: KeyEvent,
+        caller: KeyEventCaller,
+        changed_by: Option<String>,
         event_type: &'static str,
     ) {
-        if let Err(error) = self.dispatch_event(event, caller, changed_by).await {
+        if let Err(error) = self
+            .dispatch_event(&event, &caller, changed_by.as_deref())
+            .await
+        {
             tracing::warn!(error = %error, event_type, "key event dispatch failed");
         }
     }
@@ -139,7 +136,12 @@ impl KeyEventDispatch {
 
 #[async_trait]
 impl GeneratedDelivery for KeyEventDispatch {
-    async fn deliver(self: Arc<Self>, event: GenEvent, caller: Caller, changed_by: Changed) {
+    async fn deliver(
+        self: Arc<Self>,
+        event: GeneratedEvent,
+        caller: KeyEventCaller,
+        changed_by: Option<String>,
+    ) {
         let lifecycle_event = KeyEvent::Generated(Box::new(event));
         let result = self
             .dispatch_event(&lifecycle_event, &caller, changed_by.as_deref())
@@ -171,10 +173,11 @@ impl UpdatedDelivery for KeyEventDispatch {
 
 #[async_trait]
 impl RotatedDelivery for KeyEventDispatch {
-    async fn deliver(self: Arc<Self>, event: RotateEvent, caller: Caller, changed_by: Changed) {
-        let lifecycle_event = KeyEvent::Rotated(Box::new(event));
-        self.dispatch_and_warn(&lifecycle_event, &caller, changed_by.as_deref(), "rotated")
-            .await;
+    #[rustfmt::skip]
+    async fn deliver(self: Arc<Self>, event: RotatedEvent,
+        caller: KeyEventCaller, changed_by: Option<String>) {
+        self.dispatch_and_warn(KeyEvent::Rotated(Box::new(event)), caller,
+            changed_by, "rotated").await;
     }
 }
 
