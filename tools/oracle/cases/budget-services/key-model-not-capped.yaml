@@ -41,7 +41,7 @@ upstream:
         prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
         completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
 steps:
-  # a seeded key row has no models column LiteLLM authenticates, so each proxy mints the capped key itself
+  # the fixture's key rows carry no model_max_budget, so each proxy mints the capped key itself
   - request:
       method: POST
       path: /key/generate

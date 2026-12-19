@@ -35,13 +35,14 @@ steps:
       ignore:
         - {pointer: /created_at, why: each proxy stamps its own creation time}
         - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /model_max_budget, why: LiteLLM echoes the cap as a parsed BudgetConfig; the refused request in the last step proves the stored cap}
       expected_difference:
         - pointer: /spend
           reference: 0.0
           rust: 0
           why: Exact zero from float and decimal serializers
           link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191"
-  # a seeded key row has no models column LiteLLM authenticates, so each proxy mints the team key itself
+  # the team is created by the route above, so each proxy mints the team key itself
   - request:
       method: POST
       path: /key/generate
