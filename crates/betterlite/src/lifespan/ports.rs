@@ -52,7 +52,7 @@ pub struct AgentGrantMigration {
 pub enum ServeError {
     #[error("the deployment picker could not be seeded from the OS")]
     Random,
-    #[error(transparent)]
+    #[error("failed to set up chat completions: {0}")]
     ChatSetup(#[from] ChatSetupError),
     #[error(transparent)]
     Server(#[from] ServerError),

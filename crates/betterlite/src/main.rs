@@ -1,9 +1,13 @@
 use betterlite::lifespan::ports::RealProxyServe;
+use betterlite::proxy_cli::args::Cli;
 use betterlite::proxy_cli::deps::{CliIo, production_parts};
 use betterlite::proxy_cli::run_cli;
-use betterlite_config::loader::startup::process_environment;
+use betterlite_config::loader::startup::{load_config, process_environment};
+use clap::Parser as _;
 use std::env;
 use std::io;
+use std::iter::once;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::runtime::Builder;
@@ -21,6 +25,13 @@ fn main() -> ExitCode {
         args.push(text);
     }
     let mut environment = process_environment();
+    // a config file that cannot load exits 1 with the loader's JSON line, which names the category and no values
+    let parsed = Cli::try_parse_from(once("litellm".to_owned()).chain(args.iter().cloned()));
+    if let Some(path) = parsed.ok().and_then(|cli| cli.config)
+        && load_config(Path::new(&path), environment.clone()).is_none()
+    {
+        return ExitCode::FAILURE;
+    }
     let cli_io = CliIo::new(Box::new(io::stdout()), Box::new(io::stderr()));
     let Ok(runtime) = Builder::new_multi_thread().enable_all().build() else {
         tracing::error!("the proxy runtime could not be built");
