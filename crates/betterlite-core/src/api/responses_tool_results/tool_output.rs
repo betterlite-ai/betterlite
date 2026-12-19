@@ -167,7 +167,7 @@ fn cache_value(value: &Json) -> CacheValue {
         Json::Bool(flag) => CacheValue::Boolean(*flag),
         Json::Number(number) => number.as_i64().map_or_else(
             || number.as_f64().map_or(CacheValue::Null, CacheValue::Float),
-            |integer| CacheValue::Integer(integer),
+            CacheValue::Integer,
         ),
         Json::Text(text) => CacheValue::Text(text.clone()),
         Json::List(items) => CacheValue::Array(items.iter().map(cache_value).collect()),
