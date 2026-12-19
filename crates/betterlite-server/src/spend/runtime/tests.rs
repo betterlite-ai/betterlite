@@ -738,15 +738,15 @@ async fn runtime_usage_queues_are_built_once() {
     let parts = support::parts_with(support::pricing());
     let given = Arc::clone(&parts.pricing);
     let runtime = SpendRuntime::new(settings(), parts).expect("the runtime");
-    let queues = RequestUsageQueues {
+    let queued = queued_spend_transactions(&RequestUsageQueues {
         logs: &runtime.logs,
         tool_usage: &runtime.usage.tool_usage,
         model_usage: &runtime.usage.model_usage,
         turns: &runtime.usage.turns,
-        baseline: &runtime.usage.baseline,
+        baseline: runtime.usage.baseline.queue(),
         funnel: &runtime.usage.funnel,
-    };
-    assert_eq!(queued_spend_transactions(&queues), 0);
+    });
+    assert_eq!(queued, 0);
     let pending = runtime.usage.guardrail_rollups.lock().unwrap();
     assert!(pending.metrics.is_empty());
     assert!(pending.units.is_empty());
