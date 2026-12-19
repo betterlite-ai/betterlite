@@ -49,6 +49,8 @@ compare:
   ignore:
     - {pointer: /id, why: Each proxy generates its own completion ID.}
     - {pointer: /created, why: Each proxy timestamps its reply.}
+    - {pointer: /choices/0/provider_specific_fields, why: betterlite always writes the empty map its shared choice type carries, and the Ollama transform never sets one.}
+    - {pointer: /choices/0/message/provider_specific_fields, why: betterlite always writes the refusal holder its shared message type carries, and the Ollama transform never sets one.}
   expected_difference:
     - pointer: /choices/0/message/reasoning_content
       reference: *thinking
