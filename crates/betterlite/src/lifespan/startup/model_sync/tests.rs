@@ -20,7 +20,6 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
 use betterlite_server_inference::router_preview_validation::catalog::AutoRouterCatalog as _;
 use betterlite_server_ops::config_param_cache::ConfigParamCacheError;
-use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort as _;
 use rstest::rstest;
 use tempfile::NamedTempFile;
 use tracing::subscriber::set_default;

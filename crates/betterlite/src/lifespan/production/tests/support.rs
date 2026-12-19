@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::future::ready;
 use std::io::{Result as IoResult, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
