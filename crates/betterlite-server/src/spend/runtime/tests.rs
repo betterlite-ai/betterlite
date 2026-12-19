@@ -743,7 +743,7 @@ async fn runtime_usage_queues_are_built_once() {
         tool_usage: &runtime.usage.tool_usage,
         model_usage: &runtime.usage.model_usage,
         turns: &runtime.usage.turns,
-        baseline: runtime.usage.baseline.queue(),
+        baseline: &runtime.usage.baseline,
         funnel: &runtime.usage.funnel,
     });
     assert_eq!(queued, 0);

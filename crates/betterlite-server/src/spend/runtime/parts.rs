@@ -82,20 +82,9 @@ pub struct SpendUsageQueues {
     pub tool_usage: Arc<UsageQueue<ToolUsageTransaction>>,
     pub model_usage: Arc<UsageQueue<ModelUsageTransaction>>,
     pub turns: Arc<UsageQueue<AutoRouterTurnTransaction>>,
-    // tokio marks the permits a BaselineQueue holds as significant drops; behind a trait object every server state binding stays clear of significant_drop_tightening
-    pub baseline: Arc<dyn BaselineHandle>,
+    pub baseline: Arc<BaselineQueue>,
     pub funnel: Arc<FunnelQueue>,
     pub guardrail_rollups: SharedPendingRollups,
-}
-
-pub trait BaselineHandle: Send + Sync {
-    fn queue(&self) -> &BaselineQueue;
-}
-
-impl BaselineHandle for BaselineQueue {
-    fn queue(&self) -> &BaselineQueue {
-        self
-    }
 }
 
 // What the composition root supplies once: the database attachment, the cache, the pricing source and every event sink.
