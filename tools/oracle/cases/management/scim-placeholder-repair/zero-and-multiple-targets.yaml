@@ -2,7 +2,7 @@ name: scim-placeholder-zero-and-multiple-targets
 native_feature_eligibility: true
 config: |
   general_settings:
-    master_key: oracle-master
+    master_key: oracle-b1643-targets
 env: {}
 upstream: []
 database:
@@ -19,7 +19,7 @@ steps:
   - request:
       method: POST
       path: /scim/v2/placeholders/alone/merge
-      headers: {authorization: Bearer oracle-master}
+      headers: {authorization: Bearer oracle-b1643-targets}
       body: null
     compare:
       headers: [content-type]
@@ -29,7 +29,7 @@ steps:
   - request:
       method: POST
       path: /scim/v2/placeholders/many@example.org/merge
-      headers: {authorization: Bearer oracle-master}
+      headers: {authorization: Bearer oracle-b1643-targets}
       body: null
     compare:
       headers: [content-type]

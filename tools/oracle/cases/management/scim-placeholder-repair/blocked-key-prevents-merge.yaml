@@ -2,7 +2,7 @@ name: scim-placeholder-blocked-key-prevents-merge
 native_feature_eligibility: true
 config: |
   general_settings:
-    master_key: oracle-master
+    master_key: oracle-b1643-blocked
 env: {}
 upstream: []
 database:
@@ -17,7 +17,7 @@ steps:
   - request:
       method: POST
       path: /scim/v2/placeholders/keyed/merge
-      headers: {authorization: Bearer oracle-master}
+      headers: {authorization: Bearer oracle-b1643-blocked}
       body: null
     compare:
       headers: [content-type]

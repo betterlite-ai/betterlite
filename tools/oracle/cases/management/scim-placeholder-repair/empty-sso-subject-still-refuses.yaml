@@ -2,7 +2,7 @@ name: scim-placeholder-empty-sso-subject-still-refuses
 native_feature_eligibility: true
 config: |
   general_settings:
-    master_key: oracle-master
+    master_key: oracle-b1643-sso
 env: {}
 upstream: []
 database:
@@ -17,7 +17,7 @@ steps:
   - request:
       method: POST
       path: /scim/v2/placeholders/signed/merge
-      headers: {authorization: Bearer oracle-master}
+      headers: {authorization: Bearer oracle-b1643-sso}
       body: null
     compare:
       headers: [content-type]

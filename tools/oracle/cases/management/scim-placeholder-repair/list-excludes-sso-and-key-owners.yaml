@@ -2,7 +2,7 @@ name: scim-placeholder-list-excludes-sso-and-key-owners
 native_feature_eligibility: true
 config: |
   general_settings:
-    master_key: oracle-master
+    master_key: oracle-b1643-list
 env: {}
 upstream: []
 database:
@@ -30,7 +30,7 @@ steps:
   - request:
       method: GET
       path: /scim/v2/placeholders
-      headers: {authorization: Bearer oracle-master}
+      headers: {authorization: Bearer oracle-b1643-list}
       body: null
     compare:
       headers: [content-type]
