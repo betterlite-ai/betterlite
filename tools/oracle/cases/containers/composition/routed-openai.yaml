@@ -1,0 +1,140 @@
+name: containers-routed-openai
+config: |
+  general_settings:
+    master_key: sk-routed-openai
+  router_settings:
+    num_retries: 0
+  model_list:
+    - model_name: pool-b
+      model_info: {id: deployment-b}
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/b/v1"
+        api_key: sk-provider-b
+    - model_name: pool-a
+      model_info: {id: deployment-a}
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/a/v1"
+        api_key: sk-provider-a
+env:
+  OPENAI_API_KEY: sk-global-openai
+  OPENAI_BASE_URL: "{{upstream}}/global/v1"
+upstream:
+  - &container
+    status: 200
+    headers: &json {content-type: application/json}
+    body:
+      id: cntr_a123
+      object: container
+      created_at: 1700000000
+      status: running
+      name: inventory
+      last_active_at: 1700000010
+      expires_after: {anchor: last_active_at, minutes: 20}
+  - *container
+  - status: 200
+    headers: *json
+    body:
+      object: list
+      data:
+        - id: cfile_seed
+          object: container.file
+          container_id: cntr_a123
+          bytes: 42
+          created_at: 1700000001
+          path: /mnt/data/seed.txt
+          source: user
+      first_id: cfile_seed
+      last_id: cfile_seed
+      has_more: false
+  - &upload
+    status: 200
+    headers: *json
+    body:
+      id: "cfile stock"
+      object: container.file
+      container_id: cntr_a123
+      bytes: 25
+      created_at: 1700000020
+      path: /mnt/data/stock.csv
+      source: user
+  - *upload
+  - status: 200
+    headers: *json
+    body: {id: "cfile stock", object: container.file.deleted, deleted: true}
+  - status: 200
+    headers: *json
+    body: {id: cntr_a123, object: container.deleted, deleted: true}
+steps:
+  - request:
+      method: POST
+      path: /v1/containers
+      headers: {authorization: Bearer sk-routed-openai, content-type: application/json}
+      body:
+        model: pool-a
+        name: inventory
+        expires_after: {anchor: last_active_at, minutes: 20}
+    captures:
+      - {name: managed, source: {body: {pointer: /id}}}
+    compare: &object
+      headers: &stable
+        - content-type
+        - x-litellm-model-id
+        - x-litellm-model-name
+        - x-litellm-model-group
+        - x-litellm-model-api-base
+        - x-litellm-cache-key
+        - x-litellm-key-spend
+        - x-litellm-response-cost
+        - x-litellm-attempted-retries
+        - x-litellm-max-retries
+        - x-litellm-attempted-fallbacks
+      headers_present: [x-litellm-version, x-litellm-call-id, x-litellm-response-duration-ms, x-litellm-callback-duration-ms]
+      upstream_headers: &provider [authorization, api-key, content-type]
+      ignore: []
+  - request:
+      method: GET
+      path: "/containers/{{capture:managed:query}}"
+      headers: &admin {authorization: Bearer sk-routed-openai}
+      body: null
+    compare: *object
+  - request:
+      method: GET
+      path: "/v1/containers/{{capture:managed:query}}/files?limit=2&order=asc"
+      headers: *admin
+      body: null
+    compare: &list_or_delete
+      headers: *stable
+      headers_present: [x-litellm-version, x-litellm-call-id, x-litellm-response-duration-ms]
+      upstream_headers: *provider
+      ignore: []
+  - request:
+      method: POST
+      path: "/containers/{{capture:managed:query}}/files"
+      headers: *admin
+      body_kind: multipart
+      body:
+        parts:
+          - {name: file, filename: stock.csv, content_type: text/csv, fixture: container-composition.csv}
+    captures:
+      - {name: file, source: {body: {pointer: /id}}}
+    compare: *object
+  - request:
+      method: GET
+      path: "/v1/containers/{{capture:managed:query}}/files/{{capture:file:query}}"
+      headers: *admin
+      body: null
+    compare: *object
+  - request:
+      method: DELETE
+      path: "/containers/{{capture:managed:query}}/files/{{capture:file:query}}"
+      headers: *admin
+      body: null
+    compare: *list_or_delete
+  - request:
+      method: DELETE
+      path: "/v1/containers/{{capture:managed:query}}"
+      headers: *admin
+      body: null
+    compare: *list_or_delete
