@@ -29,7 +29,8 @@ where
     Time: Clock + Clone + 'static,
 {
     async fn setup(&self) -> SpendExportSetup {
-        let in_config = is_vantage_setup_in_config(&self.callbacks, &self.vantage_loggers);
+        let names = (self.names)().await;
+        let in_config = is_vantage_setup_in_config(&names, &self.vantage_loggers);
         let in_database = match self.database_client() {
             Some(client) => is_vantage_setup_in_db(Some(client)).await,
             None => false,
@@ -40,16 +41,17 @@ where
             (false, true) => VantageSetup::InDatabase,
             (true, true) => VantageSetup::InConfigAndDatabase,
         };
-        let cloudzero = is_cloudzero_setup(self.database_client(), &self.callbacks).await;
+        let cloudzero = is_cloudzero_setup(self.database_client(), &names).await;
         SpendExportSetup { cloudzero, vantage }
     }
 
     async fn job(&self, kind: SpendExportKind) -> Option<ExportJob> {
+        let names = (self.names)().await;
         match kind {
-            SpendExportKind::CloudZero => self.cloudzero_job().await,
-            SpendExportKind::Focus => self.focus_job(),
-            SpendExportKind::Vantage => self.vantage_job().await,
-            SpendExportKind::Mavvrik => self.mavvrik_job(),
+            SpendExportKind::CloudZero => self.cloudzero_job(&names).await,
+            SpendExportKind::Focus => self.focus_job(&names),
+            SpendExportKind::Vantage => self.vantage_job(&names).await,
+            SpendExportKind::Mavvrik => self.mavvrik_job(&names),
         }
     }
 

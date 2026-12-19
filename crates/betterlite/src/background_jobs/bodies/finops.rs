@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt::Display;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::stored_cipher::DbCipher;
@@ -8,6 +8,7 @@ use betterlite_logging::finops::cloudzero::delivery::transport::{BillingTranspor
 use betterlite_logging::finops::metering::clock::UtcClock;
 use betterlite_server_spend::finops::cloudzero::schedule::CloudZeroLogger;
 use betterlite_server_spend::finops::cloudzero::schedule::background::init_cloudzero_background_job;
+use betterlite_server_spend::finops::cloudzero::schedule::lease::UsageExportLease;
 use betterlite_server_spend::finops::cloudzero_settings::is_cloudzero_setup;
 use betterlite_server_spend::finops::focus::export::FocusEngineFactory;
 use betterlite_server_spend::finops::focus::export_schedule::{
@@ -22,6 +23,7 @@ use betterlite_server_spend::finops::mavvrik::schedule::{
 use betterlite_server_spend::finops::vantage::export_schedule::init_vantage_background_job;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use betterlite_server_spend::finops::vantage_settings::is_vantage_setup;
+use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 
 use self::capture::{
@@ -33,9 +35,14 @@ use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::{BoxFuture, JobFn};
 
 mod capture;
+pub mod engines;
+mod loggers;
 mod setup;
+mod tests;
 
 const MAVVRIK_CALLBACK: &str = "mavvrik";
+
+pub type CallbackNames = Arc<dyn Fn() -> BoxFuture<'static, Vec<String>> + Send + Sync>;
 
 pub struct FinopsExports<FocusF, MavvrikF, Sender, Time>
 where
@@ -45,9 +52,9 @@ where
     pub database: DatabaseHandle,
     pub cipher: Arc<DbCipher>,
     pub vantage_loggers: Arc<VantageLoggers>,
-    pub callbacks: Vec<String>,
-    pub cloudzero_loggers: Vec<Arc<CloudZeroLogger<Sender, Time>>>,
-    pub focus_loggers: Vec<RegisteredFocusLogger<FocusF>>,
+    pub names: CallbackNames,
+    pub cloudzero_loggers: Mutex<Vec<Arc<CloudZeroLogger<Sender, Time>>>>,
+    pub focus_loggers: Mutex<Vec<RegisteredFocusLogger<FocusF>>>,
     pub mavvrik_loggers: Vec<RegisteredMavvrikLogger<MavvrikF>>,
     pub focus_factory: FocusF,
     pub mavvrik_factory: MavvrikF,
@@ -55,6 +62,10 @@ where
     pub clock: Arc<dyn UtcClock>,
     pub pod_lock: Option<Arc<dyn FocusPodLock>>,
     pub tasks: TaskTracker,
+    pub cloudzero_transport: Sender,
+    pub cloudzero_clock: Time,
+    pub timezone_database: TimeZoneDatabase,
+    pub lease: Option<Arc<dyn UsageExportLease>>,
 }
 
 impl<FocusF, MavvrikF, Sender, Time> FinopsExports<FocusF, MavvrikF, Sender, Time>
@@ -71,12 +82,19 @@ where
         Some(self.database.client())
     }
 
-    async fn cloudzero_job(&self) -> Option<ExportJob> {
-        if !is_cloudzero_setup(self.database_client(), &self.callbacks).await {
+    async fn cloudzero_job(&self, names: &[String]) -> Option<ExportJob> {
+        if !is_cloudzero_setup(self.database_client(), names).await {
             return None;
         }
+        self.ensure_cloudzero_logger(names);
         let mut capture = CloudZeroCapture(None);
-        init_cloudzero_background_job(&mut capture, &self.cloudzero_loggers);
+        {
+            let loggers = self
+                .cloudzero_loggers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            init_cloudzero_background_job(&mut capture, loggers.as_slice());
+        }
         let (id, interval_minutes, job) = capture.0?;
         let trigger = interval_trigger(interval_minutes.checked_mul(60)?)?;
         let run: JobFn = Arc::new(move || -> BoxFuture<'static, ()> {
@@ -91,33 +109,35 @@ where
         })
     }
 
-    fn focus_job(&self) -> Option<ExportJob> {
+    fn focus_job(&self, names: &[String]) -> Option<ExportJob> {
+        self.ensure_focus_logger(names);
         let capture = FocusCapture::<FocusF>(Mutex::new(None));
-        let init = init_focus_export_job(&self.focus_loggers, &capture);
+        let init = {
+            let loggers = self
+                .focus_loggers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            init_focus_export_job(loggers.as_slice(), &capture)
+        };
         finish_job(&capture, init)
     }
 
-    async fn vantage_job(&self) -> Option<ExportJob> {
-        let setup = is_vantage_setup(
-            self.database_client(),
-            &self.callbacks,
-            &self.vantage_loggers,
-        );
+    async fn vantage_job(&self, names: &[String]) -> Option<ExportJob> {
+        let setup = is_vantage_setup(self.database_client(), names, &self.vantage_loggers);
         if !setup.await {
             return None;
         }
+        self.ensure_vantage_logger(names);
         let capture = VantageCapture(Mutex::new(None));
         let init = init_vantage_background_job(&self.vantage_loggers, &capture);
         finish_job(&capture, init)
     }
 
-    fn mavvrik_job(&self) -> Option<ExportJob> {
+    fn mavvrik_job(&self, names: &[String]) -> Option<ExportJob> {
         let capture = MavvrikCapture::<MavvrikF>(Mutex::new(None));
         let init = init_mavvrik_background_job(
             &self.mavvrik_loggers,
-            self.callbacks
-                .iter()
-                .any(|callback| callback == MAVVRIK_CALLBACK),
+            names.iter().any(|callback| callback == MAVVRIK_CALLBACK),
             self,
             &capture,
         );
