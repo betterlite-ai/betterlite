@@ -147,8 +147,8 @@ fn chunk(content: &str, finish_reason: Option<&str>) -> Object {
 
 fn chat_items() -> Vec<StreamItem> {
     vec![
-        StreamItem::Json(GuardrailValue::Object(chunk("hel", None))),
-        StreamItem::Json(GuardrailValue::Object(chunk("lo", Some("stop")))),
+        StreamItem::Json(GuardrailValue::Object(chunk("hello ", None))),
+        StreamItem::Json(GuardrailValue::Object(chunk("world", Some("stop")))),
     ]
 }
 
@@ -389,13 +389,13 @@ async fn translations_assembler_joins_the_streamed_text() {
         now: fixed_now,
     };
     let response = assembler
-        .assemble(&[chunk("hel", None), chunk("lo", Some("stop"))])
+        .assemble(&[chunk("hello ", None), chunk("world", Some("stop"))])
         .await
         .unwrap();
     let choice = response.choices.first().unwrap();
     assert_eq!(
         choice.message.content,
-        Some(MessageContent::Text("hello".to_owned()))
+        Some(MessageContent::Text("hello world".to_owned()))
     );
     assert_eq!(response.model.as_deref(), Some("gpt-4o"));
 }
