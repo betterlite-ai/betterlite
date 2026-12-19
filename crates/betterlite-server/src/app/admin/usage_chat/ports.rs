@@ -42,8 +42,8 @@ impl IdSource for Runtime {
 
 #[async_trait]
 impl Sleeper for Runtime {
-    async fn sleep(&self, wait: Duration) {
-        sleep(wait).await;
+    async fn sleep(&self, duration: Duration) {
+        sleep(duration).await;
     }
 }
 
