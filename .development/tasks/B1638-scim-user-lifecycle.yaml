@@ -48,6 +48,8 @@ scope:
     - tools/oracle/helpers/b1638/**
     - tools/oracle/src/helpers/server/b1638.rs
     - tools/oracle/src/helpers/server/b1638/**
+    - crates/betterlite-server/src/auth/route_match.rs
+    - crates/betterlite-server/src/auth/route_match/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L160-L232
