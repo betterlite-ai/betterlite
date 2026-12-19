@@ -186,6 +186,49 @@ async fn shadow_eval_list_passes_the_route_match_stage() {
     assert_ne!(response.status(), StatusCode::NOT_FOUND);
 }
 
+// LiteLLM's route tables list no customer, end_user or agent daily activity report, and its router serves them all
+#[rstest]
+#[case::customer_aggregated("/customer/daily/activity/aggregated")]
+#[case::customer_keys("/customer/daily/activity/aggregated/keys")]
+#[case::customer_search("/customer/daily/activity/aggregated/search")]
+#[case::customer_model_top_keys("/customer/daily/activity/aggregated/model_top_keys")]
+#[case::customer_export("/customer/daily/activity/export")]
+#[case::end_user_aggregated("/end_user/daily/activity/aggregated")]
+#[case::end_user_keys("/end_user/daily/activity/aggregated/keys")]
+#[case::end_user_search("/end_user/daily/activity/aggregated/search")]
+#[case::end_user_model_top_keys("/end_user/daily/activity/aggregated/model_top_keys")]
+#[case::end_user_export("/end_user/daily/activity/export")]
+#[case::agent_aggregated("/agent/daily/activity/aggregated")]
+#[case::agent_keys("/agent/daily/activity/aggregated/keys")]
+#[case::agent_search("/agent/daily/activity/aggregated/search")]
+#[case::agent_model_top_keys("/agent/daily/activity/aggregated/model_top_keys")]
+#[case::agent_export("/agent/daily/activity/export")]
+fn entity_daily_activity_reports_are_admitted(#[case] path: &str) {
+    admit(path, "GET").unwrap();
+}
+
+#[rstest]
+#[case::customer_cache_leakage("/customer/daily/activity/aggregated/cache_leakage_keys")]
+#[case::agent_cache_leakage("/agent/daily/activity/aggregated/cache_leakage_keys")]
+#[case::end_user_trailing_slash("/end_user/daily/activity/export/")]
+fn entity_daily_activity_near_misses_stay_unknown(#[case] path: &str) {
+    admit(path, "GET").unwrap_err();
+}
+
+#[rstest]
+#[case::customer("/customer/daily/activity/aggregated")]
+#[case::end_user("/end_user/daily/activity/aggregated/keys")]
+#[case::agent("/agent/daily/activity/export")]
+#[tokio::test]
+async fn entity_daily_activity_passes_the_route_match_stage(#[case] path: &str) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = production_router(Arc::clone(&calls))
+        .oneshot(request_to(path))
+        .await
+        .unwrap();
+    assert_ne!(response.status(), StatusCode::NOT_FOUND);
+}
+
 #[test]
 fn organization_daily_activity_is_admitted() {
     admit("/organization/daily/activity", "GET").unwrap();
