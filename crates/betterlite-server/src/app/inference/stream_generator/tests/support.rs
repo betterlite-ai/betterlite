@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
@@ -133,9 +134,24 @@ pub(super) struct Probe {
     pub(super) seen: Arc<Mutex<Vec<GuardItem>>>,
 }
 
+#[async_trait]
 impl ProxyCallback for Probe {
     fn overrides(&self) -> HookOverrides {
         self.overrides
+    }
+
+    // only the live hooks service runs this; the chunk comes back carrying the text it was given
+    async fn streaming_chunk(
+        &self,
+        _user_api_key_dict: &UserAPIKeyAuth,
+        response: &str,
+    ) -> Result<Option<JsonValue>, ProxyHookError> {
+        let mut body = JsonMap::new();
+        body.insert(
+            "streamed".to_owned(),
+            JsonValue::String(response.to_owned()),
+        );
+        Ok(Some(JsonValue::Object(body)))
     }
 
     fn class_name(&self) -> &str {

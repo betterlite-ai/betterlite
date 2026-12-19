@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod live;
 mod support;
 
 use std::collections::BTreeMap;
@@ -29,6 +30,7 @@ use crate::sse_data_generator::types::{
 };
 use crate::state::ServerState;
 use crate::stream_chunks::{ChunkKind, StreamItem};
+use live::live_hooks;
 use support::{
     ROUTER_CONFIG, RecordedCleanup, RecordingHooks, armed_parking, chunk, drained, frame_body,
     frames, list_callback, request, server_state,
@@ -112,6 +114,20 @@ async fn stream_generator_per_chunk_hook_edits_the_chunk() {
     assert_eq!(seen[1].str_so_far.as_deref(), Some("hi"));
     assert!(seen[0].per_chunk);
     assert_eq!(seen[0].model, model);
+}
+
+#[tokio::test]
+async fn stream_generator_live_hooks_run_the_listed_callback_chunk_hook() {
+    let state = server_state("model_list: []\n");
+    let _seen = list_callback(&state, streaming(true, false));
+    callbacks::install_hooks_service(&state.shared.proxy_logging, Arc::new(live_hooks()));
+    let generator = built(&state).await;
+    let items = vec![Ok(chunk(ChunkKind::ModelStream, CHAT_CHUNK, "{}"))];
+    let written = frames(&generator, items, request("{}"), false).await;
+    assert_eq!(
+        frame_body(&written[0]).get("streamed"),
+        Some(&Json::Text("hi".to_owned()))
+    );
 }
 
 #[tokio::test]
