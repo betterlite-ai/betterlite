@@ -1,0 +1,38 @@
+name: chatgpt-buffered-sse
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: gpt-5
+      litellm_params:
+        model: chatgpt/gpt-5
+        timeout: 30
+  router_settings: {num_retries: 0}
+env:
+  CHATGPT_TOKEN_DIR: "{{files}}/chatgpt"
+  CHATGPT_API_BASE: "{{upstream}}"
+  EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER: "true"
+files:
+  chatgpt/auth.json: |
+    {"access_token": "chatgpt-access", "refresh_token": "chatgpt-refresh", "expires_at": 4102444800, "account_id": "account-b10254"}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"type":"response.created","sequence_number":0,"response":{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-5","output":[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}'
+      - '{"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_a","output_index":0,"content_index":0,"delta":"hello"}'
+      - '{"type":"response.completed","sequence_number":2,"response":{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-5","output":[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}'
+      - '[DONE]'
+request:
+  method: POST
+  path: /v1/responses
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b10254-chatgpt-buffered}
+  body: {model: gpt-5, input: hello, stream: false}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type, accept, originator, chatgpt-account-id]
+  ignore:
+    - {pointer: /0/response/id, why: the proxy encodes its own response id per gateway}
+    - {pointer: /1/item_id, why: item ids may be encrypted with a fresh random nonce}
+    - {pointer: /2/response/id, why: the proxy encodes its own response id per gateway}

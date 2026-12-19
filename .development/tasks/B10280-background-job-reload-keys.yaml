@@ -1,0 +1,87 @@
+id: B10280
+title: The loader accepts the model info refresh, config reload and spend report keys in general_settings
+description: >-
+  Three more general_settings keys LiteLLM reads when it starts its scheduled jobs have no config section, so a config
+  file that sets one doesn't boot. disable_model_info_refresh turns the model info refresh job off only when it is
+  exactly True (proxy_server.py L1546-L1548). proxy_config_reload_interval_seconds (L6845-L6846, default
+  PROXY_CONFIG_RELOAD_INTERVAL_SECONDS 30 from constants.py L1846) sets the periodic reload interval, and a value that
+  isn't a positive int only logs a warning and falls back to 30 seconds (L10721-L10728). spend_report_frequency sets the
+  weekly spend report period as "<days>d", "7d" when absent or empty, and an unreadable or non-positive value raises a
+  ValueError when the spend report jobs start, which happens only with alerting and a database (L11243-L11247).
+
+
+  The behavior exists: crates/betterlite/src/background_jobs/model_info.rs's disabled reads disable_model_info_refresh
+  (B8372), background_jobs/register/reloads.rs's reload_interval reads proxy_config_reload_interval_seconds with the
+  same warning and fallback (B8372), and crates/betterlite-server/src/alerting/spend_report_jobs.rs's plan_spend_jobs
+  parses spend_report_frequency (B4029), which B8656 wires into the alerting jobs. All of them read the merged general
+  settings store, so database rows still override the file. Only the loader claim is missing.
+
+
+  Extend B10270's section crates/betterlite-config/src/sections/background_job_settings.rs, which already claims the
+  budget and batch timing keys of the same job start. Settings gains `disable_model_info_refresh: Option<bool>`, where
+  another type is a ConfigError naming the field, since the job registration refuses it the same way;
+  `spend_report_frequency: Option<String>`, where a non-string is a ConfigError naming the field but the text is kept as
+  configured, since LiteLLM checks the format only when the spend jobs start; and `proxy_config_reload_interval_seconds`
+  kept as the configured Json value with no type check, since LiteLLM and reloads.rs accept any value and fall back to
+  30 seconds with a warning. Absent and null are None.
+
+
+  Tests in `sections::background_job_settings::tests`: each key read; null as None; a string disable_model_info_refresh
+  and a numeric spend_report_frequency as errors naming their field; "0d" and "weekly" kept as text; a string and a
+  negative reload interval loading as configured; and a config with all three keys loading through `ConfigLoader::load`
+  without ConfigError::Unsupported. In crates/betterlite/src/background_jobs/tests, add cases that load a config file
+  with `disable_model_info_refresh: true` and with `proxy_config_reload_interval_seconds: 45`, fill the SettingsStore
+  from the loaded document's general_settings as B10270's case does, and check the refresh job is not registered and
+  the reload jobs B8372 registers use a 45-second interval. Add config_yaml corpus seeds named background-job-reload-*.yaml.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections/background_job_settings.rs
+    - crates/betterlite-config/src/sections/background_job_settings/**
+    - "crates/betterlite-config/fuzz/corpus/config_yaml/background-job-reload-*"
+    - crates/betterlite/src/background_jobs/tests.rs
+    - crates/betterlite/src/background_jobs/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1546-L1548
+    why: The model info refresh is off only for an exact True.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10721-L10728
+    why: A reload interval that isn't a positive int warns and falls back to 30 seconds.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11243-L11247
+    why: spend_report_frequency is read and checked only when the spend report jobs start.
+dod:
+  - text: The section reads the three keys from general_settings with the types above, null and absent are None, and only a wrong-typed refresh flag or a non-string frequency stops loading.
+    proof: [settings-tests]
+  - text: A config file's refresh flag and reload interval reach the background job registration.
+    proof: [jobs-tests]
+  - text: The config corpus has the new seeds and replays them.
+    proof: [config-corpus]
+checks:
+  optional: [mutants]
+  commands:
+    - id: settings-tests
+      why: a key, its type rule or the unsupported-key claim is missing
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail
+        -E 'test(/^sections::background_job_settings::/) - test(replays_the_config_yaml_corpus)'
+    - id: jobs-tests
+      why: the file values do not reach the refresh or reload jobs
+      run: >-
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::/)'
+    - id: config-corpus
+      why: the new background-job-reload config seeds are missing or do not replay
+      run: >-
+        git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-config/fuzz/corpus/config_yaml | grep -Fq "/background-job-reload-" &&
+        test -f crates/betterlite-config/fuzz/fuzz_targets/config_yaml.rs &&
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Starting the alerting spend report jobs with spend_report_frequency: B8656."
+  - "Building BackgroundJobInputs and the scheduler at startup: B8613."
+pitfalls:
+  - "Don't apply PROXY_CONFIG_RELOAD_INTERVAL_SECONDS or the 30-second fallback here; reloads.rs does both, and a database row may still change the value."
+  - Refusing a string reload interval at load would break configs LiteLLM runs with a warning; keep it as configured.
+review_level: standard
+budget:
+  max_changed_lines: 600
+  max_new_expects: 0

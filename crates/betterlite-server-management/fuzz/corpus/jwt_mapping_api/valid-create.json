@@ -1,0 +1,1 @@
+{"jwt_claim_name": "sub", "jwt_claim_value": "user-1", "key": "sk-oracle-1", "jwt_issuer": "https://issuer.example", "description": "a mapping"}

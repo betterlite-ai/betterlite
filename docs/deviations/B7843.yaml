@@ -1,0 +1,27 @@
+task: B7843
+deviations:
+- what: A call that passes client raises UnsupportedCallArgument instead of handing the object to the provider's HTTP client.
+  why: The request runs in Rust through its own transport, so a Python client cannot drive it; ignoring it could send a request past a caller proxy or TLS setting.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L245
+- what: litellm.messages.dispatch and its rust_bridge selector do not exist; betterlite.messages and betterlite.anthropic_interface.messages call the native session directly.
+  why: Every call already runs in Rust, so a selector between the Python and Rust entries could only pick native.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/messages/dispatch.py
+- what: The empty-content-block, tool-id and web-search sanitizers run once, in Rust, and _litellm_messages_presanitized is dropped rather than forwarded.
+  why: B1134 owns the clean-up before dispatch, so a Python copy would rewrite the same messages a second time.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L457-L466
+- what: The cache-control hook hands the request back unchanged, so no cache_control breakpoints are injected.
+  why: B4126 owns the injection behind B1134's CacheControlHook seam; until it lands the Python host supplies the identity hook.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L271-L277
+- what: A model the dispatcher routes to the litellm_proxy MCP gateway, the Responses or chat completions bridge, or to a native provider config other than anthropic (bedrock, bedrock_mantle, vertex), raises an Exception naming the unbuilt bridge.
+  why: Those routes need gateway, bridge, deployment and signing state a Python session does not carry, and sending the Anthropic body to another API would be worse than refusing.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L529-L606
+- what: The sync handler serves a call that LiteLLM's Python entry refuses with a ValueError when its Rust bridge decision is not opted in.
+  why: betterlite has no Python implementation to fall back to and no rust_bridge switch, so the tests compare against LiteLLM's async entry.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/handler.py#L423-L448
+- what: A messages call resolves its stream_timeout, timeout and request_timeout, then 600 s; a globally configured litellm.request_timeout is not consulted.
+  why: betterlite exposes no request_timeout module setting, and the settings table lives outside this task; a call that names its own timeout behaves as LiteLLM's does.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L2095
+- what: The resolved timeout bounds one whole request, a stream included, where LiteLLM's httpx timeout starts again on every read.
+  why: The shared transport enforces a single deadline per request, so a stream that keeps receiving chunks still ends when its budget runs out.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L2268
+kept_bugs: []

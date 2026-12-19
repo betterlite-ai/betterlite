@@ -1,0 +1,151 @@
+id: B10375
+title: StartupOutputs and Shared carry the lifespan's model sync values, and the server reads them
+description: >-
+  B10378 to B10380 make, once in start, the values LiteLLM keeps in module globals around ProxyConfig and the spend
+  writer, and keep them in `Started.model_sync` (crates/betterlite/src/lifespan/started/model_sync.rs). The server
+  reads none of them yet: B8610's StartupOutputs and Shared leave out deployment_sync, auto_router_catalog and
+  model_read_through (its "Not in Shared" paragraph), B9947's model_read_through slot answers None
+  (crates/betterlite-server/src/state/model_read_through.rs), the Anthropic gateway runtime builds its own beta header
+  loader, and the lock events B10379's leases emit wait for a service pipeline nothing hands them. This is the last
+  part of B10375: it carries the group into the server and points those readers at it.
+
+
+  Server group. In crates/betterlite-server/src/state/shared.rs, beside B8610's SharedRedis (and B10377's
+  SharedConfigSync), add `#[derive(Clone)] pub struct SharedModelSync` with `deployment_sync: Arc<dyn
+  DeploymentSyncPort>` (betterlite-server-ops deployment_sync_port, B10136; the config write routes call its
+  add_deployment), `auto_router_catalog: Arc<dyn AutoRouterCatalog>` (betterlite-server-inference
+  router_preview_validation::catalog, the trait DeploymentSync implements), `model_read_through: Option<Arc<dyn
+  ModelReadThrough>>` (betterlite-server-base route_read_through), `cost_map: Arc<CatalogService>` (betterlite-models
+  reload), `beta_headers: Arc<BetaConfigLoader>` (betterlite-core api/anthropic_beta_config), `spend_lock:
+  Arc<PodLockManager<RedisLockCache>>` and `lock_events: Arc<OnceLock<Arc<ServicePipeline>>>` (B10379's SpendLeases
+  manager and events slot; SpendLeases itself lives in the betterlite crate, which betterlite-server cannot name). Add `model_sync: SharedModelSync` to StartupOutputs
+  (server/inputs.rs) and to Shared, and set Shared's member from the StartupOutputs one where server/shared_state.rs
+  builds Shared.
+
+
+  Hand-off. B8610's outputs(), in_memory() and Shared builder sit at clippy's 40-line limit, so each gains exactly one
+  line. In crates/betterlite/src/lifespan/handoff.rs write `impl From<&ModelSync> for SharedModelSync`: deployment_sync
+  is the group's `sync_port`, auto_router_catalog is the group's `Arc<DeploymentSync>` cloned and coerced, and the
+  other five are Arc clones, spend_lock and lock_events taken from the group's spend_leases; outputs() writes `model_sync: SharedModelSync::from(&self.model_sync)`. Nothing after start
+  builds a second deployment sync, read-through, catalog service, loader or lock manager.
+
+
+  In-memory group. `StartupOutputs::in_memory()` writes `model_sync: SharedModelSync::offline(&client)` over the
+  in-memory ProxiedClient it already builds for its client fields. offline() is built in the new
+  crates/betterlite-server/src/server/inputs/model_sync_offline.rs, gated `#![cfg(any(test, feature = "testing"))]` and
+  declared from server/inputs.rs: a DeploymentSyncPort whose add_deployment returns at once (B10299's SyncPortAdapter
+  without a database does the same), an AutoRouterCatalog that answers None, no read-through, B10378's
+  `catalog_service` over `catalog_source::Settings { local: true, url: DEFAULT_MODEL_COST_MAP_URL.to_owned() }`, the
+  provider's `beta_config` over `Config::default()` and that client, a
+  `PodLockManager::new` with no cache over an empty PipelineSlot (B10379) and the spend_queue default TTL, and that
+  slot as lock_events, so area tests build a ServerState without the lifespan.
+
+
+  Readers. (1) B9947's slot: `model_read_through::Slot::new` takes `shared.model_sync.model_read_through.clone()` in
+  place of None, so application()'s chat, completions and embedding routes retry an unknown model through the one
+  read-through (LiteLLM route_llm_request.py L451-L458 over registry_read_through.py L193). (2) The beta header loader:
+  AnthropicRuntime (betterlite-provider anthropic_dispatch/gateway/runtime.rs) holds `beta: Arc<BetaConfigLoader>` and
+  `AnthropicRuntime::new` takes it as a fourth argument; the server's slot (state/anthropic_runtime.rs) passes
+  `Arc::clone(&shared.model_sync.beta_headers)`, and the setup wizard probe (crates/betterlite/src/setup_wizard/runtime/probe.rs)
+  and the provider's four test callers pass `Arc::new(beta_config(config, client))`, the recipe B10378 made public.
+  LiteLLM keeps one _BETA_HEADERS_CONFIG (anthropic_beta_headers_manager.py L186-L197), so the periodic reload must
+  clear the cache the Messages calls read. (3) The lock events: when the server installs its logging wiring
+  (state/logging_wiring.rs `Slot::install`), it sets `shared.model_sync.lock_events` to the installed wiring's
+  `pipeline` Arc. A slot that is already set keeps its pipeline and the install logs a warning naming it, since a
+  second pipeline would split the PodLockManager service events.
+
+
+  Tests. In server/inputs/tests.rs (names start with `inputs_model_sync_`): a Shared built from StartupOutputs holds
+  every model_sync Arc Arc::ptr_eq with the outputs' values; in_memory's group answers None from catalog(), has no
+  read-through and its add_deployment returns. In state/model_read_through/tests.rs (declared from
+  model_read_through.rs), `slot_takes_the_shared_read_through`: a ServerState over a Shared whose group holds a
+  read-through has that Arc in its slot. In state/logging_wiring/tests.rs (declared from logging_wiring.rs),
+  `install_hands_the_pipeline_to_the_lock_events`: after install, shared.model_sync.lock_events holds the wiring's pipeline
+  (Arc::ptr_eq). In state/anthropic_runtime/tests.rs (declared from anthropic_runtime.rs),
+  `runtime_reads_the_shared_beta_loader`: the slot's runtime `beta` is Arc::ptr_eq with
+  shared.model_sync.beta_headers. In lifespan/handoff/tests.rs (names start with `handoff_outputs_model_sync_`): the
+  Arcs outputs() gives are Arc::ptr_eq with Started.model_sync's, and auto_router_catalog points at the group's
+  DeploymentSync (`std::ptr::addr_eq` on `Arc::as_ptr`).
+scope:
+  paths:
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/server/inputs.rs
+    - crates/betterlite-server/src/server/inputs/**
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/state/model_read_through.rs
+    - crates/betterlite-server/src/state/model_read_through/**
+    - crates/betterlite-server/src/state/logging_wiring.rs
+    - crates/betterlite-server/src/state/logging_wiring/**
+    - crates/betterlite-server/src/state/anthropic_runtime.rs
+    - crates/betterlite-server/src/state/anthropic_runtime/**
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime/tests.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/tests/gateway/support.rs
+    - crates/betterlite-provider/src/bedrock_dispatch/tests/execution.rs
+    - crates/betterlite-provider/src/xai_mistral/tests.rs
+    - crates/betterlite/src/setup_wizard/runtime/probe.rs
+    - crates/betterlite/src/lifespan/handoff.rs
+    - crates/betterlite/src/lifespan/handoff/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9128
+    why: The one ProxyConfig every config write route reconciles through.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L451-L458
+    why: The model routes retry an unknown model through the module-level read-through.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/anthropic_beta_headers_manager.py#L186-L197
+    why: One beta header config cache that the reload clears and the Messages calls read.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_transaction_queue/pod_lock_manager.py#L192-L219
+    why: The lock manager's events reach the service logger.
+dod:
+  - text: StartupOutputs and Shared each carry one model_sync member whose Arcs are the ones Started.model_sync holds, cloned once in outputs(), and in_memory builds the group without a lifespan.
+    proof: [model-sync-shared, model-sync-handoff, server-regression]
+  - text: B9947's model_read_through slot holds the lifespan's read-through.
+    proof: [read-through-slot]
+  - text: The Anthropic gateway runtime reads the lifespan's one beta header loader.
+    proof: [beta-loader, provider-regression]
+  - text: Installing the server's logging wiring hands its service pipeline to the lock events slot.
+    proof: [lock-events]
+checks:
+  optional: []
+  commands:
+    - id: model-sync-shared
+      why: Shared or StartupOutputs lacks the group, holds another instance than the outputs gave it, or in_memory's group is not offline
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::inputs::tests::inputs_model_sync_/)'
+    - id: model-sync-handoff
+      why: outputs() builds a model sync value again instead of cloning the Arc Started holds
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff::tests::handoff_outputs_model_sync_/)'
+    - id: read-through-slot
+      why: the model_read_through slot still answers None in production
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::model_read_through::tests::slot_takes_the_shared_read_through$/)'
+    - id: beta-loader
+      why: the gateway runtime still builds its own beta header loader
+      run: >-
+        grep -q 'pub beta: Arc<BetaConfigLoader>' crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::anthropic_runtime::tests::runtime_reads_the_shared_beta_loader$/)'
+    - id: lock-events
+      why: the lock events slot never receives the server's service pipeline
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::logging_wiring::tests::install_hands_the_pipeline_to_the_lock_events$/)'
+    - id: provider-regression
+      why: the new constructor argument broke the provider's gateway, Bedrock or xAI tests
+      run: >-
+        grep -q "pub beta: Arc<BetaConfigLoader>" crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^anthropic_dispatch::/) | test(/^bedrock_dispatch::/) | test(/^xai_mistral::/)'
+    - id: server-regression
+      why: the new member broke the inputs, state, hand-off or setup wizard tests
+      run: grep -q 'pub struct SharedModelSync' crates/betterlite-server/src/state/shared.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::inputs::/) | test(/^state::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff::/) | test(/^setup_wizard::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Building the values: B10378 (reload sources, catalog service, beta loader, config params), B10379 (spend leases), B10380 (deployment sync, port, read-through, cleanup job)."
+  - "The config sync group (pass-through, config overlay, runtime overrides): B10377. B10377 edits the same three at-limit functions and the same files, so the two land one after the other."
+  - "Reading the group: B8675 passes shared.model_sync.deployment_sync to the config write routes, B379 passes shared.model_sync.auto_router_catalog to its availability route, and B8676's reload routes should build their CatalogReload and BetaHeadersReload over shared.model_sync.cost_map and beta_headers so the routes and the periodic check reload one instance (architect, edges in the planner notes)."
+  - "register_jobs(job_inputs(...)) in start: B10387. The job ports it takes: B10381 (spend balance passes), B10382 (fallback metric, alert sender, reload rows, daily tag commits), B10383 (budget reset phases), B10384 (capture rate, PTU rollup, Prometheus budget), B10385 (FinOps export engines) and B10386 (key rotation and UI session cleanup in the server)."
+  - "Installing the SpendRuntime and the production SpendLogsPort: B10388."
+  - "Evicting auto-router catalog entries through the lifespan's DeploymentSync from the team and model delete paths (LiteLLM remove_auto_router_catalog_entries, proxy_server.py L8067-L8071): betterlite-server-management's model_team_assignment AutoRouterCatalog (types.rs L140) has only NoCatalog in production (team_delete/models.rs L14), and no task wires it to DeploymentSync::remove_catalog_entries yet (planner notes)."
+pitfalls:
+  - "An eight-line struct literal in outputs(), in_memory() or the Shared builder pushes it past clippy's 40 lines; the Arc clones live in the From impl and offline() for that reason."
+  - "Two AutoRouterCatalog traits exist; the group holds betterlite-server-inference's router_preview_validation::catalog one, which B379 reads."
+  - "model_read_through::Slot::new is a const fn today; reading the Shared member makes it a plain fn."
+  - "logging_wiring::Slot::wiring builds a fallback wiring for tests that never call install; only install hands the pipeline over, so a test state does not claim the leases of another."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

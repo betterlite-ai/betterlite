@@ -1,0 +1,9 @@
+kind: helper
+name: provider-dispatch-branch-seed
+call:
+  b3606:
+    url_route: "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5:generateContent"
+    custom_llm_provider: gemini
+    response_body: {candidates: []}
+env: {}
+compare: {ignore: []}

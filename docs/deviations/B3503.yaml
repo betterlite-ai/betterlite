@@ -27,8 +27,8 @@ deviations:
   - what: The request carries B198's resolved RequestTimeout as data, and an unusable one, negative, NaN or too large, is a typed Timeout error before any request goes out.
     why: betterlite reads no env and keeps no module state; LiteLLM passes the float to httpx and lets its ValueError escape through _handle_error, which re-raises it unchanged.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L561-L577
-  - what: A reply body that is not UTF-8 keeps the text up to its first invalid byte, both in post_call's original_response and in the provider error message.
-    why: httpx's response.text decodes with the charset and replacement characters; betterlite's transports refuse mangled text the same way gigachat_tokens does.
+  - what: A reply body is decoded as UTF-8 with one U+FFFD per invalid sequence, in post_call's original_response and in the provider error message; a charset the Content-Type declares is not honoured.
+    why: betterlite's transports keep the raw bytes and decode UTF-8 only, so a body whose Content-Type declares another charset decodes differently from httpx's response.text.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/agents/http_handler.py#L332
   - what: litellm_params.api_base must be a string when it is set; any other JSON type is a Parameters error naming the field instead of reaching the transform.
     why: LiteLLM reads api_base with `or ""` from a field GenericLiteLLMParams declares as a string, so a typed wrong value never reaches the transform there; betterlite carries the params as open JSON and refuses the wrong type where B3492 does.

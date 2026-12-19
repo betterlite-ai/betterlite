@@ -1,0 +1,35 @@
+name: final-count-materialized-not-db-count
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: shared-alpha
+      litellm_params:
+        model: openai/first-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-alpha, access_groups: [group-a]}
+    - model_name: shared-beta
+      litellm_params:
+        model: openai/second-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-beta, access_groups: [group-b]}
+env: {}
+database: {seed: {}}
+upstream: []
+steps:
+  # the search matches both rows
+  - request:
+      method: GET
+      path: /v2/model/info?search=shared
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # the access_group filter drops one, and total_count reflects the materialized length
+  - request:
+      method: GET
+      path: /v2/model/info?search=shared&access_group=group-a
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

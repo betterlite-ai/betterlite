@@ -1,12 +1,13 @@
 use std::time::Duration;
 
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use reqwest::blocking::Client as BlockingClient;
 use secrecy::SecretString;
 use url::Url;
 
 use super::logging::{AgentLogging, AgentPostCall, AgentPreCall};
-use super::{AgentRequestError, AgentsApiConfig, CreateAgentRequest, body_text};
+use super::{AgentRequestError, AgentsApiConfig, CreateAgentRequest};
 use crate::interactions::base::transport::response::{read_body, response_headers};
 use crate::interactions::base::transport::{refuse_unusable_proxy, request_headers};
 use crate::interactions::base::{
@@ -82,7 +83,7 @@ where
         prepared: &PreparedCreate,
         response: &UpstreamResponse,
     ) -> Result<Config::CreateOutput, AgentRequestError<Config::Error>> {
-        let text = body_text(&response.body);
+        let text = decode_replacing_invalid(&response.body);
         self.logging.post_call(AgentPostCall {
             original_response: &text,
             complete_input_dict: Some(&prepared.data),
@@ -125,7 +126,7 @@ pub(crate) fn success(
         return Err(RequestFailure::Status {
             status_code,
             headers,
-            body: body_text(&body),
+            body: decode_replacing_invalid(&body),
         });
     }
     Ok(UpstreamResponse {

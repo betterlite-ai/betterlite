@@ -1,7 +1,7 @@
 id: B4846
 milestone: M9 agents and mcp
 title: Own harness session startup, interruption and resumable state
-status: todo
+status: done
 depends_on: [B4830, B4834, B4835, B4836, B4837, B4841, B4843, B4844]
 file: tasks/B4846-harness-session-lifecycle.yaml
 covers:
@@ -10,7 +10,7 @@ covers:
   - "litellm/utils.py"
 parent: B143
 split_from: B143
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3597

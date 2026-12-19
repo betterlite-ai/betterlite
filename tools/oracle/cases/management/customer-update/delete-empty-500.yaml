@@ -1,0 +1,21 @@
+name: customer-update-delete-empty
+config: |
+  general_settings:
+    master_key: oracle-master-delete-empty
+env: {}
+request:
+  method: POST
+  path: /customer/delete
+  headers:
+    Authorization: Bearer oracle-master-delete-empty
+  body:
+    user_ids: []
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

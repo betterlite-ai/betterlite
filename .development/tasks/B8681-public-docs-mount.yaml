@@ -7,7 +7,8 @@ description: >-
   `docs_routes::docs_router(DocsRouteConfig)` (the Swagger page at docs_url, /docs/oauth2-redirect, ReDoc at redoc_url,
   the /swagger assets and the root redirect) and registers nothing. B123 builds the OpenAPI document in
   betterlite-openapi and leaves the openapi_url route and the route list to this task. This task mounts all three
-  through `mount_public` in crates/betterlite-server/src/app/edge.rs, with the document code in
+  by filling the `mount_public` stub B10082 put in crates/betterlite-server/src/app/edge.rs (B10082's
+  app::mount_public calls it and router() merges the result outside the auth layers), with the document code in
   crates/betterlite-server/src/app/edge/openapi.rs and app/edge/openapi/ (declared by the skeleton). It never edits
   routes.rs, server.rs or app.rs.
 
@@ -15,7 +16,7 @@ description: >-
   Settings, read once in mount_public. `DocsEnv` (B7740) is filled from the process environment variables DOCS_URL,
   REDOC_URL, OPENAPI_URL, NO_DOCS, NO_REDOC, NO_OPENAPI and ROOT_REDIRECT_URL, and `resolve()` gives the DocsUrls. The
   server root path is the value of B4200's request_root_paths section (SERVER_ROOT_PATH, default "" as LiteLLM reads
-  it). The title is the DOCS_TITLE value of B9300's config.sections.public_discovery (default "LiteLLM API", applied without a license gate, the same
+  it). The title is the docs_title value of B10009's config.sections.public_discovery (the DOCS_TITLE variable, default "LiteLLM API", applied without a license gate, the same
   value the model hub uses) for the docs pages and the OpenAPI info it builds, in place of the fixed title of B123's `default_info(server_root_path, version)`;
   the version is the betterlite crate version.
 

@@ -1,0 +1,13 @@
+id: B10516
+milestone: M8 platform
+title: Bedrock Mantle, Amazon Nova and the Bedrock token counter read their get_secret names per call through LiveSecrets
+status: todo
+depends_on: [B10503, B10495, B10493, B10470]
+file: tasks/B10516-bedrock-mantle-nova-count-live-reads.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

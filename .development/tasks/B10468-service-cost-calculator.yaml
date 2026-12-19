@@ -1,0 +1,130 @@
+id: B10468
+title: ServiceCost prices every kind of gateway answer over the server's CostService, as response_cost_calculator does
+description: >-
+  CostRecorder's CostCalculation port is LiteLLM's response_cost_calculator (cost_calculator.py L1979-L2072): zero on
+  a cache hit, the provider's llm_provider-x-litellm-response-cost header for a BaseModel answer, else completion_cost
+  with every kwarg _response_cost_calculator hands it. The server already binds that function to its CostService
+  (cost_service/response.rs `response_cost`), but nothing calls the binding and nothing implements the port in
+  production. The gateway's one pricing path is B068Costs (passthrough_runtime/cost.rs): it fills CompletionArgs from
+  the pass-through ports' four request shapes with empty image, transcription and rerank parts, so only chat, text
+  completion, embeddings and Responses usage gets a price there. After B10452 a CostRequest carries the answer body
+  and the logging view, and AnswerParts builds the arguments completion_cost reads for every kind of answer. This
+  task writes the production calculator over them. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  The calculator, in cost_service/calculation.rs (declare `pub mod calculation;` in cost_service.rs) with tests in
+  calculation/tests.rs. `ServiceCost<'call> { service: &'call CostService<ProviderFormulas>, counter: &'call dyn
+  BillingTokenCounter }` implements CostCalculation: it reads B10452's AnswerParts, builds the args with
+  completion_args and awaits cost_service::response::response_cost with request.cache_hit, the system clock and a
+  breakdown capture, then answers the charge and the captured breakdown. A parts or charge error becomes the port's
+  PortFailure, and the recorder records that as LiteLLM's calculation failure. ServiceCost borrows the server's one
+  CostService and prices from the catalog the slot holds, the live store once B10411 lands; it builds no lookup and
+  reads no catalog of its own. B068Costs keeps pricing the pass-through ports with their own arguments, as LiteLLM's
+  pass-through handlers call completion_cost with their own kwargs. B10435's update_response_metadata step and
+  B10469's success log both price through ServiceCost.
+
+
+  Tests, over `cost_estimate_route::testing::service_from` with the bundled cost map, names starting `service_cost_`:
+  gpt-4o chat usage costs above zero and answers a breakdown; azure/standard/1024-x-1024/dall-e-3 prices per pixel for
+  each data item; gpt-image-1 prices its token usage; tts-1 prices the input's characters at 0.000015 each; whisper-1
+  prices a 60 second hidden duration at 0.006; gpt-4o-transcribe prices its token usage; rerank-english-v3.0 prices
+  one search unit at 0.002, and the same with no billed units; omni-moderation-latest prices 0; a provider cost header
+  on a chat answer wins and is never read on a speech answer; an unmapped model answers the port's error. The tests
+  and the helper hand ServiceCost a stand-in BillingTokenCounter that answers a fixed count: every case here prices
+  from usage, a duration, billed units or characters, so the count reaches no price, and a test that built
+  betterlite-tokenizer's runtime_counter would be one more caller for B10426 to move.
+
+
+  Oracle. No route prices through the calculator until B10435 calls it, so helper cases in
+  tools/oracle/cases/helpers/answer-cost/ compare ServiceCost over a case's answer JSON with LiteLLM's
+  response_cost_calculator over the typed object the Python adapter builds from the same JSON: ModelResponse,
+  ImageResponse, TranscriptionResponse, RerankResponse, OpenAIModerationResponse, and HttpxBinaryResponseContent over
+  an httpx.Response for speech, each carrying the case's `_hidden_params`. Each case carries the model_cost entries it
+  prices with; the Python adapter installs them as litellm.model_cost, as cost_recording.py does, and the Rust side
+  hands their bytes to service_from. Cases: image-generation-azure-dall-e-3, image-generation-gpt-image-usage,
+  speech-tts-1, transcription-hidden-duration, transcription-token-usage, rerank-missing-billed-units,
+  moderation-omni and chat-web-search-tool (gpt-4o-search-preview with web_search_options in the built-in tool
+  params).
+scope:
+  paths:
+  - "crates/betterlite-server/src/cost_estimate_route/testing.rs"
+  - crates/betterlite-server/src/cost_service.rs
+  - crates/betterlite-server/src/cost_service/calculation.rs
+  - crates/betterlite-server/src/cost_service/calculation/**
+  - tools/oracle/cases/helpers/answer-cost/**
+  - tools/oracle/fuzz/corpus/helper_case/answer-cost-*
+  - tools/oracle/src/helpers/server/b10468.rs
+  - tools/oracle/src/helpers/server/b10468/**
+  - tools/oracle/helpers/b10468.py
+  - crates/betterlite-provider/src/pricing.rs
+  - crates/betterlite-provider/src/pricing/**
+  - crates/betterlite-provider/src/api/rerank_contracts.rs
+  - crates/betterlite-python/src/cost_extra/engine.rs
+  - crates/betterlite-python/src/cost_extra/engine/support.rs
+  - crates/betterlite-python/src/cost_extra/engine/error.rs
+  - crates/betterlite-core/src/cost/call_price/policy/error.rs
+  - crates/betterlite-core/src/cost/call_price/tests/dispatch.rs
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1979-L2072
+  why: response_cost_calculator, the port this task implements.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1332-L1960
+  why: completion_cost, the function every answer kind reaches with the arguments AnswerParts builds.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L1885-L1913
+  why: The kwargs _response_cost_calculator hands response_cost_calculator.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/llms/openai.py#L121-L126
+  why: HttpxBinaryResponseContent, the speech object the Python adapter builds.
+dod:
+- text: >-
+    ServiceCost prices image generations and edits, speech, transcription, rerank, moderation and chat answers through
+    the server's CostService as LiteLLM's response_cost_calculator prices them, breakdown included.
+  proof: [calculation-tests, oracle, helper-python, helper-case-corpus]
+- text: The server's cost service and pass-through runtime tests still pass.
+  proof: [regressions]
+checks:
+  mutants_tests: 'test(/^cost_service::calculation::/) | test(/^cost_extra::/) | test(/^pricing::/) | test(/^api::rerank_contracts::/)'
+  optional: [mutants]
+  commands:
+  - id: calculation-tests
+    why: ServiceCost is missing or prices an answer kind differently from LiteLLM.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^cost_service::calculation::tests::service_cost_/)'
+  - id: helper-python
+    why: The b10468 adapter is missing or fails the strict Python checks.
+    run: >-
+      test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/b10468.py tools/oracle/helpers/b10468)"
+      && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers
+      && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
+  - id: helper-case-corpus
+    why: No new b10468 seed reaches the shared helper case parser.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/answer-cost-*")"
+      && grep -lE 'b10468"?:' tools/oracle/fuzz/corpus/helper_case/answer-cost-*
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+  - id: regressions
+    why: The calculator broke a server cost or pass-through runtime test.
+    run: >-
+      test -s crates/betterlite-server/src/cost_service/calculation.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^cost_service::/) | test(/^passthrough_runtime::/)'
+oracle_cases:
+- tools/oracle/cases/helpers/answer-cost/image-generation-azure-dall-e-3.yaml
+- tools/oracle/cases/helpers/answer-cost/image-generation-gpt-image-usage.yaml
+- tools/oracle/cases/helpers/answer-cost/speech-tts-1.yaml
+- tools/oracle/cases/helpers/answer-cost/transcription-hidden-duration.yaml
+- tools/oracle/cases/helpers/answer-cost/transcription-token-usage.yaml
+- tools/oracle/cases/helpers/answer-cost/rerank-missing-billed-units.yaml
+- tools/oracle/cases/helpers/answer-cost/moderation-omni.yaml
+- tools/oracle/cases/helpers/answer-cost/chat-web-search-tool.yaml
+deviations: []
+out_of_scope:
+- "The recorder's Body input, CostRequest's new fields and AnswerParts: B10452."
+- "Calling ServiceCost from update_response_metadata: B10435. Running the recorder over it in the success log: B10469."
+- "Reading the stamped response_cost into the image, speech and transcription routes' x-litellm-response-cost header: B10420 and B10429."
+- "The pass-through ports' completion_cost calls: B068Costs on main, unchanged. The live catalog behind CostService: B10411."
+pitfalls:
+- "Speech is priced with no usage, so completion_cost counts the prompt's tokens through the counter (L1551-L1560); a counter that fails fails the charge, so the stand-in answers a count."
+- "Pass request.cache_hit through unchanged: the recorder already answered 0 for a cache hit, and response_cost_calculator tests `is True`, not truthiness."
+- "Capture the breakdown in a value of this task's own and hand it back; the recorder, not the calculator, writes it onto the log."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

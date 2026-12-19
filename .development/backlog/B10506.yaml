@@ -1,0 +1,13 @@
+id: B10506
+milestone: M8 platform
+title: "The OpenAI-like embedding arms read OPENAI_LIKE_API_BASE and OPENAI_LIKE_API_KEY in the credential stage"
+status: todo
+depends_on: [B10505, B10476]
+file: tasks/B10506-openai-like-embedding-credentials.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

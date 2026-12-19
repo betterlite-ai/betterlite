@@ -1,0 +1,48 @@
+task: B831
+deviations:
+  - what: >-
+      After a successful customer update or delete, betterlite's cache eviction is a no-op. LiteLLM drops
+      end_user_id:<id> for every input id plus end_user_restricted_registry through evict_and_broadcast.
+    why: >-
+      This server build has no end-user auth cache yet, so there is nothing to evict; the eviction keys
+      and call sites are already threaded through the EndUserCacheEviction port, so a later cache plugs
+      in without touching the handlers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L108-L124
+  - what: >-
+      A non-admin key on /customer/update or /customer/delete gets betterlite's own 401 message instead
+      of LiteLLM's "Only proxy admin can be used to generate, delete, update info for new keys/users/teams."
+      wording.
+    why: >-
+      The route denial belongs to B052, which owns the message for every admin-only route; status, type,
+      param and code match LiteLLM, and B830's /customer/new case pins the same route policy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/route_checks.py#L233-L257
+  - what: >-
+      The 500 that every update carrying a non-null object_permission ends in carries the Rust row-decode
+      diagnostic. LiteLLM carries pydantic's ValidationError text for the same read.
+    why: >-
+      docs/compatibility.md keeps runtime error text out of the contract; status 500,
+      type internal_server_error, param null and code "500" match LiteLLM, and the permission oracle cases
+      ignore only the message pointer.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/end_user.py#L17-L27
+  - what: >-
+      A body that does not fit UpdateCustomerRequest or DeleteCustomerRequest answers 422 with a
+      single detail item whose type is value_error (json_invalid when the bytes are not JSON) and
+      whose loc is ["body"], where FastAPI answers pydantic's per-field type, such as missing or
+      string_type, under loc ["body", "<field>"] (or the byte offset for json_invalid).
+    why: >-
+      The shared request decoder keeps the message and reports it under the body location instead of
+      rebuilding pydantic's error catalogue. Status 422 and the issue-list shape match FastAPI, the
+      message still names the missing or invalid field, and missing_user_id_is_422 and
+      invalid_body_is_422 pin the type, location and message betterlite returns.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L580-L591
+kept_bugs:
+  - what: >-
+      Any /customer/update or /end_user/update call that sends a non-null object_permission returns 500.
+      The helper merges the request's model dump into the permission row, where the unset tool map is
+      None, and safe_dumps(None) stores the JSON string "null" in mcp_tool_permissions; every later
+      include read of that row fails the dict[str, list[str]] | None validation.
+    why: >-
+      betterlite reproduces the same write and the same failed projection, since a client whose update
+      fails this way in LiteLLM must see the same answer. postgres_patch_failures pins the stored "null"
+      string, the committed row write and the failed projection.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/object_permission_utils.py#L116-L128

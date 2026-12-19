@@ -1,0 +1,13 @@
+id: B10253
+milestone: M3 providers
+title: "test: oracle HTTP cases write provider token files into a directory per gateway"
+status: done
+depends_on: []
+file: tasks/B10253-oracle-token-files.yaml
+covers: []
+parent: B045
+split_from: B045
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 3748

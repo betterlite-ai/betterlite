@@ -1,0 +1,17 @@
+kind: helper
+name: pipeline-execution-block-seed
+call:
+  b10160:
+    result:
+      terminal_action: block
+      step_results:
+        - {guardrail_name: pii, outcome: error, action_taken: block}
+      modified_data: null
+      modify_response_message: null
+      original_exception: null
+    data:
+      model: gpt
+    policy_name: policy
+    original_response: null
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,42 @@
+kind: http_scenario
+name: input-errors
+config: |-
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: sk-provider
+  assistant_settings:
+    custom_llm_provider: openai
+    litellm_params:
+      api_base: "{{upstream}}/v1"
+      api_key: sk-assistant
+      max_retries: 0
+  general_settings:
+    master_key: sk-test-master
+env: {}
+steps:
+  - name: missing-assistant-id-fails-the-wrapper-call
+    request:
+      method: POST
+      path: /v1/threads/thread_a/runs
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {}
+    compare:
+      headers: [content-type]
+  - name: body-thread-id-collides-with-the-path-keyword
+    request:
+      method: POST
+      path: /v1/threads/thread_a/runs
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {assistant_id: asst_a, thread_id: other_thread}
+    compare:
+      headers: [content-type]
+  - name: empty-body-fails-the-route-decode
+    request:
+      method: POST
+      path: /v1/threads/thread_a/runs
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+    compare:
+      headers: [content-type]

@@ -483,7 +483,7 @@ async fn content_reports_an_artifact_http_failure_as_the_provider_error() {
 }
 
 #[tokio::test]
-async fn content_keeps_the_valid_prefix_of_a_non_utf8_failure_body() {
+async fn content_replaces_invalid_bytes_in_a_failure_body() {
     let body = r#"{"id":"t","status":"SUCCEEDED","output":["https://cdn.test/a.mp4"]}"#;
     let script = Script::new(vec![Reply {
         status: 500,
@@ -495,7 +495,7 @@ async fn content_keeps_the_valid_prefix_of_a_non_utf8_failure_body() {
         panic!("expected the artifact status error");
     };
     assert_eq!(error.status_code, 500);
-    assert_eq!(error.message, "bad ");
+    assert_eq!(error.message, "bad \u{FFFD} bytes");
     assert!(error.headers.is_empty());
 }
 

@@ -15,6 +15,7 @@ use betterlite_config::sections::guardrail_params::decode::decode_litellm_params
 use betterlite_config::sections::guardrail_params::mode::{LitellmParamsMode, Mode, ModeTarget};
 use betterlite_config::sections::guardrail_params::params::LitellmParams;
 use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
+use betterlite_core::guardrails::streaming_rewrite::failure::UndeliverableStreamRewrite;
 
 use super::GuardrailBase;
 use super::advisory::{DEFAULT_ADVISORY_MESSAGE, inject_advisory_message};
@@ -570,6 +571,15 @@ fn failure_is_intervention_for_the_guardrail_variants(
     #[case] expected: bool,
 ) {
     assert_eq!(failure.is_intervention(), expected);
+}
+
+#[test]
+fn undeliverable_is_not_an_intervention() {
+    let failure = GuardrailFailure::Undeliverable(UndeliverableStreamRewrite {
+        guardrail_name: "pii".to_owned(),
+        reason: "no room".to_owned(),
+    });
+    assert!(!failure.is_intervention());
 }
 
 fn base_with_template(template: Option<&str>, name: Option<&str>) -> GuardrailBase {

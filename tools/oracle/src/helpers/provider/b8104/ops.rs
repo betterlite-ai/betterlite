@@ -30,10 +30,19 @@ fn create_body(
     config.transform_create_request(&request).ok()
 }
 
-fn url_value(config: &ManusResponsesConfig, probe: &UrlProbe) -> Value {
+async fn url_value(config: &ManusResponsesConfig, probe: &UrlProbe) -> Value {
     config
         .complete_url(probe.api_base.as_deref(), &Params::new())
+        .await
         .map_or_else(|_| json!({"raised": true}), |url| json!({"url": url}))
+}
+
+async fn url_values(config: &ManusResponsesConfig, probes: &[UrlProbe]) -> Vec<Value> {
+    let mut values = Vec::with_capacity(probes.len());
+    for probe in probes {
+        values.push(url_value(config, probe).await);
+    }
+    values
 }
 
 fn create_value(config: &ManusResponsesConfig, probe: &CreateProbe) -> Value {
@@ -147,11 +156,11 @@ fn evaluated<T>(
     values
 }
 
-pub(super) fn output(input: &Input) -> Value {
+pub(super) async fn output(input: &Input) -> Value {
     match input {
         Input::Urls(call) => {
             let config = fixture::config(&call.environment, &call.sdk, 0);
-            json!({"urls": evaluated(&config, &call.probes, url_value)})
+            json!({"urls": url_values(&config, &call.probes).await})
         }
         Input::CreateRequests(call) => {
             let config = fixture::config(&call.environment, &call.sdk, 0);

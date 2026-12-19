@@ -1,0 +1,393 @@
+id: B10282
+title: xAI and Mistral calls take the deployment OAuth flag, the loaded xAI keys, reasoning content, LiteLLM's native error fields and the request's logging state
+description: >-
+  B036's review found gaps in shared code its scope doesn't hold. This task fixes six of them (findings 2, 5, 12, 14,
+  15 and 21) and leaves 20 out for the reason under out_of_scope. It starts after B036, B028, B8803 and B10196 merge,
+  so read their code on main first: B036 owns the xai_mistral bindings, B028 rewrote the chat route's provider call and
+  the Bedrock reply, B8803 makes the chat and text completion routes run the shared pre-call step that returns the
+  request's LoggingState, and B10196 renames MessagesRouting's call method to route_call and adds the router routing
+  impl the /v1/messages state has to pass through.
+
+
+  Deployment OAuth flag (finding 2). LiteLLM's router merges a deployment's litellm_params into the call kwargs with the
+  request's own kwargs last (router.py L3750-L3756), so `use_xai_oauth: true` on an xai deployment turns OAuth on for
+  every call that doesn't send the flag itself, and a request value, false included, wins. main.py L5712 hands the flag
+  to the xAI config, and should_use_xai_oauth (xai/oauth.py L421-L422) reads it. On main only B036's detached
+  `xai_chat_target` in crates/betterlite-core/src/xai_mistral/oauth.rs reads the deployment flag
+  (`config.sections.xai_oauth_settings.deployments`); the production path, B036's prepare.rs, reads only
+  `chat.request.passthrough["use_xai_oauth"]`. Add `use_xai_oauth: bool` to ChatDeployment
+  (crates/betterlite-openai/src/chat/deployment.rs). In chat_deployments (crates/betterlite-server/src/server/chat_setup.rs)
+  set it from `config.sections.xai_oauth_settings.deployments` at the same index when the deployment's provider is
+  `Provider::XaiMistral`, and leave it false for every other provider. merged_request
+  (crates/betterlite-openai/src/chat/deployment/request_params.rs) writes `"use_xai_oauth": true` into the merged
+  request's passthrough when the flag is true and the request doesn't set the key. Delete `xai_chat_target` and its two
+  test callers (core xai_mistral tests.rs and tests/edges.rs). Every ChatDeployment literal gains
+  `use_xai_oauth: false`: deployment.rs's own `Ok(Self {` in resolve_with and the seven literal files in scope.
+
+
+  Loaded xAI keys (finding 5). B036's `Account::from_env` rebuilds `xai_identity` and `xai_oauth_settings` from
+  `Raw::default()` and the environment alone, so the config file's `litellm_settings.api_key` and
+  `litellm_settings.xai_key` never reach it. The Responses route needs them: xai/responses/transformation.py L196-L204
+  resolves the key with `legacy_generic_before_env=True`, so litellm.api_key comes before XAI_API_KEY
+  (xai/common_utils.py L66-L76), and a Responses deployment with only `litellm_settings.api_key` works in LiteLLM.
+  Add the loaded account to SubscriptionRuntime (crates/betterlite-core/src/api/subscription_dispatch.rs): `new(config,
+  client)` builds B036's `Account` from `config.sections.xai_identity` and `config.sections.xai_oauth_settings`.
+  create.rs (crates/betterlite-core/src/api/responses_routes/configs/subscription/create.rs) reads it from
+  `self.subscription` for responses_headers and responses_url, and B036's provider target.rs reads it from
+  `deployment.subscription` in oauth_target and in the xai arms of resolve and models, which run the same
+  `xai_identity::Raw::default().convert(environment)` today. Then delete `Account::from_env`. Chat keeps its own order
+  (api_key, then xai_key, then XAI_API_KEY, no generic key); only the Responses helpers read the generic key.
+
+
+  Reasoning content (finding 12). B036's decode turns the Mistral reply into ChatResponse, and AssistantMessage has no
+  reasoning_content, so a Magistral reply loses the thinking text LiteLLM keeps: mistral/chat/transformation.py
+  L590-L608 moves thinking blocks into message.reasoning_content and convert_dict_to_response.py L668-L692 copies it to
+  the client Message through _extract_reasoning_content (prompt_templates/common_utils.py L1904-L1921). B036's xAI branch
+  loses a grok reasoning model's message.reasoning_content the same way, since xAI's transform also ends in
+  convert_to_model_response_object. Don't add a field to AssistantMessage: it has 31 literals in 26 files across 8
+  crates, and every OpenAI-compatible decode would start keeping the key. B028's `compatible` in
+  crates/betterlite-provider/src/bedrock_dispatch/reply.rs already solves this for Bedrock with a loop that writes each
+  choice's reasoning into the client JSON. Move that once into crates/betterlite-openai/src/chat/response.rs: a type
+  beside ChatResponse that holds the client ChatResponse and each choice's reasoning and serializes as the ChatResponse
+  with `message.reasoning_content` set on every choice that has one. B028's `compatible` builds it in place of its loop,
+  and ChatCompletion (crates/betterlite-provider/src/operation.rs) gets a third projection holding it. The chat route,
+  the Python SDK call and the setup wizard serialize ChatCompletion as it is (it is `#[serde(untagged)]`), so they need
+  no change; completions/bridge.rs `converted` and the oracle's openai_provider views.rs match it and gain an arm. In
+  the xai_mistral binding's decode, take each choice's reasoning and content from `decode_chat_choices` (chat_choices.rs)
+  over the body the branch decoded (the Mistral branch: the JSON decode_mistral_chat returns; the xAI branch: the raw
+  body), and answer the new projection.
+
+
+  Native error fields (finding 14). LiteLLM's llm_http_handler builds an xAI or Mistral failure with
+  `provider_config.get_error_class` (llm_http_handler.py L6104-L6111), and gpt_transformation.py L710-L715 makes an
+  OpenAIError from text, status and headers with no body. exception_mapping_utils.py L422-L430 then passes
+  `body=None`, so the client gets the status-based type and no param, whatever the provider's JSON says. betterlite's
+  `ChatError::failure` always uses `ErrorBodyKind::Structured` for a Provider error and exposes the provider's type and
+  param. Give `ChatError::failure` (crates/betterlite-openai/src/chat/provider_error.rs) an `ErrorBodyKind` argument.
+  In crates/betterlite-provider/src/provider.rs add the lookup from a ChatDeployment to its kind: `MessageOnly` for the
+  slugs from_slug sends to `XaiMistral`, `Structured` for the rest. Keep the "xai", "mistral" and "codestral" set in one
+  place that both from_slug and the lookup read. server.rs `failure` passes the kind of its deployment (Structured when
+  there is none), completions bridge.rs `chat_call_failure` gets the deployment from its callers in bridge.rs and
+  completions/streaming.rs, and the anthropic messages bridge and the three oracle callers pass Structured. Add no
+  OperationError or ChatError variant.
+
+  Typed dispatcher source (B036 review, attempt 63). crates/betterlite-core/src/xai_mistral/dispatch.rs turns a
+  NativeError into DispatchError::Rejected strings, so the error loses its typed source. Add a DispatchError variant in
+  crates/betterlite-core/src/dispatch/error.rs that holds the NativeError as its source and renders the same status and
+  body Rejected renders now, use it in xai_mistral/dispatch.rs, and add its arm at the three exhaustive matches in
+  crates/betterlite-server/src/routes/completions/error.rs, crates/betterlite-server/src/routes/chat.rs and
+  crates/betterlite-sdk/src/completion_call/error.rs.
+
+
+  Failure logging (finding 15). When the xAI call raises, _complete_xai runs `logging.post_call(input=messages,
+  api_key=api_key, original_response=str(e), additional_args={"headers": headers})` on the request's own logging object
+  before it re-raises (main.py L2098-L2106). B036's `Failure::post` (crates/betterlite-provider/src/xai_mistral/failure.rs)
+  builds a fresh LoggingState with `Uuid::new_v4()` instead, so the post lands on a state nobody reads under a call id
+  the request never had. After B8803 the chat route holds `PreCallOutput.logging`. Share it as
+  `Arc<Mutex<LoggingState>>` (std Mutex, the way core's API services hold `Mutex<LoggingState>`) and carry it down the
+  path the call already takes: a `logging: Option<Arc<Mutex<LoggingState>>>` field on core's dispatch ChatRequest
+  (crates/betterlite-core/src/operation/chat.rs), a borrowed `logging: Option<&Mutex<LoggingState>>` on ChatCallInput
+  that dispatch/chat.rs's run fills from it, and the same borrowed field on the server's Runtimes (provider_call.rs) and
+  StreamRoute (completions/streaming.rs), which the chat route's ChatCalls complete and stream fill from the call input.
+  Give PreparedRequest (crates/betterlite-provider/src/prepared.rs) a pub `post_failure(&self, error, logging)` that
+  posts for an XaiMistral plan whose slug is xai and does nothing for every other plan, and call it in provider_chat
+  and provider_stream when execute or decode fails and the runtime carries a state, before the error goes back. The
+  xAI plan then posts on the request's state under its litellm_call_id: Failure keeps the messages and supplied headers
+  it holds today, drops the fresh state, the Uuid and the `recorded` cell, and builds its PrePostEnv with the
+  anthropic gateway's env builder in anthropic_dispatch/gateway/logging.rs (make it pub(crate); don't write another).
+  Remove B036's four `inspect_err(|error| plan.post_failure(error))` calls in xai_mistral.rs, since the caller now posts
+  once for any execute or decode error, the way the except block covers the whole call.
+
+
+  The other two routes that reach an xAI deployment hold a request state too, and LiteLLM's post_call lands on it the
+  same way. Text completion: B8803 gives routes/completions.rs a PreCallOutput; share its logging the same way through
+  core's TextCompletionRequest and TextCompletionCallInput (crates/betterlite-core/src/operation/text_completion.rs,
+  filled in dispatch/text_completion.rs and dispatch/text_stream.rs) into the Runtimes and StreamRoute that
+  completions/bridge.rs builds in chat_bridge and streamed_answer. /v1/messages: the pipeline in
+  crates/betterlite-server/src/api/anthropic_messages_routes/pipeline.rs keeps only `output.logging.litellm_call_id`
+  today. Share the whole state and pass it through run_call, MessagesCallSteps::call, attempt and run_plan
+  (messages_call.rs), a new argument on MessagesDispatch::dispatch and on MessagesRouting::route_call
+  (messages_call/outcome.rs) and their impls (StandaloneRouting, B10196's router_routing, GatewayMessagesDispatch and
+  the test fakes), then gateway/service.rs's dispatch_with down to outcome_entry and bridge.rs's chat_entry, which puts
+  it on ChatCallContext so gateway/chat.rs's exchange fills ChatCallInput. Every remaining ChatRequest, ChatCallInput,
+  TextCompletionRequest, TextCompletionCallInput, Runtimes and StreamRoute literal passes None: the SDK's completion
+  call, the Responses chat bridge and the embeddings routes, none of which reach the xAI chat binding with a request
+  state, plus the test literals.
+
+
+  OCR fixture (finding 21). tools/oracle/helpers/mistral_ocr_translation.py records only `texts` and `model` from the
+  guardrail inputs, while the Rust adapter records every field it sets. Record every key GenericGuardrailAPIInputs
+  declares (texts, images, tools, tool_calls, structured_messages, model, stream_holdback_chars; types/utils.py
+  L4536-L4547) that the inputs hold, and nothing else. The `user_api_key_*` keys the handler adds with
+  `inputs.update(user_metadata)` (mistral/ocr/guardrail_translation/handler.py L136-L144) are outside the declared type;
+  the `litellm_metadata` insertion is already compared through request_data in B036's three cases.
+
+
+  Tests. chat::deployment::tests `merged_request_carries_the_deployment_oauth_flag` (unset request gets the flag, a
+  request false wins, a false flag writes nothing); server::chat_setup::tests `only_xai_deployments_keep_the_oauth_flag`
+  (an xai and an openai deployment that both set it); core api::subscription_dispatch::tests
+  `runtime_loads_the_xai_account` and xai_mistral tests `responses_headers_use_the_generic_key`; provider xai_mistral
+  tests `oauth_chat_reads_the_runtime_account`; openai chat::tests `reasoned_reply_sets_reasoning_per_choice`; provider
+  xai_mistral tests `mistral_thinking_reaches_reasoning_content` and `xai_reasoning_content_reaches_the_client`;
+  server routes::completions tests `text_completion_reads_a_reasoned_reply`; openai chat::provider_error::tests
+  `message_only_body_drops_provider_type_and_param`; provider provider::tests
+  `native_bindings_build_message_only_errors`; provider xai_mistral tests `xai_failure_posts_on_the_request_state`
+  (the state keeps its litellm_call_id, its model_call_details gain original_response, input and the supplied
+  headers, and a Mistral plan posts nothing); server routes::chat tests `chat_failure_posts_on_the_pre_call_state` in a
+  new routes/chat/tests/xai_failure_logging.rs, driving the router with a fake PreCall whose LoggingState has a known
+  call id and an xai deployment whose upstream answers 400, then reading that state after the error answer; server
+  routes::completions tests `text_completion_failure_posts_on_the_pre_call_state` in a new
+  routes/completions/tests/xai_failure_logging.rs, the same check on /v1/completions; and for /v1/messages, whose call
+  crosses the MessagesDispatch seam, one test on each side: api::anthropic_messages_routes tests
+  `messages_route_hands_its_state_to_the_dispatch` (the FakeDispatch receives the state whose call id FakePreCall
+  returned) and routes::anthropic_messages::gateway tests `messages_xai_failure_posts_on_the_given_state`
+  (dispatch_with with a state and an xai deployment that answers 400 leaves the post on that state).
+
+
+  HTTP cases in tools/oracle/cases/providers/xai-mistral/, in the style of B036's cases there. deployment-oauth-flag.yaml:
+  a grok deployment with `use_xai_oauth: true` and no api_key, env XAI_OAUTH_TOKEN_DIR "{{files}}/xai" and
+  XAI_OAUTH_API_BASE "{{upstream}}/v1", files xai/auth.json with an access_token and `expires_at: 4102444800`; a chat
+  request without the flag reaches the upstream with that bearer token (compare upstream_headers authorization).
+  responses-generic-key.yaml: `litellm_settings: {api_key: oracle-generic}` and a grok deployment with api_base and no
+  api_key; POST /v1/responses reaches the upstream with "Bearer oracle-generic". reasoning-content.yaml: a
+  `mistral/magistral-medium-latest` reply whose content is a thinking block and a text block, and a grok reply whose
+  message carries reasoning_content. native-error-fields.yaml: a grok 400 and a mistral 422 whose error object carries a
+  provider-specific type, a non-null param and a code, compared with `/error/message` ignored.
+scope:
+  paths:
+    - crates/betterlite-openai/src/chat/deployment.rs
+    - crates/betterlite-openai/src/chat/deployment/request_params.rs
+    - crates/betterlite-openai/src/chat/deployment/tests.rs
+    - crates/betterlite-openai/src/chat/response.rs
+    - crates/betterlite-openai/src/chat/tests.rs
+    - crates/betterlite-openai/src/chat/provider_error.rs
+    - crates/betterlite-openai/src/chat/provider_error/tests.rs
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/server/chat_setup.rs
+    - crates/betterlite-server/src/server/chat_setup/tests.rs
+    - crates/betterlite-server/src/routes/completions/bridge.rs
+    - crates/betterlite-server/src/routes/completions/streaming.rs
+    - crates/betterlite-server/src/routes/completions/tests.rs
+    - crates/betterlite-server/src/routes/completions/tests/**
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/bridge/failure.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/chat.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/service.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/bridge.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests.rs
+    - crates/betterlite-server/src/api/anthropic_messages_routes/pipeline.rs
+    - crates/betterlite-server/src/api/anthropic_messages_routes/tests.rs
+    - crates/betterlite-server/src/api/anthropic_messages_routes/tests/**
+    - crates/betterlite-server/src/messages_call.rs
+    - crates/betterlite-server/src/messages_call/outcome.rs
+    - crates/betterlite-server/src/messages_call/standalone.rs
+    - crates/betterlite-server/src/messages_call/tests.rs
+    - crates/betterlite-server/src/messages_call/tests/**
+    - crates/betterlite-server/src/app/inference/router_routing.rs
+    - crates/betterlite-server/src/app/inference/router_routing/**
+    - crates/betterlite-server/src/routes/completions.rs
+    - crates/betterlite-core/src/operation/text_completion.rs
+    - crates/betterlite-core/src/dispatch/text_completion.rs
+    - crates/betterlite-core/src/dispatch/text_stream.rs
+    - crates/betterlite-core/src/dispatch/text_completion/tests.rs
+    - crates/betterlite-core/src/dispatch/text_stream/tests.rs
+    - crates/betterlite-server/src/routes/chat.rs
+    - crates/betterlite-server/src/routes/chat/streaming.rs
+    - crates/betterlite-server/src/routes/chat/tests.rs
+    - crates/betterlite-server/src/routes/chat/tests/xai_failure_logging.rs
+    - crates/betterlite-server/src/routes/completions/streaming/tests.rs
+    - crates/betterlite-server/src/routes/embeddings/vertex.rs
+    - crates/betterlite-server/src/routes/embeddings/tests.rs
+    - crates/betterlite-server/src/routes/embeddings/tests/**
+    - crates/betterlite-server/src/server/chat_setup/provider_call.rs
+    - crates/betterlite-server/src/server/chat_setup/provider_call/embedding.rs
+    - crates/betterlite-server/src/api/responses_routes/chat.rs
+    - crates/betterlite-core/src/operation/chat.rs
+    - crates/betterlite-core/src/dispatch/chat.rs
+    - crates/betterlite-core/src/dispatch/tests/support.rs
+    - crates/betterlite-core/src/dispatch/tests/batch.rs
+    - crates/betterlite-sdk/src/completion_call/request.rs
+    - crates/betterlite-provider/src/prepared.rs
+    - crates/betterlite-provider/src/xai_mistral/failure.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/logging.rs
+    - crates/betterlite-core/src/api/subscription_dispatch.rs
+    - crates/betterlite-core/src/api/subscription_dispatch/tests.rs
+    - crates/betterlite-core/src/api/responses_routes/configs/subscription/create.rs
+    - crates/betterlite-core/src/xai_mistral/dispatch.rs
+    - crates/betterlite-core/src/dispatch/error.rs
+    - crates/betterlite-server/src/routes/completions/error.rs
+    - crates/betterlite-sdk/src/completion_call/error.rs
+    - crates/betterlite-core/src/xai_mistral/oauth.rs
+    - crates/betterlite-core/src/xai_mistral/tests.rs
+    - crates/betterlite-core/src/xai_mistral/tests/**
+    - crates/betterlite-core/src/api/messages_chat_prepare/tests/support.rs
+    - crates/betterlite-core/src/api/messages_compaction/tests/support.rs
+    - crates/betterlite-core/src/api/summary_execution/tests/executor.rs
+    - crates/betterlite-provider/src/operation.rs
+    - crates/betterlite-provider/src/provider.rs
+    - crates/betterlite-provider/src/provider/tests.rs
+    - crates/betterlite-provider/src/xai_mistral.rs
+    - crates/betterlite-provider/src/xai_mistral/target.rs
+    - crates/betterlite-provider/src/xai_mistral/tests.rs
+    - crates/betterlite-provider/src/xai_mistral/tests/**
+    - crates/betterlite-provider/src/bedrock_dispatch/reply.rs
+    - crates/betterlite-provider/src/vertex_embedding_binding/calls/tests.rs
+    - tools/oracle/src/sdk_http/context_edit_dispatch/support.rs
+    - tools/oracle/src/sdk_http/messages_context_preparation/support.rs
+    - tools/oracle/src/sdk_http/summary_execution/ports.rs
+    - tools/oracle/src/sdk_http/response_chat_dispatch/native.rs
+    - tools/oracle/src/helpers/core_ops/rule_decision.rs
+    - tools/oracle/src/helpers/core_ops/mock_calls.rs
+    - tools/oracle/src/helpers/provider/openai_provider/fixtures/views.rs
+    - tools/oracle/helpers/mistral_ocr_translation.py
+    - tools/oracle/cases/providers/xai-mistral/deployment-oauth-flag.yaml
+    - tools/oracle/cases/providers/xai-mistral/responses-generic-key.yaml
+    - tools/oracle/cases/providers/xai-mistral/reasoning-content.yaml
+    - tools/oracle/cases/providers/xai-mistral/native-error-fields.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3750-L3756
+    why: The deployment's litellm_params go into the call kwargs first, the request's kwargs last.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5712
+    why: The xAI call gets use_xai_oauth from the merged kwargs.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_litellm_params.py#L68
+    why: use_xai_oauth is a LiteLLM param, so no provider body carries it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/xai/chat/transformation.py#L66-L114
+    why: OAuth headers and the OAuth api base apply only when no API key resolves.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/xai/oauth.py#L125-L152
+    why: XAI_OAUTH_TOKEN_DIR, XAI_OAUTH_AUTH_FILE, XAI_OAUTH_API_BASE and the cached token read.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/xai/oauth.py#L256-L263
+    why: expires_at is epoch seconds less a skew; the case's token must be far in the future.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/xai/responses/transformation.py#L196-L204
+    why: Responses resolve the key with legacy_generic_before_env=True.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/xai/common_utils.py#L66-L76
+    why: The two key orders, chat without the generic key and Responses with it before XAI_API_KEY.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/mistral/chat/transformation.py#L590-L608
+    why: Mistral's transform_response converts thinking blocks before convert_to_model_response_object.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/convert_dict_to_response.py#L668-L692
+    why: The client Message takes reasoning_content and content from _extract_reasoning_content.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/prompt_templates/common_utils.py#L1904-L1921
+    why: A reasoning_content or reasoning key wins, else a leading think block is split from the content.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L6104-L6111
+    why: A native provider failure is built by the provider config's get_error_class.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/chat/gpt_transformation.py#L710-L715
+    why: get_error_class makes an OpenAIError from text, status and headers, with no body.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L422-L430
+    why: The mapped BadRequestError takes body=None from that error, so no provider type or param.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2098-L2106
+    why: _complete_xai's except block posts the failure on the request's logging object, then re-raises.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L4536-L4547
+    why: The seven keys GenericGuardrailAPIInputs declares.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/mistral/ocr/guardrail_translation/handler.py#L136-L144
+    why: The OCR handler's undeclared inputs.update and its litellm_metadata insertion.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/generic_guardrail_api/generic_guardrail_api.py#L446-L470
+    why: The generic guardrail API reads user metadata from request_data, not from inputs.
+dod:
+  - text: An xai deployment's use_xai_oauth reaches the call's passthrough when the request leaves it unset, a request value wins, only xAI and Mistral deployments carry it, and xai_chat_target is gone.
+    proof: [oauth-flag-tests, detached-helpers, oracle]
+  - text: The Responses route and the xai_mistral binding read the xAI account SubscriptionRuntime loaded from the config, a Responses deployment with only litellm_settings.api_key authenticates, and Account::from_env is gone.
+    proof: [loaded-key-tests, detached-helpers, oracle]
+  - text: A non-stream Mistral or xAI reply keeps each choice's reasoning_content through one shared projection that B028's Bedrock reply also builds, and text completion reads it.
+    proof: [reasoning-tests, touched-tests, oracle]
+  - text: A native xAI or Mistral error answers LiteLLM's status-based type with no provider param, and every other provider keeps the structured body.
+    proof: [error-body-tests, oracle]
+  - text: An xAI failure on /v1/chat/completions, /v1/completions or /v1/messages posts on the LoggingState the route's pre-call step returned, under its litellm_call_id, with the input, the error and the supplied headers, before the error answer, and no fresh state or random call id is left in the binding.
+    proof: [failure-logging-tests, touched-tests]
+  - text: The OCR fixture records every declared guardrail input key it receives and passes lint and typing.
+    proof: [ocr-python, oracle]
+  - text: The modules whose literals, callers and matches changed still pass.
+    proof: [touched-tests]
+checks:
+  mutants_tests: 'test(/merged_request_carries_the_deployment_oauth_flag/) | test(/only_xai_deployments_keep_the_oauth_flag/) | test(/runtime_loads_the_xai_account/) | test(/responses_headers_use_the_generic_key/) | test(/oauth_chat_reads_the_runtime_account/) | test(/reasoned_reply_sets_reasoning_per_choice/) | test(/mistral_thinking_reaches_reasoning_content/) | test(/xai_reasoning_content_reaches_the_client/) | test(/text_completion_reads_a_reasoned_reply/) | test(/message_only_body_drops_provider_type_and_param/) | test(/native_bindings_build_message_only_errors/) | test(/xai_failure_posts_on_the_request_state/) | test(/chat_failure_posts_on_the_pre_call_state/) | test(/text_completion_failure_posts_on_the_pre_call_state/) | test(/messages_route_hands_its_state_to_the_dispatch/) | test(/messages_xai_failure_posts_on_the_given_state/) | test(/^chat::/) | (test(/^(xai_mistral|provider|bedrock_dispatch|vertex_embedding_binding)::/) - test(/replays_the_.*_corpus/)) | (test(/^(xai_mistral|dispatch|api::subscription_dispatch|api::messages_chat_prepare|api::messages_compaction|api::summary_execution)::/) - test(/replays_the_.*_corpus/)) | test(/^(server::chat_setup|routes::chat|routes::completions|routes::embeddings|routes::anthropic_messages|api::anthropic_messages_routes|messages_call|app::inference::router_routing)::/) | test(/^completion_call::/) | test(/^server::tests::/) | test(/^api::responses_routes::tests::/) | test(/^operation::tests::/) | test(/^operation::chat::/) | test(/^prepared::tests::/) | test(/^anthropic_dispatch::(gateway|tests::logging)::/)'
+  optional: [mutants]
+  commands:
+    - id: oauth-flag-tests
+      why: the deployment flag is not merged, beats the request's value, or reaches a non-xAI deployment
+      run: >-
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/merged_request_carries_the_deployment_oauth_flag/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/only_xai_deployments_keep_the_oauth_flag/)'
+    - id: detached-helpers
+      why: the detached chat target or the environment-only account is still there
+      run: >-
+        test -f crates/betterlite-core/src/xai_mistral/oauth.rs &&
+        test -z "$(grep -En 'fn (xai_chat_target|from_env)' crates/betterlite-core/src/xai_mistral/oauth.rs)"
+    - id: loaded-key-tests
+      why: the runtime does not carry the loaded account or a reader still rebuilds it from the environment
+      run: >-
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/runtime_loads_the_xai_account/)' &&
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/responses_headers_use_the_generic_key/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/oauth_chat_reads_the_runtime_account/)'
+    - id: reasoning-tests
+      why: the shared projection, a binding branch or the text completion arm loses reasoning_content
+      run: >-
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/reasoned_reply_sets_reasoning_per_choice/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/mistral_thinking_reaches_reasoning_content/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/xai_reasoning_content_reaches_the_client/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/text_completion_reads_a_reasoned_reply/)'
+    - id: error-body-tests
+      why: the error kind is ignored or the native bindings keep the structured body
+      run: >-
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/message_only_body_drops_provider_type_and_param/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/native_bindings_build_message_only_errors/)'
+    - id: failure-logging-tests
+      why: the xAI failure still posts on a fresh state, or the chat route's state never reaches the provider call
+      run: >-
+        test -z "$(grep -n 'new_v4' crates/betterlite-provider/src/xai_mistral/failure.rs)" &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/xai_failure_posts_on_the_request_state/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/chat_failure_posts_on_the_pre_call_state/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/text_completion_failure_posts_on_the_pre_call_state/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/messages_route_hands_its_state_to_the_dispatch/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/messages_xai_failure_posts_on_the_given_state/)'
+    - id: touched-tests
+      why: a changed literal, caller or match broke the modules that use it
+      run: >-
+        grep -q 'use_xai_oauth' crates/betterlite-openai/src/chat/deployment.rs &&
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::/)' &&
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail
+        -E 'test(/^(xai_mistral|provider|bedrock_dispatch|vertex_embedding_binding)::/) - test(/replays_the_.*_corpus/)' &&
+        cargo nextest run --locked -p betterlite-core --no-tests=fail
+        -E 'test(/^(xai_mistral|dispatch|api::subscription_dispatch|api::messages_chat_prepare|api::messages_compaction|api::summary_execution)::/) - test(/replays_the_.*_corpus/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail
+        -E 'test(/^(server::chat_setup|routes::chat|routes::completions|routes::embeddings|routes::anthropic_messages|api::anthropic_messages_routes|messages_call|app::inference::router_routing)::/)' &&
+        cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^completion_call::/)'
+    - id: ocr-python
+      why: the fixture still filters to texts and model, or fails lint or typing
+      run: >-
+        test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/mistral_ocr_translation.py)" &&
+        grep -q 'stream_holdback_chars' tools/oracle/helpers/mistral_ocr_translation.py &&
+        uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers &&
+        uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
+oracle_cases:
+  - tools/oracle/cases/providers/xai-mistral/deployment-oauth-flag.yaml
+  - tools/oracle/cases/providers/xai-mistral/responses-generic-key.yaml
+  - tools/oracle/cases/providers/xai-mistral/reasoning-content.yaml
+  - tools/oracle/cases/providers/xai-mistral/native-error-fields.yaml
+  - tools/oracle/cases/helpers/mistral-ocr-translation/present-null-metadata.yaml
+  - tools/oracle/cases/helpers/mistral-ocr-translation/reference-return-ignored.yaml
+  - tools/oracle/cases/helpers/mistral-ocr-translation/sparse-pages-and-short-result.yaml
+deviations: []
+out_of_scope:
+  - "Finding 20, user_api_key_* keys in the OCR guardrail inputs: they are outside GenericGuardrailAPIInputs' declared keys (docs/compatibility.md), no LiteLLM guardrail reads them from inputs, and B036 already writes litellm_metadata into request_data."
+  - "Finding 13, streamed Responses usage: B036."
+  - "Streamed Magistral thinking chunks: the findings cover the non-stream reply only."
+pitfalls:
+  - "merged_request also feeds the OpenAI executor (chat/execution.rs), so a true flag on a non-xAI deployment would leak \"use_xai_oauth\" into an OpenAI body; set it only for Provider::XaiMistral."
+  - "B036's body.rs strips \"use_xai_oauth\" through LOCAL_CONTROLS and prepare.rs reads it only when the slug is xai, so a Mistral deployment carrying the flag stays harmless."
+  - "OAuth applies only when no API key resolves (xai/chat/transformation.py L69-L70, L104-L106), so the OAuth case sets neither api_key nor XAI_API_KEY."
+  - "Chat must not pick up litellm_settings.api_key once the loaded identity reaches target.rs: only the Responses helpers use legacy_generic_before_env."
+  - "chat_setup.rs is at 293 lines with chat_deployments near the 40-line limit, and chat/deployment.rs is at 304; move a provider branch into a helper rather than grow them."
+  - "B028's reply.rs is written under #[rustfmt::skip]; its compatible_wire branch and its buffered branch both feed the moved loop, so keep both orders of reasoning."
+  - "decode_chat_choices lets a present reasoning key win even when it is null and otherwise splits a leading think block out of the content, so take the client content from the same choice."
+  - "The anthropic messages bridge answers ChatError::Provider before it calls failure, so Structured there changes nothing."
+  - "SubscriptionRuntime has no struct literals; keep building it through new(config, client) so tests need no new field."
+  - "B036's xai_mistral tests feed settings through self_hosted.environment; once the account comes from the loaded config, those tests load a config with the values they need."
+  - "post_call is synchronous, so lock the shared LoggingState, post and drop the guard in one place; never hold it across an await."
+  - "execute_chat in routes/chat.rs already takes five arguments; carry the shared state in the dispatch ChatRequest it builds or in the route's CallContext, not in a sixth argument."
+  - "Read B8803's chat_completion on main first: if it hands PreCallOutput.logging on after the call, share that same state with the provider call rather than building a second one."
+  - "_complete_xai is xAI only (main.py L2060); a Mistral or Codestral plan reaches LiteLLM's base handler, which has no such post_call."
+  - "dispatch_outcome and native_entry in gateway/service.rs already take five arguments; carry the state with a value they already pass, not as a sixth argument."
+  - "run_call in pipeline.rs joins the during-call hook and the call with try_join, so the call side gets its own Arc clone of the state and the hook side none."
+review_level: security
+budget:
+  max_changed_lines: 1100
+  max_new_expects: 0

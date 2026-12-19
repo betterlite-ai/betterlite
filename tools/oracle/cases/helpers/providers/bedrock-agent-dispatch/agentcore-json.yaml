@@ -1,0 +1,13 @@
+kind: helper
+name: bedrock-agent-dispatch-agentcore-json
+env:
+  LITELLM_RUST: "false"
+  LITELLM_LOCAL_MODEL_COST_MAP: "True"
+  AWS_EC2_METADATA_DISABLED: "true"
+  AWS_ACCESS_KEY_ID: fixture-access
+  AWS_SECRET_ACCESS_KEY: fixture-secret
+call: {"bedrock_agent_dispatch": {"model": "agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test", "surface": "chat", "key": "fixture", "headers": {}, "params": {"runtimeSessionId": "session-12345678901234567890123456789", "qualifier": "live"}, "media": "application/json", "body": "{\"response\":\"two\"}"}}
+calls:
+  - {"bedrock_agent_dispatch": {"model": "agentcore/arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test", "surface": "chat", "key": null, "headers": {}, "params": {"runtimeSessionId": "session-12345678901234567890123456789", "qualifier": "live"}, "media": "text/event-stream", "body": "data: {\"event\":{\"contentBlockDelta\":{\"delta\":{\"text\":\"one\"}}}}\ndata: {\"event\":{\"metadata\":{\"usage\":{\"inputTokens\":3,\"outputTokens\":4,\"totalTokens\":7}}}}\n"}}
+  - {"bedrock_agent_dispatch": {"model": "agentcore/no-arn", "surface": "chat", "key": null, "headers": {}, "params": {"runtimeSessionId": "session-12345678901234567890123456789", "qualifier": "live"}, "media": "application/json", "body": ""}}
+compare: {ignore: []}

@@ -6,7 +6,7 @@ use rstest::rstest;
 
 use super::super::support::{FakeResolver, get_secret_request, manager, resolver, signing_time};
 
-fn endpoint_for(
+async fn endpoint_for(
     resolver_endpoint: Option<&str>,
     environment_endpoint: Option<&str>,
     region: &str,
@@ -22,18 +22,19 @@ fn endpoint_for(
     };
     manager(credentials, environment)
         .prepare_request(&get_secret_request("my/secret"), None, None, signing_time())
+        .await
         .unwrap()
         .endpoint_url
 }
 
-#[test]
-fn the_default_endpoint_uses_the_region_and_its_partition_suffix() {
+#[tokio::test]
+async fn the_default_endpoint_uses_the_region_and_its_partition_suffix() {
     assert_eq!(
-        endpoint_for(None, None, "eu-west-1"),
+        endpoint_for(None, None, "eu-west-1").await,
         "https://secretsmanager.eu-west-1.amazonaws.com"
     );
     assert_eq!(
-        endpoint_for(None, None, "cn-northwest-1"),
+        endpoint_for(None, None, "cn-northwest-1").await,
         "https://secretsmanager.cn-northwest-1.amazonaws.com.cn"
     );
 }
@@ -52,21 +53,26 @@ fn the_default_endpoint_uses_the_region_and_its_partition_suffix() {
     "https://Bedrock-Runtime.example.test",
     "https://Bedrock-Runtime.example.test"
 )]
-fn a_custom_endpoint_swaps_the_literal_bedrock_runtime_for_secretsmanager(
+#[tokio::test]
+async fn a_custom_endpoint_swaps_the_literal_bedrock_runtime_for_secretsmanager(
     #[case] configured: &str,
     #[case] expected: &str,
 ) {
-    assert_eq!(endpoint_for(Some(configured), None, "us-east-1"), expected);
+    assert_eq!(
+        endpoint_for(Some(configured), None, "us-east-1").await,
+        expected
+    );
 }
 
-#[test]
-fn the_credentials_endpoint_is_the_one_signed_and_returned() {
+#[tokio::test]
+async fn the_credentials_endpoint_is_the_one_signed_and_returned() {
     let credentials = FakeResolver {
         endpoint: Some("https://bedrock-runtime.us-east-1.amazonaws.com".to_owned()),
         ..resolver("us-east-1")
     };
     let prepared = manager(credentials, BTreeMap::new())
         .prepare_request(&get_secret_request("my/secret"), None, None, signing_time())
+        .await
         .unwrap();
     assert_eq!(
         prepared.headers["authorization"].to_str().unwrap(),
@@ -95,13 +101,14 @@ fn the_credentials_endpoint_is_the_one_signed_and_returned() {
     Some(""),
     "https://secretsmanager.us-east-1.amazonaws.com"
 )]
-fn the_runtime_endpoint_falls_back_to_the_injected_environment_variable(
+#[tokio::test]
+async fn the_runtime_endpoint_falls_back_to_the_injected_environment_variable(
     #[case] resolver_endpoint: Option<&str>,
     #[case] environment_endpoint: Option<&str>,
     #[case] expected: &str,
 ) {
     assert_eq!(
-        endpoint_for(resolver_endpoint, environment_endpoint, "us-east-1"),
+        endpoint_for(resolver_endpoint, environment_endpoint, "us-east-1").await,
         expected
     );
 }

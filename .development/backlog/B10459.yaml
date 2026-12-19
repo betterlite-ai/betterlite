@@ -1,0 +1,13 @@
+id: B10459
+milestone: M8 platform
+title: Video and container calls carrying user_config run on a router built from that config
+status: todo
+depends_on: [B10467, B093, B6460, B3343, B3344, B3345, B6360, B7430, B7326]
+file: tasks/B10459-user-config-video-containers.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

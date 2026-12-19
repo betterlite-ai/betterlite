@@ -1,0 +1,89 @@
+use super::deployment_writes::{strip_group, tag_selection};
+use super::existence::require_existing;
+use super::failure::{Operation, WriteFailure, operation_error, require_names_found};
+use super::ports::{GroupReload, NameCheck};
+use super::selection::{Selection, selection_of};
+use super::types::{NewModelGroupResponse, UpdateModelGroupRequest};
+use super::verify::reload_and_verify;
+use crate::model_group_data::errors::{GroupDataError, HttpFailure};
+use crate::model_group_data::ports::GroupDatabase;
+use axum::http::StatusCode;
+use betterlite_models::model_registration::JsonObject;
+use indexmap::IndexMap;
+pub async fn update_access_group<Database, Reload>(
+    access_group: &str,
+    request: &UpdateModelGroupRequest,
+    database: Option<&Database>,
+    names: NameCheck<'_>,
+    reload: &Reload,
+) -> Result<NewModelGroupResponse, WriteFailure>
+where
+    Database: GroupDatabase + ?Sized,
+    Reload: GroupReload + ?Sized,
+{
+    let Some(connected) = database else {
+        return Err(WriteFailure::Answer(HttpFailure {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: "Database not connected.".to_owned(),
+        }));
+    };
+    tracing::debug!(
+        "Updating access group: {} with models: {:?}",
+        access_group,
+        request.model_names
+    );
+    let selection = selection_of(request.model_names.as_deref(), request.model_ids.as_deref())?;
+    require_existing(access_group, connected).await?;
+    if matches!(selection, Selection::Names) {
+        require_names_found(request.model_names.as_deref().unwrap_or_default(), names).await?;
+    }
+    update_inner(access_group, request, selection, connected, reload)
+        .await
+        .map_err(|error| operation_error(Operation::Update, access_group, error))
+}
+async fn update_inner<Database, Reload>(
+    access_group: &str,
+    request: &UpdateModelGroupRequest,
+    selection: Selection,
+    database: &Database,
+    reload: &Reload,
+) -> Result<NewModelGroupResponse, GroupDataError>
+where
+    Database: GroupDatabase + ?Sized,
+    Reload: GroupReload + ?Sized,
+{
+    let deployments = database.deployment_find_many(None).await?;
+    let stripped = strip_group(&deployments, access_group, database).await?;
+    let updated = tag_selection(
+        selection,
+        request.model_names.as_deref(),
+        request.model_ids.as_deref(),
+        access_group,
+        database,
+    )
+    .await?;
+    let models_updated = updated.len();
+    let merged = merge_pairs(&stripped, &updated);
+    reload_and_verify(reload, access_group, &merged).await?;
+    tracing::info!(
+        "Successfully updated access group '{}' with {} models updated",
+        access_group,
+        models_updated
+    );
+    Ok(NewModelGroupResponse {
+        access_group: access_group.to_owned(),
+        model_names: request.model_names.clone(),
+        model_ids: request.model_ids.clone(),
+        models_updated,
+    })
+}
+pub(crate) fn merge_pairs(
+    stripped: &[(String, JsonObject)],
+    updated: &[(String, JsonObject)],
+) -> Vec<(String, JsonObject)> {
+    let mut merged: IndexMap<String, JsonObject> = IndexMap::new();
+    for (model_id, model_info) in stripped.iter().chain(updated) {
+        merged.insert(model_id.clone(), model_info.clone());
+    }
+    merged.into_iter().collect()
+}

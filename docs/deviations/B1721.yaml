@@ -1,0 +1,6 @@
+task: B1721
+deviations:
+  - what: Provider spend totals are rust_decimal::Decimal sums, exact and range checked, instead of Python float accumulation. A total past Decimal's range answers the handler's caught 400 error where LiteLLM returns a float.
+    why: The money-is-decimal rule keeps spend out of floats from the first read, and Python's float sum can drift in the low digits across many rows.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_management_endpoints.py#L1376-L1394
+kept_bugs: []

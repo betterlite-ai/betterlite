@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::{Future, Ready, ready};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use betterlite_config::sections::bedrock_settings::AwsSettings;
@@ -263,7 +263,7 @@ impl OidcClock for NoOidc {
 
 pub(super) fn secret_lookup(manager: Option<ManagerState>) -> SecretLookup {
     SecretLookup {
-        manager,
+        manager: Arc::new(RwLock::new(manager.map(Arc::new))),
         oidc_http: Arc::new(NoOidc),
         azure_tokens: Arc::new(NoOidc),
         clock: Arc::new(NoOidc),

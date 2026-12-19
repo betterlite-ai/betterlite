@@ -1,5 +1,6 @@
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use serde::Deserialize;
+use tokio::runtime::Builder;
 
 mod probes;
 mod support;
@@ -21,12 +22,19 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
+        let runtime = Builder::new_current_thread().enable_all().build()?;
         match input {
-            Input::Build { rows } => support::rows_answer(rows, support::build_answer),
-            Input::Terminal { rows } => support::rows_answer(rows, support::terminal_answer),
-            Input::Stamp { rows } => support::rows_answer(rows, support::stamp_answer),
-            Input::Copy { rows } => support::rows_answer(rows, support::copy_answer),
-            Input::Dump { rows } => support::rows_answer(rows, support::dump_answer),
+            Input::Build { rows } => {
+                runtime.block_on(support::rows_answer(rows, support::RowAnswer::Build))
+            }
+            Input::Terminal { rows } => {
+                runtime.block_on(support::rows_answer(rows, support::RowAnswer::Terminal))
+            }
+            Input::Stamp { rows } => {
+                runtime.block_on(support::rows_answer(rows, support::RowAnswer::Stamp))
+            }
+            Input::Copy { rows } => support::rows_answer_sync(rows, support::copy_answer),
+            Input::Dump { rows } => support::rows_answer_sync(rows, support::dump_answer),
         }
     }
 }

@@ -1,0 +1,13 @@
+id: B10438
+milestone: M8 platform
+title: router_settings updates from the database reach the running router's cooldown, retry, timeout and fallback reads
+status: todo
+depends_on: [B8630, B8631, B10403, B10437]
+file: tasks/B10438-runtime-router-settings-reach-the-router.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

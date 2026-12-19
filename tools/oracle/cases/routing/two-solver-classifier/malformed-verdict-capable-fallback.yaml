@@ -1,0 +1,46 @@
+kind: probe
+name: malformed-verdict-capable-fallback
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: evaluate
+        config: {efficient_tier: SIMPLE, capable_tier: REASONING, efficient_profile: fast, capable_profile: capable, harness: harness, max_quality_gap: "0.1"}
+        reply: {kind: text, content: the task is hard}
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: evaluate
+        config: {efficient_tier: SIMPLE, capable_tier: REASONING, efficient_profile: fast, capable_profile: capable, harness: harness, max_quality_gap: "0.1"}
+        reply: {kind: text, content: '{"crux":"only the crux"}'}
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: evaluate
+        config: {efficient_tier: SIMPLE, capable_tier: REASONING, efficient_profile: fast, capable_profile: capable, harness: harness, max_quality_gap: "0.1"}
+        reply: {kind: text, content: '{"crux":"   ","demands":{"reasoning":"multistep","scope":"coupled","specification":"ambiguous"},"verification":"partial","forecasts":{"efficient":{"likely_failure":"efficient failure","p_solve":0.4},"capable":{"likely_failure":"capable failure","p_solve":0.5}}}'}
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: evaluate
+        config: {efficient_tier: SIMPLE, capable_tier: REASONING, efficient_profile: fast, capable_profile: capable, harness: harness, max_quality_gap: "0.1"}
+        reply: {kind: text, content: '{"crux":"boundary crux","demands":{"reasoning":"multistep","scope":"coupled","specification":"ambiguous"},"verification":"probable","forecasts":{"efficient":{"likely_failure":"efficient failure","p_solve":0.4},"capable":{"likely_failure":"capable failure","p_solve":0.5}}}'}
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: evaluate
+        config: {efficient_tier: SIMPLE, capable_tier: REASONING, efficient_profile: fast, capable_profile: capable, harness: harness, max_quality_gap: "0.1"}
+        reply: {kind: text, content: '{"crux":"boundary crux","demands":{"reasoning":"multistep","scope":"coupled","specification":"ambiguous"},"verification":"partial","forecasts":{"efficient":{"likely_failure":"efficient failure","p_solve":"0.5"},"capable":{"likely_failure":"capable failure","p_solve":0.5}}}'}
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: evaluate
+        config: {efficient_tier: SIMPLE, capable_tier: REASONING, efficient_profile: fast, capable_profile: capable, harness: harness, max_quality_gap: "0.1"}
+        reply: {kind: text, content: 'Here is my verdict: {"crux":"boundary crux","demands":{"reasoning":"multistep","scope":"coupled","specification":"ambiguous"},"verification":"partial","forecasts":{"efficient":{"likely_failure":"efficient failure","p_solve":0.4},"capable":{"likely_failure":"capable failure","p_solve":0.5}}} done.'}
+compare: {ignore: []}

@@ -1,0 +1,12 @@
+kind: helper
+name: rag_ingest_entry_pipeline
+call:
+  b3460:
+    mode: pipeline
+    provider: openai
+    supports_existing_file_id: true
+    ocr_configured: false
+    file_data: {filename: notes.txt, content_hex: "68656c6c6f", content_type: text/plain}
+    script: {chunks: [first], embeddings: [[0.5]], vector_store_id: vs-seed, file_id: file-seed}
+env: {}
+compare: {ignore: []}

@@ -5,6 +5,7 @@ use secrecy::SecretString;
 
 use betterlite_config::sections::routing_state_store::Settings as ConfigSettings;
 use betterlite_config::sections::routing_state_store::connection::Connection;
+use betterlite_test_ports::refused_port::RefusedPort;
 
 use super::super::error::{StateStoreError, StoreWarning};
 use super::super::{RedisSettings, RoutingStateStore, Settings};
@@ -527,10 +528,8 @@ async fn url_credentials_stay_out_of_errors() {
     let password = "super-secret-redis-password";
     let rejecting = FakeRedis::start().await;
     rejecting.reject_auth(true);
-    let unreachable = FakeRedis::start().await;
-    let unreachable_port = unreachable.port();
-    drop(unreachable);
-    for port in [rejecting.port(), unreachable_port] {
+    let unreachable = RefusedPort::bind().unwrap();
+    for port in [rejecting.port(), unreachable.address.port()] {
         let clock = TestClock::new();
         let mut redis = settings(&rejecting, None, breaker(5, 60_000)).redis;
         redis.host = None;

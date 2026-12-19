@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -84,6 +85,7 @@ pub(super) fn response_from_wire(
         usage: wire
             .usage
             .map_or_else(ChatUsage::default, |usage| ChatUsage {
+                passthrough: BTreeMap::new(),
                 prompt_tokens: usage.prompt.unwrap_or_default(),
                 completion_tokens: usage.completion.unwrap_or_default(),
                 total_tokens: usage.total.unwrap_or_default(),
@@ -92,6 +94,7 @@ pub(super) fn response_from_wire(
             }),
         system_fingerprint: wire.system_fingerprint,
         service_tier: wire.service_tier,
+        extra: IndexMap::new(),
     })
 }
 

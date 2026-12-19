@@ -1,0 +1,18 @@
+kind: helper
+name: skills-pre-call-missing-skill-keeps-container
+call:
+  b095:
+    call_type: completion
+    data:
+      model: gpt-4o
+      messages:
+        - {role: user, content: hi}
+      container:
+        skills:
+          - {skill_id: litellm_skill_missing}
+          - {skill_id: native_skill_one}
+    skills:
+      litellm_skill_missing:
+        status: missing
+env: {}
+compare: {ignore: []}

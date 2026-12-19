@@ -2,8 +2,8 @@ use std::convert::Infallible;
 use std::future::{Future, ready};
 use std::sync::{Mutex, PoisonError};
 
-use betterlite_server::password_policy::hashing::{PasswordHasher, SaltSource};
-use betterlite_server::password_policy::migration::{
+use betterlite_server_management::password_policy::hashing::{PasswordHasher, SaltSource};
+use betterlite_server_management::password_policy::migration::{
     PasswordStore, StoredPassword, migrate_passwords_to_scrypt,
 };
 use secrecy::SecretString;

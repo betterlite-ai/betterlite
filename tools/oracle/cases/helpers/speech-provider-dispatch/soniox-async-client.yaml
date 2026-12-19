@@ -1,0 +1,12 @@
+kind: helper
+name: soniox-async-client
+call:
+  speech_provider_dispatch:
+    function: soniox_async_client
+    asynchronous: true
+    client: async_http_handler
+    headers: {x-request-tag: oracle}
+    config: soniox
+    max_retries: 2
+env: {}
+compare: {ignore: []}

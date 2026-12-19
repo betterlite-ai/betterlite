@@ -1,0 +1,34 @@
+kind: helper
+name: access-group-server-filter
+call:
+  responses_mcp_discovery:
+    settings:
+      header_name: x-mcp-auth
+    request:
+      user_api_key_auth: {user_id: key-access-group}
+    servers:
+      - server_id: srv-alpha
+        name: Alpha
+        server_name: alpha
+        transport: http
+        url: https://alpha.example/mcp
+        access_groups: [team]
+      - server_id: srv-beta
+        name: Beta
+        server_name: beta
+        transport: http
+        url: https://beta.example/mcp
+        access_groups: [other]
+    database: false
+    toolset_errors: {}
+    tools: []
+    gateway_tools:
+      - type: mcp
+        server_url: litellm_proxy/mcp/team
+    fetched_tools:
+      - name: echo
+        description: repeat the input
+        inputSchema: {type: object}
+    allowed_server_ids: [srv-alpha]
+env: {}
+compare: {ignore: []}

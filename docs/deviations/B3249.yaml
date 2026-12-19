@@ -1,0 +1,30 @@
+task: B3249
+deviations:
+  - what: An impact read times out if it cannot acquire a connection in 10 seconds or finish its query in 30 seconds.
+    why: The shared database deadlines keep exhausted pools and locked tables from hanging a preview. The route reports the timeout as a database failure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_resolve_endpoints.py#L374-L383
+  - what: Both routes use the shared validation response for HTTP 422.
+    why: The server has one format for body errors. FastAPI's field paths and wording can differ.
+    link: ""
+  - what: Only string elements of metadata tag arrays participate in matching.
+    why: Iterating a string by character counts unrelated rows. Malformed elements can otherwise crash the estimate.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_resolve_endpoints.py#L79-L83
+  - what: Invalid definition names, parameter objects, guardrail types and default_on values return HTTP 422.
+    why: Explicit field validation prevents malformed definitions from causing an internal server error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L1185-L1195
+  - what: Preview returns 422 when the repeated input text or the serialized response exceeds the shared 16 MiB JSON limit.
+    why: Each definition can echo or expand the text through masking. Counting encoded results as they arrive prevents a small request from retaining an unbounded response.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L1191-L1198
+  - what: The template route uses an injected runner to build and apply a temporary content filter.
+    why: The server shares its guardrail classes across routes. Preview must leave the registry untouched.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L1201-L1215
+kept_bugs:
+  - what: Each estimate read counts only the newest rows within the configured limit.
+    why: Callers see the same capped counts and sample order as on an existing deployment.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_resolve_endpoints.py#L379-L383
+  - what: Aliases already matched by tag exclude later teams and their keys, while duplicate aliases within one pass survive.
+    why: These membership rules determine the order and counts displayed in the preview.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_resolve_endpoints.py#L160-L183
+  - what: An unnamed key can count once by tag and again through its team.
+    why: Removing the second count would change both the affected and unnamed totals.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_resolve_endpoints.py#L399-L401

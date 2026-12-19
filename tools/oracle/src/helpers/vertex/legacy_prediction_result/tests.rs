@@ -3,9 +3,10 @@
 use std::fs;
 use std::path::Path;
 
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_runner::case::helper::{HelperCase, validate_helper};
 
-use super::input::{Input, Step};
+use super::input::Input;
 use betterlite_oracle_runner::helpers::ORACLE_DIR;
 
 fn seed_sources() -> Vec<String> {
@@ -50,11 +51,11 @@ fn helper_seeds_select_legacy_prediction_result() {
 
 #[test]
 fn helper_seeds_cover_both_iteration_modes() {
-    let steps: Vec<Step> = seed_inputs()
+    let steps: Vec<EntryPoint> = seed_inputs()
         .into_iter()
         .flat_map(|input| input.steps)
         .collect();
-    assert!(steps.contains(&Step::Sync));
-    assert!(steps.contains(&Step::Async));
+    assert!(steps.contains(&EntryPoint::Sync));
+    assert!(steps.contains(&EntryPoint::Async));
     assert!(steps.len() > 2);
 }

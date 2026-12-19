@@ -1,0 +1,61 @@
+name: copilot-native-aliases
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: gpt-5.3-codex
+      litellm_params:
+        model: github_copilot/gpt-5.3-codex
+        timeout: 30
+  router_settings: {num_retries: 0}
+env:
+  GITHUB_COPILOT_TOKEN_DIR: "{{files}}/copilot"
+files:
+  copilot/access-token: |
+    copilot-access-token
+  copilot/api-key.json: |
+    {"token": "copilot-file-key", "expires_at": 4102444800, "endpoints": {"api": "{{upstream}}"}}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: resp_a, object: response, created_at: 1741476542, status: completed, model: gpt-5.3-codex, output: [{type: message, id: msg_a, status: completed, role: assistant, content: [{type: output_text, text: hello, annotations: []}]}], parallel_tool_calls: true, tools: [], tool_choice: auto, usage: {input_tokens: 2, output_tokens: 3, total_tokens: 5}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: resp_b, object: response, created_at: 1741476542, status: completed, model: gpt-5.3-codex, output: [{type: message, id: msg_b, status: completed, role: assistant, content: [{type: output_text, text: hello, annotations: []}]}], parallel_tool_calls: true, tools: [], tool_choice: auto, usage: {input_tokens: 2, output_tokens: 3, total_tokens: 5}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: resp_c, object: response, created_at: 1741476542, status: completed, model: gpt-5.3-codex, output: [{type: message, id: msg_c, status: completed, role: assistant, content: [{type: output_text, text: hello, annotations: []}]}], parallel_tool_calls: true, tools: [], tool_choice: auto, usage: {input_tokens: 2, output_tokens: 3, total_tokens: 5}}
+steps:
+  - request:
+      method: POST
+      path: /v1/responses
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b10254-copilot-native-v1}
+      body: {model: gpt-5.3-codex, input: hello}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
+      ignore:
+        - {pointer: /id, why: the proxy encodes its own response id per gateway}
+  - request:
+      method: POST
+      path: /responses
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b10254-copilot-native-plain}
+      body: {model: gpt-5.3-codex, input: hello}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
+      ignore:
+        - {pointer: /id, why: the proxy encodes its own response id per gateway}
+  - request:
+      method: POST
+      path: /openai/v1/responses
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b10254-copilot-native-openai}
+      body: {model: gpt-5.3-codex, input: hello}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, copilot-integration-id, editor-version, editor-plugin-version, openai-intent, x-github-api-version, x-vscode-user-agent-library-version]
+      ignore:
+        - {pointer: /id, why: the proxy encodes its own response id per gateway}

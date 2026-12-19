@@ -1,0 +1,13 @@
+id: B10410
+milestone: M8 platform
+title: One live model cost map, seeded at start, that the reload swaps and requests read per call
+status: todo
+depends_on: [B10378, B10375, B8610, B10372, B8613, B10388, B10389, B194]
+file: tasks/B10410-live-model-cost-map.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

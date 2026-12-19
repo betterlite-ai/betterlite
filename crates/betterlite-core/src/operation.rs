@@ -19,6 +19,8 @@ pub mod video_list;
 pub mod video_remix;
 pub mod video_status;
 
+use crate::xai_mistral::dispatch;
+
 // every executable call type: a request variant, a result variant and one dispatch module each
 #[rustfmt::skip]
 pub enum Operation {
@@ -41,6 +43,7 @@ pub enum Operation {
     VideoExtension(video_extension::VideoExtensionRequest),
     LlmPassthrough(llm_passthrough::LlmPassthroughRequest),
     ContainerCall(container_call::ContainerCallRequest),
+    XaiMistralNative(Box<dispatch::Request>),
 }
 
 impl Operation {
@@ -66,6 +69,7 @@ impl Operation {
             Self::VideoExtension(_) => Entry::VideoExtension,
             Self::LlmPassthrough(_) => Entry::LlmPassthrough,
             Self::ContainerCall(_) => Entry::ContainerCall,
+            Self::XaiMistralNative(_) => Entry::XaiMistralNative,
         }
     }
 }
@@ -91,6 +95,7 @@ pub enum CallResult {
     VideoExtension(video_extension::VideoExtensionResult),
     LlmPassthrough(llm_passthrough::LlmPassthroughResult),
     ContainerCall(container_call::ContainerCallResult),
+    XaiMistralNative(dispatch::Result),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::IntoStaticStr)]
@@ -115,10 +120,11 @@ pub enum Entry {
     VideoExtension,
     LlmPassthrough,
     ContainerCall,
+    XaiMistralNative,
 }
 
 impl Entry {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Chat,
         Self::Embedding,
         Self::TextCompletion,
@@ -138,5 +144,6 @@ impl Entry {
         Self::VideoExtension,
         Self::LlmPassthrough,
         Self::ContainerCall,
+        Self::XaiMistralNative,
     ];
 }

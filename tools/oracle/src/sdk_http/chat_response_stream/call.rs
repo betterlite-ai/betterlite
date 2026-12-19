@@ -1,4 +1,5 @@
 use betterlite_models::decisions::Json;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use serde::{Deserialize, Serialize};
 
 use crate::sdk_http::ChatMessage;
@@ -20,16 +21,8 @@ pub struct ChatResponseStreamCall {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatRunSpec {
-    pub(crate) mode: ChatRunMode,
+    pub(crate) mode: EntryPoint,
     pub(crate) steps: Vec<ChatRunStep>,
-}
-
-// The iterator under test: its own __next__, or the async one that closes a reasoning segment
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChatRunMode {
-    Sync,
-    Async,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

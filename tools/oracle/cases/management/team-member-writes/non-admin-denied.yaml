@@ -1,0 +1,57 @@
+name: team-member-non-admin-denied
+config: |
+  general_settings:
+    master_key: oracle-master-non-admin
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - user_id: caller
+        user_email: caller@example.com
+      - user_id: target
+        user_email: target@example.com
+    keys:
+      - token: sk-caller
+        user_id: caller
+        role: internal_user
+    teams:
+      - team_id: team-denied
+        team_alias: Team Denied
+    scim:
+      teams:
+        - team_id: team-denied
+          members_with_roles: []
+steps:
+  - request:
+      method: POST
+      path: /team/member_add
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-caller
+      body:
+        team_id: team-denied
+        member:
+          user_id: target
+          role: user
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /team/member_update
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-caller
+      body:
+        team_id: team-denied
+        user_id: target
+        role: user
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

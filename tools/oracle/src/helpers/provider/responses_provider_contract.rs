@@ -89,7 +89,7 @@ impl Helper for Op {
         match input {
             Input::BaseCapabilities(fields) => capabilities(fields),
             Input::SigningPassthrough(fields) => signing(fields),
-            Input::WebsocketUrl(fields) => Ok(websocket(fields)),
+            Input::WebsocketUrl(fields) => websocket(fields),
             Input::RequestNormalization(fields) => normalization(fields),
             Input::AsyncRequestForwarding(fields) => forwarding(fields),
             Input::BaseErrorFields(fields) => {
@@ -148,7 +148,10 @@ fn signing(fields: &SigningInput) -> HelperResult {
     let params = Params::new();
     let extra_body =
         fixture.transform_extra_body(&fields.extra_body, &fields.request, &fields.model, &params);
-    let environment = fixture.validate_environment(&fields.headers, &fields.model, None)?;
+    let environment = Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(fixture.validate_environment(&fields.headers, &fields.model, None))?;
     let report = SignedReport {
         headers,
         signed_body,
@@ -158,16 +161,18 @@ fn signing(fields: &SigningInput) -> HelperResult {
     Ok(serde_json::to_value(report)?)
 }
 
-fn websocket(fields: &WebsocketInput) -> Value {
+fn websocket(fields: &WebsocketInput) -> HelperResult {
     let fixture = Fixture::default();
     let params = Params::new();
+    let runtime = Builder::new_current_thread().enable_all().build()?;
     let mut steps = Vec::new();
     for api_base in &fields.api_bases {
         let complete = match api_base_or_required(api_base.as_deref()) {
             Ok(url) => Value::String(url.to_owned()),
             Err(error) => json!({"error": {"class": "ValueError", "message": error.to_string()}}),
         };
-        let websocket = match fixture.websocket_url(api_base.as_deref(), &params) {
+        let websocket = match runtime.block_on(fixture.websocket_url(api_base.as_deref(), &params))
+        {
             Ok(url) => Value::String(url),
             Err(error) => json!({"error": {"class": "ValueError", "message": error.to_string()}}),
         };
@@ -177,7 +182,7 @@ fn websocket(fields: &WebsocketInput) -> Value {
             "websocket_calls": fixture.complete_url_calls(),
         }));
     }
-    Value::Array(steps)
+    Ok(Value::Array(steps))
 }
 
 fn normalization(fields: &NormalizationInput) -> HelperResult {

@@ -8,8 +8,8 @@ description: >-
   records, in LiteLLM's backup-file order. B3252 also enables serde_json's `preserve_order`, so records keep their key order.
 
 
-  Catalog route, in crates/betterlite-server/src/policy_catalog_routes.rs and policy_catalog_routes/. `GET /policy/templates` (endpoints.py
-  L626-L662, tag "policy management", standard authenticated route group; B855 and B756 own auth, B865 owns the management wrapper effects). It takes no
+  Catalog route, in crates/betterlite-server-ops/src/policy_catalog_routes.rs and policy_catalog_routes/. `GET /policy/templates` (endpoints.py
+  L626-L662, tag "policy management", standard authenticated route group; B003 and B756 own auth, B865 owns the management wrapper effects). It takes no
   parameters and answers a JSON array. The settings struct `PolicyCatalogSettings { local_only: bool }` is read once at server start from the
   env var `LITELLM_LOCAL_POLICY_TEMPLATES`: true when the value, trimmed and lowercased, is `true`, `1` or `yes`, and false when unset or anything
   else. Flow per request:
@@ -86,12 +86,16 @@ description: >-
   `select_templates(&self, request: &SuggestModelRequest) -> Result<SuggestModelReply, SuggestModelError>`. `SuggestModelRequest` holds `model`, `system_prompt`, `user_prompt`,
   the tool JSON, `temperature`. `SuggestModelReply` holds `tool_arguments: Option<String>` (the first choice's first tool call arguments, none when there is no tool call).
   `SuggestModelError` carries a message string. Production wiring: `supported_params` is B175's supported-OpenAI-parameter query (read its signature in crates/betterlite-models/src/params
-  and use it unchanged), and `select_templates` is one OpenAI-style chat call through the provider dispatcher using environment keys. That wiring is B8665's `SdkSuggestModel`, built over the outbound client; tests use a fake client.
+  and use it unchanged), and `select_templates` is one OpenAI-style chat call through the provider dispatcher using environment keys. This task builds that wiring as `SdkSuggestModel` in policy_catalog_routes (moved here from B8665, the only route that
+  uses it): `select_templates` makes one chat completion the way `litellm.acompletion` does, not through the router, with the
+  model from the request, a system and a user message from the two prompts, the tool as the only tool and the temperature,
+  through B5656's `AsyncCompletionTarget` built with the outbound `ProxiedClient`. A provider error becomes `SuggestModelError`
+  with its text. Route tests use a fake client; `SdkSuggestModel` gets tests named `policy_catalog_routes::tests::sdk_model_`.
 
 
   Tests. Native tests named for the filters in the checks: `policy_suggester::tests::` in betterlite-policy (`tool_` for the exact tool JSON, `system_` and `user_` for the prompt
   texts with and without examples, with an empty example, with a whitespace-only description, `filter_` for dropped unknown ids, a missing `selected_templates`, extra keys kept, a non-object
-  result), `published_fixture::tests::` (under the `fixtures` feature: 16 ids in order, each file's `id` equals its name) and `policy_catalog_routes::tests::` in betterlite-server (`settings_` for
+  result), `published_fixture::tests::` (under the `fixtures` feature: 16 ids in order, each file's `id` equals its name) and `policy_catalog_routes::tests::` in betterlite-server-ops (`settings_` for
   the env values true, 1, yes, TRUE with spaces, false, empty; `fetch_` for the cases above; `suggest_` with the fake client for a valid selection, unknown ids dropped, no tool calls, the 400 for a
   model whose list lacks `tools`, an unknown model going on, the `openai/` provider split, an empty `model` string falling back to the default, model error, bad arguments JSON; `decode_` for the body decoder).
   Add a cargo-fuzz target `suggest_request` in crates/betterlite-server/fuzz that feeds `decode_suggest_request`, and commit corpus files for it (empty input, truncated JSON, `attack_examples` that is a
@@ -116,11 +120,11 @@ scope:
     - crates/betterlite-policy/src/published_fixture.rs
     - crates/betterlite-policy/src/published_fixture/**
     - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/policy_catalog_routes.rs
-    - crates/betterlite-server/src/policy_catalog_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/suggest_request.rs
-    - crates/betterlite-server/fuzz/corpus/suggest_request/**
+    - crates/betterlite-server-ops/src/policy_catalog_routes.rs
+    - crates/betterlite-server-ops/src/policy_catalog_routes/**
+    - crates/betterlite-server-ops/fuzz/Cargo.toml
+    - crates/betterlite-server-ops/fuzz/fuzz_targets/suggest_request.rs
+    - crates/betterlite-server-ops/fuzz/corpus/suggest_request/**
     - tools/oracle/cases/helpers/policy-suggester/**
     - "tools/oracle/fuzz/corpus/helper_case/policy-suggester-*"
     - tools/oracle/helpers/b3253.py
@@ -181,10 +185,10 @@ checks:
       run: cargo nextest run --locked -p betterlite-policy --features fixtures --no-tests=fail -E 'test(/^published_fixture::.*tests::/)'
     - id: catalog-route-tests
       why: the catalog route, its fallbacks, the suggest route, its fake-client behavior or the body decoder is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^policy_catalog_routes::/) - test(replays_the_suggest_request_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^policy_catalog_routes::/) - test(replays_the_suggest_request_corpus)'
     - id: suggest-corpus
       why: the suggest body decoder has no committed malformed-input regressions or no replay test
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/suggest_request)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_suggest_request_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-ops/fuzz/corpus/suggest_request)" && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(replays_the_suggest_request_corpus)'
     - id: helper-python
       why: the Python oracle helper adapter for this task fails strict Python checks
       run: test -f tools/oracle/helpers/b3253.py && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
@@ -214,7 +218,6 @@ out_of_scope:
   - "The enrich routes, _build_refinement_prompt and the competitor builders (L667-L1084) are B3252's."
   - "test_policy_template and _test_guardrail_definitions (L1123-L1265) are B3249's."
   - "ai_policy_suggester.py has no other function than the three ported here (suggest, _build_system_prompt, _build_user_prompt)."
-  - "The production implementation of PolicySuggestModel (the dispatcher call behind litellm.acompletion) is B8665's `SdkSuggestModel`."
 
 pitfalls:
   - "A 200 answer from GitHub is returned as it is, so an empty array `[]` reaches the client; only failures fall back, not emptiness."

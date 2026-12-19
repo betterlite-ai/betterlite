@@ -1,0 +1,20 @@
+name: organization-activity-missing-row-is-not404
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: organization-activity-missing-row-is-not404}
+database:
+  seed:
+    dashboard: {logs: []}
+upstream: []
+request:
+  method: GET
+  path: /organization/daily/activity?start_date=2024-01-01&end_date=2024-01-31&organization_ids=ghost-org
+  headers: {Authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

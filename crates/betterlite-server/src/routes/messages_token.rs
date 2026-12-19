@@ -1,9 +1,9 @@
+use crate::api::messages_token_route::mount;
 use crate::state::ServerState;
 use axum::Router;
 use std::sync::Arc;
 
-#[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(_state: &Arc<ServerState>) -> Router {
-    // the route owner fills this router
-    Router::new()
+pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    // the three Messages token routes are mounted from their own module
+    mount(state)
 }

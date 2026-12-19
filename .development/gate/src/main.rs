@@ -41,6 +41,8 @@ use crate::error::GateError;
 use crate::spec::litellm::Litellm;
 use crate::yaml::read_yaml;
 
+const DISPATCHED_RUN: &str = "gate run: a dispatched run builds nothing on this machine (stage 3). CI runs every check, clippy, the tests and mutants on the pull request, so commit your work and give your report. This refusal is final: never unset GATE_DISPATCHED or call the gate or cargo by path.";
+
 #[derive(Parser)]
 #[command(
     name = "gate",
@@ -259,6 +261,13 @@ fn dispatch_command(command: Command) -> Result<(Vec<String>, bool), GateError> 
                 source,
             })?;
         return Ok((hook::hook(&input, report)?, true));
+    }
+    // the cargo shim refuses `cargo gate run`, and on 12-10 a worker ran this binary by path and built 15 GB in its checkout
+    if matches!(command, Command::Run { .. } | Command::Preflight { .. })
+        && env::var("GATE_DISPATCHED").as_deref() == Ok("1")
+        && env::var_os("GATE_BASE").is_none_or(|base| base.is_empty())
+    {
+        return Ok((vec![DISPATCHED_RUN.to_owned()], false));
     }
     run_command(command, &Development::open(&directory)?)
 }

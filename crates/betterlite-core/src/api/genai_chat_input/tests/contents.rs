@@ -202,7 +202,7 @@ fn function_calls_become_assistant_tool_calls_with_content() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].id, "call_lookup");
     assert_eq!(calls[0].kind, "function");
-    assert_eq!(calls[0].function.name, "lookup");
+    assert_eq!(calls[0].function.name.as_deref(), Some("lookup"));
     assert_eq!(
         serde_json::from_str::<Value>(&calls[0].function.arguments).expect("encoded args"),
         json!({"id": 3_i32})
@@ -217,7 +217,7 @@ fn a_function_call_without_name_or_args_uses_the_fallbacks() {
     }));
     let calls = request.messages[0].tool_calls.as_ref().expect("tool calls");
     assert_eq!(calls[0].id, "call_unknown");
-    assert_eq!(calls[0].function.name, "");
+    assert_eq!(calls[0].function.name.as_deref(), Some(""));
     assert_eq!(calls[0].function.arguments, "{}");
 }
 
@@ -325,7 +325,7 @@ fn a_model_part_with_a_function_call_and_other_keys_keeps_the_tool_call() {
     let calls = request.messages[0].tool_calls.as_ref().expect("tool calls");
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].id, "call_lookup");
-    assert_eq!(calls[0].function.name, "lookup");
+    assert_eq!(calls[0].function.name.as_deref(), Some("lookup"));
 }
 
 #[test]

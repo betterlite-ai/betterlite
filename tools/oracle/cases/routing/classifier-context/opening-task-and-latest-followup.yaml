@@ -1,0 +1,14 @@
+kind: probe
+name: opening-task-and-latest-followup
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      classifier_context:
+        prompt: "now make the retry path bounded"
+        system_prompt: "You are a coding agent."
+        messages:
+          - {role: user, content: "add a retry loop to the fetch client"}
+          - {role: assistant, content: "Added the retry loop."}
+          - {role: user, content: "now make the retry path bounded"}
+compare: {ignore: []}

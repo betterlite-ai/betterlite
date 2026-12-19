@@ -13,14 +13,14 @@ use secrecy::SecretString;
 use serde_json::{Value, json};
 
 use super::fixture;
-use super::{CreatePlan, CreateReply, HeadersAndUrl, PlanCase, ReplyCase, Requests, Sdk};
+use super::{CreatePlan, CreateReply, HeadersAndUrl, Input, PlanCase, ReplyCase, Requests, Sdk};
 
 fn request_view(request: (String, FileParams)) -> Value {
     let (url, query) = request;
     json!({"url": url, "params": query})
 }
 
-pub(super) fn headers_and_url(call: &HeadersAndUrl) -> Value {
+pub(super) async fn headers_and_url(call: &HeadersAndUrl) -> Value {
     let validated: Vec<Value> = call
         .validation
         .iter()
@@ -36,25 +36,33 @@ pub(super) fn headers_and_url(call: &HeadersAndUrl) -> Value {
                 )
         })
         .collect();
-    let urls: Vec<Value> = call
-        .urls
-        .iter()
-        .map(|case| {
-            let config = fixture::config(&case.environment, &case.sdk, 0);
-            let optional = FileParams::new();
-            let request = CompleteUrlRequest {
-                api_base: case.api_base.as_deref(),
-                api_key: None,
-                model: "",
-                optional_params: &optional,
-                litellm_params: &optional,
-            };
-            config
-                .get_complete_url(request)
-                .map_or_else(|_| json!({"raised": true}), |url| json!({"url": url}))
-        })
-        .collect();
+    let mut urls = Vec::with_capacity(call.urls.len());
+    for case in &call.urls {
+        let config = fixture::config(&case.environment, &case.sdk, 0);
+        let optional = FileParams::new();
+        let request = CompleteUrlRequest {
+            api_base: case.api_base.as_deref(),
+            api_key: None,
+            model: "",
+            optional_params: &optional,
+            litellm_params: &optional,
+        };
+        let value = config
+            .get_complete_url(request)
+            .await
+            .map_or_else(|_| json!({"raised": true}), |url| json!({"url": url}));
+        urls.push(value);
+    }
     json!({"validated": validated, "urls": urls})
+}
+
+pub(super) async fn output(input: &Input) -> Value {
+    match input {
+        Input::HeadersAndUrl(call) => headers_and_url(call).await,
+        Input::CreatePlan(call) => create_plan(call),
+        Input::CreateReply(call) => create_reply(call),
+        Input::Requests(call) => requests(call).await,
+    }
 }
 
 pub(super) fn create_plan(call: &CreatePlan) -> Value {
@@ -145,7 +153,7 @@ fn file_view(file: &FileObject) -> Value {
     })
 }
 
-pub(super) fn requests(call: &Requests) -> Value {
+pub(super) async fn requests(call: &Requests) -> Value {
     let config = fixture::config(&call.environment, &call.sdk, call.now);
     let litellm_params = fixture::params(call.api_base.as_deref(), None);
     let empty = FileParams::new();
@@ -153,20 +161,20 @@ pub(super) fn requests(call: &Requests) -> Value {
     let mut delete = Vec::with_capacity(call.file_ids.len());
     let mut content = Vec::with_capacity(call.file_ids.len());
     for file_id in &call.file_ids {
-        let (retrieved, removed, downloaded) = file_requests(&config, file_id, &litellm_params);
+        let (retrieved, removed, downloaded) =
+            file_requests(&config, file_id, &litellm_params).await;
         retrieve.push(retrieved);
         delete.push(removed);
         content.push(downloaded);
     }
-    let list_requests: Vec<Value> = call
-        .purposes
-        .iter()
-        .map(|purpose| {
-            config
-                .transform_list_files_request(purpose.as_deref(), &empty, &litellm_params)
-                .map_or_else(|_| json!({"raised": true}), request_view)
-        })
-        .collect();
+    let mut list_requests = Vec::with_capacity(call.purposes.len());
+    for purpose in &call.purposes {
+        let value = config
+            .transform_list_files_request(purpose.as_deref(), &empty, &litellm_params)
+            .await
+            .map_or_else(|_| json!({"raised": true}), request_view);
+        list_requests.push(value);
+    }
     json!({
         "retrieve": retrieve,
         "delete": delete,
@@ -210,7 +218,7 @@ fn files_view(config: &ManusFilesConfig, body: &str, params: &FileParams) -> Val
         )
 }
 
-fn file_requests(
+async fn file_requests(
     config: &ManusFilesConfig,
     file_id: &str,
     litellm_params: &FileParams,
@@ -218,9 +226,11 @@ fn file_requests(
     let optional = FileParams::new();
     let retrieve = config
         .transform_retrieve_file_request(file_id, &optional, litellm_params)
+        .await
         .map_or_else(|_| json!({"raised": true}), request_view);
     let delete = config
         .transform_delete_file_request(file_id, &optional, litellm_params)
+        .await
         .map_or_else(|_| json!({"raised": true}), request_view);
     let content_request = FileContentRequest {
         file_id: file_id.to_owned(),
@@ -230,6 +240,7 @@ fn file_requests(
     };
     let content = config
         .transform_file_content_request(&content_request, &optional, litellm_params)
+        .await
         .map_or_else(|_| json!({"raised": true}), request_view);
     (retrieve, delete, content)
 }

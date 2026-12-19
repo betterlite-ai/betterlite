@@ -1,0 +1,60 @@
+kind: helper
+name: bulk-user-write-payload-fields-and-defaults
+call:
+  bulk_user_write:
+    function: payload
+    users:
+      - index: 0
+        user_id: u1
+        row:
+          user_id: u1
+          user_email: u1@example.com
+          user_alias: first
+          user_role: internal_user
+          team_id: t-home
+          max_budget: 12.5
+          spend: 4.25
+          models: [gpt-4, claude-3]
+          metadata:
+            tier: gold
+          max_parallel_requests: 3
+          tpm_limit: 100
+          rpm_limit: 20
+          budget_duration: 2d
+          allowed_cache_controls: [no-cache]
+          sso_user_id: sso-1
+          object_permission_id: op-1
+          model_max_budget:
+            gpt-4: 9.5
+          model_rpm_limit:
+            gpt-4: 7
+          guardrails: [pii]
+          duration: 30m
+          key_alias: generation-only
+          config:
+            note: ignored
+        teams:
+          - {team_id: t1, user_role: admin, max_budget_in_team: 7.0}
+          - {team_id: t2, user_role: user, max_budget_in_team: null}
+      - index: 1
+        user_id: u2
+        row:
+          user_id: u2
+        teams: []
+      - index: 2
+        user_id: u3
+        row:
+          user_id: u3
+          user_role: proxy_admin_viewer
+          metadata: {}
+          models: []
+          allowed_cache_controls: []
+          budget_duration: ""
+          model_max_budget: {}
+          model_tpm_limit:
+            claude-3: 50
+        teams: []
+    writes: []
+    failures: []
+env: {}
+compare: {ignore: []}

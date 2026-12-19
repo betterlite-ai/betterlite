@@ -1,0 +1,9 @@
+task: B7971
+deviations:
+  - what: The callback decodes the state into B7530's typed OauthState, so a state JSON that lacks base_url or original_state, or carries either with the wrong type, fails to decode and answers like any decode failure, the 200 incomplete page on the success arm and the 400 HTML page on an IdP error. LiteLLM reads those keys with .get, so the success arm answers 400 "Invalid redirect URI" when base_url is missing and client_redirect_uri is too, and the IdP error arm still redirects without a state parameter when original_state is missing.
+    why: Only betterlite seals these states and it always writes both keys, so the two differ only for a hand-made state that decrypts. Typed fields keep the callback free of untyped maps.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/discoverable_endpoints.py#L507-L515
+  - what: A dcr_token_endpoint_auth_method in the state that is neither client_secret_basic nor client_secret_post makes the state undecodable, because the typed OauthState carries MCPTokenEndpointAuthMethod and no normalize step runs on it. LiteLLM narrows the value with normalize_token_endpoint_auth_method and forwards None to the passthrough seal.
+    why: B4650 owns normalize_token_endpoint_auth_method and the typed decode leaves this task no call site for it. The two methods it accepts are the only ones the token request branches on, and only betterlite writes this state key.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/token_endpoint_auth.py#L35-L44
+kept_bugs: []

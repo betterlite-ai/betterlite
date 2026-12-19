@@ -1,0 +1,96 @@
+id: B10355
+title: Failed /v1/messages calls log their failure on the request's state, and the failure hook gets that state
+description: >-
+  LiteLLM's anthropic_messages is a @client call, so a failed call logs through the wrapper's except branch
+  (utils.py L2208-L2224); a bridged call logs the same way from the inner acompletion on the shared logging object.
+  The endpoint then runs post_call_failure_hook with base_llm_response_processor.data, which still holds the logging
+  object (anthropic_endpoints/endpoints.py L182-L260). A native stream that fails upstream schedules the
+  pass-through failure logging with its collected chunks and, when the client already left, fires the detached
+  failure hook once (pass_through/messages/streaming_iterator.py L669-L720). A bridged stream's inner
+  CustomStreamWrapper logs the failure with partial usage (streaming_handler.py L2208-L2250), and a failed summary
+  call logs on its own object before the editor forwards the request without compaction. betterlite calls
+  MessagesHooks::post_call_failure_hook from pipeline/failures.rs, but that trait carries no logging object, so
+  B8804's adapter can only hand route_hooks None and the hook logs on a fresh object. No call failure is logged, and
+  B10348's HostSseStream and B10352's chunk source log nothing on an upstream error. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  The hook (api/anthropic_messages_routes/hooks.rs and pipeline/failures.rs). MessagesHooks::post_call_failure_hook
+  takes the request's state as an `Option<Arc<Mutex<LoggingState>>>`. failures.rs passes the one the pipeline holds
+  (B10282), and B8804's adapter in app/inference/route_pre_call/ hands route_hooks B10344's FailureLogging over it.
+  Every other implementation of the trait takes the new argument and ignores it.
+
+
+  Call failures. A failure that came out of the native or bridged call (upstream error, timeout, a 5xx context
+  management error) runs B10353's call step on the request's state before failures.rs runs the hook. A pre-call
+  rejection runs no call step.
+
+
+  Streams. On an upstream error, HostSseStream (gateway/port/) calls betterlite-logging's
+  passthrough_stream_lifecycle::failure_scheduling::schedule_failure_logging with the collected chunks, as core's
+  pump does (crates/betterlite-core/src/api/messages_native_stream/pump.rs, schedule_failure). When the client
+  already left, it arms StreamSlots::arm_failure_hook with a PostCallFailureHook over the route's failure hook and
+  calls fire_detached_failure_hook; an attached client's error reaches post_call_failure_hook through B8632's stream
+  hooks. B10352's chunk source runs B10353's stream step on an upstream error. A failed summary call runs B10353's
+  call step on the summary's own state.
+
+
+  Tests. In api/anthropic_messages_routes/tests/ (names start with `messages_failure_log_`): the hook gets the
+  request's state, so its proxy-only log carries the request's litellm_call_id. In
+  routes/anthropic_messages/gateway/tests/ (names start with `gateway_failure_log_`), with a recording failure
+  logger: a native upstream 500 logs one failure on the request's state; a bridged upstream 500 logs one; a native
+  stream cut after two chunks logs one failure with their usage, and with the client gone the hook runs once; a
+  bridged stream cut after two chunks logs one with their usage; a failed summary call logs a failure row of its own
+  and the request still answers.
+scope:
+  paths:
+    - crates/betterlite-server/src/api/anthropic_messages_routes/hooks.rs
+    - crates/betterlite-server/src/api/anthropic_messages_routes/pipeline.rs
+    - crates/betterlite-server/src/api/anthropic_messages_routes/pipeline/**
+    - crates/betterlite-server/src/api/anthropic_messages_routes/tests.rs
+    - crates/betterlite-server/src/api/anthropic_messages_routes/tests/**
+    - crates/betterlite-server/src/app/inference/route_pre_call.rs
+    - crates/betterlite-server/src/app/inference/route_pre_call/**
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/port.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/port/**
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/bridge.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/bridge/**
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/chunk_source.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/standins.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/endpoints.py#L182-L260
+    why: The endpoint's failure branches hand the hook the request data with its logging object.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/streaming_iterator.py#L669-L720
+    why: A native stream's upstream error logs with partial chunks and fires the detached failure hook.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2208-L2224
+    why: The wrapper's failure exit for the messages call and the bridged inner call.
+dod:
+  - text: A failed native or bridged /v1/messages call or stream logs its failure once on the request's own state.
+    proof: [gateway-failure-tests]
+  - text: The /v1/messages failure hook gets the request's state, so its proxy-only log keeps the request's call id.
+    proof: [messages-failure-tests]
+checks:
+  optional: []
+  commands:
+    - id: messages-failure-tests
+      why: the messages failure hook still logs on a fresh logging object
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::anthropic_messages_routes::tests::.*messages_failure_log_/)'
+    - id: gateway-failure-tests
+      why: a failed messages call, stream or summary call logs no failure or logs twice
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::gateway::tests::.*gateway_failure_log_/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The failure exit: B10353. FailureLogging over an existing state: B10344."
+  - "Success logging on this route: B10347, B10348 and B10352."
+  - "The post_call_failure_hook a stream error runs for an attached client: B8632."
+pitfalls:
+  - "Fire the detached failure hook only when the client already left, or an attached stream error runs the hook twice."
+  - "Run the call step before the hook; the hook pops the logging object from the data it gets."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

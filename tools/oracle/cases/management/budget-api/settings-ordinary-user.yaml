@@ -1,0 +1,10 @@
+# An ordinary user holds no admin view, so settings refuses with the handler's detail.
+kind: helper
+name: budget-api-settings-ordinary-user
+call:
+  b829:
+    route: settings
+    caller_role: internal_user
+    budget_id: settings-denied
+env: {}
+compare: {ignore: []}

@@ -6,7 +6,7 @@ use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_secrets::error::SecretError;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, NonceSource, StoredCipher};
-use betterlite_server::mcp_rotation::store::{
+use betterlite_server_management::mcp_rotation::store::{
     McpRotationStore, ServerUpdate, StoredOAuthClientRow, StoredServerRow, StoredUserCredentialRow,
     StoredUserEnvVarRow,
 };

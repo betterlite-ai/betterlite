@@ -1,7 +1,7 @@
 id: B3460
 milestone: M5 api families
 title: RAG ingestion orchestration and call entry points
-status: todo
+status: done
 depends_on: [B3450, B3451, B3453, B3454, B3455, B3457, B3459, B7170, B7171, B185, B186, B5134, B3456, B3462]
 file: tasks/B3460-rag-ingest-entry.yaml
 covers:
@@ -10,7 +10,7 @@ covers:
   - "litellm/rag/ingestion/__init__.py"
 parent: B097
 split_from: B097
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3520

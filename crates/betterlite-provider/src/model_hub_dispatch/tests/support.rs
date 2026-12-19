@@ -8,6 +8,7 @@ use betterlite_context::chat_config_selection::tags::{
 };
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
@@ -26,15 +27,15 @@ use betterlite_prompts::factory::hub::{Hub, builtin_entries};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_tokenizer::count::error::CountError;
 use chrono::{DateTime, Utc};
-use futures_util::future::LocalBoxFuture;
+use futures_util::FutureExt as _;
+use futures_util::future::BoxFuture;
 use http::HeaderMap;
 
 use super::super::credentials::Globals;
 use super::super::embedding::{EmbeddingCall, embed};
 use super::super::transport::{HubGetAsync, PostTransport, WireRequest};
 use super::super::{
-    CallLogging, ChatContext, DispatchDeps, HubCompletion, HubDispatchError, ReplicateServices,
-    dispatch,
+    ChatContext, DispatchDeps, HubCompletion, HubDispatchError, ReplicateServices, dispatch,
 };
 use crate::oci_common::Clock;
 use crate::operation::OperationError;
@@ -392,10 +393,10 @@ impl Services {
 }
 
 type Deps<'call> = &'call DispatchDeps<'call>;
-type Log<'call, 'state, 'env> = &'call mut CallLogging<'state, 'env>;
-type Ran<'call, T> = LocalBoxFuture<'call, Result<T, HubDispatchError>>;
+type Log<'call, 'state, 'env> = &'call mut LogContext<'state, 'env>;
+type Ran<'call, T> = BoxFuture<'call, Result<T, HubDispatchError>>;
 
-// one entry point of the module under test; the logging env is not Sync, so its future stays local
+// one entry point of the module under test
 pub(super) trait Arm {
     type Output;
 
@@ -411,7 +412,7 @@ impl Arm for &EmbeddingCall<'_> {
     where
         Self: 'call,
     {
-        embed(self, deps, log)
+        embed(self, deps, log).boxed()
     }
 }
 
@@ -427,7 +428,7 @@ impl Arm for (ChatConfigTag, &mut ChatContext<'_>) {
             tag,
             construction: ConfigConstruction::Shared,
         };
-        dispatch(&selection, call, deps, log)
+        dispatch(&selection, call, deps, log).boxed()
     }
 }
 
@@ -436,15 +437,15 @@ pub(super) fn run_with<'run, A>(
     globals: &'run Globals<'_>,
     env: &'run Env,
     arm: A,
-) -> LocalBoxFuture<'run, Outcome<A::Output>>
+) -> BoxFuture<'run, Outcome<A::Output>>
 where
-    A: Arm + 'run,
+    A: Arm + Send + 'run,
     A::Output: 'run,
 {
     Box::pin(async move {
         let deps = services.deps(globals, env);
         let (mut state, log_env) = services.logging();
-        let mut log = CallLogging {
+        let mut log = LogContext {
             state: &mut state,
             env: &log_env,
         };

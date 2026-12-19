@@ -1,0 +1,37 @@
+{
+  "kind": "helper",
+  "name": "mcp-access-attribution-lowest-team-id",
+  "call": {
+    "b4671": {
+      "function": "attribution",
+      "server": "server",
+      "sources": [
+        {
+          "team_id": "z",
+          "org_id": "org-z",
+          "servers": [
+            "server"
+          ]
+        },
+        {
+          "team_id": "a",
+          "org_id": "org-a",
+          "servers": [
+            "server"
+          ]
+        },
+        {
+          "team_id": "0",
+          "org_id": "unrelated",
+          "servers": [
+            "other"
+          ]
+        }
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

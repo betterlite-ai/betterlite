@@ -1,0 +1,17 @@
+kind: helper
+name: vertex-ai-live-usage-residual-lone-unpriced
+call:
+  b3643:
+    websocket_messages:
+      - usageMetadata:
+          promptTokenCount: 10
+          promptTokensDetails:
+            - {modality: TEXT, tokenCount: 6}
+            - {modality: AUDIO}
+      - usageMetadata:
+          promptTokenCount: 3
+          promptTokensDetails:
+            - {modality: TEXT, tokenCount: 6}
+            - {modality: AUDIO}
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,14 @@
+task: B10255
+deviations: []
+kept_bugs:
+  - what: >-
+      A stored api-key.json record whose expires_at is still in the future but that carries no token is used
+      as-is: the request goes to the Copilot host with the header "Authorization: Bearer None" instead of
+      refreshing the key, and the host's own 401 is what the caller sees.
+    why: >-
+      LiteLLM's get_api_key returns api_key_info.get("token") once the expiry check passes without checking
+      that the token exists, and get_copilot_default_headers formats that None into "Bearer None". betterlite's
+      stored-key reader returns the same absent token and with_copilot_defaults renders the same text, so the
+      empty-stored-key oracle case compares one wire on both gateways. A record written without a token is
+      already broken, and changing the path would put betterlite's request somewhere the oracle cannot compare.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/github_copilot/authenticator.py#L89-L93

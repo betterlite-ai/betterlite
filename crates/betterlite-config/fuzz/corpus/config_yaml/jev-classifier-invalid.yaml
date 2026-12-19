@@ -1,0 +1,8 @@
+model_list:
+  - model_name: jev-router
+    litellm_params:
+      model: openai/gpt-4o
+      complexity_router_config:
+        classifier_type: jev
+        jev_classifier_config:
+          timeout_ms: 0

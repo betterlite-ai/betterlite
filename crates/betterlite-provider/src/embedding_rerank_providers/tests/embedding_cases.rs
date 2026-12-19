@@ -274,10 +274,7 @@ fn an_unsupported_provider_prepares_no_embedding() {
 #[test]
 fn a_cohere_embedding_reply_is_decoded() {
     let prepared = EmbeddingFixture::new(ProviderId::Cohere, "embed-v4.0").prepared();
-    let answer = embedding_result(decode(&prepared, 200, COHERE_EMBEDDING_REPLY).unwrap());
-    let EmbeddingRerankResult::CohereEmbedding(reply) = answer else {
-        panic!("the cohere embedding reply");
-    };
+    let reply = embedding_answer(decode(&prepared, 200, COHERE_EMBEDDING_REPLY).unwrap());
     assert_eq!(reply.object, "list");
     assert_eq!(reply.data.len(), 1);
     assert_eq!(reply.usage.prompt_tokens, 2);
@@ -286,24 +283,16 @@ fn a_cohere_embedding_reply_is_decoded() {
 #[test]
 fn a_voyage_embedding_reply_is_projected() {
     let prepared = EmbeddingFixture::new(ProviderId::Voyage, "voyage-3").prepared();
-    let answer = embedding_result(decode(&prepared, 200, VOYAGE_EMBEDDING_REPLY).unwrap());
-    let EmbeddingRerankResult::VoyageEmbedding(reply) = answer else {
-        panic!("the voyage embedding reply");
-    };
-    let body = reply.as_object().unwrap();
-    assert_eq!(text_field(body, "model").as_deref(), Some("voyage-3"));
-    let usage = object_field(body, "usage").unwrap();
-    assert_eq!(number_field(usage, "total_tokens"), Some(3));
-    assert_eq!(number_field(usage, "prompt_tokens"), Some(3));
+    let reply = embedding_answer(decode(&prepared, 200, VOYAGE_EMBEDDING_REPLY).unwrap());
+    assert_eq!(reply.model, "voyage-3");
+    assert_eq!(reply.usage.total_tokens, 3);
+    assert_eq!(reply.usage.prompt_tokens, 3);
 }
 
 #[test]
 fn a_jina_embedding_reply_is_decoded() {
     let prepared = EmbeddingFixture::new(ProviderId::JinaAi, "jina-embeddings-v3").prepared();
-    let answer = embedding_result(decode(&prepared, 200, JINA_EMBEDDING_REPLY).unwrap());
-    let EmbeddingRerankResult::JinaEmbedding(reply) = answer else {
-        panic!("the jina embedding reply");
-    };
+    let reply = embedding_answer(decode(&prepared, 200, JINA_EMBEDDING_REPLY).unwrap());
     assert_eq!(reply.data.len(), 1);
     assert_eq!(reply.usage.prompt_tokens, 2);
 }
@@ -313,11 +302,8 @@ fn an_infinity_embedding_reply_is_decoded() {
     let mut fixture = EmbeddingFixture::new(ProviderId::Infinity, "infinity-model");
     fixture.setup.api_base = Some(String::from("https://infinity.test"));
     let prepared = fixture.prepared();
-    let answer = embedding_result(decode(&prepared, 200, INFINITY_EMBEDDING_REPLY).unwrap());
-    let EmbeddingRerankResult::InfinityEmbedding(reply) = answer else {
-        panic!("the infinity embedding reply");
-    };
-    assert_eq!(reply.model.as_deref(), Some("infinity-model"));
+    let reply = embedding_answer(decode(&prepared, 200, INFINITY_EMBEDDING_REPLY).unwrap());
+    assert_eq!(reply.model, "infinity-model");
     assert_eq!(reply.usage.prompt_tokens, 2);
 }
 
@@ -328,10 +314,7 @@ fn cohere_embedding_counts_the_input_when_usage_is_missing() {
         serde_json::from_str(r#"{"input":"the quick brown fox jumps over the lazy dog"}"#).unwrap();
     let prepared = fixture.prepared();
     let reply = r#"{"embeddings":{"float":[[0.1,0.2]]},"meta":{"billed_units":{}}}"#;
-    let answer = embedding_result(decode(&prepared, 200, reply).unwrap());
-    let EmbeddingRerankResult::CohereEmbedding(decoded) = answer else {
-        panic!("the cohere embedding reply");
-    };
+    let decoded = embedding_answer(decode(&prepared, 200, reply).unwrap());
     // the logger carries the input the tokenizer counts, and the sentence is nine cl100k tokens
     assert_eq!(decoded.usage.prompt_tokens, 9);
     assert_eq!(decoded.usage.total_tokens, 9);

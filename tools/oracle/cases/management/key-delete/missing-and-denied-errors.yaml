@@ -1,0 +1,26 @@
+kind: http_scenario
+name: key-delete-missing-and-denied-errors
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: an-empty-body-is-refused-before-any-lookup
+    request:
+      method: POST
+      path: /key/delete
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {}
+  - name: two-empty-lists-are-refused
+    request:
+      method: POST
+      path: /key/delete
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {keys: [], key_aliases: []}
+  - name: two-null-lists-are-refused
+    request:
+      method: POST
+      path: /key/delete
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {keys: null, key_aliases: null}

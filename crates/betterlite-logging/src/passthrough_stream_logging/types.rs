@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
 use chrono::{DateTime, FixedOffset};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::task::JoinError;
 
@@ -11,12 +12,13 @@ use crate::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use crate::passthrough_logging_state::logger::PassThroughEndpointLogging;
 use crate::passthrough_logging_state::response::PassThroughResponse;
 
-// LiteLLM's EndpointType for the stream router; betterlite-server's copy sits above this crate, so B102 maps one onto the other.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum EndpointType {
     VertexAi,
     Gemini,
     Anthropic,
+    #[serde(rename = "openai")]
     OpenAi,
     Tinyfish,
     Generic,

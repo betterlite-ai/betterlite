@@ -1,0 +1,10 @@
+kind: helper
+name: executed-batch-input-provider-seed
+call:
+  executed_batch_input:
+    call: {op: provider, credentials: {model: hosted_vllm/llama}}
+    env: {HOSTED_VLLM_API_BASE: "http://vllm.test/v1"}
+    probes: []
+    router_credentials: []
+env: {}
+compare: {ignore: []}

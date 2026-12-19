@@ -1,0 +1,161 @@
+use axum::body::Body;
+use axum::response::{IntoResponse as _, Response};
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::file_upload_options::error::ResourceKind;
+use betterlite_core::api::file_upload_options::managed::MANAGED_FILE_ID_PREFIX;
+use betterlite_core::api::managed_resource_ids::is_base64_encoded_unified_id;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+
+use super::super::body::query::{ReadProvider, Scope, decode_query};
+use super::super::ports::{TuningJob, retrieve_call};
+use super::failure::{Failure, raised};
+use super::providers;
+use super::{
+    ATTRIBUTE_ERROR, Flow, HIDDEN_UNIFIED_JOB, NONE_HIDDEN, Start, incoming_body, invalid_request,
+    router_missing, validate_managed,
+};
+use crate::api::request_payload::{RequestJson, request_json};
+use crate::pre_call::key::PreCallKey;
+use crate::pre_call::route_type::RouteType;
+
+pub(crate) async fn run<K>(start: Start<'_, K>, job_id: &str) -> Response
+where
+    K: PreCallKey,
+{
+    let query_provider = match decode_query(&start.parts.uri, Scope::Retrieve) {
+        Ok(query) => query.custom_llm_provider,
+        Err(error) => return error.into_response(),
+    };
+    let Start {
+        state,
+        caller,
+        key,
+        parts,
+        body: incoming,
+    } = start;
+    let mut flow = Flow {
+        state,
+        principal: caller.principal,
+        auth: caller.auth,
+        key,
+        parts,
+        data: initial_data(job_id),
+    };
+    match retrieve(&mut flow, job_id, query_provider, incoming).await {
+        Ok(response) => response,
+        Err(failure) => flow.refuse(failure).await,
+    }
+}
+
+fn initial_data(job_id: &str) -> JsonMap {
+    let mut data = JsonMap::new();
+    data.insert(
+        String::from("fine_tuning_job_id"),
+        JsonValue::String(job_id.to_owned()),
+    );
+    data
+}
+
+// the body's provider wins when it is a non-empty string, then the validated query parameter
+fn selector(
+    request: &RequestJson,
+    query_provider: Option<ReadProvider>,
+) -> Result<Option<String>, Failure> {
+    let body_provider = match request {
+        RequestJson::Object(object) => object
+            .get("custom_llm_provider")
+            .and_then(JsonValue::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned),
+        RequestJson::NonObject(kind) => {
+            return Err(Failure::Refused(raised(
+                ATTRIBUTE_ERROR,
+                format!("'{kind}' object has no attribute 'get'"),
+            )));
+        }
+    };
+    Ok(body_provider.or_else(|| query_provider.map(|provider| provider.as_str().to_owned())))
+}
+
+async fn retrieve<K>(
+    flow: &mut Flow<'_, K>,
+    job_id: &str,
+    query_provider: Option<ReadProvider>,
+    incoming: Body,
+) -> Result<Response, Failure>
+where
+    K: PreCallKey,
+{
+    validate_managed(
+        flow.state,
+        flow.principal,
+        Some(job_id),
+        ResourceKind::FineTuningJob,
+    )
+    .await?;
+    flow.pre_call(RouteType::RetrieveFineTuningJob).await?;
+    let bytes = match incoming_body(flow.state.limits.max_json_bytes, incoming).await {
+        Ok(bytes) => bytes,
+        Err(response) => return Err(Failure::Response(response)),
+    };
+    let request = request_json(
+        flow.parts,
+        &bytes,
+        &flow.state.request_body,
+        &flow.state.limits,
+    )
+    .map_err(Failure::Response)?;
+    let selected = selector(&request, query_provider)?;
+    let unified = is_base64_encoded_unified_id(job_id, MANAGED_FILE_ID_PREFIX);
+    if let Some(unified_id) = unified {
+        let job = resolved_job(flow, &unified_id).await?;
+        return flow.job_response(job).await;
+    }
+    let Some(provider_name) = selected else {
+        return Err(Failure::Refused(invalid_request()));
+    };
+    let job = sdk_job(flow, &provider_name).await?;
+    flow.job_response(job).await
+}
+
+async fn resolved_job<K>(flow: &Flow<'_, K>, unified_id: &str) -> Result<TuningJob, Failure>
+where
+    K: PreCallKey,
+{
+    let Some(executor) = flow.state.resolved.as_deref() else {
+        return Err(router_missing());
+    };
+    let Some(mut job) = executor
+        .retrieve(&flow.data, unified_id)
+        .await
+        .map_err(Failure::Refused)?
+    else {
+        return Err(Failure::Refused(raised(
+            ATTRIBUTE_ERROR,
+            String::from(NONE_HIDDEN),
+        )));
+    };
+    job.hidden.insert(
+        String::from(HIDDEN_UNIFIED_JOB),
+        JsonValue::String(unified_id.to_owned()),
+    );
+    Ok(job)
+}
+
+async fn sdk_job<K>(flow: &mut Flow<'_, K>, provider: &str) -> Result<TuningJob, Failure>
+where
+    K: PreCallKey,
+{
+    providers::overlay(
+        flow.state.providers.as_ref(),
+        Some(provider),
+        &mut flow.data,
+    )
+    .map_err(Failure::Refused)?;
+    let call = retrieve_call(&flow.data).map_err(Failure::Refused)?;
+    match flow.state.sdk.retrieve(&call).await {
+        Ok(Some(job)) => Ok(job),
+        Ok(None) => Err(Failure::Refused(invalid_request())),
+        Err(error) => Err(Failure::Refused(error)),
+    }
+}

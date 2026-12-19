@@ -1,0 +1,192 @@
+id: B10433
+title: A request carrying user_config runs on a router built from that config, for every route the call steps serve
+description: >-
+  LiteLLM's route_request has a user_config branch (route_llm_request.py L513-L514) after the api_key or api_base
+  branch and the chat batch branch, and before the router_settings_override and router branches; it runs whether or
+  not the proxy has a router. `_route_user_config_request` (L38-L50) pops `user_config` from the data, builds a Router
+  from the config's Router.__init__ keys, calls `getattr(user_router, route_type)(**data)` and discards the router.
+  user_config is a banned request body field (auth_utils.py L306-L420), so it reaches route_request only when
+  general_settings.allow_client_side_credentials is true or the model's configurable_clientside_auth_params names
+  it; betterlite-auth's request_ban_catalog.rs already enforces that. betterlite answers the branch with a 400
+  instead: B9800's plan returns MessagesRoute::UserConfig and MessagesCallSteps answers MessagesCallError::UserConfig,
+  "user_config is not supported on /v1/messages", for every route type the steps serve, with deviations rows in
+  B9800 and B10199 whose reason is a gap, which the 11-28 rule does not allow. B10467 builds the per-request router;
+  this task runs the branch on it for every route the call steps serve. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  The port. New module messages_call/user_config.rs (declare it in messages_call.rs, which sits at the 300-line
+  limit). `UserConfigRouting` has one method, `route(&self, route_type: &'static str, user_config: JsonValue, data:
+  JsonMap) -> Result<MessagesOutcome, MessagesCallError>`. MessagesCallParts gets `user_config: Arc<dyn
+  UserConfigRouting>` and MessagesCallSteps keeps it; the UserConfig plan arm removes `user_config` from the data and
+  calls `route` with the route type, the removed value and the rest of the data. Delete MessagesCallError::UserConfig
+  and its arms (messages_call.rs, routes/anthropic_messages.rs L210, api/anthropic_messages_routes/errors.rs L76,
+  proxy_logging/adapters/skills/advisor.rs L116). Every place that builds MessagesCallParts passes
+  `user_config_router(&state, logging)` with the same logging handle it gives the router routing; grep for
+  `MessagesCallParts {` and update each one (by now: routes/anthropic_messages.rs, app/inference/google_generation,
+  app/inference/google_agents, routes/chat, routes/completions, routes/embeddings, api/image_routes, api/audio_routes,
+  api/responses_routes, api/responses_read_routes, routes/moderations, routes/realtime, api/realtime_secret_routes,
+  utility_routes/token_count.rs, B10486's app/inference/vector_files/pipeline.rs and the test supports). plan.rs keeps returning UserConfig before it looks at the
+  routing port, so the branch runs with no proxy router too.
+
+
+  The route side. In app/inference/router_routing/user_config.rs (declare it in router_routing.rs)
+  `user_config_router(state: &Arc<ServerState>, logging: Option<LoggingHandle>) -> Arc<dyn UserConfigRouting>` builds
+  `UserConfigRouter` per request over B10467's `UserRouterSource::new(state.clone())`. Its `route` calls
+  `UserRouterSource::build` with the config; a refusal answers MessagesCallError::Call with the refusal's status
+  (400 for Invalid, 500 for Build), its message and its param, the shape the call steps answer any other call
+  failure with. Then it builds B10418's router routing for the route type over the UserRouter's RouterHandle and
+  RouterCalls and the logging handle, calls `route_call(data, false)` (getattr(user_router, route_type)(**data)) and
+  returns its answer. The router and its services drop once the answer is built; a stream owns what it needs, which
+  is LiteLLM's discard.
+
+
+  Deviations. Delete the user_config row from docs/deviations/B9800.yaml and the row that starts "A request whose
+  data carries user_config" from docs/deviations/B10199.yaml and from docs/deviations/B10178.yaml (B10178's "user_config is
+  not supported on agenerate_content"), and keep their other rows. The builder's three
+  security rows are B10467's.
+
+
+  Tests. messages_call::tests::user_config (messages_call/tests/user_config.rs, declared in messages_call/tests.rs,
+  which is near its 1000-line limit) over a fake UserConfigRouting that records its calls: a body with user_config
+  reaches the port with the route type, the config and data without user_config; api_key or api_base wins over it;
+  with no routing port the branch still runs; router_settings_override is not merged into the data.
+  app::inference::router_routing::user_config tests over a ServerState from a config.yaml against a
+  betterlite_http_fixture mock upstream: an acompletion call whose user_config lists a deployment on the mock reaches
+  the mock with the user's api_key and the request's logging handle sees the attempt; a model the user_config does not
+  list answers the router's no-deployment error even when config.yaml has it, with no upstream request; an
+  avector_store_file_create call with model vs-group whose user_config row sits on mock A reaches mock A at
+  /vector_stores/vs_a/files with the user's api_key while config.yaml's vs-group row on mock B gets nothing (B10485's
+  route_call arm and executors on the user router); tests named
+  `refuse_`: an os.environ/ value and a non-object user_config answer MessagesCallError::Call with status 400 and no
+  upstream request.
+
+
+  HTTP cases in tools/oracle/cases/routing/user-config-router/, each with general_settings
+  allow_client_side_credentials true unless the case says otherwise and one config.yaml deployment, proxy-model, on
+  api_base {{upstream}}. A request body cannot point at the mock upstream, so the user's rows answer through
+  litellm_params mock_response: mock-response-chat.yaml (POST /v1/chat/completions with model client-model and a
+  user_config whose model_list has client-model as `openai/client-model` with an api_key and mock_response "from the
+  client router"; no upstream request; compare status, content-type and the body, ignoring the generated id and
+  created with their whys), model-outside-user-router.yaml (model proxy-model with the same user_config; the user
+  router has no proxy-model, so the call fails with no upstream request; compare status, error.type, error.param and
+  error.code, ignoring error.message) and refused-without-opt-in.yaml (no allow_client_side_credentials; the banned
+  field answers before routing; compare status, error.type, error.param and error.code).
+scope:
+  paths:
+    - crates/betterlite-server/src/messages_call.rs
+    - crates/betterlite-server/src/messages_call/user_config.rs
+    - crates/betterlite-server/src/messages_call/plan.rs
+    - crates/betterlite-server/src/messages_call/tests.rs
+    - crates/betterlite-server/src/messages_call/tests/**
+    - crates/betterlite-server/src/app/inference/router_routing.rs
+    - crates/betterlite-server/src/app/inference/router_routing/**
+    - crates/betterlite-server/src/app/inference/google_generation.rs
+    - crates/betterlite-server/src/app/inference/google_generation/**
+    - crates/betterlite-server/src/app/inference/google_agents.rs
+    - crates/betterlite-server/src/app/inference/google_agents/**
+    - crates/betterlite-server/src/app/inference/vector_files/pipeline.rs
+    - crates/betterlite-server/src/app/inference/vector_files/pipeline/**
+    - crates/betterlite-server/src/routes/anthropic_messages.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/**
+    - crates/betterlite-server/src/api/anthropic_messages_routes/errors.rs
+    - crates/betterlite-server/src/api/anthropic_messages_routes/tests/**
+    - crates/betterlite-server/src/proxy_logging/adapters/skills/advisor.rs
+    - crates/betterlite-server/src/routes/chat.rs
+    - crates/betterlite-server/src/routes/chat/**
+    - crates/betterlite-server/src/routes/completions.rs
+    - crates/betterlite-server/src/routes/completions/**
+    - crates/betterlite-server/src/routes/embeddings.rs
+    - crates/betterlite-server/src/routes/embeddings/**
+    - crates/betterlite-server/src/routes/moderations.rs
+    - crates/betterlite-server/src/routes/moderations/**
+    - crates/betterlite-server/src/routes/realtime.rs
+    - crates/betterlite-server/src/routes/realtime/**
+    - crates/betterlite-server/src/api/image_routes.rs
+    - crates/betterlite-server/src/api/image_routes/**
+    - crates/betterlite-server/src/api/audio_routes.rs
+    - crates/betterlite-server/src/api/audio_routes/**
+    - crates/betterlite-server/src/api/responses_routes.rs
+    - crates/betterlite-server/src/api/responses_routes/**
+    - crates/betterlite-server/src/api/responses_read_routes.rs
+    - crates/betterlite-server/src/api/responses_read_routes/**
+    - crates/betterlite-server/src/api/realtime_secret_routes.rs
+    - crates/betterlite-server/src/api/realtime_secret_routes/**
+    - crates/betterlite-server/src/api/genai_routes/**
+    - crates/betterlite-server/src/api/agents/collection_routes/tests.rs
+    - crates/betterlite-server/src/api/agents/collection_routes/tests/**
+    - crates/betterlite-server/src/utility_routes/token_count.rs
+    - crates/betterlite-server/src/utility_routes/tests.rs
+    - crates/betterlite-server/src/utility_routes/tests/**
+    - docs/deviations/B9800.yaml
+    - docs/deviations/B10199.yaml
+    - docs/deviations/B10178.yaml
+    - tools/oracle/cases/routing/user-config-router/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L38-L50
+    why: _route_user_config_request, the per-request Router, the call and the discard.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L493-L516
+    why: Where the user_config branch sits between the api_key or api_base, batch and override branches.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L306-L420
+    why: user_config is a banned body field unless an admin opts in, so the branch runs only then.
+dod:
+  - text: >-
+      MessagesCallSteps sends a request carrying user_config to the UserConfigRouting port in route_request's order,
+      with or without a proxy router, and no route answers the old user_config 400.
+    proof: [steps-tests, no-refusal]
+  - text: >-
+      UserConfigRouter builds the user router through B10467's UserRouterSource and runs the route type's router call
+      on it with the request's logging handle, answering a refusal with its status.
+    proof: [user-router-tests, refusal-tests, oracle]
+  - text: >-
+      The user_config rows in B9800's, B10199's and B10178's deviations are gone and their other rows stay.
+    proof: [no-refusal]
+  - text: The routes that build MessagesCallParts, the router routing and the messages tests still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: steps-tests
+      why: The user_config branch still refuses, runs in the wrong order or needs a proxy router.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^messages_call::tests::user_config::/)'
+    - id: user-router-tests
+      why: The route side builds no user router, runs the call on the proxy router or drops the logging handle.
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/user-config-router)"
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_routing::user_config::/)'
+    - id: refusal-tests
+      why: A builder refusal is answered with the wrong status or still reaches the upstream.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_routing::user_config::tests::refuse_/)'
+    - id: no-refusal
+      why: The old refusal or one of its deviations rows is still there.
+      run: >-
+        test -z "$(grep -n 'user_config is not supported on /v1/messages' docs/deviations/B9800.yaml)"
+        && test -z "$(grep -n 'A request whose data carries user_config' docs/deviations/B10199.yaml)"
+        && grep -q 'litellm_params_template' docs/deviations/B10199.yaml
+        && test -z "$(grep -n 'user_config is not supported on agenerate_content' docs/deviations/B10178.yaml)"
+        && test -z "$(grep -rn 'MessagesCallError::UserConfig\|user_config is not supported on /v1/messages' crates/betterlite-server/src)"
+    - id: regressions
+      why: The new MessagesCallParts field broke a route, the router routing or the messages tests.
+      run: >-
+        grep -q 'UserConfigRouting' crates/betterlite-server/src/messages_call/user_config.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^messages_call::/) | test(/^app::inference::router_routing::/) | test(/^app::inference::google_generation::/) | test(/^app::inference::google_agents::/) | test(/^routes::anthropic_messages::/) | test(/^api::anthropic_messages_routes::/) | test(/^proxy_logging::adapters::skills::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/) | test(/^routes::moderations::/) | test(/^routes::realtime::/) | test(/^api::image_routes::/) | test(/^api::audio_routes::/) | test(/^api::responses_routes::/) | test(/^api::responses_read_routes::/) | test(/^api::realtime_secret_routes::/) | test(/^utility_routes::/) | test(/^api::genai_routes::/) | test(/^api::agents::collection_routes::/) | test(/^app::inference::vector_files::/)'
+oracle_cases:
+  - tools/oracle/cases/routing/user-config-router/mock-response-chat.yaml
+  - tools/oracle/cases/routing/user-config-router/model-outside-user-router.yaml
+  - tools/oracle/cases/routing/user-config-router/refused-without-opt-in.yaml
+deviations: []
+out_of_scope:
+  - "The per-request router, its key filter, its refusals, its three deviations rows and the core port: B10467."
+  - "The pass-through route and vector store search and create: B10458. The video and container routes: B10459."
+  - "The ban on user_config in the body and its opt-ins: betterlite-auth request_ban_catalog.rs, on main."
+  - "The chat batch branch, which comes before user_config: B10432."
+pitfalls:
+  - "Remove user_config before the call, as data.pop does, so the provider request never carries it."
+  - "Build the user router per request and keep it out of B9946's slot and ServerState; the slot must still hand every proxy route the one shared RouterCalls."
+  - "Give the router routing the UserRouter's own RouterHandle and RouterCalls; its router facts and its call must both come from the user's router, never from state.shared.router."
+  - "model_list is itself a Router argument; a user_config without it builds a router with no deployments, and the call answers the router's no-deployment error."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

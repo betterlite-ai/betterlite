@@ -1,0 +1,36 @@
+name: master-key-rotation-dry-run-gate-versus-check
+config: |
+  general_settings:
+    master_key: oracle-master
+    encryption_algorithm: xsalsa20-poly1305
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}, {user_id: bob}]
+    keys:
+      - {token: sk-viewer-token, user_id: alice, role: proxy_admin_viewer}
+      - {token: sk-admin-token, user_id: bob, role: proxy_admin}
+    teams: [{team_id: team-red}]
+steps:
+  # LiteLLM re-raises the gate RuntimeError after Starlette wrote the 500, and uvicorn then closes
+  # that keep-alive connection, so each step asks for its own connection instead of reusing it.
+  - request:
+      method: POST
+      path: /credentials/migrate-encryption?dry_run=true
+      headers: {authorization: Bearer oracle-master, connection: close}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /credentials/migrate-encryption
+      headers: {authorization: Bearer oracle-master, connection: close}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /credentials/migrate-encryption/check
+      headers: {authorization: Bearer oracle-master, connection: close}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

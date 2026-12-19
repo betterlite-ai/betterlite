@@ -1,0 +1,18 @@
+kind: helper
+name: bulk-user-write-error-message-shapes
+call:
+  bulk_user_write:
+    function: error_message
+    users: []
+    writes: []
+    failures:
+      - {kind: http, detail: "plain detail"}
+      - {kind: http, detail: 7}
+      - {kind: http, detail: {error: denied}}
+      - {kind: http, detail: {error: 500}}
+      - {kind: http, detail: ""}
+      - {kind: other, detail: "plain detail"}
+      - {kind: other, detail: ""}
+      - {kind: other, detail: "the insert failed"}
+env: {}
+compare: {ignore: []}

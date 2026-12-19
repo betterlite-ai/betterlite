@@ -1,0 +1,27 @@
+kind: probe
+name: router-weights-empty-clears-override
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [0, 0]
+    operation:
+      router_weights:
+        settings: '{"weights":{}}'
+        deployments: [{id: a, weight: 5}, {id: b, rpm: 20}]
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [0, 0]
+    operation:
+      router_weights:
+        settings: '{"weights":{"g":{}}}'
+        deployments: [{id: a, weight: 5}, {id: b, rpm: 20}]
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [0, 0]
+    operation:
+      router_weights:
+        settings: '{"weights":null}'
+        deployments: [{id: a, weight: 5}, {id: b, rpm: 20}]
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [0, 0]
+    operation:
+      router_weights:
+        settings: '{}'
+        deployments: [{id: a, weight: 5}, {id: b, rpm: 20}]

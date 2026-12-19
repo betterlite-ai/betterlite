@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::sync::Arc;
 
 use betterlite_config::sections::guardrail_params::records::Guardrail;
 use chrono::{DateTime, Utc};
@@ -113,15 +114,30 @@ impl<R: GuardrailRows> GuardrailRegistry<R> {
         stored_guardrail(self.rows.find_by_name(guardrail_name)).await
     }
 
-    // ast-grep-ignore: no-long-names
-    pub fn get_initialized_guardrail_callback<'handler>(
+    // the raw row lets the read-through see status and decode errors without touching the other rows
+    pub async fn find_guardrail_row_by_name(
         &self,
-        handler: &'handler InMemoryGuardrailHandler,
         guardrail_name: &str,
-    ) -> Option<&'handler GuardrailCallback> {
-        handler.all_callbacks().find(|callback| {
-            callback.base.settings.guardrail_name.as_deref() == Some(guardrail_name)
-        })
+    ) -> Result<Option<GuardrailRow>, RegistryError> {
+        self.rows
+            .find_by_name(guardrail_name)
+            .await
+            .map_err(|source| wrapped(GET_ONE_CONTEXT, source))
+    }
+
+    // ast-grep-ignore: no-long-names - LiteLLM's lookup name
+    pub fn get_initialized_guardrail_callback(
+        &self,
+        handler: &InMemoryGuardrailHandler,
+        guardrail_name: &str,
+    ) -> Option<Arc<GuardrailCallback>> {
+        handler
+            .primary_callbacks()
+            .chain(handler.sibling_callbacks())
+            .find(|callback| {
+                callback.base.settings.guardrail_name.as_deref() == Some(guardrail_name)
+            })
+            .map(Arc::clone)
     }
 }
 

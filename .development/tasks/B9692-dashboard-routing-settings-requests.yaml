@@ -42,7 +42,7 @@ description: >-
   List field is cleared; the Prompt Caching tab uses the same two calls for
   enable_anthropic_prompt_caching, anthropic_prompt_caching_ttl and openai_system_messages_first.
 
-  Cases use B860's Postgres fixture and B5076's bootstrap with store_model_in_db true, so
+  Cases use B860's Postgres fixture and B9942's bootstrap with store_model_in_db true, so
   /config/update persists to the config table, and a config with two model groups behind the
   mock upstream. Compare the write status and body and the following read projection; the
   router_settings envelope must not grow keys the page never sent. Add a non-admin case: an
@@ -50,7 +50,7 @@ description: >-
   field update must get the real 403 bodies. The Fallbacks tab, the callback and alert forms
   and the cache settings tab are other tasks' (B9772 and B9771); do not cover them here.
   Coverage audit: no case on disk sends POST /config/update, /config/field/update or
-  /config/field/delete, and B8594's planned cases are helper cases on redaction. About 420
+  /config/field/delete, and the redaction helper cases are B10137's. About 420
   case lines.
 scope:
   paths:

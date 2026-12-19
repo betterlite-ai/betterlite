@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::future::Future;
 
 use betterlite_models::decisions::Json;
@@ -50,6 +51,7 @@ fn json(text: &str) -> Json {
 
 fn usage(prompt: u64, completion: u64, total: u64) -> ChatUsage {
     ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: prompt,
         completion_tokens: completion,
         total_tokens: total,

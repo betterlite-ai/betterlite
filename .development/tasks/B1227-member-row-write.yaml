@@ -100,9 +100,9 @@ description: >-
   exclusions apply; production SQL counts. Do not duplicate dependency implementations.
 scope:
   paths:
-    - crates/betterlite-server/src/member_row_write.rs
-    - crates/betterlite-server/src/member_row_write/**
-    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server-management/src/member_row_write.rs
+    - crates/betterlite-server-management/src/member_row_write/**
+    - crates/betterlite-server-management/Cargo.toml
     - tools/oracle/src/helpers/server/member_row_write.rs
     - tools/oracle/src/helpers/server/member_row_write/**
     - tools/oracle/helpers/member_row_write.py
@@ -110,8 +110,8 @@ scope:
     - tools/oracle/Cargo.toml
     - tools/oracle/cases/helpers/member-row-write/**
     - tools/oracle/fuzz/corpus/helper_case/member-row-write-*
-    - crates/betterlite-server/src/member_row_write/fixtures.rs
-    - crates/betterlite-server/src/member_row_write/fixtures/**
+    - crates/betterlite-server-management/src/member_row_write/fixtures.rs
+    - crates/betterlite-server-management/src/member_row_write/fixtures/**
     - crates/betterlite-config/Cargo.toml
     - crates/betterlite-config/fuzz/corpus/config_yaml/member-row-write-*
     - crates/betterlite-config/src/sections/member_row_write.rs
@@ -195,7 +195,7 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^member_row_write::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^member_row_write::tests::/)
         - test(/replays_the_/)'
     - id: helper-python
       why: The referenced helper adapter is missing or strict Python checking fails.
@@ -209,8 +209,8 @@ checks:
         nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/member_row_write::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/member_row_write::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/member_row_write::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/member_row_write::tests::postgres_failure_effects$/)'
     - id: config-tests
       why: The actual configuration loader rejects, ignores or misresolves a new setting.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::member_row_write::tests::/)

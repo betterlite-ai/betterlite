@@ -1,0 +1,221 @@
+{
+  "name": "create-route-aliases",
+  "config": "model_list:\n  - model_name: openai/gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: \"{{upstream}}/v1\"\n      api_key: sk-provider\ngeneral_settings:\n  master_key: sk-test-master\n",
+  "env": {},
+  "steps": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/responses",
+        "headers": {
+          "content-type": "application/json",
+          "x-litellm-call-id": "call-a",
+          "authorization": "Bearer sk-test-master"
+        },
+        "body": {
+          "model": "openai/gpt-4o",
+          "input": "hello"
+        }
+      },
+      "compare": {
+        "body": "whole",
+        "headers": [
+          "content-type"
+        ],
+        "upstream_headers": [
+          "authorization",
+          "content-type"
+        ],
+        "ignore": [
+          {
+            "pointer": "/id",
+            "why": "Response ID encryption uses a fresh random nonce."
+          }
+        ],
+        "headers_present": []
+      },
+      "name": "create-route-aliases-1",
+      "upstream": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": {
+            "id": "resp_a",
+            "object": "response",
+            "created_at": 1741476542,
+            "status": "completed",
+            "model": "gpt-4o",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_a",
+                "status": "completed",
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "hello",
+                    "annotations": []
+                  }
+                ]
+              }
+            ],
+            "parallel_tool_calls": true,
+            "tools": [],
+            "tool_choice": "auto",
+            "usage": {
+              "input_tokens": 2,
+              "output_tokens": 3,
+              "total_tokens": 5
+            }
+          }
+        }
+      ]
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/responses",
+        "headers": {
+          "content-type": "application/json",
+          "x-litellm-call-id": "call-a",
+          "authorization": "Bearer sk-test-master"
+        },
+        "body": {
+          "model": "openai/gpt-4o",
+          "input": "hello"
+        }
+      },
+      "compare": {
+        "body": "whole",
+        "headers": [
+          "content-type"
+        ],
+        "upstream_headers": [
+          "authorization",
+          "content-type"
+        ],
+        "ignore": [
+          {
+            "pointer": "/id",
+            "why": "Response ID encryption uses a fresh random nonce."
+          }
+        ],
+        "headers_present": []
+      },
+      "name": "create-route-aliases-2",
+      "upstream": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": {
+            "id": "resp_a",
+            "object": "response",
+            "created_at": 1741476542,
+            "status": "completed",
+            "model": "gpt-4o",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_a",
+                "status": "completed",
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "hello",
+                    "annotations": []
+                  }
+                ]
+              }
+            ],
+            "parallel_tool_calls": true,
+            "tools": [],
+            "tool_choice": "auto",
+            "usage": {
+              "input_tokens": 2,
+              "output_tokens": 3,
+              "total_tokens": 5
+            }
+          }
+        }
+      ]
+    },
+    {
+      "request": {
+        "method": "POST",
+        "path": "/openai/v1/responses",
+        "headers": {
+          "content-type": "application/json",
+          "x-litellm-call-id": "call-a",
+          "authorization": "Bearer sk-test-master"
+        },
+        "body": {
+          "model": "openai/gpt-4o",
+          "input": "hello"
+        }
+      },
+      "compare": {
+        "body": "whole",
+        "headers": [
+          "content-type"
+        ],
+        "upstream_headers": [
+          "authorization",
+          "content-type"
+        ],
+        "ignore": [
+          {
+            "pointer": "/id",
+            "why": "Response ID encryption uses a fresh random nonce."
+          }
+        ],
+        "headers_present": []
+      },
+      "name": "create-route-aliases-3",
+      "upstream": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "body": {
+            "id": "resp_a",
+            "object": "response",
+            "created_at": 1741476542,
+            "status": "completed",
+            "model": "gpt-4o",
+            "output": [
+              {
+                "type": "message",
+                "id": "msg_a",
+                "status": "completed",
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "output_text",
+                    "text": "hello",
+                    "annotations": []
+                  }
+                ]
+              }
+            ],
+            "parallel_tool_calls": true,
+            "tools": [],
+            "tool_choice": "auto",
+            "usage": {
+              "input_tokens": 2,
+              "output_tokens": 3,
+              "total_tokens": 5
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "kind": "http_scenario"
+}

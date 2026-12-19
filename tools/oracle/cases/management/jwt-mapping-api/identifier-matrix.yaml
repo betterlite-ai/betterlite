@@ -1,0 +1,98 @@
+kind: helper
+name: identifier-matrix
+call:
+  b767:
+    calls:
+      # a plaintext key is hashed exactly once on create
+      - route: create
+        body: {jwt_claim_name: role, jwt_claim_value: admin, key: sk-plain-key}
+        query: {}
+        rows: []
+        caller: &admin {user_id: admin-user, user_role: proxy_admin}
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # an existing 64 lowercase hex hash is stored as given
+      - route: create
+        body: {jwt_claim_name: role, jwt_claim_value: admin, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+        query: {}
+        rows: []
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # create needs exactly one identifier
+      - route: create
+        body: {jwt_claim_name: role, jwt_claim_value: admin}
+        query: {}
+        rows: []
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      - route: create
+        body: {jwt_claim_name: role, jwt_claim_value: admin, key: sk-plain-key, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+        query: {}
+        rows: []
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # anything outside 64 lowercase hex characters is refused
+      - route: create
+        body: {jwt_claim_name: role, jwt_claim_value: admin, token: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
+        query: {}
+        rows: []
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      - route: create
+        body: {jwt_claim_name: role, jwt_claim_value: admin, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+        query: {}
+        rows: []
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # update hashes a plaintext key once and leaves the other fields alone
+      - route: update
+        body: {id: m1, key: sk-update-key}
+        query: {}
+        rows: &rows
+          - {id: m1, jwt_issuer: "https://issuer.example", jwt_claim_name: role, jwt_claim_value: admin, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", description: seed, is_active: true, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", created_by: seed, updated_by: seed}
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # update rejects both identifiers, and validates a lone token
+      - route: update
+        body: {id: m1, key: sk-update-key, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+        query: {}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      - route: update
+        body: {id: m1, token: "not-a-token-hash"}
+        query: {}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # neither identifier leaves the stored token as it was
+      - route: update
+        body: {id: m1}
+        query: {}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+env: {}
+compare:
+  ignore:
+    - {pointer: /value/0/body/id, why: betterlite stores a fresh UUID and LiteLLM's fake table a fixed id}
+    - {pointer: /value/1/body/id, why: betterlite stores a fresh UUID and LiteLLM's fake table a fixed id}

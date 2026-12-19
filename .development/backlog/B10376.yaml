@@ -1,0 +1,13 @@
+id: B10376
+milestone: M8 platform
+title: The server logs through Started's callback registry, and start_legacy runs once a resolver exists
+status: todo
+depends_on: [B8610, B8742, B10298, B10374, B10336, B10317, B10311, B8399, B3683, B10296, B10185, B250, B251, B10215, B1709, B10288, B10295, B10299, B066, B1663]
+file: tasks/B10376-one-callback-registry.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

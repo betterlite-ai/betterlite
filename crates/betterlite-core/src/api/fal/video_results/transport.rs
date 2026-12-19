@@ -8,6 +8,7 @@ use http::header::{HeaderMap, HeaderName, HeaderValue};
 use url::Url;
 
 use crate::api::fal::video_prepare::VideoHeaders;
+use betterlite_http::client_kind::ClientKind;
 
 use super::error::VideoResultsError;
 
@@ -36,17 +37,6 @@ impl VideoTransport for ProxiedClient {
             .buffered(self.limits.body_bytes)
             .await
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ClientKind {
-    Sync,
-    Asynchronous,
-}
-
-pub struct SuppliedTransport<'client, T> {
-    pub kind: ClientKind,
-    pub transport: &'client T,
 }
 
 pub struct VideoClients<'clients, T> {

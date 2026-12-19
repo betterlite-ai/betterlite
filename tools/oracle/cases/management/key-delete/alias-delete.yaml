@@ -1,0 +1,34 @@
+kind: http_scenario
+name: key-delete-alias-delete
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: an-alias-deletes-the-key-behind-it
+    request:
+      method: POST
+      path: /key/delete
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {key_aliases: [alias-one]}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message text, and the source diagnostic dump is a recorded deviation
+  - name: an-alias-list-with-no-rows-is-the-same-404
+    request:
+      method: POST
+      path: /key/delete
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {key_aliases: [alias-missing]}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message text, and the source diagnostic dump is a recorded deviation

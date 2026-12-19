@@ -1,0 +1,41 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-listing-prompts-multiple",
+  "call": {
+    "b8197": {
+      "kind": "prompts",
+      "servers": [
+        {
+          "server": {
+            "server_id": "one",
+            "name": "private",
+            "transport": "http",
+            "alias": "first"
+          },
+          "names": [
+            "read",
+            "write"
+          ],
+          "fail": false
+        },
+        {
+          "server": {
+            "server_id": "two",
+            "name": "other",
+            "transport": "http",
+            "alias": "second"
+          },
+          "names": [
+            "read",
+            "read"
+          ],
+          "fail": false
+        }
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

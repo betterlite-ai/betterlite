@@ -1,0 +1,34 @@
+kind: helper
+name: cancel-managed-job-validation
+call:
+  b1054:
+    calls:
+      # a raw provider id is refused when managed files are required
+      - job_id: ft_a
+        body: '{}'
+        require_managed_files: true
+        managed: true
+      # an encoded id with no ownership checker cannot be validated
+      - job_id: bGl0ZWxsbV9wcm94eTpmaW5ldHVuaW5nX2pvYjt1bmlmaWVkX2lkLHUxO2xsbV90YXJnZXRfbW9kZWwsZ3B0
+        body: '{}'
+        require_managed_files: true
+      # an encoded id the caller cannot reach is refused
+      - job_id: bGl0ZWxsbV9wcm94eTpmaW5ldHVuaW5nX2pvYjt1bmlmaWVkX2lkLHUxO2xsbV90YXJnZXRfbW9kZWwsZ3B0
+        body: '{}'
+        require_managed_files: true
+        managed: false
+      # the unified branch needs a router
+      - job_id: bGl0ZWxsbV9wcm94eTpmaW5ldHVuaW5nX2pvYjt1bmlmaWVkX2lkLHUxO2xsbV90YXJnZXRfbW9kZWwsZ3B0
+        body: '{}'
+      # the router's job is the public response, and the hidden unified id rides along
+      - job_id: bGl0ZWxsbV9wcm94eTpmaW5ldHVuaW5nX2pvYjt1bmlmaWVkX2lkLHUxO2xsbV90YXJnZXRfbW9kZWwsZ3B0
+        body: '{}'
+        require_managed_files: true
+        managed: true
+        router: job
+      # a null router answer fails on the private hidden params attribute
+      - job_id: bGl0ZWxsbV9wcm94eTpmaW5ldHVuaW5nX2pvYjt1bmlmaWVkX2lkLHUxO2xsbV90YXJnZXRfbW9kZWwsZ3B0
+        body: '{}'
+        router: none
+env: {}
+compare: {ignore: []}

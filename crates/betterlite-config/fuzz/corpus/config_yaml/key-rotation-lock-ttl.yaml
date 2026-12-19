@@ -1,0 +1,4 @@
+# the job floors the lock TTL at 300 seconds, so this seed keeps the environment table a known key while the lock value stays small
+environment_variables:
+  LITELLM_KEY_ROTATION_LOCK_TTL_SECONDS: "120"
+model_list: []

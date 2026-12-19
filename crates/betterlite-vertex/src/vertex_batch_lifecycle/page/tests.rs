@@ -65,9 +65,9 @@ fn a_non_200_page_is_refused_with_its_status(#[case] status: u16) {
 }
 
 #[test]
-fn a_refused_page_keeps_the_text_before_its_first_invalid_byte() {
+fn a_refused_page_replaces_invalid_bytes() {
     let error = decode_vertex_batch_page(&reply(500, b"page \xff gone")).unwrap_err();
-    assert!(error.to_string().ends_with(": page "));
+    assert!(error.to_string().ends_with(": page \u{FFFD} gone"));
 }
 
 #[test]

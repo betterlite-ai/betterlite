@@ -1,0 +1,213 @@
+id: B10389
+title: The spend runtime holds every request usage queue and its pricing, with production failure and queue event sinks
+description: >-
+  B1744's `SpendLogsJob` (betterlite-db request_usage/flush.rs) drains six request-time queues through
+  `RequestUsageQueues`: spend logs, tool usage, model usage, auto-router turns, baseline accounting and the shadow eval
+  funnel, and its guardrail stage merges failed rows into a `SharedPendingRollups`. B070's `SpendRuntime`
+  (betterlite-server spend/runtime.rs) owns only the spend log queue, takes the tool and model usage queues as Options
+  in `SpendRuntimeParts.usage` that no production code builds, and owns none of the other four. It hands its pricing
+  source to the accounting worker and keeps none, so B1699's baseline publication has nothing to price with. Three of
+  SpendRuntimeParts' sinks have only their No* impls: `SpendWriterFailureSink`, `SpendQueueEventSink` and
+  `RedisBufferEventSink`. This task makes the runtime own all of it and gives each sink a production value, so B10390
+  can build the spend logs job from a runtime and B10388 can install one at startup. It installs nothing.
+
+
+  LiteLLM keeps these as process state: the spend log, tool usage, model usage and auto-router turn lists are
+  PrismaClient class attributes (utils.py L4396-L4407), the baseline records an instance list (L4423), the guardrail
+  pending rollups a module global (guardrails/usage_tracking.py L90) and the funnel counters another
+  (db/shadow_eval_funnel.py L22). A request enqueues tool usage only with a prisma client (db_spend_update_writer.py
+  L702-L711).
+
+
+  Queues. In spend/runtime/parts.rs `SpendUsageQueues` becomes what the runtime builds, never an input:
+  `tool_usage: Arc<UsageQueue<ToolUsageTransaction>>`, `model_usage: Arc<UsageQueue<ModelUsageTransaction>>`,
+  `turns: Arc<UsageQueue<AutoRouterTurnTransaction>>`, `baseline: Arc<BaselineQueue>`, `funnel: Arc<FunnelQueue>` and
+  `guardrail_rollups: SharedPendingRollups` (betterlite-db guardrail_usage_rollups). build_queues (handles.rs) makes
+  them once, the three UsageQueues and the BaselineQueue with the spend queue settings' `queue_capacity`
+  (LITELLM_ASYNCIO_QUEUE_MAXSIZE, the capacity UsageQueue::new and BaselineQueue::new document), and the runtime
+  keeps them as `usage`. Their errors become new SpendRuntimeError variants that keep the UsageQueueError and the
+  baseline QueueError as sources. `SpendRuntimeParts.usage` goes. `writer()` and the accounting worker (worker.rs)
+  pass the tool and model usage queues as Some only when `spend_logs` is set, since LiteLLM's enqueue helpers return
+  without a prisma client; `turns` stays None in both. Every literal that builds the parts or the usage queues changes
+  with them: the three `parts.usage =` assignments in spend/runtime/tests.rs, spend/runtime/tests/support.rs,
+  background_jobs/bodies/tests/support.rs, lifespan/production/tests/support.rs and the runtime support B10381
+  writes under background_jobs/adapters/spend_flush/tests.
+
+
+  Pricing. SpendRuntime keeps `pub pricing: Arc<dyn SpendPricingSource>`, the Arc it already clones into the worker,
+  and pricing.rs's view becomes `pub struct PricingView<'source>(pub &'source dyn SpendPricingSource)`, so B10390
+  prices baseline publications with the same source. The production source is the server's
+  `CostService<ProviderFormulas>`, whose recipe (state/cost_service.rs `build`) takes `&Shared`, which start does not
+  have. Make it `pub fn build_cost_service(config: &Config, inputs: CostInputs<'_>, database: TimeZoneDatabase) ->
+  Result<CostService<ProviderFormulas>, SlotError>` over `pub struct CostInputs<'run> { pub environment: &'run
+  BTreeMap<String, String>, pub bundled_catalog: &'run Arc<ModelCatalog>, pub http: &'run ProxiedClient }`; Slot::new
+  calls it with Shared's fields and B10388 calls it with the chat executor's catalog and client, one recipe for both.
+
+
+  Settings. SpendRuntimeSettings gains `statement_limits: StatementLimits`, from betterlite-config's
+  `spend::statement_limits` over the same environment (SPEND_LOG_WRITE_BATCH_MAX_BYTES, default 2000000, and
+  SPEND_LOG_WRITE_BATCH_MAX_ROWS, default 100, read once as LiteLLM reads them at import), and `spend_logs_url:
+  Option<String>` from the policy's `spend_logs_url` (SPEND_LOGS_URL). from_policy reads both; a bad limit is a new
+  SpendRuntimeError variant with the ConfigError as its source. Also add `pub type SpendRuntimeSlot =
+  Arc<OnceLock<Arc<SpendRuntime>>>` in runtime.rs, the type of Started.spend_runtime; B10390 and B10388 name the slot
+  through it and make an empty one with `SpendRuntimeSlot::default()`. OnceLock is a disallowed type, so runtime.rs
+  takes one `#[expect(clippy::disallowed_types, reason = "...")]` on that alias.
+
+
+  Failure sink. In spend/runtime/failures.rs write `pub struct SpendErrorLog { pub tracebacks:
+  watch::Receiver<TracebackPolicy> }` implementing SpendWriterFailureSink. report logs LiteLLM's spend_log_error line
+  for the step that failed through betterlite-logging's `log_spend_error`, with the error's text as the traceback:
+  UpdateDatabase "Spend tracking - update_database failed. Spend log insertion or daily transaction enqueue may not
+  have completed for this request. response_cost=<cost>, token=<token>, user_id=<id>, team_id=<id>, org_id=<id>,
+  end_user_id=<id>" (db_spend_update_writer.py L595-L606), KeyEnqueue "Update Key DB Call failed to execute -
+  <error>" (L1181-L1183) and UserEnqueue "Spend tracking - failed to enqueue user spend update. user_id=<id>,
+  end_user_id=<id>, response_cost=<cost> - <error>" (L1221-L1229). A missing value prints as None, as Python's %s
+  does. LiteLLM prints the request's token as it came, so a raw sk- key reaches the log; SpendErrorLog prints
+  `hash_token_if_needed(token)` (betterlite-db key_user_writes::hash) instead (deviation below).
+  LITELLM_SUPPRESS_SPEND_LOG_TRACEBACKS drops the traceback unless debug logging is on (spend_log_error_logger.py
+  L36-L85), which log_spend_error already does with the receiver.
+
+
+  Queue events. LiteLLM sends each in-memory queue's size after an add (spend_update_queue.py L221-L235,
+  daily_spend_update_queue.py L169-L183) and each Redis buffer list's length after a push (redis_update_buffer.py
+  L962-L977, the list to service map at L290-L327) to the service logger with call_type
+  `_emit_new_item_added_to_queue_event`, duration 0, the service as gauge label and the size as gauge value. B10379's
+  `PipelineSlot` (betterlite-logging logging_service_events/pod_lock.rs) carries the server's service pipeline into
+  start. In logging_service_events/spend_queue.rs (the architect declares `pub mod spend_queue;` in logging_service_events.rs and
+  `mod spend_queue;` in its tests.rs) implement
+  SpendQueueEventSink and RedisBufferEventSink for ServicePipeline and for PipelineSlot, the slot forwarding to the
+  pipeline it holds and logging at debug while it is empty, as its PodLockEventSink does. The in-memory events map
+  SpendQueueService to ServiceType::InMemorySpendUpdateQueue and InMemoryDailySpendUpdateQueue; the Redis events map
+  SpendBufferQueue Entity, DailyUser, DailyTeam, DailyOrg, DailyEndUser, DailyAgent, Window and DailyTag to
+  RedisSpendUpdateQueue, RedisDailySpendUpdateQueue, RedisDailyTeamSpendUpdateQueue, RedisDailyOrgSpendUpdateQueue,
+  RedisDailyEndUserQueue, RedisDailyAgentQueue, RedisWindowSpendUpdateQueue and RedisDailyTagSpendUpdateQueue with an
+  exhaustive match. Move pod_lock.rs's ServiceEvent literal into one function both files call, so the three sinks
+  record gauge events one way.
+
+
+  Tests. In spend/runtime/tests.rs: `runtime_usage_queues_are_built_once` (a runtime from SpendRuntime::new has empty
+  queues, `queued_spend_transactions` over them is 0, and its pricing is Arc::ptr_eq with the parts' source);
+  `runtime_usage_reaches_the_writer_only_with_spend_logs` (writer().queues.tool_usage and model_usage are None
+  without spend_logs and point at runtime.usage's queues with one); `runtime_settings_read_the_statement_limits`, an
+  rstest: unset gives 2000000 and 100, SPEND_LOG_WRITE_BATCH_MAX_ROWS=5 gives 5 rows, and "x" is a SpendRuntimeError;
+  `runtime_pricing_builds_from_the_cost_recipe` (build_cost_service over the bundled catalog, an empty environment and
+  a fresh ProxiedClient resolves gpt-4o to openai through PricingView). In spend/runtime/failures/tests.rs, capturing
+  the log the way betterlite-logging's spend_error tests do: `spend_error_log_hashes_the_key` (an UpdateDatabase
+  failure with token "sk-secret" logs the line with the key's hash and never "sk-secret");
+  `spend_error_log_names_each_step`, an rstest over the three operations' lines; `spend_error_log_drops_the_traceback_when_suppressed`.
+  In betterlite-logging logging_service_events/tests/spend_queue.rs (names start with `spend_queue_events_`): an
+  in-memory and a Redis event through a PipelineSlot holding a ServicePipeline over a recording sink arrive with the
+  mapped service, the call type and the size as gauge value; an empty slot drops them without a panic.
+scope:
+  paths:
+    - crates/betterlite-server/src/spend/runtime.rs
+    - crates/betterlite-server/src/spend/runtime/parts.rs
+    - crates/betterlite-server/src/spend/runtime/handles.rs
+    - crates/betterlite-server/src/spend/runtime/worker.rs
+    - crates/betterlite-server/src/spend/runtime/pricing.rs
+    - crates/betterlite-server/src/spend/runtime/failures.rs
+    - crates/betterlite-server/src/spend/runtime/failures/**
+    - crates/betterlite-server/src/spend/runtime/tests.rs
+    - crates/betterlite-server/src/spend/runtime/tests/**
+    - crates/betterlite-server/src/state/cost_service.rs
+    - crates/betterlite-logging/src/logging_service_events/pod_lock.rs
+    - crates/betterlite-logging/src/logging_service_events/spend_queue.rs
+    - crates/betterlite-logging/src/logging_service_events/tests/spend_queue.rs
+    - crates/betterlite/src/background_jobs/bodies/tests/support.rs
+    - crates/betterlite/src/lifespan/production/tests/support.rs
+    - crates/betterlite/src/background_jobs/adapters/spend_flush/tests.rs
+    - crates/betterlite/src/background_jobs/adapters/spend_flush/tests/**
+    - docs/deviations/B10389.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4396-L4407
+    why: The request-time spend log, tool, model and auto-router turn queues live on PrismaClient, one per process.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4423
+    why: The baseline accounting records queue.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/usage_tracking.py#L90
+    why: The guardrail rollups that failed with connection errors wait in one module global for the next flush.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/shadow_eval_funnel.py#L22
+    why: The shadow eval funnel counters are another module global the spend job drains.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L702-L711
+    why: The request-time usage enqueue returns without a prisma client.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L595-L606
+    why: update_database's failure line, which prints the raw token.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L1181-L1183
+    why: The key enqueue failure line.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L1221-L1229
+    why: The user enqueue failure line.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_log_error_logger.py#L36-L85
+    why: spend_log_error drops the traceback when LITELLM_SUPPRESS_SPEND_LOG_TRACEBACKS is on and the logger is above debug.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_transaction_queue/spend_update_queue.py#L221-L235
+    why: The in-memory spend queue's size event.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_transaction_queue/daily_spend_update_queue.py#L169-L183
+    why: The in-memory daily queue's size event.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_transaction_queue/redis_update_buffer.py#L962-L977
+    why: The Redis buffer list's length event.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_transaction_queue/redis_update_buffer.py#L290-L327
+    why: Which service type each Redis buffer list reports under.
+dod:
+  - text: >-
+      SpendRuntime builds the tool usage, model usage, auto-router turn, baseline and funnel queues and the pending
+      guardrail rollups once and keeps them; SpendRuntimeParts no longer takes usage queues, and the request writer and
+      the accounting worker reach the tool and model usage queues only when the runtime has spend_logs.
+    proof: [runtime-usage, runtime-regression]
+  - text: >-
+      SpendRuntime keeps its pricing source, PricingView is public, the cost service recipe builds from explicit inputs
+      for both the server slot and start, and the settings carry the statement limits and SPEND_LOGS_URL.
+    proof: [runtime-usage, runtime-regression]
+  - text: >-
+      SpendErrorLog is the production SpendWriterFailureSink: it logs LiteLLM's line for each failed step, hashes an
+      sk- token before logging it, and follows the traceback suppression policy.
+    proof: [failure-sink]
+  - text: >-
+      ServicePipeline and PipelineSlot implement SpendQueueEventSink and RedisBufferEventSink with LiteLLM's service
+      types, call type and gauge value, and an empty slot drops the event.
+    proof: [queue-events]
+  - text: docs/deviations/B10389.yaml has one row for the hashed token in the update_database failure line, linking L595-L606.
+    proof: [deviation-row]
+checks:
+  optional: []
+  commands:
+    - id: runtime-usage
+      why: the runtime still takes its usage queues from its parts, lacks one of the six, reaches them without a database, drops its pricing or ignores the statement limits
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::runtime::tests::runtime_(usage|settings|pricing)_/)'
+    - id: runtime-regression
+      why: the parts or settings change broke the runtime, cost service or job body tests that build a runtime
+      run: >-
+        grep -q 'pub guardrail_rollups: SharedPendingRollups' crates/betterlite-server/src/spend/runtime/parts.rs &&
+        grep -q 'pub fn build_cost_service' crates/betterlite-server/src/state/cost_service.rs &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::runtime::/)' &&
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::bodies::/) | test(/^background_jobs::adapters::spend_flush::/) | test(/^lifespan::production::/)'
+    - id: failure-sink
+      why: the failure sink is missing, logs the raw key, misses a step's line or ignores the suppression policy
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::runtime::failures::/)'
+    - id: queue-events
+      why: the queue or buffer events never reach the service pipeline, carry another service type, or an empty slot panics
+      run: cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_service_events::tests::spend_queue::spend_queue_events_/)'
+    - id: deviation-row
+      why: the security fix to the failure line has no deviations row
+      run: grep -q 'L595-L606' docs/deviations/B10389.yaml
+oracle_cases: []
+deviations:
+  - what: >-
+      The update_database failure line prints the request key's hash where LiteLLM prints the token as the request
+      carried it, which can be a raw sk- key.
+    why: A virtual key in a log line is a leaked credential; the hash still identifies the key's row.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L595-L606
+out_of_scope:
+  - "Installing the runtime at startup with these parts, the buffer Redis and B10379's leases, and filling Started.spend_runtime: B10388."
+  - "The spend logs job over these queues, its Postgres guardrail sink and the production SpendLogsPort: B10390."
+  - "Request-time auto-router turn and baseline capture: SpendRuntime::writer keeps `turns: None` and RuntimeCallbackSpendWrite `turn_environment: None`; no task owns that wiring yet (architect note)."
+  - "Recording shadow eval funnel stages into runtime.usage.funnel: B10408, whose RuntimeFunnel is the FunnelRecorder of the ShadowEvalStartup it builds."
+  - "Filling the PipelineSlot when the server installs its logging wiring: B10375."
+pitfalls:
+  - "The census counts every queue in RequestUsageQueues; a second instance of any of them anywhere means the job drains one while requests fill the other."
+  - "The usage queues reach the writer only with spend_logs set; LiteLLM's enqueue helpers return without a prisma client, so a pod without a database queues no usage it can never write."
+  - "Hash the token with hash_token_if_needed, which leaves an already hashed token alone; hashing a hash would point the log at no key."
+  - "SpendRuntimeSlot::default() makes an empty slot without naming OnceLock, so only the alias needs the expect."
+  - "Keep build_cost_service's body exactly what Slot::new ran, so the server's cost routes price as before."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 1

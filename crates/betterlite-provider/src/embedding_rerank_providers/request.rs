@@ -25,6 +25,8 @@ where
         headers: http_headers(headers)?,
         body: serde_json::to_vec(body)?,
         timeout: common.timeout,
+        stream: false,
+        client_model: None,
         decode,
     })
 }

@@ -1,0 +1,20 @@
+kind: helper
+name: organization-activity-org-admin-explicit-and-default
+call:
+  b058:
+    admin_view: false
+    user_id: user-1
+    memberships:
+      - {organization_id: org-a, user_role: org_admin}
+      - {organization_id: org-b, user_role: org_user}
+      - {organization_id: org-c, user_role: org_admin}
+    organizations:
+      - {organization_id: org-a, organization_alias: Alpha}
+      - {organization_id: org-b, organization_alias: Beta}
+      - {organization_id: org-c, organization_alias: null}
+    steps:
+      - {organization_ids: [org-a, org-c]}
+      - {organization_ids: null}
+      - {organization_ids: [org-a, org-b]}
+env: {}
+compare: {ignore: []}

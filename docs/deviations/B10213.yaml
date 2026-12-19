@@ -1,0 +1,12 @@
+task: B10213
+deviations:
+  - what: One session handles its client and backend frames one at a time, polling the backend first each turn, so a client frame waiting on a guardrail call holds back the next backend frame, where LiteLLM's two asyncio tasks interleave at every await.
+    why: Both relays write the one session state, and a single owner keeps it without a lock; what a client receives and in which order per direction is unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/realtime_streaming.py#L1565-L1576
+  - what: A cancelled session is signalled through the caller's CancellationToken and answers Ok after flushing unbilled usage and logging the messages, where LiteLLM cancels the two asyncio tasks and CancelledError unwinds bidirectional_forward past the handlers' except Exception.
+    why: Rust has no task cancellation that can unwind a session state both directions borrow, so the signal travels in the session; the ending is the same, with the client left open and the backend closed after the relay returns.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/realtime_streaming.py#L1573-L1576
+  - what: A failed Azure AD token resolution reaches the caller as VertexTokenError carrying only the original message, where LiteLLM lets get_azure_ad_token's own exception with its class, status code and body propagate to the route.
+    why: B1011's RealtimeConnectDispatch fixes the dispatch error type to VertexTokenError, the same type the Vertex token source answers; the message is kept so the cause still reads.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/realtime_api/main.py#L437-L439
+kept_bugs: []

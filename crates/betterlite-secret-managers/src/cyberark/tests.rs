@@ -18,6 +18,29 @@ use super::transport::{
 };
 use super::{CyberArkSecretManager, CyberArkSettings};
 
+#[tokio::test]
+async fn public_probe_api_uses_active_settings_and_cached_auth() {
+    let (manager, transport) = scripted(
+        &[
+            ("CYBERARK_API_KEY", "key"),
+            ("CYBERARK_SSL_VERIFY", "false"),
+        ],
+        &[(AUTH_ROUTE, vec![Reply::Status(200, TOKEN_JSON)])],
+    );
+    let active: &CyberArkSettings = manager.settings();
+    assert_eq!(active.api_base, "http://127.0.0.1:8080");
+    assert!(!active.verify_tls);
+    assert_eq!(
+        manager.authorization().await.unwrap().expose_secret(),
+        TOKEN_HEADER
+    );
+    assert_eq!(
+        manager.authorization().await.unwrap().expose_secret(),
+        TOKEN_HEADER
+    );
+    assert_eq!(transport.routes_hit(), [AUTH_ROUTE]);
+}
+
 pub(super) const AUTH_ROUTE: &str = "POST http://127.0.0.1:8080/authn/default/admin/authenticate";
 pub(super) const TOKEN_JSON: &str = "{\"protected\":\"abc\"}";
 pub(super) const TOKEN_HEADER: &str = "Token token=\"eyJwcm90ZWN0ZWQiOiJhYmMifQ==\"";

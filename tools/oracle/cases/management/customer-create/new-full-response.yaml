@@ -1,0 +1,42 @@
+name: customer-create-new-full-response
+config: |
+  general_settings:
+    master_key: oracle-master-full
+env: {}
+request:
+  method: POST
+  path: /customer/new
+  headers:
+    Authorization: Bearer oracle-master-full
+  body:
+    user_id: full-customer
+    alias: Full Alias
+    blocked: true
+    spend: 3.25
+    allowed_model_region: us
+    max_budget: 10
+    object_permission:
+      mcp_servers: [server-1]
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  numeric:
+    - pointer: /litellm_budget_table/max_budget
+      absolute_tolerance: 0
+      why: the same amount, but PostgreSQL writes an integral float without a decimal point and pydantic writes 10.0
+  ignore:
+    - pointer: /budget_id
+      why: both sides mint a fresh uuid for the created budget row
+    - pointer: /litellm_budget_table/budget_id
+      why: both sides mint a fresh uuid for the created budget row
+    - pointer: /litellm_budget_table/created_at
+      why: the budget row is created at a different instant in each run
+    - pointer: /object_permission_id
+      why: both sides mint a fresh uuid for the created permission row
+    - pointer: /object_permission/object_permission_id
+      why: both sides mint a fresh uuid for the created permission row

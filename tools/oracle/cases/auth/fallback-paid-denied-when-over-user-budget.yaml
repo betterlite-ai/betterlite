@@ -1,0 +1,15 @@
+kind: helper
+name: fallback-paid-denied-when-over-user-budget
+call:
+  b3008:
+    calls:
+      - model: paid-model
+        metadata:
+          token: hashed
+          spend: 0.0
+          user_id: u1
+          user_spend: 1900.0
+          user_max_budget: 50.0
+env: {}
+compare:
+  ignore: []

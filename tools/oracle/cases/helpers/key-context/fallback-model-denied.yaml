@@ -1,0 +1,18 @@
+# A denied primary stops before any fallback, and a failing routing probe stops the targets after it:
+# each refused name keeps the proxy exception fields its collaborator raised.
+kind: helper
+name: key-context-fallback-model-denied
+call:
+  key_context:
+    checks:
+      - scenario: primary_denial_stops
+        function: model
+        primary: primary-model
+        body: {model: primary-model, fallbacks: [fb-a]}
+        deny: {model: primary-model, type: auth_error, param: model, code: "403"}
+      - scenario: probe_failure_stops_later_targets
+        function: model
+        body: {fallbacks: [fb-a, fb-b]}
+        probe_error: {model: fb-a, type: no_healthy_deployment, param: null, code: "503"}
+env: {}
+compare: {ignore: []}

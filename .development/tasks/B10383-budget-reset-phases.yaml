@@ -1,0 +1,182 @@
+id: B10383
+title: The budget reset job runs its phases over the production window counters, service events and a per-run rollover reader
+description: >-
+  `JobBodyInputs.budget_phases: Arc<dyn ResetPhasePort>` (crates/betterlite/src/background_jobs/bodies/inputs.rs) is
+  the one production gap in the budget reset job. B10291's budget_reset_factory builds betterlite-db's BudgetSweep with
+  `PhasesAdapter` over that port, and betterlite-db already has the phases themselves: `SweepPhases`
+  (budget_sweep/phase.rs) runs the keys, users, teams, tiers and windows resets over seven ports in `SweepPorts`. Only
+  the schedule and the reconnect have production values today, and B10381 adds the production `ResetCache`
+  (`ResetCaches`, crates/betterlite/src/background_jobs/adapters/reset_caches.rs). `WindowCounterCache`, the window
+  duration parser (`WindowDurationSeconds`) and the two service event sinks (`PhaseFailureSink`, `PhaseSuccessSink`)
+  exist only as test fakes or `No*` sinks. This task builds them and the port; B10387 builds it in start. The plan
+  declares `pub mod reset_phases;` in crates/betterlite/src/background_jobs/adapters.rs with an empty file, so this
+  task fills reset_phases.rs and leaves adapters.rs as it is.
+
+
+  What LiteLLM does. ResetBudgetJob (proxy/common_utils/reset_budget_job.py) deletes each reset entity's spend counter
+  from spend_counter_cache's memory and Redis tiers and its user_api_key_cache entry after the database write commits
+  (L573-L660), sets a rolled window's counter in both tiers (L1393-L1398), carries spend over max_budget into the next
+  window only when `litellm.budget_rollover is True` (L130-L131; `budget_rollover: bool = False`, __init__.py L467), and
+  reports every phase to `proxy_logging_obj.service_logging_obj` as a RESET_BUDGET_JOB success or failure with its
+  call_type, timing and event_metadata dict (for example L895-L935).
+
+
+  Rollover per run. LiteLLM reads `litellm.budget_rollover is True` on every reset run (L130-L131, used at L779,
+  L1456 and L1578). A config file sets it at load through load_config's setattr branch (proxy_server.py L6628), and a
+  stored litellm_settings row sets it after that, since budget_rollover is one of the
+  LITELLM_SETTINGS_SAFE_DB_OVERRIDES (constants.py L1911, applied at proxy_server.py L8058-L8062). No betterlite-config
+  section reads the key, so a configured rollover is ignored today. Add `budget_rollover: bool` to the budget_reset
+  section (crates/betterlite-config/src/sections/budget_reset.rs, read from `litellm_settings.budget_rollover`; only a
+  JSON true counts, default false). The port takes the setting as a reader, `pub type RolloverReader = Arc<dyn Fn() ->
+  BoxFuture<'static, RolloverPolicy> + Send + Sync>` in reset_phases.rs (job_scheduler's BoxFuture, the shape B10380
+  gives CurrentGeneralSettings), awaited at the start of every `run(phase)` call and written into the phases'
+  `ports.rollover` before the phase runs. In crates/betterlite/src/lifespan/sync_wiring/rollover.rs (declare `pub mod
+  rollover;` in sync_wiring.rs) write `pub fn rollover_reader(overrides: Arc<RuntimeOverrides>, configured: bool) ->
+  RolloverReader`: each call answers betterlite-db's `RolloverPolicy { enabled }` from a stored budget_rollover
+  through B10329's `RuntimeOverrides::current`, parsed so only a JSON true enables it, and from `configured` when no
+  row stored one. B10387 calls it in lifespan/startup/jobs.rs with B10372's Started.config_sync.runtime_overrides and
+  `config.sections.budget_reset.budget_rollover`.
+
+
+  Service events. LiteLLM's ServiceLoggerPayload.event_metadata is a free dict, and betterlite's ServiceEventMetadata
+  (betterlite-logging logging_service_events/types.rs) holds only the pod lock gauge fields, so the reset counts
+  (num_endusers_updated, enduser_invalidation_truncated and the rest) would be dropped. Give it `#[serde(flatten)] pub
+  fields: IndexMap<String, Json>` (betterlite-models decisions::Json, the value type betterlite-db's EventMetadata uses),
+  and set it empty in the existing literals (pod_lock.rs and the tests that build one). The type derives Deserialize and
+  betterlite-logging turns on serde_json's arbitrary_precision, under which a flattened struct stops deserializing its
+  f64 gauge_value; nothing deserializes ServiceEventMetadata (check with rg), so drop Deserialize from it instead of
+  keeping a round trip that would break. In
+  logging_service_events/reset_phase.rs (declare `mod reset_phase;` in logging_service_events.rs) implement
+  `PhaseFailureSink` and `PhaseSuccessSink` for B10379's `PipelineSlot`: with a pipeline set, `record` one ServiceEvent
+  with service ResetBudgetJob, the event's call_type, duration, start and end times, is_error and the error text for a
+  failure, and its event_metadata in `fields`; before a pipeline is set, log the event at debug and keep nothing, as
+  PipelineSlot does for lock events. One slot serves both: B10375 fills it when the server's logging wiring starts.
+
+
+  Window counters. B10381's ResetCaches holds `spend_counters` (Started.spend_counter_cache) and `user_api_keys` (the
+  gateway auth cache's `cache`), the two LiteLLM module globals, and implements ResetCache; it is the one production
+  ResetCache. In crates/betterlite/src/background_jobs/adapters/reset_phases/window_counters.rs implement
+  `WindowCounterCache` for it: `set_memory` writes the counter to the memory tier, `set_redis` writes it to Redis when a
+  Redis tier is attached (the Redis failure is the Failure the window reset logs as a warning) and does nothing
+  without one, and `read` answers the cached number or None. The counter value is a Decimal; store it the way the
+  budget limiter's counters already store theirs in the same cache, so a reset value reads back as a counter.
+
+
+  The port. In crates/betterlite/src/background_jobs/adapters/reset_phases.rs write `pub fn reset_phases(inputs:
+  ResetPhaseInputs<'_>) -> Result<ResetPhaseBuild, ResetPhasesError>`. ResetPhaseInputs borrows the config, the resolved
+  environment, the opened DatabaseHandle, B10381's ResetCaches, the PipelineSlot, the RolloverReader and the
+  TimeZoneDatabase. It builds one
+  SweepPhases: `settings` is betterlite-db's BudgetResetSettings mirror filled from `config.sections.budget_reset`
+  (timezone and reset_time_of_day), `store` the handle's store, and SweepPorts with `limits`
+  `ResetLimits::from_environment` (its error becomes ResetPhasesError::Limits with the source), `rollover`
+  the disabled default until the first run reads the reader, `default_enduser_budget_id` from
+  `config.sections.end_user_registry.max_end_user_budget_id`, `schedule` startup_checks' BudgetResetPolicy (stores/budget_reset.rs)
+  over the config section, that database and betterlite-auth's invalidation SystemClock, `cache` that ResetCaches, `failure`
+  and `success` the PipelineSlot, `reconnect` the handle's ServingReconnect, `clock` betterlite-db's
+  database_refresh_loop SystemClock and `durations` the spend cleanup's DurationAdapter (bodies/adapters.rs), which also
+  implements WindowDurationSeconds over the same duration_in_seconds call, so one parser serves both. bodies.rs declares `mod adapters;`
+  privately, so make that `pub(crate) mod adapters;` and DurationAdapter and its fields `pub(crate)`; build it with
+  timezone None and the cleanup clock, as B10380 decided for month arithmetic in UTC.
+  `SweepPhases::run` takes `&mut self` and ResetPhasePort::run takes `&self`, so `SweepPhasePort` holds the phases
+  behind a tokio Mutex for the length of one phase; the job runs under the budget lease, so it never waits on itself.
+  ResetPhaseBuild returns `phases: Arc<SweepPhasePort>` and the BudgetResetSettings mirror for
+  `JobBodyInputs.budget_reset_settings`.
+
+
+  Tests. In betterlite-logging
+  logging_service_events/tests/reset_phase.rs (declared from tests.rs; names start with `reset_phase_`):
+  `reset_phase_success_reaches_the_pipeline` (a slot holding a ServicePipeline over a recording sink gets one event with
+  service reset_budget_job, the call_type and the metadata keys, and its payload serializes them),
+  `reset_phase_failure_carries_the_error` and `reset_phase_events_wait_for_a_pipeline` (an empty slot records nothing
+  and does not panic). In background_jobs/adapters/reset_phases/tests.rs over a test Postgres database (names start with
+  `reset_phases_`): `reset_phases_reset_an_expired_key_budget` (a key whose budget_reset_at has passed gets spend 0
+  through the Keys phase, and its spend counter and user_api_key_cache entries are gone);
+  `reset_phases_read_the_rollover_each_run` (a reader that answers enabled for the first run and disabled for the
+  second: a key over its max_budget keeps the excess after the first reset and drops to zero after the second);
+  `reset_phases_report_to_the_pipeline` (a successful Keys phase records one reset_budget_job event in the slot's
+  pipeline); and `reset_phases_window_counters_write_both_tiers` without a database (set_memory and set_redis land in the two tiers and read answers the value).
+  In lifespan/sync_wiring/rollover/tests.rs, `db_override_budget_rollover`: the reader answers the configured value
+  over an empty store, enabled on the next call once budget_rollover true is stored, and disabled for a stored string
+  "true". In betterlite-config sections/budget_reset/tests.rs, tests named `budget_rollover_` load
+  litellm_settings.budget_rollover true, leave it false when absent, and read a string "true" as false.
+scope:
+  paths:
+    - crates/betterlite-logging/src/logging_service_events.rs
+    - crates/betterlite-logging/src/logging_service_events/reset_phase.rs
+    - crates/betterlite-logging/src/logging_service_events/types.rs
+    - crates/betterlite-logging/src/logging_service_events/pod_lock.rs
+    - crates/betterlite-logging/src/logging_service_events/tests.rs
+    - crates/betterlite-logging/src/logging_service_events/tests/reset_phase.rs
+    - crates/betterlite-logging/src/logging_service_events/tests/pod_lock.rs
+    - crates/betterlite-logging/src/logging_service_events/tests/logging_pipeline_logging_integration_tests_behavior.rs
+    - crates/betterlite-logging/src/prometheus_services/tests.rs
+    - crates/betterlite/src/background_jobs/adapters/reset_phases.rs
+    - crates/betterlite/src/background_jobs/adapters/reset_phases/**
+    - crates/betterlite/src/background_jobs/bodies/adapters.rs
+    - crates/betterlite/src/background_jobs/bodies.rs
+    - crates/betterlite-config/src/sections/budget_reset.rs
+    - crates/betterlite-config/src/sections/budget_reset/**
+    - crates/betterlite/src/lifespan/sync_wiring.rs
+    - crates/betterlite/src/lifespan/sync_wiring/rollover.rs
+    - crates/betterlite/src/lifespan/sync_wiring/rollover/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/reset_budget_job.py#L573-L660
+    why: The spend counter and user_api_key_cache invalidation after each committed reset.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/reset_budget_job.py#L1386-L1398
+    why: A rolled window sets its counter in the memory tier and then in Redis, warning on a Redis failure.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/reset_budget_job.py#L895-L935
+    why: Each phase reports a RESET_BUDGET_JOB service success or failure with its event_metadata dict.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/reset_budget_job.py#L130-L131
+    why: Rollover only when litellm.budget_rollover is True.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L467
+    why: budget_rollover defaults to False.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/reset_budget_job.py#L779
+    why: One of the three reset paths that read the rollover flag per run (also L1456 and L1578).
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6620-L6628
+    why: load_config's setattr branch sets litellm.budget_rollover from the config file.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8058-L8062
+    why: A stored litellm_settings row sets each safe key, budget_rollover among them (constants.py L1911), skipping None.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10628-L10645
+    why: The reset budget registration whose job these phases run.
+dod:
+  - text: ServiceEventMetadata carries a reset event's metadata keys, and PipelineSlot sends phase successes and failures to the server's service pipeline once it is set.
+    proof: [phase-events, service-events-regression]
+  - text: reset_phases builds the production ResetPhasePort over ResetCaches, the PipelineSlot, the per-run rollover reader, the reset limits, the schedule and one duration parser, and the reset clears the counter and key cache entries.
+    proof: [reset-phases]
+  - text: The budget_reset section reads litellm_settings.budget_rollover (only true, default false), and rollover_reader answers a stored budget_rollover on its next call and the configured value otherwise.
+    proof: [rollover-config]
+checks:
+  optional: [mutants]
+  commands:
+    - id: rollover-config
+      why: the budget_reset section still ignores litellm_settings.budget_rollover, or the reset's RolloverReader reads neither it nor a stored override
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::budget_reset::tests::budget_rollover_/)' && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::budget_reset::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::sync_wiring::rollover::/)'
+    - id: phase-events
+      why: reset phase events never reach the service pipeline, lose their metadata or panic before it exists
+      run: cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_service_events::tests::reset_phase::/)'
+    - id: service-events-regression
+      why: widening ServiceEventMetadata broke the pod lock events, the pipeline or the Prometheus service metrics
+      run: >-
+        grep -q 'pub fields: IndexMap<String, Json>' crates/betterlite-logging/src/logging_service_events/types.rs && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_service_events::/) | test(/^prometheus_services::/)'
+    - id: reset-phases
+      why: the reset phases have no production port, keep stale cache entries or read the rollover only once
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::adapters::reset_phases::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Building the port in start and passing it and the settings mirror to JobBodyInputs: B10387."
+  - "The phases' own SQL, paging, lease and invalidation order: on main in betterlite-db budget_sweep, identity_budget_reset, team_window_reset and budget_tier_sweep."
+  - "Filling the PipelineSlot when the server's logging wiring starts: B10375."
+  - "Calling rollover_reader and passing its reader to reset_phases in start: B10387."
+  - "budget_reset_factory's SharedLockCache wrapper over the spend lock (bodies/locks.rs): B10291's design, unchanged here."
+pitfalls:
+  - "Two BudgetResetSettings types exist: betterlite-config sections/budget_reset.rs and the betterlite-db mirror in budget_sweep/settings.rs that the sweep takes; fill the mirror from the section, field by field."
+  - "ResetCaches is B10381's; add only the WindowCounterCache impl, in its own file, and build no second cache adapter for the reset."
+  - "ResetLimits::from_environment reads RESET_BUDGET_JOB_BATCH_SIZE and RESET_BUDGET_JOB_MAX_CHUNKS_PER_RUN from the map it is given; pass the resolved environment, never the process environment."
+  - "A ServiceEventMetadata literal without fields fails to compile; the Prometheus service metrics tests build four of them."
+  - "budget_rollover counts only when it is exactly true (`is True`), in the file and in a stored row; a string \"true\" leaves rollover off."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

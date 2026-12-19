@@ -2,15 +2,15 @@ use std::collections::BTreeSet;
 use std::fmt::Display;
 
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_server::scim_member_identity::classified::{
+use betterlite_server_management::scim_member_identity::classified::{
     ClassifiedGroupMember, PartitionedMembers, admitted_member_ids, partition_classified_members,
     roster_entries_named_by,
 };
-use betterlite_server::scim_member_identity::error::ScimMemberIdentityError;
-use betterlite_server::scim_member_identity::member_value::{
+use betterlite_server_management::scim_member_identity::error::ScimMemberIdentityError;
+use betterlite_server_management::scim_member_identity::member_value::{
     json_object_fields, member_value, metadata_has_scim_provenance, normalized_member_type,
 };
-use betterlite_server::scim_records::group::{Member, MemberKind};
+use betterlite_server_management::scim_records::group::{Member, MemberKind};
 use serde::{Deserialize, Serialize};
 
 use betterlite_oracle_helper_api::error::HelperError;

@@ -1,0 +1,249 @@
+use betterlite_models::decisions::Json;
+use betterlite_models::image_cost::ImageBilling;
+use betterlite_models::tool_fees::billing::BuiltInToolParams;
+use betterlite_models::tool_signals::error::ToolSignalError;
+use betterlite_models::tool_signals::response::ToolBillingResponse;
+use indexmap::IndexMap;
+use serde::de::DeserializeOwned;
+use serde::de::value::Error as ParseError;
+use serde_json::Deserializer;
+use std::num::TryFromIntError;
+
+use super::identity::object_value;
+use super::view::{self, JsonResponseError};
+use crate::cost::completion::usage::UsageConversionError;
+use crate::cost::context::CostResponse;
+use crate::cost::prepare::{RerankUnits, ResponseView};
+use crate::cost::special::request::TranscriptionDuration;
+use crate::cost::usage::{BillingUsageError, ResponseKind};
+use crate::routes::CallType;
+
+mod arguments;
+mod media;
+mod tests;
+mod tools;
+
+#[derive(Debug, thiserror::Error)]
+pub enum AnswerPartsError {
+    #[error("unknown call_type: {source}")]
+    CallType {
+        #[source]
+        source: ParseError,
+    },
+    #[error("invalid answer field {field}")]
+    Field { field: &'static str },
+    #[error("could not encode an answer field: {0}")]
+    Encode(#[from] serde_json::Error),
+    #[error("invalid {field}: {source}")]
+    Decode {
+        field: &'static str,
+        #[source]
+        source: serde_path_to_error::Error<serde_json::Error>,
+    },
+    #[error("too many returned images: {0}")]
+    Count(#[from] TryFromIntError),
+    #[error("invalid built-in tool parameters: {0}")]
+    Tool(#[from] ToolSignalError),
+    #[error(transparent)]
+    Usage(#[from] BillingUsageError),
+    #[error(transparent)]
+    Pricing(#[from] UsageConversionError),
+}
+
+pub fn answer_view(kind: ResponseKind, body: &Json) -> Result<ResponseView<'_>, JsonResponseError> {
+    if kind == ResponseKind::Speech {
+        return Ok(ResponseView::Other);
+    }
+    view::typed_body(kind, body)
+}
+
+pub struct AnswerParts<'answer> {
+    call_type: CallType,
+    cost_response: Option<CostResponse<'answer>>,
+    image: Option<ImageBilling>,
+    transcription: TranscriptionDuration,
+    transcript: Option<media::TranscriptView<'answer>>,
+    rerank: Option<RerankUnits>,
+    tools: ToolBillingResponse,
+    params: BuiltInToolParams,
+}
+
+fn field_as<Value>(
+    fields: &IndexMap<String, Json>,
+    field: &'static str,
+) -> Result<Option<Value>, AnswerPartsError>
+where
+    Value: DeserializeOwned,
+{
+    let Some(value) = fields.get(field) else {
+        return Ok(None);
+    };
+    let bytes = serde_json::to_vec(value)?;
+    let mut decoder = Deserializer::from_slice(&bytes);
+    serde_path_to_error::deserialize::<_, Option<Value>>(&mut decoder)
+        .map_err(|source| AnswerPartsError::Decode { field, source })
+}
+
+fn object<'body>(
+    fields: &'body IndexMap<String, Json>,
+    field: &'static str,
+) -> Result<Option<&'body IndexMap<String, Json>>, AnswerPartsError> {
+    fields
+        .get(field)
+        .filter(|value| !matches!(value, Json::Null))
+        .map(|value| object_value(value).ok_or(AnswerPartsError::Field { field }))
+        .transpose()
+}
+
+#[expect(clippy::too_many_lines, reason = "one arm per call type")]
+#[must_use]
+pub const fn answer_kind(call_type: CallType) -> ResponseKind {
+    match call_type {
+        CallType::Completion | CallType::Acompletion => ResponseKind::Chat,
+        CallType::TextCompletion | CallType::AtextCompletion => ResponseKind::TextCompletion,
+        CallType::Embedding | CallType::Aembedding => ResponseKind::Embedding,
+        CallType::ImageGeneration
+        | CallType::AimageGeneration
+        | CallType::ImageEdit
+        | CallType::AimageEdit => ResponseKind::Image,
+        CallType::Transcription | CallType::Atranscription => ResponseKind::Transcription,
+        CallType::Speech | CallType::Aspeech => ResponseKind::Speech,
+        CallType::Rerank | CallType::Arerank => ResponseKind::Rerank,
+        CallType::Responses | CallType::Aresponses => ResponseKind::Responses,
+        CallType::Moderation
+        | CallType::Amoderation
+        | CallType::Search
+        | CallType::Asearch
+        | CallType::Decisions
+        | CallType::Adecisions
+        | CallType::Systemone
+        | CallType::Asystemone
+        | CallType::PrivateArealtime
+        | CallType::PrivateAresponsesWebsocket
+        | CallType::CreateBatch
+        | CallType::AcreateBatch
+        | CallType::AretrieveBatch
+        | CallType::RetrieveBatch
+        | CallType::AcancelBatch
+        | CallType::CancelBatch
+        | CallType::PassThroughEndpoint
+        | CallType::AnthropicMessages
+        | CallType::AanthropicMessages
+        | CallType::GetAssistants
+        | CallType::AgetAssistants
+        | CallType::CreateAssistants
+        | CallType::AcreateAssistants
+        | CallType::DeleteAssistant
+        | CallType::AdeleteAssistant
+        | CallType::AcreateThread
+        | CallType::CreateThread
+        | CallType::AgetThread
+        | CallType::GetThread
+        | CallType::AAddMessage
+        | CallType::AddMessage
+        | CallType::AgetMessages
+        | CallType::GetMessages
+        | CallType::ArunThread
+        | CallType::RunThread
+        | CallType::ArunThreadStream
+        | CallType::RunThreadStream
+        | CallType::AfileRetrieve
+        | CallType::FileRetrieve
+        | CallType::AfileDelete
+        | CallType::FileDelete
+        | CallType::AfileList
+        | CallType::FileList
+        | CallType::AcreateFile
+        | CallType::CreateFile
+        | CallType::AfileContent
+        | CallType::FileContent
+        | CallType::CreateFineTuningJob
+        | CallType::AcreateFineTuningJob
+        | CallType::CreateVideo
+        | CallType::AcreateVideo
+        | CallType::VideoGeneration
+        | CallType::AvideoGeneration
+        | CallType::AvideoRetrieve
+        | CallType::VideoRetrieve
+        | CallType::AvideoContent
+        | CallType::VideoContent
+        | CallType::VideoRemix
+        | CallType::AvideoRemix
+        | CallType::VideoList
+        | CallType::AvideoList
+        | CallType::VideoRetrieveJob
+        | CallType::AvideoRetrieveJob
+        | CallType::VideoDelete
+        | CallType::AvideoDelete
+        | CallType::VideoCreateCharacter
+        | CallType::AvideoCreateCharacter
+        | CallType::VideoGetCharacter
+        | CallType::AvideoGetCharacter
+        | CallType::VideoEdit
+        | CallType::AvideoEdit
+        | CallType::VideoExtension
+        | CallType::AvideoExtension
+        | CallType::VectorStoreFileCreate
+        | CallType::AvectorStoreFileCreate
+        | CallType::VectorStoreFileList
+        | CallType::AvectorStoreFileList
+        | CallType::VectorStoreFileRetrieve
+        | CallType::AvectorStoreFileRetrieve
+        | CallType::VectorStoreFileContent
+        | CallType::AvectorStoreFileContent
+        | CallType::VectorStoreFileUpdate
+        | CallType::AvectorStoreFileUpdate
+        | CallType::VectorStoreFileDelete
+        | CallType::AvectorStoreFileDelete
+        | CallType::VectorStoreCreate
+        | CallType::AvectorStoreCreate
+        | CallType::VectorStoreSearch
+        | CallType::AvectorStoreSearch
+        | CallType::Ingest
+        | CallType::Aingest
+        | CallType::Query
+        | CallType::Aquery
+        | CallType::CreateInteraction
+        | CallType::AcreateInteraction
+        | CallType::CreateContainer
+        | CallType::AcreateContainer
+        | CallType::ListContainers
+        | CallType::AlistContainers
+        | CallType::RetrieveContainer
+        | CallType::AretrieveContainer
+        | CallType::DeleteContainer
+        | CallType::AdeleteContainer
+        | CallType::ListContainerFiles
+        | CallType::AlistContainerFiles
+        | CallType::UploadContainerFile
+        | CallType::AuploadContainerFile
+        | CallType::CreateSandbox
+        | CallType::AcreateSandbox
+        | CallType::DeleteSandbox
+        | CallType::AdeleteSandbox
+        | CallType::RunCode
+        | CallType::ArunCode
+        | CallType::CodeInterpreterTool
+        | CallType::AcodeInterpreterTool
+        | CallType::AcancelFineTuningJob
+        | CallType::CancelFineTuningJob
+        | CallType::AlistFineTuningJobs
+        | CallType::ListFineTuningJobs
+        | CallType::AretrieveFineTuningJob
+        | CallType::RetrieveFineTuningJob
+        | CallType::AlistInputItems
+        | CallType::LlmPassthroughRoute
+        | CallType::AllmPassthroughRoute
+        | CallType::GenerateContent
+        | CallType::AgenerateContent
+        | CallType::GenerateContentStream
+        | CallType::AgenerateContentStream
+        | CallType::Ocr
+        | CallType::Aocr
+        | CallType::CallMcpTool
+        | CallType::ListMcpTools
+        | CallType::AsendMessage
+        | CallType::SendMessage
+        | CallType::AcreateSkill => ResponseKind::Other,
+    }
+}

@@ -17,7 +17,7 @@ mod operations;
 pub mod resource;
 use resource::{Ownership, Resource};
 pub mod provision;
-use provision::{Contents, ProvisionTask};
+use provision::{Contents, ProvisionTask, SchemaChoice};
 mod template;
 pub mod tls;
 use cleanup::{combine_errors, drain_drivers, timed};
@@ -103,7 +103,7 @@ pub struct PostgresFixture {
 }
 
 impl PostgresFixture {
-    pub fn provision_with_generator_sync<G>(
+    pub fn provision_pinned_sync<G>(
         configured_url: Option<&SecretString>,
         fixture: &DatabaseFixture,
         generator: &mut G,
@@ -117,8 +117,11 @@ impl PostgresFixture {
             .build()
             .map_err(FixtureError::Runtime)?;
         let _runtime_guard = runtime.enter();
-        let mut task =
-            Self::provision_with_name_generator(configured_url, &fixture.seed, generator);
+        let mut task = Self::provision_with_contents(
+            configured_url,
+            Contents::Seed(Box::new(fixture.seed.clone()), SchemaChoice::Pinned),
+            generator,
+        );
         runtime.block_on(task.resolve())
     }
 
@@ -130,13 +133,11 @@ impl PostgresFixture {
     where
         G: DatabaseNameGenerator,
     {
-        let mut tasks = JoinSet::new();
-        tasks.spawn(provision::provision_inner(
-            configured_url.cloned(),
-            Contents::Seed(Box::new(seed.clone())),
-            Resource(generator.next_name()),
-        ));
-        ProvisionTask { tasks }
+        Self::provision_with_contents(
+            configured_url,
+            Contents::Seed(Box::new(seed.clone()), SchemaChoice::FromSeed),
+            generator,
+        )
     }
 
     // a database copied from a template built once per server from these statements, so a schema is never installed per test
@@ -144,11 +145,26 @@ impl PostgresFixture {
         configured_url: Option<&SecretString>,
         statements: Vec<String>,
     ) -> ProvisionTask {
+        Self::provision_with_contents(
+            configured_url,
+            Contents::Statements(statements),
+            &mut RandomDatabaseName,
+        )
+    }
+
+    fn provision_with_contents<G>(
+        configured_url: Option<&SecretString>,
+        contents: Contents,
+        generator: &mut G,
+    ) -> ProvisionTask
+    where
+        G: DatabaseNameGenerator,
+    {
         let mut tasks = JoinSet::new();
         tasks.spawn(provision::provision_inner(
             configured_url.cloned(),
-            Contents::Statements(statements),
-            Resource(RandomDatabaseName.next_name()),
+            contents,
+            Resource(generator.next_name()),
         ));
         ProvisionTask { tasks }
     }

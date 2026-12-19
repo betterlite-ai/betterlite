@@ -1,0 +1,45 @@
+name: customer-read-list-admin-view-and-denial
+config: |
+  general_settings:
+    master_key: oracle-master-customer-list
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: oracle-plain}
+    keys:
+      - {token: sk-oracle-plain, user_id: oracle-plain, role: internal_user}
+steps:
+  # the master key lists the empty end-user table
+  - request:
+      method: GET
+      path: /customer/list
+      headers:
+        Authorization: Bearer oracle-master-customer-list
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # a virtual key is refused with 401 before the database is read: the route policy stage never
+  # receives the caller's user row, and the key record carries no role, so a key whose owner is
+  # proxy_admin answers 401 here as well, where LiteLLM admits it (docs/deviations/B059.yaml
+  # deviation 7). LiteLLM refuses an internal_user at its route check, so status, type, param and
+  # code match and only the wording differs. The handler's role decisions are compared by the
+  # b059 helper case.
+  - request:
+      method: GET
+      path: /customer/list
+      headers:
+        Authorization: Bearer sk-oracle-plain
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own wording for the admin-only refusal; status, type, param and code are the contract

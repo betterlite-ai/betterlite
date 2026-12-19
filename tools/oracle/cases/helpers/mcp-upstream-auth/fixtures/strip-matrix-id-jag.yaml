@@ -1,0 +1,562 @@
+{
+  "kind": "helper",
+  "name": "mcp-upstream-auth-strip-matrix-id-jag",
+  "call": {
+    "b8460": {
+      "server": {
+        "server_id": "one",
+        "name": "one",
+        "transport": "http",
+        "alias": "alias",
+        "auth_type": "oauth2_id_jag"
+      },
+      "headers": [
+        [
+          "Authorization",
+          "Bearer upstream"
+        ]
+      ],
+      "header_name": "authorization",
+      "auth": null,
+      "oauth2": {
+        "Authorization": "Bearer upstream",
+        "X-Other": "keep"
+      },
+      "byok": null,
+      "per_server": {},
+      "selected": null,
+      "subject": null,
+      "scope": null,
+      "materialized": null,
+      "failure_status": null
+    }
+  },
+  "calls": [
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "oauth2_id_jag"
+        },
+        "headers": [
+          [
+            "Authorization",
+            "Bearer upstream"
+          ],
+          [
+            "X-LiteLLM-Api-Key",
+            ""
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": {
+          "Authorization": "Bearer upstream",
+          "X-Other": "keep"
+        },
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "oauth2_id_jag"
+        },
+        "headers": [
+          [
+            "Authorization",
+            "Bearer upstream"
+          ],
+          [
+            "X-LiteLLM-Api-Key",
+            "gateway"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": {
+          "Authorization": "Bearer upstream",
+          "X-Other": "keep"
+        },
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "oauth2_id_jag"
+        },
+        "headers": [
+          [
+            "Authorization",
+            "Bearer upstream"
+          ],
+          [
+            "X-LiteLLM-Api-Key",
+            "Bearer upstream"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": null,
+        "oauth2": {
+          "Authorization": "Bearer upstream",
+          "X-Other": "keep"
+        },
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "oauth2_id_jag"
+        },
+        "headers": [
+          [
+            "Authorization",
+            "Bearer upstream"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": {
+          "api_key": null
+        },
+        "oauth2": {
+          "Authorization": "Bearer upstream",
+          "X-Other": "keep"
+        },
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "oauth2_id_jag"
+        },
+        "headers": [
+          [
+            "Authorization",
+            "Bearer upstream"
+          ],
+          [
+            "X-LiteLLM-Api-Key",
+            ""
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": {
+          "api_key": null
+        },
+        "oauth2": {
+          "Authorization": "Bearer upstream",
+          "X-Other": "keep"
+        },
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "oauth2_id_jag"
+        },
+        "headers": [
+          [
+            "Authorization",
+            "Bearer upstream"
+          ],
+          [
+            "X-LiteLLM-Api-Key",
+            "gateway"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": {
+          "api_key": null
+        },
+        "oauth2": {
+          "Authorization": "Bearer upstream",
+          "X-Other": "keep"
+        },
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "oauth2_id_jag"
+        },
+        "headers": [
+          [
+            "Authorization",
+            "Bearer upstream"
+          ],
+          [
+            "X-LiteLLM-Api-Key",
+            "Bearer upstream"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": {
+          "api_key": null
+        },
+        "oauth2": {
+          "Authorization": "Bearer upstream",
+          "X-Other": "keep"
+        },
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "oauth2_id_jag"
+        },
+        "headers": [
+          [
+            "Authorization",
+            "Bearer upstream"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": {
+          "api_key": ""
+        },
+        "oauth2": {
+          "Authorization": "Bearer upstream",
+          "X-Other": "keep"
+        },
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "oauth2_id_jag"
+        },
+        "headers": [
+          [
+            "Authorization",
+            "Bearer upstream"
+          ],
+          [
+            "X-LiteLLM-Api-Key",
+            ""
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": {
+          "api_key": ""
+        },
+        "oauth2": {
+          "Authorization": "Bearer upstream",
+          "X-Other": "keep"
+        },
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "oauth2_id_jag"
+        },
+        "headers": [
+          [
+            "Authorization",
+            "Bearer upstream"
+          ],
+          [
+            "X-LiteLLM-Api-Key",
+            "gateway"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": {
+          "api_key": ""
+        },
+        "oauth2": {
+          "Authorization": "Bearer upstream",
+          "X-Other": "keep"
+        },
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "oauth2_id_jag"
+        },
+        "headers": [
+          [
+            "Authorization",
+            "Bearer upstream"
+          ],
+          [
+            "X-LiteLLM-Api-Key",
+            "Bearer upstream"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": {
+          "api_key": ""
+        },
+        "oauth2": {
+          "Authorization": "Bearer upstream",
+          "X-Other": "keep"
+        },
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "oauth2_id_jag"
+        },
+        "headers": [
+          [
+            "Authorization",
+            "Bearer upstream"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": {
+          "api_key": "hash"
+        },
+        "oauth2": {
+          "Authorization": "Bearer upstream",
+          "X-Other": "keep"
+        },
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "oauth2_id_jag"
+        },
+        "headers": [
+          [
+            "Authorization",
+            "Bearer upstream"
+          ],
+          [
+            "X-LiteLLM-Api-Key",
+            ""
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": {
+          "api_key": "hash"
+        },
+        "oauth2": {
+          "Authorization": "Bearer upstream",
+          "X-Other": "keep"
+        },
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "oauth2_id_jag"
+        },
+        "headers": [
+          [
+            "Authorization",
+            "Bearer upstream"
+          ],
+          [
+            "X-LiteLLM-Api-Key",
+            "gateway"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": {
+          "api_key": "hash"
+        },
+        "oauth2": {
+          "Authorization": "Bearer upstream",
+          "X-Other": "keep"
+        },
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    },
+    {
+      "b8460": {
+        "server": {
+          "server_id": "one",
+          "name": "one",
+          "transport": "http",
+          "alias": "alias",
+          "auth_type": "oauth2_id_jag"
+        },
+        "headers": [
+          [
+            "Authorization",
+            "Bearer upstream"
+          ],
+          [
+            "X-LiteLLM-Api-Key",
+            "Bearer upstream"
+          ]
+        ],
+        "header_name": "authorization",
+        "auth": {
+          "api_key": "hash"
+        },
+        "oauth2": {
+          "Authorization": "Bearer upstream",
+          "X-Other": "keep"
+        },
+        "byok": null,
+        "per_server": {},
+        "selected": null,
+        "subject": null,
+        "scope": null,
+        "materialized": null,
+        "failure_status": null
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

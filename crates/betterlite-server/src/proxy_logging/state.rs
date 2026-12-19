@@ -1,0 +1,164 @@
+pub mod alerts;
+pub mod callbacks;
+mod getters;
+pub mod route_hooks;
+pub mod values;
+
+use crate::alerting::runtime::AlertRuntime;
+use crate::alerting::runtime::error::AlertRuntimeError;
+use crate::alerting::runtime::options::RuntimeOptions;
+use crate::failure_hook::hook::FailureKey;
+use crate::failure_hook::ports::FailureLogging;
+use crate::guardrails::callback_caps::caps::CallbackCache;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
+use crate::guardrails::pre_call_hook::PreCallHook;
+use crate::proxy_logging::adapters::HookParts;
+use crate::proxy_logging::adapters::builtin::BuiltinHooks;
+use crate::proxy_logging::adapters::limiter::legacy::slot::LimiterSlot;
+use crate::proxy_logging::ports::{
+    ProxyHooks, RedisAttachment, RequestStatusWriter, ScheduledAlertTasks,
+};
+use crate::proxy_logging::startup::StartedFlags;
+use crate::proxy_logging::stream_guardrails::StreamParts;
+use betterlite_auth::auth_cache::AuthCache;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_cache::backend::BackendError;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::DualCache;
+use betterlite_config::loader::EnvironmentLookup;
+use betterlite_config::sections::alert_settings::args::RawAlertingArgs;
+use betterlite_config::sections::alert_settings::digest::RawAlertTypeConfig;
+use betterlite_config::sections::alert_settings::types::AlertType;
+use betterlite_config::sections::alert_settings::webhooks::RawWebhookUrl;
+use betterlite_error::proxy_error_types::ProxyErrorTypes;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_logging::alert_dispatch::destination::AlertDestination;
+use betterlite_logging::hanging_requests::clock::Clock;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redis::redis_cache::RedisCache;
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+use tokio::sync::OnceCell;
+use tokio_util::task::TaskTracker;
+pub(crate) enum CallbackEntry {
+    Named(String),
+    Built(Arc<dyn ProxyCallback>),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProxyLoggingError {
+    #[error(transparent)]
+    Cache(#[from] BackendError),
+    #[error(transparent)]
+    Alerts(#[from] AlertRuntimeError<TransportError>),
+    #[error("the parallel request limiter is already installed")]
+    LimiterAlreadyInstalled,
+}
+
+pub struct ProxyLoggingParts {
+    pub runtime: RuntimeOptions,
+    pub database_present: bool,
+    pub configured_callbacks: Vec<String>,
+    pub service_logging: Option<Arc<dyn ProxyCallback>>,
+    pub hook_parts: Option<HookParts>,
+    pub scheduled_alerts: Option<Arc<dyn ScheduledAlertTasks>>,
+    pub redis_attachments: Vec<Arc<dyn RedisAttachment>>,
+    pub request_status_writer: Option<Arc<dyn RequestStatusWriter>>,
+}
+
+impl ProxyLoggingParts {
+    // LiteLLM's __init__ defaults; the caller overrides the fields load_config changes
+    #[must_use]
+    pub fn new(
+        environment: Arc<dyn EnvironmentLookup + Send + Sync>,
+        client: ProxiedClient,
+        clock: Clock,
+        tasks: TaskTracker,
+    ) -> Self {
+        let mut runtime = RuntimeOptions::standalone(environment, client, clock, tasks);
+        // LiteLLM's __init__ leaves alerting None until a config sets it
+        runtime.alerting = None;
+        Self {
+            runtime,
+            database_present: false,
+            configured_callbacks: Vec::new(),
+            service_logging: None,
+            hook_parts: None,
+            scheduled_alerts: None,
+            redis_attachments: Vec::new(),
+            request_status_writer: None,
+        }
+    }
+}
+
+// an absent field leaves the stored value alone
+#[derive(Default)]
+pub struct ProxyLoggingUpdate {
+    pub alerting: Option<Vec<AlertDestination>>,
+    pub alerting_threshold: Option<f64>,
+    pub alert_types: Option<Vec<AlertType>>,
+    pub alerting_args: Option<RawAlertingArgs>,
+    pub alert_to_webhook_url: Option<BTreeMap<AlertType, RawWebhookUrl>>,
+    pub alert_type_config: Option<BTreeMap<AlertType, RawAlertTypeConfig>>,
+    pub redis_cache: Option<Arc<RedisCache>>,
+}
+
+pub struct FailureCall<'call> {
+    pub request_data: &'call mut JsonMap,
+    pub error: &'call ProxyHookError,
+    pub auth: &'call UserAPIKeyAuth,
+    pub key: FailureKey,
+    pub error_type: Option<ProxyErrorTypes>,
+    pub route: Option<&'call str>,
+    pub traceback: Option<&'call str>,
+    pub logging: Option<Arc<dyn FailureLogging>>,
+}
+
+pub(crate) struct Core {
+    user_api_key_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
+    premium_user: bool,
+    internal_usage_cache: Arc<DualCache<LocalMemoryOps>>,
+    slack_alerting: Arc<AlertRuntime>,
+    pub(crate) capability_cache: Arc<CallbackCache>,
+}
+
+impl Core {
+    fn build(
+        user_api_key_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
+        premium_user: bool,
+        mut runtime: RuntimeOptions,
+    ) -> Result<Self, ProxyLoggingError> {
+        let internal_usage_cache = getters::usage_cache(Arc::clone(&runtime.clock))?;
+        runtime.cache = Some(Arc::clone(&internal_usage_cache));
+        Ok(Self {
+            user_api_key_cache,
+            premium_user,
+            internal_usage_cache,
+            slack_alerting: Arc::new(AlertRuntime::new(runtime)?),
+            capability_cache: Arc::new(CallbackCache::default()),
+        })
+    }
+}
+
+pub struct ProxyLogging {
+    pub(crate) core: Core,
+    pub(crate) callbacks: RwLock<Vec<CallbackEntry>>,
+    guardrail_sources: RwLock<Vec<Arc<dyn ProxyCallbackSource>>>,
+    proxy_callback_sources: RwLock<Vec<Arc<dyn ProxyCallbackSource>>>,
+    pub(crate) proxy_hook_mapping: RwLock<BTreeMap<String, Arc<dyn ProxyCallback>>>,
+    pub(crate) builtin_hooks: OnceCell<BuiltinHooks>,
+    pub(crate) service_logging: Option<Arc<dyn ProxyCallback>>,
+    hooks: RwLock<Option<Arc<dyn ProxyHooks>>>,
+    pub(crate) pre_call: RwLock<Option<Arc<PreCallHook>>>,
+    pub(crate) limiter: LimiterSlot,
+    pub(crate) alert_logger_handles: RwLock<Option<alerts::AlertLoggers>>,
+    pub(crate) alert_loggers: RwLock<alerts::AlertLoggers>,
+    pub(crate) scheduled_alerts: Option<Arc<dyn ScheduledAlertTasks>>,
+    pub(crate) redis_attachments: Vec<Arc<dyn RedisAttachment>>,
+    pub(crate) request_status_writer: RwLock<Option<Arc<dyn RequestStatusWriter>>>,
+    pub(crate) database_present: bool,
+    pub(crate) started: StartedFlags,
+    pub(crate) stream_parts: OnceCell<StreamParts>,
+}

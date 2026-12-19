@@ -1,0 +1,13 @@
+id: B10471
+milestone: M8 platform
+title: Router text completion and embedding attempts read the provider default key, base and organization through the live secret reader
+status: todo
+depends_on: [B10470, B10460, B10419, B9946]
+file: tasks/B10471-router-text-attempts-read-default-keys.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

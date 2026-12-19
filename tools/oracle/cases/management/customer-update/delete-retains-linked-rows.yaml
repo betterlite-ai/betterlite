@@ -1,0 +1,87 @@
+name: customer-update-delete-retains-linked-rows
+config: |
+  general_settings:
+    master_key: oracle-master-delete-retains
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-delete-retains
+      body:
+        user_id: retain-linked-a
+        max_budget: 5
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      numeric:
+        - pointer: /litellm_budget_table/max_budget
+          absolute_tolerance: 0
+          why: the integral float is written without a decimal point by PostgreSQL and with one by pydantic
+      ignore:
+        - pointer: /budget_id
+          why: both sides mint a fresh uuid for the created budget row
+        - pointer: /litellm_budget_table/budget_id
+          why: both sides mint a fresh uuid for the created budget row
+        - pointer: /litellm_budget_table/created_at
+          why: the budget row is created at a different instant in each run
+    captures:
+      - name: retained_budget
+        source:
+          body:
+            pointer: /budget_id
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-delete-retains
+      body:
+        user_id: retain-linked-b
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # Deleting the customer row leaves the budget row it linked in place.
+  - request:
+      method: POST
+      path: /customer/delete
+      headers:
+        Authorization: Bearer oracle-master-delete-retains
+      body:
+        user_ids: [retain-linked-a]
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # Relinking the deleted customer's budget onto another customer proves the row survived the delete.
+  - request:
+      method: POST
+      path: /customer/update
+      headers:
+        Authorization: Bearer oracle-master-delete-retains
+      body:
+        user_id: retain-linked-b
+        budget_id: "{{capture:retained_budget:raw}}"
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      numeric:
+        - pointer: /litellm_budget_table/max_budget
+          absolute_tolerance: 0
+          why: the integral float is written without a decimal point by PostgreSQL and with one by pydantic
+      ignore:
+        - pointer: /budget_id
+          why: the budget uuid differs between the two runs
+        - pointer: /litellm_budget_table/budget_id
+          why: the budget uuid differs between the two runs
+        - pointer: /litellm_budget_table/created_at
+          why: the budget row is created at a different instant in each run

@@ -1,0 +1,16 @@
+task: B8197
+deviations:
+  - what: >-
+      Each server's listing step runs under one deadline, Operations::timeout: the upstream listing call,
+      the allowed and disallowed tool filter, the key and team tool permission lookup, and the display
+      name or proxy identity rewrite. For prompts, resources and resource templates the same deadline bounds
+      that server's discovery call. LiteLLM bounds only the paginated MCP listing walk, with
+      max(self.timeout, MCP_TOOL_LISTING_TIMEOUT) around list_tools and around _list_optional_pages; the
+      filters and the permission lookup that follow run without a deadline. A permission lookup that stalls
+      makes one server's outcome a timeout fault here, where LiteLLM keeps waiting.
+    why: >-
+      One hung server must not hold the whole answer, so the listing step that includes the permission read
+      is bounded. The upstream call keeps the same upper bound LiteLLM gives it, so the difference shows only
+      when a filter or permission read stalls after a successful fetch.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/experimental_mcp_client/client.py#L829-L835
+kept_bugs: []

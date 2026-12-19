@@ -1,0 +1,9 @@
+kind: helper
+name: parse-variations-skips-same-name
+call:
+  b3252:
+    function: parse_variations
+    text: "Acme: acme\nAcme: Akme, acme\nGlobex: Gex"
+    competitors: [Acme, Globex]
+env: {}
+compare: {ignore: []}

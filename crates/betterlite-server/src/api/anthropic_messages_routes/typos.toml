@@ -1,0 +1,3 @@
+[default.extend-words]
+# LiteLLM's _handle_llm_api_exception logs "Exception occured", and log matchers key on that line.
+occured = "occured"

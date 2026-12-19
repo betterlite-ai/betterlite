@@ -1,0 +1,25 @@
+name: hosted-groq-text-completion
+config: |
+  model_list:
+    - model_name: groq-model
+      litellm_params:
+        model: groq/llama-3.1-8b-instant
+        api_base: "{{upstream}}"
+        api_key: oracle-groq-key
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /v1/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body: {model: groq-model, prompt: hi}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    # GroqChatConfig.transform_response reads service_tier with no default, so a reply without it 500s LiteLLM.
+    body: {id: groq-text, object: chat.completion, created: 1700000000, model: llama-3.1-8b-instant, choices: [{index: 0, message: {role: assistant, content: hello}, finish_reason: stop}], usage: {prompt_tokens: 1, completion_tokens: 1, total_tokens: 2}, service_tier: "default"}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: [{pointer: /id, why: Response ids are generated independently.}, {pointer: /created, why: Response timestamps are generated independently.}]

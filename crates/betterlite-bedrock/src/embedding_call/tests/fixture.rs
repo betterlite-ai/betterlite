@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use betterlite_config::sections::bedrock_settings::AwsSettings;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
@@ -35,17 +36,19 @@ use tokio::runtime::{Builder, Runtime};
 use crate::aws_settings::sources::Credentials;
 use crate::bedrock_embedding_io::credentials::ManagedRegionWorker;
 use crate::bedrock_embedding_io::transport::{
-    ClientFactory, ClientKind, EmbeddingReply, EmbeddingRequest, EmbeddingTransport, ReplyRequest,
-    SuppliedClient, Timeout, TransferError,
+    ClientFactory, EmbeddingReply, EmbeddingRequest, EmbeddingTransport, ReplyRequest, Timeout,
+    TransferError,
 };
+use crate::credentials::CredentialSource;
 use crate::credentials::error::CredentialError;
 use crate::embedding_call::error::EmbeddingCallError;
 use crate::embedding_call::plan::remaining_options;
 use crate::embedding_call::{
-    Clock, CredentialSource, Dependencies, EmbeddingCall, EmbeddingCallResponse,
-    EmbeddingEnvironment, LogContext, ParamMap, embeddings,
+    Clock, Dependencies, EmbeddingCall, EmbeddingCallResponse, EmbeddingEnvironment, ParamMap,
+    embeddings,
 };
 use crate::signing::executor::AwsSigningExecutor;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // 1_700_000_000 seconds is 2023-11-14T22:13:20Z, the instant the signing assertions name
 pub(super) fn now() -> SystemTime {
@@ -339,7 +342,7 @@ impl ClientFactory for Factory {
 
     fn async_client(&self, provider: &str, timeout: Option<Timeout>) -> Self::Client {
         self.add(ClientCall {
-            kind: ClientKind::Async,
+            kind: ClientKind::Asynchronous,
             provider: Some(provider.to_owned()),
             timeout,
         });
@@ -414,7 +417,7 @@ impl OidcClock for NoOidc {
 
 pub(super) fn secret_lookup() -> SecretLookup {
     SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoOidc),
         azure_tokens: Arc::new(NoOidc),
         clock: Arc::new(NoOidc),
@@ -459,7 +462,7 @@ pub(super) fn logging_state(redactor: &Redactor) -> LoggingState {
     .expect("the logging fixture builds")
 }
 
-pub(super) type Logger<'env> = &'env dyn Fn(&Json) -> Result<(), PrePostError>;
+pub(super) type Logger<'env> = &'env (dyn Fn(&Json) -> Result<(), PrePostError> + Sync);
 
 pub(super) fn prepost_env<'env>(
     state: &LoggingState,

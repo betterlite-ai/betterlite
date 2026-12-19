@@ -1,7 +1,139 @@
-use std::sync::Arc;
+#![allow(
+    clippy::disallowed_types,
+    reason = "the spend producer, pass-through logging and MCP area slots start empty and their owners fill each once"
+)]
 
+pub mod general_settings;
+mod tests;
+
+use super::ServerState;
+use betterlite_logging::logging_success::ports::StreamAssembler;
+use betterlite_prometheus::collector_registry::CollectorRegistry;
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
+use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks;
+use betterlite_redis::redis_client_reuse::store::RedisClientStore;
+use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
+use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_router::redis_failure_policy::Settings as FailureSettings;
+use betterlite_server_ops::redis_cache_wiring::build::{
+    RedisCacheRequest, RedisCacheWiring, RedisCacheWiringError,
+};
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+use betterlite_auth::auth_cache::AuthCache;
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::DualCache;
+use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
+use betterlite_server_ops::plugin_routes::config::PluginRegistry;
+use betterlite_server_spend::finops::vantage::store::VantageLoggers;
+use tokio::sync::RwLock as AsyncRwLock;
+
+use crate::admission_control::in_flight::InFlightRequests;
+use crate::app::mcp::state::McpState;
+use crate::budget_services::BudgetServices;
+use crate::cache_settings_update::manager::CacheSettingsManager;
+use crate::credentials::registry::CredentialRegistry;
+use crate::health_readiness::shutdown_state::ShutdownState;
+use crate::passthrough_runtime::PassThroughRuntime;
+use crate::proxy_logging::state::ProxyLogging;
+use crate::proxy_router::handle::RouterHandle;
+use crate::router_views::RouterViews;
+use crate::shared_ports::agents::SharedAgents;
+use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
+use crate::spend::startup::SpendProducerHandle;
+use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
+
+// the lifespan's Redis clients; a part that needs its own client builds it with this factory
+pub struct SharedRedis {
+    pub factory: Arc<LiveClientFactory>,
+    pub usage: Option<Arc<RedisCache>>,
+    pub buffer: Option<Arc<RedisCache>>,
+}
 
 pub struct Shared {
     pub bundled_catalog: Arc<ModelCatalog>,
+    pub client: ProxiedClient,
+    pub http: ProxiedClient,
+    pub aws_credentials: AwsCredentialChain,
+    pub environment: BTreeMap<String, String>,
+    pub python_hooks: Arc<PythonHooks>,
+    pub stream_assembler: Arc<dyn StreamAssembler>,
+    pub prometheus_registry: Arc<CollectorRegistry>,
+    pub in_flight: Arc<InFlightRequests>,
+    pub shutdown: Arc<ShutdownState>,
+    pub db: Option<Arc<PostgresStore>>,
+    pub redis: SharedRedis,
+    pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
+    pub cache: Arc<DualCache<LocalMemoryOps>>,
+    pub response_cache: Arc<ResponseCacheSlot>,
+    pub cache_reinit: Arc<ResponseCacheReinit>,
+    pub cache_settings: Arc<CacheSettingsManager>,
+    pub cache_writes: Arc<CacheWriteTracker>,
+    pub secrets: Arc<SecretLookup>,
+    pub plugins: Arc<PluginRegistry>,
+    pub jwt_signer: Arc<JwtSignerSlot>,
+    pub proxy_logging: Arc<ProxyLogging>,
+    pub router: Arc<RouterHandle>,
+    pub router_views: Arc<RouterViews>,
+    pub credentials: Arc<CredentialRegistry>,
+    pub periodic_reloads: Arc<PeriodicReloads>,
+    pub model_reconcile_lock: ModelReconcileLock,
+    pub gateway_requests: Arc<GatewayRequestAccumulator>,
+    pub vantage_loggers: Arc<VantageLoggers>,
+    pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
+    pub failure_alerts: Arc<DbFailureAlerts>,
+    pub spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
+    pub proxy_config: Arc<ProxyConfigState>,
+    pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
+    pub agents: Arc<SharedAgents>,
+    pub budget: Arc<BudgetServices>,
+    pub pass_through_logging: OnceLock<Arc<PassThroughRuntime>>,
+    pub mcp_area: OnceLock<Arc<McpState>>,
+}
+
+pub(crate) struct CacheEvents(pub(crate) &'static str);
+
+impl ServiceHooks for CacheEvents {
+    fn success(&self, _event: &ServiceEvent) {}
+    fn failure(&self, event: &ServiceEvent, _error: &(dyn Error + Send + Sync)) {
+        tracing::warn!(operation = event.call_type, "{}", self.0);
+    }
+}
+
+pub(crate) async fn connect_redis<E>(
+    state: &ServerState,
+    events: CacheEvents,
+    request: RedisCacheRequest,
+    environment: &E,
+) -> Result<Arc<RedisCache>, RedisCacheWiringError>
+where
+    E: EnvironmentLookup + Sync,
+{
+    let started = Instant::now();
+    let wiring = RedisCacheWiring {
+        factory: Arc::clone(&state.shared.redis.factory),
+        store: Arc::new(RedisClientStore::new()),
+        hooks: Arc::new(events),
+        policy: FailureSettings::from(&state.config.sections.redis_failure_policy),
+        clock: Arc::new(move || started.elapsed()),
+        default_ttl: 60,
+        default_major_version: 7,
+    };
+    wiring.build(request, environment).await.map(Arc::new)
 }

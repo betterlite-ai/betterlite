@@ -1,0 +1,14 @@
+kind: helper
+name: vantage-routes-init-settings-admin-view-forbidden
+call:
+  b3077:
+    calls:
+      - route: init
+        caller: {user_id: viewer, user_role: proxy_admin_viewer, team_id: null}
+        database: true
+        settings: null
+        body: '{"api_key":"new-key-123456789","integration_token":"new-token-123456789"}'
+        registered: false
+env:
+  LITELLM_SALT_KEY: b3077-oracle-salt-key
+compare: {ignore: []}

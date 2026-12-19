@@ -22,13 +22,17 @@ pub mod auth_request_policy;
 pub mod auth_resource_grants;
 pub mod auth_route_patterns;
 pub mod auth_route_policy;
+pub mod auth_stage_loop;
 pub mod auth_tag_budgets;
 pub mod auth_tenant_budgets;
+pub mod body_buffering;
 pub mod budget_admission_handoff;
+pub mod carried_context;
 pub mod central_auth_checks;
 pub mod current_spend;
 pub mod end_user_identity;
 pub mod entity_model_access;
+pub mod failures;
 pub mod identity_store;
 pub mod jwt_db_teams;
 pub mod jwt_key_resolution;
@@ -45,151 +49,190 @@ pub mod oauth_tokens;
 pub mod organization_route_policy;
 pub mod request_body_safety;
 pub mod route_match;
+pub mod stage_request;
 pub mod team_budget_admission;
 pub mod trusted_network;
 pub mod virtual_key_routes;
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, PoisonError},
+};
 
-use betterlite_auth::auth_request_models::MODEL_ROUTING_HEADER_NAME;
 use betterlite_auth::auth_request_models::catalog::{EmptyCatalog, RequestModelResolver};
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 
-use crate::auth::auth_identity::{
-    AuthBackend, AuthContext, INSTALLED_STAGES, StageFailure, StageInput, dispatch,
-};
+use crate::auth::auth_context_sources::{model_stage_input, rewrite};
+use crate::auth::auth_identity::{AuthBackend, AuthContext, StageFailure, StageInput};
+use crate::auth::auth_key_lookup::ConfiguredMasterKey;
+use crate::auth::auth_model_budgets::SharedViews;
 use crate::auth::auth_model_patterns::{
-    ModelPatternStageInput, max_recurse_depth_for_request, rejection_response, rule_for_request,
+    ModelPatternStageInput, max_recurse_depth_for_request, rule_for_request,
 };
-use crate::auth::auth_request_models::{CoreDecoders, RequestModelStageInput, resolve};
-use crate::error_body::{AuthenticationFailure, authentication_error};
-use axum::body::Body;
+use crate::auth::auth_request_models::{CoreDecoders, resolve};
+use crate::auth::failures::request_model_failure;
+use crate::auth::route_match::PUBLIC_HEALTH_PATHS;
+use crate::error_body::AuthenticationFailure;
+use crate::key_headers::{extract_key, headers_json};
+use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{HeaderMap, Request, header};
+use axum::http::Request;
 use axum::middleware::Next;
 use axum::response::Response;
-use regex::Regex;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
+
+pub(crate) use self::auth_identity::{prefetch_stage, stage_input};
+
 pub(crate) async fn authenticate(
     State(master_key_state): State<Option<SecretString>>,
     mut request: Request<Body>,
     next: Next,
+    failure_response: fn(&StageFailure) -> Response,
 ) -> Response {
-    if matches!(
-        request.uri().path(),
-        "/health/liveliness" | "/health/liveness" | "/health/readiness"
-    ) {
+    if PUBLIC_HEALTH_PATHS.contains(&request.uri().path()) {
         return next.run(request).await;
+    }
+    // both OAuth2 branches run before LiteLLM reads the master key, so they run here too
+    let pre_stage = oauth_tokens::pre_stage(
+        request.headers(),
+        request.uri().path(),
+        request.extensions(),
+    )
+    .await;
+    match pre_stage {
+        oauth_tokens::PreStage::Skipped => {}
+        oauth_tokens::PreStage::Authenticated(context) => {
+            request.extensions_mut().insert(*context);
+            return next.run(request).await;
+        }
+        oauth_tokens::PreStage::Rejected(failure) => {
+            let context = auth_errors::FailureContext::of(&request, None);
+            return context.respond(&failure, failure_response).await;
+        }
     }
     let Some(master_key) = master_key_state.as_ref() else {
         return next.run(request).await;
     };
-    let resolver = request
-        .extensions()
-        .get::<Arc<RequestModelResolver>>()
-        .map_or_else(default_resolver, Arc::clone);
-    let mut authenticated: Option<AuthContext> = None;
-    for backend in INSTALLED_STAGES {
-        let Ok(input) = stage_input(*backend, &request, authenticated.as_ref(), &resolver) else {
-            return authentication_error(&AuthenticationFailure::Missing);
-        };
-        match dispatch(*backend, &input, master_key) {
-            Ok(context) => authenticated = Some(context),
-            Err(StageFailure::Authentication(failure)) => {
-                return authentication_error(&failure);
-            }
-            Err(StageFailure::ModelAccess(rejection)) => {
-                return rejection_response(&rejection);
-            }
+    let extensions = request.extensions_mut();
+    extensions.insert(ConfiguredMasterKey(master_key.clone()));
+    extensions.insert(SharedViews::default());
+    let prepared = match rewrite::prepare(request, master_key, failure_response).await {
+        Ok(prepared) => prepared,
+        Err(response) => return *response,
+    };
+    let pipeline = auth_stage_loop::run_stages(prepared, master_key, failure_response);
+    match Box::pin(pipeline).await {
+        Ok((mut staged, authenticated, body)) => {
+            let rewritten = rewritten_body(&mut staged, body);
+            after_stages(staged, authenticated, rewritten, next, failure_response).await
         }
+        Err(response) => *response,
     }
-    if let Some(context) = authenticated {
-        request.extensions_mut().insert(context);
-    }
-    next.run(request).await
 }
 
-fn stage_input(
+// the handoff's future is large, so it is boxed here rather than at the middleware's call site
+type AfterStages = Pin<Box<dyn Future<Output = Response> + Send>>;
+
+// the handoff runs on the request the stages accepted, before anything downstream reads it
+fn after_stages(
+    staged: Request<Body>,
+    authenticated: Option<AuthContext>,
+    rewritten: Option<Bytes>,
+    next: Next,
+    failure_response: fn(&StageFailure) -> Response,
+) -> AfterStages {
+    Box::pin(async move {
+        if let Some(handoff) = budget_admission_handoff::run(&staged, rewritten.as_ref())
+            && let Err(failure) = handoff.execute().await
+        {
+            let context = auth_errors::FailureContext::of(&staged, rewritten.as_ref());
+            return context.respond(&failure, failure_response).await;
+        }
+        auth_stage_loop::forward(staged, authenticated, rewritten, next).await
+    })
+}
+
+// a per-model budget fallback rewrites the buffered body, which every downstream handler parses in place of the client's
+pub(crate) fn rewritten_body(request: &mut Request<Body>, body: Option<Bytes>) -> Option<Bytes> {
+    let snapshots = request
+        .extensions()
+        .get::<SharedViews>()
+        .and_then(|shared| {
+            shared
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        });
+    let Some(views) = snapshots else {
+        return body;
+    };
+    if let Some(parsed) = views.parsed_body.clone() {
+        request.extensions_mut().insert(parsed);
+    }
+    let rewritten = views.serialized_body.clone().map(Bytes::from).or(body);
+    request.extensions_mut().insert(views);
+    rewritten
+}
+
+// the two model stages read the request model against the resolver before the patterns stage is built
+pub(crate) fn resolver_stage_input(
     backend: AuthBackend,
     request: &Request<Body>,
     authenticated: Option<&AuthContext>,
     resolver: &Arc<RequestModelResolver>,
-) -> Result<StageInput, AuthenticationFailure> {
-    match backend {
-        AuthBackend::MasterKey => Ok(StageInput::MasterKey(extract_key(request.headers()))),
-        AuthBackend::AuthRequestModels | AuthBackend::AuthModelPatterns => {
-            let context = authenticated
-                .cloned()
-                .ok_or(AuthenticationFailure::Missing)?;
-            let stage = model_stage_input(request, context.clone(), resolver);
-            if backend == AuthBackend::AuthRequestModels {
-                return Ok(StageInput::AuthRequestModels(Box::new(stage)));
-            }
-            let requested = match resolve(&stage) {
-                Ok(requested) => requested,
-                Err(error) => {
-                    tracing::debug!(error = %error, "the request model stage failed");
-                    return Err(AuthenticationFailure::Missing);
-                }
-            };
-            let rule = rule_for_request(request);
-            let depth = max_recurse_depth_for_request(request);
-            Ok(StageInput::AuthModelPatterns(Box::new(
-                ModelPatternStageInput {
-                    context,
-                    requested,
-                    rule,
-                    max_recurse_depth: depth,
-                },
-            )))
-        }
+) -> Result<StageInput, StageFailure> {
+    let context = authenticated
+        .cloned()
+        .ok_or(AuthenticationFailure::Missing)?;
+    let stage = model_stage_input(request, context.clone(), resolver);
+    // the request model stage only resolves, so it runs in the shared input builder
+    let requested = resolve(&stage).map_err(|error| request_model_failure(&error))?;
+    if backend == AuthBackend::AuthRequestModels {
+        return Ok(StageInput::AuthRequestModels(Box::new(stage)));
     }
+    let rule = rule_for_request(request);
+    let depth = max_recurse_depth_for_request(request);
+    Ok(StageInput::AuthModelPatterns(Box::new(
+        ModelPatternStageInput {
+            context,
+            requested,
+            rule,
+            max_recurse_depth: depth,
+        },
+    )))
 }
-fn default_resolver() -> Arc<RequestModelResolver> {
-    Arc::new(RequestModelResolver {
-        catalog: Arc::new(EmptyCatalog),
-        decoders: Arc::new(CoreDecoders),
+
+pub(crate) fn resolver_for(request: &Request<Body>) -> Arc<RequestModelResolver> {
+    request
+        .extensions()
+        .get::<Arc<RequestModelResolver>>()
+        .map_or_else(
+            || {
+                Arc::new(RequestModelResolver {
+                    catalog: Arc::new(EmptyCatalog),
+                    decoders: Arc::new(CoreDecoders),
+                })
+            },
+            Arc::clone,
+        )
+}
+
+fn master_key_stage(
+    presented: Option<&SecretString>,
+    master_key: &SecretString,
+) -> Result<AuthContext, AuthenticationFailure> {
+    let found = auth_key_lookup::master_key_context(presented, master_key).unwrap_or_default();
+    found.ok_or_else(|| match presented {
+        Some(key) if !key.expose_secret().is_empty() => AuthenticationFailure::Invalid,
+        Some(_) | None => AuthenticationFailure::Missing,
     })
 }
-fn model_stage_input(
-    request: &Request<Body>,
-    context: AuthContext,
-    resolver: &Arc<RequestModelResolver>,
-) -> RequestModelStageInput {
-    let route = request.uri().path().to_owned();
-    let headers = headers_json(request.headers());
-    let query = query_json(request.uri().query());
-    let body = JsonObject::new();
-    RequestModelStageInput {
-        context,
-        route,
-        body,
-        headers: Some(headers),
-        query: Some(query),
-        endpoint_marker: None,
-        path_params: BTreeSet::new(),
-        team_id: None,
-        resolver: Arc::clone(resolver),
-    }
-}
-fn headers_json(headers: &HeaderMap) -> JsonObject {
-    let mut object = JsonObject::new();
-    if let Some(value) = headers.get(MODEL_ROUTING_HEADER_NAME) {
-        // LiteLLM decodes header bytes as latin-1, and only this header feeds the model candidates
-        let text: String = value
-            .as_bytes()
-            .iter()
-            .map(|byte| char::from(*byte))
-            .collect();
-        object.insert(MODEL_ROUTING_HEADER_NAME.to_owned(), Json::Text(text));
-    }
-    object
-}
+
 const MODEL_QUERY_KEYS: [&str; 2] = ["model", "target_model_names"];
 
-fn query_json(query: Option<&str>) -> JsonObject {
+pub(crate) fn query_json(query: Option<&str>) -> JsonObject {
     let mut object = JsonObject::new();
     for (name, value) in form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
         // LiteLLM reads these two query keys into the model candidates and nothing else
@@ -198,53 +241,4 @@ fn query_json(query: Option<&str>) -> JsonObject {
         }
     }
     object
-}
-fn extract_key(headers: &HeaderMap) -> Option<SecretString> {
-    for name in [
-        "x-litellm-api-key",
-        header::AUTHORIZATION.as_str(),
-        "api-key",
-        "x-api-key",
-        "x-goog-api-key",
-        "ocp-apim-subscription-key",
-    ] {
-        let Some(value) = headers.get(name) else {
-            continue;
-        };
-        if let Some(key) = parse_key_header(name, value.as_bytes()) {
-            return Some(key);
-        }
-    }
-    None
-}
-pub fn parse_key_header(name: &str, header_bytes: &[u8]) -> Option<SecretString> {
-    if header_bytes.is_empty() {
-        return None;
-    }
-    let header_value: String = header_bytes.iter().map(|byte| char::from(*byte)).collect();
-    let token = if name == header::AUTHORIZATION.as_str() {
-        strip_prefix(&header_value).unwrap_or_default()
-    } else if name == "x-litellm-api-key" {
-        strip_prefix(&header_value).unwrap_or(header_value)
-    } else {
-        header_value
-    };
-    Some(SecretString::from(token))
-}
-fn strip_prefix(value: &str) -> Option<String> {
-    for prefix in ["Bearer ", "Basic ", "bearer "] {
-        if value.starts_with(prefix) {
-            return Some(value.replace(prefix, ""));
-        }
-    }
-    value
-        .starts_with("AWS4-HMAC-SHA256")
-        .then(|| aws_credential(value))
-        .flatten()
-}
-fn aws_credential(value: &str) -> Option<String> {
-    let bearer = Regex::new(r"Credential=Bearer\s+([^/\s,]+)").ok()?;
-    let plain = Regex::new(r"Credential=([^/\s,]+)").ok()?;
-    let captures = bearer.captures(value).or_else(|| plain.captures(value))?;
-    captures.get(1).map(|token| token.as_str().to_owned())
 }

@@ -1,0 +1,13 @@
+id: B10302
+milestone: M8 platform
+title: Bedrock, Lakera and Lakera v2 run as held guardrails, with Bedrock's production hook runtime
+status: done
+depends_on: [B8666, B10300, B3681, B3726, B3727, B3724, B3721, B10174, B3669, B6260, B3755, B3777, B9451, B3766, B8218, B8522]
+file: tasks/B10302-builtin-guardrail-variants.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4176

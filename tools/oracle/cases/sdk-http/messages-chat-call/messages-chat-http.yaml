@@ -1,0 +1,57 @@
+kind: sdk_http
+name: sdk-http-messages-chat-http
+env: {}
+call:
+  messages_chat_call:
+    runs:
+      - request:
+          max_tokens: 32
+          messages: [{role: user, content: Hi}]
+          model: openai/gpt-4o-mini
+          temperature: 0
+        extras:
+          output_config: {format: {type: json_schema, schema: {type: object}}}
+          safeguards: {x: 1}
+          anthropic_messages: true
+      - is_async: true
+        request:
+          max_tokens: 32
+          messages: [{role: user, content: Hi}]
+          model: openai/gpt-4o-mini
+          temperature: 0
+        extras:
+          output_config: {format: {type: json_schema, schema: {type: object}}}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chat_a
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello}
+          finish_reason: stop
+      usage: {prompt_tokens: 5, completion_tokens: 2, total_tokens: 7}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chat_a
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello}
+          finish_reason: stop
+      usage: {prompt_tokens: 5, completion_tokens: 2, total_tokens: 7}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - pointer: /messages_chat_call/value/runs/0/response/model
+      why: B014's chat executor echoes the caller's pushed model, so betterlite answers openai/gpt-4o-mini where LiteLLM answers the provider's gpt-4o-mini; docs/deviations/B974.yaml records it
+    - pointer: /messages_chat_call/value/runs/1/response/model
+      why: the same B014 echo on the async run, which is why docs/deviations/B974.yaml records it

@@ -23,6 +23,7 @@ http = "1.5.0"
 indexmap = { version = "2.14.2", features = ["serde"] }
 num-traits = "0.2.19"
 regex.workspace = true
+rust_decimal = { workspace = true }
 secrecy.workspace = true
 serde.workspace = true
 serde_json = { version = "1.0.154", features = ["raw_value"] }
@@ -38,6 +39,7 @@ uuid.workspace = true
 [dev-dependencies]
 async-trait = "0.1.92"
 betterlite-redact = { path = "../betterlite-redact" }
+betterlite-test-ports = { path = "../betterlite-test-ports" }
 mutants = "0.0.4"
 rstest = "=0.27.0"
 tokio = { workspace = true, features = ["test-util", "time"] }

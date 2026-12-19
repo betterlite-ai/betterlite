@@ -15,6 +15,7 @@ cargo-fuzz = true
 async-trait = "0.1.92"
 betterlite-config = { path = "../../betterlite-config" }
 betterlite-http = { path = "../../betterlite-http" }
+betterlite-models = { path = "../../betterlite-models" }
 betterlite-prompts = { path = ".." }
 chrono = "0.4.45"
 indexmap = "2.14.2"

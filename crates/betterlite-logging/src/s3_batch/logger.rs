@@ -1,8 +1,10 @@
+use crate::aws_credentials::AwsCredentials;
+use crate::s3_audit::{append_audit_element, audit_record};
 use crate::s3_batch::Element;
 use crate::s3_batch::flush::{
     FlushContext, FlushError, FlushSettings, MonotonicClock, UploadOperation, send_batch,
 };
-use crate::s3_batch::logger::setup::{schedule, transport, unsupported_flow};
+use crate::s3_batch::logger::setup::{schedule, transport};
 use crate::s3_batch::queue::{BatchQueue, QueueState};
 use crate::s3_batch::upload_bounded::{BoundsError, UPLOAD_WAIT, UploadLimiter};
 use crate::s3_transport::error::S3TransportError;
@@ -10,6 +12,8 @@ use crate::s3_transport::signing::Clock;
 use crate::s3_transport::transport::{S3HttpClient, S3Transport, ThrottleSink, UploadOutcome};
 use crate::s3_v2::{Feature, PartitionGranularityCache, S3Parameters};
 use betterlite_config::loader::EnvironmentLookup;
+use chrono::{DateTime, Utc};
+use serde::Serialize;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,6 +29,7 @@ pub struct S3BatchDeps {
     pub clock: Arc<dyn Clock>,
     pub monotonic: Arc<dyn MonotonicClock>,
     pub environment: Arc<dyn EnvironmentLookup + Send + Sync>,
+    pub aws: Arc<dyn AwsCredentials>,
     pub throttle_observer: Option<Arc<dyn ThrottleSink>>,
     pub cold_storage_logger: Option<String>,
     pub tasks: Option<TaskTracker>,
@@ -36,14 +41,6 @@ pub enum InitError {
     Endpoint(#[from] S3TransportError),
     #[error(transparent)]
     Limiter(#[from] BoundsError),
-    #[error(
-        "the S3 logger credential setting '{setting}' needs an AWS profile, role or web-identity flow; set s3_aws_access_key_id and s3_aws_secret_access_key instead"
-    )]
-    CredentialFlow { setting: &'static str },
-    #[error(
-        "the S3 logger has no AWS credentials; set s3_aws_access_key_id and s3_aws_secret_access_key or AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"
-    )]
-    MissingCredentials,
 }
 pub struct S3BatchLogger {
     pub parameters: S3Parameters<()>,
@@ -82,9 +79,6 @@ impl UploadOperation for TransportUpload<'_> {
 }
 impl S3BatchLogger {
     pub fn new(parameters: S3Parameters<()>, deps: S3BatchDeps) -> Result<Arc<Self>, InitError> {
-        if let Some(setting) = unsupported_flow(&parameters.connection.credentials) {
-            return Err(InitError::CredentialFlow { setting });
-        }
         let (transport, uploads) = transport(&parameters, &deps)?;
         let (batch_size, flush_interval) = schedule(deps.environment.as_ref());
         let settings = FlushSettings {
@@ -144,6 +138,19 @@ impl S3BatchLogger {
                 );
                 Err(error)
             }
+        }
+    }
+    // an audit record shares the model-event queue, and the one that fills a batch flushes it at once
+    pub async fn log_audit_event<Audit>(&self, audit_log: &Audit, now: DateTime<Utc>)
+    where
+        Audit: Serialize + Sync,
+    {
+        let outcome = match audit_record(self, audit_log, now) {
+            Ok(element) => append_audit_element(self, element).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = outcome {
+            tracing::error!("S3 audit log error: {error}");
         }
     }
     async fn upload_bounded(&self, element: &Element) -> UploadOutcome {

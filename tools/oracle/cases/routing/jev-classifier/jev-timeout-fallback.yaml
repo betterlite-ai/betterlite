@@ -1,0 +1,21 @@
+kind: probe
+name: jev-classifier-timeout-fallback
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      jev_classifier:
+        prompt: api
+        api_key: sk-config
+        api_base: https://typesafe.test
+        tiers: {cheap: [probe-cheap], deep: [probe-deep]}
+        tier_definitions:
+          - {name: cheap, description: small tasks}
+          - {name: deep, description: hard tasks}
+        fallback_tier: cheap
+        steps:
+          - {}
+          - {}
+        replies:
+          - {timeout: true}
+          - body: '{"answers":{"tier":{"type":"choice","choice":"deep","confidence":0.8,"probabilities":{"cheap":0.2,"deep":0.8}}},"model":"jev-preview"}'

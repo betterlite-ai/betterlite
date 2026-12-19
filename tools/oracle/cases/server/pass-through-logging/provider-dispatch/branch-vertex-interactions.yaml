@@ -1,0 +1,9 @@
+kind: helper
+name: provider-dispatch-branch-vertex-interactions
+call:
+  b3606:
+    url_route: "https://us-central1-aiplatform.googleapis.com/v1/projects/proj/locations/us-central1/interactions"
+    custom_llm_provider: null
+    response_body: null
+env: {}
+compare: {ignore: []}

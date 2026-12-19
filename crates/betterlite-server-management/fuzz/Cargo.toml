@@ -1,0 +1,277 @@
+[package]
+name = "betterlite-server-management-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata]
+cargo-fuzz = true
+[dependencies]
+betterlite-config = { path = "../../betterlite-config" }
+betterlite-models = { path = "../../betterlite-models" }
+betterlite-server-management = { path = "..", features = ["testing"] }
+libfuzzer-sys = "0.4.9"
+serde_json = "1.0.154"
+
+[[bin]]
+name = "allowed_ip_request"
+path = "fuzz_targets/allowed_ip_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "access_group_budget"
+path = "fuzz_targets/access_group_budget.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bucket_config_yaml"
+path = "fuzz_targets/bucket_config_yaml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_override"
+path = "fuzz_targets/config_override.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "first_chunk_error"
+path = "fuzz_targets/first_chunk_error.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jwt_mapping_api"
+path = "fuzz_targets/jwt_mapping_api.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "key_policy_json_column"
+path = "fuzz_targets/key_policy_json_column.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "list_query"
+path = "fuzz_targets/list_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "login_return"
+path = "fuzz_targets/login_return.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_rotation_blob"
+path = "fuzz_targets/mcp_rotation_blob.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_tool_grants"
+path = "fuzz_targets/mcp_tool_grants.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "member_request_contracts"
+path = "fuzz_targets/member_request_contracts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "microsoft_graph"
+path = "fuzz_targets/microsoft_graph.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "model_deprecation"
+path = "fuzz_targets/model_deprecation.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "model_prompt_preview"
+path = "fuzz_targets/model_prompt_preview.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oauth_callback_query"
+path = "fuzz_targets/oauth_callback_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "object_permissions"
+path = "fuzz_targets/object_permissions.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "onboarding_claim"
+path = "fuzz_targets/onboarding_claim.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "proxy_request_contracts"
+path = "fuzz_targets/proxy_request_contracts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scim_resource"
+path = "fuzz_targets/scim_resource.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sso_login_query"
+path = "fuzz_targets/sso_login_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sso_return_target"
+path = "fuzz_targets/sso_return_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stored_sso_settings"
+path = "fuzz_targets/stored_sso_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stored_ui_settings"
+path = "fuzz_targets/stored_ui_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tag_query"
+path = "fuzz_targets/tag_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tag_request"
+path = "fuzz_targets/tag_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "team_admin_object"
+path = "fuzz_targets/team_admin_object.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "team_request_contracts"
+path = "fuzz_targets/team_request_contracts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ui_theme_input"
+path = "fuzz_targets/ui_theme_input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ui_settings_patch"
+path = "fuzz_targets/ui_settings_patch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ui_sessions"
+path = "fuzz_targets/ui_sessions.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "user_activity_query"
+path = "fuzz_targets/user_activity_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "user_contracts"
+path = "fuzz_targets/user_contracts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "user_banner_input"
+path = "fuzz_targets/user_banner_input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "user_list_query"
+path = "fuzz_targets/user_list_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "login_routes"
+path = "fuzz_targets/login_routes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cli_login_input"
+path = "fuzz_targets/cli_login_input.rs"
+test = false
+doc = false
+bench = false

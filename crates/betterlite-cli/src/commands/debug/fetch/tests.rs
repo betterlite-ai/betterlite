@@ -247,7 +247,7 @@ fn fetch_cuts_the_status_body_after_500_characters(
 }
 
 #[test]
-fn fetch_drops_bytes_that_are_not_text_from_the_status_body() {
+fn fetch_replaces_bytes_that_are_not_text_in_the_status_body() {
     let mut answer = Answer::text(500, "");
     answer.body = vec![b'o', 0xff, b'k'];
     let server = TestServer::start(vec![answer]);
@@ -258,7 +258,7 @@ fn fetch_drops_bytes_that_are_not_text_from_the_status_body() {
         .unwrap_err();
 
     server.finish();
-    assert!(matches!(&error, DebugError::Status { body, .. } if body == "ok"));
+    assert!(matches!(&error, DebugError::Status { body, .. } if body == "o\u{FFFD}k"));
 }
 
 #[rstest]

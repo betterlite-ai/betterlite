@@ -1,6 +1,6 @@
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::management_envelopes::{
+use betterlite_server_management::management_envelopes::{
     FacetListResponse, ListLinks, ListMeta, ListResponse, PageLinks, PageMeta, ProblemDetail,
     ProblemDocument, ResourceResponse,
 };

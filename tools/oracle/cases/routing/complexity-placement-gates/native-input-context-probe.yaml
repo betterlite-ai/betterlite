@@ -1,0 +1,38 @@
+kind: probe
+name: native-input-context-probe
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [0]
+    operation:
+      complexity_placement_gates:
+        gate: health
+        modality_routing: false
+        modality_pin_override: false
+        plugins: false
+        plan_mode_min_tier: null
+        tiers:
+          SIMPLE: [native, other]
+        default_model: null
+        deployments:
+          - {group: native, model: null, supports_vision: null}
+          - {group: other, model: null, supports_vision: null}
+        vision: {}
+        resolved: []
+        native_input: draw me a chart
+        request_kwargs: {}
+        fit: {facts: {}, needed: null}
+        response:
+          model: native
+          routing_decision:
+            router_model_name: probe
+            router_type: complexity
+            routed_model: native
+            cause: heuristic_scorer
+            conversation_continuing: true
+            tier: SIMPLE
+          session_affinity_ttl_seconds: null
+        answers:
+          native: no_healthy
+          other: live
+compare:
+  ignore: []

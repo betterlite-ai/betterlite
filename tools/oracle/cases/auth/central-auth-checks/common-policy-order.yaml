@@ -1,0 +1,50 @@
+# A master-key LLM request runs the centralized checks in their pinned order: the exemption gates,
+# then the common policy checks, the team-model budget and the reservation handoff, and only then
+# does the request reach the provider. central_auth_checks::tests::common_policy_order proves the
+# call order and inputs, and betterlite-server's
+# auth::central_auth_checks::tests::stage_is_registered proves the installed stage runs them once.
+name: central-auth-checks-common-policy-order
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: policy-order-model
+      litellm_params:
+        model: openai/policy-order-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-central-policy-order
+  body:
+    model: policy-order-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-central-policy-order}
+    body:
+      id: chatcmpl-central-policy-order
+      object: chat.completion
+      created: 1700000030
+      model: gpt-central-policy-order-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

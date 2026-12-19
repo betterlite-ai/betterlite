@@ -6,11 +6,13 @@ mod dispatch;
 mod errors;
 mod handlers;
 mod helpers;
+mod logged_result;
 mod message_logging;
 mod pass_through;
 mod privacy;
 mod proxy_logger;
 mod redaction;
+mod request_slot;
 mod response_shapes;
 mod support;
 

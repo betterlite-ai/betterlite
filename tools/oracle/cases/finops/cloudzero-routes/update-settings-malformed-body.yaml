@@ -1,0 +1,14 @@
+kind: helper
+name: cloudzero-update-settings-malformed-body
+call:
+  b3076:
+    scenarios:
+      - route: update_settings
+        role: proxy_admin
+        connected: true
+        body_text: "{"
+env: {}
+compare:
+  ignore:
+    - pointer: /value/calls/0/body/detail
+      why: both answer json_invalid, but pydantic adds the parser position as a second loc entry and a ctx object, while betterlite answers at body with serde_json's message

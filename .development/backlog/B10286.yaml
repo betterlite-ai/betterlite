@@ -1,0 +1,13 @@
+id: B10286
+milestone: M8 platform
+title: Owned guardrail rows and the database object rows the object sync reads
+status: done
+depends_on: [B3682, B3683, B3241, B3243, B8384, B1606, B4059, B4776, B8381]
+file: tasks/B10286-database-object-rows.yaml
+covers: []
+parent: B8613
+split_from: B8613
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4079

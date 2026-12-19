@@ -1,0 +1,15 @@
+kind: probe
+name: adaptive-persistence-queue-full-coalesces-existing
+probes:
+  - clock: {unix_millis: 1000000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      adaptive_persistence:
+        router_name: probe
+        available_models: [fast, smart]
+        steps:
+          - {kind: add_state_bulk, prefix: m, count: 1024, request_type: general, delta_alpha: "1.0", delta_beta: "0.0"}
+          - {kind: add_state, request_type: general, model_name: m0, delta_alpha: "1.0", delta_beta: "0.0"}
+          - kind: flush_state
+          - kind: dump
+compare: {ignore: []}

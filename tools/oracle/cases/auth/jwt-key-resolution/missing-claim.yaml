@@ -1,0 +1,18 @@
+kind: helper
+name: auth-jwt-key-resolution-missing-claim
+call:
+  jwt_key_resolution:
+    fields:
+      virtual_key_claim_field: role
+      virtual_key_mapping_cache_ttl: 1.5
+      unregistered_jwt_client_behavior: reject
+    claims: {_litellm_jwt_issuer: "https://idp.example"}
+calls:
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: fallback_team_mapping
+      claims: {_litellm_jwt_issuer: "https://idp.example"}
+env: {}
+compare: {ignore: []}

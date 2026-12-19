@@ -1,7 +1,7 @@
 id: B767
 milestone: M4 keys, spend and management
 title: JWT key mapping management routes
-status: todo
+status: done
 depends_on: [B001, B003, B052, B726, B732, B738, B860, B878, B2314]
 file: tasks/B767-jwt-mapping-api.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/_types.py"
 parent: B053
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3770

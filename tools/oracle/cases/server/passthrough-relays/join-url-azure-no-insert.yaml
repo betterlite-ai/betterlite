@@ -1,0 +1,11 @@
+kind: helper
+name: passthrough-relays-join-url-azure-no-insert
+call:
+  b3628:
+    function: join_url
+    base: "https://api.openai.com/"
+    path: /models
+    provider: azure
+env: {}
+compare:
+  ignore: []

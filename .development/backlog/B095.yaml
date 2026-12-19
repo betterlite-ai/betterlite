@@ -1,7 +1,7 @@
 id: B095
 milestone: M5 api families
 title: Skills API
-status: todo
+status: done
 depends_on: [B732, B858, B1134, B1502, B1504, B1506, B3394, B3395]
 file: tasks/B095-skills-hook-wiring.yaml
 covers:
@@ -10,7 +10,7 @@ covers:
   - "litellm/proxy/hooks/litellm_skills/main.py"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3571

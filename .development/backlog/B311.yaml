@@ -1,7 +1,7 @@
 id: B311
 milestone: M2 routing
 title: Fallback before generated chat output commits
-status: todo
+status: done
 depends_on: [B310, B005, B301]
 file: tasks/B311-chat-stream-fallback.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/router_utils/add_retry_fallback_headers.py"
 parent: B016
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3547

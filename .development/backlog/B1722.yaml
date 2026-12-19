@@ -1,7 +1,7 @@
 id: B1722
 milestone: M4 keys, spend and management
 title: Expose exception charts, spend resets and end-user diagnostics
-status: todo
+status: done
 depends_on: [B003, B052, B198, B204, B700, B710, B722, B724, B726, B732, B860]
 file: tasks/B1722-spend-diagnostics.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/_types.py"
 parent: B069
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3776

@@ -61,6 +61,7 @@ Ok(
             default_max_tokens: 4096,
         },
         environment_variables: {},
+        document: LoadedDocument,
         sections: Sections,
     },
 )

@@ -1,0 +1,5 @@
+general_settings:
+  disable_spend_updates: true
+litellm_settings:
+  store_prompts_in_spend_logs: false
+  disable_end_user_cost_tracking: true

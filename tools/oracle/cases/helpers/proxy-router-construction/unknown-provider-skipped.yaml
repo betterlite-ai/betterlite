@@ -1,0 +1,8 @@
+kind: helper
+name: proxy-router-construction-unknown-provider-skipped
+call:
+  b10259:
+    model_list:
+      - {"model_name": "mystery", "litellm_params": {"model": "no-such-provider/mystery"}, "model_info": {"id": "b10259-unknown-id"}}
+compare: {ignore: []}
+env: {}

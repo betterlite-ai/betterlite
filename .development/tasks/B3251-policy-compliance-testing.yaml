@@ -6,10 +6,10 @@ description: >-
   guardrail failures. It never fails because a guardrail failed. When the body has an `agent_id`, the route also sends each input to that model as a chat request, and runs the
   model's answer through a "response rejection" guardrail, so the UI can show which answers were refusals. B3240 and B3241 give the policy registry and `resolve_policy_guardrails`,
   B3682 gives the live guardrail registry, B5471 gives `GuardrailContract` and `GuardrailApiInputs`, B3803 gives `CustomCodeGuardrail` (crates/betterlite-guardrails/src/custom_code.rs) and `RESPONSE_REJECTION_GUARDRAIL_CODE`,
-  B3668 gives `process_output_response` (crates/betterlite-server/src/guardrails/chat_guardrail_translation/rewrites.rs), the completed-response guardrail pass. Use their exact names as they exist when you start, and re-implement none of them. LiteLLM's `get_policy_registry()` global and
+  B3668 gives `process_output_response` (crates/betterlite-server-guardrails/src/guardrails/chat_guardrail_translation/rewrites.rs), the completed-response guardrail pass. Use their exact names as they exist when you start, and re-implement none of them. LiteLLM's `get_policy_registry()` global and
   the fresh `GuardrailRegistry()` it builds per call become handles passed in through constructors, with no module-level state.
 
-  Put it in crates/betterlite-server/src/policy_compliance_routes.rs and policy_compliance_routes/ with these files. `request.rs` holds `TestPoliciesRequest` and its decoder
+  Put it in crates/betterlite-server-ops/src/policy_compliance_routes.rs and policy_compliance_routes/ with these files. `request.rs` holds `TestPoliciesRequest` and its decoder
   `decode_test_request(bytes: &[u8]) -> Result<TestPoliciesRequest, ComplianceRequestError>`. Fields: `policy_names` (optional list of strings), `guardrail_names` (optional list of strings),
   `inputs_list` (list of `GuardrailApiInputs`, default empty), `request_data` (JSON object, default empty), `input_type` (`request` or `response`, default `request`) and `agent_id` (optional
   string). Any other body field is ignored. A wrong type, or an `input_type` other than the two values, is the shared 422 response. Each input is decoded as `GuardrailApiInputs`, which ignores
@@ -38,7 +38,7 @@ description: >-
   request as LiteLLM does with `_request_with_json_body`. The answer is stored as `agent_response`: the chat response as JSON with fields the provider never set left out
   (`model_dump(exclude_unset=True)`). A failure of the chat call is not caught here and fails the whole route (see error mapping).
 
-  Then run the answer through the response-rejection guardrail. Build B3803's custom-code guardrail from B3803's `RESPONSE_REJECTION_GUARDRAIL_CODE` with the guardrail name
+  Then run the answer through the response-rejection guardrail. Build B3803's custom-code guardrail, over an `Arc<dyn ModuleHost>` the route state takes (a fake in tests), from B3803's `RESPONSE_REJECTION_GUARDRAIL_CODE` with the guardrail name
   `response_rejection`. Build it once per request, on the first input that needs it, and reuse it. Read the answer back into B3668's typed completed-response record and call B3668's
   `process_output_response` with that guardrail and the principal. Any failure of the read-back or the pass is caught: take the failure's HTTP detail when it is an object with an `error`
   key and use that string, else use the detail's text when there is one, else the failure's own text, and push `GuardrailErrorEntry { guardrail_name: "response_rejection", message }` after the
@@ -61,13 +61,13 @@ description: >-
 
 scope:
   paths:
-    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server-ops/Cargo.toml
     - Cargo.lock
-    - crates/betterlite-server/src/policy_compliance_routes.rs
-    - crates/betterlite-server/src/policy_compliance_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/compliance_request.rs
-    - crates/betterlite-server/fuzz/corpus/compliance_request/**
+    - crates/betterlite-server-ops/src/policy_compliance_routes.rs
+    - crates/betterlite-server-ops/src/policy_compliance_routes/**
+    - crates/betterlite-server-ops/fuzz/Cargo.toml
+    - crates/betterlite-server-ops/fuzz/fuzz_targets/compliance_request.rs
+    - crates/betterlite-server-ops/fuzz/corpus/compliance_request/**
     - tools/oracle/helpers/b3251.py
     - tools/oracle/helpers/b3251/**
     - tools/oracle/src/helpers/server/b3251.rs
@@ -137,16 +137,16 @@ checks:
   commands:
     - id: apply-tests
       why: the guardrail name set, the skip rules, the error capture or the input chaining of apply_policies is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^policy_compliance_routes::.*tests::apply_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^policy_compliance_routes::.*tests::apply_/)'
     - id: agent-tests
       why: the chat body, the agent_response shape or the response_rejection step is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^policy_compliance_routes::.*tests::agent_/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^policy_compliance_routes::.*tests::agent_/)'
     - id: route-tests
       why: the route, its status mapping, its result order or the body decoder is missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^policy_compliance_routes::.*tests::(route_|decode_)/) - test(replays_the_compliance_request_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^policy_compliance_routes::.*tests::(route_|decode_)/) - test(replays_the_compliance_request_corpus)'
     - id: request-corpus
       why: the request decoder has no committed malformed-input regressions or no replay test
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/compliance_request)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_compliance_request_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-ops/fuzz/corpus/compliance_request)" && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(replays_the_compliance_request_corpus)'
 oracle_cases: []
 
 deviations:
@@ -169,11 +169,12 @@ out_of_scope:
   - "B3240 owns resolve_policy_guardrails. B3241 owns the policy and attachment registries. B3682 owns the guardrail registry and get_initialized_guardrail_callback. B5471 owns GuardrailContract, GuardrailApiInputs and GuardrailFailure."
   - "B3803 owns CustomCodeGuardrail, its block and result handling and the response-rejection program. B3668 owns process_output_response for completed chat responses."
   - "B865 owns the management completion wrapper. B2400 owns handle_exception_on_proxy. B004 owns the chat completion path and its request type."
-  - "The production AgentChat implementation and the production ComplianceGuardrails implementation that reach the chat handler and each guardrail class: B8666 implements ComplianceGuardrails and B8790 implements AgentChat. This task writes the traits and fakes."
+  - "The production AgentChat implementation and the production ComplianceGuardrails implementation that reach the chat handler and each guardrail class: B8790 implements AgentChat. This task writes the traits and fakes, and also implements ComplianceGuardrails over B8666's GuardrailClasses: NotFound when by_name finds nothing, NoApplyGuardrail when the class does not override apply_guardrail (even though such an apply_guardrail returns the inputs unchanged), otherwise Done with the result of apply_guardrail."
   - "The mount of this route into the app and the list of route modules: B8790."
   - "The imports of sse_keepalive and CustomGuardrail's other paths in endpoints.py: used only by other routes in the file."
 
 pitfalls:
+  - "Pass B10218's `&*state.proxy_diagnostics.notices` as handle_exception_on_proxy's diagnostics and set a Failure's location with Location::caller() where it builds one; never write another ProxyDiagnostics impl."
   - "A failing guardrail never fails the request: its text goes in `guardrail_errors` and the next guardrail still runs on the inputs from before the failure, so one bad guardrail cannot hide the rest."
   - "Names run in sorted string order, not in policy order, and a name that comes from both `guardrail_names` and a policy runs once."
   - "Policy names resolve with no match context, so a policy whose `condition.model` would not match still adds its guardrails."

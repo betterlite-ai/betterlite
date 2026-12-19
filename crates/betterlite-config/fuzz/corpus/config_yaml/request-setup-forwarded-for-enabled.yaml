@@ -1,0 +1,4 @@
+general_settings:
+  use_x_forwarded_for: true
+litellm_settings:
+  drop_params: false

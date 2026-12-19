@@ -1,0 +1,22 @@
+kind: helper
+name: batch-cost-finalize-corpus-completed
+call:
+  batch_cost_finalize:
+    batch:
+      status: completed
+      output_file_id: file-out
+      request_counts: {total: 1, completed: 1}
+    provider: openai
+    model_name: gpt-4o
+    model_info:
+      input_cost_per_token: 1.0
+      input_cost_per_token_batches: 0.5
+      output_cost_per_token: 0.5
+      output_cost_per_token_batches: 0.25
+    disable_output_transformation: false
+    files:
+      - file_id: file-out
+        content: |
+          {"custom_id":"corpus-1","response":{"status_code":200,"body":{"model":"gpt-4o","usage":{"prompt_tokens":2,"completion_tokens":2,"total_tokens":4}}}}
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,21 @@
+task: B8352
+deviations:
+- what: '`arerank` does not put anything under `input`.'
+  why: LiteLLM sets `kwargs["input"] = input`, Python's builtin `input` function; it cannot cross into Rust and no provider call reads it.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4915
+- what: Each call type reaches its provider function through an injected executor registered under the call type's name, and no litellm.<call> module function is looked up.
+  why: Rust has no module state, and the rules wire dependencies through constructors. B8355 passes the executors.
+  link: ''
+- what: An executor answer that is not JSON (bytes, a stream or a passthrough reply) is refused with an error naming the call type.
+  why: The fallback executors hand back AsyncAnswer and SyncAnswer, which carry JSON only, so a speech response's audio bytes cannot cross them; LiteLLM returns the provider's object as it is. B10154's GenericOutcome keeps the byte and stream forms for the Python boundary.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4890-L4895
+- what: abatch_completion answers an error for a messages value that is neither a list of messages nor a list of message lists; LiteLLM falls through both branches and returns None.
+  why: docs/compatibility.md says a value of the wrong type is an error that names the field, and the None that a caller would then index is a bug no working setup can rely on.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4227-L4247
+- what: An error crossing a public call's boundary is B10154's GenericError, which keeps the class, message and deployment ids but not RouterError's num_retries, timeout and kind. The retry skip id is rebuilt from the request's model_info.id, and failed_deployment_id holds the single id RouterError kept.
+  why: The public surface is typed, and B10154's failure type is what the injected executors and the fallback executors share; LiteLLM re-raises the provider exception object with all of its attributes. B6020's RouterError has one deployment id field, so when an executor's failed id and the request's retry skip id both exist, only the stamped id survives the crossing.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5953
+kept_bugs:
+- what: The blocking text_completion sends the request's model group to the provider, not the deployment's model, because kwargs["model"] is splatted after the deployment's params.
+  why: A working setup may depend on the group name reaching the provider exactly as LiteLLM sends it; betterlite copies the call shape, and blocking_text_completion_keeps_the_request_model_over_the_deployment_model pins it.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5003

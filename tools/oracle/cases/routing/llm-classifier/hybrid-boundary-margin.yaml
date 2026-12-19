@@ -1,0 +1,21 @@
+kind: probe
+name: hybrid-boundary-margin
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      llm_classifier:
+        kind: hybrid
+        margin: "0.1"
+        code_weight: "0.7"
+        prompt: "api"
+        replies:
+          - {tier: MEDIUM}
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      llm_classifier:
+        kind: hybrid
+        margin: "0.1"
+        simple_weight: "1.0"
+        prompt: "hello"

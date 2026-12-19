@@ -1,0 +1,1 @@
+{"kind": "helper", "name": "mcp-tool-grants-tool-granted-none-allows-all", "call": {"b4672": {"function": "tool", "name": "read", "allowed": null}}, "env": {}, "compare": {"ignore": []}}

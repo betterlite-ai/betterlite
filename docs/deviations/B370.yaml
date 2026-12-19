@@ -1,0 +1,9 @@
+task: B370
+deviations:
+  - what: The combined input, output and total token counts are i64 sums; a sum that leaves the signed 64-bit range fails the fallback stream with a typed usage overflow, where LiteLLM adds unbounded Python integers and reports the larger count.
+    why: betterlite models ResponseAPIUsage counts as i64 everywhere, so two well-formed i64 counts can still overflow when Router._combine_responses_fallback_usage adds them. The failed stream already reported both halves, so the fallback item is refused rather than billed with a wrapped count; usage_sum_boundaries pins the per-field boundary and usage_overflow_is_typed pins the typed error through the production service.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3130-L3169
+  - what: The failed stream's partial usage is only what its chunks or its terminal event reported; when neither reported counts, no usage is merged into the fallback's terminal event, where LiteLLM's stream_chunk_builder estimates the missing prompt and completion counts with token_counter and Router._extract_partial_responses_usage returns those estimates under the Responses names.
+    why: B311 built the shared extractor on the counts a stream reports and recorded this difference while no request path ran it. B370 is that caller (responses_stream_fallback.rs partial_usage), so the difference is now reachable on the bridge path. The oracle probe's source iterator is native and carries no collected chat chunks, so its cases cannot show the estimate; B311's responses_usage_unrecoverable and partial_usage_rules pin the absent result.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3056-L3127
+kept_bugs: []

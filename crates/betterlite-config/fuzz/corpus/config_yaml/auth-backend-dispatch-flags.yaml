@@ -1,0 +1,6 @@
+general_settings:
+  enable_jwt_auth: true
+  enable_oauth2_auth: true
+  enable_oauth2_proxy_auth: true
+litellm_settings: {}
+model_list: []

@@ -11,11 +11,11 @@ use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_server::guardrails::responses_translation::output_rewrite::{
+use betterlite_server_guardrails::guardrails::responses_translation::output_rewrite::{
     OutputContext, apply_texts_to_output, process_output_response,
 };
-use betterlite_server::guardrails::responses_translation::request_rewrite::error::RequestRewriteError;
-use betterlite_server::guardrails::responses_translation::request_rewrite::{
+use betterlite_server_guardrails::guardrails::responses_translation::request_rewrite::error::RequestRewriteError;
+use betterlite_server_guardrails::guardrails::responses_translation::request_rewrite::{
     RequestContext, get_structured_messages, process_input_messages, scannable_instructions,
 };
 use serde::Deserialize;

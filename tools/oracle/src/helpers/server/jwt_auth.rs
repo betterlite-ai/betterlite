@@ -1,11 +1,13 @@
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 
+mod fixtures;
+
 pub(crate) struct Op;
 
 impl Helper for Op {
-    type Input = serde_json::Value;
+    type Input = fixtures::input::Input;
 
-    fn run(_input: &Self::Input) -> HelperResult {
-        Self::not_built("jwt_auth")
+    fn run(input: &Self::Input) -> HelperResult {
+        fixtures::answer::answer(input)
     }
 }

@@ -1,0 +1,66 @@
+kind: helper
+name: model-group-write-unreadable-unrelated-row
+call:
+  b824:
+    calls:
+      - function: update
+        access_group: alpha
+        model_names: null
+        model_ids: [d1]
+        database: true
+        deployments:
+          - model_id: d1
+            model_name: model-a
+            model_info:
+              access_groups: [alpha]
+          - model_id: d2
+            model_name: model-b
+            model_info: plain text
+        hide_from_first_read: [d2]
+        budget_rows: []
+        budgets: []
+        router_model_names: null
+        live_before: []
+        reload_still_desired: null
+        reload_live_after: null
+      - function: update
+        access_group: alpha
+        model_names: null
+        model_ids: [d1]
+        database: true
+        deployments:
+          - model_id: d2
+            model_name: model-b
+            model_info: plain text
+          - model_id: d1
+            model_name: model-a
+            model_info:
+              access_groups: [alpha]
+        hide_from_first_read: [d2]
+        budget_rows: []
+        budgets: []
+        router_model_names: null
+        live_before: []
+        reload_still_desired: null
+        reload_live_after: null
+      - function: create
+        access_group: alpha
+        model_names: null
+        model_ids: [d2]
+        database: true
+        deployments:
+          - model_id: d1
+            model_name: model-a
+            model_info: {}
+          - model_id: d2
+            model_name: model-b
+            model_info: plain text
+        hide_from_first_read: [d2]
+        budget_rows: []
+        budgets: []
+        router_model_names: null
+        live_before: []
+        reload_still_desired: null
+        reload_live_after: null
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,34 @@
+kind: helper
+name: admin-metadata-asymmetry
+call:
+  b791:
+    calls:
+      - endpoint: v1
+        caller: {user_id: admin, user_role: proxy_admin}
+        query: null
+        database: true
+        users:
+          - {user_id: admin, user_email: admin@example.com, user_role: proxy_admin, password: admin-pw, metadata: {department: ops, scim_enterprise: {primary: true}, scim_roles: [{value: admin}]}}
+        keys: []
+        teams: []
+        admin_rows: {teams: null, keys: null}
+        listed_teams: []
+        listed_failure: null
+        master_key_hash: null
+        disable_master_key_return: false
+      - endpoint: v1
+        caller: {user_id: admin, user_role: proxy_admin}
+        query: "user_id=admin"
+        database: true
+        users:
+          - {user_id: admin, user_email: admin@example.com, user_role: proxy_admin, password: admin-pw, metadata: {department: ops, scim_enterprise: {primary: true}, scim_roles: [{value: admin}]}}
+        keys: []
+        teams: []
+        admin_rows: null
+        listed_teams: []
+        listed_failure: null
+        master_key_hash: null
+        disable_master_key_return: false
+env: {}
+compare:
+  ignore: []

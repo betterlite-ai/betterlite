@@ -40,8 +40,6 @@ scope:
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/responses_input_tokens.rs
   - crates/betterlite-server/src/api/responses_input_tokens/**
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/routes/responses_input_tokens.rs
   - crates/betterlite-server/src/routes/responses_input_tokens/**
   - crates/betterlite-core/Cargo.toml

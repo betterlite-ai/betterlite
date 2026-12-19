@@ -1,0 +1,42 @@
+kind: helper
+name: duplicate-pair-and-missing-callback
+call:
+  b057:
+    calls:
+      # the same (callback_name, callback_type) pair is a 400 that names the callback, team and event
+      - operation: add
+        database: true
+        team_id: team-1
+        team: &team
+          team_id: team-1
+          organization_id: org-1
+          members_with_roles:
+            - {user_id: team-admin, role: admin}
+          metadata:
+            owner: ops
+            logging:
+              - {callback_name: langfuse, callback_type: success, callback_vars: {langfuse_host: "https://lf", langfuse_secret_key: sk-lf}}
+        caller: &team_admin {user_id: team-admin, user_role: internal_user, org_admin: false}
+        litellm_changed_by: null
+        callback: &duplicate {callback_name: langfuse, callback_type: success, callback_vars: {langfuse_host: "https://lf", langfuse_secret_key: sk-lf}}
+        refresh_fails: false
+      # the same callback on the other event is a second entry, not a duplicate
+      - operation: add
+        database: true
+        team_id: team-1
+        team: *team
+        caller: *team_admin
+        litellm_changed_by: null
+        callback: {callback_name: langfuse, callback_type: failure, callback_vars: {langfuse_host: "https://lf", langfuse_secret_key: sk-lf}}
+        refresh_fails: false
+      # deleting a name the team never registered is its own 404 and writes nothing
+      - operation: delete
+        database: true
+        team_id: team-1
+        team: *team
+        caller: *team_admin
+        litellm_changed_by: null
+        callback: {callback_name: langsmith, callback_type: success, callback_vars: {}}
+        refresh_fails: false
+env: {}
+compare: {ignore: []}

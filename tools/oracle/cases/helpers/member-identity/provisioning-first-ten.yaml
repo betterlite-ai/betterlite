@@ -1,0 +1,34 @@
+kind: helper
+name: member-identity-provisioning-first-ten
+call:
+  member_identity:
+    op: validate_member_user_id_provisioning
+    members:
+      - user_id: unknown-1
+        role: user
+      - user_id: unknown-2
+        role: user
+      - user_id: unknown-3
+        role: user
+      - user_id: unknown-4
+        role: user
+      - user_id: unknown-5
+        role: user
+      - user_id: unknown-6
+        role: user
+      - user_id: unknown-7
+        role: user
+      - user_id: unknown-8
+        role: user
+      - user_id: unknown-9
+        role: user
+      - user_id: unknown-10
+        role: user
+      - user_id: unknown-11
+        role: user
+      - user_id: unknown-12
+        role: user
+    existing_user_ids: []
+    user_role: internal_user
+env: {}
+compare: {ignore: []}

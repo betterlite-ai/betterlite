@@ -10,9 +10,9 @@ use betterlite_models::decisions::Json as Plain;
 use betterlite_openai::sagemaker_completion::error::SagemakerError;
 use rstest::rstest;
 
-use crate::aws_settings::sources::SourceError;
 use crate::credentials::error::CredentialError;
 use crate::signing::error::SigningError;
+use betterlite_http::aws_sources::SourceError;
 
 #[test]
 fn runtime_errors_preserve_sagemaker_errors_and_map_http_failures() {

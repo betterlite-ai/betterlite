@@ -1,0 +1,25 @@
+# Without an authorization header the stock proxy stops at authentication, before the
+# organization router's license dependency can change the answer.
+name: ui-organizations-missing-auth-stock
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: ui-organizations-missing-auth-stock}
+upstream: []
+request:
+  method: POST
+  path: /organization/new
+  headers:
+    content-type: application/json
+  body:
+    organization_alias: missing-auth
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: the authentication diagnostic text is not part of the error contract

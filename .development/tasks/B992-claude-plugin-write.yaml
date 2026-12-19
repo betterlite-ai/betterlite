@@ -65,8 +65,8 @@ description: >-
 
   Direct inputs come from B171 (Direct helper oracle and URL path encoding), B1087 (Api boundaries), B726 (Managed
   resources and transaction repositories), B858 (Typed managed-resource and analytics rows), B1140 (Claude plugin
-  and skill policy), B003 (HTTP server, health routes and master key auth), B756 (Authentication header selection
-  and mode dispatch), B1139 (Stateful HTTP oracle scenarios), B856 (Management oracle namespaces and Postgres test
+  and skill policy), B003 (HTTP server, health routes and master key auth;
+  the auth-missing and auth-invalid cases go through its master key stage), B1139 (Stateful HTTP oracle scenarios), B856 (Management oracle namespaces and Postgres test
   fixture). These are callable/type/config owners, not provider-family umbrellas; the external B500-B859 ids retain
   ownership on the provider and keys/data branches.
 
@@ -104,6 +104,11 @@ scope:
   - tools/oracle/helpers/b992/**
   - tools/oracle/src/helpers/server/b992.rs
   - tools/oracle/src/helpers/server/b992/**
+  - crates/betterlite-auth/src/inference_routes.rs
+  - crates/betterlite-auth/src/inference_routes/tests.rs
+  - crates/betterlite-server/src/auth/auth_route_patterns.rs
+  - crates/betterlite-server/src/auth/auth_route_patterns/tests.rs
+  - crates/betterlite-server/src/app/spend.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/claude_code_endpoints/claude_code_marketplace.py#L277-L388

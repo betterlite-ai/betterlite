@@ -1,0 +1,22 @@
+kind: helper
+name: mcp-oauth-identity-binding-enforce
+call:
+  b4659:
+    function: 'enforce'
+    binding: {mode: 'enforce', issuer: 'https://issuer.example', jwks_url: 'https://issuer.example/jwks', audiences: ['client-1'], principal_claim: 'email', caller_field: 'user_email', require_email_verified: true}
+    server_id: 'srv'
+    user_id: 'u1'
+    principal: null
+    upstream: null
+    caller: null
+    stored_proof: null
+    caller_email: 'a@b.c'
+    jwks: [{kty: 'RSA', kid: 'rsa-1', alg: 'RS256', use: 'sig', n: 'x2HII2OVbb-AEXpFif8GM_l_P9alE6kB3rG3eU3vWV8Lg8kkFld7TK3cCpHd4u0Cocf4xnRrWgj18qOO5egnj8cRA6rLI0YeaRC8KZBfSnz0n7lA5k6WPCxhtTi1EDK-V6rSUdEpEwdmua0xDREusfFd13KQPeHJEb9OTNaw-gxHl9T9s_LQ_DMuJgkT0bMPNINjmxpWjL__p_X7LCT2QeGiOP5egl5f-4mELAT--7-8DofHI1V5mQOYgJNe9yz-JTH-kiDxSuvpjfaQyRPcKgz6olOurAoykjC5XQG6AwkTlsVfMF1pas0zj5-CDgi6wcJHuesl-9UCWLhmjONKYQ', e: 'AQAB'}]
+    jwks_error: null
+    token_response: {id_token: 'eyJhbGciOiJSUzI1NiIsImtpZCI6InJzYS0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiY2xpZW50LTEiLCJzdWIiOiJ1c2VyLTEiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6OTk5OTk5OTk5OSwiZW1haWwiOiJhQGIuYyIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJub25jZSI6Im5vbmNlLTEifQ.qxzH8SeJGwTbHs2SaMMIXQVVqM74haVn7PmWnB6qdqvHUkeVYKfVnN54DtDMMBHGhqAToO7Gh2K7tz1rSr82Em86PAoqLkKtqHixZDG5eKkkZMQt9ZE1SKYfyOePTnSuViSxpQqYfFpT6hDUAdlos80aX1tt5T9X9Ywjh_JJLi9-QilTFZJs1vK9VFYXdQHcrdUcZVZJW6_HTZC7i02vH4IoDAo_bAnKqngx_Mphvx5d7iqRh_wPo38T2apio9qft6EimAFp1STnO7XUkW9_ukEnNS-KvSq8cc7vL_mCC3wDayfYkfDC7N7RgShEXbY_WpcJogLdYjnayidjJDpbrg'}
+    grant_type: 'authorization_code'
+    ownership: null
+    expected_nonce: 'nonce-1'
+    stored_credential: null
+env: {}
+compare: {ignore: []}

@@ -294,7 +294,7 @@ pub(super) fn base_lookup() -> SecretLookup {
     let azure_handle: Arc<dyn AzureOidcTokens> = azure;
     let clock_handle: Arc<dyn OidcClock> = clock;
     SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: http_handle,
         azure_tokens: azure_handle,
         clock: clock_handle,

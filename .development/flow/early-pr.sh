@@ -13,7 +13,7 @@ journal=${main}/.git/betterlite/${id}
 worktree=${worktrees}/${id}
 runs=${worktrees}/logs/ci-runs.tsv
 # \$endCursor is the variable gh --paginate fills from pageInfo
-query="query(\$endCursor:String){repository(owner:\"betterlite-ai\",name:\"betterlite\"){pullRequests(states:OPEN,first:100,after:\$endCursor){pageInfo{hasNextPage endCursor} nodes{headRef{target{... on Commit{oid checkSuites(last:5){nodes{status conclusion workflowRun{databaseId workflow{resourcePath}}}}}}}}}}}"
+query="query(\$endCursor:String){repository(owner:\"betterlite-ai\",name:\"betterlite\"){pullRequests(states:OPEN,first:100,after:\$endCursor){pageInfo{hasNextPage endCursor} nodes{headRef{target{... on Commit{oid checkSuites(last:5){nodes{status conclusion workflowRun{databaseId workflow{resourcePath}} checkRuns(first:10,filterBy:{conclusions:[FAILURE]}){nodes{name}}}}}}}}}}}"
 started=$(date +%s)
 reviewed=
 pushed=
@@ -65,7 +65,8 @@ while kill -0 "${flow}" 2> /dev/null; do
         polled=$(stat -c %Y "${runs}" 2> /dev/null) || polled=0
         if [[ $((now - polled)) -ge 20 ]]; then
           touch "${runs}"
-          gh api graphql --paginate -f query="${query}" -q '.data.repository.pullRequests.nodes[].headRef.target // empty | .oid + " " + (.checkSuites.nodes[] | select(.workflowRun.workflow.resourcePath // "" | endswith("/gate.yml")) | "\(.workflowRun.databaseId) \(.status | ascii_downcase) \(.conclusion // "" | ascii_downcase)")' > "${runs}.new" 2> /dev/null && mv -f "${runs}.new" "${runs}"
+          # a failed lint or task part ends the run for this wait, since mutants start beside them and run for hours more
+          gh api graphql --paginate -f query="${query}" -q '.data.repository.pullRequests.nodes[].headRef.target // empty | .oid + " " + (.checkSuites.nodes[] | select(.workflowRun.workflow.resourcePath // "" | endswith("/gate.yml")) | "\(.workflowRun.databaseId) " + (if any(.checkRuns.nodes[]; .name | startswith("checks / ")) then "completed failure" else "\(.status | ascii_downcase) \(.conclusion // "" | ascii_downcase)" end))' > "${runs}.new" 2> /dev/null && mv -f "${runs}.new" "${runs}"
         fi
       fi
     } 9> "${worktrees}/logs/locks/ci-runs.lock"

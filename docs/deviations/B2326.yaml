@@ -1,0 +1,6 @@
+task: B2326
+deviations:
+  - what: Invalid lookup messages omit the key hash, and invalid-prefix messages name betterlite.
+    why: Avoid exposing credential-derived identifiers and retain native product wording; the two named native tests prove these differences.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2136-L2176
+kept_bugs: []

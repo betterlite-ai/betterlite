@@ -1,0 +1,33 @@
+kind: helper
+name: ui-theme-upload-does-not-change-theme
+call:
+  b1662:
+    operation: upload
+    config:
+      litellm_settings:
+        ui_theme_config:
+          logo_url: https://old.example/logo.png
+    environment:
+      UI_LOGO_PATH: https://old.example/logo.png
+      LITELLM_FAVICON_URL: https://old.example/favicon.ico
+    store_model_in_db: true
+    role: proxy_admin
+    filename: brand.PNG
+    content_size: 9
+    content_byte: 5
+calls:
+  - b1662:
+      operation: upload
+      config:
+        litellm_settings:
+          ui_theme_config:
+            logo_url: https://old.example/logo.png
+      environment:
+        UI_LOGO_PATH: https://old.example/logo.png
+      store_model_in_db: true
+      role: proxy_admin_viewer
+      filename: brand.PNG
+      content_size: 9
+      content_byte: 5
+env: {}
+compare: {ignore: []}

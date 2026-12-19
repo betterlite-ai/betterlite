@@ -1,0 +1,12 @@
+task: B6021
+deviations:
+  - what: Call types are plugged in as executors held in a list given to the constructor, and no factory_function table of 130 names is built here.
+    why: Each call type belongs to its own family task, and a shared table would be edited by many tasks at once.
+    link: ''
+  - what: anthropic_messages and aanthropic_messages are one method, anthropic_messages.
+    why: LiteLLM builds both from the same async wrapper, so they behave alike.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1910-L1914
+  - what: The exception alert _ageneric_api_call_with_fallbacks sends on any error is not sent.
+    why: betterlite has no exception alert sink, and router_settings.alerting_config is refused at config load with an error naming the key, so a working setup cannot rely on the alert; the error itself is returned unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5294-L5302
+kept_bugs: []

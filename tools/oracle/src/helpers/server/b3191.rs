@@ -1,8 +1,10 @@
 mod tests;
 
-use betterlite_server::public_endpoints::agent_fields::catalog::{agent_fields, raw_agent_catalog};
-use betterlite_server::public_endpoints::agent_fields::error::AgentFieldsError;
-use betterlite_server::public_endpoints::agent_fields::types::AgentCreateInfo;
+use betterlite_server_ops::public_endpoints::agent_fields::catalog::{
+    agent_fields, raw_agent_catalog,
+};
+use betterlite_server_ops::public_endpoints::agent_fields::error::AgentFieldsError;
+use betterlite_server_ops::public_endpoints::agent_fields::types::AgentCreateInfo;
 use serde::Deserialize;
 
 use betterlite_oracle_helper_api::error::HelperError;

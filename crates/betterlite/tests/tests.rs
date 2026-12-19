@@ -1,17 +1,20 @@
 #![cfg(test)]
 use betterlite_server::server::test_support::port_in_line;
+use betterlite_test_ports::exited_process::exited_within;
+use rstest::rstest;
 use std::env;
 use std::mem::take;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tempfile::TempDir;
 use tokio::fs;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader, Lines};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, ChildStderr, Command};
-use tokio::time::{sleep, timeout};
-const STANDARD_CONFIG: &str = "general_settings:\n  master_key: test-master\n";
+use tokio::time::timeout;
+const STANDARD_CONFIG: &str =
+    "general_settings:\n  master_key: test-master\n  disable_budget_reservation: true\n";
 #[derive(serde::Deserialize)]
 struct LogEvent {
     timestamp: String,
@@ -96,6 +99,124 @@ async fn short_config_alias_starts_server() {
     let (server, _port) = start_server("-c", &config_path, &[]).await;
     drop(server);
 }
+
+#[rstest]
+#[case::version(&["--version"], 0_i32, "LiteLLM: Current Version =", None)]
+#[case::probe(&["--test"], 1_i32, "Making a test ChatCompletions request", Some("Invalid test value"))]
+#[case::login(&["xai-oauth", "login"], 1_i32, "", Some("the xAI OAuth login"))]
+#[case::validate(&["--validate_config"], 1_i32, "", Some("LiteLLM: config validation failed:"))]
+#[tokio::test]
+async fn diagnostics_run_before_server_config_loading(
+    #[case] arguments: &[&str],
+    #[case] status: i32,
+    #[case] output_text: &str,
+    #[case] error_text: Option<&str>,
+) {
+    let (_directory, path) = fixture("general_settings:\n  unsupported: true\n").await;
+    let output = Command::new("setpriv")
+        .args(["--pdeathsig", "KILL", "--"])
+        .arg(binary_path())
+        .arg("--config")
+        .arg(path)
+        .args(arguments)
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(output.status.code(), Some(status));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    if output_text.is_empty() {
+        assert!(stdout.is_empty(), "{stdout}");
+    } else {
+        assert!(stdout.contains(output_text), "{stdout}");
+    }
+    if let Some(message) = error_text {
+        assert!(stderr.contains(message), "{stderr}");
+    } else {
+        assert!(stderr.is_empty(), "{stderr}");
+    }
+    assert!(!stderr.contains("unsupported_key"), "{stderr}");
+}
+
+#[tokio::test]
+async fn server_reports_config_warnings_once() {
+    let (_directory, path) = fixture(STANDARD_CONFIG).await;
+    let (mut server, _port) =
+        start_server("--config", &path, &[("LITELLM_DROP_PARAMS", "invalid")]).await;
+    server.terminate().await;
+    let logs = server.finish().await;
+    let warnings = logs
+        .iter()
+        .filter(|line| line.contains("LITELLM_DROP_PARAMS is not a flag value"));
+    assert_eq!(warnings.count(), 1_usize);
+}
+
+#[tokio::test]
+async fn independent_config_file_path_overrides_the_cli_config() {
+    let (_directory, path) = fixture("model_list: []\n").await;
+    let (_worker, worker_path) = fixture(STANDARD_CONFIG).await;
+    let (server, _port) = start_server(
+        "--config",
+        &path,
+        &[("CONFIG_FILE_PATH", worker_path.to_str().unwrap())],
+    )
+    .await;
+    drop(server);
+}
+
+async fn answer_health_probe(listener: &TcpListener) {
+    let (mut probe, _peer) = listener.accept().await.unwrap();
+    let mut lines = BufReader::new(&mut probe).lines();
+    assert_eq!(
+        lines.next_line().await.unwrap().unwrap(),
+        "GET /health HTTP/1.1"
+    );
+    while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+    probe
+        .write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn health_probes_the_server_even_with_an_invalid_config() {
+    let (_directory, path) = fixture("general_settings: [").await;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let child = Command::new("setpriv")
+        .args(["--pdeathsig", "KILL", "--"])
+        .arg(binary_path())
+        .arg("--config")
+        .arg(path)
+        .args([
+            "--health",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+        ])
+        .env("NO_PROXY", "127.0.0.1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let output = timeout(Duration::from_secs(30), async {
+        answer_health_probe(&listener).await;
+        child.wait_with_output().await.unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("\"ok\": true")
+    );
+}
+
 #[tokio::test]
 async fn dropping_server_guard_kills_server() {
     let (_directory, config_path) = fixture(STANDARD_CONFIG).await;
@@ -106,33 +227,48 @@ async fn dropping_server_guard_kills_server() {
         .unwrap()
         .unwrap();
     assert_eq!(connection.try_read(&mut [0]).unwrap(), 0);
+    let pid = server.child.as_ref().unwrap().id().unwrap();
     drop(server);
-    wait_until_closed(port).await;
+    assert!(exited_within(pid, Duration::from_secs(60)).await);
 }
+#[rstest]
+#[case::cli_config(&["--config", "CONFIG_PATH", "--host", "127.0.0.1", "--port", "0"], false)]
+#[case::config_file_path(&["--host", "127.0.0.1", "--port", "0"], true)]
+#[case::collector(&["--config", "CONFIG_PATH", "collector", "--address", "COLLECTOR_ADDRESS"], false)]
 #[tokio::test]
-async fn malformed_config_does_not_log_master_key() {
+async fn malformed_config_does_not_log_master_key(
+    #[case] arguments: &[&str],
+    #[case] through_environment: bool,
+) {
     let secret = "config-secret-must-not-be-logged";
     let (_directory, config_path) = fixture(&format!(
         "general_settings:\n  master_key: {secret}\n  broken: [\n"
     ))
     .await;
-    let output = Command::new("setpriv")
+    let config = config_path.to_str().unwrap();
+    // the collector never gets here on a bad config, and a taken address fails it fast if it does
+    let taken = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = format!("tcp://{}", taken.local_addr().unwrap());
+    let filled = arguments.iter().map(|argument| match *argument {
+        "CONFIG_PATH" => config,
+        "COLLECTOR_ADDRESS" => address.as_str(),
+        other => other,
+    });
+    let mut command = Command::new("setpriv");
+    command
         .args(["--pdeathsig", "KILL", "--"])
         .arg(binary_path())
-        .args([
-            "--config",
-            config_path.to_str().unwrap(),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "0",
-        ])
-        .output()
+        .args(filled);
+    if through_environment {
+        command.env("CONFIG_FILE_PATH", config);
+    }
+    let output = timeout(Duration::from_secs(60), command.output())
         .await
+        .unwrap()
         .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(!stderr.contains(secret));
+    assert!(!stderr.contains(secret), "{stderr}");
 }
 #[tokio::test]
 async fn unsupported_config_logs_paths() {
@@ -183,8 +319,10 @@ async fn missing_environment_logs_variable_and_path() {
 }
 #[tokio::test]
 async fn reads_config_references_from_the_process_environment() {
-    let (_directory, config_path) =
-        fixture("general_settings:\n  master_key: os.environ/B004_MASTER\n").await;
+    let (_directory, config_path) = fixture(
+        "general_settings:\n  master_key: os.environ/B004_MASTER\n  disable_budget_reservation: true\n",
+    )
+    .await;
     let (server, port) = start_server(
         "--config",
         &config_path,
@@ -302,16 +440,6 @@ async fn send_sigterm(process_id: u32) {
         .await
         .unwrap();
     assert!(status.success());
-}
-async fn wait_until_closed(port: u16) {
-    let started = Instant::now();
-    while TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-        assert!(
-            started.elapsed() < Duration::from_secs(60),
-            "port {port} did not close"
-        );
-        sleep(Duration::from_millis(10)).await;
-    }
 }
 struct ServerGuard {
     child: Option<Child>,

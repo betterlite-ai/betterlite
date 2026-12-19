@@ -4,7 +4,11 @@ description: >-
   B107 is the last part of the A to L guardrail family. Its parts built every class (AIM, Akto, Alice,
   Aporia, Cato, Cisco AI Defense, CrowdStrike AIDR, DeepKeep, DynamoAI, EnkryptAI, the Generic Guardrail
   API, Gray Swan, Guardrails AI, HiddenLayer, Javelin, Lakera v1 and v2, Lasso), B8217 and B8521 turn a
-  configured guardrail into a class, and B8666 runs the held classes from ProxyLogging. Three things are
+  configured guardrail into a class, and B8666 runs the held classes from ProxyLogging, with Lakera v1
+  and v2 built by B10302 and Akto, CrowdStrike AIDR, DeepKeep, the Generic Guardrail API, Gray Swan and
+  HiddenLayer by B10303, AIM, Aporia, Cato, DynamoAI, EnkryptAI and Javelin by B10308, Lasso and
+  Guardrails AI by B10307, Cisco by B10306 and Alice by B10305. cisco-stream-block needs the chat stream to run the
+  guardrail stream wrapper: B8633 does that over B8632 and B10309's callback set. Three things are
   left: the two legacy callback names of initialize_callbacks_on_proxy that build an A to L class
   (lakera_prompt_injection and aporia_prompt_injection), a check that LiteLLM's Generic Guardrail API
   example config means what it says, and HTTP oracle cases through the booted proxy for the family,
@@ -13,26 +17,35 @@ description: >-
 
   Binding. A new module of betterlite-server, app::callbacks::third_party_legacy
   (crates/betterlite-server/src/app/callbacks/third_party_legacy.rs with third_party_legacy/ holding
-  lakera.rs, aporia.rs, error.rs and tests.rs), following B8850's prompt_injection module. The architect
-  installs the shared entries first, as for detect_prompt_injection: callback_settings accepts both names
-  in litellm_settings.callbacks only (B8741 still refuses them with ConfigError::Unsupported), the
-  callback logger resolver answers Ok(None) for them, and app::callbacks::hooks::configured calls this
-  module's lakera::build(state) or aporia::build(state) lazily at the first occurrence, keeps the Arc for
-  later occurrences and puts it at each list position. The skeleton declares the module with failing build
-  stubs. No shared name table, hooks.rs, app/callbacks.rs or parent module is in this task's scope.
+  lakera.rs, aporia.rs, error.rs and tests.rs), following B8850's prompt_injection module. B10414 installs
+  the shared entries: callback_settings accepts both names in litellm_settings.callbacks only, the callback
+  logger resolver answers Ok(None) for them, and hooks::configured walks litellm_settings.callbacks and then
+  the default_on items of the legacy guardrail plan, builds a name once per path and puts its Arc at each
+  position, and hands hook_for that path's args map. Its HookName::LakeraPromptInjection and
+  HookName::AporiaPromptInjection arms answer UnavailableAdapter. In
+  crates/betterlite-server/src/app/callbacks/hooks.rs replace them with `lakera::build(state, args)` and
+  `aporia::build(state)`, and touch nothing else in hooks.rs; a build error stops startup through the
+  RegistryError the arm returns, naming the callback. B10414's hooks/tests.rs expects UnavailableAdapter for
+  both names, so replace those expectations with hook_ tests in which configured() builds each callback, the
+  Lakera one once from a callback_settings map and once from a legacy item's callback_args. The skeleton
+  declares the module with failing build stubs. No shared name table, app/callbacks.rs or parent module is in
+  this task's scope.
 
 
-  lakera::build(state: &ServerState) reads config.sections.lakera_callback (below) and builds B3777's
-  LegacyLakeraModeration from moderation_check, category_thresholds, api_base and api_key (its
-  constructor applies LAKERA_API_KEY, LAKERA_API_BASE and the https://api.lakera.ai default), then
-  B9451's LegacyLakeraHooks with config.sections.legacy_guardrails (B3683) and add_function_to_prompt.
+  lakera::build(state: &ServerState, args: HookArgs<'_>) takes B10414's args map (a
+  `BTreeMap<String, GuardrailValue>`, None when the path has none), decodes it with the lakera_callback
+  section's decoder (below) and builds B10302's LegacyLakeraVendor (guardrail_dispatch::builtin_kinds::lakera,
+  the hook the held lakera_prompt_injection guardrail runs) from moderation_check, category_thresholds,
+  api_base and api_key, the server's environment and client, config.sections.legacy_guardrails (B3683) and
+  config.sections.lakera_callback's add_function_to_prompt; B3777's constructor under it applies
+  LAKERA_API_KEY, LAKERA_API_BASE and the https://api.lakera.ai default.
   The callback reports class_name lakeraAI_Moderation, guardrail_name from the params (none when absent),
   and HookOverrides with pre_call and moderation true and the rest false. LiteLLM's class is a
   CustomGuardrail without its own apply_guardrail, so implement B8390's GuardrailCallback as well as
-  ProxyCallback and let B8392 call the class hooks directly. Without an event_hook in the params both hooks
-  call B9451 with LakeraGate::Legacy; with one they ask B3665's should_run_guardrail for pre_call and
-  during_call and pass Checked(answer). Map ThirdPartyHookError's rejection to ProxyHookError::Http with
-  its status and detail and a plain failure to a 500.
+  ProxyCallback and let B8392 call the class hooks directly. pre_call and moderation forward to
+  LegacyLakeraVendor's VendorHook methods with the caller's key, as B10300's hooks take it. They pick LakeraGate::Legacy or Checked the way LiteLLM does; map
+  a failure through guardrail_dispatch::hook_errors::proxy_error (status and detail kept, a plain
+  failure a 500), so this module writes neither again.
 
 
   aporia::build(state) builds B3753's AporiaGuardrail the way LiteLLM's AporiaGuardrail() does: no
@@ -45,16 +58,18 @@ description: >-
 
 
   Config. A new section crates/betterlite-config/src/sections/lakera_callback.rs with lakera_callback/
-  reads its own view of the file: the map callback_settings.lakera_prompt_injection (top-level
-  callback_settings, the map LiteLLM passes as callback_specific_params) and
-  litellm_settings.add_function_to_prompt (bool, false when absent). From the map it takes
+  reads litellm_settings.add_function_to_prompt (bool, false when absent) from its own view of the file
+  and holds the one decoder of the Lakera args map. It never reads callback_settings: B10414's
+  hook_callback_args section is the one reader of callback_settings.lakera_prompt_injection (the top-level
+  map LiteLLM passes as callback_specific_params), already drops an entry that is not a mapping, and a
+  legacy item's callback_args reach the arm as the same map type. The decoder takes that map and reads
   moderation_check ("pre_call" or "in_parallel", default "in_parallel"), category_thresholds (an object
-  with optional jailbreak and prompt_injection numbers), api_base, api_key (secret, os.environ/
-  references resolved), guardrail_name, event_hook (one hook name) and default_on (false). Any other key
-  is ignored, because LiteLLM passes the map as keyword arguments and CustomLogger swallows unknown ones;
-  a map that is not an object is ignored as LiteLLM's isinstance check does. Absent map and empty map
-  both give the defaults. Its tests in lakera_callback/tests.rs load each key through ConfigLoader in a
-  test named loaded_lakera_callback_config.
+  with optional jailbreak and prompt_injection numbers), api_base, api_key (a secret; the loader has
+  resolved os.environ/ references before the map exists), guardrail_name, event_hook (one hook name) and
+  default_on (false). Any other key is ignored, because LiteLLM passes the map as keyword arguments and
+  CustomLogger swallows unknown ones. An absent map and an empty map both give the defaults. Its tests in
+  lakera_callback/tests.rs load add_function_to_prompt through ConfigLoader in a test named
+  loaded_lakera_callback_config, and decode every key, an unknown key and the absent and empty maps.
 
 
   Example config. LiteLLM ships litellm/proxy/guardrails/guardrail_hooks/generic_guardrail_api/
@@ -93,11 +108,15 @@ description: >-
   the model call), and no-auth (no key with master_key set fails before any vendor or model call).
   The chat handler on main serves POST /v1/chat/completions, /chat/completions,
   /engines/{model:path}/chat/completions and /openai/deployments/{model:path}/chat/completions; use the
-  unprefixed alias in generic-example-pass and the canonical path elsewhere.
+  unprefixed alias in generic-example-pass and the canonical path elsewhere. The pre_call guardrails reach
+  that handler in two steps: B8803 makes routes/chat.rs run B8801's shared pre-call step with B8802's
+  production ports, and B8805's PreCallHooks port runs B8393's PreCallHook over shared.proxy_logging (B8399).
 scope:
   paths:
     - crates/betterlite-server/src/app/callbacks/third_party_legacy.rs
     - crates/betterlite-server/src/app/callbacks/third_party_legacy/**
+    - crates/betterlite-server/src/app/callbacks/hooks.rs
+    - crates/betterlite-server/src/app/callbacks/hooks/tests.rs
     - crates/betterlite-config/src/sections/lakera_callback.rs
     - crates/betterlite-config/src/sections/lakera_callback/**
     - crates/betterlite-config/tests/generic_guardrail_example.rs
@@ -130,8 +149,10 @@ dod:
     proof: [binding-tests, section-tests, oracle]
   - text: aporia_prompt_injection builds Aporia from APORIO_API_KEY and APORIO_API_BASE and stops startup when either is missing.
     proof: [binding-tests]
-  - text: The lakera_callback section loads every key with LiteLLM's defaults and ignores unknown keys and a non-object map.
+  - text: The lakera_callback decoder reads every key of the args map with LiteLLM's defaults and ignores unknown keys, and the section loads add_function_to_prompt.
     proof: [section-tests]
+  - text: hooks::configured builds both legacy callbacks through their arms, the Lakera one from a callback_settings map and from a legacy item's callback_args.
+    proof: [binding-tests]
   - text: The shipped Generic Guardrail API example fails to load as LiteLLM fails to start, and the same entry loads under top-level guardrails with every value it sets.
     proof: [example-config]
   - text: Each A to L guardrail blocks, passes or rewrites a chat request through the booted proxy with LiteLLM's status, error fields, body and vendor request.
@@ -140,10 +161,12 @@ checks:
   optional: []
   commands:
     - id: binding-tests
-      why: a legacy callback is not built, has the wrong hook flags or maps a hook outcome to the wrong error
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::third_party_legacy::/)'
+      why: a legacy callback is not built, has the wrong hook flags, maps a hook outcome to the wrong error or never replaces its UnavailableAdapter arm
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::third_party_legacy::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::hooks::tests::/)'
     - id: section-tests
-      why: a lakera_callback key is not loaded or gets the wrong default
+      why: a Lakera args key is not decoded or gets the wrong default, or add_function_to_prompt is not loaded
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::lakera_callback::/)'
     - id: example-config
       why: the example config test is missing or the two forms load differently from LiteLLM
@@ -180,11 +203,11 @@ oracle_cases:
   - tools/oracle/cases/guardrails/third-party-a-l-http/no-auth.yaml
 deviations: []
 out_of_scope:
-  - "Every class, initializer argument and registry arm: B3750 to B3779, B8217, B8521 and B8522. Hook bodies: B9450 and B9451. Running held guardrails from ProxyLogging: B8666, assembled by B8399 and B8613."
+  - "Every class, initializer argument and registry arm: B3750 to B3779, B8217, B8521 and B8522. Hook bodies: B9450 and B9451. Running held guardrails from ProxyLogging: B8666, assembled by B8399 and B8613; the Lakera variants B10302, the apply-only vendor variants B10303, the other variants B10305 to B10308. The stream wrapper on the chat stream: B8633."
   - "Headroom and Compresr get no HTTP case here: B8666 runs no hook for the Compression variant, and B3546 owns those requests."
   - "Conduct gets no HTTP case: LiteLLM does not start with a Conduct guardrail unless a separate package is installed (B9451)."
   - "callback_utils.py: the other initialize_callbacks_on_proxy arms stay with B189 and B8850 (detect_prompt_injection); add_guardrail_to_applied_guardrails_header is B3680; the helpers B8850's out_of_scope lists keep their owners."
-  - "Starting lakera_prompt_injection or aporia_prompt_injection from litellm_settings.guardrails goes through B3683's RegistryStarter. It can't reach this module and drops callback_args, so the architect routes it."
+  - "Routing lakera_prompt_injection and aporia_prompt_injection from a default_on litellm_settings.guardrails item to this module's arms, with the plan's callback_args: B10414's hooks::configured. The booted-proxy cases for that legacy route: B10415."
 pitfalls:
   - "The Aporia variables are APORIO_API_KEY and APORIO_API_BASE, with an O; APORIA_ spellings are not read."
   - "Without moderation_check pre_call the legacy Lakera callback only runs in the during-call hook. That hook races the model call, so HTTP cases must set pre_call."

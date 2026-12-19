@@ -7,7 +7,7 @@ const CHAT_COMPLETION_CHUNK: &str = "chat.completion.chunk";
 
 // LiteLLM's MockResponseIterator: one chunk whose delta is the assembled message, with its finish_reason kept.
 #[must_use]
-pub(crate) fn reconstruct_chunk(response: &Object) -> Object {
+pub fn reconstruct_chunk(response: &Object) -> Object {
     let mut chunk = Object::new();
     for key in ["id", "created", "model"] {
         if let Some(value) = response.get(key) {
@@ -46,6 +46,11 @@ fn stream_choice(choice: &GuardrailValue) -> GuardrailValue {
     fields.insert("index".to_owned(), index);
     fields.insert("delta".to_owned(), delta);
     fields.insert("finish_reason".to_owned(), finish_reason);
+    if let Some(logprobs) =
+        mapping_value(choice, "logprobs").filter(|value| !matches!(value, GuardrailValue::Null))
+    {
+        fields.insert("logprobs".to_owned(), logprobs.clone());
+    }
     GuardrailValue::Object(fields)
 }
 

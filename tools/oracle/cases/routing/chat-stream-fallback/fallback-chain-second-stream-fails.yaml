@@ -1,0 +1,19 @@
+kind: probe
+name: chat-stream-fallback-fallback-chain-second-stream-fails
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      chat_stream_fallback:
+        model: gpt-4o
+        primary:
+          hidden: {model_id: dep-primary, additional_headers: {x-primary: "1"}}
+          headers: {x-reply: primary}
+          steps:
+            - {kind: chunk, role: assistant}
+            - {kind: failure, error: rate_limit, message: busy}
+        fallback:
+          hidden: {model_id: dep-fallback}
+          steps:
+            - {kind: chunk, content: first}
+            - {kind: failure, error: internal_server, message: fallback broke, generated_content: first}

@@ -1,0 +1,12 @@
+kind: helper
+name: mcp-tool-precheck-pinned
+call:
+  b8464: {"scenarios": [
+    {"server": {"server_id": "srv-1", "name": "srv", "pinned_tools": ["weather"]}, "tool_name": "weather"},
+    {"server": {"server_id": "srv-1", "name": "srv", "pinned_tools": ["weather"]}, "tool_name": "time"},
+    {"server": {"server_id": "srv-1", "name": "srv", "pinned_tools": []}, "tool_name": "time"},
+    {"server": {"server_id": "srv-1", "name": "srv"}, "tool_name": "time"}
+  ]}
+env: {}
+compare:
+  ignore: []

@@ -2,7 +2,7 @@ id: B072
 milestone: M4 keys, spend and management
 title: Rate limits, parallel request limits and dynamic limits
 status: todo
-depends_on: [B055, B804, B3031, B3046, B3055, B8399, B8610, B8803, B8804, B9250]
+depends_on: [B055, B804, B3031, B3046, B3055, B8399, B8610, B8803, B8804, B9250, B10346, B10353, B10352]
 file: tasks/B072-rate-limit-http-parity.yaml
 covers:
   - "litellm/proxy/hooks/parallel_request_limiter_v3.py"

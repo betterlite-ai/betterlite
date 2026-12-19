@@ -1,0 +1,236 @@
+id: B10359
+title: One database reconnect over the serving pool for the watchdog, the object sync reads and the settings reloads
+description: >-
+  B2323 built LiteLLM's attempt_db_reconnect as betterlite-db's `AuthReconnect` (auth_reconnect/policy.rs), with its
+  cooldown, its escalation threshold and the stale-engine waiver, over `pub trait ReconnectEngine`
+  (auth_reconnect/engine.rs). The one production engine is B10292's: `PostgresLifecycle` implements it in
+  crates/betterlite/src/startup_checks/database_steps/lifecycle/reconnect.rs, and `PostgresReconnect` there holds an
+  AuthReconnect that only the watchdog can reach. Every other caller has none. B10286's `DatabaseObjectRows`
+  (crates/betterlite/src/db_object_sync/object_rows.rs) passes `None::<&mut NoReconnect>` to the search tool and tool
+  policy reads, and B10287's `DatabaseSettingsReloads` gives its SettingsReloader a `PoolReconnect`
+  (crates/betterlite/src/db_object_sync/settings_reloads/reconnect.rs) that runs SELECT 1 and answers true. In LiteLLM all of them call the
+  same PrismaClient's attempt_db_reconnect, whose lock, cooldown, timeouts, failure count and threshold exist once per
+  client (utils.py L4520-L4556), so a burst from the watchdog, a reload and a read collapses onto one recreate. This
+  task moves the engine into betterlite-db over the serving `NativePool` that B10357 gave a recreate gate, a generation
+  and `recreate_locked`, builds one AuthReconnect over it when the database opens, and hands that one value to every
+  crates/betterlite caller. Paths in the next two parts are under crates/betterlite-db/src/, and paths in the crates/betterlite part
+  under crates/betterlite/src/.
+
+
+  The engine and the shared value, in auth_reconnect/serving.rs (new; add `pub mod serving;` to auth_reconnect.rs):
+
+  - `pub struct ServingEngine { pub pool: Arc<NativePool>, pub availability: Arc<Availability>, pub reader:
+  Option<Arc<dyn ReaderRecreate>> }` implements ReconnectEngine with `Handle = NativePool` and a thiserror enum of its own
+  for a failed probe (WriterProbeError) and a failed recreate (NativePoolError). `pub trait ReaderRecreate: Send + Sync`
+  (same file) has one method that recreates the reader pool and answers a future of a Result whose error keeps its cause.
+  writer and read_target answer the writer pool's generation, `Some` of its Arc and its connected flag. read_target
+  answers the writer even with a replica: every writer recreate that goes through also recreates the reader, so the
+  writer generation is the one the stale-engine waiver compares. engine_state
+  answers Unknown: a native pool has no engine process, so only the escalation flag takes the heavy path, as LiteLLM's
+  `_engine_pid` of 0 does. recreate acquires B10357's recreate gate with no limit and calls
+  `recreate_locked(expected_generation)` while it holds it. A false answer returns false and leaves the reader alone. A
+  true one clears `availability.writer_unavailable` and, with a reader, runs B10358's shared after-writer step
+  (database_replica/lifecycle.rs) with the reader's recreate. That step sets or clears reader_unavailable and logs "Failed
+  to recreate reader Prisma client" on a failure, and recreate answers true either way, as RoutingPrismaWrapper.recreate_prisma_client does. It
+  ignores the URL, since the pool keeps the connection settings B10358 made current. writer_read_only and
+  writer_select_one run probe.rs's writer_is_read_only and writer_select_one on the writer pool. mark_writer_recovered
+  clears writer_unavailable. reap and cleanup_watcher do nothing and rearm_watcher answers Ok.
+
+  - `pub struct ServingReconnect` holds `AuthReconnect<ServingEngine, Arc<dyn ReconnectClock>>` (a TokioLock of its own
+  and ReconnectHistory::default()), the ReconnectSettings it was built with and the database URL as
+  `Option<SecretString>`. `pub fn new(engine, settings, clock, url)` builds it, and `pub async fn attempt(&self, request:
+  &ReconnectRequest<'_>, stale: Option<&StaleReadEngine<NativePool>>) -> bool` sends the request with `database_url` set
+  to that URL. With no URL every attempt fails the way LiteLLM's "DATABASE_URL not set" does, and AuthReconnect already
+  logs and counts that failure. AuthReconnect gets `pub const fn engine(&self) -> &Engine` so the ports read the engine's observation.
+
+
+  The ports, in auth_reconnect/serving/ports.rs (new):
+
+  - `impl DbReconnect for Arc<ServingReconnect>` (database_faults/reconnect.rs). reconnect_timeout_seconds and
+  reconnect_lock_timeout_seconds answer the settings' auth_timeout and auth_lock_timeout (2 s and 0.1 s by default), the
+  `_db_auth_reconnect_*` values call_with_db_reconnect_retry reads. attempt_db_reconnect sends force false,
+  force_recreate false, both timeouts from its arguments and no stale engine, and answers Ok of the result. A timeout that
+  `Duration::try_from_secs_f64` refuses answers a DbError, and the retry helper chains it under the original fault.
+
+  - `impl PlanReconnect for ServingReconnect` (combined_key_read/ports.rs) with `Handle = NativePool`: read_target is the
+  engine's, and attempt forwards the cached-plan request and the stale engine and answers Ok of the result. B10362 plugs
+  it into the key read.
+
+  - `impl ReconnectControl for ServingReconnect` (db_lifecycle/read_only.rs): reconnect sends force false, force_recreate
+  false, the watchdog's timeout and no lock timeout, and force_recreate the same with force_recreate true, as
+  _db_health_watchdog_loop and recreate_read_only_writer call attempt_db_reconnect. Neither passes force or a lock timeout.
+
+
+  crates/betterlite/src:
+
+  - `DatabaseHandle` (deployment_sync/ports.rs) gains `pub reconnect: Option<Arc<ServingReconnect>>`, so a caller reaches
+  attempt_db_reconnect through the handle the way LiteLLM's callers reach it on prisma_client. A handle over a store with
+  no serving pool, as the tests build, has None, and every retry helper already reads None as no reconnect. Every
+  `DatabaseHandle` literal in scope gets the field.
+
+  - finish moves from startup_checks/database_steps.rs (294 of 300 lines on main) into database_steps/open.rs, B10358's new file, and builds the one ServingReconnect from `running.pool`, the handle's
+  availability, `Running.reader`'s refresh (B10358) as the engine's reader, `config.sections.auth_reconnect`,
+  LifecycleInputs.clock and StartupSettings.database_url, sets it on the handle it returns, and gives the same Arc to
+  `lifecycle::start` in place of the writer pool, URL and reader refresh arguments B10292 and B10358 pass.
+
+  - The lifecycle's Watchdog and ReadOnlyWriter run on that Arc. PostgresReconnect and PostgresLifecycle's
+  ReconnectEngine impl go away. lifecycle/reconnect.rs keeps the ProxyStateSink impl and gains `ReaderRefresh`, a
+  struct over the reader's `Arc<dyn CredentialRefresh>` (betterlite-server-ops database_startup/refresh.rs) that
+  implements ReaderRecreate by calling B10358's recreate. B10292's writable check inside recreate goes too: LiteLLM's
+  direct path ends on the writer SELECT 1, and the watchdog's read-only probe handles a writer that is still read-only
+  after a recreate. The reader probes and B10357's ProbeGeneration over the serving pool stay on PostgresLifecycle.
+
+  - object_rows.rs: get_all_search_tools_from_db and sync_tool_policy_from_db pass a clone of the handle's reconnect.
+
+  - settings_reloads.rs: the SettingsReloader becomes `SettingsReloader<Arc<ServingReconnect>>` with the handle's
+  reconnect, and settings_reloads/reconnect.rs with PoolReconnect goes away. B10287's units test
+  reconnect_uses_policy_defaults_and_checks_the_pool tested PoolReconnect's None timeouts and goes with it;
+  serving_reconnect_reports_the_auth_timeouts covers the timeouts. B10287's Postgres harness
+  (settings_reloads/tests/support/tests.rs) builds its handle over a NativePool with a ServingReconnect that holds the
+  fixture URL, so vault_read_retries_once_after_a_transport_failure still retries: with no URL the attempt answers false
+  and the read fails.
+
+
+  Tests. auth_reconnect/serving/tests.rs (new) runs against the nextest Postgres server over pools from NativePoolProvider
+  with sslmode=disable, as B10357's tests build them. `serving_reconnect_recreates_a_read_only_writer`: a max_size 1 pool
+  whose idle session ran SET SESSION default_transaction_read_only = on, with writer_unavailable set; a DbReconnect
+  attempt answers true, the generation reads 1, the next session is writable and writer_unavailable is false.
+  `serving_reconnect_skips_a_writable_writer`: writer_unavailable set on a writable pool; the attempt answers true, the
+  generation stays 0, the idle session's pg_backend_pid is unchanged and writer_unavailable is false.
+  `serving_plan_reconnect_fills_the_database_url`: the PlanReconnect attempt with combined_key_read's cached-plan request
+  (database_url None, force_recreate true) and the stale engine observed from read_target answers Ok(true) and moves the
+  generation to 1; the same over a ServingReconnect with no URL answers Ok(false) and its snapshot shows one failure.
+  `serving_forced_reconnect_declines_a_moved_generation`: the test holds the recreate gate, starts force_recreate, runs
+  recreate_locked(None) under its hold and releases; force_recreate answers false, the generation reads 1 and the
+  failure count stays 0. `serving_reconnect_counts_a_failed_recreate`: over a pool with an unreachable URL,
+  force_recreate answers false, the generation stays 0 and the snapshot shows one failure.
+  `serving_reconnect_reports_the_auth_timeouts`: default settings answer Some(2.0) and Some(0.1).
+  `serving_callers_share_one_cooldown`: on a test clock, a DbReconnect attempt, then writer_unavailable set again and a
+  ReconnectControl reconnect inside the cooldown answers false and leaves the flag set; once the clock passes the
+  cooldown it answers true and clears the flag. `serving_recreate_runs_the_reader_after_the_writer`: with a recording
+  ReaderRecreate, a recreate that went through calls it once and clears reader_unavailable, a declined one never calls
+  it, and a failing one sets reader_unavailable while force_recreate still answers true.
+
+
+  crates/betterlite tests: `open_puts_the_serving_reconnect_on_the_handle` in startup_checks/database_steps/tests/lifecycle_tests.rs
+  (after finish, handle.reconnect is Some and its engine's pool is Arc::ptr_eq to running.pool);
+  `watchdog_and_handle_share_one_reconnect` in startup_checks/database_steps/lifecycle/reconnect/tests.rs (a lifecycle started on a test
+  clock: a DbReconnect attempt through the handle's reconnect, then the watchdog's force_recreate inside the cooldown
+  answers false and leaves the generation at 0, and after the clock passes the cooldown it moves it to 1); and
+  `search_tools_read_retries_through_the_handle_reconnect` in db_object_sync/object_rows/tests.rs (the search tool table
+  behind a view whose first read raises SQLSTATE 08006, as B10287's vault retry test builds it; the read answers the
+  seeded tool and the read counter is 2).
+scope:
+  paths:
+    - "crates/betterlite/src/lifespan/tests/support.rs"
+    - "crates/betterlite/src/lifespan/sync_wiring/values.rs"
+    - "crates/betterlite/src/lifespan/sync_wiring/tests.rs"
+    - "crates/betterlite/src/lifespan/production/tests/support.rs"
+    - "crates/betterlite/src/lifespan/production/health.rs"
+    - crates/betterlite-db/src/auth_reconnect.rs
+    - crates/betterlite-db/src/auth_reconnect/policy.rs
+    - crates/betterlite-db/src/auth_reconnect/serving.rs
+    - crates/betterlite-db/src/auth_reconnect/serving/ports.rs
+    - crates/betterlite-db/src/auth_reconnect/serving/tests.rs
+    - crates/betterlite-db/src/auth_reconnect/tests/postgres.rs
+    - crates/betterlite/src/deployment_sync/ports.rs
+    - crates/betterlite/src/deployment_sync/config_params/tests.rs
+    - crates/betterlite/src/startup_checks/database_steps.rs
+    - crates/betterlite/src/startup_checks/database_steps/open.rs
+    - crates/betterlite/src/startup_checks/database_steps/lifecycle.rs
+    - crates/betterlite/src/startup_checks/database_steps/lifecycle/**
+    - crates/betterlite/src/startup_checks/database_steps/tests.rs
+    - crates/betterlite/src/startup_checks/database_steps/tests/lifecycle_tests.rs
+    - crates/betterlite/src/startup_checks/database_steps/tests/migrations_tests.rs
+    - crates/betterlite/src/db_object_sync/object_rows.rs
+    - crates/betterlite/src/db_object_sync/object_rows/tests.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/**
+    - crates/betterlite/src/background_jobs/tests/support.rs
+    - crates/betterlite/src/background_jobs/adapters/tests/support.rs
+    - crates/betterlite/src/background_jobs/adapters/tests/tuning_baseline.rs
+    - crates/betterlite/src/background_jobs/bodies/tests/support.rs
+    - crates/betterlite/src/startup_checks/stores/tests/support.rs
+    - crates/betterlite/src/startup_checks/stores/tests.rs
+    - crates/betterlite/src/startup_checks/stores/tests/health.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4520-L4556
+    why: PrismaClient builds the reconnect lock, cooldown, auth timeouts, failure count and escalation threshold once, so every caller shares them; ServingReconnect is that one value.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L6153-L6309
+    why: _run_reconnect_cycle, whose generation snapshot, writer probe, recreate, writer SELECT 1 and writer recovery the ServingEngine methods answer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L6435-L6541
+    why: attempt_db_reconnect, as B2323 built it; this task owns the arguments each production caller passes it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L6646-L6706
+    why: The watchdog loop and recreate_read_only_writer call attempt_db_reconnect with no force and no lock timeout, force_recreate only for the read-only writer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4836-L4852
+    why: The cached-plan fallback's attempt with force_recreate and the stale read engine; the PlanReconnect impl forwards both.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/exception_handler.py#L457-L590
+    why: The client protocol and call_with_db_reconnect_retry. Both read the client's auth timeouts and retry only on a true answer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/routing_prisma_wrapper.py#L154-L161
+    why: mark_writer_recovered clears the degraded-writer flag after a healthy probe.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/routing_prisma_wrapper.py#L257-L275
+    why: A writer recreate that went through clears the writer flag and then recreates the reader, setting or clearing the reader flag; a declined one returns false and leaves both.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/search_endpoints/search_tool_registry.py#L199-L205
+    why: The search tool read passes prisma_client to the retry helper.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/tool_registry_writer.py#L382-L401
+    why: The tool policy sync passes prisma_client to the retry helper for both of its reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8435-L8458
+    why: The SSO settings reload passes prisma_client to the retry helper, as the vault and CyberArk reloads after it do.
+dod:
+  - text: One ServingReconnect, built when the database opens, repairs the serving pool through B10357's gate and recreate_locked, probes and clears the writer flag as LiteLLM's reconnect cycle does, and gives every caller one cooldown and one failure count.
+    proof: [serving-engine, serving-wiring]
+  - text: The DbReconnect, PlanReconnect and ReconnectControl ports send LiteLLM's auth timeouts, the startup database URL, and the watchdog's force and lock settings.
+    proof: [serving-engine]
+  - text: The watchdog, the object sync reads and the settings reloads reconnect through the handle's ServingReconnect, and no PoolReconnect, NoReconnect or second ReconnectEngine impl is left in crates/betterlite.
+    proof: [serving-wiring, no-stand-ins, object-sync-regression]
+  - text: B2323's policy tests, B10292's and B10357's lifecycle tests and B10286's and B10287's object sync tests still pass, apart from the PoolReconnect units test that goes with PoolReconnect.
+    proof: [reconnect-regression, database-steps-regression, object-sync-regression]
+checks:
+  optional: []
+  commands:
+    - id: serving-engine
+      why: the engine recreates outside the gate, misses the URL, sends the wrong timeouts or force, keeps a second cooldown, or a named test is missing
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^auth_reconnect::serving::tests::serving_reconnect_recreates_a_read_only_writer$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^auth_reconnect::serving::tests::serving_reconnect_skips_a_writable_writer$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^auth_reconnect::serving::tests::serving_plan_reconnect_fills_the_database_url$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^auth_reconnect::serving::tests::serving_forced_reconnect_declines_a_moved_generation$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^auth_reconnect::serving::tests::serving_reconnect_counts_a_failed_recreate$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^auth_reconnect::serving::tests::serving_reconnect_reports_the_auth_timeouts$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^auth_reconnect::serving::tests::serving_callers_share_one_cooldown$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^auth_reconnect::serving::tests::serving_recreate_runs_the_reader_after_the_writer$/)'
+    - id: serving-wiring
+      why: the handle gets no reconnect, the watchdog keeps a reconnect of its own, the object sync reads skip the retry, or a named test is missing
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::tests::lifecycle_tests::open_puts_the_serving_reconnect_on_the_handle$/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::lifecycle::reconnect::tests::watchdog_and_handle_share_one_reconnect$/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^db_object_sync::object_rows::tests::search_tools_read_retries_through_the_handle_reconnect$/)'
+    - id: no-stand-ins
+      why: a crates/betterlite caller still passes NoReconnect or PoolReconnect, or the lifecycle keeps its own ReconnectEngine impl
+      run: test -z "$(grep -rnE 'NoReconnect|PoolReconnect|impl ReconnectEngine for' crates/betterlite/src)"
+    - id: reconnect-regression
+      why: the engine accessor or the new module broke B2323's reconnect policy tests
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^auth_reconnect::/)'
+    - id: database-steps-regression
+      why: moving the watchdog onto the shared reconnect broke B10292's or B10357's open, lifecycle, migration or Redis tests
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::/)'
+    - id: object-sync-regression
+      why: the handle's reconnect broke B10286's object rows or B10287's settings reloads, among them B10287's vault read retry
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^db_object_sync::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The server's reconnect sites: DatabaseKeySource's NoPlanReconnect (betterlite-auth auth_key_lookup/database.rs, betterlite-db combined_key_read/system.rs), the KeyReader's `reconnect: None` in betterlite-server state/auth_key_lookup/compose.rs and the tool policy routes' `None::<&mut NoReconnect>` (betterlite-server-ops tool_policy_routes/handlers.rs): B10362. The server builds those stores through cli_writer_store, a pool of its own, and reaches nothing the lifespan built until B8610's Shared and B10205's cli_writer_store over shared.db."
+  - "The search tool routes' SearchToolDatabase.reconnect (betterlite-server-mcp search_tool_routes/state.rs): B8673, which builds that state over Shared and takes B10362's shared.db_reconnect."
+  - "Opening the read replica pool, its recreate and refreshing the serving pools' credentials: B10358; this task only calls that recreate after the writer. Routing reads and the `reader:` slots to the replica: B10360."
+  - "The Prisma engine parts of the cited ranges: the engine pid watcher, its death handlers that call attempt_db_reconnect with force, the zombie reaping and the watcher re-arm. A native pool has no engine process, so ServingEngine does nothing for them."
+  - "Re-reading DATABASE_URL on each attempt: the URL is StartupSettings.database_url, read once at startup, and a recreate keeps the connection settings B10358 made current."
+  - "The search settings routes' Reloads (betterlite-server-ops search_settings_routes/reload.rs), whose SettingsReloader keeps the NoReconnect default: B8675, which builds settings_api's state over Shared and takes B10362's shared.db_reconnect. SettingsReloader's NoReconnect default itself stays for callers with no database."
+  - "Building LifecycleInputs with the production clock: B10294, whose database_setup calls open_database."
+pitfalls:
+  - "Two locks, as LiteLLM keeps _db_reconnect_lock and _reconnection_lock: AuthReconnect keeps a TokioLock of its own, and only ServingEngine::recreate takes the pool's recreate gate. Passing the gate as AuthReconnect's Gate deadlocks, since TokioLock is not reentrant."
+  - "Build ServingReconnect once, in open.rs. A second one (a watchdog copy, a per-reload copy) splits the cooldown and the failure count, and a burst then runs one recreate per copy."
+  - "combined_key_read/rows.rs's cached-plan request carries database_url None. attempt must put the startup URL in, or cycle.rs answers MissingDatabaseUrl and counts a failure on every stale plan."
+  - "DbReconnect takes &mut self, so implement it on Arc<ServingReconnect> and hand each caller a clone. A Mutex around the shared value would queue callers past AuthReconnect's 0.1 s lock timeout."
+  - "AuthReconnect, ReadOnlyWriter and the watchdog share LifecycleInputs.clock. With SystemClock inside AuthReconnect, a test clock moved past ReadOnlyWriter's backoff still sits inside the 15 s auth cooldown, and the second recreate never runs."
+  - "The watchdog now goes through the cooldown with force false, as LiteLLM's loop does, where B10292's PostgresReconnect passed force true on force_recreate and its timeout as the lock timeout. Lifecycle tests that call reconnect or force_recreate twice (B10292's repeated_watchdog_failures_respect_cooldown_and_escalate, B10357's read_only_cooldown_follows_the_lifecycle_clock) move the test clock past the cooldown between calls; never pass force to make them pass."
+  - "Hold the recreate gate only across recreate_locked. The SELECT 1 after it runs without the gate, as recreate_prisma_client releases _reconnection_lock before the cycle's SELECT 1, and B10357's ProbeGeneration settle waits on that gate."
+  - "B10292 rewrote PostgresReconnect late in its run, and B10357 and B10358 change it again. Read lifecycle.rs, lifecycle/reconnect.rs and open.rs as merged before deleting anything, and keep B10358's reader tests in lifecycle/reconnect/tests.rs passing through ServingReconnect."
+  - "ServingEngine lives in betterlite-db, and betterlite-db cannot name betterlite-server-ops' CredentialRefresh, so the reader comes in through the ReaderRecreate trait and the ReaderRefresh struct in crates/betterlite. Never call the reader step from the lifecycle as well: the engine runs it once per recreate that went through."
+  - "auth_reconnect/tests/postgres.rs's test NativeEngine wraps the same probe calls. If the similarity check pairs it with ServingEngine, move postgres_writer_read_only_probe and postgres_reconnect_recovery onto ServingEngine and delete NativeEngine; a closed deadpool Pool never reopens, so the recovery test starts from terminated sessions, not a closed pool."
+  - "Keep serving.rs under 300 lines: the engine and ServingReconnect there, the three port impls in serving/ports.rs, the tests in serving/tests.rs."
+  - "B10286's and B10287's test harnesses build their handle over a raw deadpool Pool. A ServingReconnect needs a NativePool from NativePoolProvider, and the handle's store must be that pool's store(), so the retry tests reach the pool the reconnect probes. Give the ServingReconnect the fixture URL too, or every attempt answers false and the retry tests fail."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

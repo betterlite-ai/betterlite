@@ -1,0 +1,51 @@
+kind: helper
+name: executed-batch-input-row-error-envelope
+call:
+  executed_batch_input:
+    call: {op: row_error, status_code: 404, message: row failed}
+    env: {}
+    probes: []
+    router_credentials: []
+calls:
+  - executed_batch_input:
+      call: {op: row_error, status_code: null, message: row failed}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: batch_error, status_code: 400, message: the row is malformed}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: batch_error, status_code: 499, message: client closed request}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: batch_error, status_code: 500, message: the runner failed}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: batch_error, status_code: 503, message: upstream unavailable}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: batch_error, status_code: 400, message: No healthy deployment available}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: batch_error, status_code: 500, message: No deployments available}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: batch_error, status_code: 400, message: Not allowed to access model due to tags configuration}
+      env: {}
+      probes: []
+      router_credentials: []
+env: {}
+compare: {ignore: []}

@@ -173,3 +173,59 @@ path = "fuzz_targets/pod_owner.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "enqueue_tags"
+path = "fuzz_targets/enqueue_tags.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "turn_time"
+path = "fuzz_targets/turn_time.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rollup_inputs"
+path = "fuzz_targets/rollup_inputs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spend_counter_key"
+path = "fuzz_targets/spend_counter_key.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spend_buffer"
+path = "fuzz_targets/spend_buffer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "baseline_json"
+path = "fuzz_targets/baseline_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "daily_metadata"
+path = "fuzz_targets/daily_metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "partition_bound"
+path = "fuzz_targets/partition_bound.rs"
+test = false
+doc = false
+bench = false

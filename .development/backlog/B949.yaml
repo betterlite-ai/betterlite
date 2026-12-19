@@ -1,15 +1,15 @@
 id: B949
 milestone: M5 api families
 title: Responses mcp discovery
-status: todo
-depends_on: [B4654, B171, B948, B1087, B905, B8197]
+status: done
+depends_on: [B4654, B171, B948, B1087, B905]
 file: tasks/B949-responses-mcp-discovery.yaml
 covers:
   - "litellm/responses/mcp/litellm_proxy_mcp_handler.py"
   - "litellm/responses/mcp/request_context.py"
 parent: B080
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3720

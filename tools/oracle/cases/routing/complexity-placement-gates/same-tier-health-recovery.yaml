@@ -1,0 +1,40 @@
+kind: probe
+name: same-tier-health-recovery
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: [0]
+    operation:
+      complexity_placement_gates:
+        gate: health
+        modality_routing: false
+        modality_pin_override: false
+        plugins: false
+        plan_mode_min_tier: null
+        tiers:
+          SIMPLE: [small, other]
+        default_model: null
+        deployments:
+          - {group: small, model: null, supports_vision: false}
+          - {group: other, model: null, supports_vision: true}
+        vision: {}
+        resolved:
+          - {role: user, content: hello}
+        native_input: null
+        request_kwargs:
+          metadata: {session_id: s1}
+        fit: {facts: {}, needed: null}
+        response:
+          model: small
+          routing_decision:
+            router_model_name: probe
+            router_type: complexity
+            routed_model: small
+            cause: heuristic_scorer
+            conversation_continuing: true
+            tier: SIMPLE
+          session_affinity_ttl_seconds: 3600
+        answers:
+          small: no_healthy
+          other: live
+compare:
+  ignore: []

@@ -1,6 +1,6 @@
 use betterlite_logging::focus_records::destinations::FocusDestination as _;
 use betterlite_logging::mavvrik_delivery::error::MavvrikDeliveryError;
-use betterlite_logging::mavvrik_delivery::transport::Method;
+use betterlite_logging::mavvrik_delivery::transport::{Method, TransportResponse};
 use rstest::rstest;
 
 use super::support::{
@@ -137,6 +137,20 @@ fn a_gone_marker_update_after_an_upload_resets_registration() {
             .filter(|method| **method == Method::Post)
             .count(),
         4
+    );
+}
+
+#[test]
+fn an_error_body_replaces_invalid_bytes() {
+    let (destination, _transport) = destination(vec![Step::Reply(TransportResponse {
+        status: 500,
+        headers: Vec::new(),
+        body: b"bad \xff body".to_vec(),
+    })]);
+    let error = block_on(destination.deliver(b"data", &window(), "export.csv")).unwrap_err();
+    assert!(
+        matches!(&error, MavvrikDeliveryError::RegisterFailed { status: 500, body } if body == "bad \u{FFFD} body"),
+        "{error:?}"
     );
 }
 

@@ -1,0 +1,79 @@
+id: B10312
+title: The live ConfigFieldRuntime over the runtime override store
+description: >-
+  This is a part of B8610. B8610 builds `general_settings: Arc<ProxySettingsStore>` in Shared (B8612's type in
+  crates/betterlite-server/src/shared_ports/settings.rs), and its `ConfigFieldState` needs a `runtime: Arc<dyn
+  ConfigFieldRuntime>` (betterlite-server-ops config_fields/ports.rs). Only test fakes implement that trait. It stands in
+  for LiteLLM's module attributes: `getattr(litellm, field)` and `setattr(litellm, field, value)` for the six
+  `_GENERAL_SETTINGS_UI_LITELLM_FIELDS` (proxy_server.py L18599-L18648, read at L18874-L18885 and written by
+  _persist_general_settings_ui_litellm_field and _reset_general_settings_ui_litellm_field at L18699-L18725), and
+  `_apply_ssrf_general_settings` (L4847-L4858), which sets litellm.user_url_allowed_hosts, litellm.user_url_validation
+  and litellm.provider_url_destination_allowed_hosts. B10289's `RuntimeOverrides` (betterlite-server-ops
+  config_overlay_port::runtime_overrides) is betterlite's store for those live values: all six UI fields are in
+  LITELLM_SETTINGS_SAFE_DB_OVERRIDES (litellm/constants.py L1891), and it holds the URL policy. This task writes the
+  runtime over it, so a value saved through /config/field/update and a value a stored row applied land in one place.
+
+
+  Write `LiveFieldRuntime` in crates/betterlite-server-ops/src/config_fields/live_runtime.rs (the skeleton declares
+  `pub mod live_runtime;` in config_fields.rs) with `LiveFieldRuntime::new(overrides: Arc<RuntimeOverrides>, loaded:
+  BTreeMap<String, JsonValue>)`, where `loaded` is the config file's litellm_settings mapping as startup loaded it
+  (LiteLLM setattr's those values on the module at load, so they are what getattr answers before any save). read.rs's
+  list already reads the section resolution from ConfigFieldState's ProxyConfigState for the source column; the runtime
+  answers only the live value.
+
+  `ui_litellm_field(field)` answers the RuntimeOverrides value for `field.name` when a row or a save set one, otherwise
+  the loaded litellm_settings value, otherwise JSON null; read.rs then compares it with `default_value(field)` as
+  LiteLLM compares getattr with the spec default. `set_ui_litellm_field(field, value)` stores the value in
+  RuntimeOverrides under `field.name`, for both the persist and the reset path. `apply_ssrf_settings(general_settings)`
+  follows _apply_ssrf_general_settings: user_url_allowed_hosts and provider_url_destination_allowed_hosts are replaced
+  only when their key is present, and user_url_validation only when `_normalize_user_url_validation` (read it, and the
+  normalizer betterlite-config's user_url_policy section already has) gives a value; each lands in RuntimeOverrides'
+  URL policy. If RuntimeOverrides has no setter for a key or for one URL policy field, add it in
+  config_overlay_port/runtime_overrides.rs, next to the ones LiveRuntimeSink uses, rather than keeping a second store.
+
+
+  Tests in config_fields/live_runtime/tests.rs (names start with `live_runtime_`): a field with no override answers
+  the loaded litellm_settings value and null when neither exists; set_ui_litellm_field then ui_litellm_field answers
+  the new value, and the same RuntimeOverrides read directly answers it too; apply_ssrf_settings with only
+  user_url_validation changes only that policy field; a general_settings map without the three keys leaves the policy
+  as it was. Also there, one /config/list case and one /config/field/update case on a UI field over config_fields' existing test state with LiveFieldRuntime in place of its fake, so the trait contract holds for the live value. No
+  oracle case: the config routes reach a client through B8675, which mounts them with its cases.
+scope:
+  paths:
+    - crates/betterlite-server-ops/src/config_fields/live_runtime.rs
+    - crates/betterlite-server-ops/src/config_fields/live_runtime/**
+    - crates/betterlite-server-ops/src/config_overlay_port/runtime_overrides.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18599-L18648
+    why: The six UI litellm fields the runtime reads and writes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18699-L18725
+    why: The persist and reset paths, which setattr on litellm.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L18870-L18885
+    why: The list read, which getattr's each field and compares it with the default.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L4847-L4858
+    why: _apply_ssrf_general_settings and its three keys.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L1891-L1919
+    why: LITELLM_SETTINGS_SAFE_DB_OVERRIDES, which lists the six UI fields.
+dod:
+  - text: LiveFieldRuntime reads a UI field from the override store, then the loaded settings, writes it to the store, and applies the three SSRF keys only when present.
+    proof: [live-runtime-tests]
+checks:
+  optional: []
+  commands:
+    - id: live-runtime-tests
+      why: a save goes to a store the overlay never reads, a missing SSRF key clears a policy, or the read ignores the loaded settings
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^config_fields::live_runtime::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Building ConfigFieldState and ProxySettingsStore and holding them in Shared: B8610. The config routes' mount and cases: B8675."
+  - "Moving request-time readers of the override keys to RuntimeOverrides: the open decision in B8613's notes."
+  - "RuntimeOverrides itself and the stored-row sink: B10289."
+pitfalls:
+  - "The persist path and a stored row's LitellmSetting effect must write the same key in the same store, or /config/list reports a value the next reload overwrites."
+  - "user_url_validation goes through the normalizer first; a raw string that normalizes to None leaves the policy unchanged."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

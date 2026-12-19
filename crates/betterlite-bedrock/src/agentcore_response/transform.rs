@@ -122,6 +122,7 @@ where
         "Calculated usage - prompt: {prompt_tokens}, completion: {completion_tokens}, total: {total_tokens}"
     );
     Some(ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens,
         completion_tokens,
         total_tokens,

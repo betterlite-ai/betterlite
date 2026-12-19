@@ -42,6 +42,31 @@ pub struct ExceptionFacts {
     pub traceback_lines: Vec<String>,
 }
 
+// StandardLoggingPayloadSetup.get_error_information for an exception that is not a ProxyException
+#[must_use]
+pub fn failure_facts(class_name: &str, message: String, status: Option<u16>) -> ExceptionFacts {
+    ExceptionFacts {
+        class_name: class_name.to_owned(),
+        class: None,
+        message: Some(message),
+        code: None,
+        status_code: status,
+        response_status_code: status,
+        llm_provider: None,
+        category: None,
+        rate_limit_type: None,
+        budget_entity_type: None,
+        budget_entity_id: None,
+        budget_limit: None,
+        budget_spend: None,
+        proxy_type: None,
+        headers: None,
+        response_headers: None,
+        litellm_response_headers: None,
+        traceback_lines: Vec::new(),
+    }
+}
+
 pub(crate) fn exception_code(exception: &ExceptionFacts) -> String {
     match exception.code.as_deref() {
         Some(code) if !code.is_empty() && code != "None" => code.to_owned(),
@@ -86,3 +111,5 @@ pub(crate) fn semantic_class(exception: &ExceptionFacts) -> Class {
         Class::deserialize(deserializer).unwrap_or(Class::Other)
     })
 }
+
+mod tests;

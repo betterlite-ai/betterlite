@@ -1,0 +1,176 @@
+id: B10485
+title: The vector store file calls run on the router's call types, and the call steps follow route_request's two route-type lists
+description: >-
+  LiteLLM's six vector store file routes (vector_store_files_endpoints/endpoints.py L455-L1086) hand their data to
+  base_process_llm_request with route types avector_store_file_create, avector_store_file_list,
+  avector_store_file_retrieve, avector_store_file_content, avector_store_file_update and avector_store_file_delete.
+  With a router, route_request (route_llm_request.py L431-L728) reads two route-type lists for them: with no model,
+  list, retrieve, content and delete go straight to the SDK (L616-L636, "these endpoints don't need a model"), and
+  create and update go to the router even when the model is not a router model name (L660-L690, "can work with or
+  without model parameter"). The Router registers all six through factory_function (router.py L1987-L2056), whose
+  async wrapper (L6856-L6868) calls `_init_vector_store_api_endpoints` (L7017-L7048): a model picks a deployment with
+  retries and fallbacks, no model calls the SDK function directly. betterlite's vector file routes (B1076's
+  api/vector_file_routes and B1081's api/vector_file_mutation_routes) hand every call to a `VectorFileProcessing`
+  port that nothing implements, and nothing mounts them, so the whole attached-file API answers 404 and a user_config
+  on file create or update has nothing to run on. Three tasks finish them: this one builds the router side and the
+  SDK calls both branches share, B10486 builds the processing value on B9800's call steps, and B10487 builds the
+  route state and mounts the routes. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  SDK calls. Module app::inference::vector_files (vector_files.rs, declared by the architect in app/inference.rs; this
+  task declares calls.rs and executors.rs in it). `VectorFileCalls::new(state: &Arc<ServerState>)` in
+  vector_files/calls.rs keeps once what the six SDK functions read: the proxy's HTTP client source, the redactor, the
+  request timeout (routing_timeouts.global), the vector store credential registry and the OpenAI file configs.
+  `VectorFileCalls::call(&self, route_type, args, logging)` binds the args the way `acreate(**data)` and the other five
+  bind keyword arguments, with one serde record per call whose unknown keys flatten into kwargs (the shape
+  vector_store_routes/sdk.rs Arguments has), and runs B1072's acreate or alist, B1073's aretrieve or
+  aretrieve_content, or B1074's aupdate or adelete, answering the reply as JSON or a typed call error that keeps the
+  provider's status, type, message and headers. The server implements B1072's FileService, B1074's WriteService and
+  B1073's VectorStoreFilesConfigs over the proxy's clients the way vector_store_routes/provider.rs implements the
+  vector store services. betterlite-python's vector_files/service.rs already selects the OpenAI config for each
+  VectorStoreFilesConfigTag over the credentials, the globals and the env key (`Configs` and `globals`); move that
+  selection into betterlite-core next to VectorStoreFilesConfigs and call it from both, never a second copy. The same
+  holds for the two pure mappings Python's impls run before the HTTP layer, from B1072's service FileCall to the
+  create-list transport call (`file_transport` in service.rs) and from B1074's service write call to the write
+  transport call (`write_transport` in write_service.rs): move each beside its types in betterlite-core and call it
+  from both impls. Python's convert.rs wire records bind its own call protocol (deny_unknown_fields and an explicit
+  kwargs field), so they stay.
+
+
+  Executors. `vector_file_executors(state)` in vector_files/executors.rs: six B10154 executors named after the six call
+  types, added to the executor list in app/inference/router_calls.rs inside B10467's split function, so the user router
+  gets them too. Each reads the GenericRequest arguments (the picked deployment's litellm_params merged in when there
+  was a pick), runs VectorFileCalls::call with the GenericRequest's logging handle (B10434's field), answers
+  GenericOutcome::Json with `_hidden_params`, and before it answers runs B10435's AttemptMetadata with its call type,
+  the arguments, its own start and end and that handle, as B8636's vector store executors do.
+
+
+  Route call. B10418 changed `router_routing` in app/inference/router_routing.rs to take B9946's `Arc<RouterCalls>`
+  and an `Option<LoggingHandle>`, and route_call to match the route type ("acompletion" to the completion calls, every
+  other route type to the generic dispatch). Add the arm for the six route types: `calls.call_types.call(call_type,
+  data)`, B8354's VectorStoreFile branch, with the routing's handle and the call type the router registers for each,
+  which is the route type's own name (router.py L2022-L2056); every other route type keeps its arm. Write the names
+  as one lookup from route type to call type, so B10430 adds its five names to the same lookup.
+
+
+  The two lists. In messages_call/plan.rs add route_request's two route-type lists as two consts copied whole from the
+  pin: the no-model list (L616-L636) and the with-or-without-model list (L660-L690). MessagesRouteInput gets
+  `direct_without_model: RouteFlag`, set by route_input (messages_call.rs) when the steps' route type is in the first
+  list and the data's model is absent, null or empty, and `model_optional: RouteFlag`, set when the route type is in
+  the second. plan_with_router answers Direct right after the blocked check and B10199's agent check when
+  direct_without_model is set. plan_unlisted answers `Router { specific_deployment: false }` when model_optional is set,
+  after the pass-through, default-or-pattern and deployment-name checks and in place of NotFound, also for a model that
+  is not text. The route types already on the steps are in neither list, so they choose as before.
+
+
+  Tests. messages_call::tests::route_lists (messages_call/tests/route_lists.rs, declared in messages_call/tests.rs,
+  which is near its 1000-line limit), with a fake router: avector_store_file_list and avector_store_file_retrieve with
+  an absent, null or empty model answer Direct, and with a model go on to the router checks; avector_store_file_create
+  with a null model and with a model the router does not know answer Router; anthropic_messages still answers
+  MissingModel and NotFound. app::inference::router_routing::tests named `vector_file_`: route_call for each of the six
+  reaches the call type table under its own name. app::inference::vector_files::executors::tests over a ServerState
+  from a config whose model_list has group vs-group with `model: openai/text-embedding-3-small`, `api_key:
+  sk-deployment` and its api_base on mock A, whose litellm_settings.api_base points at mock B and whose environment sets
+  OPENAI_API_KEY to sk-direct, called through B8631's RouterCalls call types: a file create with model vs-group reaches
+  mock A at /vector_stores/vs_a/files with sk-deployment; the same create without a model reaches mock B with
+  sk-direct; list, retrieve, content, update and delete each reach their OpenAI path; an upstream 404 answers a call
+  failure with status 404 and the provider's message; none of the six names answers UnknownCallType.
+  app::inference::vector_files::calls::tests: an unknown key lands in kwargs, a wrong type for a named argument is a
+  400 that names the field. The Python binding's vector file tests still pass. No route reaches these calls until
+  B10487 mounts the routes, so the HTTP cases are B10487's.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/inference/vector_files.rs
+    - crates/betterlite-server/src/app/inference/vector_files/calls.rs
+    - crates/betterlite-server/src/app/inference/vector_files/calls/**
+    - crates/betterlite-server/src/app/inference/vector_files/executors.rs
+    - crates/betterlite-server/src/app/inference/vector_files/executors/**
+    - crates/betterlite-server/src/app/inference/router_calls.rs
+    - crates/betterlite-server/src/app/inference/router_calls/**
+    - crates/betterlite-server/src/app/inference/router_routing.rs
+    - crates/betterlite-server/src/app/inference/router_routing/**
+    - crates/betterlite-server/src/messages_call.rs
+    - crates/betterlite-server/src/messages_call/plan.rs
+    - crates/betterlite-server/src/messages_call/tests.rs
+    - crates/betterlite-server/src/messages_call/tests/**
+    - crates/betterlite-core/src/api/vector_file_read.rs
+    - crates/betterlite-core/src/api/vector_file_read/**
+    - crates/betterlite-core/src/api/vector_file_create/**
+    - crates/betterlite-core/src/api/vector_file_write/**
+    - crates/betterlite-python/src/vector_files/service.rs
+    - crates/betterlite-python/src/vector_files/write_service.rs
+    - crates/betterlite-python/src/vector_files/session.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_files_endpoints/endpoints.py#L455-L1086
+    why: The six attached-file routes and the route type each hands base_process_llm_request.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L616-L636
+    why: The no-model list; with a router these route types go straight to the SDK when the model is empty.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L660-L690
+    why: The with-or-without-model list; these route types go to the router whatever the model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1987-L2056
+    why: The Router registers the six vector store file calls through factory_function.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6856-L6868
+    why: factory_function's async wrapper sends them to _init_vector_store_api_endpoints.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7017-L7048
+    why: A model picks a deployment; no model calls the SDK function directly.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/vector_store_files/main.py#L55-L687
+    why: The six SDK functions and the keyword arguments each binds.
+dod:
+  - text: >-
+      route_request's no-model and with-or-without-model lists are in the call steps' route choice, copied whole from
+      the pin, and the route types already on the steps choose as before.
+    proof: [plan-tests, regressions]
+  - text: >-
+      The router's call types answer the six vector store file calls through executors that share the SDK calls with
+      the direct branch, with a deployment's litellm_params when a model picks one, and route_call reaches them.
+    proof: [executor-tests, route-call-tests, calls-tests]
+  - text: >-
+      The file config selection and the two transport mappings live once in betterlite-core, and the Python binding's
+      vector file tests still pass.
+    proof: [one-config-selection, regressions]
+checks:
+  optional: [mutants]
+  commands:
+    - id: plan-tests
+      why: A route-type list is missing, so a model-less read is not sent to the SDK or a model-less create is not found.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^messages_call::tests::route_lists::/)'
+    - id: route-call-tests
+      why: route_call sends a vector store file route type past B8354's call type table.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_routing::tests::vector_file_/)'
+    - id: executor-tests
+      why: The router answers UnknownCallType for a vector store file call, or ignores the picked deployment.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::vector_files::executors::tests::/)'
+    - id: calls-tests
+      why: The argument binding drops unknown keys or takes a wrong type silently.
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::vector_files::calls::tests::/)'
+    - id: one-config-selection
+      why: The Python binding keeps its own copy of the file config selection or a transport mapping.
+      run: >-
+        test -z "$(grep -n 'impl VectorStoreFilesConfigs for' crates/betterlite-python/src/vector_files/service.rs)"
+        && test -z "$(grep -n 'fn file_transport\|fn write_transport' crates/betterlite-python/src/vector_files/service.rs crates/betterlite-python/src/vector_files/write_service.rs)"
+    - id: regressions
+      why: The new route flags, the route_call lookup, the executor list or the moved config selection broke a neighbor.
+      run: >-
+        grep -q 'avector_store_file_delete' crates/betterlite-server/src/messages_call/plan.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^messages_call::/) | test(/^app::inference::router_routing::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::vector_files::/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::vector_file_read::/) | test(/^api::vector_file_create::/) | test(/^api::vector_file_write::/)'
+        && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^vector_files::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The processing value for the six routes (pre-call, call steps, success hooks, headers, exception answer): B10486. The route state, the mount and the HTTP cases: B10487."
+  - "user_config on file create and update: B10433's UserConfigRouter runs it through the call steps B10486 builds, over the router routing this task extends."
+  - "The managed file and store id resolution before processing: B1075, on main."
+  - "Video, skills and RAG ingest route types in the no-model list: their routes are not on the call steps; the list only applies to route types the steps run."
+pitfalls:
+  - "Copy both lists whole from the pin, including the route types that are not vector file calls; B10430 relies on the second one for its reads and moderations."
+  - "The no-model check reads `data.get(\"model\") is None or == \"\"`: an absent key, null and the empty string all count; a model of another type does not."
+  - "The direct path with a router is the SDK function, not the router's no-model branch: route_request returns getattr(litellm, route_type)(**data) there."
+  - "_init_vector_store_api_endpoints puts custom_llm_provider into the arguments only when they lack it; B8354's branch does this, so the executor reads the merged arguments as they come."
+  - "Keep the executor list inside B10467's split function so the user router built for user_config gets the six executors."
+  - "The production pre-call step writes data[\"model\"] as null when nothing resolves (pre_call_step/request_setup.rs L91-L100), so has_model is true and a model-less create reaches plan_unlisted; test the null key, which is what the routes hand the steps."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

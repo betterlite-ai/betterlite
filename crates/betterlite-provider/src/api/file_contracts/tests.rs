@@ -51,13 +51,14 @@ struct BaseDefaults;
 
 impl BaseConfig for BaseDefaults {}
 
+#[async_trait::async_trait]
 impl BaseConfig for Config {
-    fn get_complete_url(
+    async fn get_complete_url(
         &self,
         request: CompleteUrlRequest<'_>,
     ) -> Result<String, FileContractError> {
         match &self.complete_url {
-            CompleteUrl::Default => BaseDefaults.get_complete_url(request),
+            CompleteUrl::Default => BaseDefaults.get_complete_url(request).await,
             CompleteUrl::Recording(calls) => {
                 let call = RecordedCall {
                     api_base: request.api_base.map(str::to_owned),
@@ -78,6 +79,7 @@ impl BaseConfig for Config {
 type Prepared = Result<PreparedRequest, FileContractError>;
 type Reply<T> = Result<T, FileContractError>;
 
+#[async_trait::async_trait]
 impl BaseFilesConfig for Config {
     fn custom_llm_provider(&self) -> ProviderId {
         ProviderId::Openai
@@ -87,7 +89,7 @@ impl BaseFilesConfig for Config {
         vec![FileOpenAiParam::Purpose]
     }
 
-    fn transform_create_file_request(
+    async fn transform_create_file_request(
         &self,
         _: &str,
         _: &FileCreate,
@@ -102,7 +104,8 @@ impl BaseFilesConfig for Config {
         Ok(file_object())
     }
 
-    fn transform_retrieve_file_request(&self, _: &str, _: &FileParams, _: &FileParams) -> Prepared {
+    #[rustfmt::skip]
+    async fn transform_retrieve_file_request(&self, _: &str, _: &FileParams, _: &FileParams) -> Prepared {
         Ok((String::new(), FileParams::new()))
     }
 
@@ -111,7 +114,8 @@ impl BaseFilesConfig for Config {
         Ok(file_object())
     }
 
-    fn transform_delete_file_request(&self, _: &str, _: &FileParams, _: &FileParams) -> Prepared {
+    #[rustfmt::skip]
+    async fn transform_delete_file_request(&self, _: &str, _: &FileParams, _: &FileParams) -> Prepared {
         Ok((String::new(), FileParams::new()))
     }
 
@@ -120,12 +124,8 @@ impl BaseFilesConfig for Config {
         Ok(file_deleted())
     }
 
-    fn transform_list_files_request(
-        &self,
-        _: Option<&str>,
-        _: &FileParams,
-        _: &FileParams,
-    ) -> Prepared {
+    #[rustfmt::skip]
+    async fn transform_list_files_request(&self, _: Option<&str>, _: &FileParams, _: &FileParams) -> Prepared {
         Ok((String::new(), FileParams::new()))
     }
 
@@ -134,12 +134,8 @@ impl BaseFilesConfig for Config {
         Ok(Vec::new())
     }
 
-    fn transform_file_content_request(
-        &self,
-        _: &FileContentRequest,
-        _: &FileParams,
-        _: &FileParams,
-    ) -> Prepared {
+    #[rustfmt::skip]
+    async fn transform_file_content_request(&self, _: &FileContentRequest, _: &FileParams, _: &FileParams) -> Prepared {
         Ok((String::new(), FileParams::new()))
     }
 
@@ -299,8 +295,8 @@ fn base_defaults() {
     assert_eq!(next, None);
 }
 
-#[test]
-fn file_url_forwarding() {
+#[tokio::test]
+async fn file_url_forwarding() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let config = Config {
         complete_url: CompleteUrl::Recording(Arc::clone(&calls)),
@@ -318,8 +314,14 @@ fn file_url_forwarding() {
             litellm_params: &litellm_params,
             data: &data,
         })
+        .await
         .unwrap();
     assert_eq!(url, "https://mock.invalid/v1/files");
+    assert_recorded(&calls);
+    assert_missing_api_base(&data).await;
+}
+
+fn assert_recorded(calls: &Mutex<Vec<RecordedCall>>) {
     let recorded = calls.lock().unwrap();
     assert_eq!(
         *recorded,
@@ -331,11 +333,9 @@ fn file_url_forwarding() {
             litellm_params: params(r#"{"custom_llm_provider": "openai"}"#),
         }]
     );
-    drop(recorded);
-    assert_missing_api_base(&data);
 }
 
-fn assert_missing_api_base(data: &FileCreate) {
+async fn assert_missing_api_base(data: &FileCreate) {
     let config = Config::default();
     let optional_params = params(r#"{"purpose": "batch"}"#);
     let litellm_params = params(r#"{"custom_llm_provider": "openai"}"#);
@@ -348,6 +348,7 @@ fn assert_missing_api_base(data: &FileCreate) {
             litellm_params: &litellm_params,
             data,
         })
+        .await
         .unwrap_err();
     assert_eq!(error, FileContractError::ApiBaseRequired);
     assert_eq!(error.to_string(), "api_base is required");
@@ -393,11 +394,12 @@ fn stream_passthrough_and_replay() {
 #[tokio::test]
 async fn contract_surface() {
     let config = Config::default();
-    config_surface(&config);
+    config_surface(&config).await;
+    config_content_surface(&config, &mut FileLogging::default(), &FileParams::new()).await;
     endpoint_surface(&EndpointFixture).await;
 }
 
-fn config_surface(config: &Config) {
+async fn config_surface(config: &Config) {
     let mut logging = FileLogging::default();
     let optional_params = FileParams::new();
     let _params: Vec<FileOpenAiParam> = config.get_supported_openai_params("file-model");
@@ -408,40 +410,44 @@ fn config_surface(config: &Config) {
             &optional_params,
             &optional_params,
         )
+        .await
         .unwrap();
     let _created: FileObject = config
         .transform_create_file_response(None, &response(), &mut logging, &optional_params)
         .unwrap();
     let _retrieve_request: PreparedRequest = config
         .transform_retrieve_file_request("file_1", &optional_params, &optional_params)
+        .await
         .unwrap();
     let _retrieved: FileObject = config
         .transform_retrieve_file_response(&response(), &mut logging, &optional_params)
         .unwrap();
     let _delete_request: PreparedRequest = config
         .transform_delete_file_request("file_1", &optional_params, &optional_params)
+        .await
         .unwrap();
     let _deleted: FileDeleted = config
         .transform_delete_file_response(&response(), &mut logging, &optional_params)
         .unwrap();
     let _list_request: PreparedRequest = config
         .transform_list_files_request(None, &optional_params, &optional_params)
+        .await
         .unwrap();
     let _next: Option<NextPageRequest> =
         config.transform_list_files_next_request(&response(), &optional_params, &optional_params);
     let _listed: Vec<FileObject> = config
         .transform_list_files_response(&response(), &mut logging, &optional_params)
         .unwrap();
-    config_content_surface(config, &mut logging, &optional_params);
 }
 
-fn config_content_surface(
+async fn config_content_surface(
     config: &Config,
     logging: &mut FileLogging,
     optional_params: &FileParams,
 ) {
     let _content_request: PreparedRequest = config
         .transform_file_content_request(&content_request(), optional_params, optional_params)
+        .await
         .unwrap();
     let _content: BinaryContent = config
         .transform_file_content_response(&response(), logging, optional_params)

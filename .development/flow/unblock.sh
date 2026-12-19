@@ -92,13 +92,27 @@ case "${reason}" in
     echo "The deny failure comes from an older main. The flow merges main before this run, and main has changed Cargo.lock or deny.toml since your base. Keep your work and finish the task."
     exit 0
     ;;
+  *"ladder ran out of attempts"*"FAIL clippy"*)
+    # a dispatched worker builds nothing, so the last few lints park a task until the architect copies them into a note (12-16: B10339, B9966, B10283, B10319, B10338)
+    rounds=$(cat "${journal}/lint-reruns" 2> /dev/null)
+    [[ "${rounds:-0}" -lt 2 ]] || exit 1
+    [[ ${reason%%FAIL clippy*} != *"FAIL "* && ${reason#*FAIL clippy} != *"FAIL "* ]] || exit 1
+    [[ ${reason} =~ logs\ in\ ([^\;]+) ]] || exit 1
+    errors=$(grep -E '^crates/[^ ]+: error' "${BASH_REMATCH[1]}/clippy.log") || exit 1
+    mapfile -t lines <<< "${errors}"
+    [[ ${#lines[@]} -le 10 ]] || exit 1
+    echo "$((${rounds:-0} + 1))" > "${journal}/lint-reruns"
+    echo "The attempts ran out with only clippy failing, and this is the extra run the rules give for a short lint list. Fix exactly these errors, keep everything else, and finish: ${errors//$'\n'/ | }"
+    exit 0
+    ;;
   # any other reason goes on to the budget and scope rules below
   *) ;;
 esac
 
-# a reason that only mentions the budget, with no count over it, goes on to the scope rule
+# the count comes from the gate, since reports word it many ways ("1,577", "1778 added-plus-deleted lines"); a branch inside its budget goes on to the scope rule
 need=
-[[ ${reason} =~ ([0-9]+)\ (changed|counted)\ lines ]] && need=${BASH_REMATCH[1]}
+counted=$(PATH=${P}/bin:${PATH} cargo gate run "${id}" --only diff-budget 2>&1)
+[[ ${counted} =~ ([0-9]+)\ changed\ lines,\ budget\ is ]] && need=${BASH_REMATCH[1]}
 # no budget line leaves old empty, and the rule below skips it
 old=$(grep -o -E 'max_changed_lines: [0-9]+' "${task}")
 old=${old%%$'\n'*}
@@ -136,6 +150,8 @@ if grep -q -i -E "scope blocker|scope\.paths|widen [^.]*scope|outside ([a-z0-9']
   mapfile -t paths <<< "${found}"
   for path in "${paths[@]}"; do
     grep -q -x -F "${path}" <<< "${scope}" && continue
+    # a folder name matches no file under it in the gate's globs, and a whole folder is too wide to grant (B324, 11-22)
+    [[ -d ${path} ]] && continue
     covered=
     while read -r glob; do
       # the scope glob as a regex, where * also crosses / as it does in [[ == ]]
@@ -146,6 +162,8 @@ if grep -q -i -E "scope blocker|scope\.paths|widen [^.]*scope|outside ([a-z0-9']
     [[ -n "${covered}" ]] && continue
     grep -q -F "${path}" <<< "${excluded}" && exit 1
     crate=$(crate_of "${path}")
+    # a wildcard like crates/* names no crate, and grep -E reads its star as any number of slashes, so it matched every scope line (B3772, 11-19)
+    [[ ${crate} == *'*'* ]] && continue
     # a path in a crate the task doesn't touch is often only context (another task's code), so it never goes in, and the rest still can
     grep -q -E "^${crate}(/|$)" <<< "${scope}" || continue
     added="${added} ${path}"

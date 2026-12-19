@@ -9,7 +9,7 @@ use betterlite_guardrails::guardrail_message_scope::scoped_indices::{
 use betterlite_guardrails::guardrail_message_scope::tool_names::{
     anthropic_tool_names, openai_tool_name,
 };
-use betterlite_server::guardrail_message_scope::text_slot::{
+use betterlite_server_guardrails::guardrail_message_scope::text_slot::{
     message_slot_texts, message_with_slot_texts,
 };
 use serde::Deserialize;

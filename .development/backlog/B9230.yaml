@@ -2,7 +2,7 @@ id: B9230
 milestone: M3 providers
 title: Regional chat HTTP parity
 status: todo
-depends_on: [B8312, B024, B004, B005, B8633]
+depends_on: [B8312, B024, B004, B005, B8633, B10230, B10232]
 file: tasks/B9230-regional-chat-http.yaml
 covers: []
 parent: B043

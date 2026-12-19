@@ -1,13 +1,19 @@
-use std::fs::{OpenOptions, Permissions};
+use std::fs::OpenOptions;
 use std::io::{self, Write as _};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+
+#[cfg(unix)]
+use std::fs::Permissions;
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 
 use thiserror::Error;
 
 pub(super) const PEM_PREFIX: &str = "-----BEGIN";
 const PEM_DIRECTORY_PREFIX: &str = "betterlite-billing-mtls-";
+#[cfg(unix)]
 const PEM_DIRECTORY_MODE: u32 = 0o700;
+#[cfg(unix)]
 const PEM_FILE_MODE: u32 = 0o600;
 
 #[derive(Debug, Error)]
@@ -61,10 +67,11 @@ pub(super) fn resolve_paths(
 fn create_pem_directory(candidates: &[PathBuf]) -> Result<PathBuf, CredentialError> {
     let mut last_error = None;
     for candidate in candidates {
-        let attempt = tempfile::Builder::new()
-            .prefix(PEM_DIRECTORY_PREFIX)
-            .permissions(Permissions::from_mode(PEM_DIRECTORY_MODE))
-            .tempdir_in(candidate);
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(PEM_DIRECTORY_PREFIX);
+        #[cfg(unix)]
+        builder.permissions(Permissions::from_mode(PEM_DIRECTORY_MODE));
+        let attempt = builder.tempdir_in(candidate);
         match attempt {
             Ok(directory) => return Ok(directory.keep()),
             Err(source) => {
@@ -98,11 +105,11 @@ fn credential_path(
 }
 
 fn write_pem(path: &Path, pem: &str) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(PEM_FILE_MODE)
-        .open(path)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(PEM_FILE_MODE);
+    let mut file = options.open(path)?;
     file.write_all(pem.as_bytes())?;
     if !pem.ends_with('\n') {
         file.write_all(b"\n")?;

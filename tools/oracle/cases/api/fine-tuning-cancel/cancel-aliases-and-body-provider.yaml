@@ -1,0 +1,44 @@
+kind: helper
+name: cancel-aliases-and-body-provider
+call:
+  b1054:
+    calls:
+      # the path id is the job id and the body selects azure, whose entry supplies every provider value
+      - job_id: ft_a
+        alias: true
+        body: '{"custom_llm_provider":"azure"}'
+        config: &azure
+          - custom_llm_provider: azure
+            api_base: https://azure.mock
+            api_key: sk-az
+            api_version: 2024-08-01-preview
+      - job_id: ft_a
+        alias: false
+        body: '{"custom_llm_provider":"azure"}'
+        config: *azure
+      # a slash in the path id is part of the id, not a separator
+      - job_id: a/b
+        alias: true
+        body: '{}'
+        config: []
+      # the documented provider query parameter is never read
+      - job_id: ft_a
+        alias: true
+        body: '{}'
+        query: custom_llm_provider=azure
+        config: *azure
+      # an empty list installs no provider, so the SDK keeps its openai default
+      - job_id: ft_a
+        body: '{}'
+        config: []
+      # a body job id cannot overwrite the one the path supplied
+      - job_id: ft_a
+        body: '{"fine_tuning_job_id":"ft_body"}'
+        config: []
+      # a selector no entry matches leaves the request's own provider in place
+      - job_id: ft_a
+        alias: true
+        body: '{"custom_llm_provider":"openai"}'
+        config: *azure
+env: {}
+compare: {ignore: []}

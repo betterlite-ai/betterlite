@@ -1,0 +1,18 @@
+kind: helper
+name: alert-runtime-merge-digest-config
+call:
+  b8890:
+    settings:
+      alerting: ["slack"]
+      alerting_threshold_seconds: 300.0
+      alert_types: ["llm_exceptions"]
+      alerting_args: {}
+      alert_type_config: {llm_too_slow: {digest: true, digest_interval: 30}}
+      alert_to_webhook_url: null
+    update:
+      alert_type_config:
+        llm_too_slow: {digest: false}
+        budget_alerts: {digest: true, digest_interval: 20}
+    environment: {}
+env: {}
+compare: {ignore: []}

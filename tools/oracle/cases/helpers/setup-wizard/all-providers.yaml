@@ -1,0 +1,7 @@
+kind: helper
+name: setup-wizard-all-providers
+call:
+  b8542: {"providers": ["openai", "anthropic", "gemini", "bedrock", "ollama"], "env_vars": {"OPENAI_API_KEY": "", "ANTHROPIC_API_KEY": "ant", "GEMINI_API_KEY": "gem", "AWS_ACCESS_KEY_ID": "aws", "_LITELLM_INTERNAL": "hidden"}, "master_key": "master"}
+env: {}
+compare:
+  ignore: []

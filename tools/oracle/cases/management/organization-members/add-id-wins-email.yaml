@@ -1,0 +1,37 @@
+kind: helper
+name: organization-members-add-id-wins-email
+call:
+  b828:
+    endpoint: add
+    database: true
+    caller:
+      user_id: null
+      user_role: proxy_admin
+    seed:
+      organizations:
+      - org-1
+      users:
+      - user_id: u1
+        user_role: internal_user
+        user_email: old@example.com
+        models: []
+        teams: []
+        metadata: {}
+        spend: 0.0
+        allowed_cache_controls: []
+        policies: []
+        model_spend: {}
+        model_max_budget: {}
+        created_at: '2026-01-01T00:00:00'
+        updated_at: '2026-01-01T00:00:01'
+      memberships: []
+      budgets: []
+    request:
+      organization_id: org-1
+      member:
+        user_id: u1
+        user_email: other@example.com
+        role: internal_user
+env: {}
+compare:
+  ignore: []

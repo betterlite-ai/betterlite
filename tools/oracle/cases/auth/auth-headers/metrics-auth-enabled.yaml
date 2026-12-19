@@ -1,0 +1,19 @@
+name: auth-headers-metrics-auth-enabled
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    require_auth_for_metrics_endpoint: true
+env: {}
+request:
+  method: GET
+  path: /metrics
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

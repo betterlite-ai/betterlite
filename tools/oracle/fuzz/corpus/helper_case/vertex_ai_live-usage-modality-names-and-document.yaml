@@ -1,0 +1,16 @@
+kind: helper
+name: vertex-ai-live-usage-modality-names-and-document
+call:
+  b3643:
+    websocket_messages:
+      - usageMetadata:
+          promptTokenCount: 21
+          promptTokensDetails:
+            - {modality: VIDEO, tokenCount: 4}
+            - {modality: DOCUMENT, tokenCount: 5}
+            - {modality: TEXT, tokenCount: 1}
+            - {modality: IMAGE, tokenCount: 3}
+            - {modality: AUDIO, tokenCount: 2}
+            - {modality: text, tokenCount: 6}
+env: {}
+compare: {ignore: []}

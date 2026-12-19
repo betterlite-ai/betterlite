@@ -1,0 +1,43 @@
+# include_team_keys and include_created_by_keys on the master caller. An admin skips the user
+# row read, so the fetched team set is empty here; the union over member, admin and
+# /key/list-permission teams is proven by B781's helper cases and the list_permission_team_union
+# domain test. The UI session key stays out of every list. The steps sort by token because
+# created_at comes from the fixture's wall clock, so the default order can tie differently in
+# the two peers' databases.
+name: key-list-team-list-permission-union
+config: |
+  general_settings:
+    master_key: oracle-master-key-list-team-union
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}, {user_id: bob}]
+    teams: [{team_id: team-a}, {team_id: team-b}, {team_id: litellm-dashboard}]
+    keys:
+      - {token: sk-team-a, user_id: alice, team_id: team-a}
+      - {token: sk-team-b, user_id: bob, team_id: team-b}
+      - {token: sk-ui, user_id: alice, team_id: litellm-dashboard}
+steps:
+  - request:
+      method: GET
+      path: /key/list?include_team_keys=true&sort_by=token&sort_order=asc
+      headers:
+        authorization: Bearer oracle-master-key-list-team-union
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/list?include_created_by_keys=true&sort_by=token&sort_order=asc
+      headers:
+        authorization: Bearer oracle-master-key-list-team-union
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/list?include_team_keys=true&include_created_by_keys=true&sort_by=token&sort_order=asc
+      headers:
+        authorization: Bearer oracle-master-key-list-team-union
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

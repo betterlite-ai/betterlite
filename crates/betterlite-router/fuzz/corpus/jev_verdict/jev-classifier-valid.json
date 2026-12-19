@@ -1,0 +1,1 @@
+{"model":"jev-latest","answers":{"tier":{"type":"choice","choice":"SIMPLE","probabilities":{"SIMPLE":0.9,"MEDIUM":0.1},"confidence":0.9}},"usage":{"input_tokens":17,"output_tokens":5}}

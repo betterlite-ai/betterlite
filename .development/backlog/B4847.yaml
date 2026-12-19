@@ -1,14 +1,14 @@
 id: B4847
 milestone: M9 agents and mcp
 title: Execute bounded harness turns with approvals and final results
-status: todo
+status: done
 depends_on: [B4830, B4831, B4844, B4846]
 file: tasks/B4847-harness-turn-execution.yaml
 covers:
   - "litellm/harness/runtime.py"
 parent: B143
 split_from: B143
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3613

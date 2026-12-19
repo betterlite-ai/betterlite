@@ -42,8 +42,9 @@ description: >-
   comma/whitespace-only gives an empty URL list and a no-matching-key error. Trim comma-separated URLs
   and try in order. Only NoMatchingJWTPublicKeyError DEBUG-logs and continues; an unreachable first
   endpoint ERROR-logs and immediately returns 503 auth_provider_unavailable, param string None, with
-  the signature-could-not-be-verified/retry-shortly message. Other errors propagate through B757 as
-  auth_error 401. A kid miss never forces refresh of an otherwise fresh cache. parse_keys preserves
+  the signature-could-not-be-verified/retry-shortly message. Other errors become auth_error 401 with
+  the Authentication Error, prefix and param string None, mapped at this stage the way the done auth
+  stages map a bare error (auth_tag_budgets.rs). A kid miss never forces refresh of an otherwise fresh cache. parse_keys preserves
   the peculiar cardinality rules: a length-one dict or list accepts matching kid or absent requested
   kid; longer lists require a nonnull matching kid and choose the last match; longer dicts iterate
   field names and yield no key. Empty values yield none. NoRegisteredAgents returns empty/None.
@@ -75,8 +76,13 @@ description: >-
   (L981-L997; 16 source lines), JWTHandler.is_allowed_domain (L999-L1007; 8 source lines).
 
 
-  Pinned settings read by this component (resolve once in betterlite-config, pass typed values): JWT_PUBLIC_KEY_URL=None;
+  Pinned settings read by this component: JWT_PUBLIC_KEY_URL=None;
   litellm_jwtauth.user_allowed_email_domain=None; litellm_jwtauth.public_key_ttl=600; litellm_jwtauth.public_key_stale_ttl=DEFAULT_JWKS_STALE_TTL.
+  The three litellm_jwtauth keys are LiteLLM_JWTAuth fields, and B869's jwt_settings section
+  (config.sections.jwt_settings) parses and validates that whole object, DEFAULT_JWKS_STALE_TTL and the ge=0
+  bound on public_key_stale_ttl included; read them typed from there and never parse them again.
+  JWT_PUBLIC_KEY_URL is an environment variable (handle_jwt.py L963), not part of that object, so this task's
+  own jwt_keys section reads that one variable and nothing else.
 
 
   Add the jwt_keys operation under B856 Management::jwt. Python calls only the owned MIT helper with injected
@@ -86,10 +92,9 @@ description: >-
   to B171 helper_case, which already owns this decoder.
 
 
-  Write betterlite-config::jwt_keys::tests::ttl_defaults_600_and_3600, ttl_unconstrained_stale_nonnegative,
-  stale_zero_disables_and_negative_rejects, jwt_public_url_absent_empty_and_comma_list,
-  email_domain_default_none_and_exact_match. Invalid settings fail validation, not fallback.
-  Each must call the production B002 config loader, set every listed key/env binding, assert the resulting
+  Write betterlite-config::jwt_keys::tests::jwt_public_url_absent_empty_and_comma_list for JWT_PUBLIC_KEY_URL;
+  the TTL and email-domain values are B869's to test.
+  It must call the production B002 config loader, set every listed key/env binding, assert the resulting
   typed value is consumed by this component, and exercise the specified warning/ignore/error branch. A
   grep or successful generic corpus replay does not prove acceptance. Seed existing config_yaml with the
   actual nested key and an env-resolution case; no new config parser or fuzz workspace.
@@ -110,7 +115,7 @@ description: >-
 
 
   Sizing: 255 production, 290 table-driven tests, 80 helper adapters, 50 wiring, 65 decoder/fuzz and
-  60 config lines, 800 changed lines. Only the repository fixture/corpus/lock
+  25 config lines, 765 changed lines. Only the repository fixture/corpus/lock
   exclusions apply; production SQL counts. Do not duplicate dependency implementations.
 
 
@@ -121,8 +126,9 @@ description: >-
 
   Pin externally visible verification/key-fetch failures through B001 HTTP cases against the real MIT
   proxy and betterlite, using B860 independent databases and a configured local JWKS mock. Register this
-  production pre-identity stage through B732; a rejected signature or unavailable key must pass through
-  the real HTTP auth exception mapper before any identity lookup or downstream handler. Compare status
+  production pre-identity stage through B732; a rejected signature or unavailable key must leave as a
+  B8410 ProxyException through this stage's own StageFailure variant and B749's denial_response
+  before any identity lookup or downstream handler. Compare status
   and error type/param/code, including unavailable-key 503 versus invalid-token 401. Successful claim
   projections remain helper cases until B053 installs the complete JWT identity backend; do not use a
   fabricated HTTP success. Server registration tests live at auth::jwt_keys::tests::stage_is_registered
@@ -130,6 +136,9 @@ description: >-
   B1100 registers state/jwt_keys.rs as a stub slot, so fill only crates/betterlite-server/src/state/jwt_keys.rs and leave state.rs as it is.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/auth_key_lookup/tests.rs"
+    - "crates/betterlite-server/src/auth/auth_key_lookup.rs"
+    - "crates/betterlite-auth/src/jwt_claims/decode.rs"
     - crates/betterlite-auth/src/jwt_keys.rs
     - crates/betterlite-auth/src/jwt_keys/**
     - crates/betterlite-auth/Cargo.toml
@@ -147,7 +156,10 @@ scope:
     - crates/betterlite-auth/fuzz/corpus/jwt_keys/**
     - tools/oracle/cases/auth/jwt-keys/**
     - crates/betterlite-server/src/auth.rs
-    - crates/betterlite-server/src/auth/**
+    - crates/betterlite-server/src/auth/auth_identity.rs
+    - crates/betterlite-server/src/auth/auth_errors.rs
+    - crates/betterlite-server/src/auth/failures.rs
+    - crates/betterlite-server/src/auth/auth_request_models/tests.rs
     - crates/betterlite-server/src/state/jwt_keys.rs
     - crates/betterlite-server/src/state/jwt_keys/**
     - crates/betterlite-server/src/auth/jwt_keys.rs
@@ -251,8 +263,8 @@ dod:
       - oracle
       - helper-python
       - helper-case-corpus
-  - text: Every named setting loads through the production config boundary with its pinned default, precedence
-      and invalid-value behavior.
+  - text: JWT_PUBLIC_KEY_URL loads through the production config boundary with its default and its absent, empty
+      and comma-list values.
     proof:
       - config-tests
       - config-corpus
@@ -377,6 +389,6 @@ pitfalls:
   - 'The oracle helper for this task is pre-registered as jwt_keys in the auth group. Replace the stub Op in tools/oracle/src/helpers/auth/jwt_keys.rs with an impl Helper whose Input is the typed input, and write run in tools/oracle/helpers/jwt_keys.py. The registry files (helpers/mod.rs, the group files, dispatch.py) are not this task''s to edit.'
   - A negative public_key_stale_ttl is validation failure, while zero disables stale fallback.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2000
   max_new_expects: 0
 review_level: security

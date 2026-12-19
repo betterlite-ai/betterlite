@@ -7,22 +7,23 @@ description: >-
   builtin kind or, through B8521, a `CallbackSpec::Hook(HookSpec)` with one variant per third-party wire name. Each class
   task built its class behind B5471's `GuardrailContract` and its own hook methods, and B3682 says the classes attach by
   matching on the spec. No task writes that match, so nothing can run a guardrail that the handler holds. This task
-  writes it once and implements every port that waits on it: B8390's `ProxyCallback` and `GuardrailCallback` for
-  guardrail callbacks, B3808's `SemanticRouterBuilder`, B3247's call into a non-unified guardrail's own pre-call and
-  post-call hooks, B3251's `ComplianceGuardrails`, B3249's `ContentFilterRunner` and the guardrail seam of B1077's
-  vector retrieval context.
+  writes it once and implements the ports the request path needs: B8390's `ProxyCallback` and `GuardrailCallback` for
+  guardrail callbacks, B3808's `SemanticRouterBuilder` and B3247's call into a non-unified guardrail's own pre-call and
+  post-call hooks. The ports of later features (B3251's `ComplianceGuardrails`, B3249's `ContentFilterRunner` and B1077's vector retrieval
+  guardrail seam) are each implemented over `GuardrailClasses` by the task that declares the trait, and that task depends on this one.
 
 
-  Where. A public module of betterlite-server, crates/betterlite-server/src/guardrail_dispatch.rs (the skeleton declares
+  Where. A public module of betterlite-server, crates/betterlite-server-guardrails/src/guardrail_dispatch.rs (the skeleton declares
   `pub mod guardrail_dispatch;` in lib.rs), with guardrail_dispatch/ holding live.rs, classes.rs, callback.rs,
-  semantic.rs, pipeline.rs, compliance.rs, content_filter.rs, context.rs, error.rs and tests.rs. It is public because the
+  semantic.rs, pipeline.rs, error.rs and tests.rs. It is public because the
   lifespan in crates/betterlite builds the one `GuardrailClasses` right after ProxyLogging and hands its callbacks to
   ProxyLogging (B8613), before the server state exists. So nothing in this module reads `ServerState` or `Shared`.
 
 
-  live.rs. `LiveGuardrail` is an enum with one variant per class: the builtin kinds of B3682's `CallbackSpec` (Bedrock,
-  Lakera, LakeraV2, Presidio, ToolPermission, ToolPolicy and the Compression marker) and one variant per `HookSpec` variant
-  of B8521. Each variant holds the class value that class's task builds from the spec's arguments (read each class
+  live.rs. `LiveGuardrail` is an enum with one variant per class this task builds: the builtin kinds of B3682's
+  `CallbackSpec` (Presidio, ToolPermission, ToolPolicy and the Compression marker) and the `HookSpec` variants of B8521
+  named under "Vendor variants" below; the kinds under "Kinds built later" answer NotBuilt. B8210, B3792 and B3815 add the decision_model, prompt_security and two MCP HookSpec variants later, each with its
+  arm in vendors.rs over B10300's vendor hook seam, and until then B8521 answers NotBuilt for those names, so this match has no arm for them. Each variant holds the class value that class's task builds from the spec's arguments (read each class
   module in crates/betterlite-guardrails for its constructor). `LiveGuardrail::build(callback: &GuardrailCallback, ports:
   &ClassPorts) -> Result<LiveGuardrail, DispatchError>` matches on the spec. `ClassPorts` carries what class
   constructors take beyond their arguments: the outbound `ProxiedClient`, the semantic router builder (semantic.rs) and
@@ -36,8 +37,11 @@ description: >-
 
 
   semantic.rs. B3808 declares `SemanticRouterBuilder` in betterlite-guardrails because that crate may not depend on
-  betterlite-router. `RouterSemanticBuilder` implements it over B327's semantic router (crates/betterlite-router/src/semantic_router.rs
-  and crates/betterlite-server/src/routing/semantic_router.rs): it builds one route index from the routes and the
+  betterlite-router. `RouterSemanticBuilder` implements it over B327's semantic router in
+  crates/betterlite-router/src/semantic_router (its index and service; betterlite-server's routing/semantic_router.rs is the
+  model auto-router's flow and stays out of reach, since betterlite-server depends on this crate). Add betterlite-router
+  to betterlite-server-guardrails' [dependencies] for this; it does not depend back on it. B10300 adds betterlite-bedrock
+  for the Bedrock variant. It builds one route index from the routes and the
   threshold B3808 hands over, and embeds the utterances and later the request text with the guardrail's
   `embedding_model` through an `EmbedderSlot`. The router embedder (B8631's `RouterEmbedder`, from
   `app::inference::router_embedder(state)`) needs the server state, which does not exist when the lifespan builds this
@@ -50,13 +54,35 @@ description: >-
   and no second embedding service is built.
 
 
-  classes.rs. `GuardrailClasses<R>` holds the `Arc<GuardrailRuntime<R>>` (B3683), the `ClassPorts` and a cache from
-  guardrail id to `(Guardrail, Arc<LiveGuardrail>)` behind a `tokio::sync::RwLock`. `GuardrailClasses::new(runtime,
-  ports)` builds nothing yet. LiteLLM builds the instance once in initialize_guardrail and replaces it on
-  reinitialize_guardrail, so `live(&self, id)` builds the value on first use and rebuilds it when the Guardrail the
-  handler holds for that id differs from the cached one; an id the handler no longer holds is dropped from the cache.
+  classes.rs, built inside the registry (architect re-plan on 2026-12-15, after three review rounds found holes in a
+  lazy cache that guessed instance identity from rows and allocation addresses). LiteLLM builds each instance inside
+  initialize_guardrail (guardrail_registry.py L494-L562), Presidio reads its recognizer file in __init__ (presidio.py
+  L254-L264), and reinitialize_guardrail initializes the previous row again when the new one fails and then raises
+  (guardrail_registry.py L811-L858), so the update route answers 422 (guardrail_endpoints.py L530-L556) and an
+  identical retry rebuilds; sync_guardrail_from_db rebuilds only when the name or litellm_params change
+  (guardrail_registry.py L775-L809 and L860-L885). So every check that can fail runs inside B3682's handler through a
+  port. In betterlite-guardrails, the new guardrail_registry/classes.rs holds `pub trait ClassBuilder: Send + Sync` with
+  `fn build(&self, guardrail: &Guardrail, callbacks: &[GuardrailCallback]) -> Result<(), ClassBuildError>` and
+  `ClassBuildError`, the NotBuilt, Permission, Presidio, Vigil, TypeSafe, Xec and Conduct variants moved down from
+  DispatchError together with their skips_startup answer. `GuardrailFactories::with_classes(Arc<dyn ClassBuilder>)`
+  sets the port the way with_hooks sets the hook ports; `InMemoryGuardrailHandler::initialize_guardrail` calls it right
+  before remember, so a failed build takes the existing restore_guardrail path; `RegistryError::Class` carries the
+  error, with arms in skips_startup and is_configuration_error (admin_mutations/error.rs and
+  guardrail_startup/from_config.rs); and the handler gets `guardrail_ids()`. Move resolve_env, resolved_value and
+  their two consts from handler.rs into a new guardrail_registry/env.rs so handler.rs stays under 300 lines. In
+  guardrail_dispatch, `ClassStore` (the ClassPorts and a `std::sync::Mutex` map from guardrail id to its built group of
+  live callbacks, in callback order) implements ClassBuilder and replaces an id's group only when the whole build
+  succeeds. `GuardrailClasses<R>` holds the `Arc<GuardrailRuntime<R>>` (B3683) and the one `Arc<ClassStore>` the
+  factories got; it reads the handler's ids, then the store, never holding either lock across an await, and drops the
+  ids the handler no longer holds. `GuardrailClasses::new` cannot fail. The semantic guard loads its routes in the
+  build and keeps only the embedding behind a lazy OnceCell. entry.rs, pending.rs, snapshot and prepare go: nothing
+  compares rows, secrets or addresses any more. Tests, one per review finding:
+  `classes_presidio_failed_update_restores_and_identical_retry_rebuilds`,
+  `classes_duplicate_name_identical_retry_rebuilds_second_id`, `classes_presidio_reinitialize_same_config_reloads_recognizer_file`,
+  and in betterlite-guardrails `handler_calls_class_builder_once_per_initialize` over a counting fake; a guardrail_info-only
+  change keeps the built group, as LiteLLM keeps the instance.
   `embedder(&self) -> &EmbedderSlot` gives the slot. `by_name(&self, name)` is B3682's
-  `get_initialized_guardrail_callback` followed by `live`. A class build failure is logged at error with the guardrail
+  `get_initialized_guardrail_callback` followed by the store lookup. A class build failure is logged at error with the guardrail
   name and the error text, never the parameters, and that guardrail is skipped.
 
 
@@ -67,10 +93,10 @@ description: >-
   utilities. B8990 owns the constructor, apply and config-model logic; this task only builds and dispatches it.
 
 
-  Model Armor. `LiveGuardrail::build` constructs each Model Armor guardrail with B9440's `VertexArmorTokens::new(credentials, project_id, ...)`, the production implementation of B3733's `ArmorTokens`. B3732 to B3734 put the Model Armor code in crates/betterlite-guardrails/src/model_armor and B3735 puts the stream code in crates/betterlite-core/src/guardrails/model_armor, so the variant reaches both.
+  Vendor variants. B9461 (TypeSafe), B9462 (XecGuard) and B9463 (Presidio) each own their runtime; this task builds their variants. Pillar's runtime is B9460, not built yet: its arm answers `DispatchError::NotBuilt { kind: "pillar" }`, and unlike other build failures that error is not skipped but stops startup with the guardrail name, as B8521's NotBuilt does. B9460 later puts its variant in place and depends on this task. Resolve the TYPESAFE_* and PRESIDIO_*_API_BASE settings through B8500's secret lookup, the way it does for Vigil. The Conduct variant is built through B9451's `conduct::build`.
 
 
-  Vendor variants. B9460 (Pillar), B9461 (TypeSafe), B9462 (XecGuard) and B9463 (Presidio) each own their runtime; this task builds their variants. Resolve the TYPESAFE_* and PRESIDIO_*_API_BASE settings through B8500's secret lookup, the way it does for Vigil. For the Cisco AI Defense variant, `streaming_iterator` forwards to B9450's `cisco_stream_scan::scan_stream`. For AIM, Akto, the legacy Lakera guardrail and Lasso, the hook methods forward to the functions of B9451's `third_party_hooks_a`. The Conduct variant is built through B9451's `conduct::build`. That build always fails with LiteLLM's MISSING_PACKAGE_MESSAGE, because LiteLLM does not ship conduct-litellm-guard, and LiteLLM stops startup on that ImportError. So a Conduct build failure is returned to the caller and stops startup, and is not skipped like the other build failures.
+  Kinds built later. The Bedrock, Lakera and LakeraV2 builtin kinds, Model Armor and every other vendor HookSpec variant (AIM, Akto, Aporia, Cisco AI Defense, Lasso, the Azure, IBM, Purview, OpenAI moderation and the rest that B8521 declares) answer `DispatchError::NotBuilt { kind }` the way Pillar does, so a config that names one stops startup with the guardrail name. B10300 adds the vendor hook seam, one `LiveGuardrail::Vendor` variant and the class ports these kinds need; B10301 moves B9440's `VertexArmorTokens` below this crate and builds Model Armor; B10302 builds Bedrock, Lakera and LakeraV2; B10303 builds the twelve vendors that only override apply_guardrail; Pillar is B9460's; B10304 to B10308 build the other vendor kinds except CustomCode, which waits for a Python sandbox host. Each depends on this task. live.rs gets no arm per vendor here, so it stays under the file length limit. That build always fails with LiteLLM's MISSING_PACKAGE_MESSAGE, because LiteLLM does not ship conduct-litellm-guard, and LiteLLM stops startup on that ImportError. So a Conduct build failure is returned to the caller and stops startup, and is not skipped like the other build failures.
 
 
   callback.rs. `LiveCallback` pairs a `GuardrailCallback` with its `Arc<LiveGuardrail>` and implements B8390's
@@ -86,29 +112,58 @@ description: >-
   `shared.guardrails.classes`.
 
 
+  The callback source. B8399's `GuardrailCallbackSource` in crates/betterlite-server/src/proxy_logging/state.rs answers
+  bare `GuardrailCallback`s, and the listing wraps each in `GuardrailOnlyCallback`, whose default overrides drop every
+  hook, while LiteLLM's ProxyLogging calls a CustomGuardrail's hooks like any other logger in litellm.callbacks. It also
+  sits in betterlite-server, so this crate cannot implement it without a dependency cycle. Move `ProxyCallbackSource`
+  from state.rs into callback_caps/traits.rs beside `ProxyCallback` and import it from there in betterlite-server.
+  `add_guardrail_callbacks` takes `Arc<dyn ProxyCallbackSource>` and keeps its own list, so guardrails still come after
+  the built callbacks and before the other proxy sources, and the listing in state/callbacks.rs pushes each callback as
+  it is. Delete `GuardrailCallbackSource` and `GuardrailOnlyCallback`, which nothing else uses.
+  `GuardrailClasses::callbacks()` answers an `Arc<dyn ProxyCallbackSource>` whose callbacks are `LiveCallback`s. A test
+  in proxy_logging/tests/wiring.rs whose name starts with `guardrail_source_` registers a guardrail source and checks
+  that the listed callback keeps its overrides and runs its pre-call hook.
+
+
+
   pipeline.rs implements the trait B3247 declares for a non-unified guardrail's own pre-call and post-call hooks on
   `GuardrailClasses`, forwarding to `LiveGuardrail::pre_call` with `cache` none and to `post_call_success`.
-  compliance.rs implements B3251's `ComplianceGuardrails`: NotFound when `by_name` finds nothing, NoApplyGuardrail when
-  the class does not override apply_guardrail, otherwise `Done` with the result of `apply_guardrail`.
-  content_filter.rs implements B3249's `ContentFilterRunner`: build the content filter guardrail from the given
-  `ContentFilterParams` through B8219's initializer arguments and the content filter class, run its apply_guardrail on
-  the one text with empty request data and input type `request`, and return the texts. context.rs implements the
-  guardrail seam B1077 declares in crates/betterlite-core/src/api/vector_retrieval_context (read its trait name there):
-  the callbacks in order, each asked through B3665's should_run_guardrail with event `pre_call` and the scan request,
-  and each one that runs gets apply_guardrail on the retrieved context; a failure is returned, not swallowed.
-
 
   Tests in guardrail_dispatch/tests.rs build real classes that need no network (tool_permission, tool_policy with
   B8665's adapters over fakes, a Compression marker, the hide-secrets error), a fake `GuardEmbedder` and fakes for the
-  runtime rows. Name them with the prefixes `live_`, `classes_`, `callback_`, `semantic_`, `pipeline_`, `compliance_`,
-  `content_filter_` and `context_`. The client sees this code through the chat route once B8613 installs the callbacks,
+  runtime rows. Name them with the prefixes `live_`, `classes_`, `callback_`, `semantic_` and `pipeline_`. The client sees this code through the chat route once B8613 installs the callbacks,
   and B8399's HTTP cases cover it, so this task adds no oracle case.
 scope:
   paths:
     - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/guardrail_dispatch.rs
-    - crates/betterlite-server/src/guardrail_dispatch/**
+    - crates/betterlite-server-guardrails/Cargo.toml
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/**
+    - crates/betterlite-server-guardrails/src/guardrails/callback_caps/traits.rs
+    - crates/betterlite-server/src/proxy_logging/state.rs
+    - crates/betterlite-server/src/proxy_logging/state/callbacks.rs
+    - crates/betterlite-server/src/proxy_logging/tests/wiring.rs
     - Cargo.lock
+    - deny.toml
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/hooks.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/step/unified.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/step/pre_call.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/step/arms.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/tests/**
+    - crates/betterlite-server-guardrails/src/guardrails/hook_execution/execute.rs
+    - crates/betterlite-server-guardrails/src/guardrails/hook_execution/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrails/hook_execution/tests/**
+    - crates/betterlite-guardrails/src/guardrail_registry.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/build.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/classes.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/env.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/error.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/handler.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/tests.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/tests/**
+    - crates/betterlite-guardrails/src/guardrail_startup/from_config.rs
+    - crates/betterlite-server-guardrails/src/guardrails/admin_mutations/error.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py
@@ -123,41 +178,61 @@ references:
     why: The error text when no router is there to embed with.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/pipeline_executor.py#L311-L426
     why: The pipeline executor calls a non-unified guardrail's own hooks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_registry.py#L494-L562
+    why: initialize_guardrail builds every instance, so a check that fails fails the initialize.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_registry.py#L811-L858
+    why: reinitialize_guardrail initializes the previous row again when the new one fails, then raises.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_registry.py#L775-L809
+    why: sync_guardrail_from_db rebuilds only when the name or litellm_params change.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/presidio.py#L254-L264
+    why: Presidio reads its recognizer file when the instance is built.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_endpoints.py#L530-L556
+    why: The update route answers 422 and rolls the row back when the build fails.
 dod:
-  - text: LiveGuardrail::build matches every builtin spec kind and every HookSpec variant to its class, and a build failure skips that guardrail with a log line that holds no parameter.
+  - text: The pipeline hook port forwards to the held classes with the answers its trait defines.
+    proof: [dispatch-tests]
+  - text: LiveGuardrail::build matches every builtin spec kind and every HookSpec variant to its class or, for Pillar and the kinds built later, to NotBuilt, which stops startup with the guardrail name; any other build failure skips that guardrail with a log line that holds no parameter.
     proof: [dispatch-tests]
   - text: Each LiveGuardrail method forwards to the class hook when the class defines it, answers the CustomGuardrail default otherwise, and overrides reports exactly the hooks the class defines.
     proof: [dispatch-tests]
-  - text: GuardrailClasses builds a class once per guardrail id, rebuilds it when the held guardrail changes, drops removed ids, and callbacks() reads the handler's current guardrails on every call.
-    proof: [dispatch-tests]
+  - text: The registry handler builds a guardrail's classes inside initialize_guardrail through the ClassBuilder port, so a failed build restores the previous row and its classes and an identical retry rebuilds; GuardrailClasses serves the store's groups, drops removed ids, keeps a group on a guardrail_info-only change, and callbacks() reads the handler's current guardrails on every call.
+    proof: [dispatch-tests, registry-tests]
   - text: LiveCallback implements ProxyCallback and GuardrailCallback from the base settings, B3665's gate and B3666's marker.
     proof: [dispatch-tests]
+  - text: ProxyLogging lists a guardrail source's callbacks as they are, after the built callbacks and before the other proxy sources, so their hooks run.
+    proof: [callback-listing]
   - text: RouterSemanticBuilder builds the route index once and embeds through the slot's embedder, and a semantic guard built with an empty slot fails with LiteLLM's text.
-    proof: [dispatch-tests]
-  - text: The pipeline hook port, ComplianceGuardrails, ContentFilterRunner and the vector retrieval guardrail seam forward to the held classes with the answers their traits define.
     proof: [dispatch-tests]
 checks:
   optional: []
   commands:
     - id: dispatch-tests
       why: a guardrail class is unreachable, built per request, run with the wrong hook, or one of the ports does not forward
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^guardrail_dispatch::/)'
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::/)'
+    - id: registry-tests
+      why: the handler skips the class port, keeps a rejected row after a failed build, or the registry tests broke
+      run: cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^guardrail_registry::/)'
+    - id: callback-listing
+      why: a guardrail source still loses its hooks, or the listing order changed
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::/)'
 oracle_cases: []
 deviations:
   - what: A held guardrail reaches its class through one match on its spec instead of a Python subclass instance.
     why: Guardrail callbacks are data in betterlite (B3682), and Rust has no class dictionary to inspect; clients see the same hooks run.
 out_of_scope:
-  - "The classes and their hooks: each class task under B105 to B109, including B8773 for the content filter class. The spec types: B3682 and B8521."
-  - "Building the one GuardrailClasses and installing its callbacks: B8613. ProxyLogging and its add_guardrail_callbacks: B8399. The unified hook path: B3680."
+  - "The classes and their hooks: each class task under B105 to B109, including B8773 for the content filter class. The spec types: B3682 and B8521, with the decision_model, prompt_security and two MCP variants from B8210, B3792 and B3815."
+  - "Building the one GuardrailClasses and installing its callbacks: B8613. The rest of ProxyLogging: B8399. The unified hook path: B3680."
   - "Setting the embedder slot from the router embedder, and the routes that use ComplianceGuardrails, ContentFilterRunner and the pipeline hooks: B8790."
-  - "The tool policy adapters, the read-through and the suggestion model: B8665."
+  - "The tool policy adapters: B8665. The read-through: B10285. The suggestion model: B3253."
+  - "The vendor hook seam and the ports it needs: B10300. Model Armor: B10301. Bedrock, Lakera and LakeraV2: B10302. The twelve apply-only vendors: B10303. Pillar: B9460. The other vendor kinds: B10304 to B10308, all but CustomCode."
+  - "Moving the Presidio recognizer and semantic route file reads off a current-thread Tokio runtime: the proxy builds only multi-thread runtimes (crates/betterlite/src/main.rs L58, betterlite-server server/component.rs L51), where ClassStore::build reads inside block_in_place; current-thread runtimes run only in tests and the CLI setup wizard, which builds no guardrails, so the inline read there stays (architect, 12-15)."
 pitfalls:
-  - "Presidio builds up to three callbacks for one guardrail id (input scan, restore, output mask); the cache holds one live value per callback, not per id, and keeps their order."
-  - "An apply_guardrail that the class does not override returns the inputs unchanged, but ComplianceGuardrails must answer NoApplyGuardrail for it, not Done."
-  - "A guardrail rebuilt after a parameter change must not keep serving the old class value from the cache."
+  - "Presidio builds up to three callbacks for one guardrail id (input scan, restore, output mask); the store holds one live value per callback, not per id, and keeps their order."
+  - "The ClassStore the factories get and the one GuardrailClasses reads must be the same Arc; a second store splits the callbacks."
+  - "The class build runs under the handler's write lock: keep it to what LiteLLM's __init__ does there (reading the recognizer file), and hold no std Mutex across an await."
   - "Logging a build failure with the parameters would print api keys; log only the guardrail name and the error text."
   - "This module must not name ServerState, Shared or anything under app::, since crates/betterlite builds it before the server state exists and app is private to the crate."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2600
   max_new_expects: 0

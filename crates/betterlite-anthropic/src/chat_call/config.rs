@@ -7,8 +7,9 @@ use crate::headers::AnthropicHeaders;
 use crate::request::BillingHeader;
 use crate::response::error::ResponseError;
 use crate::response::wire::ResponseEnvelope;
-use crate::response::{Logging, RawResponse, ResponseRequest};
+use crate::response::{RawResponse, ResponseRequest};
 use crate::usage::ReasoningTokenCounter;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::error::ConfigError;
 // The caller's request plus the provider identity and billing rule the inherited mapper reads from its own config
@@ -70,7 +71,7 @@ pub trait ChatConfig: Sync {
     fn transform_response<Counter>(
         &self,
         response: TransformResponse<'_, '_, '_>,
-        logging: Logging<'_>,
+        logging: LogContext<'_, '_>,
         counter: &Counter,
     ) -> Result<(), ResponseError<Counter::Failure>>
     where

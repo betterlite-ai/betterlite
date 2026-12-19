@@ -1,0 +1,147 @@
+use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
+use crate::messages_call::{CallFailure, MessagesCallError};
+use crate::routes::anthropic_messages::gateway::GatewayMessagesDispatch;
+use crate::state::ServerState;
+use async_trait::async_trait;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::tls::Verification;
+use betterlite_core::api::messages_advisor::handler::AdvisorOrchestrationHandler;
+use betterlite_core::api::messages_advisor::settings::AdvisorSettings;
+use betterlite_core::api::messages_advisor::sub_call::{
+    AdvisorRequestIds, AdvisorSubCall, AdvisorSubCalls, status_class,
+};
+use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
+use betterlite_core::api::messages_native_execute::seams::MessagesInterceptor;
+use betterlite_core::api::messages_native_transform::error::TransformError;
+use betterlite_http::user_url::validate::{SystemResolver, UrlValidator};
+use betterlite_models::decisions::Json;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use secrecy::ExposeSecret as _;
+use std::sync::{Arc, Weak};
+use uuid::Uuid;
+pub(super) struct AdvisorPorts {
+    pub(super) dispatch: Arc<dyn MessagesDispatch>,
+}
+pub(super) struct AdvisorTransport {
+    pub(super) ports: Weak<AdvisorPorts>,
+}
+pub(super) fn build_ports(state: &ServerState) -> Arc<AdvisorPorts> {
+    Arc::new_cyclic(|weak: &Weak<AdvisorPorts>| {
+        let transport: Arc<dyn AdvisorSubCalls> = Arc::new(AdvisorTransport {
+            ports: Weak::clone(weak),
+        });
+        let validator = UrlValidator::new(
+            SystemResolver,
+            &state.config.sections.user_url_policy.user_url_allowed_hosts,
+            &Verification::Enabled,
+        );
+        let ids: AdvisorRequestIds = Arc::new(|| Uuid::new_v4().to_string());
+        let advisor: Arc<dyn MessagesInterceptor> = Arc::new(AdvisorOrchestrationHandler {
+            settings: AdvisorSettings::from_config(&state.config),
+            transports: transport,
+            ids,
+            url_validation: Arc::new(validator),
+        });
+        let interceptors: Arc<[Arc<dyn MessagesInterceptor>]> = Arc::from(vec![advisor]);
+        let clock = Arc::new(|| chrono::Utc::now().fixed_offset());
+        let dispatch: Arc<dyn MessagesDispatch> =
+            Arc::new(GatewayMessagesDispatch::new(state, interceptors, clock));
+        AdvisorPorts { dispatch }
+    })
+}
+#[async_trait]
+impl AdvisorSubCalls for AdvisorTransport {
+    // The gateway dispatches the request model directly; the skills hook builds no router of its own.
+    fn serves(&self, _model: &str) -> bool {
+        false
+    }
+    async fn executor(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
+        self.forward(&call).await
+    }
+    async fn routed(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
+        self.forward(&call).await
+    }
+    async fn direct(&self, call: AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
+        self.forward(&call).await
+    }
+}
+impl AdvisorTransport {
+    fn connected(&self) -> Result<Arc<AdvisorPorts>, MessagesExecuteError> {
+        self.ports
+            .upgrade()
+            .ok_or_else(|| unavailable("the advisor transport is detached"))
+    }
+    async fn forward(&self, call: &AdvisorSubCall<'_>) -> Result<Json, MessagesExecuteError> {
+        let data = call_map(call)?;
+        let ports = self.connected()?;
+        let outcome = ports
+            .dispatch
+            .dispatch(data)
+            .await
+            .map_err(translate_failure)?;
+        outcome_json(outcome)
+    }
+}
+fn call_map(call: &AdvisorSubCall<'_>) -> Result<JsonMap, MessagesExecuteError> {
+    let encoded = serde_json::to_value(call).map_err(TransformError::from)?;
+    let JsonValue::Object(mut data) = encoded else {
+        return Err(unavailable(
+            "the advisor sub-call did not serialize as a map",
+        ));
+    };
+    if let Some(api_key) = call.api_key {
+        let secret = JsonValue::String(api_key.expose_secret().to_owned());
+        data.insert(String::from("api_key"), secret);
+    }
+    Ok(data)
+}
+fn translate_failure(error: MessagesCallError) -> MessagesExecuteError {
+    let (class, message, status, param) = match error {
+        MessagesCallError::Call(failure) => {
+            let CallFailure {
+                status,
+                message,
+                error_type,
+                param,
+                ..
+            } = *failure;
+            let class = error_type.unwrap_or_else(|| status_class(status).to_owned());
+            (class, message, status, param)
+        }
+        failed @ (MessagesCallError::Steps(_)
+        | MessagesCallError::Context(_)
+        | MessagesCallError::Blocked
+        | MessagesCallError::MissingModel
+        | MessagesCallError::NotFound(_)
+        | MessagesCallError::UserConfig) => {
+            let status = failed.status();
+            let class = status_class(Some(status)).to_owned();
+            (class, failed.to_string(), Some(status), None)
+        }
+    };
+    MessagesExecuteError::Raised(Box::new(RaisedException {
+        class,
+        message,
+        status,
+        kind: None,
+        param,
+        code: None,
+    }))
+}
+fn outcome_json(outcome: MessagesOutcome) -> Result<Json, MessagesExecuteError> {
+    let MessagesOutcome::Message { body, .. } = outcome else {
+        return Err(unavailable("the advisor sub-call answered with a stream"));
+    };
+    let value = JsonValue::Object(body);
+    Ok(serde_json::from_value::<Json>(value).map_err(TransformError::from)?)
+}
+fn unavailable(message: &str) -> MessagesExecuteError {
+    MessagesExecuteError::Raised(Box::new(RaisedException {
+        class: "InternalServerError".to_owned(),
+        message: message.to_owned(),
+        status: Some(500_u16),
+        kind: None,
+        param: None,
+        code: None,
+    }))
+}

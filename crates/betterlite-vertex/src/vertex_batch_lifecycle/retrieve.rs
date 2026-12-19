@@ -2,6 +2,7 @@ use std::future::Future;
 
 use betterlite_http::url_path::encode_segment;
 use betterlite_logging::logging_pre_post::args::AdditionalArgs;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::batches::records::BatchObject;
 use http::header::HeaderMap;
 
@@ -16,7 +17,7 @@ use crate::vertex_batch_records::response::to_batch_object;
 use crate::vertex_batch_records::types::VertexBatchPredictionResponse;
 
 use super::error::VertexBatchLifecycleError;
-use super::execution::{BatchLifecycleRequest, body_text, resolve};
+use super::execution::{BatchLifecycleRequest, resolve};
 use super::target::{endpoint_tail, proxy_url};
 use super::wire::pre_call_args;
 
@@ -77,7 +78,7 @@ where
     if reply.status != 200 {
         return Err(VertexBatchLifecycleError::RetrieveStatus {
             status: reply.status,
-            message: body_text(&reply.body),
+            message: decode_replacing_invalid(&reply.body),
         });
     }
     let response: VertexBatchPredictionResponse = decode_vertex_batch_payload(&reply.body)?;

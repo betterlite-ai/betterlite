@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_core::api::anthropic_beta_config::matrix::BetaMatrix;
-use betterlite_core::api::anthropic_beta_filter::Headers;
-use betterlite_core::api::anthropic_beta_filter::matrix_filter::filter_header_betas;
+use betterlite_core::api::anthropic_beta_filter::{Headers, matrix_filter::filter_header_betas};
 use betterlite_http::user_url::validate::Resolve;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
@@ -15,22 +14,17 @@ use secrecy::SecretString;
 use crate::aws_endpoints::region::DEFAULT_AWS_REGION;
 use crate::aws_settings::bedrock_bearer_token;
 use crate::bedrock_model_capabilities::ModelInfoLookup;
-use crate::converse_response::environment::should_fake_stream;
-use crate::converse_response::request::OptionalParams;
+use crate::converse_response::{environment::should_fake_stream, request::OptionalParams};
+use crate::credentials::CredentialSource;
 use crate::event_frames::beta::BetaHeader;
 use crate::model_routes::{ParamMap, ParamValue};
-use crate::rerank::plan::CredentialSource;
-use crate::signing::body::Body;
-use crate::signing::endpoint::RequestHeaders;
-use crate::signing::request::AwsSignedRequest;
+use crate::signing::{body::Body, endpoint::RequestHeaders, request::AwsSignedRequest};
 
-use super::ConverseAssembly;
-use super::ConverseCall;
-use super::ConverseEnvironment;
 use super::error::ConverseCallError;
 use super::request::build_body;
 use super::target::{PreparedTarget, TargetInput, converse_model_id, resolve_target};
 use super::transport::ConverseSigner;
+use super::{ConverseAssembly, ConverseCall, ConverseEnvironment};
 
 const REGION_FIELD: &str = "aws_region_name";
 
@@ -64,6 +58,12 @@ pub struct CallPlan {
     pub(super) fake_stream: bool,
     pub(super) json_mode: Option<bool>,
     pub(super) stream_chunk_size: Option<u64>,
+}
+
+pub struct ResponseSettings<'plan> {
+    pub fake_stream: bool,
+    pub json_mode: Option<bool>,
+    pub tool_name_mappings: &'plan ToolNameMap,
 }
 
 pub(super) fn extract(
@@ -108,7 +108,7 @@ pub(super) async fn prepare<Cred, Source, Transport, Lookup, R, Ids>(
     assembly: ConverseAssembly<'_, '_, Source, Transport, Lookup, R, Ids>,
 ) -> Result<CallPlan, ConverseCallError>
 where
-    Cred: CredentialSource + Sync,
+    Cred: CredentialSource,
     Source: DynamicMetadataSource,
     Transport: ModelInfoClient,
     Lookup: ModelInfoLookup,
@@ -131,20 +131,31 @@ where
     .await?;
     let headers = transform_headers(call, &prepared);
     let body = build_body(call, headers.as_ref(), assembly).await?;
-    let authenticated = sign_payload(call, &prepared, &target, &body.data, signer)?;
-    let json_mode = body.optional.json_mode;
+    let data = body.data;
+    let authenticated = sign_payload(call, &prepared, &target, data.as_str(), signer)?;
     Ok(CallPlan {
         url: target.url,
         signed: authenticated,
-        data: body.data,
+        data,
         messages: serde_json::from_value(serde_json::to_value(call.messages)?)?,
-        json_mode,
+        json_mode: body.optional.json_mode,
         optional: body.optional,
         tool_name_mappings: body.tool_name_mappings,
         stream: prepared.stream,
         fake_stream: prepared.fake_stream,
         stream_chunk_size: prepared.stream_chunk_size,
     })
+}
+
+impl CallPlan {
+    #[must_use]
+    pub const fn response_settings(&self) -> ResponseSettings<'_> {
+        ResponseSettings {
+            fake_stream: self.fake_stream,
+            json_mode: self.json_mode,
+            tool_name_mappings: &self.tool_name_mappings,
+        }
+    }
 }
 
 fn transform_headers(

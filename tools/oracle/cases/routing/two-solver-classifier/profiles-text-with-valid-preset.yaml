@@ -1,0 +1,18 @@
+kind: probe
+name: profiles-text-with-valid-preset
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: system_prompt
+        config:
+          efficient_tier: SIMPLE
+          capable_tier: REASONING
+          efficient_profile_preset: gpt-6-sol-v1
+          capable_profile_preset: gpt-6-astra-v1
+          harness_preset: unspecified-v1
+          max_quality_gap: "0.1"
+        efficient_model: efficient-model
+        capable_model: capable-model
+compare: {ignore: []}

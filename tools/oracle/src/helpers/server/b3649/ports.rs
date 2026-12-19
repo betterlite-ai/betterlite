@@ -6,10 +6,10 @@ use std::time::Duration;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::logging_success::ports::SuccessClock;
-use betterlite_server::pass_through_logging::tinyfish::fetch::{
+use betterlite_server_passthrough::pass_through_logging::tinyfish::fetch::{
     RUN_API_KEY_HEADER, RunCredentials, RunFetchFuture, RunReply, RunRequest, RunTransport,
 };
-use betterlite_server::pass_through_logging::tinyfish::poll::{
+use betterlite_server_passthrough::pass_through_logging::tinyfish::poll::{
     PollClock, PollSleepFuture, PollSleeper,
 };
 use chrono::{DateTime, FixedOffset};

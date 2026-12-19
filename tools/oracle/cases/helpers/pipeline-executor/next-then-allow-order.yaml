@@ -1,0 +1,16 @@
+kind: helper
+name: pipeline-next-then-allow-order
+call:
+  b3247:
+    function: execute_steps
+    mode: post_call
+    steps:
+      - {guardrail: first, on_pass: next}
+      - {guardrail: second}
+    data:
+      messages: [{role: user, content: hello}]
+    guardrails:
+      - {name: first, scan_raw_request: false, pre: {kind: none}, post: {kind: none}}
+      - {name: second, scan_raw_request: false, pre: {kind: none}, post: {kind: none}}
+env: {}
+compare: {ignore: []}

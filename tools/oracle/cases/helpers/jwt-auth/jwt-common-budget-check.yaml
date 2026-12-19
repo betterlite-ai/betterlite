@@ -1,0 +1,14 @@
+kind: helper
+name: jwt-auth-jwt-common-budget-check
+call:
+  auth_model_budgets:
+    calls:
+      - function: user_budget
+        token:
+          user_id: u1
+          user_model_max_budget:
+            gpt-4: 5.0
+        models: [gpt-4, claude]
+        failing_models: [claude]
+env: {}
+compare: {ignore: []}

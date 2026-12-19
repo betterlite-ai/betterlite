@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
@@ -110,7 +111,9 @@ impl ResponsesProviderConfig for ManusResponsesConfig {
     type Error = error::ManusResponsesError;
 
     fn provider(&self) -> Provider {
-        Provider::Compatible(Compatible)
+        Provider::Compatible(Compatible {
+            provider: ProviderId::Manus,
+        })
     }
 
     fn supports_native_file_search(&self) -> bool {
@@ -143,7 +146,7 @@ impl ResponsesProviderConfig for ManusResponsesConfig {
         inherited::map_params(optional_params)
     }
 
-    fn validate_environment(
+    async fn validate_environment(
         &self,
         headers: &Headers,
         _model: &str,
@@ -152,7 +155,7 @@ impl ResponsesProviderConfig for ManusResponsesConfig {
         credentials::validated_headers(self, headers, litellm_params)
     }
 
-    fn complete_url(
+    async fn complete_url(
         &self,
         api_base: Option<&str>,
         _litellm_params: &Params,

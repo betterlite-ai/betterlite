@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterlite_models::decisions::Json;
@@ -66,9 +67,9 @@ impl FakeRouter {
 }
 
 impl DeploymentSnapshot for FakeRouter {
-    fn model_list(&self) -> Result<Option<&[Json]>, SnapshotError> {
+    fn model_list(&self) -> Result<Option<Arc<[Json]>>, SnapshotError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
-        Ok(Some(self.deployments.as_slice()))
+        Ok(Some(Arc::from(self.deployments.as_slice())))
     }
 }
 

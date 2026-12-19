@@ -1,0 +1,4 @@
+general_settings:
+  store_model_in_db: true
+litellm_settings:
+  block_requests_for_models_without_pricing: true

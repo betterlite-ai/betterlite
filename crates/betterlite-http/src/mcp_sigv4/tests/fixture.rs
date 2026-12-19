@@ -1,6 +1,5 @@
 #![cfg(test)]
 
-use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,7 +19,8 @@ use bytes::Bytes;
 use http::Request;
 use secrecy::SecretString;
 
-use super::super::{AwsSources, McpSigV4Auth, McpSigV4Settings};
+use super::super::{McpSigV4Auth, McpSigV4Settings};
+use crate::aws_sources::NativeSources;
 
 // 2015-08-30T12:36:00Z, the date of the AWS SigV4 test suite
 pub(super) const VECTOR_TIME: u64 = 1_440_938_160;
@@ -108,14 +108,14 @@ pub(super) fn sources(
     files: &[(&str, &str)],
     clock: &Clock,
     reply: Reply,
-) -> (AwsSources, Recorder) {
+) -> (NativeSources, Recorder) {
     let recorder = Recorder::default();
     let shared = recorder.clone();
-    let sources = AwsSources {
+    let sources = NativeSources {
         environment: environment
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-            .collect::<HashMap<_, _>>(),
+            .collect(),
         filesystem: Fs::from_slice(files),
         client: http_client_fn(move |_, _| {
             SharedHttpConnector::new(Canned {

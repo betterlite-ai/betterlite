@@ -1,0 +1,15 @@
+kind: helper
+name: agent-runtime-fragments
+call:
+  b3620:
+    function: agent_runtime_route
+    endpoints:
+      - /model/test-model/agents/agent-id
+      - /model/test-model/knowledgebases/kb-id
+      - /model/test-model/flows/flow-id
+      - /model/test-model/retrieveAndGenerate/session-id
+      - /model/test-model/rerank/document
+      - /model/test-model/generateQuery/query
+      - /model/test-model/optimize-prompt/prompt
+env: {}
+compare: {ignore: []}

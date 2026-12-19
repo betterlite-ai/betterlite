@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 
 use super::support::{capture_with_provider, provider_request, step_with_compare};
 use crate::http_scenarios::compare::compare_transcripts;
-use crate::http_scenarios::model::{Step, StepCompare};
+use crate::http_scenarios::model::{BodyCompare, Step, StepCompare};
 use crate::http_scenarios::run::StepCapture;
 use betterlite_oracle_runner::case::Ignore;
 
@@ -31,6 +31,7 @@ fn step(ignored: Option<&str>) -> Step {
             })
             .into_iter()
             .collect(),
+        body: BodyCompare::Error,
     };
     step_with_compare(compare)
 }

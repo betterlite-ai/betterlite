@@ -73,5 +73,6 @@ where
         session_id: session_id.as_simple().to_string(),
         settings,
         outcome: TurnOutcome::default(),
+        endpoint: None,
     }
 }

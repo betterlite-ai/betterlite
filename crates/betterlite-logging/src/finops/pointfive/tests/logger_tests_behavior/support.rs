@@ -183,8 +183,9 @@ pub(super) struct FixedSource {
     pub(super) calls: Arc<AtomicUsize>,
 }
 
+#[async_trait]
 impl UploadClientSource for FixedSource {
-    fn upload_client(
+    async fn upload_client(
         &self,
         _params: &PointFiveInitParams,
     ) -> Result<PointFiveUploadClient, PointFiveError> {
@@ -195,8 +196,9 @@ impl UploadClientSource for FixedSource {
 
 pub(super) struct MissingKeySource;
 
+#[async_trait]
 impl UploadClientSource for MissingKeySource {
-    fn upload_client(
+    async fn upload_client(
         &self,
         _params: &PointFiveInitParams,
     ) -> Result<PointFiveUploadClient, PointFiveError> {
@@ -216,8 +218,9 @@ pub(super) enum Lapse {
     Secret,
 }
 
+#[async_trait]
 impl UploadClientSource for LapsingSource {
-    fn upload_client(
+    async fn upload_client(
         &self,
         _params: &PointFiveInitParams,
     ) -> Result<PointFiveUploadClient, PointFiveError> {
@@ -385,7 +388,7 @@ pub(super) fn logger(
     params: PointFiveInitParams,
     client: PointFiveUploadClient,
 ) -> Arc<PointFiveLogger> {
-    PointFiveLogger::new(params, deps(client)).expect("the logger builds")
+    PointFiveLogger::new(params, deps(client))
 }
 
 pub(super) fn logger_started(
@@ -396,7 +399,7 @@ pub(super) fn logger_started(
         client: client.clone(),
         calls: Arc::default(),
     });
-    PointFiveLogger::new(params, deps_from(source, Some(client), true)).expect("the logger builds")
+    PointFiveLogger::new(params, deps_from(source, Some(client), true))
 }
 
 pub(super) fn take_periodic_task(logger: &PointFiveLogger) -> JoinHandle<()> {

@@ -2,24 +2,26 @@ id: B066
 title: Assemble settings routes and publish dashboard banners and callback metadata
 description: >-
   Finish the settings API composition in betterlite-server::settings_api, mounting each
-  completed route bundle once: B1647/B1648 secret-manager overrides, B1650 cost settings,
-  B1651 estimates, B1653 coordination Redis, B1654 compliance, B1655 release information,
-  B1657 signup defaults, B1658 allowed IPs, B1660 UI flags, B1661 SSO settings, B1662 theme/logo
-  and B1663 search settings. Compose B3125's prompt-cache prediction router at the
-  inclusion point from cost_tracking_settings.py without duplicating its route registrations.
+  completed route bundle once: B1650 cost settings, B1651 estimates, B1653 coordination Redis,
+  B1654 compliance, B1655 release information, B1657 signup defaults, B1658 allowed IPs, B1660 UI flags, B1661 SSO
+  settings and B1662 theme/logo. The secret-manager overrides (B1647, B1648),
+  search settings (B1663) and the prompt-cache prediction router (B3125, at the inclusion point
+  from cost_tracking_settings.py) are later work: each of those tasks adds its own router to the
+  keyed or public router here when it lands, and until then its paths answer 404 like any
+  unmounted route.
   Preserve each owner's public/authenticated distinction; construction tests must detect
   duplicate or missing registrations. settings_api hands out the keyed routes and the public
   routes as two routers, since B8675 merges the first inside the auth layers and the second
   through mount_public. The composition takes one `Arc<dyn ConfigOverlayPort>` (B8379's port in
   betterlite-server's config_overlay_port) and passes that same Arc to every bundle that takes
   it: B1657's router and the bundles that call B1656's shared update or reload_config (B1650,
-  B1658, B1660, B1661, B1662, B1663); a construction test gives a recording fake and checks
+  B1658, B1660, B1661, B1662); a construction test gives a recording fake and checks
   that GET /get/internal_user_settings reaches it. The HTTP oracle cases for these routes (management/settings-composition, management/callback-metadata and
   management/user-banner) belong to B8675, since the routes answer only once it mounts settings_api; this task proves
   its routes with the native tests below. The Python-only types/ui_crud __init__ files supply
   import barrels, not another native router or a second metadata catalog.
   Own callback_management_endpoints.py's GET /callbacks/list and GET /callbacks/configs in
-  callback_metadata_routes. Both use B052 auth. List returns B189's current success, failure
+  callback_metadata_routes. Both sit behind B003's key auth middleware. List returns B189's current success, failure
   and success_and_failure classification, including general callbacks and deduplication;
   compare each array as a set because the pin uses Python sets. Configs returns the complete
   pinned callback_configs.json metadata already owned by B189, not a list filtered to installed
@@ -35,7 +37,7 @@ description: >-
   enabled; severity is info/warning/error, unknown update fields are ignored. PATCH does not
   require store_model_in_db. Read and parse the old banner, replace all fields from update
   defaults, generate a fresh lowercase 32-hex revision even for identical republishes, and
-  upsert JSON-string settings at B726's user_banner row. Only after that save submit B8594's
+  upsert JSON-string settings at B726's user_banner row. Only after that save submit B10137's
   config audit via B065 with action updated and the UI-settings table name. Return the exact
   success message and new banner. No compare-and-swap or revision precondition is added.
   HTTP sequences verify republish revisions, partial-body replacement, enabled-message
@@ -45,15 +47,15 @@ description: >-
   composition budget 230 implementation, 220 tests and 180 HTTP/fuzz material, cap 700.
 scope:
   paths:
-    - crates/betterlite-server/src/settings_api.rs
-    - crates/betterlite-server/src/settings_api/**
-    - crates/betterlite-server/src/callback_metadata_routes.rs
-    - crates/betterlite-server/src/callback_metadata_routes/**
-    - crates/betterlite-server/src/user_banner_routes.rs
-    - crates/betterlite-server/src/user_banner_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/user_banner_input.rs
-    - crates/betterlite-server/fuzz/corpus/user_banner_input/**
+    - crates/betterlite-server-ops/src/settings_api.rs
+    - crates/betterlite-server-ops/src/settings_api/**
+    - crates/betterlite-server-ops/src/callback_metadata_routes.rs
+    - crates/betterlite-server-ops/src/callback_metadata_routes/**
+    - crates/betterlite-server-management/src/user_banner_routes.rs
+    - crates/betterlite-server-management/src/user_banner_routes/**
+    - crates/betterlite-server-management/fuzz/Cargo.toml
+    - crates/betterlite-server-management/fuzz/fuzz_targets/user_banner_input.rs
+    - crates/betterlite-server-management/fuzz/corpus/user_banner_input/**
     - tools/oracle/helpers/b066.py
     - tools/oracle/helpers/b066/**
     - tools/oracle/src/helpers/server/b066.rs
@@ -82,16 +84,16 @@ checks:
   commands:
     - id: settings-composition-tests
       why: A settings bundle is missing, mounted twice or given the wrong authentication policy.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^settings_api::/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^settings_api::/)'
     - id: callback-metadata-tests
       why: Callback metadata is mistaken for active registration or credentials appear in its response.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^callback_metadata_routes::/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^callback_metadata_routes::/)'
     - id: user-banner-tests
       why: Banner edits lose publication identity or permit unauthorized writes.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^user_banner_routes::/) - test(replays_the_user_banner_input_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^user_banner_routes::/) - test(replays_the_user_banner_input_corpus)'
     - id: user-banner-corpus
       why: Banner request and stored-row decoders lack newly added validation and corruption examples.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/user_banner_input)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_user_banner_input_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-management/fuzz/corpus/user_banner_input)" && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(replays_the_user_banner_input_corpus)'
 oracle_cases: []
 deviations:
   - what: A saved banner can succeed without its audit row when audit admission is full; the omission is warned and counted.

@@ -15,7 +15,9 @@ pub fn to_model_response(response: &Value) -> Option<ChatResponse> {
 
 #[must_use]
 pub fn normalize_tool_call(tool_call: &ToolCall) -> Option<CodeExecutionToolCall> {
-    if tool_call.kind != "function" || tool_call.function.name != CODE_EXECUTION_TOOL_NAME {
+    if tool_call.kind != "function"
+        || tool_call.function.name.as_deref() != Some(CODE_EXECUTION_TOOL_NAME)
+    {
         return None;
     }
     Some(CodeExecutionToolCall {
@@ -58,9 +60,10 @@ pub fn build_assistant_message(tool_calls: &[CodeExecutionToolCall]) -> ChatMess
                         .unwrap_or_default(),
                     kind: "function".to_owned(),
                     function: FunctionCall {
-                        name: CODE_EXECUTION_TOOL_NAME.to_owned(),
+                        name: Some(CODE_EXECUTION_TOOL_NAME.to_owned()),
                         arguments: tool_call.arguments.clone(),
                     },
+                    passthrough: IndexMap::new(),
                 })
                 .collect(),
         ),

@@ -1,0 +1,12 @@
+task: B10247
+deviations:
+- what: A send whose provider does not answer before its timeout raises Timeout with status 408, where LiteLLM's post helper wraps an httpx timeout in a BaseLLMException with a synthesized 500 that exception_type maps to InternalServerError.
+  why: The shared transport reports the deadline as TransportError::Deadline, and the Python messages functions have raised Timeout for it since B7843, so keeping the class keeps the callers that catch it working after the code moves to the provider.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L2075-L2076
+- what: A 400 reply naming an invalid thinking signature is returned as BadRequestError instead of stripping the thinking blocks and sending the same call one more time.
+  why: The retry loop sits in _async_post_anthropic_messages_with_http_error_retry, outside the handler range this task ports, and the Python session never wired B961's retry contract into its send; the move keeps its single attempt so callers see no change.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L2030-L2076
+- what: A proxy configured with litellm_settings.request_timeout or the REQUEST_TIMEOUT environment variable gets the 600 second default from the moved send, where _resolve_anthropic_messages_timeout passes the process-global value to the post.
+  why: The host is built from the Anthropic settings and has no path to the proxy's litellm_settings; the gateway that composes a call can pass the value as its request_timeout kwarg, and the Python session this code moved from never read the global, so a configured proxy sent the 600 second default before the move too.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L2095-L2104
+kept_bugs: []

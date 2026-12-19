@@ -1,0 +1,15 @@
+kind: helper
+name: alert-runtime-empty-destinations
+call:
+  b8890:
+    settings:
+      alerting: ["slack"]
+      alerting_threshold_seconds: 300.0
+      alert_types: ["llm_exceptions"]
+      alerting_args: {}
+      alert_type_config: {}
+      alert_to_webhook_url: null
+    update: {alerting: []}
+    environment: {}
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,8 @@
+kind: helper
+name: system-prompt-none-placeholder
+call:
+  b3253:
+    function: system_prompt
+    template_ids: [airline-off-topic-restriction]
+env: {}
+compare: {ignore: []}

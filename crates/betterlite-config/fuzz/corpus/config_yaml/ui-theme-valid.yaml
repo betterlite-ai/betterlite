@@ -1,0 +1,5 @@
+litellm_settings:
+  ui_theme_config:
+    logo_url: https://cdn.example.com/logo.png
+    logo_url_dark: /srv/theme/dark.png
+    favicon_url: https://cdn.example.com/favicon.ico

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use secrecy::SecretString;
 
@@ -83,6 +84,41 @@ pub struct ResolutionContext<'context> {
     pub registry: JSONProviderRegistry,
     pub policies: ProviderPolicies,
     pub globals: GlobalCredentials,
+}
+
+// The bundled catalog and provider registry with no configured names, custom providers or environment, so these three stay empty
+pub struct CatalogTables {
+    catalog: Arc<ModelCatalog>,
+    registry: JSONProviderRegistry,
+    known_model_names: BTreeSet<String>,
+    custom_providers: BTreeSet<String>,
+    environment: BTreeMap<String, String>,
+}
+
+impl CatalogTables {
+    #[must_use]
+    pub fn new(catalog: Arc<ModelCatalog>) -> Self {
+        Self {
+            catalog,
+            registry: JSONProviderRegistry::load(),
+            known_model_names: BTreeSet::new(),
+            custom_providers: BTreeSet::new(),
+            environment: BTreeMap::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn context(&self) -> ResolutionContext<'_> {
+        ResolutionContext {
+            catalog: self.catalog.as_ref(),
+            known_model_names: &self.known_model_names,
+            custom_providers: &self.custom_providers,
+            environment: &self.environment,
+            registry: self.registry.clone(),
+            policies: ProviderPolicies::default(),
+            globals: GlobalCredentials::default(),
+        }
+    }
 }
 
 // Ports get_llm_provider lines 158-551: B209 classifies the declaration and this composes the defaults.

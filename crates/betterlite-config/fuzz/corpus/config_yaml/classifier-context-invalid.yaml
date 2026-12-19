@@ -1,0 +1,6 @@
+model_list:
+  - model_name: classifier-context-router
+    litellm_params:
+      model: openai/gpt-4o
+      complexity_router_config:
+        classifier_context_per_turn_chars: 0

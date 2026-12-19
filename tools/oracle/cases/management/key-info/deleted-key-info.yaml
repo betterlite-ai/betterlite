@@ -1,0 +1,17 @@
+kind: helper
+name: key-info-deleted-key-archive
+call:
+  b778:
+    route: get
+    caller: {role: internal_user, api_key: hash-gone, user_id: owner-1}
+    key: hash-gone
+    keys: null
+    key_aliases: null
+    live: null
+    deleted: {token: hash-gone, user_id: owner-1, deleted_by: admin-1}
+    rows: []
+    alias_rows: []
+    windows: {}
+    model_spend: {}
+env: {}
+compare: {ignore: []}

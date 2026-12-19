@@ -1,0 +1,17 @@
+name: claude-gateway-managed-settings-absent
+config: |
+  general_settings:
+    master_key: oracle-master-gateway
+    enable_claude_code_gateway: true
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /claude_code_gateway/managed/settings
+  headers: {authorization: Bearer oracle-master-gateway}
+  body: null
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

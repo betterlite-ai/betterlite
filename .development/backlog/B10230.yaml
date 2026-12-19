@@ -1,0 +1,13 @@
+id: B10230
+milestone: R2 bug fixes
+title: GigaChat and MiniMax chat through the gateway, with one GigaChat uploader per deployment
+status: done
+depends_on: [B8312, B10175]
+file: tasks/B10230-regional-gateway-chat.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 3517

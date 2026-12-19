@@ -1,0 +1,137 @@
+id: B10379
+title: One spend lock manager made at startup logging, shared by the scheduled jobs and the spend runtime
+description: >-
+  LiteLLM makes one PodLockManager per process: ProxyLogging's DBSpendUpdateWriter builds it in __init__
+  (db_spend_update_writer.py L468, utils.py L1225-L1226), and startup_event's update_values attaches the transaction
+  buffer Redis to it (utils.py L1344-L1347), the usage Redis or its REDIS_* fallback that _initialize_startup_logging
+  receives (proxy_server.py L1407-L1419). Every locked scheduled job takes that one manager as
+  proxy_logging_obj.db_spend_update_writer.pod_lock_manager: budget reset, spend reports, key rotation, UI session
+  cleanup, capture rate, PTU rollup and the spend log cleanup (spend_log_cleanup.py L136). Its acquire and release
+  events go to the module-level ServiceLogging (pod_lock_manager.py L192-L219). In betterlite the only
+  `PodLockManager<RedisLockCache>` is built inside `SpendRuntime::new` (betterlite-server spend/runtime/handles.rs
+  build_leases), nothing installs a SpendRuntime yet, and the scheduled jobs are registered in the lifespan's start,
+  before the server exists. B10380's spend log cleanup job needs the manager now, so this task makes it in start and
+  has the spend runtime take it.
+
+
+  Deferred events. The server's ServicePipeline (betterlite-logging logging_service_events/pipeline.rs) already
+  implements PodLockEventSink (logging_service_events/pod_lock.rs), but it only exists once the server's application()
+  starts its logging wiring, after start returns. In logging_service_events/pod_lock.rs add `pub struct PipelineSlot {
+  pub pipeline: Arc<OnceLock<Arc<ServicePipeline>>> }` implementing PodLockEventSink: when the slot holds a pipeline it
+  forwards the event to the pipeline's own emit, and before that it logs the event at debug and keeps nothing. Make
+  the module `pub mod pod_lock;` in logging_service_events.rs. B10375 fills the slot when the server installs its
+  logging wiring.
+
+
+  The leases. In crates/betterlite/src/lifespan/startup/model_sync/leases.rs (declared from startup/model_sync.rs,
+  B10378's step module) write `pub struct SpendLeases { pub manager: Arc<PodLockManager<RedisLockCache>>, pub events:
+  Arc<OnceLock<Arc<ServicePipeline>>> }` and `pub fn spend_leases(redis: Option<Arc<RedisCache>>, environment:
+  &BTreeMap<String, String>) -> Result<SpendLeases, SpendLeasesError>`. The manager's cache is `RedisLockCache { cache
+  }` over the given Redis (None without one, which is LiteLLM's redis_cache None: acquire_lock answers None and the
+  jobs run unlocked), its TTL is `load_spend_queue_settings(environment)?.default_lock_ttl_seconds` (betterlite-config
+  spend_queue.rs, DEFAULT_CRON_JOB_LOCK_TTL_SECONDS), its owner a `PodId` from `Uuid::new_v4()`, and its event sink a
+  PipelineSlot over a clone of `events`. SpendLeasesError, in the same file, keeps the SpendQueueError and the
+  PodOwnerError as sources.
+
+
+  The runtime takes it. In betterlite-server spend/runtime/parts.rs, `SpendRuntimeParts` drops `pod_id` and
+  `pod_lock_events` and gains `leases: Arc<PodLockManager<RedisLockCache>>`; `SpendRuntime::new` (runtime.rs) stores
+  that Arc as `leases`, and build_leases in handles.rs goes. Whoever installs the runtime passes the manager start made,
+  so the spend flush's Redis leader lease and the scheduled jobs' locks share one owner, as LiteLLM's one writer does.
+  Update the three SpendRuntimeParts literals in tests: spend/runtime/tests/support.rs,
+  crates/betterlite/src/background_jobs/bodies/tests/support.rs and
+  crates/betterlite/src/lifespan/production/tests/support.rs.
+
+
+  Start. In B10298's select_redis (crates/betterlite/src/lifespan/startup/redis.rs), right after startup_event, call
+  spend_leases once with the Redis startup_event got (`buffer`) and the resolved environment, and return it in
+  `RedisSelection` as `leases: Arc<SpendLeases>`. A SpendLeasesError stops startup as a StepError named
+  `spend_leases`. B10378's `ModelSync` (lifespan/started/model_sync.rs) gains `spend_leases: Arc<SpendLeases>`; build
+  the ModelSync literal where its last value exists (after the Redis selection), carrying B10378's values to it, and
+  keep started() at its one model_sync line.
+
+
+  Tests. In crates/betterlite/src/lifespan/startup/model_sync/leases/tests.rs (names start with `spend_leases_`):
+  `spend_leases_without_redis_skip_the_lock` (acquire_lock answers None and the manager has no cache);
+  `spend_leases_read_the_lock_ttl`, an rstest: DEFAULT_CRON_JOB_LOCK_TTL_SECONDS set to 120 gives a default TTL of 120,
+  unset gives the spend_queue default, and a value that is not a number is SpendLeasesError. In betterlite-logging
+  logging_service_events/tests/pod_lock.rs (names start with `pipeline_slot_`): an event emitted through an empty
+  PipelineSlot reaches nothing and does not panic, and once the slot holds a ServicePipeline over a recording sink a
+  released-lock event reaches that sink with ServiceType::PodLockManager. In betterlite-server spend/runtime/tests.rs,
+  `runtime_keeps_the_given_leases`: the runtime's `leases` is Arc::ptr_eq with the Arc its parts gave. In
+  lifespan/startup/model_sync/tests.rs (names start with `handoff_model_sync_leases_`), through start_handoff: start
+  without a usage or buffer Redis leaves Started.model_sync.spend_leases.manager without a cache, and the leases' events
+  slot is empty until a server fills it.
+scope:
+  paths:
+    - crates/betterlite-logging/src/logging_service_events.rs
+    - crates/betterlite-logging/src/logging_service_events/pod_lock.rs
+    - crates/betterlite-logging/src/logging_service_events/tests/pod_lock.rs
+    - crates/betterlite-server/src/spend/runtime.rs
+    - crates/betterlite-server/src/spend/runtime/parts.rs
+    - crates/betterlite-server/src/spend/runtime/handles.rs
+    - crates/betterlite-server/src/spend/runtime/tests.rs
+    - crates/betterlite-server/src/spend/runtime/tests/**
+    - crates/betterlite/src/background_jobs/bodies/tests/support.rs
+    - crates/betterlite/src/lifespan/production/tests/support.rs
+    - crates/betterlite/src/lifespan/startup/redis.rs
+    - crates/betterlite/src/lifespan/startup/model_sync.rs
+    - crates/betterlite/src/lifespan/startup/model_sync/**
+    - crates/betterlite/src/lifespan/started/model_sync.rs
+    - crates/betterlite/src/lifespan/startup/handoff.rs
+    - crates/betterlite/src/lifespan/startup/runner.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L462-L470
+    why: The one writer owns the one PodLockManager.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1344-L1347
+    why: update_values attaches the startup Redis to the writer's buffer and its lock manager.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1407-L1419
+    why: The Redis startup logging receives is the usage Redis or the transaction buffer fallback.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_transaction_queue/pod_lock_manager.py#L192-L219
+    why: Lock acquire and release events go to the service logger.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_transaction_queue/spend_log_cleanup.py#L136-L137
+    why: The spend log cleanup locks through the writer's manager, the first job that needs it here.
+dod:
+  - text: spend_leases builds one PodLockManager over the given Redis with the DEFAULT_CRON_JOB_LOCK_TTL_SECONDS TTL and a PipelineSlot sink.
+    proof: [spend-leases]
+  - text: PipelineSlot forwards lock events to the server's service pipeline once it is set, and before that logs them without panicking.
+    proof: [pipeline-slot]
+  - text: SpendRuntime takes the manager from its parts and builds none of its own.
+    proof: [runtime-leases]
+  - text: start makes the leases once, right after startup_event, over the Redis startup_event got, and Started.model_sync holds them.
+    proof: [handoff-leases, jobs-regression]
+checks:
+  optional: []
+  commands:
+    - id: spend-leases
+      why: the manager ignores the Redis or the TTL setting
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::startup::model_sync::leases::tests::spend_leases_/)'
+    - id: pipeline-slot
+      why: lock events never reach a set pipeline, or an empty slot panics
+      run: cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_service_events::tests::pod_lock::pipeline_slot_/)'
+    - id: runtime-leases
+      why: SpendRuntime still builds its own manager, or the parts change broke the runtime tests
+      run: >-
+        grep -q 'pub leases: Arc<PodLockManager<RedisLockCache>>' crates/betterlite-server/src/spend/runtime/parts.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::runtime::/)'
+    - id: handoff-leases
+      why: start does not make the leases, makes them twice, or Started lacks them
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::startup::model_sync::tests::handoff_model_sync_leases_/)'
+    - id: jobs-regression
+      why: the parts change broke the job body or production lifespan tests that build a runtime
+      run: >-
+        grep -q "pub struct SpendLeases" crates/betterlite/src/lifespan/startup/model_sync/leases.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::bodies::/) | test(/^lifespan::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Filling the events slot when the server installs its logging wiring, and handing the manager and the slot to the server through Shared: B10375."
+  - "Installing the SpendRuntime itself (SpendRuntimeSettings, the pricing source, the failure and queue sinks, the usage queues) and filling Started.spend_runtime: B10388."
+  - "The job bodies and registrations that take the manager besides the spend log cleanup: B10381 to B10387."
+pitfalls:
+  - "A second PodLockManager anywhere gives the jobs two pod owners, so a reentrant acquire by one does not see the other's lease; build none outside spend_leases."
+  - "startup_event gets the usage Redis or the transaction buffer fallback (RedisSelection.buffer), not always RedisSelection.usage; lock with the same one."
+  - "betterlite-db has three event sink traits (PodLockEventSink, SpendQueueEventSink, RedisBufferEventSink); PipelineSlot implements PodLockEventSink only, and the runtime's queue and buffer sinks stay in its parts."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

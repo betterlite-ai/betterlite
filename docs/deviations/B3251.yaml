@@ -1,0 +1,24 @@
+task: B3251
+deviations:
+  - what: Invalid compliance bodies receive the shared 422 validation response and its field descriptions.
+    why: The server uses one error format across request decoders.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L261-L277
+  - what: Route state supplies the policy registry and live guardrail classes.
+    why: Injected handles share the initialized callbacks without module globals or a new registry per input.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L150-L173
+  - what: Each input gets a fresh copy of the request context, and guardrails run without a logging target.
+    why: Changes made by a guardrail stay within its input and cannot affect the next test or the agent metadata.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L190-L195
+  - what: Guardrail failures use GuardrailFailure's display text.
+    why: The Rust failure type supplies the message and formats structured detail as JSON.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L197
+  - what: The agent receives a typed in-process chat request and the caller's principal.
+    why: The chat port accepts both directly without constructing a synthetic HTTP request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L315-L324
+  - what: The first agent answer initializes the rejection guardrail for the whole request.
+    why: The fixed program has no per-input state and can reuse the compiled module within a batch.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L350-L353
+  - what: There is no legacy inputs requirement after returning the results.
+    why: The return always precedes that check, including for an empty batch.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/endpoints.py#L377-L378
+kept_bugs: []

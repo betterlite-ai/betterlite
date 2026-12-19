@@ -1,0 +1,76 @@
+kind: helper
+name: allowed-tools-filter
+call:
+  responses_mcp_selection:
+    settings:
+      separator: "-"
+      short_prefix_enabled: false
+      disable_user_agent_tags: false
+      extra_spend_tag_headers: []
+    servers: []
+    database: false
+    toolset_found: []
+    toolset_errors: {}
+    permissions: {}
+    permission_error: null
+    tools:
+      - type: mcp
+        server_url: litellm_proxy
+        allowed_tools: [Echo, weather-search]
+      - type: mcp
+        server_url: litellm_proxy
+        allowed_tools: []
+    fetched_tools:
+      - name: Echo
+        description: null
+        inputSchema: null
+      - name: weather-Echo
+        description: null
+        inputSchema: null
+      - name: weather-search
+        description: null
+        inputSchema: null
+      - name: other-tool
+        description: null
+        inputSchema: null
+      - name: ""
+        description: null
+        inputSchema: null
+    allowed_servers: []
+    resolved_toolset_ids: []
+    resolved_mcp_servers: []
+    permission_context: null
+    parent_request: null
+calls:
+  - responses_mcp_selection:
+      settings:
+        separator: "-"
+        short_prefix_enabled: false
+        disable_user_agent_tags: false
+        extra_spend_tag_headers: []
+      servers: []
+      database: false
+      toolset_found: []
+      toolset_errors: {}
+      permissions: {}
+      permission_error: null
+      tools:
+        - type: mcp
+          server_url: litellm_proxy
+      fetched_tools:
+        - name: ""
+          description: null
+          inputSchema: null
+        - name: a-b
+          description: null
+          inputSchema: null
+        - name: a-b
+          description: duplicate second
+          inputSchema: null
+      allowed_servers: [solo]
+      resolved_toolset_ids: []
+      resolved_mcp_servers: []
+      permission_context: null
+      parent_request: null
+env: {}
+compare: {ignore: []}

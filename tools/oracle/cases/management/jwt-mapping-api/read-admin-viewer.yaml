@@ -1,0 +1,53 @@
+kind: helper
+name: read-admin-viewer
+call:
+  b767:
+    calls:
+      # both administrator roles may list
+      - route: list
+        body: null
+        query: {}
+        rows: &rows
+          - {id: m1, jwt_issuer: "https://issuer.example", jwt_claim_name: role, jwt_claim_value: admin, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", description: seed, is_active: true, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", created_by: seed, updated_by: seed}
+        caller: &viewer {user_id: viewer-user, user_role: proxy_admin_viewer}
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # and read one mapping
+      - route: info
+        body: null
+        query: {id: m1}
+        rows: *rows
+        caller: *viewer
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # an ordinary internal user is refused on both reads
+      - route: list
+        body: null
+        query: {}
+        rows: *rows
+        caller: &plain {user_id: plain-user, user_role: internal_user}
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      - route: info
+        body: null
+        query: {id: m1}
+        rows: *rows
+        caller: *plain
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # an administrator with no rows still answers an empty page
+      - route: list
+        body: null
+        query: {}
+        rows: []
+        caller: *viewer
+        failure: null
+        failure_kind: null
+        cache_failure: false
+env: {}
+compare:
+  ignore: []

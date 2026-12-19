@@ -1,8 +1,8 @@
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::containers::container_file_http::proxied::reply_headers;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::arguments::json::Object;
-use betterlite_prompts::gitlab_client::payload::decode_text;
 use secrecy::ExposeSecret;
 
 use crate::data_cloud_dispatch::call::{EmbeddingCall, EmbeddingReply};
@@ -40,12 +40,12 @@ fn request(
 fn reply(model: &str, response: &UpstreamResponse) -> Result<EmbeddingReply, DispatchError> {
     if !(200..300).contains(&response.status) {
         return Err(DispatchError::SnowflakeException(get_error_class(
-            &decode_text(&response.body),
+            &decode_replacing_invalid(&response.body),
             response.status,
             reply_headers(&response.headers),
         )));
     }
-    let reply = transform_embedding_response(model, &decode_text(&response.body))?;
+    let reply = transform_embedding_response(model, &decode_replacing_invalid(&response.body))?;
     Ok(EmbeddingReply::Snowflake(Box::new(reply)))
 }
 

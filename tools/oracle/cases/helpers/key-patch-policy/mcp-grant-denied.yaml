@@ -1,0 +1,25 @@
+kind: helper
+name: key-patch-policy-mcp-grant-denied
+call:
+  key_patch_policy:
+    entry: with_permission
+    request:
+      key: hashed
+      object_permission:
+        mcp_servers: [team-server]
+    existing:
+      token: hashed
+      user_id: owner
+      created_by: owner
+      team_id: team-1
+    caller: {user_id: owner, user_role: null, team_id: null}
+    settings: null
+    teams:
+      - {team_id: team-1}
+    orgs: []
+    router: null
+    database: null
+    denies: [mcp_servers]
+    normalize_mcp: null
+env: {}
+compare: {ignore: []}

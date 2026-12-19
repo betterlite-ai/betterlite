@@ -1,70 +1,87 @@
 id: B8774
-title: Mount the Google GenAI, interactions and agent collection routes with the interaction release port
+title: Mount the Google GenAI and agent collection routes
 description: >-
-  Three route tasks under the Google API umbrella (B098) build their routers in betterlite-server and nothing mounts
+  Two route tasks under the Google API umbrella (B098) build their routers in betterlite-server and nothing mounts
   them, since no B1100 entry merges them, so the paths answer 404. B3506 (crates/betterlite-server/src/api/genai_routes)
   serves the generateContent, streamGenerateContent and countTokens routes under /v1beta/models/{model_name} and
-  /models/{model_name}. B3507 (api/interaction_routes) serves create, get, delete and cancel under /interactions and
-  /v1beta/interactions. B3508 (api/agents/collection_routes) serves POST and GET /v1beta/agents. The create path of
-  B3507 also needs a production value for B3499's ReservationRelease port: B3499's acreate takes it so a background
-  interaction can release its budget reservation, and B8660 implements it as
-  `app::spend::budget::interaction_release(shared: &Shared)` over the shared budget settlement. This task mounts the
-  three routers inside the auth layers, passes that port into B3507's routes and takes their HTTP cases.
+  /models/{model_name}. B3508 (api/agents/collection_routes) serves POST and GET /v1beta/agents. This task mounts the
+  two routers inside the auth layers and takes their HTTP cases. B3507's interaction routes are mounted into the same
+  google::mount by B10527, after their processing exists.
 
 
   Where. Module `app::inference::google` (crates/betterlite-server/src/app/inference/google.rs and google/tests.rs). In
   crates/betterlite-server/src/app/inference.rs add one line to `mount` that calls `google::mount(router, state)`,
-  after the lines B8634 and B8635 wrote, and the `mod google;` line. google::mount merges, each once and in this
-  order, `api::genai_routes::routes(..)`, `api::interaction_routes::routes(..)` with
-  `app::spend::budget::interaction_release(&state.shared)` as its release argument, and
-  `api::agents::collection_routes::routes(..)`. B3507's and B3508's route states keep B8801's
-  `Arc<dyn PreCall<UserAPIKeyAuth>>`: build `app::inference::pre_call_step(state)` (B8802) once in google::mount and
-  hand the same Arc to both. Pass each routes function whatever else its task gives it, and register no path here.
+  preserving any existing mounts. B10082 already declares `mod google` and the mount function on main; fill this task's declared module and add no duplicate declaration. This mount uses no search, decisions or container service from B8634/B8635. google::mount merges, each once and in this
+  order, `api::genai_routes::routes(..)` and `api::agents::collection_routes::routes(..)`. B3508's route state keeps
+  B8801's `Arc<dyn PreCall<UserAPIKeyAuth>>`: build `app::inference::pre_call_step(state)` (B8802) once in google::mount,
+  where B10527 later hands the same Arc to the interaction routes. B3506's routes take UserAPIKeyAuth as their key, B10178's generation value and B10197's countTokens values. Build
+  `sdk_call = Arc::new(app::inference::google_sdk_call::GoogleSdkCall::new(state, &process_environment()))` (B10196) and
+  `app::inference::google_generation::GoogleGeneration::new(state, Arc::clone(&pre_call), Arc::clone(&sdk_call), &calls)`, where calls is
+  the RouterCalls application() hands to the mount (below), once in
+  google::mount with that same pre-call Arc and pass it as `GenaiRoutesState.generation`; pass B10197's
+  `ContentTranslator::new(Arc::clone(&sdk_call))` as `translator` and `ProxyTokenCounter::new(state)` as `token_counter`, so the
+  four countTokens cases run on the production adapter and B8598's counter.
+  B3508's routes take `app::inference::google_agents::GoogleAgents::new(state, &calls, &process_environment())?` (B10199)
+  as `AgentCollectionState.processing`, built once in google::mount from the same calls; its TlsPolicyError is a startup
+  failure like router_calls'. Pass each routes function whatever else
+  its task gives it, and register no path here.
+
+
+  Router calls. application() (crates/betterlite-server/src/server.rs L179), where startup errors already surface, builds
+  B8631's `app::inference::router_calls(&state)` once after the state, maps a RouterPortError to a new
+  `ServerError::RouterCalls(#[source] RouterPortError)` and passes `&calls` through routes::router (routes.rs L272) and
+  app::mount (app.rs L22) to inference::mount and google::mount. Only inference::mount takes it, the mounts stay
+  infallible, and the callers in app/tests.rs pass a RouterCalls built the same way. server.rs has 295 of its 300
+  lines, so keep the net change there under five.
 
 
   Tests in app::inference::google::tests build a ServerState without a database, call mount on an empty Router and,
-  with tower's oneshot, check that POST /v1beta/interactions and POST /interactions without a key are the auth 401,
-  that GET /v1beta/agents with the master key reaches the handler, and that the release value handed to the
-  interaction routes is the one built from the shared budget (a recording settlement in the shared state sees one
-  release call when the route's release is called).
+  with tower's oneshot, check that POST /v1beta/models/{model_name}:generateContent without a key is the auth 401 and that GET
+  /v1beta/agents with the master key reaches the handler.
 
 
-  HTTP oracle cases through the booted proxy. The cases below moved here from B3506, B3507 and B3508, whose tasks now
+  HTTP oracle cases through the booted proxy. The cases below moved here from B3506 and B3508, whose tasks now
   test their handlers with tower's oneshot over their own routers only. Write each case from that task's text, with
   the mock Gemini upstream those tasks name. When a case shows a product bug, the fix goes to the owning task's module
   in a follow-up.
+
+
+  Unmapped route guardrail case. B3680 (https://github.com/betterlite-ai/betterlite/pull/2838) wrote tools/oracle/cases/guardrails/unified-lifecycle/unmapped-route-post-call-skipped.yaml: a post_call `litellm_content_filter` guardrail (B3693, run as a held guardrail by B10304) that blocks the word "forbidden", and a response holding that word that comes back unchanged because the unified guardrail has nothing to translate it with. It calls /v1/ocr, but at the pin /v1/ocr maps to aocr (litellm/types/utils.py L1075-L1076) and aocr has a translation (litellm/llms/mistral/ocr/guardrail_translation), so LiteLLM would scan the OCR text there. Point it at GET /v1beta/agents instead. LiteLLM's list_gemini_agents (google_endpoints/agents_endpoints.py L214-L268) goes through base_process_llm_request with route type alist_agents, so post_call_success_hook runs on the answer (common_request_processing.py L2859-L2863); UnifiedLLMGuardrails.async_post_call_success_hook (unified_guardrail.py L284-L380) finds no /v1beta/agents entry in API_ROUTE_TO_CALL_TYPES and no call type for the response, logs its warning and returns the response unchanged (L336-L343). B10199's GoogleAgents calls ProxyLogging's post_call_success_hook on that answer and this task mounts the route, so the case runs here. Keep the case's name, guardrail block, call id header and compare block; take the config and the mock Gemini upstream from list-basic.yaml, put the blocked word in an agent's description in the upstream answer so a guardrail that scanned it would block, and keep the rest of the case as it is.
 scope:
   paths:
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/routes.rs
+    - crates/betterlite-server/src/app.rs
+    - crates/betterlite-server/src/app/tests.rs
     - crates/betterlite-server/src/app/inference.rs
     - crates/betterlite-server/src/app/inference/google.rs
     - crates/betterlite-server/src/app/inference/google/**
     - tools/oracle/cases/genai/**
-    - tools/oracle/cases/interactions/**
     - tools/oracle/cases/agents/collection-routes/**
+    - tools/oracle/cases/guardrails/unified-lifecycle/unmapped-route-post-call-skipped.yaml
   lint_tables: false
 references:
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/google_endpoints/endpoints.py#L221-L460
-    why: The interaction routes with both prefixes and their auth dependency.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L120-L133
-    why: The route types the three routers hand to the request pipeline.
+    why: The route types the two routers hand to the request pipeline.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L284-L380
+    why: The unified post-call hook, which returns the answer unchanged when it cannot resolve a call type for the route.
 dod:
-  - text: The GenAI, interaction and agent collection routes answer inside the auth layers, each registered once.
+  - text: The GenAI and agent collection routes answer inside the auth layers, each registered once.
     proof: [google-mount-tests, oracle]
-  - text: B3507's create path gets the interaction release port built from the shared budget.
-    proof: [google-mount-tests]
-  - text: Over HTTP, the moved GenAI, interaction and agent collection cases answer as LiteLLM does.
+  - text: Over HTTP, the moved GenAI and agent collection cases answer as LiteLLM does.
     proof: [google-cases, oracle]
+  - text: A post_call content filter leaves a GET /v1beta/agents answer that holds its blocked word unchanged, as LiteLLM's unified guardrail skips a route it cannot map to a call type.
+    proof: [oracle]
 checks:
   optional: []
   commands:
     - id: google-mount-tests
-      why: a router is not mounted, is mounted outside the key check, or the interaction routes get another release value
+      why: a router is not mounted, or is mounted outside the key check
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::google::/)'
     - id: google-cases
       why: a moved family has no booted-proxy case on this branch
       run: >-
         test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/genai)" &&
-        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/interactions)" &&
         test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/agents/collection-routes)"
 oracle_cases:
   - tools/oracle/cases/genai/generate-content-basic.yaml
@@ -75,14 +92,6 @@ oracle_cases:
   - tools/oracle/cases/genai/count-tokens-total-tokens-fallback.yaml
   - tools/oracle/cases/genai/count-tokens-none-response.yaml
   - tools/oracle/cases/genai/count-tokens-adapter-translation.yaml
-  - tools/oracle/cases/interactions/create-basic.yaml
-  - tools/oracle/cases/interactions/create-with-body-data.yaml
-  - tools/oracle/cases/interactions/get-basic.yaml
-  - tools/oracle/cases/interactions/get-with-path-param.yaml
-  - tools/oracle/cases/interactions/delete-basic.yaml
-  - tools/oracle/cases/interactions/delete-with-path-param.yaml
-  - tools/oracle/cases/interactions/cancel-basic.yaml
-  - tools/oracle/cases/interactions/cancel-with-path-param.yaml
   - tools/oracle/cases/agents/collection-routes/create-basic.yaml
   - tools/oracle/cases/agents/collection-routes/create-with-litellm-params-template.yaml
   - tools/oracle/cases/agents/collection-routes/create-non-admin-no-api-key-401.yaml
@@ -95,13 +104,13 @@ oracle_cases:
   - tools/oracle/cases/agents/collection-routes/get-by-name.yaml
   - tools/oracle/cases/agents/collection-routes/delete-by-name.yaml
   - tools/oracle/cases/agents/collection-routes/list-versions.yaml
+  - tools/oracle/cases/guardrails/unified-lifecycle/unmapped-route-post-call-skipped.yaml
 deviations: []
 out_of_scope:
-  - "The handlers: B3506, B3507 and B3508. The create call and the port trait: B3499. The port implementation: B8660."
+  - "The handlers: B3506 and B3508. The interaction routes' mount, their processing value, the release port and every interaction HTTP case: B10527."
   - "The get, delete and list versions agent handlers: B3508 registers them in the routes() this part mounts. The three item cases here prove them with a non-admin key and a litellm_params_template api_key."
 pitfalls:
-  - "Each interaction path has a /v1beta and an unversioned form; both come from B3507's router, so merging only one prefix loses half the cases."
-  - "B3507's routes must get the release built from state.shared, not a fresh one per request, so the background poll releases against the same settlement."
+  - "Keep both merges in google::mount and build the pre-call Arc there once: B10527 later adds the interaction router to the same function and hands it the same Arc."
 review_level: security
 budget:
   max_changed_lines: 1500

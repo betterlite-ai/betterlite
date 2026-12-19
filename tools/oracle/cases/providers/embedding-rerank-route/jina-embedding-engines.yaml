@@ -1,0 +1,35 @@
+name: embeddings-jina-engines
+config: |
+  model_list:
+    - model_name: jina-embed-model
+      litellm_params:
+        model: jina_ai/jina-embeddings-v3
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-jina-key
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /engines/jina-embed-model/embeddings
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-jina-embed
+  body:
+    model: jina-embed-model
+    input: ["hello"]
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-jina-embed}
+    body:
+      object: list
+      data:
+        - {object: embedding, embedding: [0.1, 0.2], index: 0}
+        - {object: embedding, embedding: [0.3, 0.4], index: 1}
+      model: jina-embeddings-v3
+      usage: {prompt_tokens: 3, total_tokens: 3}
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-group]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

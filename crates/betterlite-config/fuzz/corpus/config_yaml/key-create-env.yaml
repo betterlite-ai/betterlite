@@ -1,0 +1,5 @@
+litellm_settings:
+  default_key_generate_params:
+    max_budget: os.environ/KEY_CREATE_BUDGET
+    user_id: os.environ/KEY_CREATE_USER
+    budget_duration: os.environ/KEY_CREATE_DURATION

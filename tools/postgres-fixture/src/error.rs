@@ -12,6 +12,8 @@ use crate::dashboard::DashboardFixtureError;
 use crate::dashboard_governance::DashboardGovernanceError;
 use crate::discovery_skills::DiscoveryError;
 use crate::finops::FinOpsFixtureError;
+use crate::pinned_schema::PinnedSchemaError;
+use crate::scim::ScimFixtureError;
 use crate::search_tools::SearchSeedError;
 
 #[derive(Debug, Error)]
@@ -85,12 +87,21 @@ pub enum FixtureError {
         first: Box<Self>,
         second: Box<Self>,
     },
+    #[error("fixture metadata is not serializable: {source}")]
+    MetadataNotSerializable {
+        #[source]
+        source: serde_json::Error,
+    },
     #[error("user {user_id} has conflicting roles")]
     ConflictingUserRole { user_id: String },
+    #[error("pinned schema failed: {0}")]
+    PinnedSchema(#[from] PinnedSchemaError),
     #[error("daily usage fixture seed failed: {0}")]
     DailyUsage(#[from] DailyUsageError),
     #[error("finops fixture seed failed: {0}")]
     FinOps(#[from] FinOpsFixtureError),
+    #[error("scim fixture seed failed: {0}")]
+    Scim(#[from] ScimFixtureError),
     #[error("discovery skills fixture seed failed: {0}")]
     DiscoverySkills(#[from] DiscoveryError),
     #[error("search tools fixture seed failed: {0}")]

@@ -6,7 +6,7 @@ use rstest::rstest;
 
 use super::body::ProxyErrorBody;
 use super::model_access_denied::ModelAccessDeniedProxyException;
-use super::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use super::{ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for};
 
 fn exception_with(message: &str, code: ExceptionCode) -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
@@ -163,6 +163,56 @@ fn body_leaves_out_an_empty_provider_specific_fields_map() {
         serde_json::to_string(&body).unwrap(),
         r#"{"message":"boom","type":"bad_request_error","param":"model","code":"400"}"#
     );
+}
+
+#[test]
+fn openai_error_type_for_400() {
+    assert_eq!(openai_error_type_for(400), "invalid_request_error");
+}
+
+#[test]
+fn openai_error_type_for_401() {
+    assert_eq!(openai_error_type_for(401), "authentication_error");
+}
+
+#[test]
+fn openai_error_type_for_403() {
+    assert_eq!(openai_error_type_for(403), "permission_error");
+}
+
+#[test]
+fn openai_error_type_for_404() {
+    assert_eq!(openai_error_type_for(404), "invalid_request_error");
+}
+
+#[test]
+fn openai_error_type_for_418() {
+    assert_eq!(openai_error_type_for(418), "invalid_request_error");
+}
+
+#[test]
+fn openai_error_type_for_429() {
+    assert_eq!(openai_error_type_for(429), "rate_limit_error");
+}
+
+#[test]
+fn openai_error_type_for_499() {
+    assert_eq!(openai_error_type_for(499), "invalid_request_error");
+}
+
+#[test]
+fn openai_error_type_for_500() {
+    assert_eq!(openai_error_type_for(500), "internal_server_error");
+}
+
+#[test]
+fn openai_error_type_for_502() {
+    assert_eq!(openai_error_type_for(502), "internal_server_error");
+}
+
+#[test]
+fn openai_error_type_for_503() {
+    assert_eq!(openai_error_type_for(503), "internal_server_error");
 }
 
 #[test]

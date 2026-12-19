@@ -1,0 +1,27 @@
+task: B3244
+deviations:
+  - what: Route errors are mapped from typed `PolicyVersionError` variants, not by searching the message for "not found", "no production", "invalid status", "only draft" or "cannot promote". A database error whose text happens to contain one of those words is 500 here and 404 or 400 in LiteLLM.
+    why: Substring matching on error text turns a driver message or a policy name into a wrong status; the listed cases give the same status and text as LiteLLM.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_endpoints.py#L247-L320
+  - what: The 422 body for a bad request body or a missing query parameter uses the server's shared validation response and wording, not FastAPI's `loc` and `msg` strings.
+    why: Every route in the server shares one validation response; status 422 matches.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_endpoints.py#L222-L351
+  - what: A `source_policy_id`, `version_status`, `version_a` or `version_b` of the wrong JSON type is 422 from the decoder, like FastAPI, but extra unknown fields in the bodies are ignored as in LiteLLM.
+    why: Pydantic's default config ignores extra fields, and so do the decoders.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/proxy/policy_engine/resolver_types.py#L241-L276
+  - what: The condition and pipeline columns are written and copied as JSON objects, not as json.dumps text.
+    why: Prisma stores the text as the same Json value and LiteLLM's reads hand back the decoded mapping, so the stored row is identical and the table never has to parse a string.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_registry.py#L855-L862
+  - what: A stored condition of `{}` promotes to a policy with no condition, while a stored condition with a `model` key keeps it with `model` unset.
+    why: LiteLLM's `if condition_data:` treats the empty dict the database default writes as falsy and skips the condition.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_registry.py#L232-L236
+kept_bugs:
+  - what: create_new_version reads the next number, clears is_latest on every row of the name and inserts the draft as three separate statements, so a failed insert leaves the name with no latest row.
+    why: The task asks to keep LiteLLM's statement order and no transaction; a working setup sees the same partial state after the same failure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_registry.py#L838-L871
+  - what: Promotion writes both rows to the database before it touches the registry, so a stored policy that parse_policy rejects leaves the rows changed and the call failed, and the old registry entry removed.
+    why: The task's pitfall list asks for this order and no rollback; a working setup sees the same database and registry state after the same failure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_registry.py#L946-L966
+  - what: delete_all_versions removes the production entry from the registry but keeps the by-id entries of draft and published versions, so a body naming a deleted version still resolves until the next sync.
+    why: The task asks to keep LiteLLM's behavior; B3243's sync refreshes the by-id map.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/policy_registry.py#L1055-L1068

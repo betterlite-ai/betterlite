@@ -1,0 +1,17 @@
+kind: helper
+name: pipeline-execution-block-reraises-http-exception
+call:
+  b10160:
+    result:
+      terminal_action: block
+      step_results:
+        - {guardrail_name: pii, outcome: fail, action_taken: block}
+      modified_data: null
+      modify_response_message: null
+      original_exception: {kind: http, status: 403, detail: denied}
+    data:
+      model: gpt
+    policy_name: policy
+    original_response: null
+env: {}
+compare: {ignore: []}

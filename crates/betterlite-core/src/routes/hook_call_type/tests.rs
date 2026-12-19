@@ -1,0 +1,203 @@
+#![cfg(test)]
+
+use super::HookCallType;
+use crate::routes::CallType;
+
+const ALL_CALL_TYPES: &[CallType] = &[
+    CallType::Embedding,
+    CallType::Aembedding,
+    CallType::Completion,
+    CallType::Acompletion,
+    CallType::AtextCompletion,
+    CallType::TextCompletion,
+    CallType::ImageGeneration,
+    CallType::AimageGeneration,
+    CallType::ImageEdit,
+    CallType::AimageEdit,
+    CallType::Moderation,
+    CallType::Amoderation,
+    CallType::Atranscription,
+    CallType::Transcription,
+    CallType::Aspeech,
+    CallType::Speech,
+    CallType::Rerank,
+    CallType::Arerank,
+    CallType::Search,
+    CallType::Asearch,
+    CallType::Decisions,
+    CallType::Adecisions,
+    CallType::Systemone,
+    CallType::Asystemone,
+    CallType::PrivateArealtime,
+    CallType::PrivateAresponsesWebsocket,
+    CallType::CreateBatch,
+    CallType::AcreateBatch,
+    CallType::AretrieveBatch,
+    CallType::RetrieveBatch,
+    CallType::AcancelBatch,
+    CallType::CancelBatch,
+    CallType::PassThroughEndpoint,
+    CallType::AnthropicMessages,
+    CallType::AanthropicMessages,
+    CallType::GetAssistants,
+    CallType::AgetAssistants,
+    CallType::CreateAssistants,
+    CallType::AcreateAssistants,
+    CallType::DeleteAssistant,
+    CallType::AdeleteAssistant,
+    CallType::AcreateThread,
+    CallType::CreateThread,
+    CallType::AgetThread,
+    CallType::GetThread,
+    CallType::AAddMessage,
+    CallType::AddMessage,
+    CallType::AgetMessages,
+    CallType::GetMessages,
+    CallType::ArunThread,
+    CallType::RunThread,
+    CallType::ArunThreadStream,
+    CallType::RunThreadStream,
+    CallType::AfileRetrieve,
+    CallType::FileRetrieve,
+    CallType::AfileDelete,
+    CallType::FileDelete,
+    CallType::AfileList,
+    CallType::FileList,
+    CallType::AcreateFile,
+    CallType::CreateFile,
+    CallType::AfileContent,
+    CallType::FileContent,
+    CallType::CreateFineTuningJob,
+    CallType::AcreateFineTuningJob,
+    CallType::CreateVideo,
+    CallType::AcreateVideo,
+    CallType::VideoGeneration,
+    CallType::AvideoGeneration,
+    CallType::AvideoRetrieve,
+    CallType::VideoRetrieve,
+    CallType::AvideoContent,
+    CallType::VideoContent,
+    CallType::VideoRemix,
+    CallType::AvideoRemix,
+    CallType::VideoList,
+    CallType::AvideoList,
+    CallType::VideoRetrieveJob,
+    CallType::AvideoRetrieveJob,
+    CallType::VideoDelete,
+    CallType::AvideoDelete,
+    CallType::VideoCreateCharacter,
+    CallType::AvideoCreateCharacter,
+    CallType::VideoGetCharacter,
+    CallType::AvideoGetCharacter,
+    CallType::VideoEdit,
+    CallType::AvideoEdit,
+    CallType::VideoExtension,
+    CallType::AvideoExtension,
+    CallType::VectorStoreFileCreate,
+    CallType::AvectorStoreFileCreate,
+    CallType::VectorStoreFileList,
+    CallType::AvectorStoreFileList,
+    CallType::VectorStoreFileRetrieve,
+    CallType::AvectorStoreFileRetrieve,
+    CallType::VectorStoreFileContent,
+    CallType::AvectorStoreFileContent,
+    CallType::VectorStoreFileUpdate,
+    CallType::AvectorStoreFileUpdate,
+    CallType::VectorStoreFileDelete,
+    CallType::AvectorStoreFileDelete,
+    CallType::VectorStoreCreate,
+    CallType::AvectorStoreCreate,
+    CallType::VectorStoreSearch,
+    CallType::AvectorStoreSearch,
+    CallType::Ingest,
+    CallType::Aingest,
+    CallType::Query,
+    CallType::Aquery,
+    CallType::CreateInteraction,
+    CallType::AcreateInteraction,
+    CallType::CreateContainer,
+    CallType::AcreateContainer,
+    CallType::ListContainers,
+    CallType::AlistContainers,
+    CallType::RetrieveContainer,
+    CallType::AretrieveContainer,
+    CallType::DeleteContainer,
+    CallType::AdeleteContainer,
+    CallType::ListContainerFiles,
+    CallType::AlistContainerFiles,
+    CallType::UploadContainerFile,
+    CallType::AuploadContainerFile,
+    CallType::CreateSandbox,
+    CallType::AcreateSandbox,
+    CallType::DeleteSandbox,
+    CallType::AdeleteSandbox,
+    CallType::RunCode,
+    CallType::ArunCode,
+    CallType::CodeInterpreterTool,
+    CallType::AcodeInterpreterTool,
+    CallType::AcancelFineTuningJob,
+    CallType::CancelFineTuningJob,
+    CallType::AlistFineTuningJobs,
+    CallType::ListFineTuningJobs,
+    CallType::AretrieveFineTuningJob,
+    CallType::RetrieveFineTuningJob,
+    CallType::Responses,
+    CallType::Aresponses,
+    CallType::AlistInputItems,
+    CallType::LlmPassthroughRoute,
+    CallType::AllmPassthroughRoute,
+    CallType::GenerateContent,
+    CallType::AgenerateContent,
+    CallType::GenerateContentStream,
+    CallType::AgenerateContentStream,
+    CallType::Ocr,
+    CallType::Aocr,
+    CallType::CallMcpTool,
+    CallType::ListMcpTools,
+    CallType::AsendMessage,
+    CallType::SendMessage,
+    CallType::AcreateSkill,
+];
+
+#[test]
+fn known_name_is_the_serde_name_of_every_call_type() {
+    let serde_names: Vec<String> = ALL_CALL_TYPES
+        .iter()
+        .map(|call_type| serde_json::to_string(call_type).unwrap())
+        .collect();
+    let hook_names: Vec<String> = ALL_CALL_TYPES
+        .iter()
+        .map(|call_type| serde_json::to_string(&HookCallType::Known(*call_type).name()).unwrap())
+        .collect();
+    assert_eq!(hook_names, serde_names);
+}
+
+#[test]
+fn unlisted_name_is_the_given_route_type_name() {
+    let responses = HookCallType::Unlisted("aget_responses");
+    let skills = HookCallType::Unlisted("alist_skills");
+    assert_eq!(responses.name(), "aget_responses");
+    assert_eq!(skills.name(), "alist_skills");
+}
+
+#[test]
+fn debug_prints_the_call_type_or_the_unlisted_tuple() {
+    let known = HookCallType::Known(CallType::Acompletion);
+    let unlisted = HookCallType::Unlisted("aget_responses");
+    assert_eq!(format!("{known:?}"), "Acompletion");
+    assert_eq!(format!("{unlisted:?}"), "Unlisted(\"aget_responses\")");
+}
+
+#[test]
+fn comparisons_with_call_type_never_match_unlisted() {
+    let known = HookCallType::Known(CallType::Acompletion);
+    assert_eq!(known, CallType::Acompletion);
+    assert_eq!(CallType::Acompletion, known);
+    assert_ne!(known, CallType::Completion);
+    assert_ne!(CallType::Completion, known);
+    let unlisted = HookCallType::Unlisted("aget_responses");
+    assert_ne!(unlisted, CallType::Aresponses);
+    assert_ne!(CallType::Aresponses, unlisted);
+    assert_eq!(unlisted, HookCallType::Unlisted("aget_responses"));
+    assert_ne!(unlisted, HookCallType::Unlisted("alist_skills"));
+}

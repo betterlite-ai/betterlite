@@ -10,11 +10,11 @@ use crate::converse_response::request::{OptionalParams, RawReply, ReplyRequest};
 use crate::converse_response::transform::{TransformCall, TransformError, transform_response};
 use crate::converse_response::wire::{Choice, ModelResponse, ReplyToolCall};
 use crate::converse_usage::transform::ReasoningTokenCounter;
-use crate::image_call::plan::LogContext;
 use crate::invoke_events::fake::{
     FakeArguments, FakeChoice, FakeFunction, FakeMessage, FakeResponse, FakeStream, FakeToolCall,
     FakeUsage,
 };
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub struct FakeCall<'call> {
     pub model: &'call str,

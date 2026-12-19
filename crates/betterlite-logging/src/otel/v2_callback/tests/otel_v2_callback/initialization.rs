@@ -107,7 +107,10 @@ fn an_injected_recorder_wins_and_an_opted_out_provider_stays_none() {
     let callback = V2Callback::new(parts, &registry).expect("callback");
     let (metrics, recorded) = callback.recorders();
     assert!(metrics.is_none());
-    assert!(ptr::eq(recorded.expect("event recorder"), events.as_ref()));
+    assert!(ptr::addr_eq(
+        recorded.expect("event recorder"),
+        events.as_ref()
+    ));
 }
 
 #[test]

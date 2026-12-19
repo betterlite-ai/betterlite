@@ -1,0 +1,21 @@
+kind: helper
+name: model-block-success
+# A live POST /model/block needs a proxy model row, which the fixture cannot seed and no config
+# model_list creates on either gateway, so the route contract is proven over the service the handler
+# calls with the same typed request body.
+call:
+  b1214:
+    action: block
+    model_id: m1
+    store_model_in_db: true
+    caller: {user_id: admin-user, is_proxy_admin: true}
+    row:
+      model_id: m1
+      model_name: m1
+      litellm_params: {model: openai/gpt-4o}
+      model_info: {id: m1, db_model: true}
+      blocked: false
+    router_ids: [m1]
+    reload: {still_desired: [m1], live_after: [m1]}
+env: {}
+compare: {ignore: []}

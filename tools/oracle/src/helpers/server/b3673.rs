@@ -1,10 +1,10 @@
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::guardrails::anthropic_translation::block_continuation as anthro_block;
-use betterlite_server::guardrails::anthropic_translation::sse_events::{
+use betterlite_server_guardrails::guardrails::anthropic_translation::block_continuation as anthro_block;
+use betterlite_server_guardrails::guardrails::anthropic_translation::sse_events::{
     SseChunk, streaming_has_ended, streaming_scan_key, streaming_string_so_far,
 };
-use betterlite_server::guardrails::responses_translation::block_events as responses_block;
+use betterlite_server_guardrails::guardrails::responses_translation::block_events as responses_block;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::str;

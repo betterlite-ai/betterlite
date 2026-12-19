@@ -1,0 +1,9 @@
+kind: helper
+name: model-prompt-preview-invalid-label-json
+call:
+  b840:
+    transport: get
+    context_window_size: 3
+    tier_labels: 'not json'
+env: {}
+compare: {ignore: []}

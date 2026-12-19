@@ -1,0 +1,79 @@
+id: B10247
+title: The native Anthropic Messages sender moves from betterlite-python to betterlite-provider, so the gateway sends with the same code
+description: >-
+  B1134's public dispatch runs the native path through B982's `NativeMessagesPort` (crates/betterlite-core/src/api/messages_native_call/seams.rs L48-L55), and the only implementation is the Python session's: B7843's `MessagesCore` in crates/betterlite-python/src/messages/port.rs L36-L47 sends an Anthropic /v1/messages request and hands back the body or the SSE bytes. That code is pub(crate) inside the PyO3 crate, and betterlite-server does not depend on betterlite-python, so B10246's gateway dispatch cannot call it, and writing it a second time in the server would copy it. This task moves the provider half of the session down to betterlite-provider, the lowest crate that sees core, betterlite-bedrock (the capability stack needs its split_region_prefix) and betterlite-anthropic, and both betterlite-python and betterlite-server already depend on it. Every crate the moved code imports is already a provider dependency except betterlite-sdk, whose class_name and class_status (crates/betterlite-sdk/src/call_wrapper/error.rs L95 and L123) MessagesFailure calls: add it to crates/betterlite-provider/Cargo.toml. Provider already reaches betterlite-sdk through betterlite-bedrock (crates/betterlite-bedrock/Cargo.toml L34), and betterlite-sdk depends on neither, so no cycle appears. Nothing a caller sees changes: the Python functions send the same request and raise the same exceptions.
+
+
+  Module `api::messages_native_prepare::anthropic_send` (crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send.rs and anthropic_send/), a child of B961's provider-side Messages contract module: add `pub mod anthropic_send;` to crates/betterlite-provider/src/api/messages_native_prepare.rs and change nothing else there. Keep every file under 300 lines and every name at 30 characters or fewer; a sensible split is host.rs, send.rs, request.rs, failure.rs, stream.rs and tests.rs.
+
+
+  What moves, with its code unchanged except for visibility and paths:
+
+  1. `AnthropicMessagesHost`, a struct with public fields holding what a send needs from `MessagesCore` today (crates/betterlite-python/src/messages/session.rs L55-L72): the AnthropicSettings, the ProxiedClient, the Redactor, the ModelCatalog, the ModelCostMap, the RawCatalog source, the CandidatePatterns, the fireworks Catalog, the environment map, the known model names and custom providers, the GlobalCredentials, the HfConfigClient and the capability budgets. The session's own api_key stays on MessagesCore. `capabilities` and `resolution` (session.rs L161-L200) become its methods, and the `ProviderResolution` impl (session.rs L203-L223) moves onto it.
+
+  2. The send: send_request, prepared_request, transform_request, forwarded_headers, provider_headers, RequestError, outbound, deadline, seconds, reply and stream_answer (port.rs L49-L299) become methods or functions of the host, with `pub async fn send<C>(&self, call: NativeMessagesCall<C>) -> Result<MessagesEntryResult, MessagesFailure>` as the entry. It ignores the call's target, as the session's port does, since the Anthropic arm is the only config it serves. The `ANTHROPIC` provider name (session.rs L52) moves with it.
+
+  3. The failure classification: `MessagesFailure` and its constructors and `into_native` (crates/betterlite-python/src/messages/convert.rs L66-L118, with MISSING_CREDENTIAL at L20) and `FailureContext` with all of its methods (convert/failure.rs, the whole file). B10246 maps gateway failures with them, so they become pub.
+
+  4. `SseStream` and its MessagesExecuteStream impl (crates/betterlite-python/src/messages/stream.rs L17-L41).
+
+
+  What stays in betterlite-python: MessagesCore with its session api_key and a public `host: AnthropicMessagesHost` field; `MessagesCore::build` (session.rs L74-L111) fills the host from the session settings exactly as it fills its own fields today, with the python crate's outbound_client; the `NativeMessagesPort<()>` impl, now one call to `self.host.send(call)` mapped through `into_native`; `messages` and `dispatch` (session.rs L113-L158); the session's CacheControlHook, BridgePolicy, McpExpansion and MessagesConfigSelector impls (session.rs L226-L264), since they describe a Python session and the gateway composes its own; SessionWire, MessagesAnswer, ErrorPayload, lend_credentials, answer_of and mock_json in convert.rs; NativeMessagesStream and every PyO3 type in stream.rs, native.rs and error.rs. Those now import MessagesFailure, FailureContext and SseStream from betterlite-provider.
+
+
+  Tests. Move the error_ tests of crates/betterlite-python/src/messages/convert/tests.rs, which test the moved classification, to anthropic_send/tests.rs unchanged except for paths; the request_ tests stay, since lend_credentials and the payload projection stay. Add tests for the request half under api::messages_native_prepare::anthropic_send::tests with a local betterlite-http-fixture server: send posts to {api_base}/v1/messages with the x-api-key, anthropic-version and content-type headers and the transformed body; headers, extra_headers and a provider_specific_header scoped to anthropic reach the request and one scoped to another provider does not; the deadline is stream_timeout on a stream, then timeout, then request_timeout, then 600 seconds, and a negative or non-numeric value is RequestError::Timeout; a 4xx reply and a 4xx stream both become the class FailureContext::status gives before any chunk is read; a 200 stream yields the upstream bytes in order. The Python tests in crates/betterlite-python/tests/test_anthropic_messages.py keep passing unchanged.
+scope:
+  paths:
+  - crates/betterlite-provider/src/api/messages_native_prepare.rs
+  - crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send.rs
+  - crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send/**
+  - crates/betterlite-provider/Cargo.toml
+  - crates/betterlite-python/src/messages/port.rs
+  - crates/betterlite-python/src/messages/session.rs
+  - crates/betterlite-python/src/messages/convert.rs
+  - crates/betterlite-python/src/messages/convert/**
+  - crates/betterlite-python/src/messages/stream.rs
+  - crates/betterlite-python/src/messages/native.rs
+  - crates/betterlite-python/src/messages/error.rs
+  - Cargo.lock
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L2081-L2412
+  why: The timeout resolution and base_llm_http_handler's async and sync anthropic_messages_handler, the provider half the moved send ports, in the order validate, transform, send.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/transformation.py#L232-L286
+  why: AnthropicMessagesConfig's get_complete_url and validate_anthropic_messages_environment, the URL and headers the send forms for the anthropic provider.
+dod:
+- text: api::messages_native_prepare::anthropic_send holds the Anthropic host, its send, the request helpers, the failure classification and the SSE stream, and its tests cover the URL, headers, deadline, error and stream behavior listed in the description.
+  proof: [sender-tests]
+- text: betterlite-python's messages session calls the moved code, holds none of it, and its native tests and Python tests still pass.
+  proof: [python-native, python-calls, no-copies]
+checks:
+  optional: []
+  commands:
+  - id: sender-tests
+    why: the moved send, its request helpers or its failure classification are missing or behave differently
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^api::messages_native_prepare::anthropic_send::/)'
+  - id: python-native
+    why: the session no longer projects its payload or lends its key after the move
+    run: grep -rq 'anthropic_send' crates/betterlite-python/src/messages && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^messages::convert::tests::request_/)'
+  - id: python-calls
+    why: a Python call sends a different request, streams different bytes or raises a different exception after the move
+    run: grep -rq 'anthropic_send' crates/betterlite-python/src/messages && uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_anthropic_messages.py -k "plain or optional or stream or error or client"
+  - id: no-copies
+    why: the python crate still holds a copy of the send or the classification
+    run: test -n "$(grep -rl --exclude-dir=tests 'fn forwarded_headers' crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send.rs crates/betterlite-provider/src/api/messages_native_prepare/anthropic_send)" && test -z "$(grep -rnE --exclude-dir=tests 'fn (send_request|prepared_request|transform_request|forwarded_headers|provider_headers|outbound|deadline|seconds|reply|stream_answer)\b|struct (FailureContext|SseStream|MessagesFailure)\b' crates/betterlite-python/src/messages)"
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The gateway's native port, its selector and the dispatch that calls this sender: B10246."
+- "The Python session's own CacheControlHook, BridgePolicy, McpExpansion and selector impls stay as B7843 wrote them; aligning the session's cache hook with B4125's maybe_inject_cache_control is not part of a move."
+- "The PyO3 surface (native.rs, error.rs, NativeMessagesStream) and the Python package: B7843."
+pitfalls:
+- "The gate counts a moved line twice (git diff --numstat --no-renames), so move each piece once and change nothing in it beyond visibility and paths; a rewrite on top of the move does not fit the budget."
+- "MessagesNativeRequest skips api_key in serde, so the session's lend_credentials must keep lending its key before the host sends; the host never reads the session key."
+- "A stream's error status is read before any chunk reaches the caller, and a mid-stream body failure is the InternalServerError with status 500 that SseStream raises; keep both when the stream code moves."
+- "The capability stack borrows the host's catalog, map and patterns for one call, so keep capabilities and resolution as borrowing methods rather than building a stack the host owns."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

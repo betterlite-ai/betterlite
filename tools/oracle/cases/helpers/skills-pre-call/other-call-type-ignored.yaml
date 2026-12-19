@@ -1,0 +1,19 @@
+kind: helper
+name: skills-pre-call-other-call-type-ignored
+call:
+  b095:
+    call_type: embedding
+    data:
+      model: text-embedding-3-small
+      input: hello
+      container:
+        skills:
+          - {skill_id: litellm_skill_a}
+    skills:
+      litellm_skill_a:
+        status: found
+        row:
+          skill_id: litellm_skill_a
+          instructions: Use the skill.
+env: {}
+compare: {ignore: []}

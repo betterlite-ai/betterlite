@@ -1,0 +1,7 @@
+kind: helper
+name: signup-defaults-team-updates-before-disabled-storage-error
+call: {"b1657": {"path": "/update/internal_user_settings", "body": "{\"teams\": [{\"team_id\": \"a\", \"max_budget_in_team\": 9}]}", "config": {}, "teams": ["a"], "organizations": [], "connected": true, "enabled": false, "failed_team": null, "fail_save": false}}
+calls:
+  - {"b1657": {"path": "/update/internal_user_settings", "body": "{\"teams\": [{\"team_id\": \"a\", \"max_budget_in_team\": 3}]}", "config": {}, "teams": ["a"], "organizations": [], "connected": true, "enabled": true, "failed_team": null, "fail_save": true}}
+env: {}
+compare: {ignore: []}

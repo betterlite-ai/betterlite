@@ -1,0 +1,50 @@
+kind: helper
+name: allowed-ips-delete-does-not-use-add-storage-guard
+call:
+  b1658:
+    operation: delete
+    body: '{"ip":"10.0.0.1"}'
+    general_settings: {}
+    database_row:
+      allowed_ips: ["10.0.0.1"]
+    config:
+      general_settings:
+        allowed_ips: ["10.0.0.1"]
+    database_connected: false
+    store_model_in_db: false
+    user_id: user-1
+calls:
+  - b1658:
+      operation: delete
+      body: '{"ip":"10.0.0.9"}'
+      general_settings: {}
+      database_row:
+        allowed_ips: ["10.0.0.1"]
+      config: {}
+      database_connected: false
+      store_model_in_db: false
+      user_id: user-1
+  - b1658:
+      operation: delete
+      body: '{"ip":"10.0.0.1"}'
+      general_settings: {}
+      database_row:
+        allowed_ips: ["10.0.0.1", "10.0.0.1", "10.0.0.2"]
+      config:
+        general_settings:
+          allowed_ips: ["10.0.0.1", "10.0.0.1", "10.0.0.2"]
+      database_connected: false
+      store_model_in_db: false
+      user_id: user-1
+  - b1658:
+      operation: delete
+      body: '{"ip":"10.0.0.1"}'
+      general_settings: {}
+      database_row:
+        allowed_ips: ["10.0.0.1"]
+      config: {}
+      database_connected: false
+      store_model_in_db: false
+      user_id: user-1
+env: {}
+compare: {ignore: []}

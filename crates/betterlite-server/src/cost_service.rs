@@ -1,22 +1,31 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::SystemTime;
 
-use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as AdjustmentSettings};
-use betterlite_context::bedrock_model::{get_bedrock_base_model, strip_bedrock_routing_prefix};
+use betterlite_config::sections::full_model_metadata::TogetherLimits;
+use betterlite_core::cost::call_price::model_names::ends_before_breakdown;
 use betterlite_core::cost::call_price::policy::ProviderPricePolicy;
 use betterlite_core::cost::completion::args::{
     CompletionArgs, CostCalculator, SpecialBorrows, SyncImage, ToolBorrows,
 };
-use betterlite_core::cost::completion::error::CompletionCostError;
+use betterlite_core::cost::completion::completion_cost as completion_stage;
 use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupError};
-use betterlite_core::cost::completion::{completion_cost, reading};
+use betterlite_core::cost::completion::reading;
+use betterlite_core::cost::completion::resolver::uses_full_cache;
+use betterlite_core::cost::completion::tool_source::{RecordedSource, ToolReads};
 use betterlite_core::cost::image_dispatch::error::ImageDispatchError;
 use betterlite_core::cost::image_dispatch::options::SizePattern;
-use betterlite_core::cost::prepare::BillingTokenCounter;
+use betterlite_core::cost::prepare::{BillingTokenCounter, CompletionBillingInput, ResponseView};
 use betterlite_core::cost::special::policy::SpecialPricePolicy;
+use betterlite_core::cost::usage::{ResponseKind, infer_call_type};
+use betterlite_core::routes::CallType;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::cost_breakdown::CostBreakdownTarget;
-use betterlite_models::model_metadata_resolution::names::NameNormalizers;
+use betterlite_models::decisions::Json;
+use betterlite_models::full_model_metadata::cache::ModelInfoCache;
+use betterlite_models::lemonade_model_metadata::ModelInfoClient;
+use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::tool_fees::prices::ToolPrices;
@@ -25,15 +34,17 @@ use betterlite_provider::pricing::grounding::{
     GroundingFormulas, GroundingPricing, ProviderFormulas,
 };
 use betterlite_provider::pricing::image::ProviderImagePricing;
-use betterlite_provider::pricing::image::error::ImagePolicyError;
+use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
+pub mod calculation;
 pub mod response;
 mod tests;
 
 // DEFAULT_REPLICATE_GPU_PRICE_PER_SECOND: every Replicate call is priced as an A100 80GB second.
 const REPLICATE_PRICE_PER_SECOND: Decimal = Decimal::from_parts(14, 0, 0, false, 4);
+const COST_HEADER: &str = "llm_provider-x-litellm-response-cost";
 
 #[derive(Debug, thiserror::Error)]
 pub enum CostServiceError {
@@ -61,18 +72,11 @@ impl Policies<ProviderFormulas> {
     }
 }
 
-// The bedrock helpers the model-info resolver takes from the crates above it.
-#[must_use]
-pub fn name_normalizers() -> NameNormalizers {
-    NameNormalizers {
-        bedrock_base_model: get_bedrock_base_model,
-        bedrock_routing_prefix: strip_bedrock_routing_prefix,
-        mantle_region_split: split_region_prefix,
-    }
-}
-
 // The one cost resource the request owners share: the catalog bound to its effective lookup, the installed policies and the configured adjustments.
-pub struct CostService<Formulas> {
+pub struct CostService<Formulas, Client = ProxiedClient> {
+    // The transport belongs to the async charge paths only. Other server users borrow the synchronous catalog.
+    hf: Option<HfConfigClient<Client>>,
+    tiers: TogetherLimits,
     pub(crate) lookup: CatalogLookup,
     pub(crate) policies: Policies<Formulas>,
     pub(crate) pattern: SizePattern,
@@ -93,11 +97,14 @@ struct Bound<'bound, Formulas> {
     image: SyncImage<'bound, ProviderImagePricing<'bound>>,
     tools: GroundingPricing<'bound, Formulas>,
     resolution: ResolutionContext<'bound>,
+    full: response::FullPrices<'bound>,
+    tool_source: RecordedSource<'bound, CatalogLookup>,
 }
 
-impl<Formulas> CostService<Formulas>
+impl<Formulas, Client> CostService<Formulas, Client>
 where
     Formulas: GroundingFormulas + Copy + Send + Sync + 'static,
+    Client: ModelInfoClient + 'static,
 {
     pub fn new(
         lookup: CatalogLookup,
@@ -108,6 +115,8 @@ where
         let mut models = ProviderModelSets::default();
         models.add_known_models(lookup.resolution().catalog);
         Ok(Self {
+            hf: None,
+            tiers: TogetherLimits::default(),
             lookup,
             policies,
             pattern: SizePattern::new()?,
@@ -118,19 +127,36 @@ where
         })
     }
 
+    #[must_use]
+    pub(crate) fn with_model_info(
+        mut self,
+        hf: HfConfigClient<Client>,
+        cache: ModelInfoCache,
+        tiers: TogetherLimits,
+    ) -> Self {
+        self.tiers = tiers;
+        self.lookup = self.lookup.with_cache(cache);
+        self.hf = Some(hf);
+        self
+    }
     fn calculator<'call>(
         &'call self,
         bound: &'call Bound<'call, Formulas>,
-        counter: &'call dyn BillingTokenCounter,
+        call: &'call Call<'_, '_>,
     ) -> CostCalculator<
         'call,
         CatalogLookup,
         SyncImage<'call, ProviderImagePricing<'call>>,
         CatalogLookup,
     > {
+        let kind = effective_call_type(&call.args.billing);
         CostCalculator {
             special: SpecialBorrows {
-                lookup: &self.lookup,
+                lookup: if uses_full_cache(kind) || ends_before_breakdown(call.args, kind) {
+                    &bound.full
+                } else {
+                    &self.lookup
+                },
                 resolver: &self.lookup,
                 image_policy: &bound.image,
                 special_policy: &*self.policies.special,
@@ -143,57 +169,96 @@ where
             },
             catalog: &self.lookup,
             inference: &self.lookup,
-            counter,
+            counter: call.counter,
             price_policy: &*self.policies.price,
             resolution: &bound.resolution,
             tools: ToolBorrows {
-                source: &self.lookup,
+                source: &bound.tool_source,
                 policy: &bound.tools,
                 prices: &ToolPrices::PINNED,
             },
         }
     }
 
-    fn bound<'call, Clock>(
+    fn bound_at<'call>(
         &'call self,
         model_key: Option<&'call str>,
-        clock: &mut Clock,
-    ) -> Result<Bound<'call, Formulas>, CompletionCostError<ImagePolicyError>>
-    where
-        Clock: FnMut() -> SystemTime,
-    {
-        Ok(Bound {
+        moment: DateTime<Utc>,
+        reads: Arc<ToolReads>,
+    ) -> Bound<'call, Formulas> {
+        Bound {
             image: SyncImage {
-                build: |lookup, database, moment| ProviderImagePricing {
+                build: |lookup, database, at| ProviderImagePricing {
                     lookup,
                     database,
-                    moment,
+                    moment: at,
                 },
                 lookup: &self.lookup,
                 database: &self.database,
-                moment: reading(clock)?,
+                moment,
             },
             tools: GroundingPricing {
                 formulas: self.policies.formulas,
                 model_key,
             },
             resolution: self.lookup.resolution(),
-        })
+            full: response::FullPrices(&self.lookup, None),
+            tool_source: RecordedSource {
+                source: &self.lookup,
+                reads,
+            },
+        }
     }
 
     // completion_cost with every collaborator this resource owns.
-    pub async fn completion_cost<Target, Clock>(
-        &self,
-        call: &Call<'_, '_>,
-        clock: &mut Clock,
-        target: Option<&mut Target>,
-    ) -> Result<Decimal, CompletionCostError<ImagePolicyError>>
+    #[must_use]
+    pub fn completion_cost<'charge, Target, Clock>(
+        &'charge self,
+        call: &'charge Call<'charge, 'charge>,
+        clock: &'charge mut Clock,
+        target: Option<&'charge mut Target>,
+    ) -> response::CompletionCharge<'charge>
     where
         Target: CostBreakdownTarget + Send,
         Clock: FnMut() -> SystemTime + Send,
     {
-        let bound = self.bound(call.args.billing.model, clock)?;
-        let calculator = self.calculator(&bound, call.counter);
-        completion_cost(&calculator, call.args, clock, target).await
+        let moment = reading(clock);
+        let reads = Arc::new(ToolReads::default());
+        let prefetch = response::prefetch_for_charge(
+            self,
+            call,
+            target.is_some(),
+            moment.as_ref().copied().unwrap_or_default(),
+            Arc::clone(&reads),
+        );
+        let pricing = Box::pin(async move {
+            let bound = self.bound_at(call.args.billing.model, moment?, reads);
+            let calculator = self.calculator(&bound, call);
+            completion_stage(&calculator, call.args, clock, target).await
+        });
+        response::CompletionCharge {
+            prefetch: Box::pin(prefetch),
+            pricing,
+        }
     }
+}
+fn provider_stated_cost(response: Option<&ResponseView<'_>>) -> bool {
+    let Some(ResponseView::Typed(typed)) = response else {
+        return false;
+    };
+    let Some(Json::Object(headers)) = typed
+        .hidden_params
+        .and_then(|hidden| hidden.get("additional_headers"))
+    else {
+        return false;
+    };
+    !matches!(headers.get(COST_HEADER), None | Some(Json::Null))
+}
+pub(super) fn effective_call_type(billing: &CompletionBillingInput<'_>) -> CallType {
+    let kind = match billing.response {
+        Some(ResponseView::Typed(typed)) => typed.kind,
+        Some(ResponseView::Realtime { .. } | ResponseView::Dictionary(_) | ResponseView::Other)
+        | None => ResponseKind::Other,
+    };
+    infer_call_type(billing.call_type, kind).unwrap_or(CallType::Completion)
 }

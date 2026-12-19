@@ -157,8 +157,9 @@ fn content_tool_call(
         id: identifier().to_string(),
         kind: FUNCTION.to_owned(),
         function: FunctionCall {
-            name: name.to_owned(),
+            name: Some(name.to_owned()),
             arguments,
         },
+        passthrough: IndexMap::new(),
     })
 }

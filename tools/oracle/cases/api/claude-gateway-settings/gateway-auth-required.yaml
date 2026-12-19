@@ -1,0 +1,40 @@
+name: claude-gateway-auth-required
+config: |
+  general_settings:
+    master_key: oracle-master-gateway
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /claude_code_gateway/managed/settings
+      headers: {}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  - request:
+      method: GET
+      path: /claude_code_gateway/managed/settings
+      headers: {authorization: Bearer oracle-master-gateway}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /claude_code_gateway/v1/metrics
+      headers:
+        authorization: Bearer oracle-master-gateway
+        content-type: application/json
+      body: {resourceSpans: []}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

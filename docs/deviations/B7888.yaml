@@ -1,0 +1,36 @@
+task: B7888
+deviations:
+  - what: get_ingestion_class, get_rag_ingestion_class and get_rag_transformation_class answer the provider name instead of LiteLLM's Python ingestion and transformation classes.
+    why: Betterlite runs the ingest pipeline in Rust behind one native entry, so there is no per-provider Python class to hand back; the provider name is the handle the wheel can act on.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L46-L52
+  - what: get_ingestion_class and its provider registry live in rag/utils.py next to the class getters, where LiteLLM keeps get_ingestion_class in rag/main.py, and betterlite.rag.main lists the name in __all__ so it stays exported from main.
+    why: The registry, the function and its message would push rag/main.py past the 300-line limit, and betterlite.rag.main still needs an explicit re-export, which __all__ gives without the import alias ruff rejects outside a package init.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L74-L91
+  - what: A router passed to ingest, aingest, query or aquery raises UnsupportedCallArgument instead of routing the sub-calls.
+    why: LiteLLM hands the router to the ingestion class and to the completion call so virtual model names resolve through Python; the native session has no Python router to call.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L315-L329
+  - what: A client or shared_session passed to ingest, aingest, query or aquery raises UnsupportedCallArgument.
+    why: LiteLLM forwards both into litellm.acompletion; the wheel's calls run in Rust and cannot take a Python HTTP client, the same refusal every other native family makes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L324-L329
+  - what: rag_calls/ocr.rs builds its own client instead of calling search_ocr::ocr_client, rag_calls/deps.rs keeps its VertexExecutor instead of a shared vertex executor, rag_calls/cost.rs keeps its own price lookups instead of cost_extra::engine's, and rag_calls/convert.rs repeats the embeddings family's EmbeddingSettingsWire.
+    why: search_ocr.rs and cost_extra.rs sit outside this task's scope paths, the vertex executor in betterlite-server does too, betterlite-vertex ships no credential executor to reuse, and the embeddings module does not expose its wire types to another family; the comparison is recorded here instead of a cross-scope edit.
+    link: ""
+  - what: rag_ingest and arag_ingest are ingest and aingest themselves, so their signatures show ingest's parameters where LiteLLM wraps them in (*args, **kwargs).
+    why: The task asks the two names to call the same calls with the same arguments, and the alias keeps the typed signature without an untyped wrapper.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/__init__.py#L13-L21
+  - what: A litellm_logging_obj passed to ingest, aingest, query or aquery is dropped, so the caller's logging object never sees the call, and a streaming query records no additional_response_cost.
+    why: LiteLLM reads kwargs["litellm_logging_obj"] and writes the sub-call cost onto it; the wheel exposes no Python logging object to its Rust sessions, so there is nothing to write it to.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L345-L348
+  - what: logger_fn is never called; the call warns that the logger function was dropped, where LiteLLM keeps it on the logging object and calls it on success and failure.
+    why: A Python callable cannot cross into the Rust session, and a silent drop would leave the caller waiting for a call that never comes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L1400-L1403
+  - what: This task has no helper oracle cases.
+    why: The facade tests compare signatures and error text with LiteLLM directly; the ingest and query pipelines run in Rust under B3460 and B3461, where the oracle compares them.
+    link: ""
+  - what: A file dict whose content is not valid base64 raises ValueError, where LiteLLM decodes it in Python and wraps the decoding error in litellm.exception_type.
+    why: The wheel hands the content to the Rust session as base64 text and the native ingest wire decodes it, so a value it cannot decode is a request error the native call reports.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L492-L519
+  - what: An argument error the facade raises before the native call (an unknown ingest provider, a malformed option) surfaces as the error Python raised, not through litellm.exception_type.
+    why: LiteLLM's ingest, aingest, query and aquery catch every exception and re-raise it as the mapped LiteLLM class, so an unknown provider arrives as APIConnectionError; betterlite raises the ValueError get_ingestion_class names, while a native pipeline failure keeps the class B3460 and B3461 give it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L517-L524
+kept_bugs: []

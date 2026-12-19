@@ -169,7 +169,7 @@ async fn retrieve_status_is_preserved(#[case] status: u16) {
 }
 
 #[tokio::test]
-async fn an_error_body_keeps_the_text_before_its_first_invalid_byte() {
+async fn an_error_body_replaces_invalid_bytes() {
     let transport = Scripted::new(vec![reply_bytes(500, b"bad \xff job")]);
     let prepared = prepare_batch_retrieve(&base(None, None), "777", ready(Ok(access("tokproj"))))
         .await
@@ -177,7 +177,7 @@ async fn an_error_body_keeps_the_text_before_its_first_invalid_byte() {
     let error = execute_batch_retrieve(&transport, prepared, &local())
         .await
         .unwrap_err();
-    assert!(error.to_string().ends_with(": bad "));
+    assert!(error.to_string().ends_with(": bad \u{FFFD} job"));
 }
 
 #[tokio::test]
@@ -414,6 +414,36 @@ async fn cancel_post_outside_2xx_aborts_the_get(#[case] status: u16) {
     ));
     assert_eq!(error.status_code(), status);
     assert_eq!(transport.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_cancel_error_body_replaces_invalid_bytes() {
+    let transport = Scripted::new(vec![reply_bytes(400, b"bad \xff cancel")]);
+    let prepared = prepare_batch_cancel(&base(None, None), "777", ready(Ok(access("tokproj"))))
+        .await
+        .unwrap();
+    let error = execute_batch_cancel(&transport, prepared, &local())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, VertexBatchLifecycleError::CancelStatus { message, .. } if message == "bad \u{FFFD} cancel"),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_retrieve_error_body_replaces_invalid_bytes() {
+    let transport = Scripted::new(vec![reply(200, ""), reply_bytes(500, b"bad \xff get")]);
+    let prepared = prepare_batch_cancel(&base(None, None), "777", ready(Ok(access("tokproj"))))
+        .await
+        .unwrap();
+    let error = execute_batch_cancel(&transport, prepared, &local())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, VertexBatchLifecycleError::RetrieveAfterCancelStatus { message, .. } if message == "bad \u{FFFD} get"),
+        "{error:?}"
+    );
 }
 
 #[tokio::test]

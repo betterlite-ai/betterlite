@@ -1,0 +1,89 @@
+kind: helper
+name: list-target-model-and-pagination
+call:
+  b088:
+    calls:
+      # both aliases forward the pagination to the SDK
+      - method: GET
+        path: /v1/fine_tuning/jobs
+        query: custom_llm_provider=openai&after=ft_prev&limit=7
+        config: &openai
+          - custom_llm_provider: openai
+            api_base: https://openai.mock
+            api_key: sk-oa
+        call_id: call-2
+        sdk: page
+      - method: GET
+        path: /fine_tuning/jobs
+        query: custom_llm_provider=openai&after=ft_prev&limit=7
+        config: *openai
+        call_id: call-3
+        sdk: page
+      # no pagination keeps both null rather than inventing a default
+      - method: GET
+        path: /v1/fine_tuning/jobs
+        query: custom_llm_provider=openai
+        config: *openai
+        sdk: page
+      # an empty after and a zero limit reach the SDK as written
+      - method: GET
+        path: /v1/fine_tuning/jobs
+        query: custom_llm_provider=openai&after=&limit=0
+        config: *openai
+        sdk: page
+      # no config entry: the SDK keeps its own openai default with no credentials
+      - method: GET
+        path: /v1/fine_tuning/jobs
+        query: custom_llm_provider=openai
+        config: []
+        sdk: page
+      # an invalid limit is a framework 422
+      - method: GET
+        path: /fine_tuning/jobs
+        query: custom_llm_provider=openai&limit=abc
+      # a query provider outside the literal
+      - method: GET
+        path: /fine_tuning/jobs
+        query: custom_llm_provider=zzz
+      # a target model routes through the router with the name untrimmed and pagination forwarded
+      - method: GET
+        path: /fine_tuning/jobs
+        query: target_model_names=%20a%20&after=ft_prev&limit=3
+        router: page
+        call_id: call-t
+      # the same on the v1 alias without pagination
+      - method: GET
+        path: /v1/fine_tuning/jobs
+        query: target_model_names=m
+        router: page
+      # a router that answers nothing returns a null page
+      - method: GET
+        path: /v1/fine_tuning/jobs
+        query: target_model_names=m
+        router: none
+      # two names are rejected before the router
+      - method: GET
+        path: /fine_tuning/jobs
+        query: target_model_names=a%2Cb
+        router: page
+      # a trailing comma is a second, empty name
+      - method: GET
+        path: /fine_tuning/jobs
+        query: target_model_names=a%2C
+        router: page
+      # one target with no router
+      - method: GET
+        path: /fine_tuning/jobs
+        query: target_model_names=m
+      # an empty target falls through to the provider branch
+      - method: GET
+        path: /v1/fine_tuning/jobs
+        query: target_model_names=&custom_llm_provider=openai
+        config: *openai
+        sdk: page
+      # no target and no provider
+      - method: GET
+        path: /fine_tuning/jobs
+        body: '{}'
+env: {}
+compare: {ignore: []}

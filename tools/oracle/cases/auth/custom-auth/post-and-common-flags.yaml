@@ -1,0 +1,12 @@
+kind: helper
+name: custom-auth-post-and-common-flags
+call:
+  custom_auth:
+    function: post_checks
+    post:
+      post_enabled: true
+      run_common_checks: true
+      access_denied: true
+      models: [gpt-4]
+env: {}
+compare: {ignore: []}

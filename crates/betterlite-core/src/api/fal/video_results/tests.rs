@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::openai_video_identifiers::ids::decode_video_id_with_provider;
 use betterlite_openai::videos::reply::VideoObjectType;
+use betterlite_test_ports::refused_port::RefusedPort;
 use http::header::HeaderMap;
 use rstest::rstest;
 use tokio::net::TcpListener;
@@ -19,9 +20,7 @@ use super::status::{
     StatusCall, StatusRequest, result_request, status_response, status_video_object,
 };
 use super::text::{error_text, result_error, terminal_result_error};
-use super::transport::{
-    ClientKind, SuppliedTransport, VideoClients, VideoTransport as _, header_map,
-};
+use super::transport::{VideoClients, VideoTransport as _, header_map};
 use super::unsupported::{ALL, UnsupportedOperation};
 use crate::api::fal::video_prepare::VideoHeaders;
 use crate::api::fal::video_prepare::decode::decode_fal_video_reply;
@@ -31,6 +30,7 @@ use crate::api::fal::video_results::tests::support::{
     block_on_status, content_reply, decoded, headers, hold_open, message, mock_failure,
     outbound_client, run_content, run_status, serve_artifact, status_reply, status_request,
 };
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 #[test]
 fn a_completed_job_probe_error_fails_the_video() {
@@ -106,12 +106,8 @@ fn a_non_transient_probe_failure_fails_the_video(#[case] source: TransportError)
 
 #[tokio::test]
 async fn a_refused_probe_connection_keeps_the_completed_status() {
-    let address = {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("the listener");
-        listener.local_addr().expect("the address")
-    };
+    let closed = RefusedPort::bind().expect("the listener");
+    let address = closed.address;
     let client = outbound_client(SHORT_READ_LIMIT);
     let clients = VideoClients {
         sync: &client,
@@ -625,7 +621,7 @@ fn a_supplied_transport_of_the_matching_kind_answers_the_probe() {
         reply: &reply,
         provider: None,
     };
-    let supplied_transport = SuppliedTransport {
+    let supplied_transport = SuppliedClient {
         kind: ClientKind::Sync,
         transport: &supplied,
     };
@@ -650,7 +646,7 @@ fn a_supplied_transport_of_the_other_kind_is_ignored() {
         reply: &reply,
         provider: None,
     };
-    let supplied_transport = SuppliedTransport {
+    let supplied_transport = SuppliedClient {
         kind: ClientKind::Asynchronous,
         transport: &supplied,
     };

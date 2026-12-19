@@ -2,6 +2,7 @@ use std::str::from_utf8;
 
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_pre_post::args::RawBody;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::post_call::{PostCall, post_call};
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
@@ -15,7 +16,6 @@ use betterlite_openai::huggingface_embedding::task::PipelineTagSource;
 use betterlite_openai::huggingface_embedding::{PrepareRequest, PreparedRequest, prepare};
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object as PromptObject};
-use futures_util::future::LocalBoxFuture;
 use http::Method;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret, SecretString};
@@ -24,7 +24,7 @@ use super::credentials::{HUGGINGFACE_EMBEDDING_KEY, Sources, huggingface_env, re
 use super::hub::{PrefetchedTag, headers_from, model_info};
 use super::json::{self, additional_args, header_values};
 use super::transport::WireRequest;
-use super::{CallLogging, DispatchDeps, HubDispatchError};
+use super::{DispatchDeps, HubDispatchError};
 
 type BodyObject = IndexMap<String, Json>;
 
@@ -125,7 +125,7 @@ fn status_failure(response: &UpstreamResponse) -> Result<(), HubDispatchError> {
 fn received(
     call: &EmbeddingCall<'_>,
     encoder: &dyn OrdinaryEncoder,
-    log: &mut CallLogging<'_, '_>,
+    log: &mut LogContext<'_, '_>,
     prepared: PreparedCall,
     response: &UpstreamResponse,
 ) -> Result<EmbeddingResponse, HubDispatchError> {
@@ -142,37 +142,33 @@ fn received(
     Ok(embedding)
 }
 
-// the logging env is not Sync, so the call future stays on the caller's task
-pub fn embed<'call>(
+pub async fn embed<'call>(
     call: &'call EmbeddingCall<'_>,
     deps: &'call DispatchDeps<'_>,
-    log: &'call mut CallLogging<'_, '_>,
-) -> LocalBoxFuture<'call, Result<EmbeddingResponse, HubDispatchError>> {
-    Box::pin(async move {
-        let prepared = prepare_call(call, deps).await?;
-        let sent = PreCall {
-            input: prepared.input.clone(),
-            model: None,
-            additional_args: additional_args(
-                Some(prepared.request.url.clone()),
-                Some(header_values(&prepared.request.headers)),
-                Some(RawBody::Object(prepared.data.clone())),
-                IndexMap::new(),
-            ),
-        };
-        pre_call(log.state, &sent, log.env)
-            .map_err(|source| HubDispatchError::PreCall { source })?;
-        let request = WireRequest {
-            method: Method::POST,
-            url: &prepared.request.url,
-            query: &[],
-            headers: &prepared.request.headers,
-            body: Some(prepared.request.body.as_bytes()),
-            deadline: deps.timeout,
-        };
-        let response = deps.post.post(&request).await?;
-        received(call, deps.encoder, log, prepared, &response)
-    })
+    log: &'call mut LogContext<'_, '_>,
+) -> Result<EmbeddingResponse, HubDispatchError> {
+    let prepared = prepare_call(call, deps).await?;
+    let sent = PreCall {
+        input: prepared.input.clone(),
+        model: None,
+        additional_args: additional_args(
+            Some(prepared.request.url.clone()),
+            Some(header_values(&prepared.request.headers)),
+            Some(RawBody::Object(prepared.data.clone())),
+            IndexMap::new(),
+        ),
+    };
+    pre_call(log.state, &sent, log.env).map_err(|source| HubDispatchError::PreCall { source })?;
+    let request = WireRequest {
+        method: Method::POST,
+        url: &prepared.request.url,
+        query: &[],
+        headers: &prepared.request.headers,
+        body: Some(prepared.request.body.as_bytes()),
+        deadline: deps.timeout,
+    };
+    let response = deps.post.post(&request).await?;
+    received(call, deps.encoder, log, prepared, &response)
 }
 
 pub struct NoTag;

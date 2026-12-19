@@ -8,7 +8,7 @@ description: >-
   Result<RegisteredJobs, BackgroundJobError>`, on B8370's ProxyScheduler. `BackgroundJobInputs` holds the typed general
   settings view, the database handle, the shared PodLockManager from the spend writer, the alerting interface, the router
   handle, the auth cache, the env map, B3102's GatewayRequestAccumulator (the one Shared holds, which update_gateway_requests_job flushes), B8381's DeploymentSync,
-  B8384's DbObjectSync and B8385's PeriodicReloads; `RegisteredJobs` returns the scheduler and the B731 worker heartbeat so B8374 can
+  B8384's DbObjectSync and B10055's PeriodicReloads; `RegisteredJobs` returns the scheduler and the B731 worker heartbeat so B8374 can
   stop both at shutdown.
 
   Order, as in LiteLLM (L10562-L10988). Build the scheduler with B8370's JobDefaults. budget_interval =
@@ -42,7 +42,7 @@ description: >-
   spend_capture_rate_check_job, first run now plus two minutes; each run re-reads general_settings.spend_capture_rate_check
   and, when it is absent, clears the gauge for every provider instead of running B1712's check), then B1692's PTU rollup at
   00:15 UTC when PTU cost attribution is enabled, alerting at level High with alert type failed_tracking_spend, then B8371's
-  register_cleanup_job. Finally attach B4172's job timing logger, apply its stagger with the settings parsed from general
+  register_cleanup_job. Its job is B1741's cleanup_old_spend_logs run, wrapped as B8370's JobFn. Finally attach B4172's job timing logger, apply its stagger with the settings parsed from general
   settings, and start the scheduler, logging "APScheduler started with memory leak prevention settings: removed jitter,
   increased intervals, misfire_grace_time={n}".
 

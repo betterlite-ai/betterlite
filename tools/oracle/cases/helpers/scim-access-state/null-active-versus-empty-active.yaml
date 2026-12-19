@@ -1,0 +1,21 @@
+kind: helper
+name: scim-access-state-null-active-versus-empty-active
+call:
+  scim_access_state:
+    operation: active
+    metadata: {scim_active: null}
+calls:
+  - scim_access_state: {operation: active, metadata: {}}
+  - scim_access_state: {operation: active, metadata: null}
+  - scim_access_state: {operation: active, metadata: {scim_active: false}}
+  - scim_access_state: {operation: active, metadata: {scim_active: 0}}
+  - scim_access_state: {operation: active, metadata: {scim_active: "false"}}
+  - scim_access_state: {operation: active, metadata: {scim_active: []}}
+  - scim_access_state: {operation: active, metadata: {scim_active: {}}}
+  - scim_access_state: {operation: user_active, user: {user_id: test-user-a, metadata: {}}}
+  - scim_access_state: {operation: user_active, user: {user_id: test-user-a}}
+  - scim_access_state: {operation: user_active, user: {user_id: test-user-a, metadata: null}}
+  - scim_access_state: {operation: user_active, user: {user_id: test-user-a, metadata: {scim_active: true}}}
+  - scim_access_state: {operation: user_active, user: {user_id: test-user-a, metadata: {scim_active: "false"}}}
+env: {}
+compare: {ignore: []}

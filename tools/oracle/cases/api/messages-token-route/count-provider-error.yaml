@@ -1,0 +1,32 @@
+name: messages-token-count-provider-error
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    disable_token_counter: true
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: sk-test
+        api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /v1/messages/count_tokens
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: gpt-4o
+    messages:
+      - {role: user, content: hi}
+upstream:
+  - status: 429
+    headers: {content-type: application/json}
+    body: {message: busy}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

@@ -78,6 +78,7 @@ fn context(options: Option<HarnessOptions>) -> SessionContext<()> {
         session_id: "session".to_owned(),
         settings: SessionSettings::default(),
         outcome: TurnOutcome::default(),
+        endpoint: None,
     };
     context.settings.options = options;
     context

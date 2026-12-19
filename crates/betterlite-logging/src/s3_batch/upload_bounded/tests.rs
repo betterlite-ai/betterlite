@@ -14,6 +14,7 @@ use tokio::task::yield_now;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::aws_credentials::tests::EnvironmentChain;
 use crate::s3_batch::Element;
 use crate::s3_batch::flush::SystemMonotonic;
 use crate::s3_batch::logger::{S3BatchDeps, S3BatchLogger};
@@ -173,6 +174,7 @@ fn logger(
             clock: Arc::new(FixedClock(SystemTime::UNIX_EPOCH)),
             monotonic: Arc::new(SystemMonotonic::default()),
             environment,
+            aws: Arc::new(EnvironmentChain::new(BTreeMap::new())),
             throttle_observer,
             cold_storage_logger: None,
             tasks: None,

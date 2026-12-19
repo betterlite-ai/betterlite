@@ -11,8 +11,6 @@ use std::time::Duration;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
-use futures_util::FutureExt as _;
-use futures_util::future::LocalBoxFuture;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
@@ -24,10 +22,11 @@ use crate::response::wire::ResponseEnvelope;
 use crate::stream_state::state::IdSource;
 use crate::usage::ReasoningTokenCounter;
 
+use betterlite_http::client_kind::SuppliedClient;
 use config::ChatConfig;
 use error::ChatCallError;
 use steps::finish;
-use transport::{ChatTransport, SuppliedChatClient};
+use transport::ChatTransport;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallStyle {
     Async,
@@ -52,7 +51,7 @@ pub struct ChatCall<'call> {
     pub model_response: ResponseEnvelope,
 }
 pub struct ChatClients<'clients, Client> {
-    pub supplied: Option<SuppliedChatClient<'clients, Client>>,
+    pub supplied: Option<SuppliedClient<'clients, Client>>,
     pub pooled: &'clients Client,
 }
 pub struct ChatDeps<'deps, Config, Client, Counter> {
@@ -101,23 +100,20 @@ pub type ChatResult<Client, Counter> = Result<
         <Counter as ReasoningTokenCounter>::Failure,
     >,
 >;
-pub fn chat_call<'call, Config, Client, Counter>(
+pub async fn chat_call<'call, Config, Client, Counter>(
     call: ChatCall<'call>,
     mut deps: ChatDeps<'call, Config, Client, Counter>,
-) -> LocalBoxFuture<'call, ChatResult<Client, Counter>>
+) -> ChatResult<Client, Counter>
 where
     Config: ChatConfig,
     Client: ChatTransport,
     Counter: ReasoningTokenCounter + Unpin + Send + 'call,
 {
-    async move {
-        if call.style == CallStyle::Embedding {
-            return Ok(ChatOutcome::Embedding);
-        }
-        let prepared = prepare::prepare(&call, &mut deps).await?;
-        finish(CallFacts::from(call), prepared, deps).await
+    if call.style == CallStyle::Embedding {
+        return Ok(ChatOutcome::Embedding);
     }
-    .boxed_local()
+    let prepared = prepare::prepare(&call, &mut deps).await?;
+    finish(CallFacts::from(call), prepared, deps).await
 }
 
 impl<'call> From<ChatCall<'call>> for CallFacts<'call> {

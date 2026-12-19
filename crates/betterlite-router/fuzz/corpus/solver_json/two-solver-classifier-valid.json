@@ -1,0 +1,1 @@
+{"crux":"corpus crux","demands":{"reasoning":"multistep","scope":"coupled","specification":"ambiguous"},"verification":"partial","forecasts":{"efficient":{"likely_failure":"the parser misses a field","p_solve":0.6},"capable":{"likely_failure":"the parser rejects too much","p_solve":0.5}}}

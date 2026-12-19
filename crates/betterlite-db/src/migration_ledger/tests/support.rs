@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use betterlite_postgres_fixture::pinned_schema;
 use betterlite_postgres_fixture::sql::BASELINE;
 use deadpool_postgres::{Client, ClientWrapper, Pool};
 use rstest::rstest;
@@ -43,7 +44,6 @@ use super::timeouts::{
 };
 use crate::migration_deploy::catalog::Migration;
 use crate::schema_contract::SchemaContract;
-use crate::schema_contract::history::litellm_statements;
 
 async fn database<F, Fut>(statements: Vec<String>, test: F)
 where
@@ -60,10 +60,13 @@ where
     Fut: Future<Output = ()> + Send + 'static,
 {
     let live = catalog_statements(&PACKAGED_CATALOGS).unwrap();
-    harness(vec![live, litellm_statements()], move |mut databases| {
-        let reference = databases.remove(1);
-        test(databases.remove(0), reference)
-    })
+    harness(
+        vec![live, pinned_schema::statements().await.unwrap()],
+        move |mut databases| {
+            let reference = databases.remove(1);
+            test(databases.remove(0), reference)
+        },
+    )
     .await;
 }
 

@@ -9,7 +9,7 @@ pub(crate) fn stream_tool_calls(calls: Vec<ToolCall>) -> Vec<StreamToolCall> {
             id: Some(call.id),
             kind: Some(call.kind),
             function: Some(Function {
-                name: Some(call.function.name),
+                name: call.function.name,
                 arguments: call.function.arguments,
             }),
         })

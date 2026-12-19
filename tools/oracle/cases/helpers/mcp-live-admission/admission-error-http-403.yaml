@@ -1,0 +1,14 @@
+{
+  "kind": "helper",
+  "name": "admission-error-http-403",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "error",
+      "status": 403
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}

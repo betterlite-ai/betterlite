@@ -23,6 +23,7 @@ use betterlite_oracle_runner::routing_mock_scripts::MockScript;
 pub(crate) mod browser_flow_group;
 pub(crate) mod compare_cases;
 mod config;
+mod files;
 mod fixtures;
 pub(crate) mod http_scenarios;
 pub(crate) mod native_feature_eligibility;
@@ -83,11 +84,11 @@ pub(crate) fn exit_status(different: bool) -> ExitCode {
     }
 }
 
-// Two cases may share one boot only when their include bodies match too, since the first case writes the tree.
+// Two cases may share one boot only when their include and token files match too, since the first case writes them.
 pub(crate) fn group_key(case: &Case) -> String {
     format!(
-        "{}\n{:?}\n{}\n{:?}",
-        case.config, case.env, case.native_feature_eligibility, case.config_files
+        "{}\n{:?}\n{}\n{:?}\n{:?}",
+        case.config, case.env, case.native_feature_eligibility, case.config_files, case.files
     )
 }
 
@@ -176,24 +177,24 @@ fn run_group_capture(input: GroupCaptureInput<'_>) -> Result<Vec<bool>, OracleEr
     } = input;
     let (group_dir, first_config, second_config) =
         config::prepare_gateway_configs(root, first_case, fixtures, &mock.base_url)?;
-    let first_case_env =
-        native_feature_eligibility::child_environment(first_case, true, &mock.base_url);
-    let second_case_env = native_feature_eligibility::child_environment(
+    let gateway_files = files::write(&group_dir, first_case, &mock.base_url)?;
+    let environments = native_feature_eligibility::gateway_environments(
         first_case,
         options.self_check,
         &mock.base_url,
-    );
+        &gateway_files,
+    )?;
     let first_input = GatewayInput {
         options,
         group_dir: &group_dir,
         config_path: &first_config,
-        case_env: &first_case_env,
+        case_env: &environments.litellm,
     };
     let second_input = GatewayInput {
         options,
         group_dir: &group_dir,
         config_path: &second_config,
-        case_env: &second_case_env,
+        case_env: &environments.betterlite,
     };
     let client = http::client()?;
     let captures = capture_gateways(

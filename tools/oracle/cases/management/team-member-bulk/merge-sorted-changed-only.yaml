@@ -1,0 +1,67 @@
+name: team-member-bulk-merge-sorted-changed-only
+config: |
+  general_settings:
+    master_key: oracle-master-merge-sorted
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    teams:
+      - team_id: team-unsorted
+        team_alias: Team Unsorted
+      - team_id: team-merged
+        team_alias: Team Merged
+    scim:
+      teams:
+        - team_id: team-unsorted
+          members_with_roles: []
+        - team_id: team-merged
+          members_with_roles: []
+steps:
+  - request:
+      method: POST
+      path: /team/permissions_update
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master-merge-sorted
+      body:
+        team_id: team-unsorted
+        team_member_permissions: ["/key/health", "/key/generate"]
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /created_at
+          why: the two fixtures seed their team rows at different instants
+        - pointer: /updated_at
+          why: each gateway stamps the team row's update at its own instant
+      expected_difference:
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: LiteLLM's team spend is a float and prints 0.0, while betterlite reads the same zero from its DOUBLE PRECISION column as an exact decimal and prints 0
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191
+  - request:
+      method: POST
+      path: /team/permissions_bulk_update
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master-merge-sorted
+      body:
+        permissions: ["/key/generate", "/key/health"]
+        team_ids: ["team-unsorted", "team-merged"]
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /team/permissions_list?team_id=team-merged
+      headers: {authorization: Bearer oracle-master-merge-sorted}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /team/permissions_list?team_id=team-unsorted
+      headers: {authorization: Bearer oracle-master-merge-sorted}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

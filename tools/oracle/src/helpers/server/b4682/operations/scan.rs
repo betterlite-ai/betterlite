@@ -4,10 +4,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterlite_db::mcp_stored_contracts::JsonValue;
-use betterlite_server::mcp::catalog_guard::guard::{
+use betterlite_server_mcp::mcp::catalog_guard::guard::{
     CallerContext, GuardrailCallContext, GuardrailFailure, GuardrailHook, ScanContext,
 };
-use betterlite_server::mcp::catalog_guard::scan_tool_descriptions;
+use betterlite_server_mcp::mcp::catalog_guard::scan_tool_descriptions;
 use serde_json::{Value, json};
 
 use super::super::input::{GuardedInput, HookOutcome, ServerInput, ToolInput};

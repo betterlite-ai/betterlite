@@ -1,0 +1,10 @@
+general_settings:
+  pass_through_endpoints:
+    - path: /v1/custom/passthrough
+      auth: false
+      headers:
+        x-custom: value
+    - path: /v1/metered/passthrough
+      auth: true
+  custom_auth_run_common_checks: true
+model_list: []

@@ -1,18 +1,18 @@
-use super::super::CallLogging;
 use super::super::completion::{CompletionCall, HandlerFuture, ResolvedCall};
 use super::legacy::Transport;
 use super::{ClientHandle, Counter, Failure, Native, Reply, Runtime, config::Config};
-use betterlite_anthropic::chat_call::transport::{ChatTransport, SuppliedChatClient};
+use betterlite_anthropic::chat_call::transport::ChatTransport;
 use betterlite_anthropic::chat_call::{
-    CallStyle, ChatCall, ChatClients, ChatDeps, ChatOutcome, ChatResult, chat_call,
+    CallStyle, ChatCall, ChatClients, ChatDeps, ChatOutcome, chat_call,
 };
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
+use betterlite_http::client_kind::SuppliedClient;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_models::model_metadata_resolution::dynamic::DynamicMetadataSource;
 use betterlite_prompts::anthropic_results::tool_result::FileBlocks;
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use betterlite_tokenizer::engine::Engine;
-use futures_util::future::LocalBoxFuture;
 use secrecy::ExposeSecret as _;
 use std::error::Error as StdError;
 use std::sync::{Mutex, PoisonError};
@@ -21,7 +21,7 @@ fn execute<'call, Client, FileFailure>(
     call: &'call CompletionCall<ClientHandle<Client>, Engine>,
     config: &'call Config<'_>,
     runtime: &'call Runtime<'_, Client>,
-    log: &'call mut CallLogging<'_, '_>,
+    log: &'call mut LogContext<'_, '_>,
 ) -> HandlerFuture<
     'call,
     ChatOutcome<Client::Failure, Counter>,
@@ -57,32 +57,28 @@ where
             disable_add_prefix_to_prompt: runtime.disable_add_prefix_to_prompt,
             model_response: call.model_response.clone(),
         };
-        runtime
-            .send(native, call, config, log)
+        let deps = runtime.deps(call, config, log);
+        chat_call(native, deps)
             .await
             .map_err(|source| Failure::Chat(Box::new(source)))
     })
 }
 
-impl<Client> Runtime<'_, Client>
-where
-    Client: ChatTransport,
-{
-    fn send<'call>(
+impl<Client> Runtime<'_, Client> {
+    fn deps<'call, 'matrix>(
         &'call self,
-        request: ChatCall<'call>,
         call: &'call CompletionCall<ClientHandle<Client>, Engine>,
-        config: &'call Config<'_>,
-        log: &'call mut CallLogging<'_, '_>,
-    ) -> LocalBoxFuture<'call, ChatResult<Client, Counter>> {
+        config: &'call Config<'matrix>,
+        log: &'call mut LogContext<'_, '_>,
+    ) -> ChatDeps<'call, Config<'matrix>, Client, Counter> {
         let clients = ChatClients {
             pooled: self.pooled,
-            supplied: call.client.as_ref().map(|client| SuppliedChatClient {
+            supplied: call.client.as_ref().map(|client| SuppliedClient {
                 kind: client.kind,
                 transport: &client.transport,
             }),
         };
-        let deps = ChatDeps {
+        ChatDeps {
             config,
             clients,
             state: log.state,
@@ -92,8 +88,7 @@ where
             ids: self.ids,
             max_event_bytes: self.max_event_bytes,
             max_error_body_bytes: self.max_error_body_bytes,
-        };
-        chat_call(request, deps)
+        }
     }
 }
 
@@ -103,7 +98,7 @@ type Completion<'call, ClientFailure, FileFailure> =
 pub(super) fn complete<'call, Client, Source, Metadata, Fetcher, Blocks, Ids>(
     handler: &'call mut Native<'_, Client, Source, Metadata, Fetcher, Blocks, Ids>,
     call: ResolvedCall<ClientHandle<Client>, Engine>,
-    log: &'call mut CallLogging<'_, '_>,
+    log: &'call mut LogContext<'_, '_>,
 ) -> Completion<'call, Client::Failure, Blocks::Failure>
 where
     Client: ChatTransport + Transport,

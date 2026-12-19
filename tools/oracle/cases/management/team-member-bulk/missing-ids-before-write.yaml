@@ -1,0 +1,33 @@
+name: team-member-bulk-missing-ids-before-write
+config: |
+  general_settings:
+    master_key: oracle-master-missing-ids
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    teams:
+      - team_id: team-present
+        team_alias: Team Present
+    scim:
+      teams:
+        - team_id: team-present
+          members_with_roles: []
+steps:
+  - request:
+      method: POST
+      path: /team/permissions_bulk_update
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master-missing-ids
+      body:
+        permissions: ["/key/generate"]
+        team_ids: ["team-present", "team-absent-b", "team-absent-a"]
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /team/permissions_list?team_id=team-present
+      headers: {authorization: Bearer oracle-master-missing-ids}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

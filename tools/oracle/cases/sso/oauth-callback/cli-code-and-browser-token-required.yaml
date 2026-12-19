@@ -1,0 +1,99 @@
+name: cli-code-and-browser-token-required
+config: |
+  general_settings:
+    master_key: sk-cli-oracle
+    allow_cli_sso_verification_uri_complete: true
+env:
+  GENERIC_CLIENT_ID: cli-example
+  GENERIC_CLIENT_SECRET: example-secret
+  GENERIC_AUTHORIZATION_ENDPOINT: "{{upstream}}/authorize"
+  GENERIC_TOKEN_ENDPOINT: "{{upstream}}/token"
+  GENERIC_USERINFO_ENDPOINT: "{{upstream}}/userinfo"
+  PROXY_BASE_URL: https://proxy.example
+  CLI_SSO_CLAIM_MAP: "id->org.login"
+database:
+  seed:
+    users: [{user_id: alice, user_email: alice@example.org, models: [personal]}]
+    teams: [{team_id: blue, team_alias: Blue, models: [shared]}]
+    scim:
+      users: [{user_id: alice, user_role: internal_user, teams: [blue, deleted]}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {access_token: cli-access, token_type: Bearer}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {preferred_username: alice, email: alice@example.org}
+steps:
+  - request: {method: GET, path: /sso/cli/poll/invalid, headers: {}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /sso/cli/poll/cli-expired12345, headers: {}, body: null}
+    compare: *json
+  - request: {method: POST, path: /sso/cli/start, headers: {}, body: null}
+    captures:
+      - {name: login, source: {body: {pointer: /login_id}}}
+      - {name: secret, secret: true, source: {body: {pointer: /poll_secret}}}
+      - {name: code, secret: true, source: {body: {pointer: /user_code}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /login_id, why: Each proxy generates its own handle}
+        - {pointer: /poll_secret, why: Each proxy generates its own polling secret}
+        - {pointer: /user_code, why: Each browser displays an independent verification code}
+        - {pointer: /verification_uri_complete, why: The link embeds the random handle and code}
+  - request:
+      method: GET
+      path: &poll_path "/sso/cli/poll/{{capture:login:query}}"
+      headers: {x-litellm-cli-poll-secret: incorrect}
+      body: null
+    compare: *json
+  - request: &poll
+      method: GET
+      path: *poll_path
+      headers: {x-litellm-cli-poll-secret: "{{capture:secret:raw}}"}
+      body: null
+    compare: *json
+  - request:
+      method: GET
+      path: "/sso/key/generate?source=litellm-cli&key={{capture:login:query}}&user_code={{capture:code:query}}"
+      headers: {}
+      body: null
+    captures:
+      - {name: state, secret: true, source: {location_query: {name: state}}}
+    compare: {headers: [], headers_present: [location, set-cookie], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: "/sso/callback?state={{capture:state:query}}&code=cli"
+      headers: {}
+      body: null
+    form: true
+    captures:
+      - {name: browser, secret: true, source: {form: {control: browser_complete_token}}}
+      - {name: displayed, secret: true, source: {form: {control: user_code}}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: "", why: The branded HTML contains the independent handle and both captured controls}
+  - request: *poll
+    compare: *json
+  # The oracle quotes a string body. Ampersands keep those quotes outside the form values.
+  - request:
+      method: POST
+      path: &complete "/sso/cli/complete/{{capture:login:query}}"
+      headers: &form {content-type: application/x-www-form-urlencoded}
+      body: "&user_code={{capture:displayed:form}}&"
+    compare: *json
+  - request: *poll
+    compare: *json
+  - request:
+      method: POST
+      path: *complete
+      headers: *form
+      body: "&browser_complete_token={{capture:browser:form}}&"
+    compare: *json
+  - request: *poll
+    compare: *json

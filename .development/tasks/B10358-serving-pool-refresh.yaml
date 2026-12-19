@@ -1,0 +1,249 @@
+id: B10358
+title: Serve the writer and read replica pools from refreshed credentials
+description: >-
+  B854's `DatabaseRefreshLoop` (betterlite-db database_refresh_loop/lifecycle.rs) refreshes a token over B713's
+  `PoolGeneration`, whose `replace_locked` builds a new `NativePool` per token and closes the old one. The serving pool
+  `open_pool` opens (betterlite-server-ops database_startup/native.rs) is on no generation, and every `PostgresStore`
+  clone holds its one deadpool `Pool`, so no refresh can reach it: `NativeDatabase` takes a prebuilt
+  `Arc<dyn CredentialRefresh>` and only test fixtures are ever passed. deadpool's `Manager` also keeps the
+  `tokio_postgres::Config` it was built with, so a fresh token could not reach a new session anyway. And no production
+  code opens a reader pool from DATABASE_URL_READ_REPLICA, so B714's writer-then-reader order
+  (database_replica/lifecycle.rs) and the reader slots of B10292's `PostgresLifecycle` never see a reader. LiteLLM
+  builds a writer and a reader wrapper in PrismaClient.__init__, starts both refresh loops after connect, refreshes by
+  connecting a client on the fresh URL before it retires the old one, and recreates the reader right after the
+  writer. This task does the same over B10357's in-place recreate.
+
+
+  betterlite-db, new connector in database_refresh/native_connect.rs:
+
+  - `NativeConnector` implements deadpool_postgres's `Connect` over the shared current `NativeConnectionOptions`
+  (database_tls/options.rs), so each new session connects with the options current at that moment, as deadpool's own
+  `ConfigConnectImpl` connects and spawns the connection task. `NativePoolProvider::build` builds its Manager with
+  `Manager::from_connect(.., connector, ManagerConfig::default())` and `NativePool` keeps the connector.
+
+  - `NativePool::switch_url(&self, url: &SecretString) -> Result<(), NativePoolError>` parses the URL
+  (NativePoolError::Options), opens one connection with the new options outside the pool and drops it (a refusal
+  answers NativePoolError::Open with PoolError::Backend), and only then makes the new options current. On any failure
+  the pool keeps its old options.
+
+
+  betterlite-db, the refresh over a serving pool:
+
+  - database_refresh_loop/target.rs: `pub trait RefreshTarget<PoolError, CallbackError>`, what a refresh holds and
+  replaces. `hold()` waits for the replacement lock and answers a boxed guard, `replace_held(url)` replaces under it,
+  and `record_refresh`, `log_prefix`, `token_label` and `iam_token_db_auth` answer what `safe_refresh`, `start` and
+  `stop` log and check. `PoolGeneration` implements it over replacement_lock, `replace_locked` and its own methods.
+  `RefreshPort`'s link becomes `Weak<dyn RefreshTarget<P::Error, C>>` and `safe_refresh` calls the target, with its
+  order, logs and URL restore unchanged. PoolGeneration's token label and its prefix normalization (a non-empty prefix
+  gains one trailing space) move into functions both targets call.
+
+  - database_refresh_loop/serving.rs: `pub struct ServingPool { pub pool: Arc<NativePool>, .. }` with its log prefix,
+  its token auth kind and its last_refresh_time. Its hold is B10357's recreate gate and its `replace_held` is
+  `switch_url` and then B10357's `recreate_locked(None)`, a failure of either answering ReplacementError::Connect. So
+  a refresh connects on the fresh URL before it retires a session, as _replace_prisma_client_for_token_refresh_locked
+  connects the replacement before it swaps, and the pool generation moves only on success.
+
+  - `DatabaseRefreshLoop` gains a fourth type parameter `G = PoolGeneration<P, RefreshPort<P, M, C>, C>` for its
+  `generation` field, so B854's tests stay as they are, and `start` and `stop` read the prefix, the label and the
+  token switch through RefreshTarget. `DatabaseRefreshLoop::serving(pool, settings, config)` builds a ServingPool and
+  a RefreshPort whose URL slot holds the URL the pool opened with (an explicit IAMEndpoint for a reader). Its
+  `recreate_pool()` is RoutingPrismaWrapper's _recreate_reader: a token pool mints a fresh URL through its port and a
+  password pool reuses its slot's URL, then it holds the gate and replaces. minting.rs implements TokenMinter for
+  `Arc<M>` so one minter serves both loops, and gains `pub struct NoTokenMinter` (always Ok(None), error Infallible)
+  for a deployment without token auth. It replaces the NoMint fixture in betterlite-server-ops database_startup/tests.rs.
+
+  - database_replica/lifecycle.rs: B714's `recreate_reader` URL choice (with its FreshTokenMissing and MissingUrl
+  errors), the after-writer reader step of `RoutingDatabase::recreate` (set or clear reader_unavailable, with the
+  "Failed to recreate reader Prisma client" warning) and the flag decision of `RoutingDatabase::connect` (its
+  "[writer] DB connected" and "[reader] DB connected" lines and both degrade warnings) move into pub functions that
+  RoutingDatabase and the callers below share, so none is written twice.
+
+
+  betterlite-server-ops, database_startup:
+
+  - refresh.rs: `CredentialRefresh` gains `fn recreate(&self)` answering a future of `Result<(), _>` whose error keeps
+  its cause. It is implemented for the serving loop in place of B854's PoolGeneration loop, since no production path
+  builds that one. `pub trait PoolCredentials` is what `NativeDatabase` takes instead of the prebuilt refresh: it answers
+  the URL a reader opens on and builds the refresh of an opened pool. credentials.rs: `MintedCredentials<M>`
+  implements it over any B854 TokenMinter, with the writer's and the reader's token auth kinds kept apart, the writer
+  endpoint and the clock. A token reader parses its IAMEndpoint from the configured URL with
+  `parse_iam_endpoint_from_url`, mints, and opens on `assemble_refresh_url` (minting.rs) of that endpoint, the token and
+  the configured URL, as PrismaClient.__init__ mints before it builds the reader. A password reader opens on the
+  configured URL. Without credentials NativeDatabase uses a MintedCredentials over NoTokenMinter with both token auth
+  kinds off, so every opened pool has a refresh: its start does nothing, as B854's start does with token auth off, and
+  its recreate reopens the pool on its configured URL.
+
+  - native.rs and the new reader.rs: `NativeDatabase` takes `PoolInputs { credentials, reader_url, availability }`.
+  `start` builds the writer pool and, with a reader URL, the reader pool, then takes each first session. A reader that
+  cannot be built goes through db_lifecycle's `initialize_reader` (warning, writer-only until restart). With a reader,
+  the first sessions go through the shared connect decision: a refused reader alone sets reader_unavailable and
+  warns, a refused writer with a connected reader sets writer_unavailable and warns and start goes on, and both refused
+  fail start with the writer's error as today. That decision's "Failed to connect to primary (writer) DB" warning
+  replaces open_pool's own "Writer unavailable, serving reads from the read replica" line, and `reader_connected` is
+  set from the reader pool's first session (open.rs still sets it from a LifecycleInputs reader when one is given and
+  no reader URL is configured). Without a reader nothing changes. Then it builds the writer's refresh
+  with the "[writer]" prefix when a reader URL is configured and none otherwise, and the reader's with "[reader]",
+  and starts the writer's and then the reader's. `Running` gains `pub reader: Option<ReaderPool>`, and
+  `pub struct ReaderPool { pub pool: Arc<NativePool>, pub refresh: Arc<dyn CredentialRefresh> }` is what B10359 and
+  B10360 read. `stop_refresh` stops the writer's and then the reader's, and `close` closes the reader pool after the
+  writer's.
+
+
+  betterlite, startup_checks/database_steps:
+
+  - `open_database` takes `credentials: Option<Arc<dyn PoolCredentials>>` in place of `refresh`, so a caller that
+  passes None, as B10294's database_setup does, compiles unchanged. open.rs reads DATABASE_URL_READ_REPLICA with
+  `settings::environment_url` (empty counts as unset) and passes PoolInputs with the availability it already holds.
+
+  - `lifecycle::start` also takes `Running.reader`. With no `reader` in LifecycleInputs, `PostgresLifecycle.reader` is
+  the reader pool's store and, with no `reader_generation`, B10357's ProbeGeneration over the reader pool, so
+  HealthChecker probes the reader while it is available.
+
+  - lifecycle/reconnect.rs: `PostgresReconnect` holds the reader's `CredentialRefresh`. When its writer recreate
+  answered true and the writable check passed, it runs the shared after-writer step with the reader's `recreate`. A
+  declined or failed writer recreate leaves the reader alone, as recreate_prisma_client returns early.
+
+
+  Tests run against the nextest Postgres server, with a second fixture database standing in for the replica.
+  database_refresh/tests/native.rs: `native_switch_url_moves_new_sessions_to_the_new_url` (a pool built over database
+  A answers current_database() B on its first session after switch_url to B's URL, while a session opened before the
+  switch still answers A); `native_switch_url_keeps_the_old_url_when_refused` (switch_url to a database the server
+  refuses answers NativePoolError::Open, a malformed URL answers Options, and a new session still answers A).
+  database_refresh_loop/tests/serving.rs: `serving_refresh_moves_store_clones_to_the_minted_url` (a serving loop over
+  database A with a writer endpoint naming B and the PasswordMinter fixture: a PostgresStore clone taken before
+  `port.refresh()` gets a session on B after it, the pool generation reads 1, the slot holds the minted URL and
+  last_refresh_time is set); `serving_refresh_keeps_sessions_when_the_minted_url_is_refused` (an endpoint naming a
+  missing database: refresh answers RefreshError::Replace, the slot is back on A's URL, the idle session keeps its
+  pg_backend_pid and the generation reads 0); `serving_refresh_waits_for_the_recreate_gate` (while the test holds the
+  pool's gate the refresh does not finish, and it moves the generation to 1 once the hold drops);
+  `serving_recreate_mints_for_a_token_pool_and_reuses_the_url_otherwise` (recreate_pool on a token pool opens on the
+  minted URL, on a password pool keeps its URL and moves the generation, and a token pool whose minter answers None
+  fails with "Failed to generate fresh RDS IAM token for read replica"). database_startup/tests/pools.rs, over
+  ScriptedStartup and recording credentials: `reader_pool_opens_and_refreshes_run_writer_then_reader` (Running.reader's
+  pool answers B, the refreshes start writer then reader with "[writer]" and "[reader]", shutdown stops writer then
+  reader and closes both pools, and without a reader URL the writer's prefix is empty);
+  `malformed_reader_url_falls_back_to_writer_only` (Running.reader is None and the initialize_reader warning is logged
+  once); `refused_reader_marks_the_reader_unavailable` (start succeeds, reader_unavailable is set, "Failed to connect
+  to read replica DB" is logged); `refused_writer_with_a_reader_marks_the_writer_unavailable` (start succeeds with
+  writer_unavailable set, and with both refused start fails with StartupError::Pool);
+  `token_reader_opens_on_a_pre_minted_url` (the reader's slot holds the endpoint's URL with the minted token and the
+  configured URL's refresh params, not the configured URL). lifecycle/reconnect/tests.rs:
+  `force_recreate_recreates_the_reader_after_the_writer` (both pool generations read 1 and reader_unavailable stays
+  false); `failed_reader_recreate_routes_reads_to_the_writer` (force_recreate answers true, reader_unavailable is set
+  and the warning is logged); `declined_writer_recreate_leaves_the_reader` (the reader's generation stays 0 and its
+  recreate is never called). tests/lifecycle_tests.rs:
+  `open_database_opens_the_read_replica_from_the_environment` (DATABASE_URL_READ_REPLICA naming the second database
+  gives Running.reader on it and a lifecycle probe target on its store, and an empty value opens no reader).
+scope:
+  paths:
+    - crates/betterlite-db/src/database_refresh/generation.rs
+    - crates/betterlite-db/src/database_refresh/native.rs
+    - crates/betterlite-db/src/database_refresh/native_connect.rs
+    - crates/betterlite-db/src/database_refresh/tests/native.rs
+    - crates/betterlite-db/src/database_refresh/tests/support.rs
+    - crates/betterlite-db/src/database_refresh_loop/lifecycle.rs
+    - crates/betterlite-db/src/database_refresh_loop/minting.rs
+    - crates/betterlite-db/src/database_refresh_loop/port.rs
+    - crates/betterlite-db/src/database_refresh_loop/serving.rs
+    - crates/betterlite-db/src/database_refresh_loop/target.rs
+    - crates/betterlite-db/src/database_refresh_loop/tests.rs
+    - crates/betterlite-db/src/database_refresh_loop/tests/serving.rs
+    - crates/betterlite-db/src/database_refresh_loop/tests/fixtures/**
+    - crates/betterlite-db/src/database_replica/lifecycle.rs
+    - crates/betterlite-server-ops/src/database_startup/credentials.rs
+    - crates/betterlite-server-ops/src/database_startup/fixtures.rs
+    - crates/betterlite-server-ops/src/database_startup/native.rs
+    - crates/betterlite-server-ops/src/database_startup/reader.rs
+    - crates/betterlite-server-ops/src/database_startup/refresh.rs
+    - crates/betterlite-server-ops/src/database_startup/tests.rs
+    - crates/betterlite-server-ops/src/database_startup/tests/pools.rs
+    - crates/betterlite/src/startup_checks/database_steps.rs
+    - crates/betterlite/src/startup_checks/database_steps/open.rs
+    - crates/betterlite/src/startup_checks/database_steps/lifecycle.rs
+    - crates/betterlite/src/startup_checks/database_steps/lifecycle/**
+    - crates/betterlite/src/startup_checks/database_steps/tests.rs
+    - crates/betterlite/src/startup_checks/database_steps/tests/lifecycle_tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/prisma_client.py#L607-L644
+    why: The token refresh replacement connects a client on the fresh URL before it swaps, bumps the generation and retires the old client.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/prisma_client.py#L646-L789
+    why: The refresh task's start, stop and loop and the locked refresh B854 built, here run over the serving pools.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/routing_prisma_wrapper.py#L176-L206
+    why: connect, where a refused reader or a refused writer with a live reader degrades instead of failing startup.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/routing_prisma_wrapper.py#L227-L293
+    why: Both refresh tasks start and stop writer then reader, the reader is recreated only after the writer, and _recreate_reader mints or reuses the reader URL.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4438-L4519
+    why: PrismaClient builds the writer wrapper with its prefix and the reader wrapper on a pre-minted URL, and falls back to writer-only when the reader cannot be built.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11378-L11379
+    why: The refresh tasks start once the client connected.
+dod:
+  - text: A pool's new sessions connect with the URL switch_url made current, and a refused or malformed URL leaves the old one.
+    proof: [native-connector]
+  - text: B854's refresh runs over the serving pool, connecting on the minted URL before it retires sessions under the recreate gate, counting in the pool generation, and restoring the URL and the sessions when it fails.
+    proof: [serving-refresh]
+  - text: Startup opens the read replica pool on its configured or pre-minted URL, falls back to writer-only when it cannot be built, marks the side that refuses its first session unavailable, and starts and stops the writer then the reader refresh.
+    proof: [startup-pools]
+  - text: The lifecycle probes the reader pool, recreates it after a successful writer recreate, and sends reads to the writer when that recreate fails.
+    proof: [lifecycle-reader]
+checks:
+  optional: []
+  commands:
+    - id: native-connector
+      why: new sessions keep the old options after a switch, a refused URL replaces the working one, or a named test is missing
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh::tests::native::native_switch_url_moves_new_sessions_to_the_new_url$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh::tests::native::native_switch_url_keeps_the_old_url_when_refused$/)'
+    - id: serving-refresh
+      why: the refresh closes the shared pool, retires sessions before the fresh URL connected, skips the gate, keeps a refused URL, or a named test is missing
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh_loop::tests::serving::serving_refresh_moves_store_clones_to_the_minted_url$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh_loop::tests::serving::serving_refresh_keeps_sessions_when_the_minted_url_is_refused$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh_loop::tests::serving::serving_refresh_waits_for_the_recreate_gate$/)' && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh_loop::tests::serving::serving_recreate_mints_for_a_token_pool_and_reuses_the_url_otherwise$/)'
+    - id: startup-pools
+      why: no reader opens, a broken reader fails startup, a refused side is not marked, the refresh order or prefixes are wrong, the reader opens on the unminted URL, or a named test is missing
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^database_startup::tests::pools::reader_pool_opens_and_refreshes_run_writer_then_reader$/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^database_startup::tests::pools::malformed_reader_url_falls_back_to_writer_only$/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^database_startup::tests::pools::refused_reader_marks_the_reader_unavailable$/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^database_startup::tests::pools::refused_writer_with_a_reader_marks_the_writer_unavailable$/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^database_startup::tests::pools::token_reader_opens_on_a_pre_minted_url$/)'
+    - id: lifecycle-reader
+      why: the reader is never recreated, is recreated after a declined writer recreate, stays routed after a failed recreate, is not probed, or a named test is missing
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::lifecycle::reconnect::tests::force_recreate_recreates_the_reader_after_the_writer$/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::lifecycle::reconnect::tests::failed_reader_recreate_routes_reads_to_the_writer$/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::lifecycle::reconnect::tests::declined_writer_recreate_leaves_the_reader$/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::tests::lifecycle_tests::open_database_opens_the_read_replica_from_the_environment$/)'
+    - id: refresh-regression
+      why: the connector or the moved label and prefix functions broke B713's generation, access or replacement tests
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh::tests::/)'
+    - id: refresh-loop-regression
+      why: the RefreshTarget seam or the fourth type parameter broke B854's refresh loop tests
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_refresh_loop::tests::/)'
+    - id: replica-regression
+      why: the shared connect and reader steps changed B714's RoutingDatabase behavior
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^database_replica::tests::/)'
+    - id: database-startup-regression
+      why: PoolInputs or the reader pool broke B051's database startup, heartbeat or refresh tests
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^database_startup::/)'
+    - id: database-steps-regression
+      why: the credentials parameter or the reader broke B10292's and B10357's open, lifecycle and reconnect tests
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^startup_checks::database_steps::/)'
+oracle_cases: []
+deviations:
+  - what: A token refresh retires the serving pool's sessions in place and lets each session in use finish its query before it is dropped.
+    why: LiteLLM swaps in a whole new client and kills the old engine once its queries drain or after 90 seconds with a warning; the deadpool Pool every PostgresStore clone shares cannot be swapped, and no working setup relies on a query being cut off after 90 seconds.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/prisma_client.py#L282-L296
+out_of_scope:
+  - "Production token minting: the RDS and Azure providers for B712's strategies, resolving IAM_TOKEN_DB_AUTH and AZURE_POSTGRESQL_AUTH with the pooled-URL rule (utils.py L4426-L4437) into a MintedCredentials, and the CLI's TokenAuthApplier: B10361. Here MintedCredentials takes any TokenMinter and the two token auth kinds as given."
+  - "The expired-token fallback on access (PrismaWrapper.__getattr__, prisma_client.py L808-L871) for the serving pools: B10361."
+  - "Routing the request-side reader slots (about 20 `reader:` fields that still get the writer store) to the reader pool this task opens (Running.reader): B10360."
+  - "AuthReconnect over a production ReconnectEngine and its NoPlanReconnect, reconnect None and NoReconnect sites: B10359 for the watchdog, the object sync reads and the settings reloads, B10362 for the server's key read, compose.rs and the tool policy routes. Here the reader step follows B10357's direct reconnect."
+  - "Calling open_database from the production lifespan: B10294. It passes None for the credentials. Building the production MintedCredentials from the config in open.rs when a caller passes None: B10361."
+  - "The Prisma http_client and datasource arguments of the cited ranges: a native pool has no query-engine HTTP transport, and B10292 opens it with no PoolTransport."
+pitfalls:
+  - "Never parse a URL inside Connect::connect. deadpool wants a tokio_postgres::Error there and that type has no public constructor, so switch_url parses and test-connects before it swaps the options."
+  - "When recreate_locked fails after switch_url made the new URL current, replace_held puts the previous options back before it answers the error. The port's UrlRestore puts the previous URL back in the slot, and the connector must agree with it, as LiteLLM keeps the old client when the swap fails."
+  - "ServingPool::replace_held runs while the refresh holds the pool's recreate gate. Call recreate_locked, never a method that takes the gate again: TokioLock is not reentrant."
+  - "Never close the shared deadpool Pool in a refresh. replace_locked, recreate and operation_blocking all close the old handle, so none of them may run over the serving pool."
+  - "Keep the writer's and the reader's token auth apart: LITELLM_PGBOUNCER_POOLED_DATABASE_URL=true turns token auth off for the writer only (utils.py L4437 against L4492)."
+  - "Log \"[writer] DB connected\" and \"[reader] DB connected\" only with a reader configured; a single pool's connect in LiteLLM logs neither."
+  - "Start and stop writer then reader, and recreate the reader only after the writer recreate answered true and its writable check passed."
+  - "B854's database_refresh_loop tests read `built.generation` as a PoolGeneration. The default fourth type parameter keeps them compiling, so leave them as they are."
+  - "port.rs is at 243 of 300 lines, lifecycle.rs at 252 and B10292's database_refresh/native.rs at 248, so the trait, the serving pool and the connector go in their own files."
+  - "database_steps.rs is at 283 of 300 lines: change only open_database's parameter there and read DATABASE_URL_READ_REPLICA in open.rs."
+  - "betterlite-server-ops database_startup/tests.rs is at 966 of 1000 lines, so the new tests go in tests/pools.rs behind one mod line."
+  - "The test server may accept any password, so tests tell pools apart by current_database() on a second fixture database and make a connect fail with a database name the server refuses, as database_replica's missing_database_url does."
+  - "B10359 builds on ReaderPool.refresh, CredentialRefresh::recreate and the shared after-writer step in database_replica/lifecycle.rs, and B10360 on Running.reader: keep those names."
+  - "Every CredentialRefresh impl gains recreate: server-ops fixtures.rs ScriptedRefresh and database_steps/tests.rs CountingRefresh. The test of B854's PoolGeneration loop through CredentialRefresh moves to the serving loop."
+review_level: security
+budget:
+  max_changed_lines: 1800
+  max_new_expects: 0

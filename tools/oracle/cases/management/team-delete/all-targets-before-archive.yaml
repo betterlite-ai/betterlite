@@ -1,0 +1,70 @@
+kind: helper
+name: team-delete-all-targets-before-archive
+call:
+  b811:
+    team_ids: [team-two, team-one]
+    teams:
+      - team_id: team-one
+        team_alias: alias-one
+        admins: []
+        members: []
+        members_with_roles:
+          - {user_id: u1, user_email: null, role: user}
+        metadata: {}
+        model_spend: {}
+        model_max_budget: {}
+        models: []
+        created_at: "2026-01-01T00:00:00"
+        updated_at: "2026-01-01T00:00:00"
+      - team_id: team-two
+        team_alias: alias-two
+        admins: []
+        members: []
+        members_with_roles:
+          - {user_id: u2, user_email: null, role: user}
+        metadata: {}
+        model_spend: {}
+        model_max_budget: {}
+        models: []
+        created_at: "2026-01-01T00:00:00"
+        updated_at: "2026-01-01T00:00:00"
+    audit_teams: []
+    keys:
+      - token: key-two
+        key_name: name-key-two
+        user_id: u2
+        team_id: team-two
+        models: []
+        allowed_cache_controls: []
+        created_at: "2026-01-01T00:00:00"
+        updated_at: "2026-01-01T00:00:00"
+      - token: key-one
+        key_name: name-key-one
+        user_id: u1
+        team_id: team-one
+        models: []
+        allowed_cache_controls: []
+        created_at: "2026-01-01T00:00:00"
+        updated_at: "2026-01-01T00:00:00"
+    jwt_cache_keys: [jwt-one, jwt-two]
+    users:
+      - {user_id: u1, user_email: one@example.com, teams: [team-one]}
+      - {user_id: u2, user_email: two@example.com, teams: [team-two]}
+    memberships:
+      - {user_id: u1, team_id: team-one}
+      - {user_id: u2, team_id: team-two}
+    audit_enabled: false
+    fail_at: null
+    caller:
+      user_id: admin-user
+      user_role: proxy_admin
+      api_key: admin-key
+      team_id: null
+      metadata: null
+      team_metadata: null
+    litellm_changed_by: null
+env: {}
+compare:
+  ignore:
+    - pointer: /value/metrics
+      why: the fixture records betterlite's gauge set; the Python helper's Prometheus path needs a live collector and B10140 owns the metric

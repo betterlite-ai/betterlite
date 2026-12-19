@@ -1,10 +1,11 @@
 use betterlite_openai::openai_base_config::Headers;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use http::{HeaderMap, HeaderName, HeaderValue};
+use http::{HeaderMap, HeaderValue};
 use secrecy::ExposeSecret as _;
 
 use crate::operation::OperationError;
-use crate::prepared::body::{authorization_value, header_value};
+use crate::prepared::body::authorization_value;
+use crate::prepared::body::headers::{deployment_source_headers, insert_headers, merged_sources};
 use crate::prepared::deployment::Deployment;
 
 use super::call::Composition;
@@ -44,27 +45,10 @@ pub fn chat_headers(
     supplied: Option<&Headers>,
     experimental: bool,
 ) -> Result<HeaderMap, OpenAiProviderError> {
-    let authorization = deployment
-        .credential()
-        .ok_or(OpenAiProviderError::Operation(
-            OperationError::MissingApiKey,
-        ))?;
-    let authorization_header = authorization_value(authorization.expose_secret())?;
-    let mut headers = HeaderMap::new();
-    // the base handler takes the caller's headers, adds Content-Type when absent, and sets the key over them
-    if experimental {
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        insert_headers(&mut headers, supplied)?;
-        headers.insert(AUTHORIZATION, authorization_header);
-        return Ok(headers);
-    }
-    // the OpenAI SDK sends JSON for a stream too, and merges the caller's headers over its own
-    headers.insert(AUTHORIZATION, authorization_header);
-    headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    insert_organization(&mut headers, deployment.organization.as_deref())?;
-    insert_headers(&mut headers, supplied)?;
-    Ok(headers)
+    let entries = supplied.cloned().unwrap_or_default().into_iter().collect();
+    let sources = merged_sources(Headers::new(), &entries);
+    let headers = deployment_source_headers(deployment, sources, experimental, None);
+    headers.map_err(OpenAiProviderError::from)
 }
 
 pub fn embedding_headers(
@@ -85,39 +69,6 @@ pub fn embedding_headers(
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     insert_headers(&mut headers, extra)?;
     Ok(headers)
-}
-
-fn insert_organization(
-    headers: &mut HeaderMap,
-    organization: Option<&str>,
-) -> Result<(), OpenAiProviderError> {
-    let Some(organization_id) = organization else {
-        return Ok(());
-    };
-    headers.insert(
-        HeaderName::from_static("openai-organization"),
-        header_value(organization_id, "openai-organization")?,
-    );
-    Ok(())
-}
-
-fn insert_headers(
-    headers: &mut HeaderMap,
-    extra: Option<&Headers>,
-) -> Result<(), OpenAiProviderError> {
-    let Some(extra_headers) = extra else {
-        return Ok(());
-    };
-    for (name, value) in extra_headers {
-        let header_name = HeaderName::try_from(name.as_str()).map_err(|source| {
-            OpenAiProviderError::HeaderName {
-                name: name.clone(),
-                source,
-            }
-        })?;
-        headers.insert(header_name, header_value(value, name)?);
-    }
-    Ok(())
 }
 
 #[must_use]

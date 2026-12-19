@@ -1,0 +1,15 @@
+kind: probe
+name: unicode-budget
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      classifier_context:
+        prompt: "explique la troncature"
+        messages:
+          - role: user
+            content: "la troncature garde le début et la fin, la troncature garde le début et la fin, la troncature garde le début et la fin, la troncature garde le début et la fin, la troncature garde le début et la fin."
+          - role: user
+            content: "réponse déjà envoyée"
+        classifier_context_budget_chars: 200
+compare: {ignore: []}

@@ -143,11 +143,3 @@ pub struct GetAgentRequest<'request> {
     // LiteLLM's GET sends no deadline of its own, so this never reaches the request
     pub timeout: Option<Duration>,
 }
-
-// httpx decodes a response body as UTF-8, then as Latin-1, so a logging record never fails on it
-pub(crate) fn body_text(body: &[u8]) -> String {
-    match str::from_utf8(body) {
-        Ok(text) => text.to_owned(),
-        Err(_not_utf8) => body.iter().map(|byte| char::from(*byte)).collect(),
-    }
-}

@@ -1,0 +1,10 @@
+kind: helper
+name: cloudzero-get-settings-missing
+call:
+  b3076:
+    scenarios:
+      - route: get_settings
+        role: proxy_admin
+        connected: true
+env: {}
+compare: {ignore: []}

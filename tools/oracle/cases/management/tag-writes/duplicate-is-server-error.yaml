@@ -1,0 +1,47 @@
+# The first create succeeds; the second finds its row and answers LiteLLM's wrapped 400 as a 500.
+name: tag-writes-duplicate-is-server-error
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: configured-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: oracle-key
+env: {}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /tag/new
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        name: dup-tag
+        description: first
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /tag/created_at
+          why: each server stamps the row with its own clock
+        - pointer: /tag/updated_at
+          why: each server stamps the row with its own clock
+  - request:
+      method: POST
+      path: /tag/new
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        name: dup-tag
+        description: second
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

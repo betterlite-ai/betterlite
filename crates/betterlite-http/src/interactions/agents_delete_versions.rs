@@ -1,9 +1,9 @@
 use std::error::Error as StdError;
-use std::str::from_utf8;
 use std::time::{Duration, TryFromFloatSecsError};
 
 use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use thiserror::Error;
@@ -190,21 +190,12 @@ fn ensure_success(response: UpstreamResponse) -> Result<UpstreamResponse, Reques
     Err(RequestFailure::Status {
         status_code: response.status_code,
         headers: response.headers,
-        body: reply_text(&response.body),
+        body: decode_replacing_invalid(&response.body),
     })
 }
 
-fn reply_text(body: &[u8]) -> String {
-    match from_utf8(body) {
-        Ok(text) => text.to_owned(),
-        Err(invalid) => from_utf8(body.get(..invalid.valid_up_to()).unwrap_or_default())
-            .unwrap_or_default()
-            .to_owned(),
-    }
-}
-
 fn record_post_call(logging: &mut Logging, response: &UpstreamResponse) {
-    let text = reply_text(&response.body);
+    let text = decode_replacing_invalid(&response.body);
     logging
         .model_call_details
         .insert("original_response".to_owned(), JsonValue::Text(text));

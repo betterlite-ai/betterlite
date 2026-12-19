@@ -1,0 +1,56 @@
+name: messages-token-route-aliases
+config: |
+  general_settings:
+    master_key: oracle-master
+    enable_claude_code_gateway: true
+  model_list:
+    - model_name: local-gpt
+      litellm_params:
+        model: vllm/gpt-4o
+        api_base: "{{upstream}}"
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/messages/count_tokens
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master
+      body:
+        model: local-gpt
+        messages:
+          - {role: user, content: "Hello Claude!"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /api/event_logging/batch
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master
+      body:
+        events: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /claude_code_gateway/v1/messages/count_tokens
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master
+      body:
+        model: local-gpt
+        messages:
+          - {role: user, content: "Hello Claude!"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

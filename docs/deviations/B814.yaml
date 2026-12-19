@@ -1,0 +1,12 @@
+task: B814
+deviations:
+  - what: The production routes refresh the team object cache through a no-op TeamObjectCache, so no user_api_key_cache entry and no team_alias deletion is written after a mutation.
+    why: AuthInvalidation is not installed in ServerState yet (B734), so the route has no shared cache to write; the database write, the re-read and the response are unchanged, and the auth cache keeps the pre-mutation team until B734 wires the cache this service already refreshes through.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L454-L480
+kept_bugs:
+  - what: team_model_delete reads the models list, filters it and writes the snapshot back, so an append that lands between the read and the write is overwritten.
+    why: The snapshot write is LiteLLM's own behavior and the oracle compares against it, and a client that reads a stable row gets the same answer; the delete_snapshot_race test pins the overwrite.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L6173-L6247
+  - what: A failed re-read after the append SQL has run does not roll the append back; the route answers 404 while the models column keeps the appended grants.
+    why: LiteLLM runs execute_raw and then a Prisma update with no transaction, so the same row-level effect is visible to a working setup; the append_partial_write test pins it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L6115-L6164

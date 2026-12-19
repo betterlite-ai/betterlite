@@ -1,6 +1,6 @@
 name: gate part
 
-# gate.yml calls this once for lint and task and once more for mutants, so mutants start only after the first parts pass
+# gate.yml calls this once for lint and task and once more for mutants, side by side, so the gate job tells the two results apart
 on:
   workflow_call:
     inputs:
@@ -35,8 +35,8 @@ jobs:
   part:
     name: ${{ matrix.part }}
     runs-on: ubuntu-24.04
-    # the longest local mutants run took 130 minutes
-    timeout-minutes: ${{ startsWith(matrix.part, 'mutants-') && 300 || 120 }}
+    # a B1553 shard of 54 mutants at 267 s each needed the whole 300 minutes on 11-21, and GitHub stops a hosted job at 360
+    timeout-minutes: ${{ startsWith(matrix.part, 'mutants-') && 350 || 120 }}
     permissions:
       contents: read
     strategy:
@@ -45,12 +45,12 @@ jobs:
       matrix:
         part: ${{ fromJSON(inputs.parts) }}
     container:
-      image: rust:1.98.0-slim-trixie@sha256:17d1ba895198f9934c6314ec5346a0d5115372f3243390c3d731e242f35c2f27
+      image: public.ecr.aws/docker/library/rust:1.98.0-slim-trixie@sha256:17d1ba895198f9934c6314ec5346a0d5115372f3243390c3d731e242f35c2f27
       volumes:
         - /usr/local/lib/android:/runner-android
     services:
       postgres:
-        image: postgres:16.6@sha256:557fea37a744d5f4c8faab304b0a90858b53ab119735a88c131fd19dab802f36
+        image: public.ecr.aws/docker/library/postgres:16.6@sha256:557fea37a744d5f4c8faab304b0a90858b53ab119735a88c131fd19dab802f36
         env:
           POSTGRES_USER: betterlite
           POSTGRES_PASSWORD: betterlite
@@ -97,9 +97,13 @@ jobs:
           rm -rf /runner-android/*
           df -h /
 
-      # g++: libfuzzer-sys compiles libFuzzer from C++ even under cargo check; python3-dev: betterlite-python links libpython through PyO3, whose build script needs an interpreter; unzip: hashicorp/setup-terraform unpacks the Terraform release with it; redis-server: Redis tests start a server of their own from this binary, about 30 ms each
+      # g++: libfuzzer-sys compiles libFuzzer from C++ even under cargo check; python3-dev: betterlite-python links libpython through PyO3, whose build script needs an interpreter; unzip: hashicorp/setup-terraform unpacks the Terraform release with it; redis-server: Redis tests start a server of their own from this binary, about 30 ms each; postgresql-client: psql for the step below
       - name: Install system packages
-        run: apt-get update && apt-get install --yes --no-install-recommends ca-certificates curl git jq procps zstd g++ python3 python3-dev unzip redis-server
+        run: apt-get update && apt-get install --yes --no-install-recommends ca-certificates curl git jq procps zstd g++ python3 python3-dev unzip redis-server postgresql-client
+
+      # a service container takes no server flags, so the settings tools/postgres-fixture/nextest-postgres.sh starts the local server with come in here: with fsync on, a test's DROP DATABASE ran past the fixture's 10 s timeout in runs 45464922306 and 46235151663
+      - name: Turn off the test server's durability
+        run: psql "$POSTGRES_TEST_URL" --quiet -c "ALTER SYSTEM SET fsync = off" -c "ALTER SYSTEM SET synchronous_commit = off" -c "ALTER SYSTEM SET full_page_writes = off" -c "SELECT pg_reload_conf()"
 
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -222,6 +226,20 @@ jobs:
           if grep -q -w terraform "$file"; then echo "terraform=true" >> "$GITHUB_OUTPUT"; fi
           if grep -q -E '\bgo (vet|build|test|run)\b|\bgofmt\b' "$file"; then echo "go=true" >> "$GITHUB_OUTPUT"; fi
           if grep -q -E '(^|[[:space:]])ruby[[:space:]]' "$file"; then echo "ruby=true" >> "$GITHUB_OUTPUT"; fi
+          if grep -q -F -- '--features saml' "$file"; then echo "saml=true" >> "$GITHUB_OUTPUT"; fi
+          if grep -q -F -- '--target x86_64-pc-windows-gnu' "$file"; then echo "windows=true" >> "$GITHUB_OUTPUT"; fi
+
+      # samael's build script runs bindgen and xmlsec1-config
+      - name: Install the SAML signature libraries
+        if: steps.toolchains.outputs.saml == 'true' || matrix.part == 'saml'
+        run: apt-get install --yes --no-install-recommends libclang-dev libxml2-dev libxmlsec1-dev libssl-dev pkg-config
+
+      # a Windows port lints its cfg(windows) code for windows-gnu on this Linux image; the wheel's C build scripts need MinGW, and aws-lc-sys needs NASM for Windows x86_64
+      - name: Install the Windows cross toolchain
+        if: steps.toolchains.outputs.windows == 'true'
+        run: |
+          rustup target add x86_64-pc-windows-gnu
+          apt-get install --yes --no-install-recommends gcc-mingw-w64-x86-64 nasm
 
       - name: Set up Helm
         if: steps.toolchains.outputs.helm == 'true'
@@ -261,6 +279,8 @@ jobs:
       # lint and task split every check between them, so a check added to checks.yaml runs in task
       - name: Run the gate's ${{ matrix.part }} checks on the merged result
         if: github.event_name != 'pull_request' || inputs.task != ''
+        # the cache build took 31 to 37 minutes on 12-12 and passed 50 on a slower runner with no OOM (run 49015160288); out of memory, it once hung until the runner was lost at 61 minutes (run 45129968169)
+        timeout-minutes: ${{ matrix.part == 'cache' && 75 || 350 }}
         env:
           EVENT: ${{ github.event_name }}
           GATE_BASE: ${{ inputs.base }}
@@ -288,30 +308,38 @@ jobs:
               # clippy starts at once, so hooks and similarity run while it builds
               selection+=(--beside clippy)
               # find reads rules.toml without the gate, so a queued change that got no tests part must affect no package
-              if [[ $EVENT == merge_group && -z $TASK && $PARTS != *tests-1* ]]; then
+              if [[ $EVENT == merge_group && -z $TASK && $PARTS != *tests-1* && $PARTS != *edited-1* ]]; then
                 affected=$(cargo gate affected) || exit 1
                 if [[ -n $affected ]]; then echo "the change affects $affected, but find started no tests part"; exit 1; fi
-              fi ;;
-            tests-*|edited)
-              if [[ $PART == edited ]]; then
-                affected=$(cargo gate affected --edited) || exit 1
+              fi
+              # clippy takes turns on the same heavy targets: betterlite-server's lib test was killed out of memory in run 45566938360
+              export RUSTC_WRAPPER="$GITHUB_WORKSPACE/.github/scripts/rustc-turns.sh" ;;
+            saml)
+              export RUSTC_WRAPPER="$GITHUB_WORKSPACE/.github/scripts/rustc-turns.sh"
+              cargo clippy --locked --all-targets -p betterlite-auth -p betterlite-server --features betterlite-server/saml -- -D warnings || exit 1
+              exec cargo nextest run --locked --no-tests=fail -p betterlite-auth --features saml -E 'test(/^saml_signature::/)' ;;
+            tests-*|edited-*)
+              if [[ $PART == edited-* ]]; then
+                affected=$(cargo gate affected --edited --shard "${PART#edited-}" --shards "$(jq '[.[] | select(startswith("edited-"))] | length' <<<"$PARTS")") || exit 1
               else
                 affected=$(cargo gate affected --shard "${PART#tests-}" --shards "$(jq '[.[] | select(startswith("tests-"))] | length' <<<"$PARTS")") || exit 1
               fi
               if [[ -z $affected ]]; then echo "no package the change touches falls in this part"; exit 0; fi
               read -r -a packages <<< "$affected"
-              # the oracle library and its unit-test build need about 8 GB each, so they take turns on a 16 GB runner
-              export RUSTC_WRAPPER="$GITHUB_WORKSPACE/.github/scripts/oracle-rustc-turns.sh"
+              # the builds that need over 4 GB take turns: two at once ran the 16 GB runner out of memory in the tests parts (#1542) and in the cache part (runs 45129968169, 45144639135)
+              export RUSTC_WRAPPER="$GITHUB_WORKSPACE/.github/scripts/rustc-turns.sh"
               # the tests use LiteLLM but not its dev tools, about 330 MB
               # a shard that stops at its first failure hides the rest: on 11-13 shard 3 ran 30 of 22702 tests in run 43451345497
               UV_NO_DEV=1 exec cargo nextest run --locked --no-tests=warn --max-fail 20 "${packages[@]}" ;;
             cache)
               # every other part builds the gate first, and without its dependencies in this cache each job spent about 110 s on them (run 43847942706)
               cargo build --locked --quiet --manifest-path .development/gate/Cargo.toml || exit 1
-              export RUSTC_WRAPPER="$GITHUB_WORKSPACE/.github/scripts/oracle-rustc-turns.sh"
+              export RUSTC_WRAPPER="$GITHUB_WORKSPACE/.github/scripts/rustc-turns.sh"
               exec cargo test --locked --no-run --workspace ;;
             task)
               export NEXTEST_PROFILE=task
+              # betterlite-server's lib test was killed out of memory beside the other task checks in run 46141774492
+              export RUSTC_WRAPPER="$GITHUB_WORKSPACE/.github/scripts/rustc-turns.sh"
               for id in "${lint[@]}" "${later[@]}"; do selection+=(--skip "$id"); done ;;
             mutants-*)
               if ! cargo gate list "$TASK" | awk '$1 == "mutants" {found = 1} END {exit !found}'; then echo "the task has no mutants check"; exit 0; fi
@@ -319,12 +347,14 @@ jobs:
               # cargo mutants numbers its shards from 0
               shards=$(jq '[.[] | select(startswith("mutants-"))] | length' <<<"$PARTS") || exit 1
               export MUTANTS_SHARD="$(( ${PART#mutants-} - 1 ))/$shards"
+              # the mutants check clears RUSTC_WRAPPER for incremental builds, so the heavy targets take turns through the workspace wrapper: all six shards of run 45709493351 died with exit 137 in three attempts
+              export RUSTC_WORKSPACE_WRAPPER="$GITHUB_WORKSPACE/.github/scripts/rustc-turns.sh"
               selection=(--only mutants) ;;
           esac
           if [[ $PART == task ]]; then
             checks=$(cargo gate list "$TASK")
-            # find reads the task file without the gate, so a task with a mutants check must have got its mutants parts
-            if [[ $EVENT == pull_request && $PARTS != *mutants-1* ]] && awk '$1 == "mutants" {found = 1} END {exit !found}' <<<"$checks"; then
+            # find reads the task file without the gate, so a task with a mutants check must have got its mutants parts or a pass on the same change
+            if [[ $EVENT == pull_request && $PARTS != *mutants-1* && $PARTS != *mutants-passed* ]] && awk '$1 == "mutants" {found = 1} END {exit !found}' <<<"$checks"; then
               echo "the task has a mutants check, but find started no mutants part"
               exit 1
             fi
@@ -334,6 +364,16 @@ jobs:
             fi
           fi
           cargo gate run "${TASK:-B000}" "${selection[@]}"
+
+      # betterlite-server's test build dies with exit status 137 when the job runs out of memory, and these lines show how close each part came
+      - name: Show the job's peak memory
+        if: always()
+        continue-on-error: true
+        run: |
+          for file in memory.peak memory.swap.peak memory.swap.max memory.events; do
+            echo "${file}: $(tr '\n' ' ' < "/sys/fs/cgroup/${file}")"
+          done
+          grep -E '^(MemTotal|SwapTotal):' /proc/meminfo
 
       # a shard computes only its own packages' answers, so the oracle answers job in gate.yml merges them into the one cache every part restores
       - name: Keep LiteLLM's new helper answers

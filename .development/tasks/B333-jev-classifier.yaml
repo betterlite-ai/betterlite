@@ -23,6 +23,17 @@ description: 'Add the JEV classifier adapter through B3515 Decisions dispatch or
   Leave strategy.rs, context.rs, routes.rs and state.rs as they are and build only in the modules this task owns; B366 composes this service.'
 scope:
   paths:
+  - "crates/betterlite-config/src/sections/llm_classifier/tests.rs"
+  - "tools/oracle/src/router_probes/jev_classifier*"
+  - "tools/oracle/src/helpers/router/b333*"
+  - "tools/oracle/helpers/b333*"
+  - "crates/betterlite-server/src/routing/jev_classifier*"
+  - "crates/betterlite-router/src/llm_classifier/short_circuit.rs"
+  - "crates/betterlite-router/src/llm_classifier/service.rs"
+  - "crates/betterlite-router/src/llm_classifier/call.rs"
+  - "crates/betterlite-router/src/llm_classifier/**"
+  - "crates/betterlite-router/src/jev_classifier*"
+  - "crates/betterlite-config/src/sections/jev_classifier*"
   - crates/betterlite-router/src/jev_classifier.rs
   - crates/betterlite-router/src/jev_classifier/**
   - crates/betterlite-server/src/routing/jev_classifier.rs
@@ -153,5 +164,5 @@ pitfalls:
   at the repository 300-line limit.
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2925
   max_new_expects: 0

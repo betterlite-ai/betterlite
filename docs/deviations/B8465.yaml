@@ -1,0 +1,18 @@
+task: B8465
+deviations:
+  - what: OpenAPI handlers receive explicit call context instead of ContextVars.
+    why: Per-run data stays request-owned; handlers receive the same three header values.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6629-L6644
+  - what: OpenAPI calls also enforce the configured server timeout.
+    why: Prevents unbounded handler and semaphore waits; openapi_timeout_releases_concurrency_permit proves cleanup.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6499-L6505
+  - what: Pending during hooks abort when dispatch fails or the caller drops the call.
+    why: Prevents detached side effects; timeout_is_504_and_cancels_the_during_hook and during_rejection_propagates_and_tool_failure_aborts_hook cover cancellation.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6584-L6601
+  - what: Concurrency counts above Tokio's semaphore capacity return a typed configuration error.
+    why: Prevents a semaphore constructor panic; limits_reject_unrepresentable_counts_without_panicking covers the boundary.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5986
+kept_bugs:
+  - what: After OBO retry, instruction caching reads the original client's instructions.
+    why: Preserves existing instruction discovery behavior; the real-client OBO retry test asserts this.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6322

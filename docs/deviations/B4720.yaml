@@ -1,0 +1,15 @@
+task: B4720
+deviations:
+  - what: The discovery catalog is embedded in the binary at build time and read from memory, not opened from a file next to the code on the first request.
+    why: A binary has no source tree beside it. The only visible difference is that a missing file can no longer give an empty list with a warning; a catalog that fails to parse still does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L3164-L3183
+  - what: The Role text in the discover and openapi-registry 403 details prints the role's string value; a key without a role prints "None".
+    why: LiteLLM formats the enum or None with Python's str; betterlite follows the text B2314 defines for the role values.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L3200-L3207
+  - what: The tool listing behind GET /v1/mcp/tools is reached through the ToolLister port.
+    why: LiteLLM's _list_mcp_tools lives in operations.py, which no task owns yet. See the report notes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1005-L1012
+  - what: The config half of GET /v1/mcp/access_groups loses a config server's access_groups when a database server shadows the same server_id.
+    why: LiteLLM walks config_mcp_servers directly, so the config copy always contributes. betterlite's registry resolves a shadowed server to its database row, whose mcp_access_groups replace them.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L1037-L1039
+kept_bugs: []

@@ -1,0 +1,4 @@
+general_settings:
+  allow_user_auth: true
+litellm_settings:
+  enable_post_custom_auth_checks: true

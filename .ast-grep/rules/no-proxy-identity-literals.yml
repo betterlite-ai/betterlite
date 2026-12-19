@@ -1,0 +1,14 @@
+id: no-proxy-identity-literals
+language: rust
+severity: error
+message: LiteLLM's proxy identity strings live once, in betterlite-error's proxy_enums::special_proxy_strings; use LITELLM_PROXY_ADMIN_NAME, LITELLM_PROXY_MASTER_KEY_ALIAS, UI_TEAM_ID or LITELLM_PROXY_BUDGET_NAME
+ignores:
+  - tools/**
+  - .development/**
+  - crates/*/tests/**
+  - "**/tests.rs"
+  - "**/tests/**"
+  - crates/betterlite-error/src/proxy_enums/special_proxy_strings.rs
+rule:
+  kind: string_content
+  regex: '^(default_user_id|litellm_proxy_master_key|litellm-dashboard|litellm-proxy-budget)$'

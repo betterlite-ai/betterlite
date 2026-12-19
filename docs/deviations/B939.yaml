@@ -1,0 +1,61 @@
+task: B939
+deviations:
+  - what: >-
+      A POST to any of the six responses/compact and responses/input_tokens paths with no API key, while a master
+      key is configured, is answered 500 Internal Server Error by the shared auth stage instead of the 401
+      auth_error envelope the route dependency gives in LiteLLM. The stage maps AuthenticationFailure::Missing to a
+      bare 500 unless the path is on its dependency-failure list
+      (crates/betterlite-server/src/auth/auth_route_patterns.rs::failure_response_for, and
+      crates/betterlite-server-base/src/error_body.rs::authentication_error), and the six paths are not on it.
+    why: >-
+      That list belongs to auth_route_patterns.rs, outside this task's scope. The route adapter answers the 401
+      itself through B080's missing_key_response, and the api::responses_input_tokens::tests::authentication
+      nextest proves it wherever the adapter is reached; the authentication oracle case covers the admitted-request
+      path only, since the 401 envelope belongs to the shared auth owners. A follow-up task has to add these paths
+      to dependency_failure_response so the assembled proxy reaches it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L972-L989
+  - what: >-
+      The production wiring of POST /responses/compact and its aliases answers 500 "the acompact_responses
+      processor is not built yet": B014's base_process_llm_request and _handle_llm_api_exception and B934's
+      acompact_responses do not exist in this tree, so the adapter calls an unbuilt CompactProcessing port. The
+      body the processor will see also passes through B8801's standalone pre-call step, which adds litellm_call_id
+      and the pre-call rewrites, where LiteLLM hands its processor the raw parsed body.
+    why: >-
+      B014 and B934 own the processor, and B8801/B8804 own swapping the standalone pre-call step for the production
+      one. The adapter already calls the port with the complete mapping (route_type acompact_responses, model None,
+      version and every proxy setting), and the compact-primary, compact-aliases and authentication oracle cases
+      prove that mapping with a fake processor.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L1025-L1052
+  - what: >-
+      A conversion or token-count validation failure answers 400 "Invalid request for token counting: <detail>"
+      where <detail> is betterlite's serde or input-conversion error text rather than LiteLLM's Python exception or
+      pydantic validation text; the status, error type, param and code match.
+    why: >-
+      The conversion and the TokenCountRequest validation are typed Rust deserializations, and docs/compatibility.md
+      makes a value of the wrong type an error that names the field. The conversion-validation oracle case ignores
+      exactly the message pointer for that reason.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L1186-L1191
+  - what: >-
+      The served OpenAPI document (/openapi.json) lists none of the six responses/compact and responses/input_tokens
+      POST operations. app::edge::openapi::llm_routes builds it from fixed chat, embedding and responses_api path
+      lists, so the adapter's OPENAPI_TAG ("responses") is referenced only by
+      api::responses_input_tokens::tests::route_table_is_post_only_under_both_aliases and no operation metadata
+      reaches the document. LiteLLM's decorators tag both endpoints "responses" and their auth dependency marks them
+      authenticated (endpoints.py:973-989 for compact, endpoints.py:1128-1142 for input_tokens).
+    why: >-
+      crates/betterlite-server/src/app/edge/openapi.rs is outside this task's scope.paths, so the document owner has
+      to add the six RouteDoc POST entries with the responses tag and the route-level auth requirement and test the
+      served document; the adapter cannot register them from its own files. The route_table and authentication
+      nextest cases prove the path table, the tag literal and the per-route key check until a follow-up task wires
+      them into the document.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L973-L989
+kept_bugs:
+  - what: >-
+      An input that is neither a string nor a list (a number, a bool or an object) is counted as an empty message
+      list and answers 200; only the empty string and the empty list are rejected.
+    why: >-
+      LiteLLM's guard tests only str and list for emptiness and its conversion ignores every other type, so a
+      request that should be rejected by the declared Responses input type counts zero tokens instead. The task's
+      runtime-shapes requirement fixes input 42 as an empty count, so betterlite copies the leniency a working setup
+      may already depend on.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L1167-L1176

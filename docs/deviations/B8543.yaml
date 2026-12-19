@@ -1,0 +1,40 @@
+task: B8543
+deviations:
+  - what: >-
+      The guide's Hardened / Offline Testing section has no offline Prisma check, and the structure
+      test checks /usr/local/bin/betterlite, /usr/local/bin/betterlite-db-admin, /var/lib/litellm/ui
+      and /var/lib/litellm/assets instead of Prisma's site-packages folder and schema.prisma.
+    why: >-
+      betterlite's image has no Python, Prisma or Node: it carries the two Rust binaries and the
+      admin UI bundle, so LiteLLM's prisma --version check and Prisma paths have no counterpart.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/README.md#L72-L96
+  - what: >-
+      The guide says docker-compose.yml builds packaging/docker/Dockerfile. LiteLLM's guide says its
+      root docker-compose.yml builds Dockerfile.non_root for a non-root container environment.
+    why: >-
+      B5072's base stack builds the standard runtime image, and B5073's hardened overlay is what
+      selects Dockerfile.non_root, so copying LiteLLM's sentence would name the wrong image.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/README.md#L21-L23
+  - what: >-
+      Every command in the guide runs from packaging/docker/, not from the repository root as
+      LiteLLM's guide says.
+    why: >-
+      betterlite's Compose files and Dockerfiles live in packaging/docker/, and the repository has
+      no root docker-compose.yml or Dockerfile, so LiteLLM's commands fail from the root.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/README.md#L23-L43
+  - what: >-
+      The guide has no build_admin_ui.sh troubleshooting entry, and its master-key entry quotes
+      betterlite's own refusal message instead of LiteLLM's "Master key is not initialized".
+    why: >-
+      Neither image copies build_admin_ui.sh, so that error cannot happen, and the native server
+      refuses to start with "betterlite refused to start: no master key is set" (B758's boot check).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/README.md#L100-L103
+  - what: >-
+      metadataTest.entrypoint is ["/app/docker/prod_entrypoint.sh"], the absolute value of
+      Dockerfile.non_root's ENTRYPOINT. LiteLLM's nonroot.yaml writes the relative
+      "docker/prod_entrypoint.sh" while its own Dockerfile sets the absolute path.
+    why: >-
+      container-structure-test compares the declared entrypoint against the image configuration,
+      and B5073's Dockerfile sets the absolute path, so the relative form would never match.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/tests/nonroot.yaml#L4
+kept_bugs: []

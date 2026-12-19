@@ -1,0 +1,23 @@
+name: team-update-budget-validation
+config: |
+  general_settings:
+    master_key: oracle-team-update-budget
+env: {}
+upstream: []
+database:
+  seed: {}
+steps:
+  # a model_max_budget step is left out on purpose: LiteLLM OSS refuses the field with its enterprise
+  # 403 before validating it, while betterlite has no premium branch (owned by B861/B801)
+  - request:
+      method: POST
+      path: /team/update
+      headers: {authorization: Bearer oracle-team-update-budget, content-type: application/json}
+      body: {team_id: team-one, max_budget: -1.0}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "LiteLLM passes the HTTPException detail dict to ProxyException.message, so its body carries the dict repr; status, type, null param and code are the contract"}]}
+  - request:
+      method: POST
+      path: /team/update
+      headers: {authorization: Bearer oracle-team-update-budget, content-type: application/json}
+      body: {team_id: team-one, budget_duration: 5z}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: "LiteLLM passes the HTTPException detail dict to ProxyException.message, so its body carries the dict repr; status, type, null param and code are the contract"}]}

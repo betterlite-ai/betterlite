@@ -1,10 +1,10 @@
 use std::collections::BTreeSet;
+use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::answer::parse_answer;
 use crate::checks;
-use crate::checks::history;
 use crate::dependencies::added_dependencies;
 use crate::development::Development;
 use crate::deviations;
@@ -16,7 +16,7 @@ use crate::facts::resolve_base;
 use crate::gate_lock;
 use crate::git::git;
 use crate::report_check::mutants::mutant_problems;
-use crate::report_check::report_problems;
+use crate::report_check::{report_problems, with_kept};
 use crate::spec::agents::{Rung, Runner};
 use crate::spec::report::{Report, ReportStatus};
 
@@ -71,7 +71,12 @@ fn failures(
             red: vec![Red::Report],
         }));
     }
-    let verdict = checks::run(worktree, &task, &checks::selection::committed())?;
+    let mut verdict = checks::run(worktree, &task, &checks::selection::unbuilt())?;
+    // after the cheap checks pass, and only where the lane exists: an older worktree's clippy command is a full build into its own target
+    let lane = worktree.root.join(".development/flow/lint-lane.sh");
+    if verdict.passed && env::var_os("GATE_LINT_ROOT").is_some() && lane.exists() {
+        verdict = checks::run(worktree, &task, &checks::selection::linted())?;
+    }
     if verdict.passed {
         return Ok(None);
     }
@@ -146,14 +151,11 @@ pub(crate) fn remove_extra_targets(worktree: &Path) -> Result<Vec<String>, GateE
     Ok(notes)
 }
 
-pub(crate) const UNFINISHED_NOTE: &str = "You answered blocked while a gate command you started had not finished, so the answer does not count. That command stopped when your run ended. Run it again and keep polling it until it prints 'gate passed' or 'gate failed', however long it takes: a 'gate: waiting for' line only means it is queued behind other builds. Then go on until the task's checks pass.";
-
 fn answered(
     attempt: &Attempt<'_>,
     runner: &Runner,
     text: &str,
     start: &str,
-    earlier: &BTreeSet<PathBuf>,
 ) -> Result<Option<Step>, GateError> {
     let report = match parse_answer::<Report>(text, "the report") {
         Ok(report) => report,
@@ -167,17 +169,12 @@ fn answered(
         }
     };
     if report.status == ReportStatus::Blocked {
-        if history::unfinished(&attempt.places.journal.join("gate"), earlier)? {
-            return Ok(Some(Step::Fix(Failure {
-                feedback: vec![UNFINISHED_NOTE.to_owned()],
-                red: vec![Red::Unfinished],
-            })));
-        }
         return Ok(Some(Step::Blocked(vec![format!(
             "The last run reported blocked: {}",
             report.blocker
         )])));
     }
+    let complete = with_kept(report, attempt.places.journal, attempt.number)?;
     let touched = worker_edits(attempt.places.worktree, start)?;
     if !touched.is_empty() {
         return Ok(Some(Step::Fix(Failure {
@@ -186,7 +183,7 @@ fn answered(
         })));
     }
     let worktree = Development::open(attempt.places.worktree)?;
-    if let Some(failure) = failures(&worktree, &attempt.brief.task.id, &report)? {
+    if let Some(failure) = failures(&worktree, &attempt.brief.task.id, &complete)? {
         return Ok(Some(Step::Fix(failure)));
     }
     review::review(attempt, runner, &worktree.root).map(Some)
@@ -204,10 +201,9 @@ pub(crate) fn attempt_once(
     feedback: &[String],
 ) -> Result<Turn, GateError> {
     let start = git(attempt.places.worktree, &["rev-parse", "HEAD"])?;
-    let earlier = history::runs(&attempt.places.journal.join("gate"))?;
     let retry = match worker_run(attempt, runner, rung, feedback)? {
         Run::Answer { text, session } => {
-            let step = answered(attempt, runner, &text, start.trim(), &earlier)?;
+            let step = answered(attempt, runner, &text, start.trim())?;
             return Ok(Turn { step, session });
         }
         Run::Silent => Some(Failure {

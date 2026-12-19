@@ -1,0 +1,14 @@
+kind: helper
+name: team-logging-controls-generic-exception
+call:
+  b1211:
+    steps:
+      - {"function": "get", "team_id": "team-1", "caller": {"user_id": "admin", "user_role": "proxy_admin", "api_key": "hashed-admin"}, "team": {"team_id": "team-1", "organization_id": "org-1", "metadata": {}, "members_with_roles": []}, "database": true, "find_failure": "runtime", "update_failure": null, "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+      - {"function": "disable", "team_id": "team-1", "caller": {"user_id": "admin", "user_role": "proxy_admin", "api_key": "hashed-admin"}, "team": {"team_id": "team-1", "organization_id": "org-1", "metadata": {}, "members_with_roles": []}, "database": true, "find_failure": "runtime", "update_failure": null, "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+      - {"function": "disable", "team_id": "team-1", "caller": {"user_id": "admin", "user_role": "proxy_admin", "api_key": "hashed-admin"}, "team": {"team_id": "team-1", "organization_id": "org-1", "metadata": {"owner": "ops"}, "members_with_roles": []}, "database": true, "find_failure": null, "update_failure": "runtime", "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+      - {"function": "get", "team_id": "team-1", "caller": {"user_id": "admin", "user_role": "proxy_admin", "api_key": "hashed-admin"}, "team": {"team_id": "team-1", "organization_id": "org-1", "metadata": {}, "members_with_roles": []}, "database": true, "find_failure": "http", "update_failure": null, "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+      - {"function": "disable", "team_id": "team-1", "caller": {"user_id": "admin", "user_role": "proxy_admin", "api_key": "hashed-admin"}, "team": {"team_id": "team-1", "organization_id": "org-1", "metadata": {}, "members_with_roles": []}, "database": true, "find_failure": null, "update_failure": "proxy", "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+      - {"function": "disable", "team_id": "team-1", "caller": {"user_id": "admin", "user_role": "proxy_admin", "api_key": "hashed-admin"}, "team": {"team_id": "team-1", "organization_id": "org-1", "metadata": {}, "members_with_roles": []}, "database": true, "find_failure": null, "update_failure": null, "update_missing": true, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+      - {"function": "disable", "team_id": "team-1", "caller": {"user_id": "admin", "user_role": "proxy_admin", "api_key": "hashed-admin"}, "team": {"team_id": "team-1", "organization_id": "org-1", "metadata": {}, "members_with_roles": []}, "database": true, "find_failure": null, "update_failure": "http", "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+env: {}
+compare: {ignore: []}

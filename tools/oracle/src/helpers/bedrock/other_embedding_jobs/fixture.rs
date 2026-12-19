@@ -8,6 +8,7 @@ use betterlite_bedrock::bedrock_embedding_io::credentials::ManagedRegionWorker;
 use betterlite_bedrock::bedrock_embedding_io::transport::{
     ClientFactory, EmbeddingReply, EmbeddingRequest, EmbeddingTransport, Timeout, TransferError,
 };
+use betterlite_bedrock::credentials::CredentialSource;
 use betterlite_bedrock::credentials::error::CredentialError;
 use betterlite_bedrock::embedding_jobs::error::EmbeddingJobsError;
 use betterlite_bedrock::embedding_jobs::logging::StatusLogger;
@@ -17,7 +18,6 @@ use betterlite_bedrock::embedding_jobs::status::{
 use betterlite_bedrock::embedding_jobs::transport::{
     StatusReply, StatusTransport, StatusWireRequest,
 };
-use betterlite_bedrock::image_call::plan::CredentialSource;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_http::proxy::transport_error::TransportError;
@@ -186,7 +186,7 @@ pub(crate) fn execute(call: &Call) -> Result<Execution, Failure> {
         regions: Mutex::new(Vec::new()),
     };
     let secrets = SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoPorts),
         azure_tokens: Arc::new(NoPorts),
         clock: Arc::new(NoPorts),

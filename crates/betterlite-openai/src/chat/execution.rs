@@ -1,7 +1,7 @@
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use betterlite_config::sections::mock_response::selection::{MockPlan, resolve_mock};
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, StreamResponse, UpstreamResponse};
@@ -15,12 +15,11 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 use uuid::Uuid;
 
-use super::{client_mock, mock_model};
+use crate::chat::deployment::request_params::merged_request;
+use crate::chat::deployment::vertex::VertexChatDispatch;
 use crate::chat::deployment::{ChatDeployment, Provider};
 use crate::chat::response::ChatResponse;
-use crate::chat::{
-    ChatRequest, MockChatBuilder, MockEmbeddingBuilder, MockSettings, RequestError, mock_failure,
-};
+use crate::chat::{ChatRequest, MockChatBuilder, MockEmbeddingBuilder, MockSettings, RequestError};
 use crate::openai_base_config::{
     CatalogCapabilities, ConfigFamily, Headers, OpenAiConfig, OpenAiSettings,
 };
@@ -33,6 +32,8 @@ const KNOWN_PARAMS: &str = "functions function_call temperature top_p n stream s
 pub enum ChatError {
     #[error("no model_list entry is named {model}")]
     UnknownModel { model: String },
+    #[error("betterlite does not serve {provider} chat completions")]
+    UnknownProvider { provider: String },
     #[error(transparent)]
     Request {
         #[from]
@@ -74,6 +75,9 @@ pub struct ChatOutcome {
 }
 
 pub struct ChatExecutor {
+    pub vertex_dispatch_settings: VertexDispatchSettings,
+    // the whole vertex_ai chat composition, built at startup beside the credential and token state
+    pub vertex_chat: Option<Arc<dyn VertexChatDispatch>>,
     pub client: ProxiedClient,
     pub deployments: Vec<ChatDeployment>,
     pub catalog: CatalogCapabilities,
@@ -98,17 +102,8 @@ impl ChatExecutor {
         if request.stream {
             return Err(ChatError::Streaming);
         }
-        let (client_response, client_tool_calls) =
-            client_mock(&request.passthrough, self.mock.permission)
-                .map_err(|source| ChatError::from(RequestError::Body { source }))?;
-        let resolved = resolve_mock(
-            self.mock.responses.get(&deployment.model_id),
-            client_response.as_ref(),
-            client_tool_calls.as_deref(),
-            request.choice_count,
-        );
-        if let Some(plan) = resolved {
-            return self.mocked_outcome(&plan, deployment, request);
+        if let Some(outcome) = mock::answer(self, deployment, request).await? {
+            return Ok(outcome);
         }
         let outbound = self.outbound(deployment, request, "application/json")?;
         let started = Instant::now();
@@ -132,32 +127,6 @@ impl ChatExecutor {
             response: decoded.for_client(request.model.as_deref()),
             upstream,
             upstream_time,
-        })
-    }
-
-    fn mocked_outcome(
-        &self,
-        plan: &MockPlan<'_>,
-        deployment: &ChatDeployment,
-        request: &ChatRequest,
-    ) -> Result<ChatOutcome, ChatError> {
-        let id = format!("chatcmpl-{}", (self.next_id)());
-        let response = (self.mock_chat)(
-            plan,
-            self.mock.usage,
-            mock_model(&deployment.litellm_model),
-            &id,
-            (self.clock)(),
-        )
-        .map_err(mock_failure)?;
-        Ok(ChatOutcome {
-            response: response.for_client(request.model.as_deref()),
-            upstream: UpstreamResponse {
-                status: 200,
-                headers: HeaderMap::new(),
-                body: Vec::new(),
-            },
-            upstream_time: Duration::ZERO,
         })
     }
 
@@ -198,7 +167,7 @@ impl ChatExecutor {
         accept: &'static str,
     ) -> Result<OutboundRequest, ChatError> {
         let model = servable(deployment)?;
-        let body = serde_json::to_vec(&self.body(request, model)?)
+        let body = serde_json::to_vec(&self.body(deployment, request, model)?)
             .map_err(|source| ChatError::Encode { source })?;
         let mut headers = HeaderMap::new();
         let authorization = deployment.credential().ok_or(ChatError::MissingApiKey)?;
@@ -223,9 +192,15 @@ impl ChatExecutor {
         })
     }
 
-    fn body(&self, request: &ChatRequest, model: &str) -> Result<Map<String, Value>, ChatError> {
+    fn body(
+        &self,
+        deployment: &ChatDeployment,
+        request: &ChatRequest,
+        model: &str,
+    ) -> Result<Map<String, Value>, ChatError> {
+        let merged = merged_request(deployment, request);
         let Value::Object(mut requested) =
-            serde_json::to_value(request).map_err(|source| ChatError::Encode { source })?
+            serde_json::to_value(merged).map_err(|source| ChatError::Encode { source })?
         else {
             return Ok(Map::new());
         };
@@ -282,5 +257,6 @@ fn header_value(text: &str, name: &str) -> Result<HeaderValue, ChatError> {
     })
 }
 
+mod mock;
 mod tests;
 mod transport_failure;

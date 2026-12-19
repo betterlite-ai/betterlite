@@ -1,0 +1,11 @@
+kind: helper
+name: jwt-provisioning-member-add-effects
+call:
+  jwt_provisioning:
+    # the selected team does not list the user, so the run adds them under the service principal
+    fields: {user_id_jwt_field: sub}
+    claims: {sub: user-1}
+    user: {user_id: user-1}
+    team: {team_id: team-1}
+env: {}
+compare: {ignore: []}

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::session_token_codec::Raw;
-use betterlite_server::cli_login_pages::{
+use betterlite_server_management::cli_login_pages::{
     ConsentPage, SUCCESS_PAGE, render_consent_page, render_verification_page,
 };
 use serde::Deserialize;

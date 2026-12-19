@@ -15,6 +15,7 @@ use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
 use betterlite_logging::logging_state::{LoggingInit, LoggingState};
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::DateTime;
@@ -32,6 +33,7 @@ use super::{
 };
 use crate::chat::response::{ChatResponse, ChatUsage};
 use crate::compatible_models::decode_compatible_model_list;
+use crate::fireworks_ai_chat_params::FireworksCapabilities as _;
 use crate::openai_base_config::{
     CatalogCapabilities, ConfigFamily, Headers, Object, OpenAiConfig, OpenAiSettings,
 };
@@ -265,6 +267,26 @@ fn header_names_and_values_must_be_valid() {
 }
 
 #[test]
+fn header_map_marks_credential_names_sensitive_in_any_case() {
+    let map = header_map(&headers(&[
+        ("Authorization", "Bearer auth-sentinel"),
+        ("X-Databricks-Token", "dbx-sentinel"),
+        ("X-MCP-Auth", "mcp-sentinel"),
+        ("x-api-key", "api-sentinel"),
+        ("X-Trace", "visible"),
+    ]))
+    .unwrap();
+    assert!(map.get("authorization").unwrap().is_sensitive());
+    assert!(map.get("x-databricks-token").unwrap().is_sensitive());
+    assert!(map.get("x-mcp-auth").unwrap().is_sensitive());
+    assert!(map.get("x-api-key").unwrap().is_sensitive());
+    assert!(!map.get("x-trace").unwrap().is_sensitive());
+    let printed = format!("{map:?}");
+    assert!(!printed.contains("sentinel"), "{printed}");
+    assert!(printed.contains("visible"), "{printed}");
+}
+
+#[test]
 fn headers_that_differ_only_in_case_both_reach_the_request() {
     let key = secret("k");
     let (_, sent) = validate_environment(
@@ -348,6 +370,7 @@ fn an_absent_usage_count_is_read_as_zero() {
         false,
     );
     let expected = ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: 0,
         completion_tokens: 5,
         total_tokens: 0,
@@ -564,4 +587,17 @@ fn replays_the_compatible_reply_corpus(#[files("fuzz/corpus/compatible_reply/*")
     } else {
         assert!(bytes.len() > 1);
     }
+}
+
+// This task's scope carries no fireworks_ai_chat_params/tests.rs, so the catalog-backed fireworks flag is pinned here.
+#[tokio::test]
+async fn the_fireworks_flag_reads_the_bundled_cost_map() {
+    let bundled = BundledCatalog::default().get();
+    let mut catalog = &*bundled;
+    let refused = catalog
+        .supports_function_calling("accounts/fireworks/models/llama-v3p1-8b-instruct")
+        .await;
+    assert!(!refused);
+    let granted = catalog.supports_function_calling("deepseek-r1").await;
+    assert!(granted);
 }

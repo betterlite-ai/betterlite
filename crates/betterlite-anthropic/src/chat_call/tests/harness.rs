@@ -11,10 +11,11 @@ use secrecy::SecretString;
 use serde_json::Number;
 use tokio::runtime::Builder;
 
-use crate::chat_call::transport::{ClientKind, SuppliedChatClient};
 use crate::chat_call::{CallStyle, ChatCall, ChatClients, ChatDeps, ChatOutcome, chat_call};
 use crate::credentials::AnthropicSettings;
 use crate::response::wire::ResponseEnvelope;
+use betterlite_http::client_kind::ClientKind;
+use betterlite_http::client_kind::SuppliedClient;
 
 use super::fixture::{
     API_BASE, CALLER_KEY, CallError, FixtureConfig, FixtureCounter, FixtureFailure, FixtureIds,
@@ -46,7 +47,7 @@ impl Setup {
     pub(super) fn chat() -> Self {
         Self {
             style: CallStyle::Sync,
-            supplied_kind: ClientKind::Async,
+            supplied_kind: ClientKind::Asynchronous,
             supplied: true,
             body: body(),
             optional_params: IndexMap::new(),
@@ -182,7 +183,7 @@ pub(super) fn execute(setup: &Setup) -> Run {
         .map(|key| SecretString::from(key.to_owned()));
     let call = call_of(setup, caller_key.as_ref(), &settings);
     let clients = ChatClients {
-        supplied: setup.supplied.then_some(SuppliedChatClient {
+        supplied: setup.supplied.then_some(SuppliedClient {
             kind: setup.supplied_kind,
             transport: &supplied,
         }),
@@ -209,7 +210,7 @@ pub(super) fn execute(setup: &Setup) -> Run {
     }
 }
 
-fn fixture_config(setup: &Setup) -> FixtureConfig {
+pub(super) fn fixture_config(setup: &Setup) -> FixtureConfig {
     FixtureConfig {
         body: setup.body.clone(),
         transform_failure: setup.transform_failure.map(str::to_owned),
@@ -220,7 +221,7 @@ fn fixture_config(setup: &Setup) -> FixtureConfig {
     }
 }
 
-fn settings_of(setup: &Setup) -> AnthropicSettings {
+pub(super) fn settings_of(setup: &Setup) -> AnthropicSettings {
     settings_with_key(
         setup
             .settings_key
@@ -228,7 +229,7 @@ fn settings_of(setup: &Setup) -> AnthropicSettings {
     )
 }
 
-fn call_of<'setup>(
+pub(super) fn call_of<'setup>(
     setup: &'setup Setup,
     api_key: Option<&'setup SecretString>,
     settings: &'setup AnthropicSettings,
@@ -252,7 +253,7 @@ fn call_of<'setup>(
     }
 }
 
-fn deps_of<'deps>(
+pub(super) fn deps_of<'deps>(
     config: &'deps FixtureConfig,
     clients: ChatClients<'deps, FixtureTransport>,
     env: &'deps PrePostEnv<'deps>,
@@ -272,7 +273,7 @@ fn deps_of<'deps>(
     }
 }
 
-fn outcome_of(
+pub(super) fn outcome_of(
     result: Result<ChatOutcome<FixtureFailure, FixtureCounter>, CallError>,
 ) -> Result<Outcome, Box<CallError>> {
     match result {

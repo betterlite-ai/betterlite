@@ -1,0 +1,33 @@
+kind: helper
+name: auth-cached-sessions-admin-expiry-minimum-key-length
+call:
+  b876:
+    minimum_custom_key_length: 20
+    scenarios:
+      # a 17-character key clears the default minimum of 16 but falls below the configured minimum of 20
+      - presented: sk-0123456789abcd
+        master_key: sk-master-not-presented
+        ui_login: null
+        database: true
+        max_end_user_budget_id: null
+        token:
+          api_key: sk-0123456789abcd
+          token: sk-0123456789abcd
+          user_role: proxy_admin
+          expires: "2020-01-01T00:00:00+00:00"
+        blob_token: null
+        end_user: null
+        default_budget: null
+        end_user_budget_error: null
+        team: null
+        user: null
+        membership: null
+        refreshed_token: null
+        user_header: null
+        model: gpt-4o
+        now: "2026-12-08T00:00:00+00:00"
+env:
+  MINIMUM_CUSTOM_KEY_LENGTH: "20"
+compare:
+  ignore:
+    - {pointer: /value/scenarios/0/error/message, why: "the expiry text embeds the wall-clock current time, which no case input controls; expired_admin_401 pins the exact text"}

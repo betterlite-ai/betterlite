@@ -1,0 +1,19 @@
+name: invalid-cli-session
+config: |
+  general_settings:
+    master_key: oracle-b1613
+env: {}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: GET
+      path: /sso/key/generate?source=litellm-cli&key=invalid
+      headers: {}
+      body: {}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

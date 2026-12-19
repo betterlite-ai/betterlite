@@ -1,0 +1,29 @@
+task: B143
+deviations:
+  - what: >-
+      betterlite's Python package does not expose litellm.agent, aagent, agent_session, aagent_session,
+      agent_resume, aagent_resume, agent_capabilities, Harness or the four *Options classes, nor the
+      litellm.harness module and the harness names in litellm.sandbox. Looking one up raises AttributeError.
+      Rust callers start a harness through betterlite_harness::launcher::LaunchedSession.
+    why: >-
+      No backlog entry builds the Python binding for the harness yet, and no proxy route reaches it at the
+      pin. The planner notes for B143 ask the architect for those entries. LaunchedSession's open, resume,
+      run_once and stream_once map onto the same harness module entry points the Python names re-export.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L2314-L2368
+  - what: >-
+      The DeepAgents variant of LaunchedSession is generic over the caller's in-process handler D. The
+      launcher receives that handler in open, resume, run_once and stream_once instead of building
+      DeepAgentsHandler itself the way get_harness_handler does.
+    why: >-
+      betterlite-deepagents-harness depends on betterlite-harness, so the launcher cannot name or construct
+      that crate's handler without a dependency cycle. D is bounded by BaseHarnessHandler<Config =
+      DeepAgentsHarnessConfig>, and the crate's real handler is what the launcher's tests launch.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/handlers/__init__.py#L22-L32
+  - what: >-
+      OpenCode's turn request returns HarnessError::OpenCodeModel when neither the session model nor the
+      endpoint model is set, instead of formatting the literal string litellm/None into the -m argument.
+    why: >-
+      Setup raises the same error before any turn runs, so no session reaches this path. The typed argv
+      model keeps the refusal explicit instead of sending a model name no gateway can route.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/opencode/harness/transformation.py#L361-L372
+kept_bugs: []

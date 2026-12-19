@@ -1,0 +1,1 @@
+{"custom_id": "req-responses-1", "method": "POST", "url": "/v1/responses", "body": {"model": "hosted_vllm/llama", "input": "hello"}}

@@ -13,8 +13,11 @@ use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::mode::LitellmParamsMode;
 use betterlite_core::routes::CallType;
 
+use crate::generic_guardrail_contracts::GuardrailInputType;
 use crate::guardrail_base::GuardrailBase;
+use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_base::failure::GuardrailFailure;
+use crate::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use crate::guardrail_base::settings::GuardrailSettings;
 use crate::guardrail_deployment::hook_target::{
     DeploymentHookTarget, HookTarget, PreCallOutcome, StampedKeyFields,
@@ -27,8 +30,9 @@ use crate::guardrail_deployment::logging_hook::{
 };
 use crate::guardrail_deployment::markers::PreCallToken;
 use crate::guardrail_deployment::messages_hook::MessagesHookError;
+use crate::guardrail_message_scope::scoped_indices::{GlobalSkipFlags, GuardrailSkipFlags};
 use crate::guardrail_selection::error::GuardrailSelectionError;
-use crate::guardrail_translation::{BaseTranslation, TranslationCall};
+use crate::guardrail_translation::{BaseTranslation, GuardrailToApply, TranslationCall};
 use crate::unified_dispatch::registry::{TranslationEntry, TranslationRegistry};
 
 pub(super) type Data = BTreeMap<String, GuardrailValue>;
@@ -228,16 +232,18 @@ impl Scanner {
 }
 
 impl BaseTranslation for Scanner {
-    type Guardrail = ();
     type LogTarget = ();
     type Failure = io::Error;
 
-    fn process_input_messages(
+    fn process_input_messages<G>(
         &self,
         data: &mut Data,
-        _guardrail: &(),
+        _guardrail: &GuardrailToApply<G>,
         _logging_obj: Option<&mut ()>,
-    ) -> impl Future<Output = Result<(), io::Error>> + Send {
+    ) -> impl Future<Output = Result<(), io::Error>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         self.record("input", data, None);
         self.write_verdict(data);
         if self.fail_input {
@@ -246,12 +252,15 @@ impl BaseTranslation for Scanner {
         ready(Ok(()))
     }
 
-    fn process_output_response(
+    fn process_output_response<G>(
         &self,
         response: GuardrailValue,
-        _guardrail: &(),
+        _guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, ()>,
-    ) -> impl Future<Output = Result<GuardrailValue, io::Error>> + Send {
+    ) -> impl Future<Output = Result<GuardrailValue, io::Error>> + Send
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let Some(request) = call.request_data else {
             return ready(Err(io::Error::other("no request data")));
         };
@@ -260,6 +269,34 @@ impl BaseTranslation for Scanner {
             return ready(Err(io::Error::other("output scan failed")));
         }
         ready(Ok(response))
+    }
+}
+
+// The logging hook's scanners ignore the guardrail they are handed, so one accepting guardrail serves them all
+pub(super) struct LoggingGuardrail;
+
+impl GuardrailContract for LoggingGuardrail {
+    fn apply_guardrail(
+        &self,
+        inputs: GuardrailApiInputs,
+        _request_data: &mut Data,
+        _input_type: GuardrailInputType,
+        _logging_obj: Option<&mut GuardrailLogTarget>,
+    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
+        ready(Ok(inputs))
+    }
+}
+
+pub(super) fn logging_guardrail() -> GuardrailToApply<LoggingGuardrail> {
+    GuardrailToApply {
+        guardrail: Arc::new(LoggingGuardrail),
+        guardrail_name: Some("g".to_owned()),
+        principal: serde_json::from_str(
+            r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
+        )
+        .unwrap(),
+        skip_flags: GuardrailSkipFlags::default(),
+        global_flags: GlobalSkipFlags::default(),
     }
 }
 
@@ -400,7 +437,7 @@ pub(super) async fn record(logged: &str, verdict: Option<&str>) -> Result<Data, 
     let result = GuardrailValue::Null;
     applying(Some("g"))
         .logging_hook(
-            &(),
+            &logging_guardrail(),
             &recording_registry(verdict, false),
             legacy_call(data(logged), &result, "acompletion"),
         )
@@ -430,7 +467,7 @@ pub(super) async fn scan_logged(
     let answer = value(result);
     let returned = base
         .logging_hook(
-            &(),
+            &logging_guardrail(),
             &scanner_registry(&seen),
             legacy_call(data(logged), &answer, call_type),
         )

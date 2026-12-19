@@ -1,0 +1,113 @@
+kind: helper
+name: budget-admission-handoff-team-model-alias-context
+call:
+  budget_admission_handoff:
+    calls:
+      # both prediction deployments belong to the token's team, and both groups are free
+      - route: /cost/predict-cache
+        router:
+          groups:
+            group-a: {input: 0.0, output: 0.0}
+            group-b: {input: 0.0, output: 0.0}
+          deployments:
+            group-a:
+              - model_info: {id: dep-a, team_id: team-a}
+            group-b:
+              - model_info: {id: dep-b, team_id: team-a}
+          costs:
+            dep-a: {input_cost_per_token: 0.0, output_cost_per_token: 0.0}
+            dep-b: {input_cost_per_token: 0.0, output_cost_per_token: 0.0}
+          cache: {}
+        team_id: team-a
+        body:
+          current_deployment_id: dep-a
+          candidate_deployment_id: dep-b
+      # another team's deployments are not read, so no model resolves and nothing skips
+      - route: /cost/predict-cache
+        router:
+          groups:
+            group-a: {input: 0.0, output: 0.0}
+            group-b: {input: 0.0, output: 0.0}
+          deployments:
+            group-a:
+              - model_info: {id: dep-a, team_id: team-a}
+            group-b:
+              - model_info: {id: dep-b, team_id: team-a}
+          costs:
+            dep-a: {input_cost_per_token: 0.0, output_cost_per_token: 0.0}
+            dep-b: {input_cost_per_token: 0.0, output_cost_per_token: 0.0}
+          cache: {}
+        team_id: team-other
+        body:
+          current_deployment_id: dep-a
+          candidate_deployment_id: dep-b
+      # a deployment with no team is shared and pairs with a team-owned one
+      - route: /cost/predict-cache
+        router:
+          groups:
+            shared: {input: 0.0, output: 0.0}
+            owned: {input: 0.0, output: 0.0}
+          deployments:
+            shared:
+              - model_info: {id: dep-shared}
+            owned:
+              - model_info: {id: dep-owned, team_id: team-a}
+          costs:
+            dep-shared: {input_cost_per_token: 0.0, output_cost_per_token: 0.0}
+            dep-owned: {input_cost_per_token: 0.0, output_cost_per_token: 0.0}
+          cache: {}
+        team_id: team-a
+        body:
+          current_deployment_id: dep-shared
+          candidate_deployment_id: dep-owned
+      # without a team on the token a team-owned deployment still does not resolve
+      - route: /cost/predict-cache
+        router:
+          groups:
+            owned: {input: 0.0, output: 0.0}
+          deployments:
+            owned:
+              - model_info: {id: dep-owned, team_id: team-a}
+          costs:
+            dep-owned: {input_cost_per_token: 0.0, output_cost_per_token: 0.0}
+          cache: {}
+        body:
+          current_deployment_id: dep-owned
+          candidate_deployment_id: dep-owned
+      # an id the router does not know resolves no model
+      - route: /cost/predict-cache
+        router:
+          groups:
+            group-a: {input: 0.0, output: 0.0}
+          deployments:
+            group-a:
+              - model_info: {id: dep-a, team_id: team-a}
+          costs:
+            dep-a: {input_cost_per_token: 0.0, output_cost_per_token: 0.0}
+          cache: {}
+        team_id: team-a
+        body:
+          current_deployment_id: dep-a
+          candidate_deployment_id: dep-missing
+      # a pair whose groups are not all free does not skip
+      - route: /cost/predict-cache
+        router:
+          groups:
+            group-a: {input: 0.0, output: 0.0}
+            group-b: {input: 2.0, output: 0.0}
+          deployments:
+            group-a:
+              - model_info: {id: dep-a, team_id: team-a}
+            group-b:
+              - model_info: {id: dep-b, team_id: team-a}
+          costs:
+            dep-a: {input_cost_per_token: 0.0, output_cost_per_token: 0.0}
+            dep-b: {input_cost_per_token: 2.0, output_cost_per_token: 0.0}
+          cache: {}
+        team_id: team-a
+        body:
+          current_deployment_id: dep-a
+          candidate_deployment_id: dep-b
+env: {}
+compare:
+  ignore: []

@@ -1,0 +1,10 @@
+task: B851
+deviations:
+  - what: >-
+      A litellm_credential_name or model_info team_id, team_public_model_name, base_model or
+      discoverable naming an unset environment variable fails the config load, where LiteLLM
+      resolves it to None and keeps loading.
+    why: >-
+      betterlite's shared reader rejects a missing variable by name instead of dropping the reference.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L344
+kept_bugs: []

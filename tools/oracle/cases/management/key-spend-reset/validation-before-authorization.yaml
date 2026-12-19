@@ -1,0 +1,18 @@
+kind: helper
+name: key spend reset validates before it authorizes
+call:
+  b780:
+    key: task-sk-middle
+    body:
+      reset_to: -1.0
+    caller:
+      user_id: user-1
+      user_role: internal_user
+    record:
+      spend: 2.5
+      max_budget: 5.0
+    team: null
+    now: "2026-01-01T00:00:00.123456+00:00"
+env: {}
+compare:
+  ignore: []

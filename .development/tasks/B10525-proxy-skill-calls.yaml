@@ -1,0 +1,167 @@
+id: B10525
+title: The proxy calls the skills API through litellm's four skill functions, over the shared Anthropic transport and the hosted store
+description: >-
+  LiteLLM's four skill routes (anthropic_endpoints/skills_endpoints.py L83-L504) end in litellm.acreate_skill,
+  alist_skills, aget_skill and adelete_skill (skills/main.py L72-L669) once route_request has chosen the direct branch
+  or the router has merged a deployment's litellm_params. Each defaults custom_llm_provider to anthropic: anthropic
+  goes to Anthropic's /v1/skills API through the provider config, and litellm_proxy goes to the hosted handler, which
+  reads and writes LiteLLM_SkillsTable (create_skill L135-L261 and the three others alike). betterlite-core already
+  has both halves as services generic over two handler traits (B3391's SkillsService, B3392's CreateSkillService and
+  B3393's ListSkillsService in crates/betterlite-core/src/api/skills), but only betterlite-python implements the
+  traits: its Anthropic transport (crates/betterlite-python/src/skill_calls/transport.rs, transport/create.rs and
+  transport/multipart.rs, HttpSkills and CreateTransport over betterlite-http's ProxiedClient) and NoDatabaseSkills,
+  which refuses the hosted path since the package has no database. The proxy has neither, so B994's and B995's routes
+  have nothing to call. This task builds the proxy's four skill calls once; B994 and B995 call them, and B10526 later
+  moves those calls onto the call steps and registers them as router executors. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  The transport, moved. Move betterlite-python's skill transport (transport.rs, transport/create.rs,
+  transport/multipart.rs and transport/tests.rs) into betterlite-core as api::skills::transport
+  (crates/betterlite-core/src/api/skills/transport.rs and transport/, declared with `pub mod transport;` in
+  api/skills.rs), make HttpSkills and CreateTransport pub with pub constructors, and make the Python crate import
+  them from there: skill_calls.rs drops `mod transport;` and skill_calls/session.rs and session/ change their
+  imports. Two pieces cannot move as they are, since betterlite-sdk depends on betterlite-core: create.rs resolves the
+  body's file markers through the Python crate's convert::files (betterlite-sdk's files_from_payload over the call's
+  blobs) and multipart.rs takes convert.rs's SkillFile. Move SkillFile into the core transport, give CreateTransport a
+  `SkillFileSource` port declared there (resolve the create body's file items for a provider into SkillFiles), and
+  move convert::files into betterlite-sdk as that port's one implementation over a call's blobs
+  (crates/betterlite-sdk/src/call_files/skill_files.rs, declared in call_files.rs), which the Python crate and the
+  proxy both build. Change nothing else in the moved code. The Python session also builds its AnthropicSettings field
+  by field from the anthropic_credentials Settings (skill_calls/session.rs L138-L144); write that mapping once as
+  `impl From<&Settings> for AnthropicSettings` in crates/betterlite-anthropic/src/credentials.rs and call it from the
+  session and from the proxy, so the field list is not written twice.
+
+
+  The hosted handler. Implement B3391's HostedSkillsHandler, B3392's HostedSkillsCreator and B3393's
+  HostedSkillsLister for B1503's HostedSkillOps over any SkillRepository, in
+  crates/betterlite-core/src/skills/operations/hosted.rs (declared in operations.rs). Each impl maps the request to
+  the operation (display_title, description, instructions, files, metadata, user_id and the caller's
+  user_api_key_auth for create; the skill id and the caller for get and delete; limit, after_id, before_id and the
+  caller for list) and maps HostedSkillOpsError into SkillsHandlerError::Provider with the status LiteLLM's hosted
+  handler raises for it. The proxy's repository is the one the skills hook already uses, OwnedSkillRepository
+  (proxy_logging/adapters/skills/repository.rs, over the proxy's PostgresStore); make it and a constructor pub, and
+  its module pub in proxy_logging/adapters/skills.rs, so the calls build HostedSkillOps over it.
+
+
+  The proxy's calls. Module app::inference::skill_calls (skill_calls.rs, declared by the architect in
+  app/inference.rs; its children here are binding.rs and tests.rs). `SkillCalls::new(state: &Arc<ServerState>)`
+  keeps once what the four functions read: `state.shared.client` (the proxy's ProxiedClient) for HttpSkills and
+  CreateTransport, the AnthropicSettings and CoreSettings built from config.sections.anthropic_credentials and the
+  proxy's environment map, the request timeout (litellm.request_timeout, routing_timeouts.global), the redactor of
+  the state's executor, and HostedSkillsHandlers whose factory builds HostedSkillOps over OwnedSkillRepository.
+  Four async methods, `create`, `list`, `get` and `delete`, take the call's JSON argument map (the request data,
+  with the picked deployment's litellm_params merged in when the router picked one), the call's `&mut LoggingState`
+  and, for create, the call's file blobs: the data's files list holds betterlite-sdk call_files markers, as the
+  Python binding's does, and the blob source resolves them for the Anthropic transport and the hosted create alike. binding.rs binds the map the way the keyword arguments bind: one serde
+  record per call with the named arguments (custom_llm_provider, display_title, extra_headers, extra_query,
+  extra_body, timeout, skill_id, limit, after_id, before_id, litellm_call_id) and every other key flattened into
+  kwargs, so api_key, api_base, metadata, user_api_key_dict and the rest reach SkillsCallParams and the hosted path as
+  LiteLLM's kwargs do. A named argument of the wrong type is a 400 invalid_request_error that names it. Each method
+  runs the matching core service and answers the Skill, ListSkillsResponse or DeleteSkillResponse as JSON, or a
+  `SkillCallError` (skill_calls/error.rs) that keeps the provider's status, error type, message and headers, the
+  way the Python crate's SkillFailure keeps them.
+
+
+  Tests. app::inference::skill_calls::tests build a ServerState from a config.yaml whose anthropic_credentials point
+  at a betterlite_http_fixture mock upstream, with the per-run Postgres for the hosted store: create with
+  custom_llm_provider anthropic sends one multipart POST to /v1/skills with the files as files[] and the configured
+  x-api-key; an api_key and api_base in the argument map (a merged deployment) win over the configured ones; list,
+  get and delete reach their Anthropic paths; litellm_proxy create, list, get and delete write and read
+  LiteLLM_SkillsTable and never reach the mock; a mock 404 answers SkillCallError with status 404 and the provider's
+  message; an unknown key lands in kwargs; a display_title that is a number is a 400 naming display_title. core
+  skills::operations tests named `hosted_handler_` check each trait method against a fake SkillRepository,
+  including a missing skill and a refused caller. The moved transport tests run as api::skills::transport::tests,
+  the file marker tests of convert::files move to call_files::tests beside the blob source, and the Python crate's
+  skill_calls tests still pass. No route calls SkillCalls in this task: B994 and B995 call it
+  and carry the HTTP cases for both providers.
+scope:
+  paths:
+  - crates/betterlite-core/src/api/skills.rs
+  - crates/betterlite-core/src/api/skills/transport.rs
+  - crates/betterlite-core/src/api/skills/transport/**
+  - crates/betterlite-anthropic/src/credentials.rs
+  - crates/betterlite-anthropic/src/credentials/tests.rs
+  - crates/betterlite-core/src/skills/operations.rs
+  - crates/betterlite-core/src/skills/operations/hosted.rs
+  - crates/betterlite-core/src/skills/operations/hosted/**
+  - crates/betterlite-core/src/skills/operations/tests.rs
+  - crates/betterlite-core/src/skills/operations/tests/**
+  - crates/betterlite-python/src/skill_calls.rs
+  - crates/betterlite-python/src/skill_calls/transport.rs
+  - crates/betterlite-python/src/skill_calls/transport/**
+  - crates/betterlite-python/src/skill_calls/convert.rs
+  - crates/betterlite-python/src/skill_calls/convert/**
+  - crates/betterlite-python/src/skill_calls/session.rs
+  - crates/betterlite-python/src/skill_calls/session/**
+  - crates/betterlite-sdk/src/call_files.rs
+  - crates/betterlite-sdk/src/call_files/skill_files.rs
+  - crates/betterlite-sdk/src/call_files/skill_files/**
+  - crates/betterlite-sdk/src/call_files/tests.rs
+  - crates/betterlite-server/src/app/inference/skill_calls.rs
+  - crates/betterlite-server/src/app/inference/skill_calls/binding.rs
+  - crates/betterlite-server/src/app/inference/skill_calls/binding/**
+  - crates/betterlite-server/src/app/inference/skill_calls/error.rs
+  - crates/betterlite-server/src/app/inference/skill_calls/tests.rs
+  - crates/betterlite-server/src/app/inference/skill_calls/tests/**
+  - crates/betterlite-server/src/proxy_logging/adapters/skills.rs
+  - crates/betterlite-server/src/proxy_logging/adapters/skills/repository.rs
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/skills/main.py#L72-L261
+  why: acreate_skill and create_skill, the anthropic default and the litellm_proxy branch with the kwargs it reads.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/skills/main.py#L265-L669
+  why: The list, get and delete functions the proxy's three other skill calls follow.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/anthropic_endpoints/skills_endpoints.py#L83-L504
+  why: The four routes that hand their data to these functions, the reason the proxy needs them.
+dod:
+- text: >-
+    The Anthropic skill transport lives once in betterlite-core and both the Python package and the proxy use it.
+  proof: [transport-move, regressions]
+- text: >-
+    HostedSkillOps serves the hosted handler traits, so the litellm_proxy path reads and writes the proxy's skills
+    table.
+  proof: [hosted-handler-tests, skill-call-tests]
+- text: >-
+    SkillCalls binds a JSON argument map the way the four skill functions bind keyword arguments and answers each
+    call from Anthropic or the hosted store, with typed failures that keep the provider's status and message.
+  proof: [skill-call-tests]
+checks:
+  optional: []
+  commands:
+  - id: transport-move
+    why: The Python crate keeps its own transport, or the moved transport tests are missing or fail.
+    run: >-
+      test ! -e crates/betterlite-python/src/skill_calls/transport.rs
+      && test -z "$(grep -n 'fn files' crates/betterlite-python/src/skill_calls/convert.rs)"
+      && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::skills::transport::/)'
+  - id: hosted-handler-tests
+    why: HostedSkillOps does not implement the hosted traits, or maps a request or an error wrongly.
+    run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^skills::operations::tests::hosted_handler_/)'
+  - id: skill-call-tests
+    why: The proxy's skill calls are missing, bind arguments wrongly, or skip a provider.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::skill_calls::/)'
+  - id: regressions
+    why: The move or the visibility change broke a core skills, Python skill or skills hook test.
+    run: >-
+      test -s crates/betterlite-core/src/api/skills/transport.rs
+      && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::skills::/) | test(/^skills::operations::/)'
+      && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^skill_calls::/)'
+      && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^call_files::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::adapters::skills::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The four skill routes and their HTTP cases: B994 (create, delete) and B995 (list, get), which call SkillCalls."
+- "route_request, the router executors for the four call types, the uploads handoff and base_process_llm_request around the calls: B10526."
+- "The skill search branch of list_skills (_search_skills, B1505's index): B994 and B995."
+- "Python's argument binding (skill_calls/convert.rs): it binds the package's own call protocol and stays."
+pitfalls:
+- "create_skill passes description and instructions to the hosted handler from top-level kwargs first and extra_body second (skills/main.py L188-L203); B3392's hosted_request already reads them that way, so hand it the flattened kwargs untouched."
+- "The gate diffs with --no-renames, so the moved transport costs about 670 of the 1500 lines however it is moved; change only what the move needs (imports, visibility, the file source port) and keep the rest for SkillCalls and the hosted impls."
+- "OwnedSkillRepository answers TableError::Unavailable with no database; the hosted path must answer that as the provider error LiteLLM's handler raises, not panic or answer 200."
+- "The Python crate's skill_calls tests import the transport through crate paths; update those imports, do not keep a re-export shim in the Python crate."
+review_level: security
+budget:
+  max_changed_lines: 1700
+  max_new_expects: 0

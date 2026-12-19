@@ -1,0 +1,14 @@
+kind: helper
+name: cloudzero-init-settings-success
+call:
+  b3076:
+    scenarios:
+      - route: init_settings
+        role: proxy_admin
+        connected: true
+        body:
+          api_key: sk-init-key
+          connection_id: connection-3
+          timezone: Europe/Paris
+env: {}
+compare: {ignore: []}

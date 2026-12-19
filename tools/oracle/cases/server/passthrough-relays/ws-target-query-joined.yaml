@@ -1,0 +1,11 @@
+kind: helper
+name: passthrough-relays-ws-target-query-joined
+call:
+  b3628:
+    function: ws_target
+    base: "https://api.openai.com/?a=1"
+    endpoint: v1/realtime
+    query: model=x
+env: {}
+compare:
+  ignore: []

@@ -1,0 +1,10 @@
+kind: helper
+name: cloudzero-get-settings-admin-view
+call:
+  b3076:
+    scenarios:
+      - route: get_settings
+        role: admin_view
+        connected: true
+env: {}
+compare: {ignore: []}

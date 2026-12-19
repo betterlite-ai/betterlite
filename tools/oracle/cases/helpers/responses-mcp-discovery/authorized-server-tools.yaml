@@ -1,0 +1,35 @@
+kind: helper
+name: authorized-server-tools
+call:
+  responses_mcp_discovery:
+    settings:
+      header_name: x-mcp-auth
+    request:
+      user_api_key_auth: {user_id: key-1}
+      litellm_trace_id: trace-1
+    servers:
+      - server_id: srv-weather
+        name: Weather
+        server_name: weather
+        transport: http
+        url: https://weather.example/mcp
+    database: true
+    toolset_errors: {}
+    tools: []
+    gateway_tools:
+      - type: mcp
+        server_url: litellm_proxy/mcp/weather
+        allowed_tools: [weather-forecast]
+    fetched_tools:
+      - name: weather-forecast
+        description: daily forecast
+        inputSchema: {type: object}
+      - name: weather-forecast
+        description: duplicate forecast
+        inputSchema: {type: object}
+      - name: weather-alerts
+        description: null
+        inputSchema: {type: object}
+    allowed_server_ids: [srv-weather]
+env: {}
+compare: {ignore: []}

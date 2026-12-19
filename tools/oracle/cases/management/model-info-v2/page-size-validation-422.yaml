@@ -1,0 +1,39 @@
+name: page-size-validation-422
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+steps:
+  # pydantic answers every bad parameter, in declaration order
+  - request:
+      method: GET
+      path: /v2/model/info?page=0
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v2/model/info?size=abc
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v2/model/info?page=abc&size=0
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v2/model/info?user_models_only=maybe&include_team_models=0&debug=maybe&exclude_auto_routers=maybe&wildcard_only=x
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # Starlette keeps the last value of a repeated parameter
+  - request:
+      method: GET
+      path: /v2/model/info?page=1&page=0
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,0 +1,20 @@
+{
+  "kind": "helper",
+  "name": "semantic-filter-extract-query-string",
+  "call": {
+    "b4685": {
+      "operation": "extract_query",
+      "messages": [
+        {"role": "system", "content": "answer in one line"},
+        {"role": "user", "content": "first user message"},
+        {"role": "assistant", "content": "first answer"},
+        {"role": "user", "content": "weather today please"}
+      ]
+    }
+  },
+  "calls": [],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

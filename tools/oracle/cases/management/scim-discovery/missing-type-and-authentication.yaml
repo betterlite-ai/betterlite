@@ -1,0 +1,28 @@
+name: scim-discovery-missing-type-and-authentication
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /scim/v2/ResourceTypes/Team
+      headers: {Host: oracle.example, Authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /scim/v2
+      headers: {Host: oracle.example}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

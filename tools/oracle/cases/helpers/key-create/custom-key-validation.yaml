@@ -1,0 +1,31 @@
+kind: helper
+name: key-create-custom-key-validation
+call:
+  key_create:
+    calls:
+      - body: {key: "bad-key-value-12345678"}
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults: null
+        organization: null
+        memberships: []
+        fail: null
+      - body: {key: sk-0123456789ab}
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults: null
+        organization: null
+        memberships: []
+        fail: null
+      - body: {key: sk-0123456789abc}
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults: null
+        organization: null
+        memberships: []
+        fail: null
+env: {}
+compare:
+  ignore:
+    - pointer: /value/0/detail
+      why: LiteLLM echoes the first and last four characters of the rejected custom key, and betterlite omits that mask as documented in docs/deviations/B773.yaml.

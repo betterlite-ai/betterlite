@@ -1,0 +1,24 @@
+task: B10266
+deviations:
+  - what: >-
+      The production key read logs its find_unique line at debug without the hashed token.
+      LiteLLM's combined_view branch logs "PrismaClient: find_unique for token: %s" with the
+      hashed token, and its failure boundary puts the caller's locals(), token included, in the
+      printed error and traceback.
+    why: >-
+      B2320's TokenHash diagnostic carries no value and the failure text redacts the arguments,
+      so no token or token hash reaches proxy logs or a failure-handler consumer. Nothing a
+      working setup relies on reads the logged hash back, and a credential-shaped value in a log
+      is the leak class owned-behavior-is-built fixes without asking.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L5127
+kept_bugs:
+  - what: >-
+      A deprecated-key lookup that raises is logged at debug and treated as a miss, so a
+      database error during the grace hop returns no key instead of failing the read.
+    why: >-
+      LiteLLM wraps the deprecated table read in a bare except and logs it at debug, so a setup
+      whose grace lookup hits a transient error keeps authenticating with the new key and only
+      the rotated old key misses. betterlite copies the non-fatal miss; B2320's
+      grace_error_debug_drop pins the drop and this task's
+      grace_hits_survive_the_deprecated_row pins the cache behavior around it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4244-L4246

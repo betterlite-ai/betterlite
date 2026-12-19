@@ -5,7 +5,8 @@
 )]
 
 betterlite_oracle_helper_api::helper_group! {
-    "audit_attribution" => audit_attribution, "b115" => b115, "b203" => b203, "b3605" => b3605,
+    "audit_attribution" => audit_attribution, "b10050" => b10050, "b10088" => b10088, "b10453" => b10453, "b115" => b115, "b203" => b203,
+    "b3605" => b3605,
     "b3608" => b3608,
     "b3609" => b3609, "b3841" => b3841, "b3843" => b3843, "b3844" => b3844, "b3845" => b3845,
     "b3846" => b3846, "b3849" => b3849, "b3850" => b3850, "b3851" => b3851, "b3852" => b3852,
@@ -20,7 +21,7 @@ betterlite_oracle_helper_api::helper_group! {
     "b3976" => b3976, "b3978" => b3978, "b3992" => b3992, "b3993" => b3993, "b3994" => b3994,
     "b3996" => b3996, "b3997" => b3997, "b3998" => b3998, "b4000" => b4000, "b4002" => b4002,
     "b4023" => b4023, "b5240" => b5240, "b8400" => b8400, "b8910" => b8910, "b9520" => b9520,
-    "b9650" => b9650,
+    "b9650" => b9650, "b9999" => b9999,
     "batch_delivery" => batch_delivery,
     "billing_context" => billing_context, "callback_registry" => callback_registry,
     "callback_validation" => callback_validation, "collector_policy" => collector_policy,

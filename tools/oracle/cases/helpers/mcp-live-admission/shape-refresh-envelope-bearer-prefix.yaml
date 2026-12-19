@@ -1,0 +1,14 @@
+{
+  "kind": "helper",
+  "name": "shape-refresh-envelope-bearer-prefix",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "shape",
+      "value": "bEaReR llm_refresh_x"
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}

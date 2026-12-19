@@ -22,8 +22,23 @@ pub struct LogRecord {
     pub fields: IndexMap<String, Json>,
 }
 
-pub trait LogSink {
+pub trait LogSink: Send + Sync {
     fn emit(&self, record: LogRecord);
+}
+
+// The production sink: LiteLLM's debug logging writes the record and the client never sees it
+pub struct TracingSink;
+
+impl LogSink for TracingSink {
+    #[cfg_attr(test, mutants::skip)]
+    fn emit(&self, record: LogRecord) {
+        tracing::debug!(
+            level = ?record.level,
+            fields = ?record.fields,
+            "{}",
+            record.message
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -38,7 +53,7 @@ pub struct GlobalFlags {
     pub turn_off_message_logging: bool,
 }
 
-pub type LoggerFn<'hook> = &'hook dyn Fn(&Json) -> Result<(), PrePostError>;
+pub type LoggerFn<'hook> = &'hook (dyn Fn(&Json) -> Result<(), PrePostError> + Sync);
 
 pub struct PrePostEnv<'env> {
     pub debug: DebugSettings,

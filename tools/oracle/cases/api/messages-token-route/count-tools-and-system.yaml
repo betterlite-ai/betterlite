@@ -1,0 +1,34 @@
+name: messages-token-count-tools-and-system
+config: |
+  general_settings:
+    master_key: oracle-master
+    enable_claude_code_gateway: true
+  model_list:
+    - model_name: local-gpt
+      litellm_params:
+        model: vllm/gpt-4o
+        api_base: "{{upstream}}"
+env: {}
+request:
+  method: POST
+  path: /v1/messages/count_tokens
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: local-gpt
+    messages:
+      - {role: user, content: "Hello Claude!"}
+    tools:
+      - type: function
+        function:
+          name: get_weather
+          description: weather for a city
+          parameters: {type: object}
+    system: You are a terse assistant.
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -1,0 +1,13 @@
+kind: helper
+name: merged-card-unsupported-version
+call:
+  b4785:
+    upstream:
+      protocolVersion: "2.0"
+      url: http://upstream.test/a2a
+    agent_id: agent-1
+    proxy_base: https://proxy.example.com
+    agent_name: writer
+env: {}
+compare:
+  ignore: []

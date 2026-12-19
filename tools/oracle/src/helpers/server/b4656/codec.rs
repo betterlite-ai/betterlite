@@ -1,5 +1,5 @@
-use betterlite_server::mcp::outbound_credentials::BOUND_PREFIX;
-use betterlite_server::mcp::outbound_credentials::cache_codec::OAuthTokenCacheCodec;
+use betterlite_server_mcp::mcp::outbound_credentials::BOUND_PREFIX;
+use betterlite_server_mcp::mcp::outbound_credentials::cache_codec::OAuthTokenCacheCodec;
 use serde_json::Value;
 
 use super::{parse_token, text, value_error, view};

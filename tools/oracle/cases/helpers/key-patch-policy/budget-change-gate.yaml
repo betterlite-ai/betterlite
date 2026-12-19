@@ -1,0 +1,71 @@
+kind: helper
+name: key-patch-policy-budget-change-gate
+call:
+  key_patch_policy:
+    entry: validate
+    request: {key: hashed, spend: 5}
+    existing:
+      token: hashed
+      user_id: owner
+      created_by: owner
+      spend: 5
+      max_budget: 10
+    caller: {user_id: owner, user_role: null, team_id: null}
+    settings: null
+    teams: []
+    orgs: []
+    router: null
+    database: null
+    denies: [key_admin_access]
+    normalize_mcp: null
+calls:
+  - key_patch_policy:
+      entry: validate
+      request: {key: hashed, soft_budget: null}
+      existing:
+        token: hashed
+        user_id: owner
+        created_by: owner
+        max_budget: 10
+      caller: {user_id: owner, user_role: null, team_id: null}
+      settings: null
+      teams: []
+      orgs: []
+      router: null
+      database: null
+      denies: [key_admin_access]
+      normalize_mcp: null
+  - key_patch_policy:
+      entry: validate
+      request: {key: hashed, budget_limits: []}
+      existing:
+        token: hashed
+        user_id: owner
+        created_by: owner
+        max_budget: 10
+      caller: {user_id: owner, user_role: null, team_id: null}
+      settings: null
+      teams: []
+      orgs: []
+      router: null
+      database: null
+      denies: [key_admin_access]
+      normalize_mcp: null
+  - key_patch_policy:
+      entry: validate
+      request: {key: hashed, max_budget: 10}
+      existing:
+        token: hashed
+        user_id: owner
+        created_by: owner
+        max_budget: 10
+      caller: {user_id: owner, user_role: null, team_id: null}
+      settings: null
+      teams: []
+      orgs: []
+      router: null
+      database: null
+      denies: []
+      normalize_mcp: null
+env: {}
+compare: {ignore: []}

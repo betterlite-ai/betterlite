@@ -1,0 +1,13 @@
+id: B10479
+milestone: M8 platform
+title: File and batch calls read their Azure, Vertex and Anthropic fallbacks through LiveSecrets on every call
+status: todo
+depends_on: [B10470]
+file: tasks/B10479-files-and-batches-read-secrets-live.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

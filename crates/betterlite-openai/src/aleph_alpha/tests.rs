@@ -23,7 +23,7 @@ use tokio::net::{TcpListener, TcpStream};
 use super::adapter::{AlephAlphaAdapter, CallPhase, CompletionOutcome, mask_sensitive_info};
 use super::config::{AlephAlphaConfig, ConfigError};
 use super::error::AlephAlphaError;
-use super::lines::{LineDecoder, decode_text};
+use super::lines::LineDecoder;
 use super::reply::{decode_aleph_reply, resolve_usage};
 use super::request::{
     CompletionInput, CompletionRequest, build_prompt, completion_request, validate_environment,
@@ -512,16 +512,6 @@ async fn a_streamed_line_past_the_byte_limit_ends_the_stream(
 #[case::empty_value("key=", "key=[REDACTED_API_KEY]")]
 fn error_text_masks_the_first_key_parameter(#[case] text: &str, #[case] expected: &str) {
     assert_eq!(mask_sensitive_info(text), expected);
-}
-
-#[rstest]
-#[case::plain(b"abc", "abc")]
-#[case::invalid_byte_is_replaced(b"a\xffb", "a\u{fffd}b")]
-#[case::cut_sequence_at_the_end_is_replaced(b"a\xe2\x82", "a\u{fffd}")]
-#[case::complete_sequence_is_kept(b"\xe2\x82\xac", "\u{20ac}")]
-#[case::bom_is_kept(b"\xef\xbb\xbfx", "\u{feff}x")]
-fn decode_text_replaces_invalid_utf8(#[case] bytes: &[u8], #[case] expected: &str) {
-    assert_eq!(decode_text(bytes), expected);
 }
 
 #[tokio::test]

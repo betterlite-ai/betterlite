@@ -1,0 +1,65 @@
+# A seeded team's model list denies a model it does not name, and the member's own allowlist
+# denies one the team permits. Both raise LiteLLM's team_model_access_denied.
+name: entity-model-access-team-model-denial
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: team-denied-model
+      litellm_params:
+        model: openai/team-denied-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+    - model_name: team-allowed-model
+      litellm_params:
+        model: openai/team-allowed-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {ORACLE_CASE_GROUP: entity-model-access-team-model-denial}
+upstream: []
+database:
+  seed:
+    users: [{user_id: team-owner}]
+    teams:
+      - {team_id: denial-team, models: [team-allowed-model]}
+    memberships:
+      - {user_id: team-owner, team_id: denial-team, budget_id: member-budget}
+    budgets:
+      - {budget_id: member-budget, user_id: team-owner, allowed_models: [member-allowed-model]}
+    keys:
+      - {token: sk-team-token, user_id: team-owner, team_id: denial-team, role: internal_user}
+steps:
+  # the team's own list denies a model the key's empty list left open
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-team-token
+      body:
+        model: team-denied-model
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the team permits this model, but the member's budget allowlist does not
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-team-token
+      body:
+        model: team-allowed-model
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

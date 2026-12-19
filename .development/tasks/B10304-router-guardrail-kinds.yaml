@@ -1,0 +1,120 @@
+id: B10304
+title: Content filter and LLM-as-a-judge guardrails run as held guardrails over a router completion slot
+description: >-
+  B10300 leaves LitellmContentFilter, LlmAsAJudge and CustomCode in the last NotBuilt group of vendors.rs, so a config
+  that names litellm_content_filter or llm_as_a_judge stops startup with "guardrail <name> has no runtime". Both classes
+  are ported in betterlite-guardrails and both call the proxy's router: ContentFilterGuardrail asks
+  llm_router.acompletion to describe images (content_filter.py L1456-L1480) and the judge sends its verdict request
+  through judge_acompletion (llm_judge.py L112-L140). The router exists only once the server state does, after the
+  lifespan builds ClassPorts, so this task adds one slot for it, the way B8666's EmbedderSlot waits for the embedder,
+  and builds the two kinds on top. B8790 fills the slot at server start. CustomCode stays in the NotBuilt list: it
+  needs a ModuleHost that runs the sandboxed source in betterlite-pyhost: B10330 builds it and B10331 wires it in. A path
+  without a crate is relative to crates/betterlite-server-guardrails/src/guardrail_dispatch/.
+
+
+  The slot. router_kinds/completion.rs declares `pub trait GuardCompletion: Send + Sync` with boxed futures, shaped
+  like semantic.rs's GuardEmbedder: `judge(&self, request: &JudgeCompletionRequest) -> BoxFuture<'_,
+  Result<JudgeCompletionResponse, GuardCompletionError>>`, `describe_image(&self, request: &ImageDescriptionRequest) ->
+  BoxFuture<'_, Result<ImageDescriptionResponse, GuardCompletionError>>` and `has_router(&self) -> bool`, plus `pub
+  type CompletionSlot = OnceCell<Arc<dyn GuardCompletion>>` (tokio's OnceCell, as EmbedderSlot uses).
+  GuardCompletionError lives in router_kinds/error.rs and keeps the status code and message of a failed call, since
+  the judge's fail-open rules and the content filter's image error text read them. Two adapters in completion.rs hold
+  an `Arc<dyn GuardCompletion>`: one implements betterlite-guardrails' `JudgeCompletion` (judge/call.rs) with `type Error =
+  GuardCompletionError`, the other `ImageDescriptionCompletion` (content_filter_inputs/images.rs). Add `pub completion:
+  CompletionSlot` to ClassPorts in ports.rs and an empty slot to test_ports.rs; the crates/betterlite lifespan file
+  that builds ClassPorts (lifespan/guardrail_classes.rs) sets it to `CompletionSlot::new()`. GuardrailClasses gets
+  `pub const fn completion(&self) -> &CompletionSlot` in classes.rs beside `embedder()`, so B8790's start can set it.
+
+
+  The kinds. router_kinds.rs holds `pub mod error;`, `pub mod completion;`, `mod content_filter;`, `mod judge;` and
+  `#[cfg(test)] mod tests;`; declare `pub mod router_kinds;` in guardrail_dispatch.rs. In vendors.rs take
+  LitellmContentFilter and LlmAsAJudge out of the NotBuilt group and give each an arm calling
+  `router_kinds::content_filter::build(self, args, base)` and `router_kinds::judge::build(self, params, base)`, and add `#[error(transparent)] RouterKind(#[from] RouterKindError)` to ClassBuildError, with
+  RouterKindError in betterlite-guardrails guardrail_registry/classes/router_kind_error.rs (declared in classes.rs, with a
+  skips_startup its ClassBuildError arm calls, as B10300's four are; it wraps only types betterlite-guardrails can see). Both
+  builds read the slot when the guardrail is built. GuardrailClasses builds its callbacks at the first callbacks()
+  call, and B8790's start runs before the listener, so a filled slot is there by then.
+  Content filter: `ContentFilterGuardrail::new(args, router)` with `router` the image adapter when the slot is set and
+  `has_router()` is true, and None otherwise. That is LiteLLM's llm_router None case, where _process_images returns
+  without a call (content_filter.py L1464). Its VendorHook carries LiteLLM's class name ContentFilterGuardrail,
+  overrides `{ apply_guardrail: true, streaming: { iterator: true, .. }, .. }`, apply_guardrail through the class's
+  GuardrailContract impl (content_filter_guard/apply.rs), and streaming_iterator through B3700's `stream_filter_hook`
+  (content_filter_streaming/hook.rs) over the VendorStream channels.
+  Judge: build JudgeParams and the GuardrailEntry from the held LitellmParams the way the LiteLLM initializer reads
+  them (llm_as_a_judge/__init__.py L348-L386), then `judge::initialize::initialize_guardrail(params, entry,
+  Arc::new(adapter), &mut collector)`. An empty slot fails the build with a RouterKindError naming the guardrail, so
+  a test or a startup order bug shows up instead of a judge that can never call out. Its VendorHook carries
+  LLMAsAJudgeGuardrail, overrides `{ apply_guardrail: true, .. }`, apply_guardrail through
+  `LLMAsAJudgeGuardrail::apply_guardrail` (judge/apply.rs), and a should_run_guardrail override that calls
+  judge/hooks.rs `should_run_guardrail` with the base gate, so the judge never scores its own logged call
+  (__init__.py L229-L233).
+  The initializer's `registry` argument stands for LiteLLM's add_litellm_callback. GuardrailClasses already registers
+  the class it builds, so write `pub struct Collected<T>(pub Option<Arc<T>>)` in a new collected.rs (declared
+  `pub(crate) mod collected;` in guardrail_dispatch.rs) with the judge's CallbackRegistry impl; B10305 and B10307 add
+  their vendors' impls to the same struct.
+
+
+  Tests in router_kinds/tests.rs, prefixed `router_`, with test_ports.rs and a fake GuardCompletion: a content filter
+  blocks a configured word through apply_guardrail and through streaming_iterator; with a fake that has a router, an
+  image request reaches describe_image; with an empty slot or `has_router` false, no describe call happens and the text
+  checks still run; a judge with a fake verdict blocks below the threshold and passes above it, and a failing fake
+  follows on_failure; the judge's should_run answers false for its own logged call; an empty slot stops a judge build
+  with the guardrail name; the two kinds no longer answer NotBuilt; custom_code still does. B9465 and the
+  content filter HTTP tasks hold the booted-proxy cases, so this task adds none.
+scope:
+  paths:
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/router_kinds.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/router_kinds/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/collected.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/classes.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/classes/router_kind_error.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests/test_ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/classes.rs
+    - crates/betterlite/src/lifespan/guardrail_classes.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/litellm_content_filter/content_filter.py#L1456-L1480
+    why: The image description call and its early return without a router.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/litellm_content_filter/content_filter.py#L2032-L2050
+    why: The streaming iterator hook the content filter overrides.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/llm_as_a_judge/__init__.py#L197-L233
+    why: LLMAsAJudgeGuardrail and its should_run_guardrail override.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/llm_as_a_judge/__init__.py#L348-L386
+    why: The judge initializer and the params it reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_judge.py#L112-L140
+    why: judge_acompletion, the call the slot's judge method stands for.
+dod:
+  - text: A held litellm_content_filter guardrail builds over VendorHook, applies its filters, filters a stream through the streaming iterator and describes images only when the slot holds a completion with a router.
+    proof: [router-tests]
+  - text: A held llm_as_a_judge guardrail builds over VendorHook, sends its verdict request through the slot, follows on_failure, skips its own logged call, and fails to build with its name when the slot is empty.
+    proof: [router-tests]
+  - text: ClassPorts carries the completion slot, GuardrailClasses exposes it, and the lifespan creates it empty for B8790 to fill.
+    proof: [router-tests, slot-fields]
+checks:
+  optional: []
+  commands:
+    - id: router-tests
+      why: a router kind still answers NotBuilt, reads the slot wrongly or answers differently from its LiteLLM class
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::router_kinds::/)'
+    - id: slot-fields
+      why: the slot is missing from ClassPorts, GuardrailClasses or the lifespan
+      run: grep -q 'pub completion:.CompletionSlot' crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs && grep -q 'fn completion' crates/betterlite-server-guardrails/src/guardrail_dispatch/classes.rs && grep -q 'CompletionSlot' crates/betterlite/src/lifespan/guardrail_classes.rs
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Filling the slot at server start with a GuardCompletion over the router: B8790."
+  - "CustomCode: it needs a ModuleHost over betterlite-pyhost that runs the sandboxed source, and the architect has not given that host a task yet."
+  - "Booted-proxy cases: B9465 for the judge, B105 and the unified-lifecycle mounts (B8640, B8774, B8804) for the content filter."
+  - "The proxy's call into the content filter's streaming iterator: B10309."
+pitfalls:
+  - "JudgeCompletion has an associated Error type, so the slot holds the object-safe GuardCompletion and the adapter fixes `type Error = GuardCompletionError`; never box `dyn JudgeCompletion` with an open Error."
+  - "The content filter decides its router at build time as LiteLLM does at init, so read the slot inside the build, never when the module loads or the lifespan runs."
+  - "Keep CustomCode in the NotBuilt list with its wire name; only the two kinds this task builds leave it."
+  - "ContentFilterGuardrail::new forces strict mode true for its own base, so do not pass ports.strict_modes to it."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

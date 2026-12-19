@@ -1,0 +1,14 @@
+kind: helper
+name: search-tool-routing-provider-missing
+call:
+  b3273:
+    operation: select
+    search_tools:
+      - search_tool_id: tool-web
+        search_tool_name: web
+        litellm_params:
+          timeout: 5
+    search_tool_name: web
+    call_params: {}
+env: {}
+compare: {ignore: []}

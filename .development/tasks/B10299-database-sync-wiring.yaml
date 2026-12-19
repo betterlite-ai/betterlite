@@ -1,0 +1,92 @@
+id: B10299
+title: Wire the object sync, config overlay, deployment sync and background job inputs over one set of shared values
+description: >-
+  B8384's DbObjectSync, B8379's OverlayPortAdapter, B8381's DeploymentSync and B8372's BackgroundJobInputs share state
+  in LiteLLM through module globals, and in crates/betterlite through Arcs that have to be the same instances. No
+  production code builds any of them. With the ports from B10286 to B10291 in place, this task builds all four once,
+  in crates/betterlite/src/lifespan/sync_wiring.rs and lifespan/sync_wiring/** (the skeleton declares the module), as
+  functions B10298's start calls; each takes the shared values as arguments and makes only what this list names.
+
+  - `sync_values(...)` makes the values the four share and nothing else makes: one `Arc<ConfigParamCache>`
+  (betterlite-server-ops config_param_cache over `TableConfigParamStore`, which B10287 and B10288 take), the
+  `Arc<DbCipher>` from the master and salt keys, one `Arc<Warnings>` and one `Arc<Workers>` (db_config_overlay
+  environ.rs).
+
+
+  - `DatabaseObjectStore` implements `DbObjectStore` (db_object_sync/ports.rs) by delegating each method to B10286's
+  `DatabaseObjectRows`, B10287's `DatabaseSettingsReloads` or B10288's `PassThroughLoad`, one line each.
+
+  - `build_overlay(...)` makes the one `Arc<tokio::sync::Mutex<OverlayState>>`: B8380's ProxyConfigState from the
+  loaded config, B8873's RawSecretManager, B10289's `LiveRuntimeSink`, then `OverlayPortAdapter::start(OverlayParts)`
+  with the config source B8374's config source step chose, `OverlayDatabase` over B10289's `DatabaseConfigRows`, the one
+  environment Arc and B10288's `RouteInstaller`. Returns both, the adapter as `Arc<dyn ConfigOverlayPort>`
+  (betterlite-server-ops config_overlay_port).
+
+  - `build_object_sync(...)` makes the one `Arc<DbObjectSync>` over that OverlayState Arc, the environment Arc, the
+  AgentRegistry, the prompt registry and callbacks, the router's SearchToolList, the `DatabaseObjectStore` (None
+  without a database) and the reconcile lock.
+
+  - `build_deployment_sync(...)` makes the one `Arc<DeploymentSync>`: `DeploymentSyncPorts` with the same OverlayState
+  Arc, B10288's `HandleRouter`, `CachedConfigParams` and `RegistryCallbackLists`, deployment_sync/database.rs's
+  ModelRows, UiSettingsSync, CredentialRows and `DatabaseNonLlmObjects` over the object sync, and the one
+  `Arc<CredentialRegistry>` (B1601) as `registry`; `ReconcileData` with the cipher, the environment Arc, the secret
+  lookup (a clone of Started.secrets, so it shares B10365's manager cell) and the same RouteInstaller; master_key_set; and B10132's one `ModelReconcileLock`, cloned. `ReconcileData.effects` is GeneralSettingsEffects with `cache` the
+  auth cache's `Arc<AuthCache<..>>` (AuthCache implements CacheMaxSize in cleanup_schedule/ports.rs), `plugins` the one
+  PluginRegistry, stagger, identity, timezone and timezones from the job settings, `job` the cleanup JobFn from
+  B10291's handles, and `scheduler` None: the scheduler only exists after register_jobs, which needs this DeploymentSync
+  first (B8613's notes, decision 3); B10321 later turns this field into a slot that start fills after register_jobs.
+
+  - `SyncPortAdapter` holds that Arc<DeploymentSync> and the `DatabaseHandle` and implements B10136's
+  `DeploymentSyncPort` (betterlite-server-ops deployment_sync_port): add_deployment calls DeploymentSync's
+  add_deployment with the store and does nothing without a database.
+
+  - `build_read_through(...)`: with a database, one B9948 `RegistryReadThrough::new` over ModelResync with
+  `DeploymentModelSync` (the store, the same DeploymentSync Arc, the router handle and the reconcile lock) and B8612's
+  `ProxyDbObjects` over `Started.proxy_config` (B8613's notes, decision 1), as `Option<Arc<dyn ModelReadThrough>>` (betterlite-server-base route_read_through); None without
+  one, as LiteLLM answers false with prisma_client None.
+
+  - `job_inputs(...) -> BackgroundJobInputs` over B10290's adapters and B10291's bodies, the same DeploymentSync,
+  DbObjectSync, router handle, gateway accumulator and heartbeat Arcs. SpendReportsParts.target is B8656's SpendReportTarget over the ProxyLogging and the database handle job_inputs receives (nothing on main implements SpendJobTarget for production).
+
+
+  Tests in sync_wiring/tests.rs: the overlay, object sync and deployment sync hold one OverlayState Arc and one
+  environment Arc (Arc::ptr_eq); a reload through the ConfigOverlayPort is seen by DeploymentSync's next read; the
+  DeploymentSyncPort reaches add_deployment and does nothing without a database; the read-through is None without a
+  database; and the job inputs carry the same DeploymentSync and router Arcs.
+scope:
+  paths:
+    - crates/betterlite/src/lifespan/sync_wiring.rs
+    - crates/betterlite/src/lifespan/sync_wiring/**
+    - crates/betterlite/src/db_object_sync/settings_reloads.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/beta_headers.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/rows.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/evictor.rs
+    - crates/betterlite/src/db_object_sync/settings_reloads/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8000-L8242
+    why: _update_config_from_db and add_deployment, which read and write the shared config state.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10563-L10992
+    why: initialize_scheduled_background_jobs, which hands the same objects to the jobs.
+dod:
+  - text: DatabaseObjectStore backs DbObjectStore with the three halves, and the overlay, object sync, deployment sync and job inputs are built once over the same OverlayState, environment, router and reconcile lock.
+    proof: [sync-wiring]
+  - text: SyncPortAdapter backs DeploymentSyncPort and the read-through exists only with a database.
+    proof: [sync-wiring]
+checks:
+  optional: []
+  commands:
+    - id: sync-wiring
+      why: a holder gets a second OverlayState or environment, a reload is not seen by DeploymentSync, or the port acts without a database
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::sync_wiring::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The ports themselves: B10286 to B10291. Calling these functions from start and keeping the values in Started: B10298."
+pitfalls:
+  - "OverlayParts, DbObjectSync and DeploymentSyncPorts each take an OverlayState Arc; three Arcs over three states would let a reload change one copy while add_deployment reads another."
+  - "ModelReconcileLock is Clone over one inner mutex; cloning it is correct, calling its constructor twice is not."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

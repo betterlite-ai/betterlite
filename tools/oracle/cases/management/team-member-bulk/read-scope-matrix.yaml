@@ -1,0 +1,81 @@
+name: team-member-bulk-read-scope-matrix
+config: |
+  general_settings:
+    master_key: oracle-master-read-scope
+  litellm_settings:
+    default_internal_user_params:
+      available_teams:
+        - team-open
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - user_id: boss
+        user_email: boss@example.com
+      - user_id: viewer
+        user_email: viewer@example.com
+      - user_id: stranger
+        user_email: stranger@example.com
+    keys:
+      - token: sk-boss
+        user_id: boss
+        team_id: team-guarded
+        role: internal_user
+      - token: sk-viewer
+        user_id: viewer
+        role: proxy_admin_viewer
+      - token: sk-stranger
+        user_id: stranger
+        role: internal_user
+    teams:
+      - team_id: team-open
+        team_alias: Team Open
+      - team_id: team-guarded
+        team_alias: Team Guarded
+    scim:
+      teams:
+        - team_id: team-open
+          members_with_roles: []
+        - team_id: team-guarded
+          members_with_roles:
+            - user_id: boss
+              role: admin
+steps:
+  - request:
+      method: GET
+      path: /team/permissions_list?team_id=team-open
+      headers: {authorization: Bearer oracle-master-read-scope}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /team/permissions_list?team_id=team-open
+      headers: {authorization: Bearer sk-stranger}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /team/permissions_list?team_id=team-guarded
+      headers: {authorization: Bearer sk-boss}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /team/permissions_list?team_id=team-guarded
+      headers: {authorization: Bearer sk-viewer}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /team/permissions_list?team_id=team-guarded
+      headers: {authorization: Bearer sk-stranger}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /team/permissions_list?team_id=team-absent
+      headers: {authorization: Bearer oracle-master-read-scope}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

@@ -101,7 +101,10 @@ fn the_chat_key_falls_through_the_globals_in_order() {
 fn caller_headers_win_over_the_globals_and_extra_headers_overlay() {
     let mut fixture = ChatFixture::new("command-r");
     fixture.setup.settings.headers = headers(&[("x-global", "global"), ("x-shared", "global")]);
-    fixture.setup.headers = Some(headers(&[("x-call", "call"), ("x-shared", "call")]));
+    fixture.request = ChatRequest::parse(
+        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-call":"call","x-shared":"call"}}"#,
+    )
+    .unwrap();
     fixture.setup.extra = headers(&[("x-extra", "extra"), ("x-shared", "extra")]);
     let prepared = fixture.prepared();
     assert_eq!(header_of(&prepared, "x-call").as_deref(), Some("call"));
@@ -114,7 +117,9 @@ fn caller_headers_win_over_the_globals_and_extra_headers_overlay() {
 fn an_empty_caller_headers_map_falls_back_to_the_globals_and_extra_headers() {
     let mut fixture = ChatFixture::new("command-r");
     fixture.setup.settings.headers = headers(&[("x-global", "global")]);
-    fixture.setup.headers = Some(Headers::new());
+    fixture.request =
+        ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}],"headers":{}}"#)
+            .unwrap();
     fixture.setup.extra = headers(&[("x-extra", "extra")]);
     let prepared = fixture.prepared();
     assert_eq!(header_of(&prepared, "x-global").as_deref(), Some("global"));
@@ -135,10 +140,10 @@ fn extra_headers_are_merged_over_the_globals_when_no_caller_headers_arrive() {
 #[test]
 fn cohere_chat_overwrites_the_framing_headers() {
     let mut fixture = ChatFixture::new("command-r");
-    fixture.setup.headers.replace(headers(&[
-        ("Request-Source", "caller"),
-        ("accept", "text/plain"),
-    ]));
+    fixture.request = ChatRequest::parse(
+        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"Request-Source":"caller","accept":"text/plain"}}"#,
+    )
+    .unwrap();
     let prepared = fixture.prepared();
     assert_eq!(
         header_of(&prepared, "request-source").as_deref(),
@@ -151,6 +156,89 @@ fn cohere_chat_overwrites_the_framing_headers() {
 }
 
 #[test]
+fn cohere_chat_sends_the_supplied_headers() {
+    let mut fixture = ChatFixture::new("command-r");
+    fixture.setup.settings.headers = headers(&[("x-global", "global")]);
+    fixture.request = ChatRequest::parse(
+        br#"{"messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two"}}"#,
+    )
+    .unwrap();
+    let prepared = fixture.prepared();
+    assert_eq!(header_of(&prepared, "x-body").as_deref(), Some("one"));
+    assert_eq!(header_of(&prepared, "x-shared").as_deref(), Some("extra"));
+    assert_eq!(header_of(&prepared, "x-extra").as_deref(), Some("two"));
+    assert!(header_of(&prepared, "x-global").is_none());
+    let body = body_of(&prepared);
+    assert!(body.get("headers").is_none());
+    assert!(body.get("extra_headers").is_none());
+}
+
+#[rstest]
+#[case::upper_first("X-Trace", "x-trace")]
+#[case::lower_first("x-trace", "X-Trace")]
+fn cohere_chat_keeps_both_spellings_of_a_differently_cased_header(
+    #[case] first: &str,
+    #[case] second: &str,
+) {
+    let mut fixture = ChatFixture::new("command-r");
+    let body = format!(
+        r#"{{"messages":[{{"role":"user","content":"hi"}}],"headers":{{"{first}":"body"}},"extra_headers":{{"{second}":"extra"}}}}"#
+    );
+    fixture.request = ChatRequest::parse(body.as_bytes()).unwrap();
+    let prepared = fixture.prepared();
+    let values: Vec<&str> = prepared
+        .0
+        .headers
+        .get_all("x-trace")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(values, vec!["body", "extra"]);
+}
+
+#[test]
+fn cohere_chat_redacts_caller_api_keys_and_mixed_case_authorization() {
+    let mut fixture = ChatFixture::new("command-r");
+    fixture.request = ChatRequest::parse(
+        br#"{"messages":[{"role":"user","content":"hi"}],"extra_headers":{"x-api-key":"cohere-api-sentinel","aUtHoRiZaTiOn":"Bearer mixed-sentinel"}}"#,
+    )
+    .unwrap();
+    let prepared = fixture.prepared();
+    assert_eq!(
+        header_of(&prepared, "x-api-key").as_deref(),
+        Some("cohere-api-sentinel")
+    );
+    assert!(
+        prepared
+            .0
+            .headers
+            .get("authorization")
+            .unwrap()
+            .is_sensitive()
+    );
+    let printed = format!("{prepared:?}");
+    assert!(!printed.contains("cohere-api-sentinel"), "{printed}");
+    assert!(!printed.contains("mixed-sentinel"), "{printed}");
+}
+
+#[test]
+fn cohere_chat_uses_common_headers_when_the_request_has_none() {
+    let mut fixture = ChatFixture::new("command-r");
+    fixture.setup.headers = Some(headers(&[
+        ("x-common", "from-common"),
+        ("x-shared", "common"),
+    ]));
+    fixture.setup.extra = headers(&[("x-extra", "extra"), ("x-shared", "extra")]);
+    let prepared = fixture.prepared();
+    assert_eq!(
+        header_of(&prepared, "x-common").as_deref(),
+        Some("from-common")
+    );
+    assert_eq!(header_of(&prepared, "x-extra").as_deref(), Some("extra"));
+    assert_eq!(header_of(&prepared, "x-shared").as_deref(), Some("extra"));
+}
+
+#[test]
 fn a_stream_request_sends_the_stream_flag() {
     let mut fixture = ChatFixture::new("command-r");
     fixture.stream = true;
@@ -158,16 +246,21 @@ fn a_stream_request_sends_the_stream_flag() {
         flag_field(&body_of(&fixture.prepared()), "stream"),
         Some(true)
     );
-    // the route's request kind decides streaming, so a request field alone sends no flag
+    // map_openai_params copies the route's stream flag, and a buffered call answers false whatever the body said
     let mut buffered = ChatFixture::new("command-r");
     buffered.request =
         ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#)
             .unwrap();
-    assert!(body_of(&buffered.prepared()).get("stream").is_none());
-    assert!(
-        body_of(&ChatFixture::new("command-r").prepared())
-            .get("stream")
-            .is_none()
+    assert_eq!(
+        flag_field(&body_of(&buffered.prepared()), "stream"),
+        Some(false)
+    );
+    assert_eq!(
+        flag_field(
+            &body_of(&ChatFixture::new("command-r").prepared()),
+            "stream"
+        ),
+        Some(false)
     );
 }
 
@@ -206,30 +299,39 @@ fn a_non_cohere_provider_prepares_no_chat() {
     fixture.setup.provider = ProviderId::Voyage;
     assert!(matches!(
         fixture.prepare(),
-        Err(FamilyError::Unsupported { .. })
+        Err(FamilyError::UnknownProvider { provider }) if provider == "voyage"
     ));
 }
 #[test]
 fn a_cohere_v1_reply_is_decoded() {
     let prepared = ChatFixture::new("v1/command-r").prepared();
-    let answer = embedding_result(decode(&prepared, 200, V1_CHAT_REPLY).unwrap());
-    let EmbeddingRerankResult::CohereV1Chat(reply) = answer else {
-        panic!("the v1 chat reply");
-    };
-    assert_eq!(reply.content.as_deref(), Some("hello"));
+    let reply = chat_answer(decode(&prepared, 200, V1_CHAT_REPLY).unwrap());
+    assert_eq!(reply.object, "chat.completion");
+    assert_eq!(reply.choices[0].message.content.as_deref(), Some("hello"));
     assert_eq!(reply.model, "v1/command-r");
     assert!(reply.id.starts_with("chatcmpl-"));
+}
+
+// LiteLLM's v1 transform names a call call_{generation_id} and keeps the name the reply carried
+#[test]
+fn a_cohere_v1_tool_call_reply_is_decoded() {
+    let prepared = ChatFixture::new("v1/command-r").prepared();
+    let reply = r#"{"text":"","tool_calls":[{"name":"lookup","parameters":{"city":"Oslo"},"generation_id":"g1"}]}"#;
+    let answer = chat_answer(decode(&prepared, 200, reply).unwrap());
+    let calls = answer.choices[0].message.tool_calls.as_ref().unwrap();
+    assert_eq!(calls[0].id, "call_g1");
+    assert_eq!(calls[0].function.name.as_deref(), Some("lookup"));
 }
 
 #[test]
 fn a_cohere_v2_reply_is_decoded() {
     let prepared = ChatFixture::new("v2/command-r").prepared();
-    let answer = embedding_result(decode(&prepared, 200, V2_CHAT_REPLY).unwrap());
-    let EmbeddingRerankResult::CohereV2Chat(reply) = answer else {
-        panic!("the v2 chat reply");
-    };
-    assert_eq!(reply.message.content.as_deref(), Some("hello"));
+    let reply = chat_answer(decode(&prepared, 200, V2_CHAT_REPLY).unwrap());
+    assert_eq!(reply.choices[0].message.content.as_deref(), Some("hello"));
     assert_eq!(reply.model, "command-r");
+    assert_eq!(reply.usage.prompt_tokens, 1);
+    assert_eq!(reply.usage.completion_tokens, 2);
+    assert_eq!(reply.usage.total_tokens, 3);
 }
 
 // LiteLLM's v2 decoder mints a uuid for a tool call whose declaration left the id out
@@ -237,11 +339,8 @@ fn a_cohere_v2_reply_is_decoded() {
 fn a_v2_reply_mints_the_missing_tool_call_id() {
     let prepared = ChatFixture::new("v2/command-r").prepared();
     let reply = r#"{"message":{"tool_calls":[{"id":"call-1","type":"function","function":{"name":"f","arguments":"{}"}},{"type":"function","function":{"name":"g","arguments":"{}"}}]},"usage":{"tokens":{"input_tokens":1,"output_tokens":2}}}"#;
-    let answer = embedding_result(decode(&prepared, 200, reply).unwrap());
-    let EmbeddingRerankResult::CohereV2Chat(decoded) = answer else {
-        panic!("the v2 chat reply");
-    };
-    let calls = decoded.message.tool_calls.unwrap();
+    let answer = chat_answer(decode(&prepared, 200, reply).unwrap());
+    let calls = answer.choices[0].message.tool_calls.clone().unwrap();
     assert_eq!(calls[0].id, "call-1");
     Uuid::parse_str(&calls[1].id).unwrap();
 }

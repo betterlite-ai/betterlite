@@ -1,0 +1,16 @@
+kind: helper
+name: daily-activity-export-export-type-unknown
+call:
+  b3098:
+    calls:
+      - method: GET
+        path: /user/daily/activity/export
+        query:
+          start_date: '2024-01-01'
+          end_date: '2024-01-02'
+          export_type: weekly
+        caller:
+          user_id: admin
+          user_role: proxy_admin
+env: {}
+compare: {ignore: []}

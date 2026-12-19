@@ -1,0 +1,83 @@
+kind: helper
+name: shadow-eval-hook-responses-replayed-from-snapshot
+call:
+  b118:
+    call_details:
+      model: gpt-4o
+      messages: what is 2+2?
+      instructions: be brief
+      litellm_params:
+        metadata: &id002
+          user_api_key_hash: key-hash
+          standard_logging_guardrail_information:
+          - guardrail_mode: pre_call
+        proxy_server_request:
+          body: &id001
+            model: gpt-4o
+            input: what is 2+2?
+            instructions: be brief
+    payload:
+      id: chatcmpl-1
+      trace_id: trace-1
+      session_id: session-1
+      call_type: responses
+      response_cost: 0.25
+      status: success
+      status_fields:
+        llm_api_status: success
+        guardrail_status: not_run
+      total_tokens: 5
+      prompt_tokens: 2
+      completion_tokens: 3
+      startTime: 1704067200.0
+      endTime: 1704067201.5
+      completionStartTime: 1704067200.5
+      response_time: 1.0
+      model_map_information: {}
+      model: gpt-4o
+      api_base: https://api.openai.com
+      metadata:
+        user_api_key_hash: key-hash
+      saved_cache_cost: 0.0
+      request_tags: []
+      model_parameters: {}
+      hidden_params: {}
+    response:
+      id: resp_1
+      created_at: 1
+      output:
+      - type: message
+        id: msg_1
+        status: completed
+        role: assistant
+        content:
+        - type: output_text
+          text: '4'
+          annotations: []
+    message_logging_redacted: false
+    snapshot:
+      body: *id001
+      metadata: *id002
+    jobs:
+    - target_type: key
+      target_id: key-hash
+      id: job-1
+      router_name: arm-router
+      arm_router_names:
+      - arm-router
+      models: []
+      direction: forward
+      baseline_model: null
+      shadow_percentage: 100.0
+      judge_model: judge-model
+      max_turns: 5
+      max_budget: null
+      ends_at: '2999-01-01T00:00:00Z'
+      attempts: 0
+      spend: 0.0
+    model_group_alias: null
+    in_flight: 0
+    job_starts: {}
+env: {}
+compare:
+  ignore: []

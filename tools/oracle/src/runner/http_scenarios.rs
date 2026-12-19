@@ -9,7 +9,7 @@ mod adapters;
 #[path = "http_scenarios/fixtures/gateway.rs"]
 mod gateway;
 #[path = "http_scenarios/fixtures/run.rs"]
-mod run;
+pub(crate) mod run;
 pub(crate) fn run_cases(
     options: &Options,
     scenarios: &[HttpScenario],

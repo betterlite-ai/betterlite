@@ -103,7 +103,7 @@ impl ServicePipeline {
         report
     }
 
-    pub(crate) fn record(&self, event: ServiceEvent) {
+    pub fn record(&self, event: ServiceEvent) {
         let delivery = Delivery {
             sink: Arc::clone(&self.sink),
             registry: Arc::clone(&self.registry),

@@ -11,6 +11,7 @@ use betterlite_openai::chat::{FunctionCall, ToolCall};
 use betterlite_openai::stream::chunk::{Choice, Delta};
 use betterlite_prompts::arguments::json::Json;
 use chrono::DateTime;
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 const NO_CHOICES: &str = "OCI response contained no choices";
 const FILL_NO_CHOICES: &str = "the response to fill has no choices";
@@ -70,6 +71,8 @@ pub fn handle_generic_stream_chunk(mut chunk: Json) -> Result<Choice, OciError> 
             refusal: None,
             tool_calls,
             function_call: None,
+            reasoning_content: None,
+            thinking_blocks: None,
         },
         finish_reason: normalize_oci_finish_reason(typed.finish_reason.as_deref()),
         logprobs: None,
@@ -120,9 +123,10 @@ fn adapt_tool_calls(tool_calls: &[OciToolCall]) -> Vec<ToolCall> {
             id: tool_call_id(position, tool_call),
             kind: String::from("function"),
             function: FunctionCall {
-                name: tool_call.name.clone(),
+                name: Some(tool_call.name.clone()),
                 arguments: tool_call.arguments.clone(),
             },
+            passthrough: IndexMap::new(),
         })
         .collect()
 }
@@ -143,6 +147,7 @@ fn chat_usage(usage: &OciResponseUsage) -> ChatUsage {
         ])
     });
     ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: usage.prompt_tokens,
         completion_tokens,
         total_tokens: usage.total_tokens,

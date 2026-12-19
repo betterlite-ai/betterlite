@@ -1,0 +1,4 @@
+litellm_settings:
+  use_chat_completions_url_for_anthropic_messages: false
+  num_retries: 1
+model_list: []

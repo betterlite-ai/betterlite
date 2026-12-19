@@ -174,7 +174,11 @@ fn detect_loop(history: &[String], calls: &[ToolCall]) -> bool {
         .unwrap_or(usize::MAX)
         .saturating_sub(1);
     for call in calls {
-        let signature = format!("{}({})", call.function.name, call.function.arguments);
+        let signature = format!(
+            "{}({})",
+            call.function.name.as_deref().unwrap_or_default(),
+            call.function.arguments
+        );
         if history.iter().filter(|known| **known == signature).count() >= needed {
             return true;
         }

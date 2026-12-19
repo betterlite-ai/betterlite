@@ -1,18 +1,20 @@
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::stream_chunks::fallback::{
+use betterlite_server_base::stream_chunks::fallback::{
     FallbackMeta, client_requested_model, fallback_event_frame, fallback_metadata,
     include_fallback_errors, is_positive_int_like,
 };
-use betterlite_server::stream_chunks::frames::{
+use betterlite_server_base::stream_chunks::frames::{
     ends_with_frame_delimiter, pop_sse_frame, sse_data_frame,
 };
-use betterlite_server::stream_chunks::restamp::{RestampInput, RouterCheck, restamp_chunk_model};
-use betterlite_server::stream_chunks::serialize::{
+use betterlite_server_base::stream_chunks::restamp::{
+    RestampInput, RouterCheck, restamp_chunk_model,
+};
+use betterlite_server_base::stream_chunks::serialize::{
     chunk_response_text, is_usage_artifact, serialize_chunk,
 };
-use betterlite_server::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
+use betterlite_server_base::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]

@@ -1,0 +1,28 @@
+kind: helper
+name: key-create-validation-order
+call:
+  key_create:
+    calls:
+      - body: {key: "bad-key-value-12345678", throttle_on_budget_exceeded: true, soft_budget: 1}
+        caller: {user_id: u, user_role: internal_user}
+        team: null
+        defaults: null
+        organization: null
+        memberships: []
+        fail: null
+      - body: {key: "bad-key-value-12345678", max_budget: 5}
+        caller: {user_id: u, is_session_token: true}
+        team: null
+        defaults: null
+        organization: null
+        memberships: []
+        fail: null
+      - body: {key: sk-short, soft_budget: 10, key_alias: alias-1}
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults: null
+        organization: null
+        memberships: []
+        fail: null
+env: {}
+compare: {ignore: []}

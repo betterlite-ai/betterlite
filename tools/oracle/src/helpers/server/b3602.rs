@@ -10,7 +10,7 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::pass_through_credentials::{
+use betterlite_server_passthrough::pass_through_credentials::{
     PassThroughDeployment, PassthroughEndpointRouter,
 };
 use secrecy::ExposeSecret as _;

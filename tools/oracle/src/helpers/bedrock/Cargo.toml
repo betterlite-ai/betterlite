@@ -10,6 +10,7 @@ path = "lib.rs"
 
 [dependencies]
 async-trait = "0.1.92"
+aws-credential-types = "=1.3.1"
 aws-smithy-async = "=1.3.1"
 aws-smithy-runtime-api = { version = "=1.19.2", features = ["client"] }
 aws-smithy-types = "=1.9.1"
@@ -17,10 +18,12 @@ aws-types = "=1.6.0"
 base64 = "0.23.1"
 betterlite-anthropic = { path = "../../../../../crates/betterlite-anthropic" }
 betterlite-bedrock = { path = "../../../../../crates/betterlite-bedrock" }
+betterlite-bedrock-guardrails = { path = "../../../../../crates/betterlite-bedrock-guardrails" }
 betterlite-config = { path = "../../../../../crates/betterlite-config" }
 betterlite-context = { path = "../../../../../crates/betterlite-context" }
 betterlite-core = { path = "../../../../../crates/betterlite-core" }
 betterlite-error = { path = "../../../../../crates/betterlite-error" }
+betterlite-guardrails = { path = "../../../../../crates/betterlite-guardrails" }
 betterlite-http = { path = "../../../../../crates/betterlite-http" }
 betterlite-logging = { path = "../../../../../crates/betterlite-logging" }
 betterlite-models = { path = "../../../../../crates/betterlite-models" }
@@ -50,6 +53,7 @@ serde_json = { version = "1.0.145", features = ["arbitrary_precision", "raw_valu
 tempfile = "3.27.0"
 thiserror = "2.0.17"
 tokio = { version = "=1.53.3", features = ["rt", "net", "sync", "test-util", "time", "io-util", "macros", "process", "fs"] }
+tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "json", "registry"] }
 url = "2.5.8"

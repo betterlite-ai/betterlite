@@ -1,0 +1,78 @@
+id: B10274
+title: The loader accepts realtime_protocol in a deployment's litellm_params
+description: >-
+  B151's check config-load-test loads packaging/docker/proxy_server_config.yaml, and the loader refused
+  model_list.19.litellm_params.realtime_protocol, an azure realtime deployment set to GA
+  (https://github.com/betterlite-ai/betterlite/actions/runs/48629301704). LiteLLM's _arealtime takes the Azure realtime
+  protocol from the call's kwargs, then the deployment's litellm_params, then env LITELLM_AZURE_REALTIME_PROTOCOL
+  (realtime_api/main.py L429-L436), and azure_realtime_protocol_for_client (llms/azure/realtime/handler.py L41-L51) keeps
+  any nonempty string and otherwise picks GA or beta from the transcription intent and the client's OpenAI-Beta
+  header. The realtime health check reads it the same way (realtime_api/main.py L604-L610).
+
+
+  betterlite built both readers: crates/betterlite-core/src/api/realtime_connect/branches.rs's azure_protocol (B1011,
+  B1127) and realtime_connection_plan.rs's azure_health_check, which reads REALTIME_PROTOCOL_KEY from the deployment's
+  merged params. B1125 builds the WebSocket route that hands a routed deployment's litellm_params to that call. Only the
+  loader claim is missing.
+
+
+  Add the config section `realtime_deployments` in crates/betterlite-config/src/sections/realtime_deployments.rs, with
+  its tests in sections/realtime_deployments/tests.rs, and add its `pub mod` line and its entry in the sections! list in
+  sections.rs yourself. Its Raw view reads model_list with each entry's litellm_params.realtime_protocol, and Settings
+  holds `deployments: Vec<Option<String>>`, one entry per model_list item in file order. Read the value with
+  crate::resolve's resolve_string, so an os.environ/ reference resolves like the other litellm_params strings. Absent
+  and null are None. LiteLLM ignores a value that isn't a string; here any other type is a ConfigError naming the path,
+  as docs/compatibility.md says for every section. Keep the text as configured and don't check it against GA or beta:
+  the Azure handler passes any nonempty string on, and an empty string falls through to the default there.
+
+
+  Tests in `sections::realtime_deployments::tests`: values for an azure and an openai deployment in file order, an
+  os.environ/ reference, null, an integer as an error naming the path, and a config with an azure realtime deployment
+  set to GA loading through `ConfigLoader::load` without ConfigError::Unsupported. Add config_yaml corpus seeds named
+  realtime-deployments-*.yaml.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections.rs
+    - crates/betterlite-config/src/sections/realtime_deployments.rs
+    - crates/betterlite-config/src/sections/realtime_deployments/**
+    - "crates/betterlite-config/fuzz/corpus/config_yaml/realtime-deployments-*"
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/48629301704
+    why: The B151 run whose loader refused litellm_params.realtime_protocol.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/realtime_api/main.py#L429-L436
+    why: kwargs, then the deployment's litellm_params, then the env variable.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/realtime/handler.py#L41-L51
+    why: Any nonempty string wins; otherwise GA or beta.
+dod:
+  - text: The section reads litellm_params.realtime_protocol per deployment in file order, resolves os.environ/ references, null and absent are None, and another type stops loading with an error naming the path.
+    proof: [settings-tests]
+  - text: A config with an azure realtime deployment set to GA loads without the unsupported-keys error.
+    proof: [settings-tests]
+  - text: The config corpus has the new seeds and replays them.
+    proof: [config-corpus]
+checks:
+  optional: [mutants]
+  commands:
+    - id: settings-tests
+      why: the realtime_protocol claim, its resolution or its type check is missing
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail
+        -E 'test(/^sections::realtime_deployments::/) - test(replays_the_config_yaml_corpus)'
+    - id: config-corpus
+      why: the new realtime-deployments config seeds are missing or do not replay
+      run: >-
+        git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-config/fuzz/corpus/config_yaml | grep -Fq "/realtime-deployments-" &&
+        test -f crates/betterlite-config/fuzz/fuzz_targets/config_yaml.rs &&
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The WebSocket route that hands the routed deployment's litellm_params to the realtime call: B1125."
+  - "The protocol choice itself and LITELLM_AZURE_REALTIME_PROTOCOL: B1011 and B1127, done."
+pitfalls:
+  - The key is a deployment default; a client's realtime_protocol in the call still wins, and that order lives in betterlite-core, not here.
+review_level: standard
+budget:
+  max_changed_lines: 400
+  max_new_expects: 0

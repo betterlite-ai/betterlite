@@ -1,0 +1,13 @@
+id: B10308
+milestone: M8 platform
+title: AIM, Aporia, Cato Networks, DynamoAI, EnkryptAI and Javelin guardrails run as held guardrails
+status: todo
+depends_on: [B10300, B10307, B8666, B8521]
+file: tasks/B10308-prompt-vendor-kinds.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

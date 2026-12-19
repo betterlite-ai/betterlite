@@ -1,0 +1,17 @@
+kind: helper
+name: key-info-own-key-defaults-to-caller-key
+call:
+  b778:
+    route: get
+    caller: {role: internal_user, api_key: hash-owner, user_id: owner-1}
+    key: null
+    keys: null
+    key_aliases: null
+    live: {token: hash-owner, user_id: owner-1, key_alias: core}
+    deleted: null
+    rows: []
+    alias_rows: []
+    windows: {}
+    model_spend: {}
+env: {}
+compare: {ignore: []}

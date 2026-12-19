@@ -1,0 +1,13 @@
+kind: helper
+name: team-member-resets-shared-budget-unmodified
+call:
+  b809:
+    endpoint: budget
+    caller: {user_id: admin, user_role: proxy_admin}
+    team_id: t1
+    user_id: u1
+    team: {}
+    membership: {spend: 4.0, budget_id: b_shared}
+    budgets: [b_shared]
+env: {}
+compare: {ignore: []}

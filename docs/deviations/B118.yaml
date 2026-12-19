@@ -1,0 +1,6 @@
+task: B118
+deviations:
+  - what: Shadow pipelines run on a TaskTracker the server drains at shutdown, so shutdown waits for at most 16 in-flight shadow evaluations; LiteLLM's asyncio tasks are dropped when its event loop closes.
+    why: rules.yaml async-hygiene forbids detached tasks; a drained pipeline also writes its attempt row instead of losing a shadow call that already billed.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/shadow_eval_logger.py#L1019-L1033
+kept_bugs: []

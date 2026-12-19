@@ -1,0 +1,85 @@
+task: B059
+deviations:
+  - what: >-
+      Four of the six read paths are mounted by this task but never reach a handler in betterlite:
+      /end_user/info, /end_user/list, /customer/daily/activity and /end_user/daily/activity answer the
+      router's 404 because the auth route table admits only /customer/info and /customer/list as GET
+      management reads. LiteLLM serves all six to an authenticated caller.
+    why: >-
+      The admission table belongs to the auth route policy work (B052) and its route table file is
+      outside this task's scope, so the oracle cases carry these four paths through the b059 helper
+      instead of HTTP; the two admitted paths are compared end to end.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L522-L536
+  - what: >-
+      A read of the customer daily activity table that fails ends in betterlite's standard 500 envelope
+      {"error": {"message": "Internal server error", "type": "internal_server_error", "param": null,
+      "code": "500"}}. LiteLLM wraps the exception and answers 500 with
+      {"detail": {"error": "Failed to fetch analytics: <exception text>"}}.
+    why: >-
+      The LiteLLM body would put the database driver's exception text into the client's response.
+      betterlite logs the failure and returns its shared 500 body instead; the 401 refusal, the 500 for
+      a missing database and the 400 for an unparsable date range keep LiteLLM's detail shape.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L966-L970
+  - what: >-
+      Info and list failures that LiteLLM raises as an HTTPException keep their status, type, param and
+      code, but betterlite's error message carries the diagnostic text alone. LiteLLM passes the detail
+      dict through handle_exception_on_proxy, whose message is Python's dict repr.
+    why: >-
+      Python dict repr is not part of the declared contract, as docs/compatibility.md says; the oracle
+      ignores /error/message on the non-admin list refusal for the same reason.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L8205-L8245
+  - what: >-
+      A page or page_size value outside the signed 64-bit range answers 422 int_parsing, where LiteLLM
+      takes an arbitrary-precision integer for both and hands it to get_daily_activity.
+    why: >-
+      page and page_size are i64, the width this route's pagination contract uses, so a value past that
+      range cannot reach the daily activity query without changing type.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L907-L908
+  - what: >-
+      JSON Schema validation in betterlite-core and betterlite-mcp builds jsonschema without its
+      arbitrary-precision feature, so an integer bound outside the signed 64-bit range can be rounded
+      to f64 or left unenforced, and an instance number beyond that range is compared as f64 or by its
+      digit text, where LiteLLM's Python jsonschema compares integers of any width exactly.
+    why: >-
+      serde_json 1.0.157 is the first release patched for RUSTSEC-2026-0649 and RUSTSEC-2026-0650,
+      and it moved Number::from_string_unchecked into a hidden trait that no jsonschema release
+      available here imports, so jsonschema 0.60.2's arbitrary-precision feature no longer builds
+      (0.56.0, 0.60.2 and the latest 0.64.1 all call the removed inherent method). The default
+      jsonschema build still compares every number within the 64-bit range exactly, and the
+      advisories are reachable from untrusted request bodies, so this branch takes the security fix.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/json_validation_rule.py#L99-L119
+  - what: >-
+      A GET /customer/list from a virtual key answers 401 auth_error in betterlite before the customer
+      handler runs, whatever the key owner's role in LiteLLM_UserTable is: a proxy_admin or
+      proxy_admin_viewer key gets the admin-only refusal, where LiteLLM answers 200 with the list for
+      both. The route policy stage reads an AuthRoutePolicyRule request extension that no production
+      code inserts (crates/betterlite-server/src/auth/auth_route_policy.rs:55-59), so it evaluates with
+      no user row; the principal it falls back on builds its roles from the key record alone
+      (crates/betterlite-auth/src/identity_store/principal.rs:52), and a database key's record carries
+      no user_role, so the proxy_admin early return
+      (crates/betterlite-server/src/auth/auth_route_policy.rs:99-101) never fires and the viewer branch
+      (crates/betterlite-auth/src/auth_route_policy/admission.rs:52,121) cannot see the role.
+    why: >-
+      The stage's key and user-row wiring belongs to the route-policy work (B052/B742), and every file
+      that would change it is outside B059's scope.paths. The handler itself admits PROXY_ADMIN and
+      PROXY_ADMIN_VIEW_ONLY, which the b059 helper case compares against LiteLLM's list_end_user for
+      proxy_admin, proxy_admin_viewer, internal_user and null; the gateway case compares the master-key
+      list and the internal_user refusal both peers make.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/route_checks.py#L321-L327
+  - what: >-
+      crates/betterlite-server/src/routes/customer_read/http.rs keeps its own copy of four daily
+      activity route helpers that B058's crates/betterlite-server/src/routes/organization_activity.rs
+      already has: activity_repository (172-184) is identical to that file's 132-144;
+      spend_customer_page (200-224) rebuilds the same DailyActivityPageRequest as spend_daily_activity
+      (194-218); pages_failure (226-240) maps the same PagesError variants as 220-234; and
+      customer_metadata (243-254) is organization_metadata (237-249) with the "alias" field name
+      where the organization builder writes "organization_alias".
+    why: >-
+      One shared module both route files call is the better shape, but it needs edits to
+      crates/betterlite-server/src/routes/organization_activity.rs and a module declared by
+      crates/betterlite-server/src/routes.rs, both outside B059's scope.paths
+      (.development/tasks/B059-customer-read.yaml:43-54), and the task text at line 42 says to leave
+      routes.rs as it is. The extraction is blocked for this task, so the second copy stays until a
+      change with that scope makes it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L906-L958
+kept_bugs: []

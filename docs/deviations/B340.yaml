@@ -1,0 +1,6 @@
+task: B340
+deviations:
+  - what: The adaptive feedback session-state cache has a hard cap of 1024 live records and evicts the least recently used record after sweeping expired entries.
+    why: The source only sweeps expired sessions once the map reaches 1024 and stays unbounded while every session is active, so a long-lived process with many callers grows without limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/adaptive_router/adaptive_router.py#L322-L360
+kept_bugs: []

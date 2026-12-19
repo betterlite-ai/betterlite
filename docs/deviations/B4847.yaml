@@ -1,0 +1,89 @@
+task: B4847
+deviations:
+  - what: >-
+      There is no event queue and no producer task. The turn polls the handler stream itself, so a
+      slow consumer pauses the handler.
+    why: >-
+      A Rust stream is pull based, and that pause is the backpressure Python gets from its
+      HARNESS_EVENT_QUEUE_MAX_SIZE (1024) queue; the constant is not used.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L289-L314
+  - what: >-
+      A runtime error's text is "HarnessError: <display>" where LiteLLM writes the Python exception
+      class name before the message.
+    why: >-
+      Rust errors are one typed enum and the class name is not part of any wire format; the text
+      only becomes the result's trailing error paragraph.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L417-L428
+  - what: >-
+      Approval callbacks are async only. LiteLLM also runs a synchronous callback in a worker thread
+      and awaits a returned awaitable.
+    why: >-
+      B4830's ApprovalHandler is an async closure returning a boxed future, so a synchronous
+      callback has no place; a panic in it takes the place of the raised exception.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L334-L350
+  - what: >-
+      The answer of an on_approval callback is applied when the turn next polls its approval tasks,
+      not inside the callback task, and a callback that finishes after the turn ended never answers
+      its approval.
+    why: >-
+      The callback runs in a JoinSet task that returns a bool and the turn applies it at its next
+      select, which keeps every SetOnce write on the turn's own path. A working handler waits for
+      the decision before its next event, so it sees the answer first.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L334-L350
+  - what: >-
+      Dropping a turn stream before Done runs no interrupt and records no result, but the session is
+      not left busy and the handler stream is dropped with it.
+    why: >-
+      Rust runs no code when a stream is dropped, so the handler stays as it was; the TurnPermit the
+      stream holds clears the busy flag on drop, and the approval JoinSet aborts its tasks. The
+      supported clean stop is TurnControl::cancel followed by reading the stream to its Done.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L732-L741
+  - what: >-
+      Token and call deltas never go below zero, and cost is max(delta, 0); Python subtracts
+      unbounded ints and floats and would return a negative token count.
+    why: >-
+      The counters are u64 on main and money is Decimal, so saturating_sub is the only defined
+      subtraction; a working session cannot move a counter backwards.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L479-L487
+  - what: >-
+      OutputInvalid's message is the parse error's display, without LiteLLM's "Final answer did not
+      match <Type>: " prefix.
+    why: >-
+      The task's error shape carries the error text alone with the raw answer beside it, and no wire
+      format reads the prefix.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L536-L541
+  - what: >-
+      TurnControl has no is_cancelled accessor; the turn reads the flag as
+      control.cancelled.load(Ordering::SeqCst) when it settles the stop reason.
+    why: >-
+      The accessor's body is one expression, and rule no-one-line-functions sends it to the call
+      site, the same rule that keeps end_turn and record out of the session. LiteLLM reads its
+      cancelled attribute directly too, so the flag and the cancel contract are unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L266-L276
+  - what: >-
+      The turn entry is an implementation of a public TurnEvents trait for AsyncSession, not a second
+      inherent impl block on the session.
+    why: >-
+      The workspace denies clippy::multiple_inherent_impl and B4846 owns AsyncSession's one inherent
+      impl in session_runtime.rs, a file this task cannot edit; callers bring the trait into scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L732-L741
+  - what: >-
+      The event loop polls the cancel notification, the next handler item and the approval JoinSet
+      through one std::future::poll_fn in that order instead of tokio::select!.
+    why: >-
+      tokio::select!'s expansion uses a remainder operator, which the workspace's denied
+      integer_division_remainder_used rejects; polling the same three waits in the same order keeps
+      the cancel over item over approval precedence and drops the losing waits as select! does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L289-L314
+  - what: >-
+      A turn whose control was cancelled before its first wait ends with a Done result whose stop
+      reason is Cancelled; LiteLLM's producer task is cancelled before it ever runs, so no end marker
+      reaches the queue and the drain waits on it forever when the turn has no timeout.
+    why: >-
+      LiteLLM's _start_producer cancels the producer when control.cancelled is already set, and a task
+      cancelled before its first step never enters pump_events, so its finally never queues the end
+      marker; _next_item then blocks on queue.get() with no deadline. The Rust turn checks the sticky
+      flag and the stored Notify permit before its first wait, so it returns Step::Cancelled at once,
+      which limits_a_cancel_before_the_turn_starts_ends_cancelled pins.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/harness/runtime.py#L390-L394
+kept_bugs: []

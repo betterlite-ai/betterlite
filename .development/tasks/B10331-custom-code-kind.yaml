@@ -1,0 +1,145 @@
+id: B10331
+title: Custom code guardrails run as held guardrails and the test route gets the same Python host
+description: >-
+  After B10308 the custom_code kind is the last of B10300's vendor groups still answering NotBuilt in
+  crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs, so a config naming it stops startup, and
+  B6670's /guardrails/test_custom_code route has no SandboxHost to mount with. B10330 wrote the host
+  (`PythonModuleHost<T>` in betterlite-guardrails custom_code_execution/python_host). This task gives it its two
+  production collaborators, one instance per process, and hands that instance to both users. A path without a crate
+  is relative to crates/betterlite-server-guardrails/src/.
+
+
+  HTTP for the primitives. No production `OutboundHttp` (betterlite-guardrails primitives/http/transport.rs) exists.
+  Write `UserUrlTransport` in crates/betterlite-guardrails/src/primitives/http/user_url_transport.rs, declared from
+  primitives/http.rs, over betterlite-http's `UserUrlFetcher<SystemResolver>` and the shared `ProxiedClient`, built
+  the way server/chat_setup.rs's chat_fetcher builds its fetcher from `config.sections.user_url_policy`:
+  user_url_validation answers the policy flag, validate_url runs the validator and returns the pinned URL with its Host
+  header, safe_get goes through `UserUrlFetcher::fetch` and reads the body, and send issues the request on the client
+  with the request's own timeouts and redirect switch. Map failures to TransportFailure with the texts LiteLLM puts in
+  the result's error field (primitives.py L545-L595).
+
+
+  The interpreter. B10330's `InterpreterSource` gets its production impl over B165's PythonHooks: add `pub async fn
+  host(&self) -> Result<PythonHost, HooksError>` to PythonHooks (crates/betterlite-server-management/src/python_hooks.rs),
+  which starts the shared runtime the same way load_hook does and clones its host, and write `HooksInterpreter {
+  hooks: Arc<PythonHooks>, runtime: tokio::runtime::Handle }` in python_hooks/interpreter.rs whose interpreter() calls
+  `runtime.block_on(hooks.host())`. The sandbox worker that calls it is a plain thread or a spawn_blocking thread, so
+  block_on is allowed there. A proxy with no custom code guardrail and no test call still never starts Python.
+
+
+  One host, two users. Add `pub custom_code: CustomCodeHosts` to ClassPorts (guardrail_dispatch/ports.rs) with
+  `module: Arc<dyn ModuleHost>` and `sandbox: Arc<dyn SandboxHost>`, both clones of one
+  `Arc<PythonModuleHost<UserUrlTransport>>` that the crates/betterlite lifespan file building ClassPorts
+  (lifespan/guardrail_classes.rs) makes from `ports.client`, the config and the `Arc<PythonHooks>` LifespanInputs
+  carries. test_ports.rs gets a recording fake for each. GuardrailClasses (classes.rs) gets `pub const fn
+  custom_code(&self) -> &CustomCodeHosts`, so B8668 mounts the test route over the same host. The SandboxHost and
+  SandboxModule impls for B10330's host and module go in guardrails/custom_code_test/python_sandbox.rs, declared from
+  guardrails/custom_code_test.rs: load forwards to ModuleHost::load, and call to the module's `call_text`.
+
+
+  The kind. Take CustomCode out of the NotBuilt list in vendors.rs and give it an arm calling
+  `code_kind::build(self, params, base)` in a new guardrail_dispatch/code_kind.rs (`mod code_kind;` in
+  guardrail_dispatch.rs), with `#[error(transparent)] CodeKind(#[from] code_kind::error::CodeKindError)` added to
+  DispatchError in error.rs. Read guardrail_name, custom_code and timeout from the held LitellmParams as the LiteLLM
+  initializer does (custom_code/__init__.py L30-L56) and call betterlite-guardrails'
+  `custom_code::initialize_guardrail(params, ports.custom_code.module.clone(), clock, &mut collected)`, adding the
+  CallbackRegistry impl for `Collected<CustomCodeGuardrail>` to B10304's collected.rs. Its VendorHook carries the class
+  name CustomCodeGuardrail and overrides `{ apply_guardrail: true, .. }`; apply_guardrail converts the hook's inputs
+  and request data to the guardrail's CustomCodeInputs and back and calls `CustomCodeGuardrail::apply_guardrail`. A
+  compile error stops startup with the guardrail's own error text, as LiteLLM's constructor raises it.
+
+
+  Tests break where B10300 and B10304 relied on custom_code being unbuilt. Move classes_startup_failures in
+  guardrail_dispatch/tests.rs to mcp_security, a kind B3815 leaves NotBuilt, and drop the "custom_code still answers
+  NotBuilt" assertion from router_kinds/tests.rs. New tests in code_kind/tests.rs, named `code_kind_`, use the fake
+  hosts: a held custom_code guardrail blocks, modifies and allows through apply_guardrail, a missing custom_code or
+  guardrail_name stops the build with LiteLLM's message, and GuardrailClasses hands the test route the same sandbox
+  Arc the kind uses. The transport gets tests in user_url_transport's tests.rs (`transport_` prefix) over a local
+  axum server: validation refuses a private address with the policy on and lets it through with the policy off,
+  redirects are not followed while validating, and a timeout maps to TimedOut. B9465 and B8668 hold the booted-proxy
+  cases.
+
+
+  The oracle's booted gateway. B10330's deviation row asks the user's Python for RestrictedPython, and the betterlite
+  gateway the oracle boots embeds a Python that has none, so every booted-proxy custom code case would fail on import.
+  The oracle venv already installs RestrictedPython 8.5 for LiteLLM (tools/oracle/litellm/uv.lock). In a new
+  tools/oracle/src/gateway/restricted_python.rs (`mod restricted_python;` in gateway.rs) write `restricted_python_dir(root:
+  &Path) -> Result<PathBuf, OracleError>`: find the one `tools/oracle/litellm/.venv/lib/python*/site-packages/RestrictedPython`
+  folder, and make `target/oracle-restricted-python/` hold nothing but a `RestrictedPython` symlink to it: leave a
+  correct link alone, otherwise create the link under a temporary name and rename it over the old one, so parallel
+  oracle runs never race. A missing folder is an OracleError::Filesystem naming the path. In gateway.rs's `spec`, only on the
+  betterlite branch (not self-check, not the LiteLLM side), put that directory on PYTHONPATH: after a PYTHONPATH the
+  case env already set (release_fixture sets one), joined with std::env::join_paths, or alone when there is none.
+  Never put site-packages itself on the path, since the gateway would then import LiteLLM's whole venv. Tests in
+  gateway/restricted_python/tests.rs (`restricted_python_` prefix) over a temporary root: the directory holds exactly
+  the one link to the venv folder, a second call replaces a stale link, a missing venv folder names the path, and spec
+  keeps a case's PYTHONPATH first and leaves the LiteLLM side's env alone.
+scope:
+  paths:
+    - crates/betterlite-guardrails/src/primitives/http.rs
+    - crates/betterlite-guardrails/src/primitives/http/user_url_transport.rs
+    - crates/betterlite-guardrails/src/primitives/http/user_url_transport/**
+    - crates/betterlite-server-management/src/python_hooks.rs
+    - crates/betterlite-server-management/src/python_hooks/interpreter.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/code_kind.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/code_kind/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/collected.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/error.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests/test_ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/classes.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/router_kinds/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrails/custom_code_test.rs
+    - crates/betterlite-server-guardrails/src/guardrails/custom_code_test/python_sandbox.rs
+    - crates/betterlite/src/lifespan/guardrail_classes.rs
+    - tools/oracle/src/gateway.rs
+    - tools/oracle/src/gateway/restricted_python.rs
+    - tools/oracle/src/gateway/restricted_python/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/custom_code/__init__.py#L30-L56
+    why: The initializer's required fields, the timeout, mode and default_on it passes, and the callback registration.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/custom_code/custom_code_guardrail.py#L141-L190
+    why: The constructor compiles at once and lists the six event hooks the class supports.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/custom_code/primitives.py#L545-L595
+    why: How the HTTP primitives validate a user URL, pin the destination and word a refused or failed request.
+dod:
+  - text: A config naming custom_code builds a held guardrail whose apply_guardrail runs the code through the shared host, and a missing field stops startup with LiteLLM's message.
+    proof: [code-kind-tests, dispatch-tests]
+  - text: GuardrailClasses exposes the one host as ModuleHost and SandboxHost, and the SandboxHost impl forwards to B10330's module.
+    proof: [code-kind-tests]
+  - text: The HTTP primitives reach the network through UserUrlTransport with LiteLLM's validation rules and failure texts.
+    proof: [transport-tests]
+  - text: The betterlite gateway the oracle boots imports RestrictedPython from the oracle venv through a PYTHONPATH entry that holds only that package.
+    proof: [oracle-python-path-tests]
+checks:
+  optional: []
+  commands:
+    - id: code-kind-tests
+      why: the custom_code arm, its hook, the shared hosts or the sandbox adapter is missing or wrong
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::code_kind::/)'
+    - id: dispatch-tests
+      why: the NotBuilt test or the router kind tests still expect custom_code to be unbuilt
+      run: grep -q 'mcp_security' crates/betterlite-server-guardrails/src/guardrail_dispatch/tests.rs && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::tests::/) | test(/^guardrail_dispatch::router_kinds::/)'
+    - id: transport-tests
+      why: the production OutboundHttp is missing or skips the user URL policy
+      run: cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^primitives::http::user_url_transport::/)'
+    - id: oracle-python-path-tests
+      why: the booted gateway cannot import RestrictedPython, or gets the whole oracle venv on its path
+      run: cargo nextest run --locked -p betterlite-oracle --no-tests=fail -E 'test(/^gateway::restricted_python::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The Python host, its policy and guards: B10330. Mounting the test route: B8668. The booted-proxy custom code cases: B9465 and B8668."
+  - "update_custom_code (custom_code_guardrail.py L479): only the guardrail update routes call it, and a held guardrail is rebuilt from its new params there."
+pitfalls:
+  - "Build the PythonModuleHost once in the lifespan; a second instance would load RestrictedPython and compile the policy class twice and split the compile cache the test route shares."
+  - "HooksInterpreter must never be called from an async context; block_on panics on a runtime thread, so keep every load inside B3802's worker helpers."
+  - "With user_url_validation off the fetch follows up to 20 redirects on the client, and with it on the client follows none while UserUrlFetcher validates each hop itself, up to 10; keep the two paths apart."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,23 @@
+kind: helper
+name: search-tool-routing-replace-copies-four-fields
+call:
+  b3273:
+    operation: replace
+    search_tools:
+      - search_tool_id: tool-web
+        search_tool_name: web
+        litellm_params:
+          search_provider: perplexity
+          api_key: tool-key
+          api_base: https://tool.example.test
+          timeout: 12
+        search_tool_info:
+          description: web tool
+        extra_field: dropped by the four-field copy
+      - search_tool_id: null
+        search_tool_name: news
+        litellm_params:
+          search_provider: tavily
+        search_tool_info: null
+env: {}
+compare: {ignore: []}

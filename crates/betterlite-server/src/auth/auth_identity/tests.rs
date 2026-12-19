@@ -1,8 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -66,12 +64,7 @@ fn protected_server_with_chat(master_key: &str, chat: Router) -> Router {
     }
     .load(&format!("general_settings:\n  master_key: {master_key}\n"))
     .unwrap();
-    routes::router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        chat,
-        Router::new(),
-    )
+    routes::router(state_for(&config), chat, Router::new())
 }
 
 async fn echo_principal_subject(Extension(context): Extension<AuthContext>) -> String {
@@ -97,7 +90,13 @@ async fn default_stages_keep_master_key_behavior() {
         .oneshot(request_with_key(None))
         .await
         .unwrap();
-    assert_eq!(missing.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+    let missing_body = to_bytes(missing.into_body(), usize::MAX).await.unwrap();
+    let missing_text = String::from_utf8(missing_body.to_vec()).unwrap();
+    assert!(
+        missing_text.contains("Authentication Error, No api key passed in."),
+        "{missing_text}"
+    );
 
     let wrong = protected_server("secret-master-key")
         .oneshot(request_with_key(Some("wrong-key")))

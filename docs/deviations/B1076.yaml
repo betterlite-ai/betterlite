@@ -1,0 +1,12 @@
+task: B1076
+deviations:
+  - what: >-
+      Raw provider file ids stay usable on the retrieve and content routes by default; enabling
+      require_managed_files makes a raw id answer 400 with the LiteLLM managed-file detail, and a managed id
+      without the ownership checker answer 500 with the unavailable-validation detail.
+    why: >-
+      The enterprise ownership hook that implements managed file ids is absent, and this route task does not
+      recreate it. The MIT fallback these two errors come from is what a proxy without the hook runs.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/vector_store_files_endpoints/endpoints.py#L710-L718
+kept_bugs: []

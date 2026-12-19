@@ -9,10 +9,11 @@ use betterlite_core::api::chat_response_stream_tools::state::StreamSetup;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_event_records::records::KnownResponseEvent;
 use betterlite_openai::chat::execution::ChatError;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use indexmap::IndexMap;
 
 use super::assembly::AssemblyContext;
-use super::call::{ChatResponseStreamCall, ChatRunMode, ChatRunSpec, ChatRunStep};
+use super::call::{ChatResponseStreamCall, ChatRunSpec, ChatRunStep};
 use super::source::PayloadSource;
 use crate::sdk_http::error::SdkHttpError;
 use crate::sdk_http::native;
@@ -61,8 +62,8 @@ pub(super) async fn run(
     let mut steps = Vec::with_capacity(spec.steps.len());
     for step in &spec.steps {
         steps.push(match spec.mode {
-            ChatRunMode::Sync => step_sync(&mut stream, *step)?,
-            ChatRunMode::Async => step_async(&mut stream, *step).await?,
+            EntryPoint::Sync => step_sync(&mut stream, *step)?,
+            EntryPoint::Async => step_async(&mut stream, *step).await?,
         });
     }
     Ok(ChatResponseStreamRunOutcome {

@@ -1,0 +1,58 @@
+kind: helper
+name: executed-batch-input-batch-row-post-only
+call:
+  executed_batch_input:
+    call:
+      op: decode
+      raw: '{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"hosted_vllm/llama","messages":[]}}'
+    env: {}
+    probes: []
+    router_credentials: []
+calls:
+  - executed_batch_input:
+      call: {op: decode, raw: '{"custom_id":"a","method":"GET","url":"/v1/chat/completions","body":{}}'}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: decode, raw: '{"custom_id":"a","method":"post","url":"/v1/chat/completions","body":{}}'}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: decode, raw: '{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{},"stream":false}'}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: decode, raw: '{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":[]}'}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: decode, raw: '{"custom_id":"a","method":"POST","body":{}}'}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: decode, raw: '{"custom_id":5,"method":"POST","url":"/v1/chat/completions","body":{}}'}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: decode, raw: '{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{}} {}'}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: decode, raw: ''}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: decode, raw: '[1, 2]'}
+      env: {}
+      probes: []
+      router_credentials: []
+env: {}
+compare: {ignore: []}

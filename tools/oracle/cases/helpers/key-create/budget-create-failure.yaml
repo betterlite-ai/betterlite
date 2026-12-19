@@ -1,0 +1,21 @@
+kind: helper
+name: key-create-budget-create-failure
+call:
+  key_create:
+    calls:
+      - body: {key: sk-oracle-custom-key-123456, soft_budget: 10.0}
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults: null
+        organization: null
+        memberships: []
+        fail: budget
+      - body: {key: sk-oracle-custom-key-123456}
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults: null
+        organization: null
+        memberships: []
+        fail: budget
+env: {}
+compare: {ignore: []}

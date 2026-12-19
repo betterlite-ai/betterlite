@@ -1,0 +1,13 @@
+kind: helper
+name: user-fields-membership-error-classes
+call:
+  user_fields:
+    calls:
+      - {function: team_add, user_id: user-1, caller: caller-1, team_id: team-1, failure: success}
+      - {function: team_add, user_id: user-1, caller: caller-1, team_id: team-1, failure: http_known}
+      - {function: team_add, user_id: user-1, caller: caller-1, team_id: team-1, failure: http_other}
+      - {function: team_add, user_id: user-1, caller: caller-1, team_id: team-1, failure: proxy_duplicate}
+      - {function: team_add, user_id: user-1, caller: caller-1, team_id: team-1, failure: other_substring}
+      - {function: team_add, user_id: user-1, caller: caller-1, team_id: team-1, failure: unexpected}
+env: {}
+compare: {ignore: []}

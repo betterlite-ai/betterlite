@@ -7,16 +7,21 @@ description: >-
   Snapshot. `ChunkLog` implements B8604's `StreamSnapshot`. It is an `Arc` around a `std::sync::Mutex<CollectedStream>`; a poisoned lock is recovered from the PoisonError, never unwrapped. The relay records each chunk JSON object it hands to the generator, the request's `messages` when they are a list, and the model the call sent upstream, which is what LiteLLM's CustomStreamWrapper keeps in chunks, messages and model. collected() returns a copy.
 
 
-  Cleanup ports. `ChatRequestLogging` implements B8605's `RequestLogging` for one request: it holds the request's logging object that B012 creates in the chat route (B247's type in crates/betterlite-logging/src/logging_state.rs), so the request_data argument only supplies litellm_call_id for log lines. call_details and edit_call_details read and edit its model_call_details; deferred_logging_armed asks B6370's parked stream logging whether both deferred fields are set; fire_deferred_logging is B6370's serve_log::fire; baseline_cache_active is whether the object holds B342's baseline cache context, and invalidate_baseline calls B342's invalidate_baseline_cache (crates/betterlite-server/src/routing/routing_baselines.rs) with the reason and the completed flag; assemble_partial is B2227's stream_chunk_builder (betterlite-streaming streamed_response_assembly.rs) given the chunks, the messages and the logging object; dispatch_success is B250's dispatch_success_handlers (betterlite-logging logging_success.rs) with cache_hit false, no start or end time and async handlers preferred. A request without a logging object answers None, false or Ok(()) as B8605's port docs say. `ProxySlotRelease` implements `SlotRelease<Key>` by calling B2400's _arelease_max_parallel_requests_on_disconnect through the port B8399 exposes on `state.shared.proxy_logging`. For each streamed chat request the route builds B8605's `DisconnectCleanup` with these two, a clone of `state.shared.http.tracker` (the ProxiedClient's TaskTracker, which the server drains on shutdown) and `config.sections.streaming_logging.disable`, then calls B8632's `stream_generator(state, cleanup)`.
+  Cleanup ports. `ChatRequestLogging` implements B8605's `RequestLogging` for one request: it holds the request's logging object that B012 creates in the chat route (B247's type in crates/betterlite-logging/src/logging_state.rs), so the request_data argument only supplies litellm_call_id for log lines. call_details and edit_call_details read and edit its model_call_details; deferred_logging_armed asks B10334's RequestParking whether both parked fields are set; fire_deferred_logging is B6370's serve_log::fire over that RequestParking; baseline_cache_active answers false and invalidate_baseline does nothing, because only B342's auto-router baseline cache puts a baseline cache context on the logging object and B342 is not built yet; B342 later puts its context check and its invalidate_baseline_cache (crates/betterlite-server/src/routing/routing_baselines.rs, with the reason and the completed flag) in their place and depends on this task; assemble_partial is B2227's stream_chunk_builder (betterlite-streaming streamed_response_assembly.rs) given the chunks, the messages and the logging object; dispatch_success is B250's dispatch_success_handlers (betterlite-logging logging_success.rs) with cache_hit false, no start or end time and async handlers preferred. A request without a logging object answers None, false or Ok(()) as B8605's port docs say. `ProxySlotRelease` implements `SlotRelease<Key>` by calling B2400's `release_parallel_slot` over B10317's `state.shared.proxy_logging.parallel_limiter()` port with the request's litellm_call_id, the argument B10317 adds so the release finds this request's stash. For each streamed chat request the route builds B8605's `DisconnectCleanup` with these two, a clone of `state.shared.http.tracker` (the ProxiedClient's TaskTracker, which the server drains on shutdown) and `config.sections.streaming_logging.disable`, then calls B8632's `stream_generator(state, cleanup)`.
 
 
   Config. `config.sections.streaming_logging.disable` is litellm_settings.disable_streaming_logging (default false), loaded by B5654's streaming_logging section; this task only reads it.
 
 
-  Route edits. In routes/chat.rs, right after the request data is built (B1103's preparation, the step that matches add_litellm_data_to_request), call B8605's `drop_fallback_errors_flag(&config.sections.fallback_errors, &mut data)` for every chat request, streamed or not, before routing. In routes/chat/streaming.rs, replace the byte relay for real and mock streams: parse the upstream SSE with the existing SseParser, turn each event into `StreamItem::Chunk` (kind ModelStream, body the chunk JSON, hidden the deployment's `model_id` plus the response's additional headers), keep a `[DONE]` event out of the items (the generator writes its own), record each chunk in the ChunkLog, and give the generator a `StreamSource { items, hidden, snapshot: Some(chunk_log) }` with the request data, the caller key and the request parts; the body is the generator's stream. Upstream errors before the first byte keep their current non-streaming error response. Headers stay as stream_headers builds them. Update the existing tests under routes/chat/ whose expected bodies change.
+  Route edits. In routes/chat.rs, right after the request data is built (B1103's preparation, the step that matches add_litellm_data_to_request), call B8605's `drop_fallback_errors_flag(&config.sections.fallback_errors, &mut data)` for every chat request, streamed or not, before routing. In routes/chat/streaming.rs, replace the byte relay for real and mock streams: parse the upstream SSE with the existing SseParser, turn each event into `StreamItem::Chunk` (kind ModelStream, body the chunk JSON, hidden the deployment's `model_id` plus the response's additional headers), keep a `[DONE]` event out of the items (the generator writes its own), record each chunk in the ChunkLog, and give the generator a `StreamSource { items, hidden, snapshot: Some(chunk_log) }` with the request data, the caller key and the request parts; the body is the generator's stream. When B10334's has_post_call_guardrails answers true for ProxyLogging's callbacks, call its arm_deferred_stream_dispatch with the ChatWrapper producer before the generator starts, and give the same RequestParking to ChatRequestLogging and to the stream wrapper as its ParkedStreamLogging. Upstream errors before the first byte keep their current non-streaming error response. Headers stay as stream_headers builds them. Update the existing tests under routes/chat/ whose expected bodies change.
+
+
+  End-of-stream logging. CustomStreamWrapper logs a finished chat stream itself (_finalize_completed_stream, streaming_handler.py L2100-L2190), and nothing in betterlite does yet. In a new app/inference/chat_stream/end_of_stream.rs, when the upstream item stream ends without an error and before it yields its end, assemble the complete response with ChatRequestLogging's assemble_partial over ChunkLog's chunks and the request messages; when the builder fails, use a response holding only the summed usage of the chunks, as L2110-L2121 do. Then call B10334's `LoggingState::park_assembled(response, Some(false))` on the request's logging object, and only when it answers false spawn dispatch_success on the server's tracker. Parking happens inside the item stream and B8632's deferred fire runs after the guardrail end-of-stream blocks, so the fire finds the args. A request without a logging object skips both. Tests in chat_stream/end_of_stream/tests.rs, named `end_of_stream_`: an armed request parks the assembled response and dispatches nothing, an unarmed one dispatches once, a builder failure still logs the summed usage, an upstream error neither parks nor dispatches, and a finished stream whose client then drops is billed once.
 
 
   Proof. HTTP oracle cases through the booted proxy in tools/oracle/cases/chat/stream-generator/: restamp-client-model (model_name `oracle-alias` routed to `openai/gpt-4o-mini`, upstream chunks carry `"model": "gpt-4o-mini-2024-07-18"`, every streamed chunk comes back with `"model": "oracle-alias"`), null-fields-dropped (upstream chunks carry `"logprobs": null` and `"system_fingerprint": null` in the delta and choice, and the body matches LiteLLM's) and include-fallback-errors-dropped (the request carries `"include_fallback_errors": true` with no expose setting and the stream matches LiteLLM's). The existing chat stream cases must keep passing, so they are listed in oracle_cases too. The oracle mock upstream has no per-event delay, so the keepalive ping is proven by the Rust test `app::inference::chat_stream::tests::quiet_upstream_gets_ping`: boot the application against a local upstream that sends one chunk, waits 1.5 seconds and finishes, with the deployment's `keepalive_seconds: 1`, and assert one `: ping` frame sits between the two chunks. Other tests: a dropped body runs the cleanup once with client_disconnected true, releases the slot once when billing is off, and ChunkLog returns the chunks in order.
+
+  Stream guardrails. B6260 and B6370 wrote six HTTP cases that stream /v1/chat/completions with `generic_guardrail_api` post_call guardrails (B3771) against the mock: clean-stream-sampled, mid-stream-block, end-of-stream-block and end-of-stream-pending-release in tools/oracle/cases/guardrails/unified-stream-hook/, and two-guardrails-clean and second-guardrail-blocks in tools/oracle/cases/guardrails/proxy-stream-wrapper/. They passed only under --self-check, since the chat relay ran no proxy hooks. Once the chat stream goes through B8632's generator, ProxyStreamHooks.wrap_iterator runs B6370's ProxyStreamWrapper over the chunks, which is LiteLLM's ProxyLogging.async_post_call_streaming_iterator_hook (proxy/utils.py L3905-L4022, the guardrail chain at L3936-L3995) as async_data_generator calls it when needs_iterator_wrap is true (proxy_server.py L9866-L9879). That makes these cases this task's proof of the wrapper on the chat path: a clean stream relayed after sampled checks, a block in the middle and at the end of the stream as an error frame, the chunks held back until the end-of-stream check releases them, and a block by the second of two guardrails. Make them pass as they are.
 scope:
   paths:
   - crates/betterlite-server/src/app/inference/chat_stream.rs
@@ -24,6 +29,11 @@ scope:
   - crates/betterlite-server/src/routes/chat.rs
   - crates/betterlite-server/src/routes/chat/**
   - tools/oracle/cases/chat/stream-generator/**
+  - tools/oracle/cases/guardrails/unified-stream-hook/clean-stream-sampled.yaml
+  - tools/oracle/cases/guardrails/unified-stream-hook/mid-stream-block.yaml
+  - tools/oracle/cases/guardrails/unified-stream-hook/end-of-stream-block.yaml
+  - tools/oracle/cases/guardrails/unified-stream-hook/end-of-stream-pending-release.yaml
+  - tools/oracle/cases/guardrails/proxy-stream-wrapper/**
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11931-L12016
@@ -36,6 +46,8 @@ references:
   why: The include_fallback_errors drop right after add_litellm_data_to_request.
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L337
   why: disable_streaming_logging and its default.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3905-L4022
+  why: async_post_call_streaming_iterator_hook, the guardrail wrapper the stream guardrail cases exercise through B6370.
 dod:
 - text: A streamed chat answer goes through the SSE data generator, with the chunk model restamped to the client model and null fields dropped as LiteLLM does.
   proof: [chat-stream-tests, stream-cases, oracle]
@@ -47,12 +59,19 @@ dod:
   proof: [chat-stream-tests]
 - text: A body dropped mid-stream runs B8605's cleanup once on the server's tracker with ChunkLog's chunks, and the slot is released once.
   proof: [chat-stream-tests]
+- text: A chat stream that ends cleanly parks its assembled response through park_assembled when deferred logging is armed and dispatches success logging otherwise, as CustomStreamWrapper does.
+  proof: [end-of-stream-tests]
+- text: Streamed chat requests with generic_guardrail_api post_call guardrails match LiteLLM through the booted proxy in B6260's and B6370's six cases (a clean sampled stream, mid-stream and end-of-stream blocks, the held chunks released at the end, and a block by the second of two guardrails), because the chat stream runs B6370's wrapper.
+  proof: [oracle]
 checks:
   optional: []
   commands:
   - id: chat-stream-tests
     why: the chat stream bypasses the generator, a cleanup port is wrong, the ping never comes or an existing chat test breaks
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::chat_stream::/) | test(/^routes::chat::/)'
+  - id: end-of-stream-tests
+    why: nothing calls park_assembled, so a finished chat stream is never logged or never parked
+    run: grep -rq 'park_assembled' crates/betterlite-server/src/app/inference/chat_stream.rs crates/betterlite-server/src/app/inference/chat_stream && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::chat_stream::end_of_stream::/)'
   - id: stream-cases
     why: without new case files the oracle compares nothing new for the chat stream
     run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/chat/stream-generator)"
@@ -64,6 +83,12 @@ oracle_cases:
 - tools/oracle/cases/chat/openai-stream-usage.yaml
 - tools/oracle/cases/chat/openai-stream-tools.yaml
 - tools/oracle/cases/chat/stream-upstream-500.yaml
+- tools/oracle/cases/guardrails/unified-stream-hook/clean-stream-sampled.yaml
+- tools/oracle/cases/guardrails/unified-stream-hook/mid-stream-block.yaml
+- tools/oracle/cases/guardrails/unified-stream-hook/end-of-stream-block.yaml
+- tools/oracle/cases/guardrails/unified-stream-hook/end-of-stream-pending-release.yaml
+- tools/oracle/cases/guardrails/proxy-stream-wrapper/two-guardrails-clean.yaml
+- tools/oracle/cases/guardrails/proxy-stream-wrapper/second-guardrail-blocks.yaml
 deviations:
 - what: The keepalive heartbeat on /chat/completions has no oracle case, only a Rust test against a local upstream.
   why: The oracle's mock upstream sends all events at once and has no per-event delay.
@@ -72,11 +97,13 @@ out_of_scope:
 - "The chat call itself (ChatExecutor, B014's dispatch and B016's route pipeline): this task does not move the call to RouterCompletion."
 - "The streaming_logging section and its readers inside CustomStreamWrapper (streaming_handler.py L1692, L1798): B5654."
 pitfalls:
+- 'The end-of-stream dispatch must go through dispatch_success_handlers (B250): it sets has_dispatched_final_stream_success (logging_success/assembled.rs), the flag the B8605 disconnect billing reads, so any other path bills a finished stream twice when its client drops.'
 - 'The upstream [DONE] event must not reach the generator as a text item, or the client gets two DONE frames.'
 - 'The include_fallback_errors drop runs for non-streamed chat too, since LiteLLM does it in the shared pre-call step.'
 - 'The mock stream path (mock_response) goes through the generator as well; LiteLLM streams mock responses through the same generator.'
 - 'ChunkLog must not borrow the item stream; the cleanup reads it after the stream is dropped.'
 - 'Merge B8994 logging_caching_headers into the chat success, initial streaming and failure headers at the timing LiteLLM does; call that utility and do not copy it.'
+- 'The oracle compares every request the mock receives, and generic_guardrail_api sends the inbound headers and the user_api_key metadata it reads from the request data (generic_guardrail_api.py L107-L150, L261-L305), so hand the wrapper the request data B1103 built, never a fresh map.'
 review_level: security
 budget:
   max_changed_lines: 1500

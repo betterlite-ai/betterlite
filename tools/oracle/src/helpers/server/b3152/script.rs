@@ -6,7 +6,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_server::roi_github::transport::Transport;
+use betterlite_server_spend::roi_github::transport::Transport;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::task::yield_now;

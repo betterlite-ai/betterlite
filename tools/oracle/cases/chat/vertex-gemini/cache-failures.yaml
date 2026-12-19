@@ -1,0 +1,810 @@
+kind: http_scenario
+name: chat-vertex-gemini-cache-failures
+config: |-
+  model_list:
+    - model_name: gemini-403
+      litellm_params:
+        model: vertex_ai/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+        vertex_credentials: '{"type": "service_account", "project_id": "oracle-project", "private_key_id": "oracle-key-id", "private_key": "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDAPlal9kzPrjXD\nX39vm6fF9+CAoqqAjScmU3VVk8GAipNUKxXhd2sQpl7NwlKdIYxsyklYXT7tInxM\nK3tcoyZ6xOZ9QMmklL91rfrlEpNP55OVIvpBng5xmgpCEQc9c0n76jhv/4vFKgtS\nVqbIGTfk93MXcZTi6RDalwLqJ5RndVsHphoPZX8TJtm/K+myIZixVQ1d/hs+udE8\nwqwyWym7bkw1Vu91tsQbtWvcLqkDAT1dC+Nl0fxOMr/0ZP045+FN2kc2lYyiniKj\n2KT394N2yLx/+MmXGVrdymVVkdL8GUqJ1oeCd04+D4ADcpmaLtXfQEni4sahCRJB\nhkkLCsCtAgMBAAECggEAH5tAK19gB+G9pMZIe+TXWRokrCbSVHn13qcTCpj/09k0\nrr5ksGHYqu9HdURxHl9mfc5mRPkTqvDOscaRAiKFZY2GKD/6HFfOVek0ROw1vF83\nqZSLbjVabOf6rsZWQ+P2sncIL2Blg5V4MLc0CtWb6xuZ2FgMC/XDQm+t2CneDCzQ\nL9yZKhoFTNRfYRePaYka2H2eMXLBCXLLvoKwSl1uYSh7+iWi9c6OX13IonqQVMmr\nHcqGTd68aLKFnb5zQfsPL4m1d3KrAA4MnZJFOdECLYPjvLNl2/g0ofLVi6ZuJC74\nTK+QDJ90jclUHrSVwKVWAyu9xnGPpF/qAhLAVze02wKBgQD7/ax6Tke0foWsmegn\nKN5q1WTnHxId343BS1WsTHXyljgAK2yHXLdwH+iJ3+eaeJNHcHwXk9yJuXFjXq1z\nDPJuQVQJ79iOU7B7LYrD0rrf/lE9EdUpPhm9r4hIvnk6evIw9K0tgdmm6gi0xwE9\nDD+7z1YqUF/oq56exZV5twP99wKBgQDDTVJBsgRdERRW6jN6F66JjRATxIAiw4O8\nkLJACMvPqBqiYUlzxcns4AKoTNT5ZxR7eIXk8KB3dhBvr0zIQ4MoCw7KYLEccwZt\nRfcTmouwZyIIzI725aylF79QbtEuUIn+VdG06oEDB02qW1EbC5HhHIxgEuOo0KrJ\nGKY5astdewKBgQCjt41erQszPlx05k2JW6kdueTjsDEiDYNYySwxVD/xSx25Jn1N\neLSJeYGoSjt8BciSSoek/eDz7fK4P+Pq8sdzUKhcCGMnHUJ01QLp9TiKnP2E8tgO\nApXQwoGF2ZKDpytBGUaGYW3aXwUnBoBMfG/QAoYV2cBmN1JID1DtEjXawwKBgQCX\n7wcW5I5QeIECPKBfUx0NFRh0yGGGqeNKRqbk+fLUUUqnGFg0IKK+DGcE1wC4JWDh\nzRkcybWMOeT/fbiV8y+Nb0zKU/50y2csi0lzjr8tNI5dmgV+PZ7ZsGe9Avjotu8j\nVVAXFnfXC094QCIQkCekoLjz5L4HDo5Oc0adVF9xEQKBgBCfRL90hRwwO39OO3H9\nFbOAICm0i58R5B84kvuHO3GPRMXH2jJLbZKOutIKi/ujSKN62pGaEOocLXl0gyl0\nTTklJP+NswyLej5ku0ZdLeRpLQ6BrT0rgMJYhE4Pak9N8KPr9mSqENWc6jMMr11C\njt9qIV2fBaVbYdTslNxPSHdj\n-----END PRIVATE KEY-----\n", "client_email": "oracle@oracle-project.iam.gserviceaccount.com", "client_id": "1", "token_uri": "{{upstream}}/token", "universe_domain": "oracle.example"}'
+    - model_name: gemini-absent
+      litellm_params:
+        model: vertex_ai/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+        vertex_credentials: '{"type": "service_account", "project_id": "oracle-project", "private_key_id": "oracle-key-id", "private_key": "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDAPlal9kzPrjXD\nX39vm6fF9+CAoqqAjScmU3VVk8GAipNUKxXhd2sQpl7NwlKdIYxsyklYXT7tInxM\nK3tcoyZ6xOZ9QMmklL91rfrlEpNP55OVIvpBng5xmgpCEQc9c0n76jhv/4vFKgtS\nVqbIGTfk93MXcZTi6RDalwLqJ5RndVsHphoPZX8TJtm/K+myIZixVQ1d/hs+udE8\nwqwyWym7bkw1Vu91tsQbtWvcLqkDAT1dC+Nl0fxOMr/0ZP045+FN2kc2lYyiniKj\n2KT394N2yLx/+MmXGVrdymVVkdL8GUqJ1oeCd04+D4ADcpmaLtXfQEni4sahCRJB\nhkkLCsCtAgMBAAECggEAH5tAK19gB+G9pMZIe+TXWRokrCbSVHn13qcTCpj/09k0\nrr5ksGHYqu9HdURxHl9mfc5mRPkTqvDOscaRAiKFZY2GKD/6HFfOVek0ROw1vF83\nqZSLbjVabOf6rsZWQ+P2sncIL2Blg5V4MLc0CtWb6xuZ2FgMC/XDQm+t2CneDCzQ\nL9yZKhoFTNRfYRePaYka2H2eMXLBCXLLvoKwSl1uYSh7+iWi9c6OX13IonqQVMmr\nHcqGTd68aLKFnb5zQfsPL4m1d3KrAA4MnZJFOdECLYPjvLNl2/g0ofLVi6ZuJC74\nTK+QDJ90jclUHrSVwKVWAyu9xnGPpF/qAhLAVze02wKBgQD7/ax6Tke0foWsmegn\nKN5q1WTnHxId343BS1WsTHXyljgAK2yHXLdwH+iJ3+eaeJNHcHwXk9yJuXFjXq1z\nDPJuQVQJ79iOU7B7LYrD0rrf/lE9EdUpPhm9r4hIvnk6evIw9K0tgdmm6gi0xwE9\nDD+7z1YqUF/oq56exZV5twP99wKBgQDDTVJBsgRdERRW6jN6F66JjRATxIAiw4O8\nkLJACMvPqBqiYUlzxcns4AKoTNT5ZxR7eIXk8KB3dhBvr0zIQ4MoCw7KYLEccwZt\nRfcTmouwZyIIzI725aylF79QbtEuUIn+VdG06oEDB02qW1EbC5HhHIxgEuOo0KrJ\nGKY5astdewKBgQCjt41erQszPlx05k2JW6kdueTjsDEiDYNYySwxVD/xSx25Jn1N\neLSJeYGoSjt8BciSSoek/eDz7fK4P+Pq8sdzUKhcCGMnHUJ01QLp9TiKnP2E8tgO\nApXQwoGF2ZKDpytBGUaGYW3aXwUnBoBMfG/QAoYV2cBmN1JID1DtEjXawwKBgQCX\n7wcW5I5QeIECPKBfUx0NFRh0yGGGqeNKRqbk+fLUUUqnGFg0IKK+DGcE1wC4JWDh\nzRkcybWMOeT/fbiV8y+Nb0zKU/50y2csi0lzjr8tNI5dmgV+PZ7ZsGe9Avjotu8j\nVVAXFnfXC094QCIQkCekoLjz5L4HDo5Oc0adVF9xEQKBgBCfRL90hRwwO39OO3H9\nFbOAICm0i58R5B84kvuHO3GPRMXH2jJLbZKOutIKi/ujSKN62pGaEOocLXl0gyl0\nTTklJP+NswyLej5ku0ZdLeRpLQ6BrT0rgMJYhE4Pak9N8KPr9mSqENWc6jMMr11C\njt9qIV2fBaVbYdTslNxPSHdj\n-----END PRIVATE KEY-----\n", "client_email": "oracle@oracle-project.iam.gserviceaccount.com", "client_id": "1", "token_uri": "{{upstream}}/token", "universe_domain": "oracle.example"}'
+    - model_name: gemini-pages
+      litellm_params:
+        model: vertex_ai/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+        vertex_credentials: '{"type": "service_account", "project_id": "oracle-project", "private_key_id": "oracle-key-id", "private_key": "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDAPlal9kzPrjXD\nX39vm6fF9+CAoqqAjScmU3VVk8GAipNUKxXhd2sQpl7NwlKdIYxsyklYXT7tInxM\nK3tcoyZ6xOZ9QMmklL91rfrlEpNP55OVIvpBng5xmgpCEQc9c0n76jhv/4vFKgtS\nVqbIGTfk93MXcZTi6RDalwLqJ5RndVsHphoPZX8TJtm/K+myIZixVQ1d/hs+udE8\nwqwyWym7bkw1Vu91tsQbtWvcLqkDAT1dC+Nl0fxOMr/0ZP045+FN2kc2lYyiniKj\n2KT394N2yLx/+MmXGVrdymVVkdL8GUqJ1oeCd04+D4ADcpmaLtXfQEni4sahCRJB\nhkkLCsCtAgMBAAECggEAH5tAK19gB+G9pMZIe+TXWRokrCbSVHn13qcTCpj/09k0\nrr5ksGHYqu9HdURxHl9mfc5mRPkTqvDOscaRAiKFZY2GKD/6HFfOVek0ROw1vF83\nqZSLbjVabOf6rsZWQ+P2sncIL2Blg5V4MLc0CtWb6xuZ2FgMC/XDQm+t2CneDCzQ\nL9yZKhoFTNRfYRePaYka2H2eMXLBCXLLvoKwSl1uYSh7+iWi9c6OX13IonqQVMmr\nHcqGTd68aLKFnb5zQfsPL4m1d3KrAA4MnZJFOdECLYPjvLNl2/g0ofLVi6ZuJC74\nTK+QDJ90jclUHrSVwKVWAyu9xnGPpF/qAhLAVze02wKBgQD7/ax6Tke0foWsmegn\nKN5q1WTnHxId343BS1WsTHXyljgAK2yHXLdwH+iJ3+eaeJNHcHwXk9yJuXFjXq1z\nDPJuQVQJ79iOU7B7LYrD0rrf/lE9EdUpPhm9r4hIvnk6evIw9K0tgdmm6gi0xwE9\nDD+7z1YqUF/oq56exZV5twP99wKBgQDDTVJBsgRdERRW6jN6F66JjRATxIAiw4O8\nkLJACMvPqBqiYUlzxcns4AKoTNT5ZxR7eIXk8KB3dhBvr0zIQ4MoCw7KYLEccwZt\nRfcTmouwZyIIzI725aylF79QbtEuUIn+VdG06oEDB02qW1EbC5HhHIxgEuOo0KrJ\nGKY5astdewKBgQCjt41erQszPlx05k2JW6kdueTjsDEiDYNYySwxVD/xSx25Jn1N\neLSJeYGoSjt8BciSSoek/eDz7fK4P+Pq8sdzUKhcCGMnHUJ01QLp9TiKnP2E8tgO\nApXQwoGF2ZKDpytBGUaGYW3aXwUnBoBMfG/QAoYV2cBmN1JID1DtEjXawwKBgQCX\n7wcW5I5QeIECPKBfUx0NFRh0yGGGqeNKRqbk+fLUUUqnGFg0IKK+DGcE1wC4JWDh\nzRkcybWMOeT/fbiV8y+Nb0zKU/50y2csi0lzjr8tNI5dmgV+PZ7ZsGe9Avjotu8j\nVVAXFnfXC094QCIQkCekoLjz5L4HDo5Oc0adVF9xEQKBgBCfRL90hRwwO39OO3H9\nFbOAICm0i58R5B84kvuHO3GPRMXH2jJLbZKOutIKi/ujSKN62pGaEOocLXl0gyl0\nTTklJP+NswyLej5ku0ZdLeRpLQ6BrT0rgMJYhE4Pak9N8KPr9mSqENWc6jMMr11C\njt9qIV2fBaVbYdTslNxPSHdj\n-----END PRIVATE KEY-----\n", "client_email": "oracle@oracle-project.iam.gserviceaccount.com", "client_id": "1", "token_uri": "{{upstream}}/token", "universe_domain": "oracle.example"}'
+    - model_name: gemini-failure
+      litellm_params:
+        model: vertex_ai/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+        vertex_credentials: '{"type": "service_account", "project_id": "oracle-project", "private_key_id": "oracle-key-id", "private_key": "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDAPlal9kzPrjXD\nX39vm6fF9+CAoqqAjScmU3VVk8GAipNUKxXhd2sQpl7NwlKdIYxsyklYXT7tInxM\nK3tcoyZ6xOZ9QMmklL91rfrlEpNP55OVIvpBng5xmgpCEQc9c0n76jhv/4vFKgtS\nVqbIGTfk93MXcZTi6RDalwLqJ5RndVsHphoPZX8TJtm/K+myIZixVQ1d/hs+udE8\nwqwyWym7bkw1Vu91tsQbtWvcLqkDAT1dC+Nl0fxOMr/0ZP045+FN2kc2lYyiniKj\n2KT394N2yLx/+MmXGVrdymVVkdL8GUqJ1oeCd04+D4ADcpmaLtXfQEni4sahCRJB\nhkkLCsCtAgMBAAECggEAH5tAK19gB+G9pMZIe+TXWRokrCbSVHn13qcTCpj/09k0\nrr5ksGHYqu9HdURxHl9mfc5mRPkTqvDOscaRAiKFZY2GKD/6HFfOVek0ROw1vF83\nqZSLbjVabOf6rsZWQ+P2sncIL2Blg5V4MLc0CtWb6xuZ2FgMC/XDQm+t2CneDCzQ\nL9yZKhoFTNRfYRePaYka2H2eMXLBCXLLvoKwSl1uYSh7+iWi9c6OX13IonqQVMmr\nHcqGTd68aLKFnb5zQfsPL4m1d3KrAA4MnZJFOdECLYPjvLNl2/g0ofLVi6ZuJC74\nTK+QDJ90jclUHrSVwKVWAyu9xnGPpF/qAhLAVze02wKBgQD7/ax6Tke0foWsmegn\nKN5q1WTnHxId343BS1WsTHXyljgAK2yHXLdwH+iJ3+eaeJNHcHwXk9yJuXFjXq1z\nDPJuQVQJ79iOU7B7LYrD0rrf/lE9EdUpPhm9r4hIvnk6evIw9K0tgdmm6gi0xwE9\nDD+7z1YqUF/oq56exZV5twP99wKBgQDDTVJBsgRdERRW6jN6F66JjRATxIAiw4O8\nkLJACMvPqBqiYUlzxcns4AKoTNT5ZxR7eIXk8KB3dhBvr0zIQ4MoCw7KYLEccwZt\nRfcTmouwZyIIzI725aylF79QbtEuUIn+VdG06oEDB02qW1EbC5HhHIxgEuOo0KrJ\nGKY5astdewKBgQCjt41erQszPlx05k2JW6kdueTjsDEiDYNYySwxVD/xSx25Jn1N\neLSJeYGoSjt8BciSSoek/eDz7fK4P+Pq8sdzUKhcCGMnHUJ01QLp9TiKnP2E8tgO\nApXQwoGF2ZKDpytBGUaGYW3aXwUnBoBMfG/QAoYV2cBmN1JID1DtEjXawwKBgQCX\n7wcW5I5QeIECPKBfUx0NFRh0yGGGqeNKRqbk+fLUUUqnGFg0IKK+DGcE1wC4JWDh\nzRkcybWMOeT/fbiV8y+Nb0zKU/50y2csi0lzjr8tNI5dmgV+PZ7ZsGe9Avjotu8j\nVVAXFnfXC094QCIQkCekoLjz5L4HDo5Oc0adVF9xEQKBgBCfRL90hRwwO39OO3H9\nFbOAICm0i58R5B84kvuHO3GPRMXH2jJLbZKOutIKi/ujSKN62pGaEOocLXl0gyl0\nTTklJP+NswyLej5ku0ZdLeRpLQ6BrT0rgMJYhE4Pak9N8KPr9mSqENWc6jMMr11C\njt9qIV2fBaVbYdTslNxPSHdj\n-----END PRIVATE KEY-----\n", "client_email": "oracle@oracle-project.iam.gserviceaccount.com", "client_id": "1", "token_uri": "{{upstream}}/token", "universe_domain": "oracle.example"}'
+    - model_name: gemini-timeout
+      litellm_params:
+        model: vertex_ai/gemini-2.5-flash
+        api_base: "{{upstream}}"
+        vertex_project: oracle-project
+        vertex_location: us-central1
+        vertex_credentials: '{"type": "service_account", "project_id": "oracle-project", "private_key_id": "oracle-key-id", "private_key": "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDAPlal9kzPrjXD\nX39vm6fF9+CAoqqAjScmU3VVk8GAipNUKxXhd2sQpl7NwlKdIYxsyklYXT7tInxM\nK3tcoyZ6xOZ9QMmklL91rfrlEpNP55OVIvpBng5xmgpCEQc9c0n76jhv/4vFKgtS\nVqbIGTfk93MXcZTi6RDalwLqJ5RndVsHphoPZX8TJtm/K+myIZixVQ1d/hs+udE8\nwqwyWym7bkw1Vu91tsQbtWvcLqkDAT1dC+Nl0fxOMr/0ZP045+FN2kc2lYyiniKj\n2KT394N2yLx/+MmXGVrdymVVkdL8GUqJ1oeCd04+D4ADcpmaLtXfQEni4sahCRJB\nhkkLCsCtAgMBAAECggEAH5tAK19gB+G9pMZIe+TXWRokrCbSVHn13qcTCpj/09k0\nrr5ksGHYqu9HdURxHl9mfc5mRPkTqvDOscaRAiKFZY2GKD/6HFfOVek0ROw1vF83\nqZSLbjVabOf6rsZWQ+P2sncIL2Blg5V4MLc0CtWb6xuZ2FgMC/XDQm+t2CneDCzQ\nL9yZKhoFTNRfYRePaYka2H2eMXLBCXLLvoKwSl1uYSh7+iWi9c6OX13IonqQVMmr\nHcqGTd68aLKFnb5zQfsPL4m1d3KrAA4MnZJFOdECLYPjvLNl2/g0ofLVi6ZuJC74\nTK+QDJ90jclUHrSVwKVWAyu9xnGPpF/qAhLAVze02wKBgQD7/ax6Tke0foWsmegn\nKN5q1WTnHxId343BS1WsTHXyljgAK2yHXLdwH+iJ3+eaeJNHcHwXk9yJuXFjXq1z\nDPJuQVQJ79iOU7B7LYrD0rrf/lE9EdUpPhm9r4hIvnk6evIw9K0tgdmm6gi0xwE9\nDD+7z1YqUF/oq56exZV5twP99wKBgQDDTVJBsgRdERRW6jN6F66JjRATxIAiw4O8\nkLJACMvPqBqiYUlzxcns4AKoTNT5ZxR7eIXk8KB3dhBvr0zIQ4MoCw7KYLEccwZt\nRfcTmouwZyIIzI725aylF79QbtEuUIn+VdG06oEDB02qW1EbC5HhHIxgEuOo0KrJ\nGKY5astdewKBgQCjt41erQszPlx05k2JW6kdueTjsDEiDYNYySwxVD/xSx25Jn1N\neLSJeYGoSjt8BciSSoek/eDz7fK4P+Pq8sdzUKhcCGMnHUJ01QLp9TiKnP2E8tgO\nApXQwoGF2ZKDpytBGUaGYW3aXwUnBoBMfG/QAoYV2cBmN1JID1DtEjXawwKBgQCX\n7wcW5I5QeIECPKBfUx0NFRh0yGGGqeNKRqbk+fLUUUqnGFg0IKK+DGcE1wC4JWDh\nzRkcybWMOeT/fbiV8y+Nb0zKU/50y2csi0lzjr8tNI5dmgV+PZ7ZsGe9Avjotu8j\nVVAXFnfXC094QCIQkCekoLjz5L4HDo5Oc0adVF9xEQKBgBCfRL90hRwwO39OO3H9\nFbOAICm0i58R5B84kvuHO3GPRMXH2jJLbZKOutIKi/ujSKN62pGaEOocLXl0gyl0\nTTklJP+NswyLej5ku0ZdLeRpLQ6BrT0rgMJYhE4Pak9N8KPr9mSqENWc6jMMr11C\njt9qIV2fBaVbYdTslNxPSHdj\n-----END PRIVATE KEY-----\n", "client_email": "oracle@oracle-project.iam.gserviceaccount.com", "client_id": "1", "token_uri": "{{upstream}}/token", "universe_domain": "oracle.example"}'
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: forbidden-list-then-create
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-cache-0}
+      body:
+        model: gemini-403
+        max_tokens: 16
+        messages:
+          - role: system
+            content: "Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. "
+            cache_control: {type: ephemeral}
+          - {role: user, content: Say hello.}
+    upstream:
+      - status: 403
+        headers: {content-type: application/json}
+        body:
+          error: {code: 403, message: permission denied, status: PERMISSION_DENIED}
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          name: projects/oracle-project/locations/us-central1/cachedContents/oracle-created
+          displayName: ba23125cba047220bb2cdde9c92ccf6a89cc06aa65464d9cf61f152f5f8605c6
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - {content: {parts: [{text: hello after the cache failure}], role: model}, finishReason: STOP, index: 0}
+          usageMetadata: {promptTokenCount: 4, candidatesTokenCount: 5, totalTokenCount: 9}
+          modelVersion: gemini-2.5-flash
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /upstream/0/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/1/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/2/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/1/body/displayName, why: "the displayName hashes Python repr text of the cached messages, which docs/compatibility.md leaves out of parity"}
+      body: error
+  - name: absent-cached-contents-key
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-cache-1}
+      body:
+        model: gemini-absent
+        max_tokens: 16
+        messages:
+          - role: system
+            content: "Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. "
+            cache_control: {type: ephemeral}
+          - {role: user, content: Say hello.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {}
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          name: projects/oracle-project/locations/us-central1/cachedContents/oracle-created
+          displayName: ba23125cba047220bb2cdde9c92ccf6a89cc06aa65464d9cf61f152f5f8605c6
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - {content: {parts: [{text: hello after the cache failure}], role: model}, finishReason: STOP, index: 0}
+          usageMetadata: {promptTokenCount: 4, candidatesTokenCount: 5, totalTokenCount: 9}
+          modelVersion: gemini-2.5-flash
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /upstream/0/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/1/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/2/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/1/body/displayName, why: "the displayName hashes Python repr text of the cached messages, which docs/compatibility.md leaves out of parity"}
+      body: error
+  - name: one-hundred-pages-then-create
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-cache-2}
+      body:
+        model: gemini-pages
+        max_tokens: 16
+        messages:
+          - role: system
+            content: "Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. "
+            cache_control: {type: ephemeral}
+          - {role: user, content: Say hello.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+          nextPageToken: next-page
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          name: projects/oracle-project/locations/us-central1/cachedContents/oracle-created
+          displayName: ba23125cba047220bb2cdde9c92ccf6a89cc06aa65464d9cf61f152f5f8605c6
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          candidates:
+            - {content: {parts: [{text: hello after the cache failure}], role: model}, finishReason: STOP, index: 0}
+          usageMetadata: {promptTokenCount: 4, candidatesTokenCount: 5, totalTokenCount: 9}
+          modelVersion: gemini-2.5-flash
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-model-id]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /upstream/0/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/1/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/2/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/3/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/4/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/5/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/6/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/7/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/8/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/9/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/10/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/11/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/12/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/13/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/14/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/15/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/16/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/17/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/18/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/19/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/20/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/21/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/22/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/23/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/24/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/25/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/26/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/27/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/28/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/29/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/30/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/31/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/32/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/33/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/34/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/35/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/36/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/37/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/38/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/39/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/40/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/41/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/42/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/43/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/44/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/45/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/46/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/47/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/48/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/49/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/50/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/51/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/52/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/53/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/54/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/55/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/56/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/57/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/58/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/59/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/60/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/61/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/62/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/63/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/64/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/65/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/66/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/67/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/68/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/69/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/70/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/71/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/72/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/73/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/74/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/75/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/76/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/77/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/78/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/79/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/80/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/81/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/82/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/83/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/84/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/85/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/86/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/87/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/88/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/89/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/90/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/91/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/92/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/93/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/94/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/95/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/96/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/97/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/98/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/99/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/100/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/101/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/100/body/displayName, why: "the displayName hashes Python repr text of the cached messages, which docs/compatibility.md leaves out of parity"}
+      body: error
+  - name: non-403-list-failure
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-cache-3}
+      body:
+        model: gemini-failure
+        max_tokens: 16
+        messages:
+          - role: system
+            content: "Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. "
+            cache_control: {type: ephemeral}
+          - {role: user, content: Say hello.}
+    upstream:
+      - status: 500
+        headers: {content-type: application/json}
+        body:
+          error: {code: 500, message: internal list failure, status: INTERNAL}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /upstream/0/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+      body: error
+  - name: create-timeout-408
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-cache-4}
+      body:
+        model: gemini-timeout
+        max_tokens: 16
+        messages:
+          - role: system
+            content: "Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. Context about the oracle project and its deterministic fixtures. "
+            cache_control: {type: ephemeral}
+          - {role: user, content: Say hello.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          cachedContents: []
+      - status: 408
+        headers: {content-type: application/json}
+        body:
+          error: {code: 408, message: create timed out, status: DEADLINE_EXCEEDED}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /upstream/0/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/1/headers/authorization, why: the self-signed JWT carries iat and exp from signing time}
+        - {pointer: /upstream/1/body/displayName, why: "the displayName hashes Python repr text of the cached messages, which docs/compatibility.md leaves out of parity"}
+      body: error

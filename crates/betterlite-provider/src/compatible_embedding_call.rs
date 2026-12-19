@@ -18,7 +18,6 @@ use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
-use futures_util::future::LocalBoxFuture;
 use http::Method;
 use indexmap::IndexMap;
 use secrecy::SecretString;
@@ -91,20 +90,16 @@ impl SharedEmbedding<'_> {
     }
 }
 
-// main.py's shared arm: the pre-call log runs with the env, the send leaves it alone, and the post-call log sees the answer
-#[must_use]
-pub fn shared_embedding<'source>(
-    embedding: &'source SharedEmbedding<'_>,
+// The ready call's own pre-call log, send and post-call log, which the self-hosted shared arm sends after its dispatch.
+pub async fn send_shared<'source>(
+    call: EmbeddingCall,
     client: &'source ProxiedClient,
     state: &'source mut LoggingState,
     env: &'source PrePostEnv<'_>,
-) -> LocalBoxFuture<'source, Result<EmbeddingResponse, EmbeddingError>> {
-    let call = embedding.handler_call();
-    Box::pin(async move {
-        let plan = plan_embedding(call, state, env)?;
-        let sent = send_embedding(client, &plan).await;
-        finish_embedding(&plan, sent, state, env)
-    })
+) -> Result<EmbeddingResponse, EmbeddingError> {
+    let plan = plan_embedding(call, state, env)?;
+    let sent = send_embedding(client, &plan).await;
+    finish_embedding(&plan, sent, state, env)
 }
 
 pub struct CometapiEmbedding<'source> {

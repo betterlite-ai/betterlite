@@ -3,6 +3,7 @@ use std::time::Duration;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use secrecy::SecretString;
 
 use crate::endpoint_target::target::{
@@ -25,18 +26,6 @@ use super::plan::{ClientSource, Facade, SUPPLIED_CLIENT_DEADLINE, plan_call};
 use super::transport::{EmbeddingTransport, embedding_request, file_request};
 
 const OK: u16 = 200;
-
-// httpx decodes a reply body with errors="replace": one U+FFFD per invalid sequence
-fn body_text(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len());
-    for chunk in bytes.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    text
-}
 
 pub struct Clients<'client, Transport> {
     pub supplied: Option<&'client Transport>,
@@ -114,7 +103,7 @@ where
             return Err(GeminiEmbeddingCallError::FileStatus {
                 file: file.clone(),
                 status: reply.status,
-                body: body_text(&reply.body),
+                body: decode_replacing_invalid(&reply.body),
             });
         }
         let metadata = file_metadata(file, &decode_embedding_http(&reply.body)?)?;
@@ -174,7 +163,7 @@ where
     if reply.status != OK {
         return Err(GeminiEmbeddingCallError::PostStatus {
             status: reply.status,
-            body: body_text(&reply.body),
+            body: decode_replacing_invalid(&reply.body),
         });
     }
     decode_embedding_http(&reply.body)

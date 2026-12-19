@@ -1,0 +1,35 @@
+# A page past the end returns no rows while total_count and total_pages stay from the count.
+name: key-list-empty-page
+config: |
+  general_settings:
+    master_key: oracle-master-key-list-empty-page
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}]
+    keys:
+      - {token: sk-alice-token, user_id: alice}
+steps:
+  - request:
+      method: GET
+      path: /key/list?page=2&size=10
+      headers:
+        authorization: Bearer oracle-master-key-list-empty-page
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/aliases?page=2&size=10
+      headers:
+        authorization: Bearer oracle-master-key-list-empty-page
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/aliases
+      headers:
+        authorization: Bearer oracle-master-key-list-empty-page
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,0 +1,156 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use betterlite_bedrock::credentials::chain::AwsCredentialChain;
+use betterlite_config::ui_settings::HEALTH_DETAILS_SETTING;
+use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_prometheus::collector_registry::CollectorRegistry;
+use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_reporting::safe_proxy_config::ConfigValue;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::admission_control::in_flight::InFlightRequests;
+use betterlite_server::credentials::registry::CredentialRegistry;
+use betterlite_server::health_readiness::shutdown_state::ShutdownState;
+use betterlite_server::proxy_logging::state::{ProxyLogging, ProxyLoggingParts};
+use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::server::chat_setup::chat_executor;
+use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_ops::plugin_routes::config::PluginRegistry;
+use betterlite_server_ops::redis_cloud_auth::production::production_cloud_redis_auth;
+use betterlite_server_spend::finops::vantage::store::VantageLoggers;
+use rand::SeedableRng as _;
+use rand::rngs::{StdRng, SysRng};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::RwLock as AsyncRwLock;
+
+use super::first::First;
+use super::{Runner, prometheus_registry};
+use crate::lifespan::auth_cache::GatewayAuthCache;
+use crate::lifespan::config_load::{environment::resolve_environment, secrets::bootstrap_secrets};
+use crate::lifespan::error::{LifespanError, StepError};
+use crate::lifespan::ports::{Env, ServeError};
+
+// what startup makes once after the environment resolves, before load_config's steps read it
+pub(super) struct Shared {
+    pub(super) secrets: Arc<SecretLookup>,
+    pub(super) environment: Arc<AsyncMutex<Env>>,
+    pub(super) redis_factory: Arc<LiveClientFactory>,
+    pub(super) auth_cache: Arc<GatewayAuthCache>,
+    pub(super) proxy_logging: Arc<ProxyLogging>,
+    pub(super) router: Arc<RouterHandle>,
+    pub(super) callbacks: Arc<AsyncRwLock<CallbackRegistry>>,
+    pub(super) plugins: Arc<PluginRegistry>,
+    pub(super) credentials: Arc<CredentialRegistry>,
+    pub(super) jwt_signer: Arc<JwtSignerSlot>,
+    pub(super) python_hooks: Arc<PythonHooks>,
+    pub(super) prometheus_registry: Arc<CollectorRegistry>,
+    pub(super) in_flight: Arc<InFlightRequests>,
+    pub(super) shutdown: Arc<ShutdownState>,
+    pub(super) gateway_requests: Arc<GatewayRequestAccumulator>,
+    pub(super) model_reconcile_lock: ModelReconcileLock,
+    pub(super) vantage_loggers: Arc<VantageLoggers>,
+}
+
+pub(super) struct Resolved {
+    pub(super) secrets: Arc<SecretLookup>,
+    pub(super) environment: Arc<AsyncMutex<Env>>,
+    pub(super) chat: ChatExecutor,
+    pub(super) redis_factory: Arc<LiveClientFactory>,
+    pub(super) aws: AwsCredentialChain,
+}
+
+// bootstrap_secrets and the env overlay, then the one executor, the Redis factory and the AWS chain over its client
+pub(super) async fn resolve(
+    runner: &mut Runner<'_>,
+    config_path: Option<&str>,
+) -> Result<Resolved, LifespanError> {
+    let inputs = &mut *runner.inputs;
+    let secrets = bootstrap_secrets(
+        &inputs.config,
+        config_path.map(Path::new),
+        &inputs.environment,
+    )?;
+    let environment =
+        resolve_environment(&inputs.config, &inputs.environment, secrets.as_ref()).await?;
+    inputs.environment = environment.lock().await.clone();
+    let random = StdRng::try_from_rng(&mut SysRng).map_err(|_error| ServeError::Random)?;
+    let chat = chat_executor(&inputs.config, &inputs.environment, random)
+        .map_err(ServeError::ChatSetup)?;
+    let aws = AwsCredentialChain::from_environment(
+        inputs.environment.clone(),
+        &chat.client,
+        Arc::clone(&secrets),
+    )
+    .map_err(|error| StepError::new("aws_credentials", error))?;
+    let redis_auth =
+        production_cloud_redis_auth(&inputs.config, &inputs.environment, chat.client.clone())
+            .await?;
+    Ok(Resolved {
+        secrets,
+        environment,
+        chat,
+        redis_factory: Arc::new(LiveClientFactory::new(redis_auth)),
+        aws,
+    })
+}
+
+pub(super) async fn settle_config(runner: &mut Runner<'_>) -> Result<(), LifespanError> {
+    let inputs = &mut *runner.inputs;
+    let general = &inputs.config.document.general_settings;
+    if let Some(ConfigValue::Text(raw)) = general.get(HEALTH_DETAILS_SETTING)
+        && let Some(name) = raw.strip_prefix("os.environ/")
+    {
+        let text = inputs.environment.get(name).map_or("", String::as_str);
+        let details = betterlite_env::flag(name, text)?;
+        inputs.config.sections.health_readiness.allow_public_details = details.unwrap_or(false);
+    }
+    inputs.startup.configure_timezones(&inputs.config).await?;
+    Ok(())
+}
+
+pub(super) fn shared(
+    runner: &Runner<'_>,
+    first: &First,
+    resolved: &Resolved,
+    prometheus_directory: Option<&Path>,
+) -> Result<Shared, LifespanError> {
+    let sections = &runner.inputs.config.sections;
+    let auth_cache = Arc::new(GatewayAuthCache::build_shared(&sections.auth_cache)?);
+    let parts = ProxyLoggingParts::new(
+        Arc::new(runner.inputs.environment.clone()),
+        resolved.chat.client.clone(),
+        Arc::clone(&first.clock),
+        first.tasks.clone(),
+    );
+    // premium_user is false in open-source LiteLLM
+    let proxy_logging = ProxyLogging::new(Arc::clone(&auth_cache.cache), false, parts)
+        .map_err(|error| StepError::new("proxy_logging", error))?;
+    let max_callbacks = sections.callback_settings.max_callbacks;
+    let prometheus_registry = prometheus_registry(prometheus_directory)?;
+    let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
+    let drain = sections.health_readiness.graceful_shutdown_timeout;
+    let counter = Arc::clone(&in_flight);
+    Ok(Shared {
+        secrets: Arc::clone(&resolved.secrets),
+        environment: Arc::clone(&resolved.environment),
+        redis_factory: Arc::clone(&resolved.redis_factory),
+        auth_cache,
+        proxy_logging: Arc::new(proxy_logging),
+        router: Arc::new(RouterHandle::new(None)),
+        callbacks: Arc::new(AsyncRwLock::new(CallbackRegistry::new(max_callbacks))),
+        plugins: Arc::new(PluginRegistry::default()),
+        credentials: Arc::new(CredentialRegistry::default()),
+        jwt_signer: Arc::new(JwtSignerSlot::new()),
+        python_hooks: Arc::clone(&runner.inputs.python_hooks),
+        prometheus_registry,
+        shutdown: Arc::new(ShutdownState::new(counter, drain)),
+        in_flight,
+        gateway_requests: Arc::new(GatewayRequestAccumulator::default()),
+        model_reconcile_lock: ModelReconcileLock::default(),
+        vantage_loggers: Arc::new(VantageLoggers::default()),
+    })
+}

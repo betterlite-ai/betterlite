@@ -1,0 +1,8 @@
+kind: helper
+name: file_entry_for_upload
+call:
+  b3464:
+    file_id: f1
+    file: {filename: a.pdf, size: 12, content_type: application/pdf}
+env: {}
+compare: {ignore: []}

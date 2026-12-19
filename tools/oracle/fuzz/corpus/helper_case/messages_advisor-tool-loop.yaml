@@ -1,0 +1,10 @@
+kind: helper
+name: messages-advisor-corpus-seed
+call:
+  messages_advisor:
+    settings: {allow_client_side_credentials: false, user_url_validation: true, tls_verification_disabled: false}
+    call: {model: executor-model, messages: [{role: user, content: hi}], max_tokens: 16}
+    executor: []
+    advisor: []
+env: {}
+compare: {ignore: []}

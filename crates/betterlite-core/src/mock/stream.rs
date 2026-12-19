@@ -1,6 +1,7 @@
 use betterlite_config::sections::mock_response::UsageDefaults;
 use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::stream::chunk::{Choice, Chunk, Delta};
+use std::collections::BTreeMap;
 
 pub struct StreamSpec<'stream> {
     pub content: &'stream str,
@@ -38,6 +39,8 @@ pub fn chunks<'stream>(
                         refusal: None,
                         tool_calls: None,
                         function_call: None,
+                        reasoning_content: None,
+                        thinking_blocks: None,
                     },
                     finish_reason: None,
                     logprobs: None,
@@ -60,6 +63,7 @@ pub fn usage_chunk(spec: &StreamSpec<'_>, prompt_tokens: u64, usage: UsageDefaul
         model: spec.model.to_owned(),
         choices: Vec::new(),
         usage: Some(ChatUsage {
+            passthrough: BTreeMap::new(),
             prompt_tokens,
             completion_tokens: usage.completion_tokens,
             total_tokens: prompt_tokens.saturating_add(usage.completion_tokens),

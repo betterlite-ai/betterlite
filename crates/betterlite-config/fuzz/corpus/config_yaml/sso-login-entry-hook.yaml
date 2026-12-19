@@ -1,0 +1,3 @@
+general_settings:
+  custom_ui_sso_sign_in_handler: my.module.handler
+  control_plane_url: "${CONTROL_PLANE_URL}"

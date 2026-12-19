@@ -1,10 +1,14 @@
 #![cfg(test)]
 
+use aws_credential_types::provider::error::CredentialsError;
+use betterlite_config::sections::bedrock_settings::AwsSettings;
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 
 use super::fixture::{
     Reply, VECTOR_TIME, blank_settings, built, explicit_settings, mcp_request, secret,
 };
+use crate::aws_sources::SourceError;
 use crate::mcp_sigv4::error::McpSigV4Error;
 use crate::mcp_sigv4::{McpSigV4Auth, McpSigV4Settings};
 
@@ -170,5 +174,73 @@ async fn the_signer_asks_httpx_for_the_request_body() {
 async fn no_runtime_import_is_needed_to_construct_or_sign() {
     let (auth, recorder, _clock) = built(explicit_settings(), &[], Reply::Refused).await;
     auth.auth_flow(mcp_request("{}")).await.unwrap();
+    assert!(recorder.calls().is_empty());
+}
+
+#[test]
+fn source_error_debug_prints_its_display_text() {
+    assert_eq!(
+        format!("{:?}", SourceError::MissingProvider),
+        "AWS credential provider is unavailable"
+    );
+    assert_eq!(
+        format!(
+            "{:?}",
+            SourceError::Provider(CredentialsError::not_loaded("probe"))
+        ),
+        "AWS credential source failed"
+    );
+}
+
+#[tokio::test]
+async fn shared_sources_load_the_given_environment() {
+    let clock = super::fixture::Clock::at(VECTOR_TIME);
+    let environment = [
+        ("AWS_ACCESS_KEY_ID", "AKIDFROMENV"),
+        ("AWS_SECRET_ACCESS_KEY", "envsecret"),
+        ("AWS_EC2_METADATA_DISABLED", "true"),
+    ];
+    let (sources, recorder) = super::fixture::sources(&environment, &[], &clock, Reply::Refused);
+    let credentials = sources.load(&AwsSettings::default()).await.unwrap();
+    assert_eq!(credentials.access_key_id.expose_secret(), "AKIDFROMENV");
+    assert_eq!(credentials.secret_access_key.expose_secret(), "envsecret");
+    assert!(credentials.session_token.is_none());
+    assert!(recorder.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_profile_drops_the_inline_keys_and_reads_the_shared_file() {
+    let clock = super::fixture::Clock::at(VECTOR_TIME);
+    let files = [(
+        "/credentials",
+        "[chosen]\naws_access_key_id = AKIDFROMFILE\naws_secret_access_key = filesecret\n",
+    )];
+    let environment = [
+        ("AWS_SHARED_CREDENTIALS_FILE", "/credentials"),
+        ("AWS_ACCESS_KEY_ID", "AKIDFROMENV"),
+        ("AWS_SECRET_ACCESS_KEY", "envsecret"),
+        ("AWS_EC2_METADATA_DISABLED", "true"),
+    ];
+    let (sources, recorder) = super::fixture::sources(&environment, &files, &clock, Reply::Refused);
+    let settings = AwsSettings {
+        access_key_id: None,
+        secret_access_key: None,
+        session_token: None,
+        region_name: None,
+        session_name: None,
+        profile_name: Some("chosen".to_owned()),
+        role_name: None,
+        web_identity_token: None,
+        sts_endpoint: None,
+        external_id: None,
+        session_tags: None,
+        role_arn: None,
+        web_identity_token_file: None,
+        bearer_token: None,
+    };
+    let credentials = sources.load(&settings).await.unwrap();
+    assert_eq!(credentials.access_key_id.expose_secret(), "AKIDFROMFILE");
+    assert_eq!(credentials.secret_access_key.expose_secret(), "filesecret");
+    assert!(credentials.session_token.is_none());
     assert!(recorder.calls().is_empty());
 }

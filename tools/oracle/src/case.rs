@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::str;
 
 use crate::OracleError;
-use crate::config_include_fixtures;
+use crate::config_include_fixtures::{self, FixtureTree};
 use crate::helpers::GROUPS;
 use crate::websocket_oracle::{
     OracleLimits,
@@ -17,7 +17,9 @@ use betterlite_postgres_fixture::seed::DatabaseFixture;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::http::capture_billing;
 use crate::oracle_comparison_contracts::{self, Contracts, ExpectedDifference, NumericRule};
+use crate::process::release_fixture;
 use betterlite_oracle_runner::multipart_oracle::error::MultipartError;
 use betterlite_oracle_runner::multipart_oracle::request::decode_request_body;
 use serde::de::IgnoredAny;
@@ -26,6 +28,7 @@ pub mod browser_flow;
 mod config_inspection;
 mod group;
 mod load;
+pub mod saml_assertion;
 
 pub(crate) use group::{LoadedCase, ScenarioCase};
 pub(crate) use load::{
@@ -39,6 +42,8 @@ pub struct Case {
     pub(crate) config: String,
     #[serde(default)]
     pub(crate) config_files: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(crate) files: BTreeMap<String, String>,
     pub(crate) env: BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) native_feature_eligibility: bool,
@@ -188,8 +193,16 @@ pub fn decode_http_body(bytes: &[u8]) -> Result<RequestBody, MultipartError> {
 
 pub fn decode_case(path: &Path, bytes: &[u8]) -> Result<HttpCase, OracleError> {
     let text = str::from_utf8(bytes).map_err(|source| OracleError::CaseUtf8 { source })?;
-    let case: Case = load::parse_case_text(path, text)?;
+    let billing = capture_billing::prepare(path, text)?;
+    let prepared = release_fixture::prepare(path, billing.text())?;
+    let mut case: Case = load::parse_case_text(path, prepared.text())?;
     validate(path, &case)?;
+    if let Some(fixture) = prepared.fixture() {
+        fixture.apply(&mut case);
+    }
+    if let Some(fixture) = billing.fixture() {
+        fixture.apply(&mut case);
+    }
     Ok(case)
 }
 
@@ -199,11 +212,18 @@ pub(crate) fn validate(path: &Path, case: &Case) -> Result<(), OracleError> {
         message,
     };
     group::validate_common(path, &case.common())?;
-    config_include_fixtures::validate(&case.config_files)
+    config_include_fixtures::validate(FixtureTree::Config, &case.config_files)
         .map_err(|source| invalid(source.to_string()))?;
+    config_include_fixtures::validate(FixtureTree::Files, &case.files)
+        .map_err(|source| invalid(source.to_string()))?;
+    if case.files.is_empty() && case.env.values().any(|value| value.contains("{{files}}")) {
+        return Err(invalid(
+            "env names {{files}} but the case declares no files".to_owned(),
+        ));
+    }
     for (destination, document) in &case.config_files {
         if config_inspection::requests_license(path, document)? {
-            let license = config_include_fixtures::ConfigFixtureError::License {
+            let license = config_include_fixtures::FixtureTreeError::License {
                 destination: destination.clone(),
             };
             return Err(invalid(license.to_string()));

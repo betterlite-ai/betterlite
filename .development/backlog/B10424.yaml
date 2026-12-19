@@ -1,0 +1,13 @@
+id: B10424
+milestone: M8 platform
+title: The stateful routing strategies read their selector's state through the router's services
+status: todo
+depends_on: [B10425, B8630, B021, B10423]
+file: tasks/B10424-routing-strategies-on-the-router.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

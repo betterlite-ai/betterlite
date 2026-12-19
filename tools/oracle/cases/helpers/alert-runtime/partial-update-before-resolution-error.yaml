@@ -1,0 +1,21 @@
+kind: helper
+name: alert-runtime-partial-update-before-resolution-error
+call:
+  b8890:
+    settings:
+      alerting: ["slack"]
+      alerting_threshold_seconds: 300.0
+      alert_types: ["llm_exceptions"]
+      alerting_args: {budget_alert_ttl: 11, log_to_console: true}
+      alert_type_config: {}
+      alert_to_webhook_url: {llm_exceptions: "http://hook.test/a"}
+    update:
+      alerting: []
+      alerting_threshold_seconds: 5.0
+      alert_types: ["llm_too_slow"]
+      alerting_args: {budget_alert_ttl: 222}
+      alert_type_config: {budget_alerts: {digest: true}}
+      alert_to_webhook_url: {llm_exceptions: "os.environ/ABSENT"}
+    environment: {}
+env: {}
+compare: {ignore: []}

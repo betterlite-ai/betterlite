@@ -1,0 +1,53 @@
+kind: helper
+name: model-group-write-update-count-excludes-removals
+call:
+  b824:
+    calls:
+      - function: update
+        access_group: alpha
+        model_names: null
+        model_ids: [d3]
+        database: true
+        deployments:
+          - model_id: d1
+            model_name: model-a
+            model_info:
+              access_groups: [alpha]
+          - model_id: d2
+            model_name: model-b
+            model_info:
+              access_groups: [alpha, beta]
+          - model_id: d3
+            model_name: model-c
+            model_info:
+              access_groups: [beta]
+        hide_from_first_read: []
+        budget_rows: []
+        budgets: []
+        router_model_names: null
+        live_before: []
+        reload_still_desired: null
+        reload_live_after: null
+      - function: update
+        access_group: alpha
+        model_names: null
+        model_ids: [d1]
+        database: true
+        deployments:
+          - model_id: d1
+            model_name: model-a
+            model_info:
+              access_groups: [alpha, alpha]
+          - model_id: d2
+            model_name: model-b
+            model_info:
+              access_groups: [alpha]
+        hide_from_first_read: []
+        budget_rows: []
+        budgets: []
+        router_model_names: null
+        live_before: []
+        reload_still_desired: null
+        reload_live_after: null
+env: {}
+compare: {ignore: []}

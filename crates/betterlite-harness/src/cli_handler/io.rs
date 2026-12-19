@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::io;
 
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::errors::HarnessError;
@@ -55,18 +56,6 @@ where
     Ok(lines)
 }
 
-// diagnostic text only, so invalid UTF-8 is replaced rather than rejected, matching LiteLLM
-pub(super) fn decode_lossy(bytes: &[u8]) -> String {
-    let mut text = String::new();
-    for chunk in bytes.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push('\u{fffd}');
-        }
-    }
-    text
-}
-
 pub async fn drain_stderr<Reader>(
     stream: Reader,
     tail: &mut VecDeque<String>,
@@ -75,7 +64,7 @@ where
     Reader: AsyncRead + Unpin,
 {
     for line in iter_stream_lines(stream).await? {
-        push_tail(tail, decode_lossy(&line));
+        push_tail(tail, decode_replacing_invalid(&line));
     }
     Ok(())
 }

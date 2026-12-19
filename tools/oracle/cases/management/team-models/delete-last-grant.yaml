@@ -1,0 +1,25 @@
+kind: helper
+name: team-models-delete-last-grant
+call:
+  b814:
+    calls:
+      # deleting the final grant stores an empty list, which means unrestricted again
+      - function: team_model_delete
+        has_database: true
+        team: {team_id: team-1, models: [a]}
+        request: {team_id: team-1, models: [a]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+      # and the next append from that empty list starts with the sentinel
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: []}
+        request: {team_id: team-1, models: [x]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+      # deleting from a null list is a no-op write of an empty list
+      - function: team_model_delete
+        has_database: true
+        team: {team_id: team-1, models: null}
+        request: {team_id: team-1, models: [a]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,331 @@
+id: B10376
+title: The server logs through Started's callback registry, and start_legacy runs once a resolver exists
+description: >-
+  Since 12-17 B8610 splits application() into build_state and build_logging in crates/betterlite-server/src/server/steps.rs; where this text says application(), the lines go in the step that builds that value, and a check that reads server.rs for them reads server/steps.rs too.
+  Started.callbacks (crates/betterlite/src/lifespan/started.rs, B10298) is the CallbackRegistry the lifespan fills.
+  load_prompts registers each prompt's CustomPromptManagement entry in it, the deployment sync's RegistryCallbackLists
+  (crates/betterlite/src/deployment_sync/callback_lists.rs) edits it, and B110's tracing step will add its spend
+  logger there. The server never reads it. application() (crates/betterlite-server/src/server.rs) makes its own
+  `CallbackRegistry::new(max_callbacks)`, B8742 gives that second registry the resolver, and LoggingWiring::start wraps
+  it in the Arc the success handler and the service pipeline read. So nothing start registers reaches request logging,
+  and Started.callbacks never gets a resolver: its register_configured (betterlite-logging registry.rs) answers
+  UnavailableAdapter for every name. That is why B10298 could not call start_legacy (lifespan/guardrail_boot.rs) for a
+  legacy plan with callbacks. Two more private registries have the same gap: the fallback in
+  logging_wiring::Slot::wiring (start_logging_empty in server.rs) and the callback replay route
+  (routes/callback_replay/build.rs). The replay route's records reach no callback, where LiteLLM's replayer fires every
+  registered one (callback_logs_endpoints.py L1-L14). After this task Started.callbacks is the only registry from start
+  to the last request.
+
+
+  One lock, held for one sync step. Request logging reads the registry from sync code on runtime threads: begin in
+  logging_success/handler.rs, should_run_sync_success_callbacks_for_async_calls in dispatch.rs, handle_callback_failure
+  in callback_failure.rs, the FailureCallbacks methods in logging_failure/callbacks.rs and Delivery::call in
+  logging_service_events/worker_link.rs (all in betterlite-logging). With tokio's RwLock that code can only try_read,
+  and that loses the event while a writer holds the lock, or blocking_read, and that panics inside the runtime. The
+  sync writers (RegistryPromptCallbacks in lifespan/config_load/prompts.rs and RegistryCallbackLists) use try_write and
+  skip their write while any reader holds the lock. So the shared type becomes `Arc<std::sync::RwLock<CallbackRegistry>>`
+  everywhere it is held. Readers take `read().unwrap_or_else(PoisonError::into_inner)` for one sync step and never
+  across an .await. Writers take `write().unwrap_or_else(PoisonError::into_inner)` and wait the few microseconds a
+  reader holds it, so no write is skipped.
+
+
+  betterlite-logging. `OwnedSuccessHandler.registry` (logging_success/owned.rs) becomes `Arc<RwLock<CallbackRegistry>>`
+  and `SuccessHandler.registry` (handler.rs) becomes `&RwLock<CallbackRegistry>`, so the From impl and its eight callers
+  keep their shape. begin, dispatch.rs and callback_failure.rs take the read guard where they read the registry.
+  `FailureCallbacks.registry` becomes `&RwLock<CallbackRegistry>` and each of its methods reads under its own guard.
+  `LoggingInputs.registry` (logging_service_events/wiring.rs), PipelineConfig and ServicePipeline (pipeline.rs),
+  Delivery (worker_link.rs) and LoggingLifecycleConfig with LoggingLifecycle (payload/lifecycle.rs) hold the same Arc.
+  async_post_mcp_tool_call_hook (mcp_tool_hook/dispatch.rs) takes `&RwLock<CallbackRegistry>` too and reads the
+  loggers under one guard before its first .await, so its future caller cannot hold a guard across one.
+  LoggingWiring::start registers the service callbacks under one write guard and hands that Arc to the handler and the
+  pipeline; drop the comment that says the registry is filled before its Arc is made. The new module registry/startup.rs
+  (declare `mod startup;` in registry.rs; that file is at 295 lines) holds one `impl CallbackRegistry` block with two
+  methods. `set_resolver(&mut self, resolver: Arc<dyn LoggerResolver>)` attaches the resolver and warns when it
+  replaces one; with_resolver consumes the registry, so it cannot run on a guard, and it stays for its test callers.
+  `register_first(identity, sink, list) -> Registration` puts a new identity first in both places order lives: its
+  Entry goes to the front of `entries` (the vector loggers() and deliver() walk) and its identity to the front of the
+  list's order in `lists` (the one list_identities and failure_counter walk). An identity already in that list answers
+  AlreadyRegistered and keeps its place. On a full list the new identity still goes first, and the list's last
+  identity leaves through remove_from_list with the capacity warning register writes: LiteLLM added
+  model_max_budget_limiter to an empty list at import, so its capacity check skipped a later callback, never the
+  limiter.
+
+
+  Other holders. betterlite-core's RealtimeLoggingParts and its Inner (api/realtime_session_logging.rs and failure.rs)
+  hold the Arc. betterlite-python's realtime session (realtime_calls/session.rs and wiring.rs) wraps its own empty
+  registry in the lock, since the package registers no callbacks (B10215). In betterlite-server-ops, CallbackReplayer
+  (callback_replay/replayer.rs), callback_metadata_routes.rs, SearchState with its service
+  (search_settings_routes/state.rs, service.rs) and SettingsState (settings_api.rs) take the std lock, and the two
+  routes read under one guard where they await the tokio lock today. In the betterlite crate, Started.callbacks and its
+  construction in lifespan/startup/shared.rs take the std lock (Started.prompts keeps tokio's). RegistryPromptCallbacks
+  loses lock_registry, RegistryCallbackLists loses try_guard (callback_lists/access.rs), and both write through the
+  write guard; neither file keeps a try_write or try_read. sync_wiring/deployment.rs takes the new type. Two tests hold
+  the lock and expect the skip: a_busy_callback_registry_lock_still_loads_the_prompt_and_logs_the_skip
+  (config_load/tests/prompts.rs) and busy_registry_skips_the_sync_operation (callback_lists/tests.rs). Rewrite each to
+  the new behavior under a name that says it: another thread takes a read guard, signals that it holds it, and drops it
+  when the test tells it to, right before the write starts; the write then waits for the guard if it has not dropped
+  yet, and the entry is registered either way (std::thread::scope and std channels, no sleeps). Every other test that
+  builds one of these values wraps its registry with `RwLock::new` and reads it with `.read().unwrap()`.
+
+
+  Hand-off. B8610's "Not in Shared" list leaves callbacks out, so add `callbacks: Arc<std::sync::RwLock<CallbackRegistry>>`,
+  Started's name and type, as one member of StartupOutputs (betterlite-server server/inputs.rs) and one field of Shared
+  (state/shared.rs). Started::outputs() (crates/betterlite/src/lifespan/handoff.rs) clones Started's Arc,
+  shared_state's production constructor moves it into Shared, and StartupOutputs::in_memory() builds a registry with
+  LiteLLM's default capacity of 100 (MAX_CALLBACKS, constants.py L247). outputs() and in_memory() are near clippy's 40
+  lines, so the member is one line in each.
+
+
+  Fill. application() keeps no `CallbackRegistry::new`. In betterlite-server server/logging_start.rs write
+  `pub(super) fn fill_registry(config: &Config, state: &ServerState) -> Result<(), ServerError>` and call it once from
+  application() where the registry lines are now: after ServerState::new and B10374's parallel_limiter::install, before
+  start_logging. It takes one write guard on state.shared.callbacks and calls set_resolver with B8742's
+  `state.callback_loggers.resolver()`. Then it runs, in this order, the lines that write the registry in application()
+  today: B8610's `shared.budget.register` with its debug log, B8742's register_callback_loggers, the legacy start below,
+  B10317's register_limiter_loggers, B10336's register_builtin_loggers, and any line a later task put there (B10332's
+  set_live_loggers). The guard drops before fill_registry returns. start_logging and LoggingInputs then take
+  `Arc::clone(&state.shared.callbacks)`. A guard cannot live across application()'s later awaits, and application() is
+  at its line limit, so the whole fill is this one call. BudgetServices::register (budget_services.rs) calls
+  register_first: LiteLLM adds model_max_budget_limiter when proxy_server imports (proxy_server.py L2616-L2617), before
+  anything else, and start has already put the prompt entries in the list. logging_wiring::Slot::wiring's fallback
+  starts its wiring over state.shared.callbacks, and start_logging_empty goes. build::replayer
+  (routes/callback_replay/build.rs) takes the registry Arc, and routes() passes `Arc::clone(&state.shared.callbacks)`.
+
+
+  Legacy guardrails. LiteLLM's load_config walks litellm_settings in file order (proxy_server.py L6303). The guardrails
+  key runs initialize_guardrails (L6380-L6388) and the callbacks key runs initialize_callbacks_on_proxy (L6419-L6426).
+  Both put names in litellm.callbacks. _initialize_startup_logging (L1415-L1419) then reaches _init_litellm_callbacks
+  (utils.py L1248-L1250, L1379-L1401), and that turns each name into its logger in place before the first request. In
+  betterlite the resolver is B8742's ServerState slot, so the legacy start runs inside fill_registry, right after
+  register_callback_loggers: `start_legacy_guardrails(&config.sections.legacy_guardrails, &mut RegistryStarter {
+  registry: &mut guard, flags: FeatureFlags { otel_v2_enabled: false } })` from betterlite-guardrails
+  guardrail_startup, with the flags register_callback_loggers passes. A StartupError stops application() through a new
+  `ServerError::LegacyGuardrails(#[from] StartupError)`. A client sees what LiteLLM shows: both sets are in place before
+  the listener accepts a request, /callbacks/list sorts names, and a name litellm_settings.callbacks already registered
+  is skipped by the plan's started check, as `callback not in litellm.callbacks` skips it. Only a file that puts
+  guardrails above callbacks gets a different position inside the list. Remove the lifespan's start_legacy wrapper from
+  guardrail_boot.rs and its four start_legacy_ tests from guardrail_boot/tests.rs; betterlite-guardrails'
+  guardrail_startup/tests/legacy.rs already covers start_legacy_guardrails.
+
+
+  Hook names. B8742's resolver answers Ok(None) for ten names that another startup step builds, and only from
+  litellm_settings.callbacks: the five proxy hook names (dynamic_rate_limiter, dynamic_rate_limiter_v3,
+  anthropic_cache_control_hook, vector_store_pre_call_hook, compression_interception) and azure_content_safety,
+  lakera_prompt_injection and aporia_prompt_injection (hooks::configured, B8742, B106 and B107), plus
+  websearch_interception and code_interpreter_interception (B9821). RegistryStarter (betterlite-guardrails
+  guardrail_startup/starter.rs) takes Registration::NotBuilt as success, so a default_on legacy guardrail naming one of
+  them would start and never run, where LiteLLM's initialize_callbacks_on_proxy builds the hook (callback_utils.py
+  L153-L370). Keep the ten names in one `pub const` in state/callback_loggers.rs that the resolver's Ok(None) arm reads,
+  moving them there once if B8742 wrote them inline. Before start_legacy_guardrails, fill_registry walks the default_on
+  items of config.sections.legacy_guardrails and stops application() with a new `ServerError::LegacyHookCallback {
+  callback: String }` naming the first such callback. Leave RegistryStarter as it is: every other NotBuilt is a name
+  LiteLLM's own builder also answers None for (a generic_api entry without endpoint or headers), and LiteLLM starts
+  then too.
+
+
+  Tests. In betterlite-server server/logging_start/tests.rs, with names starting `registry_`, build Shared from
+  StartupOutputs::in_memory() and run application() as B8610's inputs tests do.
+  registry_is_the_started_registry: the success handler's registry in `logging_wiring::Slot::wiring(&state)` is
+  Arc::ptr_eq with the outputs' callbacks and with state.shared.callbacks. registry_keeps_start_entries: an entry
+  registered on the outputs' callbacks before application() the way load_prompts registers it (class
+  CustomPromptManagement, a prompt_id attribute, CallbackSink::Tracing, CallbackList::Callbacks) is listed once through
+  the success handler's registry afterwards, the budget limiter's identity is first in CallbackList::Callbacks, and a
+  recording Logger registered there before application() comes after the limiter in loggers(CallbackPhase::Success).
+  registry_reaches_later_loggers: a recording CallbackLogger registered on state.shared.callbacks after application()
+  receives one success event sent through `SuccessHandler::from(wiring.success.as_ref())` and async_success_handler.
+  registry_resolves_after_application: register_configured for prometheus on state.shared.callbacks answers Registered
+  after application(), and UnavailableAdapter on a fresh in_memory registry. registry_starts_the_legacy_plan:
+  litellm_settings.guardrails with one default_on item whose callbacks are [prometheus] lists prometheus once in
+  CallbackList::Callbacks, after the budget limiter, and the handler's success loggers hold it.
+  registry_skips_a_started_legacy_name: the same item beside litellm_settings.callbacks [prometheus] still lists it once.
+  registry_refuses_a_hook_legacy_name: an item whose callbacks are [lakera_prompt_injection] makes application() fail
+  with an error that names lakera_prompt_injection. registry_starts_a_legacy_name_built_as_none: an item naming a
+  generic_api callback_settings entry without headers starts, as LiteLLM starts. In betterlite-logging
+  registry/startup/tests.rs: register_first puts a logger ahead of two registered before it, both in
+  list_identities(CallbackList::Callbacks) and in loggers(CallbackPhase::Success); a second call answers
+  AlreadyRegistered and keeps the order; on a list at capacity it goes first and the last identity leaves; set_resolver
+  on an empty registry lets register_configured build, and a second set_resolver replaces the first. In
+  betterlite-server routes/callback_replay/tests.rs: replay_reaches_registered_callbacks, a
+  recording logger in the registry given to build::replayer receives the replayed success record. In
+  crates/betterlite/src/lifespan/handoff_tests.rs: handoff_callbacks_reach_outputs starts over PROMPT_CONFIG, and
+  `started.outputs().callbacks` is Arc::ptr_eq with Started.callbacks and lists CustomPromptManagement.
+scope:
+  paths:
+    - crates/betterlite-logging/src/registry.rs
+    - crates/betterlite-logging/src/registry/startup.rs
+    - "crates/betterlite-logging/src/registry/startup/**"
+    - crates/betterlite-logging/src/logging_success/owned.rs
+    - crates/betterlite-logging/src/logging_success/handler.rs
+    - crates/betterlite-logging/src/logging_success/dispatch.rs
+    - crates/betterlite-logging/src/logging_success/callback_failure.rs
+    - crates/betterlite-logging/src/logging_success/tests.rs
+    - "crates/betterlite-logging/src/logging_success/tests/**"
+    - crates/betterlite-logging/src/logging_failure/callbacks.rs
+    - crates/betterlite-logging/src/logging_failure/tests.rs
+    - "crates/betterlite-logging/src/logging_failure/tests/**"
+    - crates/betterlite-logging/src/logging_service_events/wiring.rs
+    - crates/betterlite-logging/src/logging_service_events/pipeline.rs
+    - crates/betterlite-logging/src/logging_service_events/worker_link.rs
+    - crates/betterlite-logging/src/logging_service_events/tests.rs
+    - "crates/betterlite-logging/src/logging_service_events/tests/**"
+    - crates/betterlite-logging/src/mcp_tool_hook/dispatch.rs
+    - crates/betterlite-logging/src/mcp_tool_hook/tests.rs
+    - crates/betterlite-logging/src/payload/lifecycle.rs
+    - crates/betterlite-logging/src/payload/tests.rs
+    - "crates/betterlite-logging/src/payload/tests/**"
+    - crates/betterlite-logging/src/cache_observer/logger/tests.rs
+    - crates/betterlite-logging/src/logging_interactions/tests.rs
+    - crates/betterlite-logging/src/logging_streams/tests.rs
+    - "crates/betterlite-logging/src/logging_streams/tests/**"
+    - crates/betterlite-logging/src/passthrough_logging_state/tests.rs
+    - "crates/betterlite-logging/src/passthrough_logging_state/tests/**"
+    - crates/betterlite-logging/src/passthrough_stream_logging/tests.rs
+    - "crates/betterlite-logging/src/passthrough_stream_logging/tests/**"
+    - crates/betterlite-core/src/api/realtime_session_logging.rs
+    - crates/betterlite-core/src/api/realtime_session_logging/failure.rs
+    - crates/betterlite-core/src/api/realtime_session_logging/tests.rs
+    - crates/betterlite-core/src/api/passthrough_call/tests/success/support.rs
+    - crates/betterlite-core/src/caching/hit_callbacks/tests/support.rs
+    - crates/betterlite-core/src/caching/lookup/tests/support.rs
+    - crates/betterlite-sdk/src/router_passthrough/tests/support/fixtures.rs
+    - crates/betterlite-python/src/realtime_calls/session.rs
+    - crates/betterlite-python/src/realtime_calls/wiring.rs
+    - crates/betterlite-server-ops/src/callback_metadata_routes.rs
+    - crates/betterlite-server-ops/src/callback_metadata_routes/tests.rs
+    - crates/betterlite-server-ops/src/callback_replay/replayer.rs
+    - crates/betterlite-server-ops/src/callback_replay/tests.rs
+    - crates/betterlite-server-ops/src/search_settings_routes/state.rs
+    - crates/betterlite-server-ops/src/search_settings_routes/service.rs
+    - crates/betterlite-server-ops/src/search_settings_routes/tests/support.rs
+    - crates/betterlite-server-ops/src/settings_api.rs
+    - crates/betterlite-server-ops/src/settings_api/fixtures.rs
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/server/logging_start.rs
+    - crates/betterlite-server/src/server/logging_start/tests.rs
+    - "crates/betterlite-server/src/server/logging_start/tests/**"
+    - crates/betterlite-server/src/server/inputs.rs
+    - "crates/betterlite-server/src/server/inputs/**"
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/state/logging_wiring.rs
+    - crates/betterlite-server/src/state/callback_loggers.rs
+    - crates/betterlite-server/src/budget_services.rs
+    - crates/betterlite-server/src/routes/callback_replay.rs
+    - crates/betterlite-server/src/routes/callback_replay/build.rs
+    - crates/betterlite-server/src/routes/callback_replay/tests.rs
+    - crates/betterlite-server/src/passthrough_runtime/tests.rs
+    - crates/betterlite/src/lifespan/started.rs
+    - crates/betterlite/src/lifespan/startup/shared.rs
+    - crates/betterlite/src/lifespan/handoff.rs
+    - crates/betterlite/src/lifespan/handoff_tests.rs
+    - crates/betterlite/src/lifespan/guardrail_boot.rs
+    - crates/betterlite/src/lifespan/guardrail_boot/tests.rs
+    - crates/betterlite/src/lifespan/config_load/prompts.rs
+    - crates/betterlite/src/lifespan/config_load/tests/prompts.rs
+    - crates/betterlite/src/lifespan/sync_wiring/deployment.rs
+    - crates/betterlite/src/lifespan/sync_wiring/tests.rs
+    - crates/betterlite/src/deployment_sync/callback_lists.rs
+    - crates/betterlite/src/deployment_sync/callback_lists/access.rs
+    - crates/betterlite/src/deployment_sync/callback_lists/tests.rs
+    - crates/betterlite-server/src/server/steps.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6380-L6388
+    why: The guardrails key of the litellm_settings loop (L6303) runs initialize_guardrails at its place in the file.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6419-L6426
+    why: The callbacks key of the same loop, so the two lists land in litellm.callbacks in file order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/init_guardrails.py#L101-L153
+    why: initialize_guardrails, the legacy plan B3683 ported, with its "not in litellm.callbacks" skip.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1379-L1401
+    why: _init_litellm_callbacks turns every name in litellm.callbacks into its logger in place at startup.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1415-L1419
+    why: _initialize_startup_logging runs that step before the proxy takes requests.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2614-L2617
+    why: model_max_budget_limiter joins litellm.callbacks at import, before any other callback.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/logging_endpoints/callback_logs_endpoints.py#L1-L14
+    why: The replay endpoint fires every registered callback through the normal success and failure handlers.
+dod:
+  - text: >-
+      application() builds no CallbackRegistry: the success handler, the service pipeline, the logging slot's fallback
+      and the replay route read Started.callbacks, handed over as one StartupOutputs member and one Shared field,
+      Arc::ptr_eq from start to the logging wiring.
+    proof: [one-registry, handoff-callbacks, replay-registry]
+  - text: >-
+      Every holder takes a std RwLock guard for one sync step, so the entries start registered and a logger registered
+      after application() both reach request logging, and no writer skips a write while a reader holds the lock.
+    proof: [one-registry, writers-wait, logging-regression]
+  - text: >-
+      fill_registry attaches B8742's resolver to the one registry before any registration, and the budget limiter is
+      first in CallbackList::Callbacks even when start registered entries before it.
+    proof: [one-registry, registry-startup]
+  - text: >-
+      The legacy plan starts right after register_callback_loggers: its built loggers are registered once, a name
+      already started is skipped, a hook name the resolver leaves to another startup step stops startup naming it, and
+      any other name the resolver answers None for starts, as in LiteLLM.
+    proof: [legacy-start]
+  - text: The lock change keeps the logging, core, SDK, Python, server-ops, server, lifespan and deployment sync tests passing.
+    proof: [logging-regression, consumer-regression, server-regression]
+checks:
+  optional: []
+  commands:
+    - id: one-registry
+      why: the server, the logging slot's fallback or the replay route still makes its own registry, or request logging reads a copy that misses what start and later writers register
+      run: >-
+        test -z "$(grep -n 'CallbackRegistry::new' crates/betterlite-server/src/server.rs crates/betterlite-server/src/server/logging_start.rs crates/betterlite-server/src/state/logging_wiring.rs crates/betterlite-server/src/routes/callback_replay/build.rs)" &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::logging_start::tests::registry_/) - test(/legacy/)'
+    - id: registry-startup
+      why: set_resolver or register_first is missing, or register_first leaves a new identity behind the entries registered before it
+      run: cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^registry::startup::/)'
+    - id: legacy-start
+      why: the legacy plan never starts in production, registers a started name twice, lets a hook name start as a no-op, or refuses a name LiteLLM starts with
+      run: grep -q 'start_legacy_guardrails' crates/betterlite-server/src/server/logging_start.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::logging_start::tests::registry_.*legacy/)'
+    - id: writers-wait
+      why: the prompt or deployment sync writer still skips its write while a reader holds the lock
+      run: >-
+        test -z "$(grep -n 'try_write\|try_read' crates/betterlite/src/lifespan/config_load/prompts.rs crates/betterlite/src/deployment_sync/callback_lists.rs crates/betterlite/src/deployment_sync/callback_lists/access.rs)" &&
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::config_load::tests::prompts::/) | test(/^deployment_sync::callback_lists::/)'
+    - id: handoff-callbacks
+      why: outputs() hands the server a registry other than Started's, so the prompt entries start registered never reach it
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff_tests::handoff_callbacks_/)'
+    - id: replay-registry
+      why: the replay route still replays through an empty registry of its own
+      run: grep -q 'fn replay_reaches_registered_callbacks' crates/betterlite-server/src/routes/callback_replay/tests.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::callback_replay::/)'
+    - id: logging-regression
+      why: the lock change broke the success, failure, service event, payload, interaction, stream, pass-through, MCP hook or registry tests
+      run: >-
+        grep -q 'RwLock<CallbackRegistry>' crates/betterlite-logging/src/logging_success/owned.rs &&
+        cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_success::/) | test(/^logging_failure::/) | test(/^logging_service_events::/) | test(/^payload::/) | test(/^logging_interactions::/) | test(/^logging_streams::/) | test(/^passthrough_logging_state::/) | test(/^passthrough_stream_logging::/) | test(/^cache_observer::/) | test(/^mcp_tool_hook::/) | test(/^registry::/)'
+    - id: consumer-regression
+      why: a core, SDK or Python caller of the logging handlers no longer builds or reads the locked registry
+      run: >-
+        grep -q 'RwLock<CallbackRegistry>' crates/betterlite-logging/src/logging_success/owned.rs &&
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::passthrough_call::/) | test(/^caching::hit_callbacks::/) | test(/^caching::lookup::/) | test(/^api::realtime_session_logging::/)' &&
+        cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_passthrough::/)' &&
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^realtime_calls::/)'
+    - id: server-regression
+      why: the settings and replay routes, the server's logging, budget, pass-through and state tests, or the lifespan and deployment sync tests broke with the lock change
+      run: >-
+        grep -q 'RwLock<CallbackRegistry>' crates/betterlite-logging/src/logging_success/owned.rs &&
+        cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^callback_metadata_routes::/) | test(/^callback_replay::/) | test(/^search_settings_routes::/) | test(/^settings_api::/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^state::/) | test(/^budget_services::/) | test(/^passthrough_runtime::/) | test(/^routes::callback_replay::/)' &&
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^deployment_sync::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Routing the legacy hook names (lakera_prompt_injection, aporia_prompt_injection, azure_content_safety, detect_prompt_injection and presidio) and the plan's callback_args to the hook builders: B10414, which takes them from the legacy plan in hooks::configured and narrows fill_registry's LegacyHookCallback walk to the three interception names. The presidio arm and the booted-proxy cases for the legacy route: B10415. hide_secrets and the moderation hooks import enterprise code and stay refused. Until B10414 lands a legacy guardrail naming one of the five stops startup: the ten hook names through fill_registry's check, the rest through the resolver's UnavailableAdapter."
+  - "B8742's resolver slot, hooks::configured and init_callbacks: B8742. The builtin hooks and their loggers: B10336. The limiter install before the fill: B10374. BudgetServices: B10311 and B8610."
+  - "The tracing step's spend logger and its start_tracing signature over the std lock: B110."
+  - "The deployment sync builders and their first pass: B10375. A register_configured on Started.callbacks before application() attaches the resolver still answers UnavailableAdapter."
+  - "Mounting settings_api over shared.callbacks: B8675. Per-request key and team callbacks: B248."
+pitfalls:
+  - "A std RwLock guard cannot be held across an .await in a Send future, and clippy's await_holding_lock refuses it; take the guard inside a sync helper or a block that ends before the next .await."
+  - "prompts.rs and started.rs keep tokio's RwLock for the prompt registry; only the callback registry's lock changes, so import std's lock under its own name where both appear."
+  - "Prompt entries are CallbackSink::Tracing and loggers() returns only Logger sinks, so assert them through list_identities on the handler's registry, not through a delivered event."
+  - "application() is at clippy's 40-line limit and server.rs past 300 lines, so the fill is one `fill_registry(config, &state)?;` line and the two new ServerError variants are all server.rs gains."
+  - "std's RwLock is not reentrant: register_configured calls the resolver under fill_registry's write guard, so nothing the resolver or a register call reaches may take the callbacks lock, and no function takes a guard while its caller holds one."
+  - "Drop each guard with an explicit drop() right after its last use, as init_callbacks does in proxy_logging/startup.rs, so a later line in the same function cannot run under it."
+  - "B8610's inputs tests and logging_service_events/tests/success_wiring.rs read success.registry directly; they take .read() first now."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

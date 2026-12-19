@@ -1,0 +1,6 @@
+{
+  "include": ["../b8591.py"],
+  "typeCheckingMode": "strict",
+  "reportAny": "error",
+  "reportMissingTypeStubs": "none"
+}

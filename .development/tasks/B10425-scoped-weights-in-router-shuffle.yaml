@@ -1,0 +1,114 @@
+id: B10425
+title: The router's simple shuffle weighs a request's scoped router weights before weight, rpm and tpm
+description: >-
+  LiteLLM's proxy reads the key's or team's router_settings in pre-call and writes their validated weights into the
+  request as `_router_weights` (common_request_processing.py L2118-L2136). The router's simple_shuffle
+  (router_strategy/simple_shuffle.py L27-L60) then tries those weights first: for the model group the request
+  resolves to (`resolve_model_alias(model) or model`), each healthy deployment weighs the value its model_info.id has
+  in that group, 0 when absent, normalized by the largest; when no weight is above 0 it falls back to the
+  deployments' weight, then rpm, then tpm, then a uniform choice. betterlite's shared pre-call step already writes
+  `_router_weights` (crates/betterlite-server/src/pre_call_step/router_branch.rs L28-L31), but the router's
+  simple-shuffle arm (crates/betterlite-router/src/strategy.rs L68) weighs only weight, rpm and tpm. B023 applies
+  the scoped weights in the gateway routes' own picks instead (routing/router_weights.rs Scope::pick, over
+  betterlite-server-inference's router_weights::select), and those picks go away when the routes move onto the router
+  (B10418 to B10422). This task moves the weighting into the router, so a routed call keeps its scoped weights.
+
+
+  The math, once. B023's `select` (crates/betterlite-server-inference/src/router_weights.rs: normalize by the
+  largest, share one random offset across the fractional counts, then betterlite-router's simple_shuffle::pick)
+  sits above betterlite-router, which cannot call it. Move it into betterlite-router as simple_shuffle/scoped.rs
+  (declare it in simple_shuffle.rs) and make B023's callers call it there; no copy stays in server-inference.
+
+
+  The request. RouteRequest (router_core/route.rs) gains `scoped_weights: Option<&'request Group>`, the group's
+  entry of betterlite-config's router_weights::Weights (B023's section types), and every builder fills it: B8630's
+  selection adapter in betterlite-router-ports completion_ports reads `_router_weights` from the Selection's request
+  map, deserializes it into Weights (the pre-call step already validated and re-encoded it, so a value that does not
+  decode is logged at warn and ignored, as validate_router_weights answers None for it), and takes the entry of the
+  group the catalog resolved after model_group_alias. The router_core tests' support, the server's routing::router_core tests and the oracle router
+  probes that build a RouteRequest pass None; betterlite-auth's and key_list's RouteRequest are other types.
+
+
+  The arm. Strategy::SimpleShuffle in strategy.rs picks with scoped::select over the deployments' model_info ids and
+  their weight, rpm and tpm candidates when scoped_weights holds a value above 0 for any of them, and keeps
+  `pick(&weights(...))` otherwise.
+
+
+  Tests. strategy tests named `scoped_` (strategy/tests.rs, declared in strategy.rs): a group's weights drive the
+  pick over a seeded generator and repeat the sequence B023's select gave; all-zero weights fall back to the
+  deployments' weight; weights for another group change nothing. completion_ports tests named `router_weights_`: the
+  adapter reads `_router_weights` into the route request for the resolved group, and an undecodable value is ignored.
+  app::inference::router_completion tests named `scoped_weights_`: RouterCompletion over two deployments with
+  `_router_weights` {group: {second-id: 1}} in the request always calls the second. B023's HTTP case
+  tools/oracle/cases/routing/router-weights/scoped-weights-drive-shuffle.yaml keeps passing once chat runs on the
+  router (B10418); this task adds no case of its own, since until then no route reaches the router's shuffle.
+scope:
+  paths:
+  - crates/betterlite-router/src/simple_shuffle.rs
+  - crates/betterlite-router/src/simple_shuffle/scoped.rs
+  - crates/betterlite-router/src/simple_shuffle/tests.rs
+  - crates/betterlite-router/src/strategy.rs
+  - crates/betterlite-router/src/strategy/tests.rs
+  - crates/betterlite-router/src/router_core/route.rs
+  - crates/betterlite-router/src/router_core/tests/support.rs
+  - crates/betterlite-server-inference/src/router_weights.rs
+  - crates/betterlite-server-inference/src/router_weights/**
+  - crates/betterlite-server/src/routing/router_weights.rs
+  - crates/betterlite-server/src/routing/router_core/**
+  - crates/betterlite-router-ports/src/completion_ports.rs
+  - crates/betterlite-router-ports/src/completion_ports/**
+  - crates/betterlite-server/src/app/inference/router_completion.rs
+  - crates/betterlite-server/src/app/inference/router_completion/**
+  - tools/oracle/src/router_probes/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/simple_shuffle.py#L27-L74
+  why: _scoped_weights and simple_shuffle, the weight order and the fallback to weight, rpm and tpm.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2118-L2136
+  why: The proxy writes the validated weights into the request as _router_weights.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13366-L13373
+  why: The router calls simple_shuffle with the request kwargs.
+dod:
+- text: The scoped weight math lives once, in betterlite-router's simple_shuffle, and B023's code calls it there.
+  proof: [moved-math, strategy-tests]
+- text: >-
+    The router's simple-shuffle arm weighs the request's scoped weights for the resolved group first and falls back
+    to weight, rpm and tpm when none is above 0.
+  proof: [strategy-tests, adapter-tests]
+- text: RouterCompletion's selection reads `_router_weights` from the request it is given.
+  proof: [adapter-tests, server-tests]
+checks:
+  optional: [mutants]
+  commands:
+  - id: moved-math
+    why: The scoped weight math is still in server-inference or was copied into the router.
+    run: test -s crates/betterlite-router/src/simple_shuffle/scoped.rs && test -z "$(grep -n 'mul_add' crates/betterlite-server-inference/src/router_weights.rs)"
+  - id: strategy-tests
+    why: The simple-shuffle arm ignores scoped weights or weighs them against LiteLLM's order.
+    run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^strategy::tests::scoped_/)'
+  - id: adapter-tests
+    why: The selection adapter does not read _router_weights into the route request.
+    run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^completion_ports::tests::router_weights_/)'
+  - id: server-tests
+    why: RouterCompletion still picks a deployment the request's weights exclude.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::tests::scoped_weights_/)'
+  - id: regressions
+    why: The new RouteRequest field or the moved math broke a router, weights or port test.
+    run: >-
+      test -s crates/betterlite-router/src/simple_shuffle/scoped.rs
+      && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^strategy::/) | test(/^router_core::/) | test(/^simple_shuffle::/)'
+      && cargo nextest run --locked -p betterlite-server-inference --no-tests=fail -E 'test(/^router_weights::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::router_weights::/) | test(/^routing::router_core::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "Validating and storing the weights, and the pre-call write of _router_weights: B023 and B8801."
+- "Deleting B023's Scope::pick once no route calls it: B10422."
+pitfalls:
+- 'Key the weights by the group the catalog resolved after model_group_alias, as simple_shuffle resolves the alias first; the requested name may be an alias.'
+- 'A deployment missing from the weights weighs 0, not its own weight; the fallback to weight, rpm and tpm only happens when no scoped weight is above 0.'
+- 'The moved-math check greps server-inference''s router_weights.rs for mul_add, which only the scaled rounding uses; delete it there, do not reword it.'
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

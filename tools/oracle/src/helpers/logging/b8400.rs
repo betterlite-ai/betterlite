@@ -3,11 +3,11 @@ use std::io::Error as IoError;
 
 use axum::http::StatusCode;
 use betterlite_models::decisions::Json;
-use betterlite_server::proxy_helpers::checks::{
+use betterlite_server_base::proxy_helpers::checks::{
     Detail, ErrorText, HttpException, ProxyCheckError, check_team_models, error_message_str,
     premium_user_check, prisma_client_or_throw,
 };
-use betterlite_server::proxy_helpers::projected::{
+use betterlite_server_base::proxy_helpers::projected::{
     ProjectedLimit, ProjectionError, is_projected_spend_over_limit, month_end_date,
     projected_spend_over_limit,
 };

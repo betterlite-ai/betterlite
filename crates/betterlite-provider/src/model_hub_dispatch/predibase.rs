@@ -3,12 +3,12 @@ use std::str::from_utf8;
 
 use betterlite_http::proxy::{StreamResponse, UpstreamResponse};
 use betterlite_logging::logging_pre_post::args::RawBody;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::post_call::{PostCall, post_call};
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
-use futures_util::future::LocalBoxFuture;
 use http::Method;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret;
@@ -17,7 +17,7 @@ use super::credentials::{PREDIBASE_BASE, PREDIBASE_KEY, PREDIBASE_TENANT_ID, Sou
 use super::hub::headers_from;
 use super::json::{self, additional_args, header_values, log_opened_stream};
 use super::transport::WireRequest;
-use super::{CallLogging, ChatContext, CustomPromptTable, DispatchDeps, HubDispatchError};
+use super::{ChatContext, CustomPromptTable, DispatchDeps, HubDispatchError};
 use crate::operation::OperationError;
 use crate::predibase::config::{
     CallFailure, PredibaseConfig, call_error, get_complete_url, validate_environment,
@@ -140,7 +140,7 @@ async fn stream_error(response: StreamResponse) -> HubDispatchError {
 
 fn log_pre_call(
     call: &ChatContext<'_>,
-    log: &mut CallLogging<'_, '_>,
+    log: &mut LogContext<'_, '_>,
     endpoint: &Endpoint,
     data: &RequestBody,
 ) -> Result<(), HubDispatchError> {
@@ -159,45 +159,42 @@ fn log_pre_call(
     Ok(())
 }
 
-// the logging env is not Sync, so the call future stays on the caller's task
-pub fn complete<'call>(
+pub async fn complete<'call>(
     call: &'call mut ChatContext<'_>,
     deps: &'call DispatchDeps<'_>,
-    log: &'call mut CallLogging<'_, '_>,
-) -> LocalBoxFuture<'call, Result<Completion, HubDispatchError>> {
-    Box::pin(async move {
-        let endpoint = endpoint(call, deps)?;
-        let data = request_body(call, deps, &endpoint.options).await?;
-        log_pre_call(call, log, &endpoint, &data)?;
-        let encoded = encoded_body(&data, endpoint.stream && call.acompletion)?;
-        let request = WireRequest {
-            method: Method::POST,
-            url: &endpoint.url,
-            query: &[],
-            headers: &endpoint.headers,
-            body: Some(encoded.as_bytes()),
-            deadline: deps.timeout,
-        };
-        if !endpoint.stream {
-            let response = deps.post.post(&request).await?;
-            checked_reply(call, log, &response, &data)?;
-            return transformed(call, deps, &response, &data).await;
-        }
-        let response = deps.post.post_stream(&request).await?;
-        if response.response.status() != 200 {
-            return Err(stream_error(response).await);
-        }
-        if call.acompletion {
-            log_opened_stream(log, call.messages, Some(RawBody::Text(encoded)))?;
-        }
-        Ok(Completion::Stream(Box::new(response)))
-    })
+    log: &'call mut LogContext<'_, '_>,
+) -> Result<Completion, HubDispatchError> {
+    let endpoint = endpoint(call, deps)?;
+    let data = request_body(call, deps, &endpoint.options).await?;
+    log_pre_call(call, log, &endpoint, &data)?;
+    let encoded = encoded_body(&data, endpoint.stream && call.acompletion)?;
+    let request = WireRequest {
+        method: Method::POST,
+        url: &endpoint.url,
+        query: &[],
+        headers: &endpoint.headers,
+        body: Some(encoded.as_bytes()),
+        deadline: deps.timeout,
+    };
+    if !endpoint.stream {
+        let response = deps.post.post(&request).await?;
+        checked_reply(call, log, &response, &data)?;
+        return transformed(call, deps, &response, &data).await;
+    }
+    let response = deps.post.post_stream(&request).await?;
+    if response.response.status() != 200 {
+        return Err(stream_error(response).await);
+    }
+    if call.acompletion {
+        log_opened_stream(log, call.messages, Some(RawBody::Text(encoded)))?;
+    }
+    Ok(Completion::Stream(Box::new(response)))
 }
 
 // call_error raises before LiteLLM logs the post_call, which carries the request body
 fn checked_reply(
     call: &ChatContext<'_>,
-    log: &mut CallLogging<'_, '_>,
+    log: &mut LogContext<'_, '_>,
     response: &UpstreamResponse,
     data: &RequestBody,
 ) -> Result<(), HubDispatchError> {

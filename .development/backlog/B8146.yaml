@@ -1,8 +1,8 @@
 id: B8146
 milestone: M11 distribution
 title: "GCP Terraform module: Cloud Run service, load balancer and outputs"
-status: todo
-depends_on: [B8145, B5071]
+status: done
+depends_on: [B8145]
 file: tasks/B8146-gcp-service-lb.yaml
 covers:
   - "terraform/litellm/gcp/cloudrun.tf"
@@ -14,7 +14,7 @@ covers:
   - "terraform/litellm/gcp/tests/connection_pool.tftest.hcl"
 parent: B154
 split_from: B154
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 2534

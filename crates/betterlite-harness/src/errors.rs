@@ -109,4 +109,10 @@ pub enum HarnessError {
     ClaudeCodeManagedEnv { keys: String },
     #[error("Claude Code needs the session model endpoint")]
     ClaudeCodeEndpoint,
+    #[error("Codex needs the session model endpoint")]
+    CodexEndpoint,
+    #[error("OpenCode needs the session model endpoint")]
+    OpenCodeEndpoint,
+    #[error("Harness.OPENCODE needs model= (a gateway model group or litellm model)")]
+    OpenCodeModel,
 }

@@ -1,0 +1,13 @@
+kind: helper
+name: member-identity-resolve-seed
+call:
+  member_identity:
+    op: resolve_member_identity
+    member:
+      user_email: seed@example.com
+      role: user
+    updated_users:
+      - user_id: seed-user
+        user_email: seed@example.com
+env: {}
+compare: {ignore: []}

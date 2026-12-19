@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::sso_pkce::load_pkce_settings;
-use betterlite_server::sso_pkce::{OsEntropy, generic_sso_redirect_params};
+use betterlite_server_management::sso_pkce::{OsEntropy, generic_sso_redirect_params};
 use serde::Deserialize;
 
 use betterlite_oracle_helper_api::error::OrHelperError as _;

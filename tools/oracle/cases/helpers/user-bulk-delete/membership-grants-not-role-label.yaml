@@ -1,0 +1,24 @@
+kind: helper
+name: membership-grants-not-role-label
+call:
+  user_bulk_delete:
+    caller: {user_id: admin, user_role: internal_user}
+    user_ids: [u1]
+    database:
+      org_memberships:
+        - {user_id: admin, organization_id: org1, user_role: org_admin}
+        - {user_id: u1, organization_id: org1, user_role: internal_user}
+      users:
+        - {user_id: u1, user_email: u1@example.com, teams: []}
+      team_memberships: []
+      teams: []
+      team_tokens: []
+      user_tokens: []
+      jwt_mappings: []
+      gone_rosters: []
+    failures: []
+    fail_user: null
+    changed_by: null
+    admin_name: null
+env: {}
+compare: {ignore: []}

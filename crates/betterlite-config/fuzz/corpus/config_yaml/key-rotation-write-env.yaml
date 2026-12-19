@@ -1,0 +1,3 @@
+# MINIMUM_CUSTOM_KEY_LENGTH, LENGTH_OF_LITELLM_GENERATED_KEY and LITELLM_KEY_ROTATION_GRACE_PERIOD are read from the environment
+general_settings:
+  master_key: sk-rotation-write-seed

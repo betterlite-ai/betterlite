@@ -1,0 +1,14 @@
+kind: helper
+name: model-hub-legacy-route-no-router-400
+call:
+  b3193:
+    function: legacy_model_hub
+    groups: null
+    public_model_groups: ["gpt"]
+    database: false
+    health_mode: ok
+    health: []
+    query: ""
+    facet: "providers"
+env: {}
+compare: {ignore: []}

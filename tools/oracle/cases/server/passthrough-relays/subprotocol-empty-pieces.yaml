@@ -1,0 +1,9 @@
+kind: helper
+name: passthrough-relays-subprotocol-empty-pieces
+call:
+  b3628:
+    function: subprotocol
+    header: ", , realtime"
+env: {}
+compare:
+  ignore: []

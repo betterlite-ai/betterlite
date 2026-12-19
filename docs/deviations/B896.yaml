@@ -1,0 +1,15 @@
+task: B896
+deviations:
+  - what: "The upperbound ceiling check and prepare_key_update_data read the adapted UpdateKeyRequest, so key_type, send_invite_email and an empty duration or budget_duration reach neither step."
+    why: "B1224's adapter and B894's prepare take UpdateKeyRequest; every field the ceiling check reads survives the adaptation, and the empty durations are the only values it drops."
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5605-L5608"
+  - what: "With a configured policy hook that is not a coroutine, betterlite builds the policy request before rejecting the hook, so a build failure surfaces instead of the coroutine error."
+    why: "update_policy_request answers ColumnError while enforce_key_policy_hook builds lazily only for a DecodeError, and no conversion connects the two; a working setup never configures a non-coroutine hook."
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L332-L345"
+  - what: "The custom-API-key-disabled 403 carries betterlite's own message text instead of LiteLLM's administrator wording."
+    why: "The 403 status and the detail.error shape stay as LiteLLM sends them; only the sentence in error changes to betterlite's own words."
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L490-L503"
+  - what: "The prefix and length 400s carry betterlite's own message text instead of LiteLLM's, which names litellm and repeats its wording."
+    why: "Both statuses and the detail.error shape stay as LiteLLM sends them; the sentences keep the sk- and minimum-length requirements in betterlite's words."
+    link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5448-L5464"
+kept_bugs: []

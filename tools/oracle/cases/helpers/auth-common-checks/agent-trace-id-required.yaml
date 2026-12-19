@@ -1,0 +1,24 @@
+# An agent key that requires a trace id is refused without the header, and passes when it is optional.
+kind: helper
+name: auth-common-checks-agent-trace-id-required
+call:
+  auth_common_checks:
+    checks:
+      - scenario: trace-required
+        model: gpt-4
+        token: {token: sk-agent, user_id: user-1, agent_id: agent-1}
+        agent:
+          agent_id: agent-1
+          agent_name: agent
+          agent_card_params: {}
+          litellm_params: {require_trace_id_on_calls_by_agent: true}
+      - scenario: trace-optional
+        model: gpt-4
+        token: {token: sk-agent, user_id: user-1, agent_id: agent-1}
+        agent:
+          agent_id: agent-1
+          agent_name: agent
+          agent_card_params: {}
+          litellm_params: {}
+env: {}
+compare: {ignore: []}

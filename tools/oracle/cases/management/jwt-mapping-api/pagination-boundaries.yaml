@@ -1,0 +1,90 @@
+kind: helper
+name: pagination-boundaries
+call:
+  b767:
+    calls:
+      # no query uses page 1 and size 50
+      - route: list
+        body: null
+        query: {}
+        rows: &rows
+          - {id: m1, jwt_issuer: "https://issuer.example", jwt_claim_name: role, jwt_claim_value: admin, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", description: seed, is_active: true, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", created_by: seed, updated_by: seed}
+          - {id: m2, jwt_issuer: "", jwt_claim_name: team, jwt_claim_value: t1, token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", description: null, is_active: false, created_at: "2026-01-01T03:00:00Z", updated_at: "2026-01-01T03:00:00Z", created_by: seed, updated_by: seed}
+        caller: &admin {user_id: admin-user, user_role: proxy_admin}
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # the smallest page, and the page after the last row
+      - route: list
+        body: null
+        query: {page: "1", size: "1"}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      - route: list
+        body: null
+        query: {page: "2", size: "1"}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      - route: list
+        body: null
+        query: {page: "3", size: "1"}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # page below one and size outside one to one hundred are framework refusals
+      - route: list
+        body: null
+        query: {page: "0"}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      - route: list
+        body: null
+        query: {size: "0"}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      - route: list
+        body: null
+        query: {size: "101"}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      - route: list
+        body: null
+        query: {page: "0", size: "101"}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # an empty table has no pages
+      - route: list
+        body: null
+        query: {}
+        rows: []
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+env: {}
+compare:
+  ignore:
+    - {pointer: /value/4/body/detail, why: betterlite writes its own validation issue wording}
+    - {pointer: /value/5/body/detail, why: betterlite writes its own validation issue wording}
+    - {pointer: /value/6/body/detail, why: betterlite writes its own validation issue wording}
+    - {pointer: /value/7/body/detail, why: betterlite writes its own validation issue wording}

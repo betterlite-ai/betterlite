@@ -1,0 +1,30 @@
+name: copilot-embedding-empty-key
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: embed-model
+      litellm_params:
+        model: github_copilot/text-embedding-3-small
+        timeout: 30
+  router_settings: {num_retries: 0}
+env:
+  GITHUB_COPILOT_TOKEN_DIR: "{{files}}/copilot"
+files:
+  copilot/access-token: |
+    copilot-access-token
+  copilot/api-key.json: |
+    {"token": "", "expires_at": 4102444800, "endpoints": {"api": "{{upstream}}"}}
+upstream: []
+request:
+  method: POST
+  path: /v1/embeddings
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-b045-embed-empty}
+  body: {model: embed-model, input: hello}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: ""
+      why: both gateways answer 401 before any upstream request, and their pre-call error bodies are structured differently; the provider tests check the missing-key message.

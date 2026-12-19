@@ -1,0 +1,27 @@
+kind: helper
+name: key spend reset floats each window from now and preserves the other entries
+call:
+  b780:
+    key: task-sk-middle
+    body:
+      reset_to: 1.25
+    caller:
+      user_id: admin-1
+      user_role: proxy_admin
+    record:
+      spend: 2.5
+      max_budget: 5.0
+      budget_limits:
+        - budget_duration: 1h
+          max_budget: 2.5
+          reset_at: "2025-01-01T00:00:00+00:00"
+        - budget_duration: 24h
+          max_budget: 5.0
+        - budget_duration: ""
+          max_budget: 1.0
+        - max_budget: 3.0
+    team: null
+    now: "2026-01-01T00:00:00.123456+00:00"
+env: {}
+compare:
+  ignore: []

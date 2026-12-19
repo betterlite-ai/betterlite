@@ -1,0 +1,59 @@
+# LiteLLM consults an organization's models only for team creation and model-access-group
+# attribution, never at inference: a key whose organization leaves out the requested model
+# still reaches the upstream, and betterlite answers the same.
+name: entity-model-access-org-model-not-enforced
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: org-unlisted-model
+      litellm_params:
+        model: openai/org-unlisted-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {ORACLE_CASE_GROUP: entity-model-access-org-model-not-enforced}
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-org-unlisted}
+    body:
+      id: chatcmpl-org-unlisted
+      object: chat.completion
+      created: 1700000000
+      model: gpt-org-unlisted-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+database:
+  seed:
+    users: [{user_id: org-owner}]
+    keys:
+      - {token: sk-org-token, user_id: org-owner, role: internal_user}
+    budgets:
+      - {budget_id: org-budget, user_id: org-owner}
+    finops:
+      organizations:
+        - {organization_id: org-a, organization_alias: Org A, budget_id: org-budget, created_by: org-owner, updated_by: org-owner, models: [other-org-model]}
+      key_metadata:
+        - {token: sk-org-token, organization_id: org-a}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-org-token
+  body:
+    model: org-unlisted-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

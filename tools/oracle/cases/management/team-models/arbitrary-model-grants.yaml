@@ -1,0 +1,13 @@
+kind: helper
+name: team-models-arbitrary-model-grants
+call:
+  b814:
+    calls:
+      # neither model existence nor the parent organization's ceiling is checked
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: [existing], organization_id: org-1}
+        request: {team_id: team-1, models: [totally-unknown-model, gpt-4]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+env: {}
+compare: {ignore: []}

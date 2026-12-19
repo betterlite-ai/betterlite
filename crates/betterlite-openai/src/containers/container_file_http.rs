@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::pool::PoolError;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_logging::logging_pre_post::pre_call::PreCall;
 use betterlite_logging::logging_state::LoggingState;
@@ -21,7 +22,9 @@ use self::request::{
     pre_call_record, read_params, request_headers,
 };
 use self::response::transform_reply;
-use self::transport::{ClientSource, ContainerHttpRequest, Selected, TransferError};
+use self::transport::{
+    AsyncClient, BlockingClient, ClientSource, ContainerHttpRequest, TransferError,
+};
 use crate::api::container_contracts::catalog::{
     CatalogError, ContainerEndpoint, container_endpoints,
 };
@@ -140,7 +143,9 @@ fn find_endpoint(name: &str) -> Result<ContainerEndpoint, ContainerFileHttpError
         })
 }
 
-impl<Source: ClientSource, Hook: PreCallHook> GenericContainerHandler<Source, Hook> {
+impl<Source: ClientSource<Blocking: BlockingClient, Asynchronous: AsyncClient>, Hook: PreCallHook>
+    GenericContainerHandler<Source, Hook>
+{
     pub fn handle(&self, call: &ContainerFileHttpCall<'_, Source>) -> ReplyResult {
         let waker = Waker::noop();
         let mut context = Context::from_waker(waker);

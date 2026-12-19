@@ -1,0 +1,154 @@
+kind: http_scenario
+name: rerank-aliases
+config: |-
+  model_list:
+    - model_name: cohere/rerank-english-v3.0
+      litellm_params:
+        model: cohere/rerank-english-v3.0
+        api_base: "{{upstream}}"
+        api_key: oracle-cohere-key
+  environment_variables:
+    COHERE_API_BASE: "{{upstream}}"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  COHERE_API_KEY: oracle-cohere-key
+steps:
+  - name: v2-alias
+    request:
+      method: POST
+      path: /v2/rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: rerank-v2-request
+      body:
+        model: cohere/rerank-english-v3.0
+        query: q
+        documents: [a, b]
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: provider-id
+          results:
+            - {index: 1, relevance_score: 0.2, document: {text: b}}
+            - {index: 0, relevance_score: 0.9}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      body: whole
+  - name: v1-alias
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: rerank-v1-request
+      body:
+        model: cohere/rerank-english-v3.0
+        query: q
+        documents: [a, b]
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: provider-id
+          results:
+            - {index: 1, relevance_score: 0.2, document: {text: b}}
+            - {index: 0, relevance_score: 0.9}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      body: whole
+  - name: bare-alias
+    request:
+      method: POST
+      path: /rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: rerank-bare-request
+      body:
+        model: cohere/rerank-english-v3.0
+        query: q
+        documents: [a, b]
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: provider-id
+          results:
+            - {index: 1, relevance_score: 0.2, document: {text: b}}
+            - {index: 0, relevance_score: 0.9}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      body: whole
+  - name: query-parameter-is-ignored
+    request:
+      method: POST
+      path: /v1/rerank?top_n=1
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: rerank-query-request
+      body:
+        model: cohere/rerank-english-v3.0
+        query: q
+        documents: [a, b]
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: provider-id
+          results:
+            - {index: 1, relevance_score: 0.2, document: {text: b}}
+            - {index: 0, relevance_score: 0.9}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      body: whole
+  - name: body-top-n-is-forwarded
+    request:
+      method: POST
+      path: /v1/rerank
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+        x-litellm-call-id: rerank-body-top-n-request
+      body:
+        model: cohere/rerank-english-v3.0
+        query: q
+        documents: [a, b]
+        top_n: 1
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: provider-id
+          results:
+            - {index: 1, relevance_score: 0.2, document: {text: b}}
+            - {index: 0, relevance_score: 0.9}
+    compare:
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      body: whole

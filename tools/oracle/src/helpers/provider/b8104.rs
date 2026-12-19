@@ -5,6 +5,7 @@ use betterlite_provider::api::responses_provider_contract::records::Params;
 use serde::Deserialize;
 
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use tokio::runtime::Builder;
 
 mod fixture;
 mod ops;
@@ -84,6 +85,7 @@ impl Helper for Op {
     type Input = Input;
 
     fn run(input: &Self::Input) -> HelperResult {
-        Ok(ops::output(input))
+        let runtime = Builder::new_current_thread().enable_all().build()?;
+        Ok(runtime.block_on(ops::output(input)))
     }
 }

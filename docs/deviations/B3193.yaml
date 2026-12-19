@@ -1,0 +1,18 @@
+task: B3193
+deviations:
+  - what: >-
+      An unsupported sort field answers a problem whose detail reads "Cannot sort model groups by:
+      bogus." where LiteLLM wraps each rejected name in Python repr quotes: "Cannot sort model
+      groups by: 'bogus'."
+    why: >-
+      The detail comes from B1702's shared list framework, which joins the rejected names plainly;
+      the quoting is Python repr output and the accepted set is already carried in `allowed`.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/list_api/list_framework.py#L383
+  - what: >-
+      When the model group catalog itself fails, the legacy `/public/model_hub` answers a 500
+      problem document whose detail is "Failed to list public model groups."
+    why: >-
+      LiteLLM's legacy handler has no exception handling, so the same failure unwinds into
+      Starlette's bare 500; betterlite's error integration maps it to the problem document the v1
+      routes use, and no working setup can rely on the body of an unhandled 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/public_endpoints/public_endpoints.py#L216-L265

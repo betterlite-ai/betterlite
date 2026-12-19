@@ -1,0 +1,189 @@
+id: B10388
+title: Start installs the one spend runtime at startup logging, stop drains it through production ports, and the server reads the same runtime
+description: >-
+  No production start installs a SpendRuntime. B10298's started() (lifespan/startup/handoff.rs) puts an empty slot in
+  Started.spend_runtime, so stop's flush_spend and drain_logs (lifespan/production/shutdown_ports.rs) return at once,
+  and B8610's production_parts (proxy_cli/deps.rs) passes None for ProductionShutdown's `Option<SpendStopPorts>`. The
+  server keeps a slot of its own (betterlite-server state/spend_runtime.rs) whose `install` nothing calls; called, it
+  would build a second runtime whose queues stop never drains. B10379 made the lock manager, B10389 the runtime's
+  queues, pricing and sinks, B10381 the balance passes and SpendFlushParts, B10390 the spend logs port. This task
+  installs the one runtime at LiteLLM's position, attaches its flush parts, gives stop and the server that same slot,
+  and passes the stop ports.
+
+
+  LiteLLM makes the DBSpendUpdateWriter with ProxyLogging (utils.py L1226), its queues in its __init__
+  (db_spend_update_writer.py L462-L478), and startup_event's update_values attaches the transaction buffer Redis to
+  its buffer and lock manager (utils.py L1344-L1347): the usage Redis or the REDIS_* fallback that
+  _initialize_startup_logging receives (proxy_server.py L1407-L1419). The spend jobs register later
+  (L10647-L10700), and stop flushes the counters and drains the logs after the scheduler stops (L1627-L1636,
+  L1095-L1119).
+
+
+  One slot. production_parts makes one `SpendRuntimeSlot::default()` (B10389's alias) first. ProductionStartup
+  (lifespan/production.rs) gains a `spend_runtime: SpendRuntimeSlot` field, empty from `ProductionStartup::new`
+  (whose signature stays) and set by `pub fn with_spend_runtime(self, slot: SpendRuntimeSlot) -> Self`. StartupSteps
+  (lifespan/ports.rs) gains `fn spend_runtime(&self) -> SpendRuntimeSlot`, whose default answers a fresh empty slot so
+  the lifespan fakes keep compiling, and ProductionStartup answers a clone of its field. start hands that slot to
+  made_first, First keeps it, and started() writes `spend_runtime: Arc::clone(&first.spend_runtime)` in place of
+  today's fresh one, one line for one line. production_parts then passes `Some(SpendStopPorts { redis_pass:
+  Arc::new(RuntimeSpendPass { runtime: Arc::clone(&slot), buffer: SpendBuffer::Redis }), memory_pass: the same with
+  SpendBuffer::Memory, spend_logs: Arc::new(RuntimeSpendLogs { runtime: slot }) })`, B10381's passes and B10390's
+  port, so stop reaches the runtime start installed.
+
+
+  Install. In crates/betterlite/src/lifespan/startup/spend.rs (`mod spend;` in startup.rs) write
+  `pub(super) fn install_spend_runtime(inputs: SpendInstall<'_>) -> Result<(), LifespanError>` over a borrowed group of
+  what it reads, and call it once in select_redis (startup/redis.rs) right after B10379's spend_leases, over the Redis
+  startup_event got (RedisSelection.buffer) and the opened database, before runtime() registers the jobs. It loads the
+  spend storage policy with betterlite-config's load_spend_storage_policy over the loaded document as JSON text
+  (production.rs's config_json, the view coordination_settings parses) and the resolved environment, then
+  `SpendRuntimeSettings::from_policy`. The parts: `spend_logs` an `Arc<PostgresSpendLogsWriter>` over the database
+  handle's store when there is one; `redis` the buffer Redis; `pricing` B10389's `build_cost_service` over the config,
+  the resolved environment, the chat executor's bundled catalog and client, and `startup.timezones()`; `leases`
+  B10379's manager; `failures` B10389's SpendErrorLog over a watch channel holding
+  `load_spend_traceback_policy` of LITELLM_SUPPRESS_SPEND_LOG_TRACEBACKS from the resolved environment; `queue_events`
+  and `redis_events` B10379's PipelineSlot over the leases' `events` slot, the one B10375 fills with the server's
+  pipeline. SpendRuntime::new, then the slot's set. With a database it then attaches one SpendFlushParts (B10381):
+  `store` the handle's store Arc, `user_api_keys` the auth cache's `cache`, `spend_counters` First's
+  spend_counter_cache, `daily` the DailyCommitParts recipe B10381 names (PostgresDailyChunks over the same store,
+  SystemWriteClock, SystemJitter, TokioPause and First's failure_alerts as the sink) and `canceller` the statement
+  canceller below. Without a database the runtime has no spend_logs and no parts, as B10381's passes and B10390's port
+  expect. A policy, settings, cost service, runtime or attach error, and a slot already set, stop startup as a
+  StepError named `spend_runtime`.
+
+
+  Statement canceller. The tool policy routes cancel a timed-out statement over the pool's TLS connector
+  (betterlite-server routes/tool_policy.rs `statement_canceller`, over the state's database_urls section). Move that
+  body into `pub fn statement_canceller(config: &Config) -> Box<dyn StatementCanceller>` in
+  betterlite-server spend/runtime/canceller.rs (the architect declares `pub mod canceller;` in spend/runtime.rs); the route calls it with
+  `&state.config`, and the install wraps it with `Arc::from`. One recipe, no copy.
+
+
+  The server reads it. B8610 left spend_runtime out of Shared. Add `spend_runtime: SpendRuntimeSlot` to
+  StartupOutputs (betterlite-server server/inputs.rs) and Shared (state/shared.rs), set Shared's from the outputs'
+  where server/shared_state.rs builds Shared, give StartupOutputs::in_memory() an empty slot, and write
+  `spend_runtime: Arc::clone(&self.spend_runtime)` in Started's outputs() (lifespan/handoff.rs). state/spend_runtime.rs's
+  Slot holds `pub runtime: SpendRuntimeSlot`, cloned from Shared in Slot::new; `install` and its AlreadyInstalled
+  path go, since start is the only installer. routes/key_regenerate/wiring.rs `spend_runtime` reads
+  `runtime.get().cloned()`. In spend/runtime/tests.rs, `installs_the_runtime_once_and_maps_the_spend_policy` keeps
+  its policy mapping and drops the server Slot. The request side reaches the runtime only through B069's spend
+  callback, whose RuntimeCallbackSpendWrite (spend/callbacks/write.rs) reads it from this slot once B8662 starts the
+  callback with SpendTrackerParts.
+
+
+  Tests. In lifespan/startup/spend/tests.rs (names start with `handoff_spend_runtime_`), through B10298's
+  start_handoff with the lifespan fakes: `handoff_spend_runtime_fills_the_startup_slot` (start fills the slot the
+  startup steps handed over, Started.spend_runtime is Arc::ptr_eq with it, the runtime's leases are Arc::ptr_eq with
+  Started.model_sync.spend_leases.manager, and without a database the runtime has no spend_logs and no flush parts).
+  In lifespan/production/tests/spend_stop.rs (names start with `production_spend_`), over a test Postgres database and
+  production_parts' startup and shutdown through the harness lifespan_cases.rs uses:
+  `production_spend_runtime_attaches_the_shared_values` (the attached parts' store is Arc::ptr_eq with
+  Started.database's store, user_api_keys with the auth cache's cache, spend_counters with Started.spend_counter_cache);
+  `production_spend_stop_drains_queued_spend` (after start, one spend log row in runtime.logs and one key increment in
+  runtime.entity; after stop the row is in LiteLLM_SpendLogs and the key's spend grew by the increment). In
+  betterlite-server state/spend_runtime/tests.rs, `spend_runtime_slot_reads_the_shared_runtime` (a ServerState over a
+  Shared whose slot holds a runtime answers it from wiring::spend_runtime, and an empty slot answers None), and in
+  server/inputs/tests.rs, `inputs_spend_runtime_shares_the_lifespan_slot` (Shared's slot is Arc::ptr_eq with the
+  StartupOutputs one).
+scope:
+  paths:
+    - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/lifespan/startup/spend.rs
+    - crates/betterlite/src/lifespan/startup/spend/**
+    - crates/betterlite/src/lifespan/startup/first.rs
+    - crates/betterlite/src/lifespan/startup/redis.rs
+    - crates/betterlite/src/lifespan/startup/runner.rs
+    - crates/betterlite/src/lifespan/startup/handoff.rs
+    - crates/betterlite/src/lifespan/ports.rs
+    - crates/betterlite/src/lifespan/handoff.rs
+    - crates/betterlite/src/lifespan/production.rs
+    - crates/betterlite/src/lifespan/production/startup.rs
+    - crates/betterlite/src/lifespan/production/tests.rs
+    - crates/betterlite/src/lifespan/production/tests/spend_stop.rs
+    - crates/betterlite/src/lifespan/production/tests/support.rs
+    - crates/betterlite/src/lifespan/tests/fakes.rs
+    - crates/betterlite/src/proxy_cli/deps.rs
+    - crates/betterlite-server/src/spend/runtime/canceller.rs
+    - crates/betterlite-server/src/spend/runtime/tests.rs
+    - crates/betterlite-server/src/routes/tool_policy.rs
+    - crates/betterlite-server/src/state/spend_runtime.rs
+    - crates/betterlite-server/src/state/spend_runtime/**
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/server/inputs.rs
+    - crates/betterlite-server/src/server/inputs/**
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/routes/key_regenerate/wiring.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1226
+    why: ProxyLogging makes the one DBSpendUpdateWriter.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L462-L478
+    why: The writer's buffer, lock manager and in-memory queues.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1344-L1347
+    why: startup_event's update_values attaches the startup Redis to the writer's buffer and lock manager, the install's position.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1407-L1419
+    why: The Redis startup logging receives is the usage Redis or the transaction buffer fallback.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10647-L10700
+    why: The spend jobs and the spend log monitor register after the writer exists.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1627-L1636
+    why: Stop flushes the spend counters and drains the spend logs after the scheduler stops.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1095-L1119
+    why: Both shutdown flushes return without a prisma client and run the writer's commit and the logs drain otherwise.
+dod:
+  - text: >-
+      start installs one SpendRuntime right after startup_event's Redis selection and the spend leases, with B10389's
+      production parts, the buffer Redis and B10379's manager, into the slot the startup steps hand over, and
+      Started.spend_runtime is that slot.
+    proof: [handoff-spend]
+  - text: >-
+      With a database the runtime has the spend logs writer and one attached SpendFlushParts over Started's store, auth
+      cache, spend counter cache and failure alerts; without one it has neither.
+    proof: [handoff-spend, production-spend]
+  - text: >-
+      production_parts gives ProductionStartup and Some(SpendStopPorts) one slot, with B10381's Redis and memory passes
+      and B10390's port, and stop commits queued spend and spend logs to Postgres.
+    proof: [production-spend]
+  - text: >-
+      StartupOutputs and Shared carry the same slot, the server's spend runtime slot reads it, and nothing outside start
+      builds a SpendRuntime; the tool policy routes and the flush parts share one statement canceller recipe.
+    proof: [server-slot, regression]
+checks:
+  optional: []
+  commands:
+    - id: handoff-spend
+      why: start installs no runtime, installs it into another slot than Started's, or attaches flush parts without a database
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::startup::spend::tests::handoff_spend_runtime_/)'
+    - id: production-spend
+      why: production stop reaches no runtime, the flush parts hold other instances than Started's, or queued spend is lost at stop
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::tests::spend_stop::production_spend_/)'
+    - id: server-slot
+      why: the server builds or holds a runtime of its own, or Shared drops the lifespan's slot
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::spend_runtime::tests::/) | test(/^server::inputs::tests::inputs_spend_runtime_/)'
+    - id: regression
+      why: the slot, canceller or Slot change broke the lifespan, proxy CLI, collector, runtime, key regeneration or tool policy tests
+      run: >-
+        ! grep -q 'fn install' crates/betterlite-server/src/state/spend_runtime.rs &&
+        grep -q 'pub fn statement_canceller' crates/betterlite-server/src/spend/runtime/canceller.rs &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::runtime::/) | test(/^routes::key_regenerate::/) | test(/^routes::tool_policy::/)' &&
+        cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^proxy_cli::/) | test(/^collector::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Making the traceback policy follow environment reloads through the lifespan's one sender, which the runtime and SpendErrorLog then subscribe to: B10399."
+  - "The runtime's queues, pricing, settings, failure and event sinks: B10389. The spend logs port and its job: B10390. The balance passes and SpendFlushParts: B10381."
+  - "Registering the spend jobs over this slot and reading flush.daily from the attached parts: B10387."
+  - "Starting the spend callback with SpendTrackerParts and a RuntimeCallbackSpendWrite over this runtime: B8662 starts the callback, but its text does not name SpendTrackerParts or the runtime yet (architect note). The booted spend log cases: B8663."
+  - "Filling the leases' events slot with the server's service pipeline: B10375."
+  - "Request-time auto-router turn and baseline capture: not planned yet (B10389 notes). The shadow eval funnel recorder over this runtime's slot: B10408."
+pitfalls:
+  - "A second slot anywhere (a fresh SpendRuntimeSlot in started(), in production_parts' ProductionShutdown, or in the server) makes every stop port answer Ok over an empty slot; production_spend_stop_drains_queued_spend fails only on the one slot."
+  - "startup_event gets RedisSelection.buffer, which is the usage Redis or the buffer fallback; the runtime takes the same Redis, never RedisSelection.usage alone."
+  - "select_redis, serving() and started() sit at clippy's 40-line limit; the install is one call into startup/spend.rs, and its inputs travel as one borrowed group."
+  - "Build exactly one SpendFlushParts and attach it; B10387 and B10382 read flush.daily from the runtime, and a second set splits the daily commit's failure sink."
+  - "Clone the stores with Arc::clone or PostgresStore::clone; never open a second pool for the spend writers."
+  - "outputs(), in_memory() and the Shared builder each also gain one line from B10375 and B10377 and sit at clippy's 40-line limit; spend_runtime is one Arc::clone line in each, and if that crosses 40, move existing lines into a helper as B10375 does with its From impl, never an expect."
+  - "Name the slot only through B10389's SpendRuntimeSlot and make empty ones with SpendRuntimeSlot::default(); no file of this task names OnceLock, so it needs no disallowed_types expect."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

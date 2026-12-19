@@ -1,0 +1,32 @@
+kind: http_scenario
+name: stream-http-exception
+config: |-
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: sk-provider
+  assistant_settings:
+    custom_llm_provider: openai
+    litellm_params:
+      api_base: "{{upstream}}/v1"
+      api_key: sk-assistant
+      max_retries: 0
+  general_settings:
+    master_key: sk-test-master
+env: {}
+steps:
+  - name: refused-stream-start-keeps-the-http-status-and-error-attributes
+    request:
+      method: POST
+      path: /threads/thread_a/runs
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {assistant_id: asst_a, stream: true}
+    upstream:
+      - status: 403
+        headers: {content-type: application/json}
+        body: {error: {message: denied by policy, type: permission_error, param: null, code: policy}}
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization]

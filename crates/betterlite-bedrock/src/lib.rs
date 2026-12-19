@@ -62,6 +62,7 @@ pub mod marengo_three;
 pub mod message_options;
 pub mod message_usage;
 pub mod messages;
+pub mod model_name_normalizers;
 pub mod model_routes;
 pub mod moonshot;
 pub mod nova_chat;

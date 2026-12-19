@@ -4,6 +4,8 @@ use reqwest::Response;
 use reqwest::header::HeaderMap;
 use thiserror::Error;
 
+pub mod body_text;
+
 #[derive(Debug, Clone, Copy)]
 pub struct TransportLimits {
     pub connect_timeout: Duration,

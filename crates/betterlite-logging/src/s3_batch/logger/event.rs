@@ -1,6 +1,9 @@
+use crate::audit::payload::StandardAuditLogPayload;
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::LoggerEvent;
+use crate::cold_storage_key::ColdStorageTarget;
+use crate::s3_audit::current_granularity;
 use crate::s3_batch::Element;
 use crate::s3_batch::logger::{CALLBACK_NAME, S3BatchLogger};
 use crate::s3_batch::ndjson_batch_file::COLD_STORAGE_LOGGER;
@@ -67,11 +70,26 @@ impl CallbackLogger for S3BatchLogger {
     fn callback_name(&self) -> &str {
         CALLBACK_NAME
     }
+    fn cold_storage_target(&self) -> Option<ColdStorageTarget> {
+        Some(ColdStorageTarget {
+            s3_path: self.parameters.connection.path.clone().unwrap_or_default(),
+            partition_granularity: current_granularity(self),
+        })
+    }
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         enqueue_event(self, &event)
     }
     async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
         self.async_log_success_event(event).await
+    }
+    // S3Logger.async_log_audit_log_event batches the record under audit_logs/ and logs its own failure
+    async fn async_log_audit_event(
+        &self,
+        audit_log: &StandardAuditLogPayload,
+    ) -> Result<(), LoggerError> {
+        self.log_audit_event(audit_log, DateTime::<Utc>::from(self.clock.now()))
+            .await;
+        Ok(())
     }
 }
 fn naive_utc(seconds: Decimal) -> Option<NaiveDateTime> {

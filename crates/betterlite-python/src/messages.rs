@@ -1,6 +1,23 @@
-use pyo3::prelude::*;
+mod convert;
+mod error;
+mod native;
+mod port;
+mod session;
+mod stream;
 
-pub const fn register(_module: &Bound<'_, PyModule>) -> PyResult<()> {
-    // The messages family task adds its native functions here.
+use error::NativeMessagesError;
+use native::NativeMessagesSession;
+use pyo3::prelude::*;
+use stream::NativeMessagesStream;
+
+// The messages family: one session, its streams and the exception every failure carries.
+#[cfg_attr(test, mutants::skip)]
+pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<NativeMessagesSession>()?;
+    module.add_class::<NativeMessagesStream>()?;
+    module.add(
+        "NativeMessagesError",
+        module.py().get_type::<NativeMessagesError>(),
+    )?;
     Ok(())
 }

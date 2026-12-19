@@ -1,0 +1,26 @@
+name: model-block-invalid-target
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {STORE_MODEL_IN_DB: "true"}
+request:
+  method: POST
+  path: /model/block
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model_id: ghost-model
+upstream: []
+# The endpoint reads the model table before it can answer, so both gateways get a database, and the
+# dashboard seed installs LiteLLM's pinned migration history because its Prisma client selects every
+# column a model declares (ProxyModelTable.blocked among them); the empty log list leaves no model row
+# and no config deployment names ghost-model.
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

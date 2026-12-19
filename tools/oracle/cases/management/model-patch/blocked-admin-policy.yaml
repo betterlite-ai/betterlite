@@ -1,0 +1,42 @@
+kind: helper
+name: model-patch-blocked-admin-policy
+# blocked is a proxy-admin privilege, false included: a team-authorized member is refused with the
+# auth_error 403 on param blocked before the row write, while the proxy admin's blocked flag lands.
+call:
+  b835:
+    stored:
+      model_name: oracle-model
+      litellm_params: {model: openai/gpt-4o}
+      model_info: {id: m-1, db_model: true, member_auto_router: false, team_id: team-1}
+      blocked: false
+    patch:
+      blocked: false
+    user_id: plain-user
+    user_role: user
+    database: connected
+    storage: enabled
+    config_model_ids: []
+    member: true
+    denial: allowed
+    reload: live
+    failure: none
+calls:
+  - b835:
+      stored:
+        model_name: oracle-model
+        litellm_params: {model: openai/gpt-4o}
+        model_info: {id: m-1, db_model: true, member_auto_router: false}
+        blocked: false
+      patch:
+        blocked: true
+      user_id: admin-user
+      user_role: admin
+      database: connected
+      storage: enabled
+      config_model_ids: []
+      member: false
+      denial: allowed
+      reload: live
+      failure: none
+env: {}
+compare: {ignore: []}

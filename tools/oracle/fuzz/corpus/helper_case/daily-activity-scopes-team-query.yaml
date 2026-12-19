@@ -1,0 +1,8 @@
+kind: helper
+name: daily-activity-scopes-team-query-seed
+call:
+  b3094:
+    function: team_query
+    query: {team_ids: "a,,b", start_date: "2026-01-01", end_date: null, model: null, api_key: "sk-1", exclude_team_ids: "x,", timezone: 60}
+env: {}
+compare: {ignore: []}

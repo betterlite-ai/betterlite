@@ -77,6 +77,6 @@ pub struct CompletionCostRequest<'input> {
 }
 
 // Betterlite-vertex is a leaf, so the cost service enters through this trait instead of betterlite-core.
-pub trait CompletionCost {
+pub trait CompletionCost: Send + Sync {
     fn completion_cost(&self, request: &CompletionCostRequest<'_>) -> Option<Decimal>;
 }

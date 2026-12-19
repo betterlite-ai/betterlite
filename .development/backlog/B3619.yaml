@@ -1,7 +1,7 @@
 id: B3619
 milestone: M5 api families
 title: Pass-through common provider HTTP routes
-status: todo
+status: done
 depends_on: [B3602, B3603, B3615, B3618, B3628, B002, B052, B567, B1601]
 file: tasks/B3619-passthrough-common-routes.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/pass_through_endpoints/openai_passthrough_endpoints.py"
 parent: B102
 split_from: B102
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3811

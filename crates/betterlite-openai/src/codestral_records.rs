@@ -4,6 +4,7 @@ pub mod options;
 pub mod reply;
 
 use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use uuid::Uuid;
 
 use crate::codestral_records::error::TextCompletionCodestralError;
@@ -26,10 +27,5 @@ pub fn record_text(body: &[u8]) -> Result<String, TextCompletionCodestralError> 
             limit: MAX_RECORD_BYTES,
         });
     }
-    let mut text = String::with_capacity(body.len());
-    for part in body.utf8_chunks() {
-        text.push_str(part.valid());
-        text.extend((!part.invalid().is_empty()).then_some('\u{fffd}'));
-    }
-    Ok(text)
+    Ok(decode_replacing_invalid(body))
 }

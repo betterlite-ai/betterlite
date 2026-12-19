@@ -1,0 +1,46 @@
+name: team-member-response-and-audit-fields
+config: |
+  general_settings:
+    master_key: oracle-master-response-fields
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - user_id: echo-user
+        user_email: echo@example.com
+    teams:
+      - team_id: team-echo
+        team_alias: Team Echo
+    scim:
+      teams:
+        - team_id: team-echo
+          members_with_roles:
+            - user_id: echo-user
+              role: user
+steps:
+  - request:
+      method: POST
+      path: /team/member_update
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master-response-fields
+      body:
+        team_id: team-echo
+        user_id: echo-user
+        user_email: echo@example.com
+        role: user
+        max_budget_in_team: 12.5
+        tpm_limit: 3
+        rpm_limit: 4
+        budget_duration: 1d
+        allowed_models:
+          - m1
+        temp_budget_increase: 1.5
+        temp_budget_expiry: "2026-01-01T00:00:00Z"
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

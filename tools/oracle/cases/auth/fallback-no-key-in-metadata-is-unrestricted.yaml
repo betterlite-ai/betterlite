@@ -1,0 +1,12 @@
+kind: helper
+name: fallback-no-key-in-metadata-is-unrestricted
+call:
+  b3008:
+    calls:
+      - model: paid-model
+      - model: paid-model
+        metadata:
+          other: value
+env: {}
+compare:
+  ignore: []

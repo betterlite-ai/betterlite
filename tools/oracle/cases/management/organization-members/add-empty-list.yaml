@@ -1,0 +1,21 @@
+kind: helper
+name: organization-members-add-empty-list
+call:
+  b828:
+    endpoint: add
+    database: true
+    caller:
+      user_id: null
+      user_role: proxy_admin
+    seed:
+      organizations:
+      - org-1
+      users: []
+      memberships: []
+      budgets: []
+    request:
+      organization_id: org-1
+      member: []
+env: {}
+compare:
+  ignore: []

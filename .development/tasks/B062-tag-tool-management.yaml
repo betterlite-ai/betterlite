@@ -16,8 +16,10 @@ description: >-
   committed policy write remains HTTP 500. Reuse B722/B724/B725 and B732 auth records, and
   the raw-token hashing primitive already owned by key authentication. Decode bounded policy
   bodies and override queries with decode_tool_policy(&[u8]) and fuzz tool_policy_request.
-  The B1603/B1604 tag routers and B1607 tool reports mount from their own route stubs, so do not mount them here; extend the B1607 suffix dispatcher in tool_reports.rs
-  for /overrides rather than mounting a second catch-all. B860 HTTP cases compare success and
+  The B1603/B1604 tag routers mount from their own route stubs, so do not mount them here. Tool
+  reports (B1607) are later work, so build the shared /v1/tool/{tool_name:path} suffix dispatcher
+  in tool_reports.rs yourself with only the /overrides arm and mount it from routes/tool_policy.rs;
+  B1607 adds its GET suffixes to this dispatcher later, and until then other suffixes answer 404. B860 HTTP cases compare success and
   error status/type/param/code, content-type, and slash decoding. Named Rust tests
   attach_race_cleans_orphan, delete_allocates_permission, refresh_failure_keeps_write and
   composed_paths_are_unique inspect real rows and router construction. Ownership is 222 source
@@ -25,14 +27,17 @@ description: >-
   B1100 registers routes/tool_policy.rs as a stub, so fill only crates/betterlite-server/src/routes/tool_policy.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+    - "tools/oracle/src/gateway.rs"
+    - "crates/betterlite-server/src/routes.rs"
+    - "crates/betterlite-server/src/auth/route_match.rs"
     - crates/betterlite-server/src/routes/tool_policy.rs
     - crates/betterlite-server/src/routes/tool_policy/**
-    - crates/betterlite-server/src/tool_reports.rs
-    - crates/betterlite-server/src/tool_policy_routes.rs
-    - crates/betterlite-server/src/tool_policy_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/tool_policy_request.rs
-    - crates/betterlite-server/fuzz/corpus/tool_policy_request/**
+    - crates/betterlite-server-ops/src/tool_reports.rs
+    - crates/betterlite-server-ops/src/tool_policy_routes.rs
+    - crates/betterlite-server-ops/src/tool_policy_routes/**
+    - crates/betterlite-server-ops/fuzz/Cargo.toml
+    - crates/betterlite-server-ops/fuzz/fuzz_targets/tool_policy_request.rs
+    - crates/betterlite-server-ops/fuzz/corpus/tool_policy_request/**
     - tools/oracle/cases/management/tool-policy-routes/**
     - tools/oracle/helpers/b062.py
     - tools/oracle/helpers/b062/**
@@ -56,10 +61,10 @@ checks:
   commands:
     - id: tool-policy-route-tests
       why: Tool policy routing, race cleanup or final router composition fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^tool_policy_routes::/) - test(replays_the_tool_policy_request_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^tool_policy_routes::/) - test(replays_the_tool_policy_request_corpus)'
     - id: tool-policy-request-corpus
       why: Policy input parsing has no new corpus or rejects its regression seeds.
-      run: test -f crates/betterlite-server/fuzz/fuzz_targets/tool_policy_request.rs && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/tool_policy_request)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_tool_policy_request_corpus)'
+      run: test -f crates/betterlite-server-ops/fuzz/fuzz_targets/tool_policy_request.rs && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-ops/fuzz/corpus/tool_policy_request)" && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(replays_the_tool_policy_request_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/tool-policy-routes/global-create-and-partial-update.yaml
   - tools/oracle/cases/management/tool-policy-routes/empty-or-double-scope.yaml
@@ -70,7 +75,7 @@ oracle_cases:
   - tools/oracle/cases/management/tool-policy-routes/auth-and-missing-db.yaml
 deviations: []
 out_of_scope:
-  - B1607 owns every remaining function and declaration in tool_management_endpoints.py, including all GET routes and the shared path dispatcher.
+  - B1607 owns every remaining function and declaration in tool_management_endpoints.py, including all GET routes; this task builds the shared path dispatcher with its /overrides arm.
   - Tag mutations and request records are B1603; tag visibility and daily reports are B1604; tool records and persistence are B1605/B1606.
 pitfalls:
   - A scoped output-only update removes an existing block because the branch tests only input_policy == blocked.

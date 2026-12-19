@@ -8,7 +8,7 @@ description: >-
 
   Own the lower write-side contracts and constants at L75-L166, _ERROR_DETAIL/_JSON_OBJECT at L175-L176,
   _UserCreateData L351-L372 and membership/roster/teams payload declarations L487-L498. B793 constructs these
-  contracts; this module never calls its orchestration. Reuse B790's BulkNewUserItem/NewUserRequestTeam.
+  contracts; this module never calls its orchestration. Reuse B2334's user_contracts::bulk_new::BulkNewUserItem and B8411's proxy_request_contracts::user::NewUserRequestTeam, both already on main.
   _UserRow ignores extra fields, requires user_id, defaults spend to 0.0 and every other optional field to
   None; retain all declared fields, including generation-only duration/key_alias/aliases/config/permissions,
   blocked/agent_id/budget_fallbacks/budget_limits/organizations for B793's subsequent work.
@@ -82,12 +82,12 @@ description: >-
 
   Sizing adds approximately 100 contract/declaration lines to the 242 helper lines before docstring
   exclusion: allow 345 production, 350 transaction/concurrency tests, 55 pure adapters and 30 wiring,
-  totaling 780 within 800. Shared row/request decoding stays with B714/B790; no new byte parser or setting.
+  totaling 780 within 800. Shared row/request decoding stays with B714/B2334/B8411; no new byte parser or setting.
 scope:
   paths:
-    - crates/betterlite-server/src/bulk_user_write.rs
-    - crates/betterlite-server/src/bulk_user_write/**
-    - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server-management/src/bulk_user_write.rs
+    - crates/betterlite-server-management/src/bulk_user_write/**
+    - crates/betterlite-server-management/Cargo.toml
     - tools/oracle/src/helpers/server/bulk_user_write.rs
     - tools/oracle/src/helpers/server/bulk_user_write/**
     - tools/oracle/helpers/bulk_user_write.py
@@ -95,8 +95,8 @@ scope:
     - tools/oracle/Cargo.toml
     - tools/oracle/cases/helpers/bulk-user-write/**
     - tools/oracle/fuzz/corpus/helper_case/bulk-user-write-*
-    - crates/betterlite-server/src/bulk_user_write/fixtures.rs
-    - crates/betterlite-server/src/bulk_user_write/fixtures/**
+    - crates/betterlite-server-management/src/bulk_user_write/fixtures.rs
+    - crates/betterlite-server-management/src/bulk_user_write/fixtures/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L75-L166
@@ -154,7 +154,7 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^bulk_user_write::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^bulk_user_write::tests::/)
         - test(/replays_the_/)'
     - id: helper-python
       why: The referenced helper adapter is missing or strict Python checking fails.
@@ -168,8 +168,8 @@ checks:
         nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-server --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/bulk_user_write::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/bulk_user_write::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/bulk_user_write::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/bulk_user_write::tests::postgres_failure_effects$/)'
 oracle_cases:
   - tools/oracle/cases/helpers/bulk-user-write/payload-fields-and-defaults.yaml
   - tools/oracle/cases/helpers/bulk-user-write/assignment-order.yaml
@@ -190,6 +190,6 @@ pitfalls:
   - A partial landed set after a lost bulk-insert response is treated as conflicting users, not credited to this request.
   - An existing roster member still appears in added and triggers spend-cache invalidation.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1900
   max_new_expects: 0
 review_level: security

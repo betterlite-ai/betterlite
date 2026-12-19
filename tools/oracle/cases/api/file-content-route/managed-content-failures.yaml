@@ -1,0 +1,36 @@
+kind: http_scenario
+name: managed-content-failures
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: a-unified-id-without-the-managed-hook
+    request:
+      method: GET
+      path: /v1/files/bGl0ZWxsbV9wcm94eTttb2RlbF9pZDptO2xsbV9iYXRjaF9pZDpi/content
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message
+  - name: a-raw-cloud-uri-is-refused
+    request:
+      method: GET
+      path: /v1/files/s3://bucket/key/content
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message

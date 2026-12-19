@@ -1,0 +1,51 @@
+name: b1705-database-and-auth-errors
+config: |
+  general_settings:
+    master_key: oracle-b1705-errors
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z
+      headers: {authorization: Bearer sk-not-a-real-key}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: >-
+            Status, type no_db_connection, null param and code "400" match LiteLLM; the message
+            wording belongs to B052's authentication stage on both servers.
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/end_users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z
+      headers: {authorization: Bearer oracle-b1705-errors}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z
+      headers: {authorization: Bearer oracle-b1705-errors}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z&bogus=1
+      headers: {authorization: Bearer oracle-b1705-errors}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

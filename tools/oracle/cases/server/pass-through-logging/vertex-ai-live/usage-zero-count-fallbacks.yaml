@@ -1,0 +1,17 @@
+kind: helper
+name: vertex-ai-live-usage-zero-count-fallbacks
+call:
+  b3643:
+    websocket_messages:
+      - usageMetadata:
+          promptTokensDetails:
+            - {modality: TEXT, tokenCount: 1}
+            - {modality: AUDIO, tokenCount: 2}
+            - {modality: IMAGE, tokenCount: 3}
+            - {modality: VIDEO, tokenCount: 4}
+            - {modality: DOCUMENT, tokenCount: 5}
+            - {modality: text, tokenCount: 6}
+          candidatesTokensDetails:
+            - {modality: TEXT, tokenCount: 7}
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,12 @@
+kind: helper
+name: vertex-ai-live-usage-sums-turns
+call:
+  b3643:
+    websocket_messages:
+      - usageMetadata: {promptTokenCount: 3, candidatesTokenCount: 1, totalTokenCount: 4}
+      - serverContent:
+          modelTurn:
+            parts: []
+      - usageMetadata: {promptTokenCount: 5, candidatesTokenCount: 2, totalTokenCount: 7}
+env: {}
+compare: {ignore: []}

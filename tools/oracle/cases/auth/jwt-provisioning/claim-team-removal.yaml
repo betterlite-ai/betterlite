@@ -1,0 +1,13 @@
+kind: helper
+name: jwt-provisioning-claim-team-removal
+call:
+  jwt_provisioning:
+    # a claimless token with the fallback off drops every stored team the claims do not name
+    fields:
+      user_id_jwt_field: sub
+      team_ids_jwt_field: team_ids
+      sync_user_role_and_teams: true
+    claims: {sub: user-1}
+    user: {user_id: user-1, teams: [stale-team]}
+env: {}
+compare: {ignore: []}

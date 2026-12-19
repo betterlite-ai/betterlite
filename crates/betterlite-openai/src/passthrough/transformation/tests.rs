@@ -264,6 +264,28 @@ fn relayed_body_refuses_bytes_that_are_not_utf8() {
     ));
 }
 
+#[rstest]
+#[case::object(
+    br#"{"id":"r"}"#.to_vec(),
+    Value::Object(test_object([("id", json!("r"))]))
+)]
+#[case::object_with_bom(
+    b"\xef\xbb\xbf{\"id\":\"r\"}".to_vec(),
+    Value::Object(test_object([("id", json!("r"))]))
+)]
+#[case::text(b"not json".to_vec(), json!("not json"))]
+#[case::array(b"[1]".to_vec(), json!("[1]"))]
+fn into_standard_response_keeps_a_dict_and_a_text_body(
+    #[case] body: Vec<u8>,
+    #[case] expected: Value,
+) {
+    let logged = relayed_body(&body)
+        .unwrap()
+        .into_standard_response()
+        .unwrap();
+    assert_eq!(serde_json::to_value(logged.response).unwrap(), expected);
+}
+
 #[test]
 fn logged_relay_shape_picks_the_first_suffix_in_list_order() {
     let mut logging = RecordingLogging { call_type: None };

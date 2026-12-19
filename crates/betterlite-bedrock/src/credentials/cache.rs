@@ -7,7 +7,8 @@ use secrecy::SecretString;
 
 use crate::aws_settings::AwsSessionTag;
 use crate::aws_settings::credential_cache::{CacheError, CredentialCache, Parameter};
-use crate::aws_settings::sources::{Credentials, ResolvedCredentials, SourceError};
+use crate::aws_settings::sources::{Credentials, ResolvedCredentials};
+use betterlite_http::aws_sources::SourceError;
 
 use super::error::CredentialError;
 

@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_server::guardrails::bedrock_passthrough::event_stream::hook::de_anonymize_event_stream;
-use betterlite_server::guardrails::bedrock_passthrough::output::process_output_response;
-use betterlite_server::guardrails::bedrock_passthrough::request::process_input_messages;
-use betterlite_server::guardrails::bedrock_passthrough::routing::{
+use betterlite_server_guardrails::guardrails::bedrock_passthrough::event_stream::hook::de_anonymize_event_stream;
+use betterlite_server_guardrails::guardrails::bedrock_passthrough::output::process_output_response;
+use betterlite_server_guardrails::guardrails::bedrock_passthrough::request::process_input_messages;
+use betterlite_server_guardrails::guardrails::bedrock_passthrough::routing::{
     EVENT_STREAM_MEDIA_TYPE, is_converse_endpoint, is_event_stream_content_type,
 };
-use betterlite_server::guardrails::bedrock_passthrough::text_paths::SkipFlags;
+use betterlite_server_guardrails::guardrails::bedrock_passthrough::text_paths::SkipFlags;
 use serde::Deserialize;
 use serde_json::{Value, json};
 

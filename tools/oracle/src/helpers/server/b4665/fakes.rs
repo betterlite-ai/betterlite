@@ -3,10 +3,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_server::mcp::outbound_credentials::token_exchanger::{
+use betterlite_server_mcp::mcp::outbound_credentials::token_exchanger::{
     ExchangeHttpPost, ExchangeRejection, ExchangeTokenResponse,
 };
-use betterlite_server::mcp::outbound_credentials::{
+use betterlite_server_mcp::mcp::outbound_credentials::{
     InMemoryTokenCacheBackend, OAuthToken, TokenCacheBackend, TokenKey, WallClock,
 };
 use chrono::{DateTime, Utc};

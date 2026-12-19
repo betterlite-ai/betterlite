@@ -7,9 +7,15 @@ publish.workspace = true
 
 [dependencies]
 async-stream = "0.3.6"
+async-trait = "0.1.92"
+axum = { workspace = true }
 base64 = "0.23.1"
+betterlite-config = { path = "../betterlite-config" }
 betterlite-core = { path = "../betterlite-core" }
+betterlite-http = { path = "../betterlite-http" }
 betterlite-models = { path = "../betterlite-models" }
+betterlite-sdk = { path = "../betterlite-sdk" }
+bytes = "1.12.1"
 chrono.workspace = true
 futures-core = "0.3.34"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await"] }
@@ -29,9 +35,10 @@ soft-canonicalize = "0.5.6"
 subtle.workspace = true
 tempfile = "3.27.0"
 thiserror.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["macros", "net", "sync", "time"] }
 tracing.workspace = true
 unicode-general-category = "1.1.0"
+url = "2.5.8"
 uuid.workspace = true
 which = "8.0.6"
 

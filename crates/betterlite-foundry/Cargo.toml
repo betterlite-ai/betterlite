@@ -15,16 +15,19 @@ betterlite-context = { path = "../betterlite-context" }
 betterlite-http = { path = "../betterlite-http" }
 betterlite-logging = { path = "../betterlite-logging" }
 betterlite-models = { path = "../betterlite-models" }
+betterlite-ocr = { path = "../betterlite-ocr" }
 betterlite-openai = { path = "../betterlite-openai" }
 betterlite-prompts = { path = "../betterlite-prompts" }
 betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
+caseless = "0.2.2"
 chrono.workspace = true
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await"] }
 http = "1.5.0"
 indexmap = { version = "2.14.2", features = ["serde"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 percent-encoding.workspace = true
+regex.workspace = true
 rust_decimal.workspace = true
 secrecy.workspace = true
 serde.workspace = true

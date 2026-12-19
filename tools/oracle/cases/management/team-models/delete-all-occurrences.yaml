@@ -1,0 +1,23 @@
+kind: helper
+name: team-models-delete-all-occurrences
+call:
+  b814:
+    calls:
+      # every occurrence of the exact string goes, the rest keeps its order
+      - function: team_model_delete
+        has_database: true
+        team: {team_id: team-1, models: [a, b, a, c]}
+        request: {team_id: team-1, models: [a]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+      - function: team_model_delete
+        has_database: true
+        team: {team_id: team-1, models: [a, a, b]}
+        request: {team_id: team-1, models: [x]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+      - function: team_model_delete
+        has_database: true
+        team: {team_id: team-1, models: [a, b, c]}
+        request: {team_id: team-1, models: [a, b]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+env: {}
+compare: {ignore: []}

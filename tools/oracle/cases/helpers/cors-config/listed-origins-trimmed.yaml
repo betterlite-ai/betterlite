@@ -1,0 +1,8 @@
+kind: helper
+name: cors-config-listed-origins-trimmed
+call:
+  b8591:
+    origins_env: " https://app.example.com , https://admin.example.com ,, "
+    credentials_env: null
+env: {}
+compare: {ignore: []}

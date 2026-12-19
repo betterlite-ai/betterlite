@@ -2,6 +2,7 @@ use std::error::Error;
 use std::future::Future;
 use std::time::Duration;
 
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use secrecy::SecretString;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,14 +43,7 @@ impl TransportResponse {
 
     #[must_use]
     pub fn text_prefix(&self, limit: usize) -> String {
-        // An error page that is not UTF-8 is cut where the valid text ends
-        let text = match str::from_utf8(&self.body) {
-            Ok(text) => text,
-            Err(invalid) => {
-                str::from_utf8(self.body.get(..invalid.valid_up_to()).unwrap_or_default())
-                    .unwrap_or_default()
-            }
-        };
+        let text = decode_replacing_invalid(&self.body);
         text.get(..text.floor_char_boundary(limit))
             .unwrap_or_default()
             .to_owned()

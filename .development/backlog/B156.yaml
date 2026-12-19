@@ -1,14 +1,14 @@
 id: B156
 milestone: M11 distribution
 title: LiteLLM's VS Code extension working against betterlite
-status: todo
+status: done
 depends_on: [B7770, B005, B060]
 file: tasks/B156-vscode-extension-contract.yaml
 covers:
   - "vscode-extension/README.md"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3874

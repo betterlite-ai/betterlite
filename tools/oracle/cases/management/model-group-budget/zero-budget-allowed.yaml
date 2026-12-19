@@ -1,0 +1,17 @@
+kind: helper
+name: model-access-group-budget-zero-budget-allowed
+call:
+  b825:
+    calls:
+      - method: put
+        access_group: production-models
+        body: '{"max_budget": 0, "soft_budget": 0.0}'
+        authenticated: true
+        database:
+          deployments:
+            - {model_id: deployment-1, model_name: gpt-4o, access_groups: [production-models]}
+          budgets: []
+          links: []
+        caller: {user_id: user-1}
+env: {}
+compare: {ignore: []}

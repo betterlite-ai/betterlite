@@ -1,0 +1,32 @@
+kind: http_scenario
+name: generator-failures
+config: |-
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: sk-provider
+  assistant_settings:
+    custom_llm_provider: openai
+    litellm_params:
+      api_base: "{{upstream}}/v1"
+      api_key: sk-assistant
+      max_retries: 0
+  general_settings:
+    master_key: sk-test-master
+env: {}
+steps:
+  - name: provider-failure-before-the-first-event-answers-json
+    request:
+      method: POST
+      path: /v1/threads/thread_a/runs
+      headers: {authorization: Bearer sk-test-master, content-type: application/json}
+      body: {assistant_id: asst_a, stream: true}
+    upstream:
+      - status: 500
+        headers: {content-type: application/json}
+        body: {error: {message: assistant overloaded, type: server_error, param: thread_id, code: server_error}}
+    compare:
+      headers: [content-type]
+      upstream_headers: [authorization]

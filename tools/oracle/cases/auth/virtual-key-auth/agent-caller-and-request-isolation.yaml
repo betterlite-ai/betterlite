@@ -1,0 +1,83 @@
+kind: helper
+name: virtual-key-auth-agent-caller-and-request-isolation
+call:
+  b052:
+    scenarios:
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: Bearer sk-master
+          x-litellm-user-id: user-1
+          x-litellm-team-id: team-1
+        body: '{"model": "test"}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          x-litellm-user-id: user-1
+          x-litellm-team-id: team-1
+        body: '{"model": "test"}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: Bearer sk-master
+          X-LiteLLM-User-Id: ' user-2 '
+          X-LiteLLM-Team-Id: ' team-2 '
+        body: '{"model": "test"}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: Bearer sk-master
+          x-litellm-user-id: ''
+          x-litellm-team-id: ''
+        body: '{"model": "test"}'
+        model: null
+      - mode: http
+        master_key: null
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: Bearer sk-anything
+          x-litellm-user-id: user-3
+          x-litellm-team-id: team-3
+        body: '{"model": "test"}'
+        model: null
+      - mode: http
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: POST
+        path: /v1/chat/completions
+        headers:
+          authorization: Bearer not-sk
+          x-litellm-user-id: user-4
+        body: '{"model": "test"}'
+        model: null
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,21 @@
+name: customer-update-unknown-404
+config: |
+  general_settings:
+    master_key: oracle-master-update-unknown
+env: {}
+request:
+  method: POST
+  path: /customer/update
+  headers:
+    Authorization: Bearer oracle-master-update-unknown
+  body:
+    user_id: unknown-update-customer
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

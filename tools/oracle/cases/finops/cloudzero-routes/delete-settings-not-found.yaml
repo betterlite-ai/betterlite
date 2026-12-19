@@ -1,0 +1,10 @@
+kind: helper
+name: cloudzero-delete-settings-not-found
+call:
+  b3076:
+    scenarios:
+      - route: delete_settings
+        role: proxy_admin
+        connected: true
+env: {}
+compare: {ignore: []}

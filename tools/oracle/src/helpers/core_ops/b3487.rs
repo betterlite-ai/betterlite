@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::iter;
 
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use tokio::runtime::Builder;
@@ -25,17 +26,10 @@ const LINE_LIMIT: usize = 0x0010_0000;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Input {
-    mode: Mode,
+    mode: EntryPoint,
     provider: String,
     model: String,
     lines: Vec<String>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Mode {
-    Sync,
-    Async,
 }
 
 pub(crate) struct Op;
@@ -50,7 +44,7 @@ impl Helper for Op {
         let body = line_bytes(&input.lines);
         let (yielded, collected) = match input.mode {
             // LiteLLM's sync iterator hands out one event per next() call and never logs at the end
-            Mode::Sync => {
+            EntryPoint::Sync => {
                 let mut stream = GoogleGenAiStream::new(iter::once(Ok(body)), LINE_LIMIT);
                 let yielded = stream
                     .by_ref()
@@ -58,7 +52,7 @@ impl Helper for Op {
                     .or_value_error()?;
                 (yielded, stream.collected_chunks().to_vec())
             }
-            Mode::Async => async_events(input, body)?,
+            EntryPoint::Async => async_events(input, body)?,
         };
         Ok(answer(provider, &input.model, &yielded, &collected))
     }

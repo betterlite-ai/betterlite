@@ -111,6 +111,7 @@ dod:
   proof:
   - mutants
 checks:
+  mutants_tests: 'test(/routing_budgets/)'
   optional:
   - mutants
   commands:

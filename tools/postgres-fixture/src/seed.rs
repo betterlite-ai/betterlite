@@ -1,18 +1,20 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
+use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
-use subtle::ConstantTimeEq as _;
 
 use crate::daily_usage::{self, DailyUsageRow};
-use crate::dashboard::{self, DashboardSeed};
+use crate::dashboard::{self, DashboardSeed, payload::JsonPayload};
 use crate::dashboard_governance::{self, DashboardGovernanceSeed};
 use crate::discovery_skills::DiscoverySeed;
 use crate::error::FixtureError;
-use crate::finops::FinOpsSeed;
+use crate::finops::{FinOpsSeed, model::secret_eq};
+use crate::scim::ScimSeed;
 use crate::search_tools::SearchSeed;
+use crate::seed_validate::{unique, validate_grants, validate_references};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,40 +24,24 @@ pub struct DatabaseFixture {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct FixtureSeed {
-    #[serde(default)]
     pub users: Vec<UserRow>,
-    #[serde(default)]
     pub keys: Vec<KeyRow>,
-    #[serde(default)]
     pub teams: Vec<TeamRow>,
-    #[serde(default)]
     pub memberships: Vec<Membership>,
-    #[serde(default)]
+    pub organization_memberships: Vec<OrganizationMembershipRow>,
     pub budgets: Vec<BudgetRow>,
-    #[serde(default)]
-    pub jwt_mappings: Vec<JwtMapping>,
-    #[serde(default)]
+    pub projects: Vec<ProjectRow>,
+    pub access_groups: Vec<AccessGroupRow>,
+    pub jwt_mappings: Vec<JwtMappingRow>,
     pub daily_usage: Option<Vec<DailyUsageRow>>,
-    #[serde(default)]
     pub finops: Option<FinOpsSeed>,
-    #[serde(default)]
+    pub scim: Option<ScimSeed>,
     pub discovery_skills: Option<DiscoverySeed>,
-    #[serde(default)]
     pub search_tools: Option<SearchSeed>,
-    #[serde(default)]
     pub dashboard: Option<DashboardSeed>,
-    #[serde(default)]
     pub dashboard_governance: Option<DashboardGovernanceSeed>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct UserRow {
-    pub user_id: String,
-    #[serde(default)]
-    pub user_email: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -67,18 +53,35 @@ pub struct KeyRow {
     pub team_id: Option<String>,
     #[serde(default)]
     pub role: Option<CallerRole>,
+    #[serde(default)]
+    pub blocked: Option<bool>,
+    #[serde(default)]
+    pub expires: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub allowed_routes: Vec<String>,
+    #[serde(default)]
+    pub access_group_ids: Vec<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub metadata: BTreeMap<String, JsonPayload>,
 }
 
 impl PartialEq for KeyRow {
     fn eq(&self, other: &Self) -> bool {
-        bool::from(
-            self.token
-                .expose_secret()
-                .as_bytes()
-                .ct_eq(other.token.expose_secret().as_bytes()),
-        ) && self.user_id == other.user_id
+        secret_eq(&self.token, &other.token)
+            && self.user_id == other.user_id
             && self.team_id == other.team_id
             && self.role == other.role
+            && self.blocked == other.blocked
+            && self.expires == other.expires
+            && self.models == other.models
+            && self.allowed_routes == other.allowed_routes
+            && self.access_group_ids == other.access_group_ids
+            && self.project_id == other.project_id
+            && self.metadata == other.metadata
     }
 }
 
@@ -86,10 +89,26 @@ impl Eq for KeyRow {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct UserRow {
+    pub user_id: String,
+    #[serde(default)]
+    pub user_email: Option<String>,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TeamRow {
     pub team_id: String,
     #[serde(default)]
     pub team_alias: Option<String>,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub access_group_ids: Vec<String>,
+    #[serde(default)]
+    pub metadata: BTreeMap<String, JsonPayload>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -97,6 +116,17 @@ pub struct TeamRow {
 pub struct Membership {
     pub user_id: String,
     pub team_id: String,
+    #[serde(default)]
+    pub budget_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrganizationMembershipRow {
+    pub user_id: String,
+    pub organization_id: String,
+    #[serde(default)]
+    pub user_role: Option<CallerRole>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -106,6 +136,29 @@ pub struct BudgetRow {
     pub user_id: String,
     #[serde(default)]
     pub max_budget: Option<Decimal>,
+    #[serde(default)]
+    pub soft_budget: Option<Decimal>,
+    #[serde(default)]
+    pub allowed_models: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectRow {
+    pub project_id: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+    pub created_by: String,
+    pub updated_by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessGroupRow {
+    pub access_group_id: String,
+    pub access_group_name: String,
+    #[serde(default)]
+    pub access_model_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -113,6 +166,17 @@ pub struct BudgetRow {
 pub struct JwtMapping {
     pub subject: String,
     pub user_id: String,
+}
+
+// subject is LiteLLM's jwt_claim_value; the owner's first key in the seed is the token the row maps to
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JwtMappingRow {
+    pub subject: String,
+    pub user_id: String,
+    pub jwt_claim_name: String,
+    pub jwt_issuer: String,
+    pub is_active: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -144,21 +208,7 @@ impl CallerRole {
 
 impl FixtureSeed {
     pub fn validate(&self) -> Result<(), FixtureError> {
-        if !self.jwt_mappings.is_empty() {
-            return Err(FixtureError::UnsupportedJwtMappings);
-        }
-        unique(self.users.iter().map(|row| row.user_id.as_str()), "user")?;
-        unique(self.keys.iter().map(|row| row.token.expose_secret()), "key")?;
-        unique(self.teams.iter().map(|row| row.team_id.as_str()), "team")?;
-        unique_memberships(&self.memberships)?;
-        unique(
-            self.budgets.iter().map(|row| row.budget_id.as_str()),
-            "budget",
-        )?;
-        unique(
-            self.jwt_mappings.iter().map(|row| row.subject.as_str()),
-            "JWT mapping",
-        )?;
+        self.validate_identities()?;
         let mut roles = BTreeMap::new();
         for key in &self.keys {
             if let Some(role) = key.role
@@ -170,18 +220,52 @@ impl FixtureSeed {
                 });
             }
         }
-        let users = self
-            .users
-            .iter()
-            .map(|row| row.user_id.as_str())
-            .collect::<BTreeSet<_>>();
-        let teams = self
-            .teams
-            .iter()
-            .map(|row| row.team_id.as_str())
-            .collect::<BTreeSet<_>>();
-        validate_references(&users, &teams, self)?;
+        validate_references(self)?;
+        validate_grants(self)?;
         self.validate_extensions()
+    }
+
+    fn validate_identities(&self) -> Result<(), FixtureError> {
+        unique(self.users.iter().map(|row| row.user_id.as_str()), "user")?;
+        unique(self.keys.iter().map(|row| row.token.expose_secret()), "key")?;
+        unique(self.teams.iter().map(|row| row.team_id.as_str()), "team")?;
+        unique(
+            self.memberships
+                .iter()
+                .map(|row| (row.user_id.as_str(), row.team_id.as_str())),
+            "membership",
+        )?;
+        unique(
+            self.budgets.iter().map(|row| row.budget_id.as_str()),
+            "budget",
+        )?;
+        unique(
+            self.projects.iter().map(|row| row.project_id.as_str()),
+            "project",
+        )?;
+        unique(
+            self.access_groups
+                .iter()
+                .map(|row| row.access_group_id.as_str()),
+            "access group",
+        )?;
+        unique(
+            self.access_groups
+                .iter()
+                .map(|row| row.access_group_name.as_str()),
+            "access group name",
+        )?;
+        unique(
+            self.jwt_mappings.iter().map(|row| {
+                (
+                    row.jwt_issuer.as_str(),
+                    row.jwt_claim_name.as_str(),
+                    row.subject.as_str(),
+                )
+            }),
+            "JWT mapping",
+        )?;
+        Ok(())
     }
 
     fn validate_extensions(&self) -> Result<(), FixtureError> {
@@ -197,6 +281,9 @@ impl FixtureSeed {
         if let Some(governance) = &self.dashboard_governance {
             dashboard_governance::validate(governance, self)?;
         }
+        if let Some(scim) = &self.scim {
+            scim.validate(self)?;
+        }
         Ok(())
     }
 
@@ -206,75 +293,4 @@ impl FixtureSeed {
         hash.update(token.as_bytes());
         hex::encode(hash.finalize())
     }
-}
-
-fn validate_references(
-    users: &BTreeSet<&str>,
-    teams: &BTreeSet<&str>,
-    seed: &FixtureSeed,
-) -> Result<(), FixtureError> {
-    for key in &seed.keys {
-        ensure_reference(users, &key.user_id, "key")?;
-        if let Some(team_id) = &key.team_id
-            && !teams.contains(team_id.as_str())
-        {
-            return Err(FixtureError::MissingReference {
-                relation: "key",
-                kind: "team",
-                identity: team_id.clone(),
-            });
-        }
-    }
-    for membership in &seed.memberships {
-        ensure_reference(users, &membership.user_id, "membership")?;
-        ensure_reference(teams, &membership.team_id, "membership")?;
-    }
-    for budget in &seed.budgets {
-        ensure_reference(users, &budget.user_id, "budget")?;
-    }
-    for mapping in &seed.jwt_mappings {
-        ensure_reference(users, &mapping.user_id, "JWT mapping")?;
-    }
-    Ok(())
-}
-
-fn ensure_reference(
-    principals: &BTreeSet<&str>,
-    identity: &str,
-    relation: &'static str,
-) -> Result<(), FixtureError> {
-    if !principals.contains(identity) {
-        return Err(FixtureError::MissingReference {
-            relation,
-            kind: "principal",
-            identity: identity.to_owned(),
-        });
-    }
-    Ok(())
-}
-
-fn unique<'item, I>(values: I, kind: &'static str) -> Result<(), FixtureError>
-where
-    I: Iterator<Item = &'item str>,
-{
-    let mut seen = BTreeSet::new();
-    for (index, value) in values.enumerate() {
-        if !seen.insert(value) {
-            return Err(FixtureError::DuplicateIdentity { kind, index });
-        }
-    }
-    Ok(())
-}
-
-fn unique_memberships(memberships: &[Membership]) -> Result<(), FixtureError> {
-    let mut seen = BTreeSet::new();
-    for (index, membership) in memberships.iter().enumerate() {
-        if !seen.insert((membership.user_id.as_str(), membership.team_id.as_str())) {
-            return Err(FixtureError::DuplicateIdentity {
-                kind: "membership",
-                index,
-            });
-        }
-    }
-    Ok(())
 }

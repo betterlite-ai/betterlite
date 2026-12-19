@@ -1,0 +1,35 @@
+kind: http_scenario
+name: content-stream-completion
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+  environment_variables:
+    OPENAI_API_BASE: "{{upstream}}"
+    OPENAI_API_KEY: sk-upstream
+env: {}
+steps:
+  - name: the-body-runs-to-the-end-of-the-upstream-stream
+    request:
+      method: GET
+      path: /v1/files/file-1/content
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        body: done
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - name: an-empty-upstream-still-ends-cleanly
+    request:
+      method: GET
+      path: /v1/files/file-2/content
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        body: ""
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

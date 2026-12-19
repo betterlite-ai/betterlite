@@ -1,14 +1,14 @@
 id: B755
 milestone: M4 keys, spend and management
 title: Validate resolved virtual keys and session expiry
-status: todo
+status: done
 depends_on: [B001, B002, B003, B4025, B171, B726, B732, B733, B735, B736, B738, B750, B751, B753, B757, B856, B860, B879, B881, B882, B889, B2310, B2321]
-file: tasks/B755-auth-key-validation.yaml
+file: null
 covers:
   - "litellm/proxy/auth/user_api_key_auth.py"
 parent: B052
 split_from: null
-resolution: null
-superseded_by: null
+resolution: superseded
+superseded_by: B2326
 blocked_reason: null
 pr: null

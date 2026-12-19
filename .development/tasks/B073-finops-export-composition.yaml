@@ -80,8 +80,8 @@ description: >-
   POST /cloudzero/init, POST /cloudzero/dry-run, POST /cloudzero/export,
   DELETE /cloudzero/delete, GET/PUT /vantage/settings, POST /vantage/init,
   POST /vantage/dry-run, POST /vantage/export and DELETE /vantage/delete. There are no
-  /v1, /openai/v1 or provider-prefixed aliases. Neither B8610's area aggregator nor the
-  existing MCP mounts registers these paths; B8662's spend-area hook calls this mount.
+  /v1, /openai/v1 or provider-prefixed aliases. Neither B10082's area aggregator nor the
+  existing MCP mounts registers these paths; main already defines the spend-area mount in app/spend.rs; the architect installs the one FinOps mount call alongside its existing merges as the shared glue described below, since no other app task mounts FinOps routes.
   Register only the two new routes in vantage_exports::routes, never repeat a child's
   .route call in mount. The skeleton declares the two modules; parent module files and
   the area hook are not this task's scope.
@@ -114,7 +114,7 @@ description: >-
   validation detail locations and codes, ignoring only individually unstable wording.
 
   The metering children had no booted HTTP coverage. Add chat-completion cases for the
-  existing lago, openmeter and pointfive callback names through B8742/B8745/B3074, using
+  existing lago and openmeter callback names through B8742/B8745, using
   openai/gpt-4o behind an alias finops-chat. Include success, streaming completion and
   provider failure, and prove a refused exporter connection does not change the client
   result. Use fixed dummy credentials and loopback exporter URLs, never real vendors.
@@ -122,16 +122,13 @@ description: >-
   (default end_user_id); OpenMeter uses OPENMETER_API_KEY, OPENMETER_API_ENDPOINT
   (default https://openmeter.cloud), OPENMETER_EVENT_TYPE (default litellm_tokens) and
   OPENMETER_TRUST_REQUEST_USER (default true). Case fixtures override those endpoints;
-  these are existing keys, not new settings. For PointFive use POINTFIVE_API_KEY and
-  POINTFIVE_API_URL and the existing litellm_settings.pointfive_params view; its pinned
-  defaults are batch_size 1000, flush_interval 300, max_batch_bytes 8388608 and
-  max_upload_retries 3. Explicitly set batch_size 1 in the flush case.
+  these are existing keys, not new settings. PointFive's booted case and delivery test are
+  B10518's, which builds pointfive in the server.
 
   Native application tests under app::spend::finops::tests drive real HTTP requests with
   recording outbound transports because the HTTP oracle's inference upstream is not a
-  second asynchronous callback collector. Assert Lago end-user/team/key-user attribution,
-  OpenMeter trusted-request versus key-bound subject, and PointFive success/failure
-  redaction and asynchronous batch delivery without holding the response open. Observe
+  second asynchronous callback collector. Assert Lago end-user/team/key-user attribution
+  and OpenMeter trusted-request versus key-bound subject, without holding the response open. Observe
   production dispatch and the catalog's retained instances, not hand-made callback
   events. Close the application and drain the owned tasks before inspecting delivery;
   a timeout or missing delivery fails the test. The HTTP cases prove the client contract,
@@ -140,15 +137,32 @@ description: >-
   owners; there is no new HTTP endpoint for a scheduler tick. Allow roughly 450-650
   production/decoder/composition lines plus adjacent tests and case files, within the
   fixed 1500-line source budget. No oracle helper may call these global-state handlers.
+
+  Dashboard CloudZero cases. B9743 patches the CloudZero modal and lands the other cost page cases. Write these two in
+  tools/oracle/cases/ui/cost/ once this task's routes are mounted.
+  cloudzero-modal-and-settings.yaml begins with GET /cloudzero/settings returning unconfigured
+  null fields, then POST /cloudzero/init with the modal's api_key,connection_id,timezone UTC.
+  GET settings, PUT /cloudzero/settings with the standalone form's connection/timezone but
+  omitted empty api_key, and GET again to prove the key is preserved and still masked. On an
+  empty daily table send both POST /cloudzero/export forms: {operation:replace_hourly} from
+  the settings card, and {limit:100000,operation:replace_hourly} from the usage modal. Follow
+  this task's initialization/cleanup contract and DELETE /cloudzero/delete at the end.
+  No rows means the manual exports complete before external delivery. Do not introduce a fake
+  configurable CloudZero URL or call a real billing account. cloudzero-preview-ten.yaml uses
+  B9260's daily rows and POST /cloudzero/dry-run with {limit:10}, without credentials; compare
+  the preview and summary, not only its status. This task's generic CRUD, role and
+  empty-export cases stay; these exact omission/limit forms are the page contract.
 scope:
   paths:
-    - crates/betterlite-server/src/finops/vantage_exports.rs
-    - crates/betterlite-server/src/finops/vantage_exports/**
+    - crates/betterlite-server-spend/src/finops/vantage_exports.rs
+    - crates/betterlite-server-spend/src/finops/vantage_exports/**
     - crates/betterlite-server/src/app/spend/finops.rs
     - crates/betterlite-server/src/app/spend/finops/**
     - crates/betterlite-server/fuzz/fuzz_targets/vantage_export_body.rs
     - crates/betterlite-server/fuzz/corpus/vantage_export_body/**
     - tools/oracle/cases/http/finops-composition/**
+    - tools/oracle/cases/ui/cost/cloudzero-modal-and-settings.yaml
+    - tools/oracle/cases/ui/cost/cloudzero-preview-ten.yaml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/vantage_endpoints.py#L56-L63
@@ -185,12 +199,6 @@ references:
     why: B3072/B8745 context for proving real request attribution and delivery through their existing callback adapter.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/openmeter.py#L51-L149
     why: B3072/B8745 context for trusted request users, key-user fallback and client isolation from delivery errors.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/pointfive/logger.py#L166-L216
-    why: B3074's success/failure enqueue and redaction path must be reached by the booted application.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/pointfive/logger.py#L133-L146
-    why: B3074's full batch flush is asynchronous and must not delay the client response.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/integrations/pointfive.py#L24-L29
-    why: Pinned defaults for the callback integration fixtures, already owned by B3073.
 dod:
   - text: Credential-free preview, full-query summaries, first-50 samples and Decimal JSON match the booted LiteLLM routes.
     proof: [preview-tests, new-http-cases, oracle]
@@ -198,19 +206,21 @@ dod:
     proof: [export-tests, new-http-cases, oracle]
   - text: The application composes all twelve FinOps methods once under key auth, preserves role distinctions and child settings behavior, and creates no aliases or scheduler.
     proof: [composition-tests, existing-route-tests, new-http-cases, oracle]
-  - text: Real inference requests invoke the existing Lago, OpenMeter and PointFive adapters with correct attribution/redaction while exporter failures preserve the client response.
+  - text: Real inference requests invoke the existing Lago and OpenMeter adapters with correct attribution while exporter failures preserve the client response.
     proof: [callback-integration-tests, new-http-cases, oracle]
   - text: The production preview/export body decoder rejects malformed bytes without panics and replays newly committed valid and invalid inputs.
     proof: [decoder-tests, export-body-corpus]
+  - text: "The CloudZero modal and settings card requests, the key-preserving settings update, both export forms and the ten-row preview match LiteLLM through the booted proxy."
+    proof: [oracle]
 checks:
   optional: []
   commands:
     - id: preview-tests
       why: A preview queries settings, totals only its sample, invents total_tokens or loses numeric and nullable fields.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::vantage_exports::tests::preview_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_exports::tests::preview_/)'
     - id: export-tests
       why: Export chooses a new or stale logger, changes the window or limit, loses an error, or returns before delivery finishes.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::vantage_exports::tests::export_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_exports::tests::export_/)'
     - id: composition-tests
       why: The real application omits or duplicates a route, bypasses key auth, grants viewers export permission or splits the live logger state.
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::spend::finops::tests::mount_/)'
@@ -221,16 +231,16 @@ checks:
       why: Composition changes the existing settings handlers or their use of the shared registration view.
       run: >-
         test -n "$(git diff --name-only "$GATE_BASE" -- crates/betterlite-server/src/app/spend/finops.rs crates/betterlite-server/src/app/spend/finops)" &&
-        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::cloudzero_routes::/) + test(/^finops::vantage_routes::/)'
+        cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::cloudzero_routes::/) + test(/^finops::vantage_routes::/)'
     - id: decoder-tests
       why: The handler decoder changes defaults, conflates null with omission or rejects a well-typed service-level error case during parsing.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::vantage_exports::tests::decode_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_exports::tests::decode_/)'
     - id: export-body-corpus
       why: The production request decoder has no fuzz target, no new seed, or a failing corpus replay.
       run: >-
         test -f crates/betterlite-server/fuzz/fuzz_targets/vantage_export_body.rs &&
         test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/vantage_export_body)" &&
-        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^finops::vantage_exports::tests::replays_the_vantage_export_body_corpus$/)'
+        cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^finops::vantage_exports::tests::replays_the_vantage_export_body_corpus$/)'
     - id: new-http-cases
       why: No new booted-proxy FinOps case was added or a mutable handler was tested through a helper adapter.
       run: >-
@@ -258,7 +268,8 @@ oracle_cases:
   - tools/oracle/cases/http/finops-composition/finops-aliases-remain-absent.yaml
   - tools/oracle/cases/http/finops-composition/lago-success-and-delivery-failure.yaml
   - tools/oracle/cases/http/finops-composition/openmeter-subject-and-streaming.yaml
-  - tools/oracle/cases/http/finops-composition/pointfive-success-failure-and-background-flush.yaml
+  - tools/oracle/cases/ui/cost/cloudzero-modal-and-settings.yaml
+  - tools/oracle/cases/ui/cost/cloudzero-preview-ten.yaml
 deviations: []
 out_of_scope:
   - "vantage_endpoints.py _VantageConfigRow.param_value, _config_table, _set_vantage_settings, _get_vantage_settings, is_vantage_setup_in_db, is_vantage_setup_in_config and is_vantage_setup are B3075; that entry covers this file."
@@ -269,10 +280,11 @@ out_of_scope:
   - "All cloudzero_endpoints.py route functions are B3076 and settings/setup helpers are B3075; CloudZero transformation, delivery and scheduling remain B3069, B3070 and B3071."
   - "Vantage/CloudZero request and response classes are B3079; caller authentication is B052 and callback-list filtering/removal is B189, each retaining its own covered source files."
   - "S3/GCS delivery is B3062, Mavvrik delivery/catch-up is B3063/B3068, Vantage batching is B3064, and startup's scheduler registrations are B8372; do not start these jobs again from the mount."
-  - "Lago/OpenMeter logger functions are B3072 with catalog adapters B8745; PointFive payload/upload functions are B3073 and logger/catalog functions B3074; this task adds HTTP composition evidence only."
+  - "Lago/OpenMeter logger functions are B3072 with catalog adapters B8745; PointFive payload/upload functions are B3073 and logger/catalog functions B3074, and its booted case and delivery test are B10518's; this task adds HTTP composition evidence only."
   - "BillingMetricsRecorder is B3078; B8680 owns the edge middleware and gateway accumulator handoff, and B8374 owns recorder shutdown; no enterprise-package branch or paid-license mechanism is added here."
-  - "B8610 owns Shared and the area aggregator, B8662 owns app/spend.rs, and B9260 owns the daily-spend fixture extension; the architect installs shared field/call-site glue, module declarations and fuzz-target registration recorded in the planner report."
+  - "B8610 owns Shared, B10082 the area aggregator, B8662 the spend-report merge and callback startup in app/spend.rs, and B9260 owns the daily-spend fixture extension; the architect installs shared field/call-site glue, module declarations and fuzz-target registration recorded in the planner report."
 pitfalls:
+  - "The usage modal sends limit 100000 while the standalone export omits limit entirely."
   - "The real FOCUS SELECT omits total_tokens, so adding prompt_tokens and completion_tokens would silently change /vantage/dry-run's total_tokens from zero."
   - "Vantage preview never calls FocusLogger.dry_run_export_usage_data or FocusExportEngine.dry_run_export_usage_data and must work without VANTAGE_API_KEY or VANTAGE_INTEGRATION_TOKEN."
   - "The 500 preview limit is a default query limit, the 50 sample size is a response bound, and neither caps an explicitly supplied positive limit."

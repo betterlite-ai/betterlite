@@ -44,8 +44,9 @@ description: >-
   admin-view). Delete by data.id and return the deleted row. Keep database foreign-key and unknown-row
   failures; do not invent linked-row cleanup. All explicit errors above are HTTPException detail
   bodies, without error.type/param/code. There is no handle_exception_on_proxy call. Compare status,
-  content-type and body through the booted HTTP servers; ignore only diagnostic wording. B8591's
-  server exception handlers govern propagated repository errors, including service unavailability.
+  content-type and body through the booted HTTP servers; ignore only diagnostic wording. Repository errors this
+  task does not convert keep their type and propagate. Their HTTP answer belongs to B8591's server exception handlers,
+  so this task tests them below the HTTP layer only.
 
   B860 supplies separate pinned Postgres fixtures using POSTGRES_TEST_URL in CI or testcontainers
   locally; failure to provision fails tests. postgres_budget_rows verifies create defaults, actor
@@ -60,9 +61,10 @@ description: >-
   B1100 registers routes/budget_api.rs as a stub, so fill only crates/betterlite-server/src/routes/budget_api.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/budget_api.rs
-    - crates/betterlite-server/src/budget_api/**
+    - crates/betterlite-server-spend/src/budget_api.rs
+    - crates/betterlite-server-spend/src/budget_api/**
     - crates/betterlite-server/Cargo.toml
+    - crates/betterlite-server/src/auth/route_match.rs
     - crates/betterlite-server/src/routes/budget_api.rs
     - crates/betterlite-server/src/routes/budget_api/**
     - tools/oracle/cases/management/budget-api/**
@@ -92,10 +94,10 @@ checks:
   commands:
     - id: behavior-tests
       why: Fail unless the budget routes' behavior tests exist and pass.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^budget_api::tests::/) - test(/replays_the_/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^budget_api::tests::/) - test(/replays_the_/)'
     - id: postgres-tests
       why: Exercise real budget rows and database constraints, rather than a mocked repository.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^budget_api::tests::postgres_budget_rows$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^budget_api::tests::postgres_budget_failures$/)'
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^budget_api::tests::postgres_budget_rows$/)' && cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^budget_api::tests::postgres_budget_failures$/)'
 oracle_cases:
   - tools/oracle/cases/management/budget-api/create-defaults.yaml
   - tools/oracle/cases/management/budget-api/create-actor-fallback.yaml
@@ -129,8 +131,6 @@ oracle_cases:
   - tools/oracle/cases/management/budget-api/list-ordinary-user.yaml
   - tools/oracle/cases/management/budget-api/delete-returned-row.yaml
   - tools/oracle/cases/management/budget-api/delete-viewer-denied.yaml
-  - tools/oracle/cases/management/budget-api/delete-linked-row.yaml
-  - tools/oracle/cases/management/budget-api/delete-unknown-row.yaml
   - tools/oracle/cases/management/budget-api/new-no-database.yaml
   - tools/oracle/cases/management/budget-api/update-no-database.yaml
   - tools/oracle/cases/management/budget-api/info-no-database.yaml

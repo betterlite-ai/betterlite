@@ -6,19 +6,19 @@ use serde_json::json;
 
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::member_request_contracts::MemberContractError;
-use betterlite_server::member_request_contracts::callbacks::{
+use betterlite_server_management::member_request_contracts::MemberContractError;
+use betterlite_server_management::member_request_contracts::callbacks::{
     AddTeamCallback, TeamCallbackMetadata,
 };
-use betterlite_server::member_request_contracts::members::{
+use betterlite_server_management::member_request_contracts::members::{
     self, MemberAddRequest, OrgMember, OrgMemberAddRequest, OrganizationMemberAddRequest,
     TeamMemberAddRequest, TeamMemberDeleteRequest, TeamMemberUpdateRequest,
 };
-use betterlite_server::member_request_contracts::organization::{
+use betterlite_server_management::member_request_contracts::organization::{
     OrganizationTableUpdate, OrganizationTableWithMembers, OrganizationUpdateRequestV2,
     PresentFields as _,
 };
-use betterlite_server::member_request_contracts::team::DeleteTeamRequest;
+use betterlite_server_management::member_request_contracts::team::DeleteTeamRequest;
 
 pub(crate) struct Op;
 

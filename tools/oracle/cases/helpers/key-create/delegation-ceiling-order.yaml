@@ -1,0 +1,39 @@
+kind: helper
+name: key-create-delegation-ceiling-order
+call:
+  key_create:
+    calls:
+      - body: {max_budget: 5}
+        caller: {user_id: u, is_session_token: true}
+        team: null
+        defaults: null
+        organization: null
+        memberships: []
+        fail: null
+      - body: {max_budget: 6}
+        caller: {user_id: u, max_budget: 5}
+        team: null
+        defaults: null
+        organization: null
+        memberships: []
+        fail: null
+      - body: {key: sk-oracle-custom-key-123456, team_id: team-x, max_budget: 50}
+        caller:
+          user_id: u
+          team_id: litellm-dashboard
+          is_session_token: true
+          user_max_budget: 100
+        team: {team_id: team-x}
+        defaults: null
+        organization: null
+        memberships: []
+        fail: null
+      - body: {max_budget: 8}
+        caller: {user_id: u, is_session_token: true}
+        team: {team_id: team-y, max_budget: 7}
+        defaults: null
+        organization: null
+        memberships: []
+        fail: null
+env: {}
+compare: {ignore: []}

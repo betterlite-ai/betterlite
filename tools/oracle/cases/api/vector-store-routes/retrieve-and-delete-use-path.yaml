@@ -1,0 +1,102 @@
+kind: http_scenario
+name: retrieve-and-delete-use-path
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    api_base: "{{upstream}}/v1"
+    api_key: sk-provider
+  vector_store_registry:
+    - vector_store_name: managed
+      litellm_params:
+        vector_store_id: registered
+        custom_llm_provider: openai
+        api_base: "{{upstream}}/managed"
+        api_key: sk-registered
+env: {}
+steps:
+  - name: get-short
+    request:
+      method: GET
+      path: /vector_stores/vs_a?extra_query=ignored
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-get-short}
+      body: {vector_store_id: vs_body, custom_llm_provider: other}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: vs_a, object: vector_store}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+  - name: get-versioned
+    request:
+      method: GET
+      path: /v1/vector_stores/vs_a?extra_query=ignored
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-get-versioned}
+      body: {vector_store_id: vs_body, custom_llm_provider: other}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: vs_a, object: vector_store}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+  - name: get-registered
+    request:
+      method: GET
+      path: /vector_stores/registered?extra_query=ignored
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-get-registered}
+      body: {vector_store_id: vs_body, custom_llm_provider: other}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: registered, object: vector_store}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+  - name: delete-short
+    request:
+      method: DELETE
+      path: /vector_stores/vs_a?extra_query=ignored
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-delete-short}
+      body: {vector_store_id: vs_body, custom_llm_provider: other}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: vs_a, object: vector_store.deleted, deleted: true}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+  - name: delete-versioned
+    request:
+      method: DELETE
+      path: /v1/vector_stores/vs_a?extra_query=ignored
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-delete-versioned}
+      body: {vector_store_id: vs_body, custom_llm_provider: other}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: vs_a, object: vector_store.deleted, deleted: true}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+  - name: delete-registered
+    request:
+      method: DELETE
+      path: /vector_stores/registered?extra_query=ignored
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-delete-registered}
+      body: {vector_store_id: vs_body, custom_llm_provider: other}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: registered, object: vector_store.deleted, deleted: true}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]

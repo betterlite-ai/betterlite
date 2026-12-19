@@ -1,0 +1,69 @@
+name: changed-by-audit
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env: {ORACLE_CASE_GROUP: bulk-user-routes-changed-by-audit}
+upstream: []
+steps:
+- request:
+    method: POST
+    path: /management/v1/users/bulk_delete
+    headers:
+      content-type: application/json
+      authorization: Bearer sk-audit-actor
+      litellm-changed-by: operator@example.com
+    body:
+      user_ids:
+      - first
+  compare:
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
+    ignore: []
+- request:
+    method: POST
+    path: /management/v1/users/bulk_delete
+    headers:
+      content-type: application/json
+      authorization: Bearer sk-audit-actor
+      litellm-changed-by: ''
+    body:
+      user_ids:
+      - second
+  compare:
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
+    ignore: []
+- request:
+    method: POST
+    path: /management/v1/users/bulk_delete
+    headers:
+      content-type: application/json
+      authorization: Bearer sk-audit-actor
+    body:
+      user_ids:
+      - third
+  compare:
+    headers:
+    - content-type
+    headers_present: []
+    upstream_headers: []
+    ignore: []
+database:
+  seed:
+    dashboard:
+      logs: []
+    users:
+    - user_id: actor
+    - user_id: first
+    - user_id: second
+    - user_id: third
+    keys:
+    - token: sk-audit-actor
+      user_id: actor
+      role: proxy_admin
+      metadata: {allow_litellm_changed_by_header: true}

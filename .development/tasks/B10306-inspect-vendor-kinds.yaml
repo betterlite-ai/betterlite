@@ -1,0 +1,104 @@
+id: B10306
+title: Cisco AI Defense, PANW Prisma AIRS, Microsoft Purview and Straiker guardrails run as held guardrails
+description: >-
+  CiscoAiDefense, PanwPrismaAirs, MicrosoftPurview and Straiker are the four kinds left in B10300's third NotBuilt
+  group after B10305 took the two Azure kinds and Agent 365. Their classes are the largest vendor ports in
+  betterlite-guardrails: Cisco, PANW and Purview override pre_call, post_call_success and the streaming iterator
+  (Cisco adds moderation, PANW adds apply_guardrail and should_run_guardrail), Straiker overrides apply_guardrail
+  over its own webhook delivery, and Purview also audits through async_logging_hook. This task builds the four over
+  B10300's VendorHook seam and adds the logging hook to that seam. A bare file name
+  below lives in crates/betterlite-server-guardrails/src/guardrail_dispatch/.
+
+
+  Where. inspect_vendors.rs holds `mod cisco;`, `mod panw;`, `mod purview;`, `mod straiker;` and
+  `#[cfg(test)] mod tests;` over inspect_vendors/. Declare `mod inspect_vendors;` in guardrail_dispatch.rs, add `#[error(transparent)] InspectVendor(#[from] InspectVendorError)` to ClassBuildError, with
+  InspectVendorError in betterlite-guardrails guardrail_registry/classes/inspect_vendor_error.rs (declared in classes.rs, with a
+  skips_startup its ClassBuildError arm calls, as B10300's four are; it wraps only types betterlite-guardrails can see), and give
+  the four kinds arms in vendors.rs calling `inspect_vendors::<vendor>::build(self, args, base)`. The hooks receive
+  the caller's key through B10300's key arguments.
+
+
+  The logging hook. LiteLLM's Logging.async_success_handler calls each CustomGuardrail's async_logging_hook when
+  should_run_guardrail answers true for logging_only (litellm_logging.py L3404-L3437). Add `fn logging_hook<'call>(&'call
+  self, kwargs: &'call mut Object, result: &'call mut GuardrailValue, call_type: &'call str) -> HookFuture<'call, ()>`
+  to VendorHook in vendor_hook.rs, defaulting to `Ok(())` with nothing changed, and an inherent
+  `LiveGuardrail::logging_hook` beside B10300's moderation and streaming_chunk (Vendor forwards, every other variant
+  answers `Ok(())`). The default does not run CustomGuardrail's apply-path scan (guardrail_deployment/logging_hook.rs):
+  that scan covers every apply_guardrail class, B8666's included, so it belongs to whatever calls the hook. No code
+  calls logging hooks from the logging pipeline until B10332 adds that caller, so when this task lands they have none;
+  test them directly.
+
+
+  Per vendor:
+  Cisco: `CiscoInspectionGuardrail::new(settings)` from CiscoArgs' Configured; pre_call and moderation through the
+  hooks cisco_inspection/hooks.rs generates, post_call_success through `async_post_call_success_hook`, and the
+  streaming iterator through cisco_stream_scan's `scan_stream` over the VendorStream channels. Overrides pre_call,
+  moderation, post_call_success and iterator, as the class defines (cisco_ai_defense.py L294-L419).
+  PANW: the class from PanwFolderArgs takes B8666's existing `ports.tls`, which B8613 fills. Hooks: hooks/pre_call.rs, hooks/post_call.rs, hooks/streaming/hook.rs and prisma_airs/unified.rs
+  for apply_guardrail, each with its HookContext (`new_id: Uuid::new_v4`); should_run_guardrail through
+  hooks/gate.rs (panw_prisma_airs.py L262).
+  Purview: MicrosoftPurviewDLPGuardrail (purview_dlp_evaluation.rs) from PurviewArgs; pre_call, post_call_success and
+  the streaming iterator through purview_dlp_hooks/ with a HookContext whose identity comes from the key's user_id
+  and end_user_id, a DualLocalCache the guardrail owns, the redactor, the base and `&*ports.sink`; logging_hook
+  through purview_async_logging_hook.rs with an AuditEngine over the same guardrail, cache and an Arc clone of the
+  sink port. LiteLLM's sync logging_hook (purview_dlp.py L596) runs only on the SDK's sync path, so the proxy needs
+  the async one only.
+  Straiker: `StraikerDelivery { settings, transport: PooledPost over the client, delay: RandomDelay::try_new()?,
+  blocked_turns: BlockedTurns::new(system_clock())? }` from StraikerArgs, with apply_guardrail through
+  delivery/apply.rs; overrides apply_guardrail only.
+
+
+  Tests in inspect_vendors/tests.rs, prefixed `inspect_`, with test_ports.rs and a local HTTP fixture per vendor: each
+  kind builds through LiveGuardrail::build with its class name and overrides; Cisco blocks a flagged prompt in
+  pre_call and a flagged chunk in the streaming iterator; PANW's should_run follows the class gate and its apply blocks
+  and masks; Purview blocks with a trusted user id from the key and audits through logging_hook; Straiker blocks and
+  allows; a vendor without a logging hook answers the default; LiveGuardrail::logging_hook forwards for Vendor only.
+  The booted-proxy cases are B106's (Purview), B107's (Cisco), B104's (PANW) and B9464's (Straiker).
+scope:
+  paths:
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/inspect_vendors.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/inspect_vendors/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendor_hook.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/classes.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/classes/inspect_vendor_error.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/cisco_ai_defense/cisco_ai_defense.py#L119-L460
+    why: CiscoAIDefenseGuardrail and its four hooks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/panw_prisma_airs/panw_prisma_airs.py#L135-L290
+    why: PanwPrismaAirsHandler, its constructor and should_run_guardrail.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/microsoft_purview/purview_dlp.py#L51-L702
+    why: MicrosoftPurviewDLPGuardrail, its hooks and both logging hooks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/straiker/straiker.py#L873-L1363
+    why: StraikerGuardrail and its apply_guardrail.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L3404-L3437
+    why: Where LiteLLM calls a guardrail's async_logging_hook, the caller this seam method waits for.
+dod:
+  - text: Cisco, PANW, Purview and Straiker build from a held guardrail over VendorHook with their LiteLLM class names and overrides, and answer their hooks as their classes do.
+    proof: [inspect-tests]
+  - text: VendorHook has a logging hook that defaults to no change, LiveGuardrail forwards it for vendors only, and Purview's audits through it.
+    proof: [inspect-tests]
+checks:
+  optional: []
+  commands:
+    - id: inspect-tests
+      why: a kind still answers NotBuilt, a hook is not forwarded, or the logging hook is missing
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::inspect_vendors::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Calling held guardrails' logging hooks from the logging pipeline, with CustomGuardrail's default apply-path scan for every logging_only guardrail: B10332."
+  - "Cisco's MCP tool-call hooks (cisco_mcp_tool_hook): B10332 reaches them through a VendorHook callback logger."
+  - "Wiring Cisco's, PANW's and Purview's iterators into ProxyLogging's stream wrapper: B10309."
+  - "The Azure kinds and Agent 365: B10305. The IBM to Repello group: B10307."
+pitfalls:
+  - "Purview blocks only on a trusted user id; resolve it from the key's user_id and end_user_id as LiteLLM's resolve_user_id_for_blocking does, never from request metadata alone."
+  - "The logging hook must never fail a request: map every audit error to a debug log, as LiteLLM's Logging object swallows them."
+  - "PANW's should_run override reads the MCP compatibility map before the base gate; keep that order."
+  - "RandomDelay::try_new and BlockedTurns::new can fail, so build them inside build and map their errors into InspectVendorError."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

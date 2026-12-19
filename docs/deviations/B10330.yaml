@@ -1,0 +1,6 @@
+task: B10330
+deviations:
+  - what: Custom code guardrails need RestrictedPython 8.5 or newer below 9.0 installed in the Python betterlite embeds; without it a custom code guardrail fails to load and the error names the pip command.
+    why: LiteLLM installs RestrictedPython as a dependency, while betterlite ships no Python packages and uses the library from the user's environment instead of porting it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/pyproject.toml#L80
+kept_bugs: []

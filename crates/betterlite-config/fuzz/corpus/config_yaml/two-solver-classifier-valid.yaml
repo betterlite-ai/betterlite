@@ -1,0 +1,10 @@
+model_list:
+  - model_name: two-solver-router
+    litellm_params:
+      model: openai/gpt-4o
+      complexity_router_config:
+        llm_v2_config:
+          max_quality_gap: 0.1
+          efficient_profile: fast model profile
+          capable_profile: capable model profile
+          harness: default harness

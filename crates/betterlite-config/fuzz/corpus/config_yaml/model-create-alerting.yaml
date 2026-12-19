@@ -1,0 +1,4 @@
+general_settings:
+  master_key: os.environ/MASTER_KEY
+  alerting:
+    - slack

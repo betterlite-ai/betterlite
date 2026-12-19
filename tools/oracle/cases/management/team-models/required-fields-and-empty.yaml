@@ -1,0 +1,80 @@
+name: team-models-required-fields-and-empty
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+steps:
+  # both fields are required, and FastAPI reports both missing fields together
+  - request:
+      method: POST
+      path: /team/model/add
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/0/input, why: "betterlite's 422 envelope carries type, loc and msg like B003's other validation answers"}
+        - {pointer: /detail/1/input, why: "betterlite's 422 envelope carries type, loc and msg like B003's other validation answers"}
+        - {pointer: /detail/0/url, why: "pydantic version metadata is not part of the validation contract"}
+        - {pointer: /detail/1/url, why: "pydantic version metadata is not part of the validation contract"}
+  - request:
+      method: POST
+      path: /team/model/delete
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_id: team-1}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/0/input, why: "betterlite's 422 envelope carries type, loc and msg like B003's other validation answers"}
+        - {pointer: /detail/0/url, why: "pydantic version metadata is not part of the validation contract"}
+  # models must be a list of strings
+  - request:
+      method: POST
+      path: /team/model/add
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_id: team-1, models: gpt-4}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/0/input, why: "betterlite's 422 envelope carries type, loc and msg like B003's other validation answers"}
+        - {pointer: /detail/0/url, why: "pydantic version metadata is not part of the validation contract"}
+  - request:
+      method: POST
+      path: /team/model/add
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_id: team-1, models: [1]}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/0/input, why: "betterlite's 422 envelope carries type, loc and msg like B003's other validation answers"}
+        - {pointer: /detail/0/url, why: "pydantic version metadata is not part of the validation contract"}
+  # an empty models list is valid, and with no database both routes answer the detail error
+  - request:
+      method: POST
+      path: /team/model/add
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_id: team-1, models: []}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /team/model/delete
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {team_id: team-1, models: []}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

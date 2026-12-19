@@ -1,0 +1,20 @@
+# Reading budget info without a database answers the no-db message.
+name: budget-api-info-no-database
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: budget-api-no-database}
+request:
+  method: POST
+  path: /budget/info
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body:
+    budgets: [any-budget]
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -1,0 +1,4 @@
+litellm_settings:
+  public_model_groups:
+    - os.environ/PUBLIC_MODEL_GROUP_NAME
+    - gpt-4o

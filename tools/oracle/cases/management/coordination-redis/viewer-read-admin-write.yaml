@@ -1,0 +1,25 @@
+kind: helper
+name: viewer-read-admin-write
+call:
+  b1653:
+    calls:
+      - method: get
+        role: proxy_admin_viewer
+        file_general_settings:
+          coordination_redis: {host: redis-viewer, port: 6379}
+      - method: save
+        role: proxy_admin_viewer
+        body:
+          settings: {host: redis-write}
+      - method: save
+        body:
+          settings: {host: redis-write, port: 6379, password: secret}
+      - method: test
+        role: proxy_admin_viewer
+        body:
+          settings: {host: redis-write}
+env: {}
+compare:
+  ignore:
+    - pointer: /value/calls/0/body/fields
+      why: "the field catalog belongs to B1652, so this route case leaves its metadata to the B1652 cases"

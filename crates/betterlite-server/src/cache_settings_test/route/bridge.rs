@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::error::Error as StdError;
 
 use betterlite_cache::configuration::backend_construction::BackendConstructionError;
@@ -8,26 +9,10 @@ use betterlite_cache::types::cache_type::CacheMode;
 use betterlite_cache::types::cache_type::LiteLlmCacheType;
 use betterlite_cache::types::call_type::SUPPORTED_CALL_TYPES;
 use betterlite_cache::types::semantic::SemanticCacheScope;
-use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-const CACHE_STARTUP_NODES_OPTION: &str = "redis_startup_nodes";
-const STARTUP_NODES_OPTION: &str = "startup_nodes";
-const URL_OPTION: &str = "url";
-
-// Cache.__init__ binds these by name before its **kwargs reach RedisCache and redis-py, so none of them becomes a client option.
-const CACHE_ONLY_OPTIONS: &str = "type mode namespace ttl default_in_memory_ttl default_in_redis_ttl \
-    similarity_threshold supported_call_types azure_account_url azure_blob_container s3_bucket_name \
-    s3_region_name s3_api_version s3_use_ssl s3_verify s3_endpoint_url s3_aws_access_key_id \
-    s3_aws_secret_access_key s3_aws_session_token s3_config s3_path gcs_bucket_name \
-    gcs_path_service_account gcs_path redis_semantic_cache_embedding_model \
-    redis_semantic_cache_index_name valkey_semantic_cache_embedding_model \
-    valkey_semantic_cache_index_name redis_flush_size disk_cache_dir qdrant_api_base \
-    qdrant_api_key qdrant_collection_name qdrant_quantization_config \
-    qdrant_semantic_cache_embedding_model qdrant_semantic_cache_vector_size \
-    semantic_cache_embedding_max_input_tokens semantic_cache_embedding_timeout semantic_cache_scope \
-    gcp_service_account gcp_ssl_ca_certs _backend";
+use crate::shared_ports::cache::params::redis_overrides;
 
 // The serde error quotes the offending value, so the message names only the option's path and the source stays unformatted.
 #[derive(Debug, Error)]
@@ -43,22 +28,13 @@ pub(super) enum ConnectionTestError {
     NotRedis,
 }
 
-// Python binds Cache's named options and hands the rest to redis-py as keyword arguments; the map is split the same way.
+// Python binds Cache's named options and hands the rest to redis-py as keyword arguments; the shared split does the same.
 pub(super) fn cache_settings_from_map(
     settings: &Map<String, Value>,
 ) -> Result<CacheSettings, ConnectionTestError> {
-    let mut options = settings.clone();
-    if let Some(startup_nodes) = options.remove(CACHE_STARTUP_NODES_OPTION) {
-        options.insert(STARTUP_NODES_OPTION.to_owned(), startup_nodes);
-    }
-    options.retain(|name, _value| !CACHE_ONLY_OPTIONS.split(' ').any(|known| known == name));
-    // redis-py treats a null kwarg as unset, while the passthrough map has no null: only an explicit url null carries meaning.
-    options.retain(|_name, value| !value.is_null());
-    if settings.get(URL_OPTION).is_some_and(Value::is_null) {
-        options.insert(URL_OPTION.to_owned(), Value::Null);
-    }
-    let redis: RedisOverrides = serde_path_to_error::deserialize(Value::Object(options))
-        .map_err(|source| ConnectionTestError::Options { source })?;
+    let options: BTreeMap<String, Value> = settings.clone().into_iter().collect();
+    let redis =
+        redis_overrides(options).map_err(|source| ConnectionTestError::Options { source })?;
     Ok(CacheSettings {
         cache_type: LiteLlmCacheType::Redis,
         mode: CacheMode::DefaultOn,

@@ -1,0 +1,86 @@
+kind: helper
+name: access-group-write-update-absent-null-and-empty
+call:
+  b822:
+    calls:
+      - route: update
+        access_group_id: g1
+        caller: {user_id: editor, user_role: proxy_admin}
+        body:
+          description: null
+          access_model_names: null
+          assigned_key_ids: null
+        database:
+          groups:
+            - access_group_id: g1
+              access_group_name: original
+              description: old description
+              access_model_names: [m1]
+              access_mcp_server_ids: []
+              access_agent_ids: []
+              assigned_team_ids: [t1]
+              assigned_key_ids: [k1]
+              created_at: "2020-01-01T00:00:00"
+              updated_at: "2020-01-01T00:00:00"
+          teams:
+            - team_id: t1
+              team_alias: Team One
+              access_group_ids: [g1]
+          keys:
+            - token: k1
+              access_group_ids: [g1]
+      - route: update
+        access_group_id: g1
+        caller: {user_id: editor, user_role: proxy_admin}
+        body:
+          assigned_team_ids: []
+          assigned_key_ids: []
+          access_mcp_server_ids: []
+        database:
+          groups:
+            - access_group_id: g1
+              access_group_name: original
+              description: old description
+              access_model_names: [m1]
+              access_mcp_server_ids: [s1]
+              access_agent_ids: []
+              assigned_team_ids: [t1]
+              assigned_key_ids: [k1]
+              created_at: "2020-01-01T00:00:00"
+              updated_at: "2020-01-01T00:00:00"
+          teams:
+            - team_id: t1
+              team_alias: Team One
+              access_group_ids: [g1]
+          keys:
+            - token: k1
+              access_group_ids: [g1]
+          mcp_servers:
+            - server_id: s1
+              server_name: search-server
+      - route: update
+        access_group_id: g1
+        caller: {user_id: editor, user_role: proxy_admin}
+        body: {}
+        database:
+          groups:
+            - access_group_id: g1
+              access_group_name: untouched
+              description: kept
+              access_model_names: [m1]
+              access_mcp_server_ids: []
+              access_agent_ids: []
+              assigned_team_ids: [t1]
+              assigned_key_ids: [k1]
+              created_at: "2020-01-01T00:00:00"
+              updated_at: "2020-01-01T00:00:00"
+          teams:
+            - team_id: t1
+              team_alias: Team One
+              access_group_ids: [g1]
+          keys:
+            - token: k1
+              access_group_ids: [g1]
+env: {}
+compare:
+  ignore: []

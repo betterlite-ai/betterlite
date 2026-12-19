@@ -1,0 +1,15 @@
+task: B1648
+deviations:
+  - what: CyberArk initialization, persistence, authentication and token-validation failures keep their 500/502 statuses but the exception text is removed from the response detail and the logs.
+    why: An initialization, authentication or persistence exception can carry the active API key or client private key, so the response names only the failed step.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L726-L746
+  - what: The test_connection probe refuses redirects instead of following them.
+    why: The whoami request carries the Conjur token in its Authorization header, and forwarding it to a redirect target can disclose the credential to another authority.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L618
+  - what: A CyberArk update body over 64 KiB answers 413 before it is decoded.
+    why: Rule bounded-inputs caps every buffered request body; the override carries eight short string fields, so a working update stays far below the cap, while LiteLLM reads the update body with no size limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L651-L673
+  - what: The Conjur whoami response counts as success only for a 2xx status, where LiteLLM's raise_for_status also accepts 1xx and 3xx.
+    why: Every non-2xx answer means the token was not validated, and a redirect was already refused rather than followed, so a 3xx can only be an error for this check.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/config_override_endpoints.py#L922
+kept_bugs: []

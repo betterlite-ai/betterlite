@@ -8,6 +8,7 @@ use std::str;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use betterlite_test_ports::refused_port::RefusedPort;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::join;
 use tokio::net::{TcpListener, TcpStream};
@@ -210,9 +211,8 @@ async fn response_failures_become_none() {
 }
 
 async fn transport_failures_and_oversized_bodies_become_none() {
-    let unused = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let address = unused.local_addr().expect("address");
-    drop(unused);
+    let closed = RefusedPort::bind().expect("bind");
+    let address = closed.address;
     assert_eq!(
         HfConfigClient {
             client: &SocketClient::default(),

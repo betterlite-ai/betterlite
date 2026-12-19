@@ -1,0 +1,35 @@
+kind: helper
+name: user-activity-cross-user-denied
+call:
+  b798:
+    calls:
+      - function: endpoint
+        caller: {user_id: alice, user_role: internal_user}
+        user_id: bob
+        start_date: "2024-01-01"
+        end_date: "2024-01-31"
+        model: null
+        api_key: null
+        page: 1
+        page_size: 50
+        timezone: null
+        include_current_utc_day: false
+        database: true
+        failure: null
+        records: []
+      - function: endpoint
+        caller: {user_id: alice, user_role: internal_user_viewer}
+        user_id: ""
+        start_date: "2024-01-01"
+        end_date: "2024-01-31"
+        model: null
+        api_key: null
+        page: 1
+        page_size: 50
+        timezone: null
+        include_current_utc_day: false
+        database: true
+        failure: null
+        records: []
+env: {}
+compare: {ignore: []}

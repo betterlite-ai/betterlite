@@ -1,0 +1,7 @@
+B031's chat seam carries a rendered Vertex failure, not the typed error. VertexChatDispatch is a dyn port in betterlite-openai, so ChatExecutor never names a provider crate, and betterlite-vertex depends on betterlite-openai. So VertexChatFailure can't name GeminiCallError, the partner errors or what they wrap (CredentialCacheError, EndpointTargetError, CacheCreateError, BodyError, MediaError and the rest).
+
+The two rule-clean fixes cost too much for one task. A generic ChatExecutor touches 86 places in 30 files across five crates. Moving those enums below betterlite-openai is a crate restructure of betterlite-vertex. So the seam's failure is `Rejected { status, kind, message }`: kind is a plain VertexRejection enum that names the cause, so a caller can still branch on it, and message is the Display text LiteLLM sends the client as str(exception). The provider logs the typed error with its whole source chain through tracing::warn before it builds a Rejected, so the root cause isn't lost.
+
+This is the only place where an error becomes text. Everywhere else the typed-errors rule holds. If ChatExecutor ever goes generic over its dispatch, or the Vertex errors move down, Rejected goes back to a #[source] field.
+
+B031's capability clause moved to B10252 at the same time. The provider Adapter has no capability surface and B031 may not invent one, while the token counter route (provider_counter.rs, `"vertex_ai" => WithoutCounter`) and ProviderPricing (an empty `impl ProviderPricePolicy`) are where the counter and pricing get used.

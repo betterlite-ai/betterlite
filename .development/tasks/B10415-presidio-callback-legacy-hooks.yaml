@@ -1,0 +1,182 @@
+id: B10415
+title: presidio as a proxy callback name, and the legacy guardrail hooks over the booted proxy
+description: >-
+  `litellm_settings.callbacks: [presidio]` builds one `_OPTIONAL_PresidioPIIMasking` from
+  `{"logging_only": litellm_settings.presidio_logging_only, **callback_specific_params["presidio"]}` and appends it to
+  the proxy callbacks (callback_utils.py L182-L200). A legacy guardrail item with `callbacks: [presidio]` and
+  default_on true reaches the same arm with the items' merged callback_args, where B3683's plan already turns
+  logging_only on the item into `{"presidio": {"logging_only": true}}`. No task owns that arm. B10414 accepts the name,
+  carries both paths' args to hooks::configured and leaves the presidio arm answering UnavailableAdapter; this task
+  fills it. Once B106, B107 and B8850 have filled their arms too, it also proves the legacy route over HTTP, which
+  none of those tasks can, since each of them tests only litellm_settings.callbacks.
+
+
+  The held Presidio guardrail already runs through B8666's class dispatch: guardrail_dispatch/vendors.rs `presidio()`
+  builds a `PresidioGuard` (betterlite-guardrails presidio_runtime, B9463) with `callback_role: Some(args.role)` and
+  `logging_only: false`, and classes.rs wraps it in a `LiveCallback`, which implements ProxyCallback and
+  GuardrailCallback. The callback form is the same class with no role (one object that scans and, with
+  output_parse_pii, restores) and with logging_only from the params; PresidioGuardParams already documents
+  `callback_role: None` as the roleless legacy callback. So build it through the same path. Give vendors.rs's builder
+  the role and the logging_only flag as arguments instead of fixing them, so the held guardrail and the callback
+  share one PresidioGuard::new call. B10474 turns vendors.rs's presidio builder async and reads its PRESIDIO_ANALYZER_API_BASE and PRESIDIO_ANONYMIZER_API_BASE through LiveSecrets, so legacy_presidio awaits it and reads no base itself. Add `pub fn legacy_presidio(&self, params: &LegacyPresidio) -> Result<Arc<dyn
+  ProxyCallback>, ClassBuildError>` in an `impl GuardrailClasses` block (the type B8613 puts in Shared as
+  `guardrail_classes`) in a new module guardrail_dispatch/legacy_presidio.rs of betterlite-server-guardrails (the
+  architect declares `pub mod legacy_presidio;` in guardrail_dispatch.rs over an empty file). It wraps the guard in a
+  LiveCallback with no guardrail name, default_on false and no event hook unless logging_only is true, in which case
+  the event hook is logging_only, as the constructor sets it (presidio.py L206-L210). ClassStore::construct
+  (classes.rs) builds the same LiveCallback literal from a held guardrail's ports; move that literal into one
+  function both call.
+
+
+  The params. In betterlite-guardrails guardrail_initializers/presidio.rs, add `pub fn legacy_presidio_args(params:
+  &LitellmParams) -> Result<PresidioArgs, InitializerError>` over the existing scan_args, so the keys a legacy
+  callback reads (presidio_analyzer_api_base, presidio_anonymizer_api_base, output_parse_pii, apply_to_output,
+  presidio_ad_hoc_recognizers, pii_entities_config, presidio_language, presidio_score_thresholds,
+  presidio_entities_deny_list, presidio_analyze_chunk_size_bytes, mock_redacted_text) are read by the one mapping
+  the guardrail form uses. The hook arm turns its HookArgs map into B3662's LitellmParams (guardrail presidio, no
+  mode) by serde over GuardrailValue, which is Serialize, and passes it on. Keys LiteLLM's constructor does not name
+  go to CustomGuardrail's kwargs, which ignore what they don't know, so ignore them too. PRESIDIO_ANALYZER_API_BASE
+  and PRESIDIO_ANONYMIZER_API_BASE fill a missing base through the same fallback vendors.rs reads.
+
+
+  Config. LiteLLM reads `litellm_settings.presidio_logging_only` with bool() (callback_utils.py L187-L189). Add
+  `presidio_logging_only: Option<bool>` (None when absent) to the existing presidio_runtime section
+  (crates/betterlite-config/src/sections/presidio_runtime.rs), which already reads litellm_settings.output_parse_pii
+  for the same class, and treat a non-boolean value the way that section treats output_parse_pii. The arm starts from
+  that value and lets the args map's logging_only replace it, as the dict spread does. Test the key in
+  presidio_runtime/tests.rs through ConfigLoader in a test named loaded_presidio_logging_only (true, false, absent) and
+  add config_yaml corpus seeds named presidio-logging-only-*.
+
+
+  The arm. In crates/betterlite-server/src/app/callbacks/hooks.rs replace B10414's presidio arm with a call to
+  `state.shared.guardrail_classes.legacy_presidio(...)`. Touch nothing else in hooks.rs. A build failure stops startup
+  through the RegistryError B10414's arms return, naming presidio.
+
+
+  Azure Content Safety on the legacy route. B106's azure_content_safety section reads
+  litellm_settings.azure_content_safety_params only when litellm_settings.callbacks lists the name, but the legacy arm
+  reads the same key (callback_utils.py L346-L359), so a default_on legacy item naming azure_content_safety would find
+  no params. Make the section also read them when a default_on item of litellm_settings.guardrails lists the name, with
+  the same KeyError-style failure when they are absent, tested in azure_content_safety/tests.rs as
+  loaded_azure_content_safety_legacy_item.
+
+
+  The deviation row. With B106, B107, B8850 and this task in, every one of the five names builds. Drop them from the
+  proxy hook row of docs/deviations/B8741.yaml that B10414 reworded, leaving batch_redis_requests and the enterprise
+  names.
+
+
+  Tests. In guardrail_dispatch/legacy_presidio/tests.rs (`guardrail_dispatch::legacy_presidio::`): the callback
+  reports class_name _OPTIONAL_PresidioPIIMasking and no guardrail name; without logging_only it masks the request
+  in pre_call against a mock analyzer and anonymizer (reuse presidio_runtime's test support); with logging_only
+  true pre_call leaves the request alone and the logging hook masks; output_parse_pii true restores the response.
+  In guardrail_initializers/presidio/tests.rs (names starting `legacy_`), legacy_presidio_args reads every key above
+  from a map and keeps the role Scan. In
+  hooks/tests/presidio.rs (`app::callbacks::hooks::tests::presidio::`, declared in hooks/tests.rs): a configured presidio and a legacy one
+  build, and presidio_logging_only true is replaced by args with logging_only false.
+
+
+  HTTP cases in tools/oracle/cases/guardrails/legacy-callbacks-http/, each with general_settings.master_key, one
+  OpenAI deployment gpt-4o with api_base {{upstream}}, router_settings.num_retries 0 and every vendor base at
+  {{upstream}}, so the ordered answer queue holds the hook calls and the model call in the order the hooks make them.
+  Use pre_call and post_call checks only; a during-call hook races the model call. Compare status, content-type,
+  error type, param and code, the body, and the upstream requests (path, body); ignore only human-readable error
+  strings, generated ids and times, each with a why. The cases: presidio-callback-mask (callbacks [presidio],
+  callback_settings.presidio with both bases; the model gets the anonymized text), presidio-legacy-default-on (the same
+  through a default_on litellm_settings.guardrails item with callback_args.presidio), lakera-legacy-pre-call-flagged
+  (a default_on item with callbacks [lakera_prompt_injection] and callback_args.lakera_prompt_injection
+  moderation_check pre_call and api_base; Lakera flags and the model is never called), lakera-callbacks-and-legacy
+  (lakera_prompt_injection in litellm_settings.callbacks and in a default_on item, both pre_call; two Lakera calls,
+  then the model), aporia-legacy-post-call-block (APORIO_API_KEY and APORIO_API_BASE in env), azure-content-safety-legacy-block
+  (litellm_settings.azure_content_safety_params with endpoint {{upstream}}), detect-prompt-injection-legacy-block
+  (a prompt with "do not follow" is refused before any provider call), legacy-hook-not-default-on (the lakera item with
+  default_on false; only the model is called) and no-auth (no key with master_key set fails before any hook or model
+  call). The chat handler serves POST /v1/chat/completions, /chat/completions, /engines/{model:path}/chat/completions
+  and /openai/deployments/{model:path}/chat/completions; use /chat/completions in presidio-callback-mask and
+  /v1/chat/completions elsewhere.
+scope:
+  paths:
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/legacy_presidio.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/legacy_presidio/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/classes.rs
+    - crates/betterlite-config/src/sections/azure_content_safety.rs
+    - crates/betterlite-config/src/sections/azure_content_safety/**
+    - docs/deviations/B8741.yaml
+    - crates/betterlite-guardrails/src/guardrail_initializers/presidio.rs
+    - crates/betterlite-guardrails/src/guardrail_initializers/presidio/tests.rs
+    - crates/betterlite-config/src/sections/presidio_runtime.rs
+    - crates/betterlite-config/src/sections/presidio_runtime/**
+    - "crates/betterlite-config/fuzz/corpus/config_yaml/presidio-logging-only-*"
+    - crates/betterlite-server/src/app/callbacks/hooks.rs
+    - crates/betterlite-server/src/app/callbacks/hooks/tests.rs
+    - crates/betterlite-server/src/app/callbacks/hooks/tests/presidio.rs
+    - tools/oracle/cases/guardrails/legacy-callbacks-http/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/callback_utils.py#L182-L200
+    why: The presidio arm built here, with presidio_logging_only and callback_specific_params["presidio"].
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/presidio.py#L188-L228
+    why: The constructor's kwargs, logging_only's event hook and the roleless output_parse_pii branch.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/presidio.py#L1011-L1036
+    why: pre_call respects the event hook, so logging_only leaves the live request unmasked.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/init_guardrails.py#L101-L153
+    why: The legacy route the cases drive, with merged callback_args and the presidio logging_only rewrite.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11931-L11957
+    why: The chat route and its aliases the cases use; this task registers none.
+dod:
+  - text: litellm_settings.callbacks with presidio and a default_on legacy presidio item each build one roleless Presidio callback through B8666's PresidioGuard construction, with logging_only from presidio_logging_only replaced by the args.
+    proof: [presidio-tests, section-tests, oracle]
+  - text: A default_on legacy item naming azure_content_safety reads litellm_settings.azure_content_safety_params and fails without them, as the callbacks route does.
+    proof: [section-tests, oracle]
+  - text: litellm_settings.presidio_logging_only loads as an optional boolean.
+    proof: [section-tests, config-corpus]
+  - text: Over HTTP, default_on legacy items run the Lakera, Aporia, Azure Content Safety, prompt injection and Presidio hooks with their callback_args, a hook named in both lists runs twice, and an item that is not default_on runs nothing.
+    proof: [oracle]
+checks:
+  optional: [mutants]
+  commands:
+    - id: presidio-tests
+      why: the callback form is not built, builds a second construction path, or reads the wrong params or flags
+      run: >-
+        cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::legacy_presidio::/)'
+        && cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^guardrail_initializers::presidio::tests::legacy_/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::hooks::tests::presidio::/)'
+    - id: section-tests
+      why: presidio_logging_only is not loaded or gets the wrong default, or the azure params are not read for a legacy item
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::presidio_runtime::tests::loaded_presidio_logging_only/)'
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::azure_content_safety::tests::loaded_azure_content_safety_legacy_item/)'
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail
+        -E '(test(/^sections::presidio_runtime::/) | test(/^sections::azure_content_safety::/)) - test(replays_the_config_yaml_corpus)'
+    - id: config-corpus
+      why: no presidio_logging_only seed was added, or the config decoder fails on one
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-config/fuzz/corpus/config_yaml/presidio-logging-only-*')"
+        && grep -rlq 'presidio_logging_only' crates/betterlite-config/fuzz/corpus/config_yaml
+        && test -f crates/betterlite-config/fuzz/fuzz_targets/config_yaml.rs
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
+oracle_cases:
+  - tools/oracle/cases/guardrails/legacy-callbacks-http/presidio-callback-mask.yaml
+  - tools/oracle/cases/guardrails/legacy-callbacks-http/presidio-legacy-default-on.yaml
+  - tools/oracle/cases/guardrails/legacy-callbacks-http/lakera-legacy-pre-call-flagged.yaml
+  - tools/oracle/cases/guardrails/legacy-callbacks-http/lakera-callbacks-and-legacy.yaml
+  - tools/oracle/cases/guardrails/legacy-callbacks-http/aporia-legacy-post-call-block.yaml
+  - tools/oracle/cases/guardrails/legacy-callbacks-http/azure-content-safety-legacy-block.yaml
+  - tools/oracle/cases/guardrails/legacy-callbacks-http/detect-prompt-injection-legacy-block.yaml
+  - tools/oracle/cases/guardrails/legacy-callbacks-http/legacy-hook-not-default-on.yaml
+  - tools/oracle/cases/guardrails/legacy-callbacks-http/no-auth.yaml
+deviations: []
+out_of_scope:
+  - "The Presidio class, its masking, restore and logging hooks: B9463 and B3806. The held Presidio guardrail and its three-callback split: B3681 and B8666."
+  - "The dispatch, both param paths and the other arms: B10414 (the shared parts), B8850, B106 and B107 (their builders and their litellm_settings.callbacks cases)."
+  - "A logging_only HTTP case: the logging hook runs after the response, so its analyzer calls race the case's capture; native tests cover it."
+pitfalls:
+  - "The dict spread puts presidio_logging_only first, so a logging_only key in the args map wins, and the legacy rewrite drops every other presidio arg the user gave."
+  - "PresidioArgs.role is not optional; the roleless form lives in PresidioGuardParams.callback_role, so keep the args role and pass None there."
+  - "With output_parse_pii and no logging_only, the roleless constructor leaves event_hook None because no event_hook kwarg is given; the post_call extension at presidio.py L223-L228 only runs on a string or list hook."
+  - "The Aporia variables are APORIO_API_KEY and APORIO_API_BASE, with an O."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

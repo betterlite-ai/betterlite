@@ -16,14 +16,15 @@ description: >-
   `Slot::new(config: &Config, shared: &Shared)` builds `server: CallbackLoggers::new(config, shared)` (B8655) and
   `catalog: Arc<LoggerCatalog>` from B8741's `LoggerCatalog::new(CatalogInputs { .. })`, filled from the config
   (an Arc of it), `shared.http`, the process environment lookup the config loader uses, `config.sections.callback_settings.callback_settings`, and the
-  same TaskTracker and shutdown signal B8655 uses for its flush timers. Both are built once per process.
+  same TaskTracker and shutdown signal B8655 uses for its flush timers, and `aws: Arc::new(shared.aws_credentials.clone())`, the
+  AWS credential port B10194 adds to CatalogInputs over B10175's chain. Both are built once per process.
 
 
   The slot implements `LoggerResolver`. resolve(name, params): first ask `self.server.resolve(name, params)`. A
   `ResolvedLogger` answer becomes `Arc<dyn CallbackLogger>`: Prometheus, Datadog, NewRelicMetrics and GenericApi carry
   types that implement the trait (B8561, B3933, B3944, B8252). LitellmAgent becomes a `HookLogger` defined here, which
   holds the name litellm_agent and keeps every trait default, since LiteLLM's LiteLLMAgentModelResolver overrides no
-  logging event; its prompt role stays with B8655's PromptLoggerFactory. When the server gives None for a name it has
+  logging event; its prompt role stays with the PromptLoggerFactory that B8747 builds. When the server gives None for a name it has
   an arm for (newrelic without a team key, or a generic_api entry with missing endpoint or headers), fall through to
   `self.catalog.resolve(name)` only for newrelic, whose global trace logger the catalog builds (B8746); for the other
   server names return Ok(None), as LiteLLM's arm returns None. Every remaining name goes to the catalog. Errors keep
@@ -38,35 +39,54 @@ description: >-
 
 
   Startup. LiteLLM resolves and registers the callbacks before the server takes requests. In
-  crates/betterlite-server/src/app/callbacks.rs add one line to `start(state)` (the file is B8656's; touch nothing
-  else; B8891's `alerting::bindings::install` runs first): `state.shared.proxy_logging.init_callbacks(state.callback_loggers.resolver(), hooks::configured(&state)?)`,
-  awaited once before the listener opens. Right after it, one more line builds B115's
+  crates/betterlite-server/src/app/callbacks.rs add one line to `start(state)` (touch nothing else in the file):
+  `state.shared.proxy_logging.init_callbacks(hooks::configured(&state)?)`, awaited once before the listener opens.
+  When B8891's `crate::alerting::bindings::install(state)?;` line is already in start, put this line below it, since
+  init_callbacks must find the alert loggers installed. On main start is the stub `fn start(_state) -> Ready<()>` and
+  app::start (app.rs) drops its result, so make it `pub async fn start(state: &Arc<ServerState>) -> Result<(),
+  ServerError>`, where `?` turns a RegistryError into the ServerError::CallbackLoggers variant below, make app::start
+  return `Result<(), ServerError>` with `callbacks::start(state).await?`, and make aggregator_start_completes in
+  app/tests.rs assert Ok. Main has no production call to app::start; if server.rs awaits it by the time you start, add
+  `?` to that one call. B8891 makes the same signature change, so keep whatever part of it main already has. Right
+  after the init_callbacks line, one more line builds B115's
   `CatalogColdStorage::new(<litellm_settings.cold_storage_custom_logger from B1729's spend_storage section>, <the catalog Arc this slot holds>)`
   and hands it to the logging lifecycle. A RegistryError from init_callbacks stops startup with the message that names the
-  callback. The slot also exposes the ordered collection of loggers it constructed (the order B8910's selection and
-  publication read) and the one shared B8910 runtime, and B8910's publication runs after init_callbacks finishes, so
-  every configured V2 logger is in the collection when the provider is published. app/callbacks/hooks.rs (the skeleton declares it) holds `pub fn configured(state: &ServerState) ->
+  callback.
+
+
+  The loggers. The success handler B10185 builds reads one CallbackRegistry, and CallbackRegistry::register takes `&mut self`, so the configured loggers go in before that registry is wrapped. B10313 builds ServerState in application() (crates/betterlite-server/src/server.rs), whose ServerState::new builds this slot, and keeps `CallbackRegistry::new(config.sections.callback_settings.max_callbacks)` on its own line before B10185's start_logging and the logging install. Before that line, `state.shared.proxy_logging.install_builtin_hooks(builtin_hooks(BuiltinHookInputs { .. }))` (B10336) installs the other PROXY_HOOKS objects, built from state: the internal usage cache, `shared.router`, `shared.agents`, B10337's session_hooks, B10338's `skills_hook(&state)` and B10340's prompt_cache_hook; a failed install stops application() through ServerError. B8610 calls `shared.budget.register(&mut registry)` on the line right after the registry is made; keep that call first, since LiteLLM adds the model max budget limiter at import, before any configured callback (proxy_server.py L2616-L2617). Make that line `let mut registry = CallbackRegistry::new(config.sections.callback_settings.max_callbacks).with_resolver(state.callback_loggers.resolver());` and call B8399's `register_callback_loggers(&mut registry, &config.sections.callback_settings)?` on the next line; a RegistryError stops application() through a new `ServerError::CallbackLoggers(#[from] RegistryError)` that keeps the callback name. On the line after it, `state.shared.proxy_logging.register_limiter_loggers(&mut registry)` (B10317) adds the parallel limiter's success and failure loggers, after the configured ones, since _add_proxy_hooks appends the hook to the callbacks load_config already set (utils.py L1349-L1371). On the next line, `state.shared.proxy_logging.register_builtin_loggers(&mut registry)` (B10336) adds the session budget and prompt cache loggers in PROXY_HOOKS order. LiteLLM registers them in proxy_startup_event before it yields to requests (proxy_server.py L1415-L1419 and L1577), so this keeps its order. Touch nothing else in server.rs.
+
+
+  The slot also exposes the catalog Arc, whose ordered list of built loggers (the order B8910's selection and
+  publication read) is B8746's, and B8910's publication runs after init_callbacks finishes, so every configured V2
+  logger is in the collection when the provider is published. The slot builds no OTel runtime: B110 builds the shared
+  one with B10007's build_proxy_runtime, and the call site B110 adds here hands it to B8746's
+  LoggerCatalog::with_runtime before the catalog goes into its Arc. app/callbacks/hooks.rs (the skeleton declares it) holds `pub fn configured(state: &ServerState) ->
   Result<Vec<(String, Arc<dyn ProxyCallback>)>, RegistryError>`: for each name of litellm_settings.callbacks that is
   one of the five hook names, in list order, call `hook_for(name, state)`. Here every hook_for arm returns
   UnavailableAdapter naming the hook, so a configured hook name stops startup until B8747 or B8749 fills its arm; any
   other name is skipped because the resolver handles it.
-  The legacy hook callbacks azure_content_safety (B106), lakera_prompt_injection and aporia_prompt_injection (B107) also resolve to Ok(None) in the resolver. `hooks::configured` builds them lazily when they are listed in litellm_settings.callbacks, by calling `azure_content_safety::build(state)`, `third_party_legacy::lakera::build` and `third_party_legacy::aporia::build`.
+  The legacy hook callbacks azure_content_safety (B106), lakera_prompt_injection and aporia_prompt_injection (B107) also resolve to Ok(None) in the resolver; this task builds none of them, since B10414's HookName dispatch reaches their builders.
 
   Tests in state/callback_loggers/tests.rs build the slot with Slot::new from a Config parsed from YAML and the
   Shared test value B8610's tests build (read them first). Cases: prometheus resolves to the same Arc twice;
   litellm_agent gives a logger named litellm_agent whose events do nothing; pagerduty comes from the catalog; newrelic
-  without a team key reaches the catalog (UnavailableAdapter until B8746 fills it); generic_api with missing headers
+  without a team key reaches the catalog (with LITELLM_OTEL_V2 on and no runtime injected, UnavailableAdapter naming
+  newrelic, before B8746 fills the arm and after); generic_api with missing headers
   gives Ok(None); langsmith gives UnavailableAdapter naming langsmith; an unknown name gives UnavailableAdapter;
-  websearch_interception and code_interpreter_interception give Ok(None). A
+  websearch_interception and code_interpreter_interception give Ok(None). `callback_loggers_fill_the_success_registry` builds a registry with this slot's resolver, runs register_callback_loggers over a config whose callbacks list prometheus, and asserts the registry lists prometheus in the Callbacks list and answers a failure_counter; it then calls register_limiter_loggers on B10317's testing ProxyLogging with a limiter installed and asserts the limiter's two loggers come after prometheus, then installs B10336's builtin hooks over fakes and asserts register_builtin_loggers adds the session budget and prompt cache loggers after the limiter's, once each. A
   hooks.rs test: a config with dynamic_rate_limiter in callbacks makes configured() fail naming it, and a config
   without hook names gives an empty list.
 scope:
   paths:
     - crates/betterlite-server/src/state/callback_loggers.rs
     - crates/betterlite-server/src/state/callback_loggers/**
+    - crates/betterlite-server/src/app.rs
+    - crates/betterlite-server/src/app/tests.rs
     - crates/betterlite-server/src/app/callbacks.rs
     - crates/betterlite-server/src/app/callbacks/hooks.rs
     - crates/betterlite-server/src/app/callbacks/hooks/**
+    - crates/betterlite-server/src/server.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/callback_utils.py#L176-L181
@@ -82,7 +102,9 @@ dod:
     proof: [slot-tests]
   - text: litellm_agent resolves to a do nothing logger, newrelic without a team key reaches the catalog, other server names that give None stay None, and the two interception names that are not CallbackName values give None without reaching the catalog.
     proof: [slot-tests]
-  - text: app::callbacks::start calls init_callbacks once with the slot's resolver and the configured hooks, and a configured hook name with no built arm stops startup naming it.
+  - text: app::callbacks::start calls init_callbacks once with the configured hooks, application() fills the logging registry through the slot's resolver before start_logging, and a configured hook name with no built arm stops startup naming it.
+    proof: [slot-tests, start-line]
+  - text: application() installs the builtin hook objects before the registry is made and registers their loggers after the limiter's, so init_callbacks finds every PROXY_HOOKS name.
     proof: [slot-tests]
 checks:
   optional: []
@@ -90,13 +112,19 @@ checks:
     - id: slot-tests
       why: the slot does not join the two builders or loses the callback name in an error
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::callback_loggers::/) | test(/^app::callbacks::hooks::/)'
+    - id: start-line
+      why: app::callbacks::start never calls init_callbacks, or app::start drops the error it returns
+      run: grep -q 'init_callbacks(' crates/betterlite-server/src/app/callbacks.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::tests::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Building the builtin hook objects and their loggers: B10336 with B10337, B10338 and B10340. The model max budget limiter registration: B8610."
   - "The server arms and their caches: B8655. The catalog and its modules: B8741 and the logger tasks."
-  - "Registering resolved loggers inside ProxyLogging: B8399's init_callbacks. Per request selection: B248. The hook arms of hooks.rs: B8747 (anthropic_cache_control_hook) and B8749 (the dynamic rate limiters)."
+  - "The alerting::bindings::install line above init_callbacks in app::callbacks::start, and the alert loggers it installs: B8891."
+  - "The logger registration itself: B8399's register_callback_loggers. Per request selection: B248. The hook arms of hooks.rs: B8747 (anthropic_cache_control_hook) and B8749 (the dynamic rate limiters)."
   - "compression_interception, websearch_interception and code_interpreter_interception as SDK callbacks: B9821 builds the list, takes compression_interception out of hooks.rs and installs the list in start after the init_callbacks line; B9822, B9823 and B9824 register each one."
 pitfalls:
+  - "The resolver also reaches LoggingWiring's register_service_callbacks (crates/betterlite-logging/src/logging_service_events/wiring.rs L58-L82): service_callback names stop logging 'not installed' and resolve through this slot. Check what the slot answers for each service_callback name and keep the warning for a name it does not build."
   - Ask the server arms before the catalog for every name, because a callback_settings entry named after a catalog name with callback_type generic_api is a generic_api logger.
   - A ResolvedLogger variant is an Arc of a concrete type; coerce it with `as Arc<dyn CallbackLogger>` and keep the same Arc so the server's own caches stay shared.
 review_level: standard

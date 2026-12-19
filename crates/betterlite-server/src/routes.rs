@@ -1,8 +1,12 @@
+use crate::admission_control::{AdmissionControl, AdmissionStack};
+use crate::app::inference::native_compaction;
+use crate::middleware::request_root_paths::RootPaths;
+use betterlite_config::types::Config;
 mod access_group_read;
 mod access_group_write;
 mod agent_daily_activity;
 mod agent_discovery;
-mod anthropic_messages;
+pub(crate) mod anthropic_messages;
 mod assistant_object;
 mod assistant_runs;
 mod assistant_thread;
@@ -32,13 +36,17 @@ mod cursor_responses_compat;
 mod customer_create;
 mod customer_read;
 mod customer_update;
+mod customer_validation;
 mod debug_report;
 pub(crate) mod embeddings;
-mod file_content;
+pub(crate) mod fallback_management;
+pub(crate) mod file_content;
 mod file_read;
 mod file_upload;
 mod image;
 mod jwt_mapping_api;
+#[path = "routes/key_auth/mod.rs"]
+pub(crate) mod key_auth;
 mod key_block;
 mod key_bulk_update;
 mod key_delete;
@@ -51,7 +59,7 @@ mod login;
 mod managed_file;
 mod management_v1;
 mod master_key_rotation;
-mod mcp_byok_consent;
+pub(crate) mod mcp_byok_consent;
 mod mcp_byok_oauth;
 mod messages_token;
 mod model_block;
@@ -59,18 +67,19 @@ mod model_create;
 mod model_group_budget;
 mod model_group_read;
 mod model_group_write;
+mod model_info_shared;
 mod model_info_v1;
 mod model_info_v2;
 mod model_management;
 mod model_patch;
 mod model_prompt_preview;
-mod model_public_settings;
+pub(crate) mod model_public_settings;
 mod model_write;
 mod moderations;
 mod ocr;
-mod organization_activity;
+pub(crate) mod organization_activity;
 mod organization_create;
-mod organization_members;
+pub(crate) mod organization_members;
 mod organization_patch_v2;
 mod organization_read;
 mod organization_update;
@@ -92,17 +101,17 @@ mod tag_reads;
 mod tag_writes;
 mod team_activity;
 mod team_callbacks;
-mod team_create;
+pub(crate) mod team_create;
 mod team_delete;
 mod team_info;
 mod team_lists;
 mod team_logging_controls;
 mod team_member_bulk;
-mod team_member_delete;
+pub(crate) mod team_member_delete;
 mod team_member_resets;
-mod team_member_writes;
+pub(crate) mod team_member_writes;
 mod team_merge_patch;
-mod team_models;
+pub(crate) mod team_models;
 mod team_state;
 mod team_update;
 pub(crate) mod tests;
@@ -123,22 +132,23 @@ mod video_content_remix;
 mod video_create;
 mod video_edit;
 
+use crate::app;
 use crate::auth::auth_route_patterns::{self, AuthSettings};
-use crate::auth::route_match::stage;
+use crate::compliance_checks::router as compliance_router;
+use crate::cost_estimate_route::router as cost_estimate_router;
 use crate::error_body::json_error;
 use crate::model_list::model_routes;
+use crate::scim::scim_router;
 use crate::state::ServerState;
+use crate::state::shared::Shared;
 use axum::Json;
 use axum::Router;
 use axum::error_handling::HandleErrorLayer;
-use axum::extract::{Extension, State};
+use axum::extract::Extension;
 use axum::http::StatusCode;
 use axum::middleware;
-use axum::response::{IntoResponse as _, Response};
-use axum::routing::get;
 use serde::Serialize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tower::ServiceBuilder;
 use tower::timeout::TimeoutLayer;
@@ -185,7 +195,7 @@ macro_rules! stub_router {
             .merge(cursor_responses_compat::routes($state))
             .merge(debug_report::routes($state))
             .merge(image::routes($state))
-            .merge(key_delete::routes($state))
+            .merge(key_delete::http::mount(key_delete::deps::build($state)))
             .merge(key_regenerate::routes($state))
             .merge(management_v1::routes($state))
             .merge(model_block::routes($state))
@@ -212,7 +222,6 @@ macro_rules! stub_router {
             .merge(claude_plugin_access::routes($state))
             .merge(claude_skill_write::routes($state))
             .merge(customer_create::routes($state))
-            .merge(file_content::routes($state))
             .merge(jwt_mapping_api::routes($state))
             .merge(key_info::routes($state))
             .merge(key_update::routes($state))
@@ -241,16 +250,15 @@ macro_rules! stub_router {
             .merge(completions::routes($state))
             .merge(customer_read::routes($state))
             .merge(file_read::routes($state))
-            .merge(key_block::routes($state))
+            .merge(key_block::handlers::mount(key_block::deps::build($state)))
             .merge(key_list::routes($state))
-            .merge(login::routes($state))
-            .merge(mcp_byok_consent::routes($state))
             .merge(model_group_budget::routes($state))
             .merge(model_info_v2::routes($state))
             .merge(model_public_settings::routes($state))
             .merge(organization_activity::routes($state))
             .merge(organization_read::routes($state))
             .merge(realtime_websocket::routes($state))
+            .merge(crate::release_info::routes($state))
             .merge(responses_read::routes($state))
             .merge(shadow_eval_lifecycle::routes($state))
             .merge(team_activity::routes($state))
@@ -264,84 +272,77 @@ macro_rules! stub_router {
     };
 }
 
-pub(crate) fn router(
-    state: Arc<ServerState>,
-    shutting_down: Arc<AtomicBool>,
-    chat: Router,
-    embeddings: Router,
-) -> Router {
+pub(crate) fn router(state: Arc<ServerState>, chat: Router, embeddings: Router) -> Router {
     let auth = AuthSettings {
         master_key: state.config.general_settings.master_key.clone(),
         routes: state.config.sections.auth_route_patterns.clone(),
     };
-    let application = base_application(shutting_down)
-        .merge(model_routes(&state.config.model_list))
-        .merge(chat)
-        .merge(embeddings)
-        .merge(stub_router!(&state));
-    application
-        .layer(middleware::from_fn_with_state(
+    // neither the spend-tracking quote nor the compliance routes are in the table the route-match gate admits
+    let router_state = Arc::clone(&state);
+    let outside_gate = cost_estimate_router::routes(&state)
+        .merge(compliance_router::routes(&state))
+        .merge(fallback_management::routes(&state))
+        .route_layer(middleware::from_fn_with_state(
             auth,
             auth_route_patterns::stage,
         ))
-        .layer(middleware::from_fn(stage))
-        .layer(Extension(state))
+        .layer(Extension(state));
+    let application = base_application()
+        .merge(model_routes(&router_state.config.model_list))
+        .merge(chat)
+        .merge(embeddings)
+        .merge(stub_router!(&router_state))
+        .merge(scim_router(&router_state));
+    let mut router = key_auth::with_key_auth(app::mount(application, &router_state), &router_state)
+        .merge(outside_gate);
+    router = router.merge(app::mount_public(Router::new(), &router_state));
+    router = router.merge(login::routes(&router_state));
+    app::wrap(router, &router_state)
 }
 
-fn base_application(shutting_down: Arc<AtomicBool>) -> Router {
-    let timeout_layers = ServiceBuilder::new()
-        .layer(HandleErrorLayer::new(|_: tower::BoxError| async {
-            json_error(
-                StatusCode::REQUEST_TIMEOUT,
-                "request timed out",
-                "invalid_request_error",
-                "408",
-            )
-        }))
-        .layer(TimeoutLayer::new(Duration::from_secs(30)));
-    Router::new()
-        .route("/health/liveliness", get(health_liveliness))
-        .route("/health/liveness", get(health_liveliness))
-        .route("/health/readiness", get(health_readiness))
-        .with_state(shutting_down)
-        .fallback(|| async {
-            (
-                StatusCode::NOT_FOUND,
-                Json(NotFoundBody {
-                    detail: "Not Found",
-                }),
-            )
-        })
-        .layer(timeout_layers)
+fn base_application() -> Router {
+    with_request_timeout(Router::new().fallback(|| async {
+        (
+            StatusCode::NOT_FOUND,
+            Json(NotFoundBody {
+                detail: "Not Found",
+            }),
+        )
+    }))
 }
 
-async fn health_liveliness(State(shutting_down): State<Arc<AtomicBool>>) -> Response {
-    if shutting_down.load(Ordering::Acquire) {
-        return shutdown_health_response();
-    }
-    Json("I'm alive!").into_response()
+pub(crate) fn with_request_timeout(router: Router) -> Router {
+    router.layer(
+        ServiceBuilder::new()
+            .layer(HandleErrorLayer::new(|_: tower::BoxError| async {
+                json_error(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "request timed out",
+                    "invalid_request_error",
+                    "408",
+                )
+            }))
+            .layer(TimeoutLayer::new(Duration::from_secs(30))),
+    )
 }
-async fn health_readiness(State(shutting_down): State<Arc<AtomicBool>>) -> Response {
-    if shutting_down.load(Ordering::Acquire) {
-        return shutdown_health_response();
-    }
-    Json(ReadinessBody { status: "healthy" }).into_response()
-}
-fn shutdown_health_response() -> Response {
-    let body = ShutdownBody {
-        status: "shutting_down",
-    };
-    (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
-}
-#[derive(Serialize)]
-struct ShutdownBody {
-    status: &'static str,
-}
-#[derive(Serialize)]
-struct ReadinessBody {
-    status: &'static str,
-}
+
 #[derive(Serialize)]
 struct NotFoundBody {
     detail: &'static str,
+}
+
+pub(crate) fn guarded(stacked: Router, config: &Config, shared: &Shared) -> Router {
+    let registry = Arc::clone(&shared.prometheus_registry);
+    let admission = AdmissionControl::from_settings(&config.sections.admission_control, registry);
+    let stack = AdmissionStack {
+        admission: Arc::new(admission),
+        in_flight: Arc::clone(&shared.in_flight),
+    };
+    let admitted = stack.wrap(stacked);
+    let root_wrapped = match RootPaths::from_settings(&config.sections.request_root_paths) {
+        Some(paths) => paths.wrap(admitted),
+        None => admitted,
+    };
+    let scalar_root = config.sections.request_root_paths.server_root_path.clone();
+    native_compaction::install(root_wrapped, scalar_root)
 }

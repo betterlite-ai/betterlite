@@ -2,8 +2,8 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
 use betterlite_config::sections::request_root_paths::Settings;
-use betterlite_server::middleware::request_root_paths::normalize::normalize_root_paths;
-use betterlite_server::middleware::request_root_paths::{RootPaths, get_request_root_path};
+use betterlite_server_base::middleware::request_root_paths::normalize::normalize_root_paths;
+use betterlite_server_base::middleware::request_root_paths::{RootPaths, get_request_root_path};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt as _;
 

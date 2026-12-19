@@ -1,0 +1,160 @@
+id: B10491
+title: GET /v1/models and /v1/models/{model_id} list the live router's models as LiteLLM does, paused models hidden
+description: >-
+  LiteLLM's model_list (proxy_server.py L11545-L11785, paths /v1/models and /models) and model_info (L11787-L11911,
+  /v1/models/{model_id} and /models/{model_id}) answer from the live router. model_list validates scope (only
+  "expand"), and for scope=expand with an admin view or admin privileges lists every router model name (with the
+  access groups when include_model_access_groups) through get_complete_model_list with no key or team models;
+  otherwise it lists get_available_models_for_user. Both branches drop the hidden names, which are the paused models
+  (llm_router.get_fully_blocked_model_names: names whose every deployment has model_info.blocked true, router.py
+  L11736-L11755, L11643) united with the unhealthy ones, and the undiscoverable names (L11685-L11689, L11742-L11746).
+  The entries are TeamModelNameTranslator.listing_entries, then the listing callbacks, then, on the caller branch
+  only, the caller's own aliases (L11695-L11697, L11752-L11757). Each row is create_model_info_response(lookup id,
+  provider openai, include_metadata, fallback_type) with the response id as its id. With an anthropic-version header
+  the rows become create_anthropic_model_list_response with the configured display names and, for a Claude Code client,
+  the Claude Code view ids, whose routing names include the hierarchical router settings' model_group_alias
+  (L11604-L11621, L11709-L11720, L11769-L11780). model_info lists the same way, drops the hidden and the
+  callback-hidden names, resolves an alias target the listing does not already hold and a team public name, answers
+  validate_model_access's 404, a 500 "Router not initialized" without a router, a 404 "Model '{model_id}' not found in
+  router configuration" without a deployment, and otherwise the row with the provider get_llm_provider reads off the
+  deployment's model, its id the requested alias or the public name (L11818-L11911).
+
+
+  betterlite's routes (crates/betterlite-server/src/model_list.rs) list the config file's groups. After B8635 they list
+  through state.auth_model_lists with the caller's key and team models and the listing callbacks, and after B10456 they
+  drop the unhealthy names. They still answer Unsupported for include_metadata, the Anthropic format and a model without
+  a provider prefix, never see a database model, and hide no paused model, so a deployment an admin paused through
+  /model/update (model_info.blocked, proxy_server.py L7254) stays listed. This task finishes the port. Paths without a
+  crate are under crates/betterlite-server/src/.
+
+
+  Source. The proxy model list is the live router's model names and access groups (state.shared.router's current
+  router), as LiteLLM passes llm_router.get_model_names(); with no router the list is empty. Hand that list to the
+  auth_model_lists call B8635 makes, not the config's groups.
+
+
+  Composition. Keep the listing logic in betterlite-server-management model_listing/listing_view.rs (declare it in
+  model_listing.rs), as functions over the caller, the router snapshot, the parsed flags and the hidden names, and
+  let model_list.rs gather the state and answer. The hidden names are betterlite-router cooldown_state::filter's
+  fully_blocked_model_names over the router's deployments united with B10456's unhealthy names; the undiscoverable
+  names come from model_visibility::discoverable (B842); team names, caller aliases, display names and Claude Code view
+  ids are B10490's; rows are B8398's create_model_info_response and validate_model_access; the Anthropic body is
+  betterlite-anthropic headers::catalog's anthropic_model_list_response; the Claude Code routing names are
+  betterlite-auth's ClaudeNameSources with the caller's alias maps and, for a Claude Code client sending
+  anthropic-version, the model_group_alias of betterlite-auth's hierarchical_router_settings; the admin check is
+  betterlite-auth resolved_key::auth's user_api_key_has_admin_view, then server-base management_admins'
+  user_has_admin_privileges; the retrieve's provider is betterlite-models resolution::resolve over the deployment's
+  litellm_params.model, the port of get_llm_provider. Delete the Unsupported answers
+  these replace and the now unused ModelGroup state.
+
+
+  The private map. routes/model_management/state.rs builds its own internal-to-public map
+  (internal_to_public_names) without use_team_public_model_name; build it with B10490's team_names::internal_to_public
+  and the flag from config.sections.model_visibility, and delete the private copy, as LiteLLM's model_group_info reads
+  the same translator (proxy_server.py L16567).
+
+
+  Tests in model_list/tests.rs, names starting `full_listing_`, over a ServerState whose router holds config and
+  database deployments: a model whose every deployment has model_info.blocked true is neither listed nor retrievable
+  (404), and one with a single unblocked deployment stays; scope=expand with the master key lists every router model
+  and an internal user's expand lists only theirs; include_metadata=true carries the fallbacks block and
+  fallback_type=bogus answers 400; anthropic-version answers the Anthropic body with a configured display_name; a
+  Claude Code user-agent lists gpt-4o under its claude-router- id; a team-scoped row lists under its public name and
+  retrieves by it; a key alias to a listed model adds a row and retrieves the target's provider; a model without a
+  provider prefix retrieves with the provider resolution::resolve infers. routes::model_management tests keep passing with
+  the shared map, and one checks use_team_public_model_name false.
+
+
+  HTTP cases in tools/oracle/cases/models/, comparing status, body and content-type as the folder's cases do:
+  blocked-hidden-from-list.yaml, blocked-partial-stays-listed.yaml, blocked-retrieve-not-found.yaml,
+  include-metadata-fallbacks.yaml, include-metadata-bad-fallback-type.yaml, anthropic-format-list.yaml,
+  claude-code-view-list.yaml, scope-expand-admin.yaml and retrieve-provider-inferred.yaml.
+scope:
+  paths:
+  - crates/betterlite-server/src/model_list.rs
+  - crates/betterlite-server/src/model_list/**
+  - crates/betterlite-server-management/src/model_listing.rs
+  - crates/betterlite-server-management/src/model_listing/listing_view.rs
+  - crates/betterlite-server-management/src/model_listing/listing_view/**
+  - crates/betterlite-server/src/routes/model_management/state.rs
+  - crates/betterlite-server/src/routes/model_management/tests.rs
+  - crates/betterlite-server/src/routes/model_management/tests/**
+  - tools/oracle/cases/models/blocked-hidden-from-list.yaml
+  - tools/oracle/cases/models/blocked-partial-stays-listed.yaml
+  - tools/oracle/cases/models/blocked-retrieve-not-found.yaml
+  - tools/oracle/cases/models/include-metadata-fallbacks.yaml
+  - tools/oracle/cases/models/include-metadata-bad-fallback-type.yaml
+  - tools/oracle/cases/models/anthropic-format-list.yaml
+  - tools/oracle/cases/models/claude-code-view-list.yaml
+  - tools/oracle/cases/models/scope-expand-admin.yaml
+  - tools/oracle/cases/models/retrieve-provider-inferred.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11545-L11785
+  why: model_list, its two paths, its flags, the admin branch and the caller branch.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11787-L11911
+  why: model_info, its two paths, the hidden names, the alias and public name resolution and its errors.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11736-L11767
+  why: get_fully_blocked_model_names, the paused models both routes hide.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7250-L7256
+  why: A database model's blocked column becomes model_info.blocked on the router's deployment.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11511-L11534
+  why: The listing callbacks' hidden names and the entries they keep.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/model_listing_utils.py#L241-L372
+  why: TeamModelNameTranslator, which the routes and model_group_info share.
+dod:
+- text: >-
+    /v1/models lists the live router's models for the caller, or every model under scope=expand for an admin, without
+    paused, unhealthy or undiscoverable names, under their public and alias names, with include_metadata and the
+    Anthropic and Claude Code formats as LiteLLM answers them.
+  proof: [full-listing-tests, oracle]
+- text: >-
+    /v1/models/{model_id} hides what the listing hides and resolves aliases and public names, answering LiteLLM's
+    statuses and the deployment's provider.
+  proof: [full-listing-tests, oracle]
+- text: The model management routes read the one internal-to-public map, with use_team_public_model_name.
+  proof: [one-map, regressions]
+checks:
+  optional: []
+  commands:
+  - id: full-listing-tests
+    why: a route lists, hides or names a model differently from LiteLLM, or still answers Unsupported
+    run: >-
+      test -z "$(grep -n 'Unsupported' crates/betterlite-server/src/model_list.rs)" &&
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^model_list::tests::full_listing_/)'
+  - id: one-map
+    why: the model management state still builds its own internal-to-public map
+    run: test -z "$(grep -n 'fn internal_to_public_names' crates/betterlite-server/src/routes/model_management/state.rs)"
+  - id: regressions
+    why: the shared map or the live source broke the model management or model list tests
+    run: >-
+      test -z "$(grep -n 'fn internal_to_public_names' crates/betterlite-server/src/routes/model_management/state.rs)" &&
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^model_list::/) | test(/^routes::model_management::/)' &&
+      cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_listing::/)'
+oracle_cases:
+- tools/oracle/cases/models/blocked-hidden-from-list.yaml
+- tools/oracle/cases/models/blocked-partial-stays-listed.yaml
+- tools/oracle/cases/models/blocked-retrieve-not-found.yaml
+- tools/oracle/cases/models/include-metadata-fallbacks.yaml
+- tools/oracle/cases/models/include-metadata-bad-fallback-type.yaml
+- tools/oracle/cases/models/anthropic-format-list.yaml
+- tools/oracle/cases/models/claude-code-view-list.yaml
+- tools/oracle/cases/models/scope-expand-admin.yaml
+- tools/oracle/cases/models/retrieve-provider-inferred.yaml
+deviations: []
+out_of_scope:
+- "The key and team models, wildcard expansion and the listing callback filter on /v1/models: B8635, before this task."
+- "healthy_only and model_list_healthy_only: B10456, before this task; this task unites its names with the paused ones."
+- "The listing helpers (team names, caller aliases, display names, Claude Code view ids): B10490."
+- "/cursor/models and /cursor/v1/models: B940."
+- "Pausing a model through /model/update and its database write: the model management routes, built."
+pitfalls:
+- "A model with one unblocked deployment stays listed: the blocked rule is every deployment of the name, and a name with no deployments is never blocked."
+- "The admin branch adds no caller aliases and runs the listing callbacks on the admin entries, the caller branch runs alias_listing_entries after the callbacks; keep that order."
+- "model_info drops hidden names before computing the callback-hidden set, and undiscoverable names only narrow the alias guard, never the retrievable set."
+- "include_metadata on the retrieve route is always false and fallback_type None (L11903-L11909), whatever the query holds."
+- "routes::tests::state_for builds a state with no router; the full_listing_ tests need one with deployments, as the router_completion tests build it."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

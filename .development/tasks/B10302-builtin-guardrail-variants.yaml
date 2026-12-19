@@ -1,0 +1,143 @@
+id: B10302
+title: Bedrock, Lakera and Lakera v2 run as held guardrails, with Bedrock's production hook runtime
+description: >-
+  B3682's CallbackSpec has three builtin vendor kinds, Bedrock, Lakera (LiteLLM's lakera_prompt_injection callback,
+  lakeraAI_Moderation) and LakeraV2 (LakeraAIGuardrail), and B8666's `LiveGuardrail::build` answers NotBuilt for all
+  three, so a config that names one stops startup. Their classes exist: B3726's native hooks in betterlite-bedrock
+  guardrail_hooks, B3727's incremental apply_guardrail in betterlite-guardrails bedrock_incremental_guardrail, B9451's
+  `LegacyLakeraHooks` in third_party_hooks_a/lakera.rs over B3777's `LegacyLakeraModeration`, and the lakera_v2 module's
+  `LakeraV2Guardrail` with its pre_call, during_call and post_call hooks. B3726 reaches the helpers other tasks own
+  through its `HookRuntime` trait (crates/betterlite-bedrock/src/guardrail_hooks/runtime.rs:38), and only a test fake
+  implements it (tests/fake.rs:81). This task writes the production HookRuntime and builds the three variants over
+  B10300's VendorHook seam.
+
+
+  Where. guardrail_dispatch/builtin_kinds.rs (B10300 left it holding three stubs) and builtin_kinds/ with
+  bedrock.rs, bedrock_runtime.rs, scan_cache.rs, lakera.rs, lakera_v2.rs and tests.rs, and fill B10300's empty
+  `BuiltinBuildError` in betterlite-guardrails guardrail_registry/classes/builtin_error.rs. live.rs already calls B10300's NotBuilt stubs `builtin_kinds::bedrock`,
+  `lakera` and `lakera_v2` for the three CallbackSpec arms; replace their bodies, so this task leaves live.rs alone. Each builder returns `Result<LiveGuardrail, ClassBuildError>`, so a
+  constructor failure is logged and the guardrail skipped, as for B8666's classes. betterlite-server-guardrails gains
+  `betterlite-bedrock-guardrails` in [dependencies] for `BedrockGuardrail` and `GuardrailTransport` (B10300 already
+  added betterlite-bedrock; `cargo tree --offline -i betterlite-server-guardrails` shows neither reaches back).
+
+
+  Bedrock. Build `BedrockGuardrail::__init__` (betterlite-bedrock-guardrails bedrock_transport.rs) from B3681's
+  `BedrockArgs` the way LiteLLM's initialize_bedrock and BedrockGuardrail.__init__ do. bedrock_runtime.rs holds
+  `ProductionHookRuntime`. It implements HookRuntime over: the base gate for should_run; B3664's
+  guardrail_records::messages::messages_for_call_type; betterlite-guardrails' bedrock_message_selection::prepare_for_role
+  and reconcile::messages for prepare_for_role and merge_messages; bedrock_masking::update_messages and
+  apply_to_response for update_messages and mask_response; B3680's MetadataGuardrailRecorder (server-guardrails
+  unified_guardrail/recorder.rs) for record_applied, LiteLLM's add_guardrail_to_applied_guardrails_header; bedrock_apply::make_bedrock_api_request for scan, with `ports.aws` as the CredentialSource, the ports'
+  ProxiedClient as the GuardrailTransport, `ports.catalog` and the ChecksEnvironment read from the args; the
+  anthropic_sse module's is_raw_sse_stream, assemble_anthropic_sse_stream, model_response_text,
+  sse_chunks_from_response (reassemble_sse) and anthropic_sse_error_frames; betterlite-streaming's stream_chunk_builder;
+  server-guardrails' anthropic_translation::block_continuation::build_block_sse_chunks (AnthropicMessagesHandler's, for
+  block_sse_chunks); the replacement ModelResponse's
+  chunks for block_chat_chunks; and the unified streaming iterator hook (B6260) for delegate. Every one of these is
+  already `pub`; call them, copy none. `is_responses_api_route`
+  gets a `RouteCallTypes<CallType>` view over `ports.routes`. scan_cache.rs implements B3727's `ScanCacheStore` over
+  `ports.usage_cache` (get and set of the hash list under scan_cache_key with its TTL), the cache LiteLLM's
+  _incremental_scan_cache picks.
+
+
+  The Bedrock VendorHook. class_name "BedrockGuardrail"; overrides pre_call, moderation, post_call.success,
+  streaming.iterator and apply_guardrail, the five hooks bedrock_guardrails.py defines. pre_call and moderation call
+  guardrail_hooks::input::scan_input with the pre_call and during_call events; post_call_success calls
+  post_call::post_call_success_hook; streaming_iterator collects the input channel, runs
+  streaming::streaming_iterator_hook with B3726's StreamingSettings built from the args, and sends the chunks it
+  yields; apply_guardrail calls bedrock_incremental_guardrail::batch::apply_guardrail with a BatchInvocation over the
+  scan cache.
+
+
+  Lakera. LegacyLakeraModeration::new (crates/betterlite-guardrails/src/lakera.rs) takes `get_env: fn(&str) -> String`
+  and `build_client: fn() -> reqwest::Client`, and a function pointer cannot carry the ports. Change it to take `env:
+  &dyn EnvironmentLookup` and `client: reqwest::Client`, keep its defaults (LAKERA_API_KEY, LAKERA_API_BASE, the
+  default base and moderation_check), and update its four callers, all in tests (lakera/tests.rs,
+  lakera/tests/lakera_moderation.rs, third_party_hooks_a/tests/lakera_tests.rs). The variant holds
+  `LegacyLakeraHooks::new(moderation, &ports.legacy_guardrails, add_function_to_prompt)` with `ports.add_function_to_prompt` (litellm.add_function_to_prompt); class_name "lakeraAI_Moderation"; overrides
+  pre_call and moderation. pre_call calls `hook(LakeraHook::PreCall, ...)` and moderation `hook(LakeraHook::Moderation,
+  ...)`, with the LakeraGate LiteLLM picks: Checked(should_run_guardrail) when the callback has an event_hook,
+  Legacy otherwise, and the LakeraSelection over the guardrail base. B107 builds the same class for
+  `litellm_settings.callbacks: [lakera_prompt_injection]`, so make this value `pub struct LegacyLakeraVendor` with a `pub
+  fn new` taking the moderation params, the guardrail base, the legacy settings, add_function_to_prompt, an
+  environment and a client, behind `pub mod lakera;` in builtin_kinds.rs; B107 calls it instead of writing the gate
+  choice and the hook calls again.
+
+
+  Lakera v2. `lakera_v2::guardrail::construction::new(args, base, ports.client.client, &*ports.environment)`; class_name
+  "LakeraAIGuardrail"; overrides pre_call, moderation and post_call.success. Each hook builds lakera_v2's HookContext
+  (scope from the args' skip flags, empty suppressed set, a new GuardrailInvocation, `ports.sink`, no log target) and
+  calls hooks::pre_call, hooks::during_call or hooks::post_call; a HookOutcome's applied_guardrail is written to the
+  applied-guardrails header through the same MetadataGuardrailRecorder.
+
+
+  Tests in builtin_kinds/tests.rs, prefixed `builtin_`, with a local HTTP fixture for the Bedrock ApplyGuardrail
+  endpoint and for api.lakera.ai (both take an api base), and B8666's tests.rs `ports()`: each kind builds from a held
+  guardrail through LiveGuardrail::build; Bedrock blocks a flagged prompt in pre_call and moderation, masks a prompt and a response, skips an
+  already-scanned session text on a second apply_guardrail through the scan cache, and refuses a flagged buffered
+  stream; legacy Lakera blocks a flagged prompt only on the hook its moderation_check picks; Lakera v2 blocks, masks
+  PII, and passes a clean prompt; each overrides value lists exactly its class's hooks. The chat route reaches these
+  variants once B8613 installs the callbacks, and B106 (Bedrock) and B107 (Lakera) hold their HTTP cases, so this task
+  adds none.
+scope:
+  paths:
+    - "crates/betterlite-guardrails/src/tool_permission_responses/stream_assembly.rs"
+    - "crates/betterlite-guardrails/src/tool_permission_responses.rs"
+    - "crates/betterlite-guardrails/src/guardrail_registry/classes.rs"
+    - crates/betterlite-server-guardrails/Cargo.toml
+    - Cargo.lock
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/**
+    - crates/betterlite-guardrails/src/guardrail_registry/classes/builtin_error.rs
+    - crates/betterlite-guardrails/src/lakera.rs
+    - crates/betterlite-guardrails/src/lakera/tests.rs
+    - crates/betterlite-guardrails/src/lakera/tests/lakera_moderation.rs
+    - crates/betterlite-guardrails/src/third_party_hooks_a/tests/lakera_tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_initializers.py#L10-L91
+    why: initialize_bedrock, initialize_lakera and initialize_lakera_v2, the arguments each class is built from.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/bedrock_guardrails.py#L232-L327
+    why: BedrockGuardrail.__init__ and its streaming parameters.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/bedrock_guardrails.py#L2488-L2800
+    why: The pre-call, moderation, post-call and streaming hooks the variant forwards to.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/bedrock_guardrails.py#L3063-L3286
+    why: The incremental scan cache and apply_guardrail.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/lakera_ai.py#L49-L346
+    why: lakeraAI_Moderation, its env defaults and its two hooks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/lakera_ai_v2.py#L236-L854
+    why: LakeraAIGuardrail and its pre-call, moderation and post-call hooks.
+dod:
+  - text: A held Bedrock guardrail builds over VendorHook with a production HookRuntime and blocks, masks and streams as B3726's hooks do, and apply_guardrail skips session texts the usage cache already holds.
+    proof: [builtin-tests]
+  - text: A held legacy Lakera guardrail builds with its env defaults read through the environment port and runs on the hook its moderation_check or event_hook picks, and B107 can build the same hook as the public LegacyLakeraVendor.
+    proof: [builtin-tests, lakera-tests]
+  - text: A held Lakera v2 guardrail builds and blocks, masks and passes as its hooks do.
+    proof: [builtin-tests]
+  - text: Each of the three reports exactly the hooks its LiteLLM class defines.
+    proof: [builtin-tests]
+checks:
+  optional: []
+  commands:
+    - id: builtin-tests
+      why: a builtin kind still answers NotBuilt, is built per request, or a hook answers differently from LiteLLM's class
+      run: grep -q "pub struct LegacyLakeraVendor" crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/lakera.rs && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::builtin_kinds::/)'
+    - id: lakera-tests
+      why: the constructor change lost a Lakera default or a legacy hook test
+      run: grep -q 'EnvironmentLookup' crates/betterlite-guardrails/src/lakera.rs && cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^lakera::/) | test(/^third_party_hooks_a::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The seam and every ClassPorts field this task reads (aws, catalog, routes, usage_cache, environment, legacy_guardrails): B10300. ClassPorts.sink: B8666."
+  - "The class code: B3720 to B3727 and B3724 for Bedrock, B3755, B3777 and B9451 for legacy Lakera, B3766, B8218 and B8522 for Lakera v2."
+  - "The legacy lakera_prompt_injection callback in litellm_settings.callbacks: B107, over LegacyLakeraVendor."
+  - "The HTTP cases: B106 and B107."
+pitfalls:
+  - "Bedrock's async_moderation_hook accepts during_call and during_mcp_call; pass the event LiteLLM passes, not pre_call, or should_run skips every during-call scan."
+  - "LegacyLakeraHooks maps LakeraHook::PreCall to the in_parallel check and Moderation to pre_call (lakera.rs hook()); keep that inverted pairing, it is LiteLLM's."
+  - "The scan cache stores hashes under guardrail_scanned_texts:<name>:<session>, and a missing guardrail name prints as None (scan_cache_key); never key it by the request id."
+  - "make_bedrock_api_request switches to InvokeGuardrailChecks when the args carry a checks map; build the ChecksEnvironment from the args' runtime endpoint, region and bearer token so that path is reachable."
+review_level: security
+budget:
+  max_changed_lines: 1700
+  max_new_expects: 0

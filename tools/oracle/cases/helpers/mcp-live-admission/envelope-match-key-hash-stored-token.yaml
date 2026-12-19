@@ -1,0 +1,22 @@
+{
+  "kind": "helper",
+  "name": "envelope-match-key-hash-stored-token",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "envelope",
+      "key": {
+        "token": "hashed-jwt-stored"
+      },
+      "presented": "presented",
+      "identity": {
+        "server_id": "server",
+        "subject_type": "key_hash",
+        "subject": "hashed-jwt-stored"
+      }
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}

@@ -1,11 +1,11 @@
 use std::time::Duration;
 
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::compatible_embedding::request_body;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::embedding::{EmbeddingInput, EmbeddingResponse};
 use betterlite_openai::openai_base_config::Headers;
-use betterlite_prompts::gitlab_client::payload::decode_text;
 use http::Method;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -151,7 +151,7 @@ async fn databricks(
     if !(200..300).contains(&response.status) {
         return Err(DispatchError::Upstream {
             status: response.status,
-            body: decode_text(&response.body),
+            body: decode_replacing_invalid(&response.body),
         });
     }
     let reply: EmbeddingResponse = serde_json::from_slice(&response.body)

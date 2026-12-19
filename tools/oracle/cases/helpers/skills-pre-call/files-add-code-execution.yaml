@@ -1,0 +1,23 @@
+kind: helper
+name: skills-pre-call-files-add-code-execution
+call:
+  b095:
+    call_type: completion
+    data:
+      model: gpt-4o
+      max_tokens: 4096
+      messages:
+        - {role: user, content: make a file}
+      container:
+        skills:
+          - {skill_id: litellm_skill_a}
+    skills:
+      litellm_skill_a:
+        status: found
+        row:
+          skill_id: litellm_skill_a
+          display_title: Sandbox
+          instructions: Use the sandbox.
+          file_content: 'UEsDBBQAAAAAAAAAIVDsFzW6GwAAABsAAAAOAAAAc2tpbGwvU0tJTEwubWQjIFNhbmRib3gKClVzZSB0aGUgc2FuZGJveC5QSwMEFAAAAAAAAAAhUAinkO0IAAAACAAAABEAAABza2lsbC9jb3JlL3J1bi5weXByaW50KDEpUEsDBBQAAAAAAAAAIVCMphsBBQAAAAUAAAAUAAAAc2tpbGwvY29yZS9ub3Rlcy50eHRub3Rlc1BLAQIUAxQAAAAAAAAAIVDsFzW6GwAAABsAAAAOAAAAAAAAAAAAAACAAQAAAABza2lsbC9TS0lMTC5tZFBLAQIUAxQAAAAAAAAAIVAIp5DtCAAAAAgAAAARAAAAAAAAAAAAAACAAUcAAABza2lsbC9jb3JlL3J1bi5weVBLAQIUAxQAAAAAAAAAIVCMphsBBQAAAAUAAAAUAAAAAAAAAAAAAACAAX4AAABza2lsbC9jb3JlL25vdGVzLnR4dFBLBQYAAAAAAwADAL0AAAC1AAAAAAA='
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,9 @@
+task: B8381
+deviations:
+  - what: The reconcile keeps no second copy of the model list beside the router.
+    why: B8611's router views read the live router, so there is no llm_model_list to set after a reconcile.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7510
+  - what: A database callback name that betterlite's CallbackName knows but LiteLLM's _known_custom_logger_compatible_callbacks does not (dynamodb, sentry, slack, s3, wandb, supabase, helicone and the other _init_callbacks names) is built as a logger class and added per event instead of staying a string in the list.
+    why: betterlite's catalog builds every CallbackName, while LiteLLM only builds its literal list and appends the rest verbatim; the event still reaches the same logger.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7534
+kept_bugs: []

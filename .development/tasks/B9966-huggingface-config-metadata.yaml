@@ -95,7 +95,7 @@ description: >-
   state/cost_service.rs, Slot::new reads `shared.http`, builds `HfConfigClient { client:
   shared.http.clone(), base_url: HF_CONFIG_BASE_URL.to_owned() }` and
   `ModelInfoCache::new(config.sections.full_model_metadata.default_max_lru_cache_size)`, and passes both to
-  CostService::new. That is B8610's field, the clone of chat.client whose tracker server::run drains; build
+  CostService::new. That is B10313's field, the clone of chat.client whose tracker server::run drains; build
   no second ProxiedClient. Slot stays `Result<CostService<ProviderFormulas>, SlotError>` through the
   default type parameter. This is the only production construction of a Hugging Face client: the
   synchronous limits lookup (crates/betterlite-models/src/lookup/limits.rs), B197's base_model clamp and
@@ -126,7 +126,7 @@ description: >-
   completion_cost charges zero and effective_model_info then answers max_tokens 4096) and
   charge_caches_the_config (two charges make one client request). The existing
   the_slot_builds_the_shared_service_from_the_bundled_catalog test keeps whatever Shared construction
-  B8610 left it; the slot-wiring check proves the field reads.
+  B10313 left it; the slot-wiring check proves the field reads.
 
 
   Oracle helper. The skeleton registers this task's helper operation b9966 in the core_ops group and adds
@@ -163,6 +163,7 @@ description: >-
   tests, oracle cases and the fuzz corpus sit outside the changed-line budget.
 scope:
   paths:
+  - "crates/betterlite-http/src/proxy/model_info/tests.rs"
   - crates/betterlite-core/src/cost/completion/lookup.rs
   - crates/betterlite-core/src/cost/completion/resolver.rs
   - crates/betterlite-core/src/cost/completion/tool_source.rs
@@ -185,6 +186,8 @@ scope:
   - tools/oracle/helpers/b9966/**
   - tools/oracle/cases/helpers/huggingface-config-metadata/**
   - "tools/oracle/fuzz/corpus/helper_case/b9966-*"
+  - crates/betterlite-config/src/sections/full_model_metadata.rs
+  - crates/betterlite-config/src/sections/full_model_metadata/tests.rs
   lint_tables: false
 references:
 - url: >-
@@ -316,6 +319,18 @@ deviations:
     https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5992-L6013
 out_of_scope:
 - >-
+  How many times one charge fetches the same Hugging Face config: with the helper cache off, on realtime
+  session, billing and transcription candidates, per websocket service tier and in the tool-usage checks,
+  betterlite may fetch a config.json fewer or more times than LiteLLM. It fetches from the URLs LiteLLM
+  uses for the models LiteLLM prices; docs/deviations/B9966.yaml records the count, and a review does not
+  ask to match it (architect, 12-16).
+- >-
+  Which candidate a charge fetches for on LiteLLM's fallback paths: a candidate that fails pricing and
+  rebinds the provider, custom per-second pricing on an unresolved candidate, bare prompts, websocket
+  partitions, and web search reported only in usage.server_tool_use. betterlite fetches for the candidate it
+  prices with on the plain completion path and records the other paths in docs/deviations/B9966.yaml; a review
+  does not ask to match LiteLLM's candidate order there (architect, 12-16).
+- >-
   B013's synchronous limits path (crates/betterlite-models/src/lookup/limits.rs), B197's base_model
   clamp and B2201's get_max_tokens callers: they hold no Hugging Face client and keep their rows. Only
   B013's first row goes, because it says the model info itself gets no max_position_embeddings.
@@ -378,7 +393,7 @@ pitfalls:
   Keep no second ProxiedClient in state/cost_service.rs. shared.http is the clone of chat.client whose
   tracker server::run drains; a fresh client leaves its requests undrained at shutdown.
 - >-
-  The existing Slot test constructs &Shared. It keeps whatever B8610's Shared construction requires; the
+  The existing Slot test constructs &Shared. It keeps whatever B10313's Shared construction requires; the
   slot-wiring check, not that test, proves the field reads.
 review_level: standard
 budget:

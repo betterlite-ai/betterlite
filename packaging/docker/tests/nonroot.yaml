@@ -1,0 +1,24 @@
+schemaVersion: 2.0.0
+
+metadataTest:
+  entrypoint: ["/app/docker/prod_entrypoint.sh"]
+  user: "65534"
+  workdir: "/app"
+
+fileExistenceTests:
+  - name: "betterlite binary"
+    path: "/usr/local/bin/betterlite"
+    shouldExist: true
+  - name: "betterlite-db-admin binary"
+    path: "/usr/local/bin/betterlite-db-admin"
+    shouldExist: true
+  - name: "UI folder"
+    path: "/var/lib/litellm/ui"
+    shouldExist: true
+    uid: 65534
+    gid: 0
+  - name: "Assets folder"
+    path: "/var/lib/litellm/assets"
+    shouldExist: true
+    uid: 65534
+    gid: 0

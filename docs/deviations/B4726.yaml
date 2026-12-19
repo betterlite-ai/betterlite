@@ -1,0 +1,9 @@
+task: B4726
+deviations:
+  - what: REST helpers take typed client IP, user ID and toolset name arguments.
+    why: Rust handlers extract these values; an unresolved FastAPI Query default cannot reach the helpers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L615-L638
+  - what: Allowed server records are returned in registry order.
+    why: LiteLLM iterates an unordered set; registry order makes the result deterministic.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L689-L694
+kept_bugs: []

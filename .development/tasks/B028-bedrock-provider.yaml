@@ -3,8 +3,10 @@ title: Bedrock chat and Messages provider composition
 description: >-
   Compose Bedrock chat, Mantle and direct Nova operations using the shared B678 dispatcher contract. Own the main.py
   Bedrock/Mantle/Nova dispatch branches and the config tag selector. get_bedrock_route defaults to invoke and get_bedrock_chat_config
-  falls back to AmazonInvokeConfig for unknown models. B680 installs InvokeAgent/AgentCore and Claude Platform leaves;
-  no interim uninstalled-agent error is introduced.
+  falls back to AmazonInvokeConfig for unknown models. B680 installs the InvokeAgent leaves later and adds the agent tag arm then; until it does, the agent tag answers
+  the unavailable route error "no Bedrock route is installed for 'agent'". The Moonshot invoke config (B616) is later
+  work as well and adds its own arm: moonshot and deepseek_r1 answer "no Bedrock invoke config is installed for
+  'moonshot'".
 
 
   Own exactly these source functions or explicitly delimited dispatch branches: litellm/main.py: _complete_bedrock_mantle
@@ -20,8 +22,7 @@ description: >-
   remains with that prerequisite.
 
 
-  Reuse AmazonInvokeAgentConfig.__init__ from B652 (litellm/llms/bedrock/chat/invoke_agent/transformation.py); its
-  implementation remains with that prerequisite.
+  AmazonInvokeAgentConfig.__init__ (B652, litellm/llms/bedrock/chat/invoke_agent/transformation.py) is used only by the agent arm that B680 adds.
 
 
   Reuse AmazonAgentCoreConfig.__init__ from B653 (litellm/llms/bedrock/chat/agentcore/transformation.py); its implementation
@@ -55,20 +56,20 @@ description: >-
   The separate amazon_nova main branch chooses key explicit, litellm.amazon_nova_api_key, AMAZON_NOVA_API_KEY, then
   litellm.api_key; base explicit, global, AMAZON_NOVA_API_BASE, https://api.nova.amazon.com/v1. Call the OpenAI-like
   B038 handler with ctx.custom_prompt_dict and original optional map; no owned headers/client/acompletion argument
-  is added. installed_agent_operation: Config tags agent and agentcore select B652 and B653; claude_platform resolves
+  is added. installed_agent_operation: Config tag agentcore selects B653 and tag agent answers the unavailable route error until B680 adds it; claude_platform resolves
   its config before stripping its model route via B598 and passes that config explicitly to HTTP completion, including
-  shared_session. Do not introduce an interim unsupported-agent error. unknown_model_invoke_fallback: Unknown invoke-provider
+  shared_session. unknown_model_invoke_fallback: Unknown invoke-provider
   families select AmazonInvokeConfig and keep the invoke fallback; do not reject because a model is absent from
   whitelisted_bedrock_models.txt, which has only test callers. chat_config_selector: Compute route B598, invoke-provider
   B591 and base B2203 before selection. Routes claude_platform, converse/converse_like, openai, chat_completions,
-  agent, agentcore, mantle select B656/B599/B619/B620/B652/B653/B625 respectively. Otherwise amazon -> Titan B614;
+  agentcore, mantle select B656/B599/B619/B620/B653/B625 respectively; agent answers the unavailable route error until B680 adds it. Otherwise amazon -> Titan B614;
   anthropic -> legacy B615 only for B615 legacy-name list, else Claude B615; meta/llama -> B613; ai21/cohere/mistral
-  -> B617; moonshot/deepseek_r1 -> B616; nova -> B614; qwen3/qwen2 -> B618; twelvelabs -> B617; everything else
+  -> B617; moonshot/deepseek_r1 answer the unavailable invoke config error until B616 adds it; nova -> B614; qwen3/qwen2 -> B618; twelvelabs -> B617; everything else
   -> B611 AmazonInvokeConfig. legacy_boto_credentials: When optional aws_bedrock_client is present, warn exactly:
   'aws_bedrock_client' is a deprecated param. Please move to another auth method - https://docs.litellm.ai/docs/providers/bedrock#boto3---authentication.
   Pop the client before extracting frozen credentials. Truthy access_key/secret_key/token overwrite aws_access_key_id/aws_secret_access_key/aws_session_token;
   falsey values leave prior entries. Fill aws_region_name from client.meta only when absent or None, retaining empty
-  strings. Native SDK clients enter through B159 credential snapshots, never a gateway subprocess.
+  strings. Native SDK clients never enter through a gateway subprocess.
 
 
   Write standalone Rust test bedrock_provider_credential_identity_isolation in betterlite-provider: Distinct configured
@@ -131,13 +132,53 @@ description: >-
   wiring lines; 660 planned, 675 maximum changed lines.
 
   B010 registers the BedrockChat variants of OperationRequest, OperationResult and PreparedRequest as stubs in
-  crates/betterlite-provider/src/bedrock_dispatch.rs. Fill them there and leave provider.rs, operation.rs and
-  prepared.rs as they are.
+  crates/betterlite-provider/src/bedrock_dispatch.rs. Fill them there and leave operation.rs as it is. The AWS
+  settings, the credential chain in Shared and the media fetch inputs reach the adapter through one BedrockRuntime
+  built at startup, the way RegionalRuntime does (state/regional_runtime.rs, the Runtimes field in provider_call.rs and
+  the Deployment field in prepared/deployment.rs). Build its user URL fetcher with the code AnthropicRuntime already
+  uses, moved to one shared function, never a second copy. provider.rs registers the bedrock_mantle and amazon_nova
+  slugs.
 scope:
   paths:
+  - "crates/betterlite-server/src/routes/completions/bridge.rs"
+  - "crates/betterlite-core/src/message_utilities/response_streams/text_completion.rs"
+  - "crates/betterlite-core/src/dispatch/text_stream.rs"
+  - "crates/betterlite-server/src/routes/completions/streaming/chunks.rs"
+  - crates/betterlite-server/src/routes/chat.rs
+  - crates/betterlite-server/src/routes/completions.rs
+  - "crates/betterlite-server/src/routes/chat/streaming/relay.rs"
+  - "crates/betterlite-bedrock/src/invoke_events.rs"
+  - "crates/betterlite-bedrock/src/converse_call/prepare.rs"
+  - "crates/betterlite-bedrock/src/bedrock_http_stream/stream.rs"
+  - "crates/betterlite-bedrock/src/agentcore_stream/transport.rs"
   - crates/betterlite-provider/Cargo.toml
   - crates/betterlite-provider/src/bedrock_dispatch.rs
+  - crates/betterlite-streaming/src/stream_usage_assembly/accumulate.rs
+  - crates/betterlite-streaming/src/stream_usage_assembly/tests.rs
+  - crates/betterlite-streaming/src/stream_usage_assembly/tests/**
+  - crates/betterlite-http/Cargo.toml
+  - crates/betterlite-http/src/proxy/limits.rs
+  - crates/betterlite-http/src/proxy/limits/**
+  - crates/betterlite-models/src/fetch_policy.rs
+  - crates/betterlite-models/src/fetch_policy/encoding.rs
+  - crates/betterlite-server-passthrough/Cargo.toml
+  - crates/betterlite-server-passthrough/src/pass_through_logging/success_completion/exchange.rs
+  - crates/betterlite-server-passthrough/src/pass_through_logging/success_completion/tests/text.rs
   - crates/betterlite-provider/src/bedrock_dispatch/**
+  - crates/betterlite-provider/src/provider.rs
+  - crates/betterlite-provider/src/prepared.rs
+  - crates/betterlite-provider/src/prepared/deployment.rs
+  - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs
+  - crates/betterlite-server/src/server.rs
+  - crates/betterlite-server/src/server/error.rs
+  - crates/betterlite-server/src/server/chat_setup.rs
+  - crates/betterlite-server/src/server/chat_setup/provider_call.rs
+  - crates/betterlite-server/src/routes/chat/streaming.rs
+  - crates/betterlite-server/src/routes/completions/streaming.rs
+  - crates/betterlite-server/src/routes/chat/streaming/tests.rs
+  - crates/betterlite-server/src/routes/completions/streaming/tests.rs
+  - crates/betterlite-server/src/state.rs
+  - crates/betterlite-server/src/state/bedrock_runtime.rs
   - crates/betterlite-bedrock/Cargo.toml
   - crates/betterlite-core/Cargo.toml
   - crates/betterlite-bedrock/fixtures/whitelisted_bedrock_models.txt
@@ -208,9 +249,9 @@ dod:
   - case-nova-provider-route
   - oracle
   - helper-python
-- text: 'installed_agent_operation: Config tags agent and agentcore select B652 and B653; claude_platform resolves
+- text: 'installed_agent_operation: Config tag agentcore selects B653 and tag agent answers the unavailable route error until B680 adds it; claude_platform resolves
     its config before stripping its model route via B598 and passes that config explicitly to HTTP completion, including
-    shared_session. Do not introduce an interim unsupported-agent error.'
+    shared_session.'
   proof:
   - case-installed-agent-operation
   - oracle
@@ -233,9 +274,8 @@ dod:
   proof:
   - unsupported-operation
 - text: 'chat_config_selector: Compute route B598, invoke-provider B591 and base B2203 before selection. Routes
-    claude_platform, converse/converse_like, openai, chat_completions, agent, agentcore, mantle select B656/B599/B619/B620/B652/B653/B625
-    respectively. Otherwise amazon -> Titan B614; anthropic -> legacy B615 only for B615 legacy-name list, else
-    Claude B615; meta/llama -> B613; ai21/cohere/mistral -> B617; moonshot/deepseek_r1 -> B616; nova -> B614; qwen3/qwen2
+    claude_platform, converse/converse_like, openai, chat_completions, agentcore, mantle select B656/B599/B619/B620/B653/B625 respectively; agent answers the unavailable route error until B680 adds it. Otherwise amazon -> Titan B614; anthropic -> legacy B615 only for B615 legacy-name list, else
+    Claude B615; meta/llama -> B613; ai21/cohere/mistral -> B617; moonshot/deepseek_r1 answer the unavailable invoke config error until B616 adds it; nova -> B614; qwen3/qwen2
     -> B618; twelvelabs -> B617; everything else -> B611 AmazonInvokeConfig.'
   proof:
   - case-chat-config-selector
@@ -245,7 +285,7 @@ dod:
     is a deprecated param. Please move to another auth method - https://docs.litellm.ai/docs/providers/bedrock#boto3---authentication.
     Pop the client before extracting frozen credentials. Truthy access_key/secret_key/token overwrite aws_access_key_id/aws_secret_access_key/aws_session_token;
     falsey values leave prior entries. Fill aws_region_name from client.meta only when absent or None, retaining
-    empty strings. Native SDK clients enter through B159 credential snapshots, never a gateway subprocess.'
+    empty strings. Native SDK clients never enter through a gateway subprocess.'
   proof:
   - case-legacy-boto-credentials
   - oracle
@@ -257,6 +297,7 @@ dod:
   proof:
   - secret-safe-failure
 checks:
+  mutants_tests: 'test(/^bedrock_dispatch::/) | test(/^provider::/) | test(/^anthropic_dispatch::gateway::/) | test(/^prepared::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^server::chat_setup::/) | test(/^server::error::/) | test(/^state::bedrock_runtime/) | test(/^proxy::limits::/) | test(/^fetch_policy::/) | test(/^message_utilities::response_streams::/) | test(/^stream_usage_assembly::/) | test(/^pass_through_logging::success_completion::/) | test(/^bedrock_http_stream::/) | test(/^converse_call::/)'
   optional:
   - mutants
   commands:
@@ -292,9 +333,8 @@ checks:
       argument is added.
     run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/::bedrock_dispatch_cases::case_[0-9]+_nova_provider_route$/)'
   - id: case-installed-agent-operation
-    why: Config tags agent and agentcore select B652 and B653; claude_platform resolves its config before stripping
-      its model route via B598 and passes that config explicitly to HTTP completion, including shared_session. Do
-      not introduce an interim unsupported-agent error.
+    why: Config tag agentcore selects B653 and tag agent answers the unavailable route error until B680 adds it; claude_platform resolves its config before stripping
+      its model route via B598 and passes that config explicitly to HTTP completion, including shared_session.
     run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/::bedrock_dispatch_cases::case_[0-9]+_installed_agent_operation$/)'
   - id: case-unknown-model-invoke-fallback
     why: Unknown invoke-provider families select AmazonInvokeConfig and keep the invoke fallback; do not reject
@@ -319,9 +359,9 @@ checks:
     run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/::bedrock_provider_unsupported_operation$/)'
   - id: case-chat-config-selector
     why: Compute route B598, invoke-provider B591 and base B2203 before selection. Routes claude_platform, converse/converse_like,
-      openai, chat_completions, agent, agentcore, mantle select B656/B599/B619/B620/B652/B653/B625 respectively.
+      openai, chat_completions, agentcore, mantle select B656/B599/B619/B620/B653/B625 respectively; agent answers the unavailable route error until B680 adds it.
       Otherwise amazon -> Titan B614; anthropic -> legacy B615 only for B615 legacy-name list, else Claude B615;
-      meta/llama -> B613; ai21/cohere/mistral -> B617; moonshot/deepseek_r1 -> B616; nova -> B614; qwen3/qwen2 ->
+      meta/llama -> B613; ai21/cohere/mistral -> B617; moonshot/deepseek_r1 answer the unavailable invoke config error until B616 adds it; nova -> B614; qwen3/qwen2 ->
       B618; twelvelabs -> B617; everything else -> B611 AmazonInvokeConfig.
     run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/::bedrock_dispatch_cases::case_[0-9]+_chat_config_selector$/)'
   - id: case-legacy-boto-credentials
@@ -329,7 +369,7 @@ checks:
       Please move to another auth method - https://docs.litellm.ai/docs/providers/bedrock#boto3---authentication.
       Pop the client before extracting frozen credentials. Truthy access_key/secret_key/token overwrite aws_access_key_id/aws_secret_access_key/aws_session_token;
       falsey values leave prior entries. Fill aws_region_name from client.meta only when absent or None, retaining
-      empty strings. Native SDK clients enter through B159 credential snapshots, never a gateway subprocess.'
+      empty strings. Native SDK clients never enter through a gateway subprocess.'
     run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/::bedrock_dispatch_cases::case_[0-9]+_legacy_boto_credentials$/)'
   - id: credential-identity-isolation
     why: Distinct configured identities cannot share credentials, headers or cache entries.
@@ -496,6 +536,6 @@ pitfalls:
 - Legacy aws_bedrock_client credential extraction removes the optional client before it can fail.
 - Native Messages treats explicit converse as a bridge request before checking whether the model contains claude.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 5600
   max_new_expects: 0
 review_level: security

@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
-use betterlite_server::list_api::memory::{Cells, InMemoryListExecutor};
-use betterlite_server::list_api::plan::types::{
+use betterlite_server_management::list_api::memory::{Cells, InMemoryListExecutor};
+use betterlite_server_management::list_api::plan::types::{
     FacetExecutor as _, FilterValue, ListExecutor as _, QueryPlan, SortKey,
 };
-use betterlite_server::list_api::sql::{order_by_sql, where_sql};
+use betterlite_server_management::list_api::sql::{order_by_sql, where_sql};
 use serde_json::{Value, json};
 
 use super::parse::{Case, Input, PredicateInput, cell};

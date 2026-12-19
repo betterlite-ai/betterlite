@@ -7,6 +7,8 @@ use std::str;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
+use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::sections::vertex_embedding_dispatch::Settings as EmbeddingSettings;
@@ -207,6 +209,16 @@ fn params(source: &str) -> Extra {
 
 fn deployment(litellm_model: &str) -> ChatDeployment {
     ChatDeployment {
+        vertex_project: None,
+        vertex_location: None,
+        vertex_credentials: None,
+        vertex_project_alias: None,
+        vertex_location_alias: None,
+        vertex_credentials_alias: None,
+        vertex_project_secondary: None,
+        vertex_location_secondary: None,
+        vertex_credentials_secondary: None,
+        base_model: None,
         model_group: "embed".to_owned(),
         litellm_model: litellm_model.to_owned(),
         provider: Provider::Unsupported {
@@ -223,6 +235,9 @@ fn deployment(litellm_model: &str) -> ChatDeployment {
         weight: 1,
         rpm: 0,
         tpm: 0,
+        global_drop_params: false,
+        drop_policy: DeploymentDropPolicy::default(),
+        request_params: DeploymentRequestParams::default(),
     }
 }
 

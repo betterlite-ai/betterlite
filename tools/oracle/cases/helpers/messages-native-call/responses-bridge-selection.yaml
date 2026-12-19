@@ -1,0 +1,44 @@
+kind: helper
+name: messages-native-call-responses-bridge-selection
+call:
+  messages_native_call:
+    call:
+      request:
+        model: gpt-4o
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 128
+        stream: false
+        presanitized: true
+      forwarded:
+        context_management:
+          edits: []
+    resolution:
+      model: gpt-4o
+      provider: openai
+    bridges:
+      gpt-4o: chat
+    answer: {}
+calls:
+- messages_native_call:
+    call:
+      request:
+        model: perplexity/perplexity/sonar
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 64
+        stream: false
+        presanitized: true
+      forwarded:
+        is_async: true
+    resolution:
+      model: sonar
+      provider: perplexity
+    bridges:
+      perplexity/perplexity/sonar: responses
+      sonar: null
+    answer: {}
+env: {}
+compare: {ignore: []}

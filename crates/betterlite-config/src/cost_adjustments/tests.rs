@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
-use crate::cost_adjustments::{AdjustmentEntry, MarginFieldEntry};
+use crate::cost_adjustments::{AdjustmentEntry, MarginFieldEntry, STORE_MODEL_IN_DB};
 use crate::loader::{ConfigError, ConfigLoader};
 
 #[test]
@@ -234,5 +234,71 @@ fn margin_scalar_number_fails_to_load_when_the_lexeme_overflows_decimal() {
     assert_eq!(
         paths,
         vec!["litellm_settings.cost_margin_config.global".to_owned()]
+    );
+}
+
+#[test]
+fn loads_cost_management_switches() {
+    let stored = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  store_model_in_db: true\n")
+    .unwrap();
+    assert!(stored.sections.cost_adjustments.store_model_in_db);
+
+    let environment = BTreeMap::from([(STORE_MODEL_IN_DB.to_owned(), "True".to_owned())]);
+    let from_env = ConfigLoader {
+        lookup: environment,
+    }
+    .load("general_settings:\n  store_model_in_db: false\n")
+    .unwrap();
+    assert!(
+        from_env.sections.cost_adjustments.store_model_in_db,
+        "STORE_MODEL_IN_DB enables storage even when the setting says false"
+    );
+
+    let nulled = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  store_model_in_db: null\n")
+    .unwrap();
+    assert!(!nulled.sections.cost_adjustments.store_model_in_db);
+
+    let switch = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("litellm_settings:\n  block_requests_for_models_without_pricing: true\n")
+    .unwrap();
+    assert!(switch.sections.auth_common_checks.block_unpriced);
+}
+
+#[test]
+fn loads_cost_management_switches_from_references() {
+    let reference = BTreeMap::from([(STORE_MODEL_IN_DB.to_owned(), "true".to_owned())]);
+    let referenced = ConfigLoader { lookup: reference }
+        .load("general_settings:\n  store_model_in_db: os.environ/STORE_MODEL_IN_DB\n")
+        .unwrap();
+    assert!(referenced.sections.cost_adjustments.store_model_in_db);
+
+    let disabled_reference = BTreeMap::from([(STORE_MODEL_IN_DB.to_owned(), "False".to_owned())]);
+    let disabled = ConfigLoader {
+        lookup: disabled_reference,
+    }
+    .load("general_settings:\n  store_model_in_db: os.environ/STORE_MODEL_IN_DB\n")
+    .unwrap();
+    assert!(!disabled.sections.cost_adjustments.store_model_in_db);
+
+    let named_reference = BTreeMap::from([("ENABLE_CONFIG_STORAGE".to_owned(), "true".to_owned())]);
+    let from_named_reference = ConfigLoader {
+        lookup: named_reference,
+    }
+    .load("general_settings:\n  store_model_in_db: os.environ/ENABLE_CONFIG_STORAGE\n")
+    .unwrap();
+    assert!(
+        from_named_reference
+            .sections
+            .cost_adjustments
+            .store_model_in_db,
+        "a reference turns storage on from the variable it names, with STORE_MODEL_IN_DB unset"
     );
 }

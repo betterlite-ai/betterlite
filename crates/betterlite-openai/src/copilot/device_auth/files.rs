@@ -1,8 +1,12 @@
-use std::fs::{Permissions, create_dir_all};
+use std::fs::create_dir_all;
 use std::future::Future;
 use std::io;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
+
+#[cfg(unix)]
+use std::fs::Permissions;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 
 use tokio::fs;
 use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
@@ -45,13 +49,12 @@ impl FileAccess for LocalFiles {
     }
 
     async fn write(&mut self, path: &Path, content: &[u8]) -> io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .await?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(path).await?;
+        #[cfg(unix)]
         file.set_permissions(Permissions::from_mode(0o600)).await?;
         write_and_flush(&mut file, content).await
     }

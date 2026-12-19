@@ -1,0 +1,12 @@
+kind: helper
+name: rag-store-depth-exceeded
+call:
+  b3463:
+    settings: {DEFAULT_MAX_RECURSE_DEPTH: "2"}
+    team_id: blue
+    stores: []
+    ingest_options:
+      vector_store: {vector_store_id: seen}
+      chain: [{next: {vector_store_id: too_deep}}]
+env: {DEFAULT_MAX_RECURSE_DEPTH: "2"}
+compare: {ignore: []}

@@ -1,0 +1,62 @@
+kind: helper
+name: model-hub-v1-list-filter-features-or
+call:
+  b3193:
+    function: model_hub_list
+    groups:
+      "vision-model":
+        model_group: null
+        providers: []
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: ["vision"]
+        supports_fast_mode: false
+        supported_openai_params: []
+      "search-model":
+        model_group: null
+        providers: []
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: ["web_search"]
+        supports_fast_mode: false
+        supported_openai_params: []
+      "plain":
+        model_group: null
+        providers: []
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+    public_model_groups: ["vision-model", "search-model", "plain"]
+    database: false
+    health_mode: ok
+    health: []
+    query: "filter%5Bfeatures%5D%5Bin%5D=vision,web_search"
+    facet: "providers"
+env: {}
+compare: {ignore: []}

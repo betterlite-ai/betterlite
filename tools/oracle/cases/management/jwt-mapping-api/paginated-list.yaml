@@ -1,0 +1,55 @@
+kind: helper
+name: paginated-list
+call:
+  b767:
+    calls:
+      # the default page is page 1, newest row first
+      - route: list
+        body: null
+        query: {}
+        rows: &rows
+          - {id: m1, jwt_issuer: "https://issuer.example", jwt_claim_name: role, jwt_claim_value: admin, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", description: seed, is_active: true, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", created_by: seed, updated_by: seed}
+          - {id: m2, jwt_issuer: "", jwt_claim_name: team, jwt_claim_value: t1, token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", description: null, is_active: false, created_at: "2026-01-01T03:00:00Z", updated_at: "2026-01-01T03:00:00Z", created_by: seed, updated_by: seed}
+        caller: &admin {user_id: admin-user, user_role: proxy_admin}
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # one row per page, with the page count rounded up
+      - route: list
+        body: null
+        query: {page: "1", size: "1"}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      - route: list
+        body: null
+        query: {page: "2", size: "1"}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # a page past the last row is empty but keeps the total count
+      - route: list
+        body: null
+        query: {page: "3", size: "1"}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # current_page is the requested page even when it is past the end
+      - route: list
+        body: null
+        query: {page: "2", size: "1"}
+        rows: &single
+          - {id: m1, jwt_issuer: "", jwt_claim_name: role, jwt_claim_value: admin, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", description: null, is_active: true, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", created_by: null, updated_by: null}
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+env: {}
+compare:
+  ignore: []

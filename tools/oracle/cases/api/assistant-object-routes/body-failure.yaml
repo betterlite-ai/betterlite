@@ -1,0 +1,47 @@
+kind: http_scenario
+name: assistant-object-body-failure
+config: |-
+  model_list:
+    - model_name: object-model
+      litellm_params:
+        model: openai/object-upstream
+        api_base: "{{upstream}}/v1"
+        api_key: sk-deployment
+  assistant_settings:
+    custom_llm_provider: openai
+    litellm_params:
+      api_base: "{{upstream}}/v1"
+      api_key: sk-assistant
+      max_retries: 0
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: v1-create-empty-body
+    request:
+      method: POST
+      path: /v1/assistants
+      headers:
+        connection: close
+        authorization: Bearer sk-test
+        content-type: application/json
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: bare-create-empty-body
+    request:
+      method: POST
+      path: /assistants
+      headers:
+        connection: close
+        authorization: Bearer sk-test
+        content-type: application/json
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

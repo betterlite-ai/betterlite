@@ -48,12 +48,12 @@ description: >-
   The endpoint goes to relay_router_model unchanged, with the model group still in it; the provider config removes it later.
 scope:
   paths:
-    - crates/betterlite-server/src/passthrough_openai_routes.rs
-    - crates/betterlite-server/src/passthrough_openai_routes/**
-    - crates/betterlite-server/src/passthrough_deepgram_ws.rs
-    - crates/betterlite-server/src/passthrough_deepgram_ws/**
-    - crates/betterlite-server/src/passthrough_nvidia_relay.rs
-    - crates/betterlite-server/src/passthrough_nvidia_relay/**
+    - crates/betterlite-server-passthrough/src/passthrough_openai_routes.rs
+    - crates/betterlite-server-passthrough/src/passthrough_openai_routes/**
+    - crates/betterlite-server-passthrough/src/passthrough_deepgram_ws.rs
+    - crates/betterlite-server-passthrough/src/passthrough_deepgram_ws/**
+    - crates/betterlite-server-passthrough/src/passthrough_nvidia_relay.rs
+    - crates/betterlite-server-passthrough/src/passthrough_nvidia_relay/**
     - crates/betterlite-config/src/sections/passthrough_websocket.rs
     - crates/betterlite-config/src/sections/passthrough_websocket/**
     - tools/oracle/cases/server/passthrough-relays/**
@@ -113,34 +113,34 @@ checks:
   commands:
     - id: join-url-tests
       why: the OpenAI URL join keeps the wrong path, misses the v1 insertion or inserts it for Azure
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_openai_routes::tests::join_url(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_openai_routes::tests::join_url(::|$)/)'
     - id: openai-header-tests
       why: the OpenAI header assembly or the assistants beta header is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_openai_routes::tests::openai_header(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_openai_routes::tests::openai_header(::|$)/)'
     - id: openai-handler-tests
       why: the shared OpenAI handler sets the wrong streaming flag, provider string, headers or target
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_openai_routes::tests::openai_handler(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_openai_routes::tests::openai_handler(::|$)/)'
     - id: openai-route-tests
       why: the OpenAI HTTP route reads the wrong base URL, hides the missing-key error or drops the key
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_openai_routes::tests::openai_route(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_openai_routes::tests::openai_route(::|$)/)'
     - id: ws-refusal-tests
       why: the OpenAI WebSocket refusal decision or its order is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_openai_routes::tests::ws_refusal(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_openai_routes::tests::ws_refusal(::|$)/)'
     - id: subprotocol-tests
       why: the negotiated subprotocol picks the wrong entry
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_openai_routes::tests::subprotocol(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_openai_routes::tests::subprotocol(::|$)/)'
     - id: ws-route-tests
       why: the OpenAI WebSocket route accepts at the wrong time, sends a wrong frame or calls the relay with wrong arguments
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_openai_routes::tests::ws_route(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_openai_routes::tests::ws_route(::|$)/)'
     - id: ws-target-tests
       why: the OpenAI WebSocket target scheme, path or query is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_openai_routes::tests::ws_target(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_openai_routes::tests::ws_target(::|$)/)'
     - id: deepgram-route-tests
       why: the Deepgram route skips auth with the model, mis-orders accept and close, or sends a wrong header
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_deepgram_ws::tests::/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_deepgram_ws::tests::/)'
     - id: nvidia-relay-tests
       why: the NVIDIA relay rejection, group lookup, endpoint or keepalive interval is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_nvidia_relay::tests::/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_nvidia_relay::tests::/)'
     - id: ws-switch-config-tests
       why: the WebSocket switch section is missing or reads a value wrongly
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::passthrough_websocket::/)'

@@ -1,0 +1,15 @@
+task: B155
+deviations:
+  - what: The provider docs and release notes say the source of truth is packaging/terraform-provider/ in betterlite, and no release workflow, mirror repository or tag step is shipped.
+    why: LiteLLM releases through its private project-releaser pipeline and a split repository that betterlite does not have; publishing is out of scope, so only the release inputs are kept and checked.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/terraform/provider/RELEASING.md#L9-L16
+  - what: The provider keeps registry source BerriAI/litellm and module path github.com/BerriAI/terraform-provider-litellm.
+    why: Existing Terraform configurations name that source; a betterlite user changes only api_base and api_key.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/terraform/provider/docs/index.md#L8-L13
+  - what: Trailing whitespace is stripped from 11 copied files (90 lines) and a missing final newline is added to .goreleaser.yml.
+    why: The gate's whitespace check and the pre-commit trailing-whitespace hook refuse trailing whitespace and a missing final newline; no visible content, release setting or ignore pattern changes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/terraform/provider/.goreleaser.yml#L65
+  - what: The leading comment block is removed from .goreleaser.yml and the first comment line from .gitignore.
+    why: The pre-commit no-file-start-comments hook refuses a text file whose first non-blank line is a comment; every release setting and ignore pattern stays and the removed lines only document where the settings come from.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/terraform/provider/.gitignore#L1
+kept_bugs: []

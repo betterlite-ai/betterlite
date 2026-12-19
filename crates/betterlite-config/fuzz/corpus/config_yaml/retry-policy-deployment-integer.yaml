@@ -1,0 +1,14 @@
+model_list:
+  - model_name: quick
+    litellm_params:
+      model: openai/gpt-4
+      num_retries: 50
+  - model_name: textual
+    litellm_params:
+      model: openai/gpt-4o
+      num_retries: "3"
+  - model_name: unset
+    litellm_params:
+      model: openai/gpt-4o-mini
+router_settings:
+  num_retries: 4

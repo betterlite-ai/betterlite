@@ -1,0 +1,271 @@
+#[path = "oracle/database.rs"]
+pub mod database;
+#[path = "oracle/error.rs"]
+pub mod error;
+
+use self::database::DatabaseFixture;
+use self::error::OracleError;
+use crate::auth::failures::stage_failure_response;
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError};
+
+use axum::body::Body;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Request};
+use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use secrecy::SecretString;
+use serde::{Deserialize, Serialize};
+
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
+use crate::virtual_key_auth::websocket::{self, SocketAnswer, SocketRequest};
+use crate::virtual_key_auth::{Denied, authorize};
+
+pub(super) fn config(source: &str) -> Result<Config, OracleError> {
+    ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(source)
+    .map_err(|cause| OracleError::Config(Box::new(cause)))
+}
+
+pub(super) fn state(config: &Config) -> Result<Arc<ServerState>, OracleError> {
+    let executor = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1))
+        .map_err(|cause| OracleError::Setup(Box::new(cause)))?;
+    let shared = Arc::new(
+        shared(
+            Arc::clone(&executor.bundled_catalog),
+            executor.client.clone(),
+            BTreeMap::new(),
+        )
+        .map_err(|cause| OracleError::Shared(Box::new(cause)))?,
+    );
+    Ok(Arc::new(ServerState::new(
+        config,
+        Arc::new(executor),
+        shared,
+    )))
+}
+
+pub(super) fn state_yaml(
+    source: &str,
+    has_database: bool,
+) -> Result<Arc<ServerState>, OracleError> {
+    let mut state = state(&config(source)?)?;
+    if has_database {
+        let Some(slot) = Arc::get_mut(&mut state) else {
+            return Err(OracleError::SharedState);
+        };
+        slot.auth_key_validation.has_database = true;
+        *slot
+            .master_database_auth
+            .resolver
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(OracleUnknownKey));
+    }
+    Ok(state)
+}
+
+pub(super) fn header_map(headers: &[(&str, &str)]) -> Result<HeaderMap, OracleError> {
+    let mut map = HeaderMap::new();
+    for (name, value) in headers {
+        let parsed_name =
+            HeaderName::from_bytes(name.as_bytes()).map_err(OracleError::HeaderName)?;
+        let parsed_value = HeaderValue::from_str(value).map_err(OracleError::HeaderValue)?;
+        map.insert(parsed_name, parsed_value);
+    }
+    Ok(map)
+}
+
+pub(super) fn request(
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Result<Request<Body>, OracleError> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    builder
+        .body(Body::from(body.to_owned()))
+        .map_err(OracleError::Request)
+}
+
+pub(super) async fn authorized(
+    state: &Arc<ServerState>,
+    master_key: Option<SecretString>,
+    mut request: Request<Body>,
+) -> Result<Request<Body>, Denied> {
+    request.extensions_mut().insert(Arc::clone(state));
+    Box::pin(authorize(
+        Arc::clone(state),
+        master_key,
+        request,
+        stage_failure_response,
+    ))
+    .await
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObserveInput {
+    pub mode: String,
+    #[serde(default)]
+    pub master_key: Option<String>,
+    #[serde(default)]
+    pub allow_user_auth: bool,
+    #[serde(default)]
+    pub metrics_required: bool,
+    #[serde(default, rename = "has_database")]
+    pub database: DatabaseFixture,
+    #[serde(default)]
+    pub litellm_key_header_name: Option<String>,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct Observed {
+    pub outcome: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub close: Option<u16>,
+}
+
+pub async fn observe(input: ObserveInput) -> Result<Observed, OracleError> {
+    let source = generated_config(&input);
+    let state = state_yaml(&source, input.database.enabled)?;
+    let header_pairs = input
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect::<Vec<(&str, &str)>>();
+    let headers = header_map(&header_pairs)?;
+    let master = input.master_key.as_deref().map(SecretString::from);
+    let observed = if input.mode == "websocket" {
+        observe_websocket(&input, state, master, &headers).await
+    } else {
+        observe_http(&input, state, master, &header_pairs).await
+    };
+    Ok(observed)
+}
+
+fn generated_config(input: &ObserveInput) -> String {
+    let allow = input.allow_user_auth;
+    let metrics = input.metrics_required;
+    let key_header = input
+        .litellm_key_header_name
+        .as_ref()
+        .map_or_else(String::new, |name| {
+            format!("  litellm_key_header_name: {name}\n")
+        });
+    input.master_key.as_ref().map_or_else(
+        || format!(
+            "general_settings:\n  allow_user_auth: {allow}\n{key_header}litellm_settings:\n  require_auth_for_metrics_endpoint: {metrics}\n"
+        ),
+        |key| format!(
+            "general_settings:\n  master_key: {key}\n  allow_user_auth: {allow}\n{key_header}litellm_settings:\n  require_auth_for_metrics_endpoint: {metrics}\n"
+        ),
+    )
+}
+
+struct OracleUnknownKey;
+
+#[async_trait::async_trait]
+impl MasterKeyResolver for OracleUnknownKey {
+    async fn resolve(&self, _hashed_token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
+        Err(AuthFailure::Http {
+            detail: "Authentication Error, Invalid proxy server token passed.".to_owned(),
+            param: None,
+            status_code: 401,
+            invalid_virtual_key: false,
+        })
+    }
+}
+
+async fn observe_websocket(
+    input: &ObserveInput,
+    state: Arc<ServerState>,
+    master: Option<SecretString>,
+    headers: &HeaderMap,
+) -> Observed {
+    let socket = SocketRequest {
+        headers,
+        query: None,
+        scope_path: Some(input.path.as_str()),
+        root_path: None,
+        app_root_path: None,
+        body: format!(
+            "{{\"model\": \"{}\"}}",
+            input.model.as_deref().unwrap_or_default()
+        )
+        .into_bytes(),
+    };
+    match Box::pin(websocket::authenticate(state, master, socket)).await {
+        SocketAnswer::Authenticated(_) => observation(None, None),
+        SocketAnswer::Denied(denied) => {
+            let close = denied.close_code.or(match &denied.exception {
+                websocket::SocketException::WebSocket { code } => Some(*code),
+                websocket::SocketException::Http { .. } => None,
+            });
+            let status = match &denied.exception {
+                websocket::SocketException::Http { status, .. } => Some(*status),
+                websocket::SocketException::WebSocket { .. } => None,
+            };
+            observation(status, close)
+        }
+    }
+}
+
+async fn observe_http(
+    input: &ObserveInput,
+    state: Arc<ServerState>,
+    master: Option<SecretString>,
+    headers: &[(&str, &str)],
+) -> Observed {
+    let method = if input.method.is_empty() {
+        "GET"
+    } else {
+        input.method.as_str()
+    };
+    let path = if input.path.is_empty() {
+        "/"
+    } else {
+        input.path.as_str()
+    };
+    let Ok(request) = request(method, path, headers, &input.body) else {
+        return observation(Some(400), None);
+    };
+    match Box::pin(authorized(&state, master, request)).await {
+        Ok(_) => observation(None, None),
+        Err(denied) => observation(Some(denied.response.status().as_u16()), None),
+    }
+}
+
+fn observation(status: Option<u16>, close: Option<u16>) -> Observed {
+    Observed {
+        outcome: if status.is_some() || close.is_some() {
+            "denied".to_owned()
+        } else {
+            "allowed".to_owned()
+        },
+        status,
+        close,
+    }
+}

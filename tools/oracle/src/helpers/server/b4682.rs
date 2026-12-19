@@ -4,7 +4,7 @@ mod input;
 mod operations;
 mod tests;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::mcp::catalog_guard;
+use betterlite_server_mcp::mcp::catalog_guard;
 use input::Input;
 
 pub(crate) struct Op;

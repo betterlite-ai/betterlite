@@ -1,0 +1,12 @@
+task: B1212
+deviations:
+  - what: GET /organization/info nulls the password field of each member row's user object; LiteLLM returns the row as Prisma dumped it, password hash included, because LiteLLM_OrganizationMembershipTable types user as Any.
+    why: The member user is the full user row, and returning a credential hash to any org admin is a leak with no caller that can rely on it. The rest of the user row is unchanged, and list rows include members without user, so only info is affected.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/organization_membership.py#L20-L28
+  - what: The MIT proxy refuses every authenticated call to these routes with the 403 enterprise guard; betterlite serves list and info because it has no enterprise tier.
+    why: The three handlers are registered on a router whose dependency requires a paid license. betterlite keeps the route contract, the caller scope and the projections, and drops only the paid-tier gate.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/organization_endpoints.py#L96-L111
+  - what: "A POST body that is not valid JSON gets a 422 json_invalid issue with loc [\"body\", 0], an input object {\"error\": <serde_json message>} and no ctx; FastAPI reports the byte offset where Python's decoder failed in loc[1], an empty input object and Python's decoder message in ctx.error."
+    why: The deprecated route decodes the request bytes with serde_json before the OrganizationRequest contract, and serde_json reports its own text instead of a byte offset and a Python decoder message. The status 422, the type and the msg "JSON decode error" match, and no working caller can rely on the offset.
+    link: ""
+kept_bugs: []

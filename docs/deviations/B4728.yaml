@@ -1,0 +1,12 @@
+task: B4728
+deviations:
+  - what: An MCPUpstreamAuthError from a direct or virtual tool call is relayed with its upstream status and WWW-Authenticate, and a Bearer resource_metadata challenge is fabricated when the upstream sent none and the gateway base URL is known.
+    why: An MCP client must be able to re-run upstream OAuth instead of receiving the endpoint's generic 500, which is the deviation this task pre-lists.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L305-L351
+  - what: A body that is not valid JSON, or is JSON but not an object, is a 400 whose detail text names the problem; LiteLLM's request.json() raises inside the try and the catch-all turns it into a 500.
+    why: A malformed request body is a client error, and betterlite answers 4xx where the Python runtime's own failure would surface as a 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L1183-L1185
+  - what: A cancelled post-call logging hook becomes a 500 internal_server_error reply carrying the CancelledError type; LiteLLM re-raises asyncio.CancelledError, which ends the request without a JSON response.
+    why: betterlite's logging port reports a cancellation as a typed error, and the endpoint has no request task to cancel, so it answers with the mapped error instead.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/rest_endpoints.py#L283-L288
+kept_bugs: []

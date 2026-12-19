@@ -1,0 +1,21 @@
+kind: helper
+name: search-tool-routing-call-params-override-tool-params
+call:
+  b3273:
+    operation: select
+    search_tools:
+      - search_tool_id: tool-web
+        search_tool_name: web
+        litellm_params:
+          search_provider: perplexity
+          api_key: tool-key
+          api_base: https://tool.example.test
+          timeout: 30
+          max_retries: 2
+    search_tool_name: web
+    call_params:
+      query: rust
+      timeout: 5
+      max_retries: 0
+env: {}
+compare: {ignore: []}

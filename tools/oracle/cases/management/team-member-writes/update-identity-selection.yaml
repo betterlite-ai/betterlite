@@ -1,0 +1,75 @@
+name: team-member-update-identity-selection
+config: |
+  general_settings:
+    master_key: oracle-master-update-identity
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - user_id: alpha
+        user_email: shared@example.com
+      - user_id: beta
+        user_email: beta@example.com
+    teams:
+      - team_id: team-ident
+        team_alias: Team Identity
+    scim:
+      teams:
+        - team_id: team-ident
+          members_with_roles:
+            - user_id: alpha
+              user_email: shared@example.com
+              role: user
+            - user_id: beta
+              user_email: beta@example.com
+              role: user
+steps:
+  - request:
+      method: POST
+      path: /team/member_update
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master-update-identity
+      body:
+        team_id: team-ident
+        user_id: beta
+        user_email: shared@example.com
+        role: user
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /team/member_update
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master-update-identity
+      body:
+        team_id: team-ident
+        user_email: shared@example.com
+        role: user
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /team/member_update
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master-update-identity
+      body:
+        team_id: team-ident
+        user_email: nobody@example.com
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /detail/error
+          why: both servers answer 400 when the email matches no roster member, but LiteLLM embeds a Python repr of the request while betterlite embeds its own debug form

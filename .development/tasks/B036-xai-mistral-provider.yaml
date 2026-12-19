@@ -30,8 +30,10 @@ description: >-
   responses/ occurrence from the model. Implement MistralEmbeddingConfig's empty defaults
   and encoding_format-only mapping, including an explicit null, over B006 transport.
 
-  Also implement mistral_ocr_guardrail using B3661's translation interface and metadata
-  projection. Request hooks see a nonempty string document_url or image_url as text;
+  Also implement mistral_ocr_guardrail in crates/betterlite-guardrails/src/mistral_ocr_guardrail.rs
+  as an implementer of B3661's BaseTranslation in B10179's shape, where the guardrail comes on each call
+  as `&GuardrailToApply<G>`, and use its metadata projection. It lives in betterlite-guardrails because
+  betterlite-core cannot import that trait. Request hooks see a nonempty string document_url or image_url as text;
   ignore their replacement text. Response hooks receive only truthy page markdown and
   write returned texts back to those original indices; short results leave trailing
   pages intact and extra texts are ignored. Include truthy model, preserve request_data,
@@ -44,12 +46,12 @@ description: >-
   /openai/deployments/{model:path}/{family}, with family chat/completions or embeddings.
   FIM text uses /v1/completions, /completions, /engines/{model:path}/completions and
   /openai/deployments/{model:path}/completions. Responses uses /v1/responses, /responses,
-  /openai/v1/responses; realtime uses /v1/realtime, /realtime, /openai/v1/realtime.
+  /openai/v1/responses.
   Speech/transcription use /v1/audio/{speech,transcriptions} and /audio/{speech,transcriptions}.
-  Files use /{provider}/v1/files, /v1/files, /files, with list/create at the root,
-  retrieve/delete at /{file_id:path}, and content at /{file_id:path}/content. Batches use
-  /{provider}/v1/batches, /v1/batches, /batches, with list/create at the root, retrieve
-  at /{batch_id:path} and cancel at /{batch_id:path}/cancel. OCR uses /v1/ocr and /ocr.
+  The files, batches, realtime and OCR routes (B1032, B1033, B1034, B087, B1050, B1051, B086,
+  B1125, B1133 and B092) are later work, so prove those bindings natively through B678's
+  dispatcher; the route tasks add the booted cases native-files-lifecycle,
+  batch-poll-cancel-content, realtime-event-repair and ocr-hook-aliases.
   Use B900 multipart fixtures, B901 websocket cases and B1139 ordered HTTP scenarios;
   assert upstream URL/auth/body, response headers, status and error type/param/code,
   including unauthenticated proxy 401 and native 400/401/429. Ignore only error.message
@@ -67,13 +69,47 @@ description: >-
   provider.rs, operation.rs and prepared.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-provider/src/provider.rs"
+    - crates/betterlite-provider/src/operation/tests.rs
+    - crates/betterlite-core/src/api/subscription_dispatch.rs
+    - crates/betterlite-server/src/api/responses_routes/stream.rs
+    - crates/betterlite-openai/src/xai_responses.rs
+    - "crates/betterlite-openai/src/chat/response.rs"
+    - "crates/betterlite-guardrails/src/guardrail_base/inputs.rs"
+    - "crates/betterlite-server/src/routes/completions.rs"
+    - "crates/betterlite-server/src/routes/completions/bridge.rs"
+    - "crates/betterlite-openai/src/text_completion_request.rs"
+    - "crates/betterlite-core/src/api/responses_routes/configs/subscription/create.rs"
+    - crates/betterlite-server/src/routes/audio.rs
+    - crates/betterlite-server/src/api/audio_routes/production.rs
+    - "crates/betterlite-core/src/api/responses_routes/configs.rs"
     - crates/betterlite-provider/src/xai_mistral.rs
     - crates/betterlite-provider/src/xai_mistral/**
+    - crates/betterlite-provider/src/aiohttp_openai_dispatch.rs
+    - crates/betterlite-provider/src/legacy_dispatch/aleph.rs
+    - crates/betterlite-provider/src/legacy_dispatch/custom.rs
     - crates/betterlite-provider/Cargo.toml
+    - crates/betterlite-http/src/proxy/stream.rs
+    - crates/betterlite-core/src/dispatch/tests.rs
+    - crates/betterlite-http/src/proxy/stream/tests.rs
+    - crates/betterlite-openai/src/mistral_embedding/tests.rs
+    - crates/betterlite-openai/src/speech/request.rs
+    - crates/betterlite-openai/src/speech/tests/cases.rs
+    - crates/betterlite-openai/src/speech/tests/redirect.rs
+    - crates/betterlite-openai/src/text_completion_request/tests.rs
+    - crates/betterlite-openai/src/xai_responses/tests.rs
+    - crates/betterlite-openai/src/xai_tokens.rs
+    - crates/betterlite-openai/src/xai_tokens/tests.rs
+    - crates/betterlite-provider/src/openai_media_dispatch/tests/speech.rs
+    - crates/betterlite-python/src/audio/convert/speech.rs
+    - crates/betterlite-server/src/api/audio_routes/production/transcription/speech_providers/tests/dispatch.rs
+    - crates/betterlite-server/src/api/audio_routes/speech.rs
+    - crates/betterlite-server/src/routes/completions/tests.rs
     - crates/betterlite-core/src/{dispatch,operation}.rs
     - crates/betterlite-core/src/xai_mistral.rs
-    - crates/betterlite-core/src/mistral_ocr_guardrail.rs
-    - crates/betterlite-core/src/{xai_mistral,mistral_ocr_guardrail}/**
+    - crates/betterlite-core/src/xai_mistral/**
+    - crates/betterlite-guardrails/src/mistral_ocr_guardrail.rs
+    - crates/betterlite-guardrails/src/mistral_ocr_guardrail/**
     - crates/betterlite-core/Cargo.toml
     - crates/betterlite-openai/src/mistral_embedding.rs
     - crates/betterlite-config/src/sections/mistral_credentials.rs
@@ -109,7 +145,7 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L695-L699
     why: B210's Codestral chat defaults differ from FIM.
 dod:
-  - text: Every supplied provider operation reaches its own adapter through the configured proxy aliases.
+  - text: Every supplied provider operation reaches its own adapter, through the configured proxy aliases where its route exists and through B678's dispatcher for files, batches, realtime and OCR.
     proof: [xai-mistral-tests, xai-mistral-settings, oracle]
   - text: Public xAI search switches to Responses and Codestral preserves FIM base consumption order.
     proof: [xai-mistral-tests, oracle]
@@ -118,10 +154,11 @@ dod:
   - text: OCR helper seeds select the new typed operation and configuration is accepted by the real loader.
     proof: [mistral-ocr-seeds, xai-mistral-settings]
 checks:
+  mutants_tests: 'test(/^xai_mistral::/) | test(/^mistral_ocr_guardrail::/) | test(/^mistral_embedding::/) | binary(xai_mistral_settings) | test(/^dispatch::/) | test(/^operation::/) | test(/^api::responses_routes::/) | test(/^api::audio_routes::/) | test(/^routes::completions::/) | test(/^proxy::stream::/) | test(/^text_completion_request::/) | test(/^xai_responses::/) | test(/^xai_tokens::/) | test(/^legacy_dispatch::/) | test(/^aiohttp_openai_dispatch::/)'
   optional: [mutants]
   commands:
     - id: xai-mistral-tests
-      run: cargo nextest run --locked -p betterlite-provider -p betterlite-core -p betterlite-openai --no-tests=fail -E 'test(/^xai_mistral::/) | test(/^mistral_ocr_guardrail::/) | test(/^mistral_embedding::/)'
+      run: cargo nextest run --locked -p betterlite-provider -p betterlite-core -p betterlite-guardrails -p betterlite-openai --no-tests=fail -E 'test(/^xai_mistral::/) | test(/^mistral_ocr_guardrail::/) | test(/^mistral_embedding::/)'
       why: Each binding and the two remaining transformations require executable assertions.
     - id: xai-mistral-settings
       run: cargo nextest run --locked -p betterlite-config --test xai_mistral_settings --no-tests=fail
@@ -137,26 +174,25 @@ oracle_cases:
   - tools/oracle/cases/providers/xai-mistral/search-responses-bridge.yaml
   - tools/oracle/cases/providers/xai-mistral/codestral-chat-and-fim.yaml
   - tools/oracle/cases/providers/xai-mistral/audio-multipart-and-binary.yaml
-  - tools/oracle/cases/providers/xai-mistral/native-files-lifecycle.yaml
-  - tools/oracle/cases/providers/xai-mistral/batch-poll-cancel-content.yaml
-  - tools/oracle/cases/providers/xai-mistral/realtime-event-repair.yaml
   - tools/oracle/cases/providers/xai-mistral/auth-and-provider-errors.yaml
-  - tools/oracle/cases/providers/xai-mistral/ocr-hook-aliases.yaml
   - tools/oracle/cases/helpers/mistral-ocr-translation/reference-return-ignored.yaml
   - tools/oracle/cases/helpers/mistral-ocr-translation/sparse-pages-and-short-result.yaml
   - tools/oracle/cases/helpers/mistral-ocr-translation/present-null-metadata.yaml
 deviations: []
 out_of_scope:
+  - "B10282 adds the DispatchError variant that keeps NativeError as its typed source, in crates/betterlite-core/src/dispatch/error.rs and its matches in crates/betterlite-server/src/routes/completions/error.rs, crates/betterlite-server/src/routes/chat.rs and crates/betterlite-sdk/src/completion_call/error.rs. Until then the xAI and Mistral dispatcher maps NativeError into DispatchError::Rejected."
+  - "Request extra_headers on chat calls: ChatRequest::parse in crates/betterlite-openai/src/request.rs refuses extra_headers for every provider, while LiteLLM's completion merges them into the upstream headers (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5342-L5349). B10283 fixes it for every provider, so this task keeps no extra_headers merge test."
   - B1400–B1413 own the provider files listed by their covers; this entry retains package exports, documentation-only mistral/embedding.py, empty mistral_embedding_transformation.py, OCR translation and the listed shared-file spans.
   - B500's main.py callable inventory remains authoritative for all other dispatchers; only its three named provider dispatchers, Mistral embedding arm and the xAI bridge arm move here.
   - B500 and the OpenAI leaf tasks retain every other class/function in openai/openai.py; MistralEmbeddingConfig is the sole extraction.
-  - B004, B006, B202, B080, B083, B1125, B1032, B1033, B1034, B087, B1050, B1051, B1133, B086 and B092 own route factories; this task adds bindings and alias cases without registering routes.
+  - B004, B006, B202, B080 and B083 own the route factories this task exercises; B1125, B1032, B1033, B1034, B087, B1050, B1051, B1133, B086 and B092 own the later files, batches, realtime and OCR routes and add their cases. This task adds bindings and alias cases without registering routes.
   - B3661 owns generic guardrail metadata conversion (BaseTranslation user metadata), B8375 the login command and B068 final pricing integration; no managed-file hook is introduced here.
+  - "B10282 fixes the parity gaps this task found in shared code it does not own (parity findings 2, 5, 12, 14, 15, 20 and 21 of attempt 16): a deployment use_xai_oauth flag in ChatDeployment, the Responses subscription Account built from litellm_settings, reasoning_content on the shared AssistantMessage, the native xAI and Mistral error type and param, the failure post_call logging context, and user_api_key_team for the Mistral OCR guardrail with its oracle fixture."
 pitfalls:
   - 'The oracle helper for this task is pre-registered as mistral_ocr_translation in the core_ops group. Replace the stub Op in tools/oracle/src/helpers/core_ops/mistral_ocr_translation.rs with an impl Helper whose Input is the typed input, and write run in tools/oracle/helpers/mistral_ocr_translation.py. The registry files (helpers/mod.rs, the group files, dispatch.py) are not this task''s to edit.'
   - Mistral and Codestral key and base precedence settings belong in their own sections, crates/betterlite-config/src/sections/mistral_credentials.rs and sections/codestral_credentials.rs, each a Section over its own env keys. They do not belong under src/providers, since providers/xai.rs and providers/mistral.rs there are leaf settings owned by B1400 through B1413.
   - The public xAI web_search_options path bypasses the chat leaf's warning-and-drop branch.
   - Existing litellm_metadata=null blocks OCR metadata insertion because the code tests key presence.
   - A FIM api_base override prevents later optional aliases from being popped.
-budget: {max_changed_lines: 1500, max_new_expects: 0}
+budget: {max_changed_lines: 3900, max_new_expects: 0}
 review_level: standard

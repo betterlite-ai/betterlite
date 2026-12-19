@@ -5,6 +5,7 @@ use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::stream::chunk::{Choice, Chunk, Delta};
 use betterlite_streaming::stream_chunk_shaping::extras::strip_sse_data_from_chunk;
 use betterlite_vertex::vertex_agent_stream::{AgentEngineChunk, AgentEngineUsage, parse_chunk};
+use std::collections::BTreeMap;
 
 use super::{IdSource, VertexAgentStreamError};
 
@@ -65,6 +66,8 @@ fn chunk_of(model: &str, ids: &dyn IdSource, chunk: &AgentEngineChunk<'_>) -> Ch
                 refusal: None,
                 tool_calls: None,
                 function_call: None,
+                reasoning_content: None,
+                thinking_blocks: None,
             },
             finish_reason: chunk.finish_reason.map(str::to_owned),
             logprobs: None,
@@ -77,6 +80,7 @@ fn chunk_of(model: &str, ids: &dyn IdSource, chunk: &AgentEngineChunk<'_>) -> Ch
 
 const fn chat_usage(usage: AgentEngineUsage) -> ChatUsage {
     ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: usage.prompt_tokens,
         completion_tokens: usage.completion_tokens,
         total_tokens: usage.total_tokens,

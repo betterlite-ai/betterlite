@@ -1,52 +1,44 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
 
-use betterlite_streaming::provider_chunk_decode::chunk::{
-    DecodeState, ProviderChunk, ProviderKind, RequestOptions,
-};
-use betterlite_streaming::provider_chunk_decode::creator::chunk_creator;
+use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
-use betterlite_streaming::stream_chunk_shaping::ChunkShaper;
-use betterlite_streaming::stream_chunk_shaping::creation::{StreamInstant, build_chunk};
-use betterlite_streaming::stream_chunk_shaping::decision::is_delta_empty;
-use betterlite_streaming::stream_chunk_shaping::records::{
-    ChunkArguments, JsonObject, JsonValue, StreamChunk, StreamOptions,
+use betterlite_streaming::provider_chunk_decode::wrapper::{
+    StreamSetup as WrapperStreamSetup, StreamWrapper, WrapperError,
 };
-use betterlite_streaming::stream_chunk_shaping::tokens::{
-    check_send_stream_usage, finish_reason_handler,
-};
-use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
+use betterlite_streaming::stream_chunk_shaping::records::{JsonValue, StreamChunk};
 use futures_util::{Stream, StreamExt as _, stream};
-use uuid::Uuid;
 
 use super::error::{ErrorSource, TextCompletionError};
 use super::sdk::{ByteStream, SdkError};
 use crate::stream::SseParser;
 
-// The OpenAI SDK stops after the [DONE] event, so later payloads are never shaped
-pub type CompletionStream =
-    Pin<Box<dyn Stream<Item = Result<StreamChunk, TextCompletionError>> + Send>>;
+// clippy::pub_use is denied and no expect may be added, so an alias keeps the moved type nameable here
+pub type StreamSetup = WrapperStreamSetup;
 
-pub struct StreamSetup {
-    pub model: String,
-    pub stream_options: Option<StreamOptions>,
-    pub merge_reasoning_in_choices: bool,
-    pub is_function_call: bool,
-    pub base_hidden_params: JsonObject,
-    pub repeated_chunk_limit: usize,
-    pub now: fn() -> StreamInstant,
-    pub next_id: fn() -> Uuid,
+// The provider name completion_stream shapes its chunks under.
+pub const TEXT_COMPLETION_PROVIDER: &str = "text-completion-openai";
+
+pub type ProviderStream<E> = Pin<Box<dyn Stream<Item = Result<StreamChunk, E>> + Send>>;
+
+// The OpenAI SDK stops after the [DONE] event, so later payloads are never shaped
+pub type CompletionStream = ProviderStream<TextCompletionError>;
+
+// What the pump can meet while it reads: a chunk it cannot shape, usage it cannot write, or a byte read that failed.
+#[derive(Debug)]
+pub enum PumpError {
+    Chunk(ProviderChunkError),
+    Usage(serde_json::Error),
+    Sdk(Box<SdkError>),
 }
 
-struct StreamState {
+struct StreamState<E> {
     bytes: ByteStream,
     parser: SseParser,
     pending: VecDeque<Vec<u8>>,
-    shaper: ChunkShaper,
-    decode: DecodeState,
-    has_stream_options: bool,
-    sent_stream_usage: bool,
+    wrapper: StreamWrapper,
     phase: Phase,
+    wrap: fn(PumpError) -> E,
 }
 
 // Exhausted means the bytes ended but parsed events may remain; Done means the [DONE] event was read.
@@ -58,7 +50,7 @@ enum Phase {
     Failed,
 }
 
-type Item = Result<StreamChunk, TextCompletionError>;
+type Item<E> = Result<StreamChunk, E>;
 
 fn provider_chunk(payload: &[u8]) -> Result<ProviderChunk, ProviderChunkError> {
     let value: JsonValue = serde_json::from_slice(payload)
@@ -66,91 +58,46 @@ fn provider_chunk(payload: &[u8]) -> Result<ProviderChunk, ProviderChunkError> {
     Ok(ProviderChunk::Json(Box::new(value)))
 }
 
-// The running total goes on the chunk's hidden params, where litellm's wrapper puts it.
-fn attach_usage(state: &StreamState, chunk: &mut StreamChunk) -> Result<(), TextCompletionError> {
-    let usage: JsonValue = serde_json::to_value(calculate_total_usage(&state.shaper.chunks))
-        .and_then(serde_json::from_value)
-        .map_err(|source| TextCompletionError::wrapped(ErrorSource::Serialize(source)))?;
-    chunk.hidden_params.insert("usage".to_owned(), usage);
-    Ok(())
-}
-
-// The wrapper keeps every chunk for the totals and sends provider usage only in its closing chunk.
-fn record(
-    state: &mut StreamState,
-    mut chunk: StreamChunk,
-) -> Result<Option<StreamChunk>, TextCompletionError> {
-    state.shaper.chunks.push(chunk.clone());
-    let had_usage = chunk.usage.take().is_some();
-    let silent = chunk.provider_specific_fields.is_none()
-        && chunk
-            .choices
-            .iter()
-            .all(|choice| is_delta_empty(&choice.delta) && choice.finish_reason.is_none());
-    if had_usage && silent {
-        return Ok(None);
+fn wrapper_error<E>(wrap: fn(PumpError) -> E, error: WrapperError) -> E {
+    match error {
+        WrapperError::Chunk(chunk) => wrap(PumpError::Chunk(chunk)),
+        WrapperError::Usage(usage) => wrap(PumpError::Usage(usage)),
     }
-    if state.shaper.progress.sent_last_chunk && !state.has_stream_options {
-        attach_usage(state, &mut chunk)?;
-    }
-    Ok(Some(chunk))
 }
 
 // None means the payload shaped no chunk and the next one is read; Some carries the item to yield.
-fn process_payload(state: &mut StreamState, payload: &[u8]) -> Option<Item> {
+fn process_payload<E>(state: &mut StreamState<E>, payload: &[u8]) -> Option<Item<E>> {
+    let wrap = state.wrap;
     let chunk = match provider_chunk(payload) {
         Ok(chunk) => chunk,
-        Err(error) => return Some(Err(TextCompletionError::wrapped(ErrorSource::Chunk(error)))),
+        Err(error) => return Some(Err(wrap(PumpError::Chunk(error)))),
     };
-    match chunk_creator(&mut state.shaper, &mut state.decode, &chunk) {
-        Ok(Some(transformed)) => record(state, transformed).transpose(),
-        Ok(None) => None,
-        Err(error) => Some(Err(TextCompletionError::wrapped(ErrorSource::Chunk(error)))),
-    }
-}
-
-// The closing chunks: the finish reason when none went out yet, then the usage chunk when asked for.
-fn finalize(state: &mut StreamState) -> Option<Item> {
-    if state.shaper.progress.sent_last_chunk {
-        if state.sent_stream_usage || !state.decode.options.send_stream_usage {
-            return None;
-        }
-        state.sent_stream_usage = true;
-        let mut response = build_chunk(&mut state.shaper, ChunkArguments::default(), None);
-        response.usage = Some(calculate_total_usage(&state.shaper.chunks));
-        return Some(Ok(response));
-    }
-    state.shaper.progress.sent_last_chunk = true;
-    let mut chunk = finish_reason_handler(&mut state.shaper);
-    if !state.has_stream_options
-        && let Err(error) = attach_usage(state, &mut chunk)
-    {
-        return Some(Err(error));
-    }
-    Some(Ok(chunk))
+    state
+        .wrapper
+        .push(&chunk)
+        .map_err(|error| wrapper_error(wrap, error))
+        .transpose()
 }
 
 // A byte read that is dropped here still advances the byte stream, so the loop in step ends.
-fn absorb(
-    state: &mut StreamState,
-    read: Result<Vec<u8>, SdkError>,
-) -> Result<(), TextCompletionError> {
-    let bytes =
-        read.map_err(|error| TextCompletionError::wrapped(ErrorSource::Sdk(Box::new(error))))?;
-    let events = state.parser.push(&bytes).map_err(|error| {
-        TextCompletionError::wrapped(ErrorSource::Sdk(Box::new(SdkError::Sse(error))))
-    })?;
+fn absorb<E>(state: &mut StreamState<E>, read: Result<Vec<u8>, SdkError>) -> Result<(), E> {
+    let wrap = state.wrap;
+    let bytes = read.map_err(|error| wrap(PumpError::Sdk(Box::new(error))))?;
+    let events = state
+        .parser
+        .push(&bytes)
+        .map_err(|error| wrap(PumpError::Sdk(Box::new(SdkError::Sse(error)))))?;
     state.pending.extend(events);
     Ok(())
 }
 
-enum Advance {
+enum Advance<E> {
     Next,
-    Item(Box<Item>),
+    Item(Box<Item<E>>),
     Closing,
 }
 
-async fn advance(state: &mut StreamState) -> Advance {
+async fn advance<E>(state: &mut StreamState<E>) -> Advance<E> {
     if state.phase == Phase::Done {
         return Advance::Closing;
     }
@@ -176,7 +123,8 @@ async fn advance(state: &mut StreamState) -> Advance {
     }
 }
 
-async fn step(mut state: StreamState) -> Option<(Item, StreamState)> {
+async fn step<E>(mut state: StreamState<E>) -> Option<(Item<E>, StreamState<E>)> {
+    let wrap = state.wrap;
     loop {
         if state.phase == Phase::Failed {
             return None;
@@ -184,7 +132,10 @@ async fn step(mut state: StreamState) -> Option<(Item, StreamState)> {
         let item = match advance(&mut state).await {
             Advance::Next => continue,
             Advance::Item(item) => *item,
-            Advance::Closing => finalize(&mut state)?,
+            Advance::Closing => state
+                .wrapper
+                .finish()
+                .map(|chunk| chunk.map_err(|error| wrapper_error(wrap, error)))?,
         };
         if item.is_err() {
             state.phase = Phase::Failed;
@@ -193,40 +144,45 @@ async fn step(mut state: StreamState) -> Option<(Item, StreamState)> {
     }
 }
 
+// The one SSE loop both the text completion and the Azure chat streams run; wrap builds each path's error.
 #[must_use]
-pub fn completion_stream(bytes: ByteStream, setup: StreamSetup) -> CompletionStream {
-    let mut shaper = ChunkShaper::new(
-        setup.model.clone(),
-        Some("text-completion-openai".to_owned()),
-        setup.merge_reasoning_in_choices,
-        setup.base_hidden_params,
-    );
-    shaper.now = setup.now;
-    shaper.next_id = setup.next_id;
-    let decode = DecodeState {
-        model: setup.model,
-        kind: ProviderKind::Builtin,
-        received_finish_reason: None,
-        intermittent_finish_reason: None,
-        sent_first_chunk: false,
-        complete_response: String::new(),
-        completion_stream: None,
-        options: RequestOptions {
-            send_stream_usage: check_send_stream_usage(setup.stream_options.as_ref()),
-            is_function_call: setup.is_function_call,
-        },
-        repeated_chunk_limit: setup.repeated_chunk_limit,
-        next_id: setup.next_id,
-    };
+pub fn provider_stream<E>(
+    provider: &str,
+    bytes: ByteStream,
+    setup: StreamSetup,
+    wrap: fn(PumpError) -> E,
+) -> ProviderStream<E>
+where
+    E: Send + 'static,
+{
     let state = StreamState {
         bytes,
         parser: SseParser::default(),
         pending: VecDeque::new(),
-        shaper,
-        decode,
-        has_stream_options: setup.stream_options.is_some(),
-        sent_stream_usage: false,
+        wrapper: StreamWrapper::new(provider, setup),
         phase: Phase::Reading,
+        wrap,
     };
-    Box::pin(stream::unfold(state, step))
+    Box::pin(stream::unfold(state, step::<E>))
+}
+
+#[must_use]
+pub fn completion_stream(bytes: ByteStream, setup: StreamSetup) -> CompletionStream {
+    provider_stream(
+        TEXT_COMPLETION_PROVIDER,
+        bytes,
+        setup,
+        text_completion_error,
+    )
+}
+
+// handler.py wraps every iteration failure in OpenAIError, so the text path maps each pump error to ErrorSource.
+#[must_use]
+pub fn text_completion_error(error: PumpError) -> TextCompletionError {
+    let source = match error {
+        PumpError::Chunk(source) => ErrorSource::Chunk(source),
+        PumpError::Usage(source) => ErrorSource::Serialize(source),
+        PumpError::Sdk(source) => ErrorSource::Sdk(source),
+    };
+    TextCompletionError::wrapped(source)
 }

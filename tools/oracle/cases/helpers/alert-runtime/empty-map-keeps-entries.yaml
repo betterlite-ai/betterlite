@@ -1,0 +1,26 @@
+kind: helper
+name: alert-runtime-empty-map-keeps-entries
+call:
+  b8890:
+    settings:
+      alerting: ["slack"]
+      alerting_threshold_seconds: 300.0
+      alert_types: ["llm_exceptions"]
+      alerting_args: {}
+      alert_type_config: {}
+      alert_to_webhook_url: {llm_exceptions: "http://hook.test/a"}
+    update: {alert_to_webhook_url: {}}
+    environment: {}
+calls:
+  - b8890:
+      settings:
+        alerting: ["slack"]
+        alerting_threshold_seconds: 300.0
+        alert_types: ["llm_exceptions"]
+        alerting_args: {}
+        alert_type_config: {}
+        alert_to_webhook_url: null
+      update: {alert_to_webhook_url: {}}
+      environment: {}
+env: {}
+compare: {ignore: []}

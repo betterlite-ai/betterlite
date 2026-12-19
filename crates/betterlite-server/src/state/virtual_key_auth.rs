@@ -1,12 +1,55 @@
+use crate::state::central_auth_checks::PortsInstall;
 use crate::state::shared::Shared;
+use crate::virtual_key_auth::internal_job::ProductionAdmission;
+use crate::virtual_key_auth::ports::{
+    AuthScopes, Clock, CustomAuth, IdentitySeal, InternalAdmission, NoIdentitySeal, PostCustomAuth,
+    PrincipalProjection, RequestPrincipal, SpendScopes, Telemetry,
+};
+use betterlite_auth::auth_errors::request_state::ReceivedClock;
+use betterlite_auth::spend_counter_batch::scope::SpendCounterScope;
 use betterlite_config::types::Config;
+use chrono::{DateTime, Utc};
+use std::sync::Arc;
 
-pub struct Slot;
+pub struct SystemClock;
+impl ReceivedClock for SystemClock {
+    fn now(&self) -> DateTime<Utc> {
+        Utc::now()
+    }
+}
+pub struct Slot {
+    pub(crate) custom: Option<Arc<dyn CustomAuth>>,
+    pub(crate) post: Option<Arc<dyn PostCustomAuth>>,
+    pub(crate) telemetry: Option<Telemetry>,
+    pub(crate) clock: Clock,
+    pub(crate) principal: Arc<dyn PrincipalProjection>,
+    pub(crate) identity_seal: Arc<dyn IdentitySeal>,
+    pub(crate) scopes: Arc<dyn AuthScopes>,
+    pub(crate) internal_admission: Option<Arc<dyn InternalAdmission>>,
+    pub(crate) counters: Arc<SpendCounterScope>,
+    pub(crate) central_ports: PortsInstall,
+}
 
 impl Slot {
     #[must_use]
-    pub const fn new(_config: &Config, _shared: &Shared) -> Self {
-        // the state owner fills this slot
-        Self
+    pub fn new(_config: &Config, shared: &Shared) -> Self {
+        let counters = Arc::new(SpendCounterScope::default());
+        // one alerts slot for the central checks, the key read hook and the database health reporter
+        let mut central_ports = PortsInstall::default();
+        central_ports.alerts = Arc::clone(&shared.failure_alerts.alerts);
+        Self {
+            custom: None,
+            post: None,
+            telemetry: None,
+            clock: Arc::new(SystemClock),
+            principal: Arc::new(RequestPrincipal),
+            identity_seal: Arc::new(NoIdentitySeal),
+            scopes: Arc::new(SpendScopes {
+                scope: Arc::clone(&counters),
+            }),
+            internal_admission: Some(Arc::new(ProductionAdmission)),
+            counters,
+            central_ports,
+        }
     }
 }

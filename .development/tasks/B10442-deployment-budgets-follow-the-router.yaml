@@ -1,0 +1,146 @@
+id: B10442
+title: Deployment budgets follow deployments added, updated and deleted at runtime, and the first budgeted one starts the limiter
+description: >-
+  LiteLLM keeps the budget limiter's deployment windows in step with the router. add_deployment ends with
+  _sync_deployment_budget_config (router.py L9775-L9806): a deployment with max_budget, budget_duration and an id is
+  registered through register_deployment_budget, one without them is unregistered, and when the router has no limiter
+  yet the first budgeted deployment creates one through add_optional_pre_call_checks(["router_budget_limiting"])
+  (L10248-L10265, L2391-L2400), whose constructor reads every deployment of the router's model list and adds itself to
+  litellm.callbacks (budget_limiter.py L105-L128, L869-L913). upsert_deployment re-adds a changed deployment through
+  add_deployment, and delete_deployment unregisters the id (L10183-L10220). set_model_list does neither, so a config
+  reload leaves the windows as they were. betterlite has the pieces but no caller: B383's BudgetWindows has
+  register_deployment_budget, sync_deployment_budget and unregister_deployment_budget (betterlite-router
+  budget_windows/service.rs), the catalog updater calls CatalogEffects::registered on each add and released on each
+  removal (catalog_updates/updater.rs), and the runtime path's effects, LiveRuntime in
+  crates/betterlite/src/deployment_sync/router_port/catalog.rs, leave registered empty and release only discovery.
+  The installed windows are also a plain field of RoutingBudgetState that the filter and the success logger borrow,
+  so nothing could change them while requests read them. This task wires the three calls and makes the windows
+  swappable.
+
+
+  Windows. RoutingBudgetState.windows (betterlite-router routing_budget_state/service.rs) becomes an
+  `ArcSwap<BudgetWindows>` (arc-swap is already a betterlite-router dependency; BudgetWindows derives Clone).
+  log_success, the Redis sync's spend_keys and increment_tags load one snapshot per call. Add `sync_deployment(&self,
+  limits: &DeploymentLimits)` and `unregister_deployment(&self, model_id: &str)`, each an rcu over a clone that calls
+  B383's sync_deployment_budget or unregister_deployment_budget. B020's Filter (routing_budgets.rs) holds the
+  `Arc<BudgetWindows>` snapshot the server loads for one selection instead of a borrow of the field; adapt the shape
+  B10417 leaves.
+
+
+  The slot the router owns. LiteLLM's limiter hangs off its Router (router_budget_logger), and the router is the one
+  object the deployment sync and the server already share: Started.router, carried into Shared by B8610, is the
+  `Arc<RouterHandle>` (betterlite-server proxy_router/handle.rs) HandleRouter holds. Give RouterHandle a `budgets:
+  Arc<routing_budgets::Slot>`; ServerState's routing_budgets field becomes `Arc::clone(&shared.router.budgets)` in
+  ServerState::new, so B10416's logger and view and B10417's selection read the same slot. Slot (B10416's
+  OnceCell of an optional Arc<Installed>) becomes a struct over an `ArcSwapOption<Installed>` with `current()` in place
+  of `get()`, plus what a later install needs, recorded by routing_budgets::install at startup even when it installs
+  nothing: a Weak<ServerState>, the server TaskTracker and the clock. The selection reads current() for each call, not
+  once at assembly, or a limiter started later is never seen.
+
+
+  Sync. In routing/routing_budgets.rs (or a child file) add `Slot::registered(&self, spec: &DeploymentSpec)` and
+  `Slot::released(&self, model_id: &str)`. registered reads the spec's litellm_params max_budget and budget_duration
+  into DeploymentLimits with the same parse routing/budget_windows.rs applies to model_list (make that one function
+  take a deployment's values, so config and runtime deployments parse alike), then calls sync_deployment on the
+  installed runtime. Both are sync: the updater calls CatalogEffects::registered from add_into while upsert_live holds
+  the router's registry mutex and polls the edit once with now_or_never (updater.rs L99, L141, L220), so nothing there
+  may await. With no runtime and complete limits, registered therefore only starts the install: it marks the slot as
+  installing, queues the limits, and spawns one task on the tracker install recorded. That task builds the runtime the
+  way install does (the Redis connect awaits there), with no provider or tag budgets, reads the router's published
+  catalog for every deployment with complete limits, applies the limits queued meanwhile, stores the runtime, and
+  registers B10416's BudgetLogger at the end of CallbackList::Callbacks in the success registry, as
+  add_litellm_callback appends. Until it stores, current() answers None, so selections run unfiltered as they did
+  before the deployment came; a registered call that finds the slot installing only queues its limits. released
+  unregisters the id, drops it from the queue while installing, and does nothing without a runtime. LiveRuntime's
+  registered and released call them through `router_handle.budgets` (HandleRouter holds the handle; LiveRuntime gets
+  it beside the router it already reads). The startup router build (betterlite-router-ports construction.rs
+  RouterEffects) stays empty: LiteLLM's set_model_list syncs no budget either.
+
+
+  Tests. betterlite-router routing_budget_state/tests/behaviors.rs, names starting `sync_deployment_`: a synced
+  complete limit opens the deployment window log_success then spends into; an incomplete limit or unregister removes
+  it; a snapshot loaded before a sync keeps its windows. betterlite-server routing_budgets/tests/registration.rs
+  (`routing::routing_budgets::tests::registration::`): registered adds and released removes a deployment's window on an
+  installed runtime; a spec without budget_duration unregisters; the first budgeted spec with no runtime installs one
+  holding every budgeted catalog deployment once the tracker drains, and lists RouterBudgetLimiting once, last, in
+  CallbackList::Callbacks; a second budgeted spec registered while the install runs lands in the stored windows
+  without a second logger; released without a runtime is a no-op. crates/betterlite
+  deployment_sync/router_port/tests.rs, names starting `budget_`: upsert_live of a budgeted deployment reaches the
+  handle's slot, an unchanged upsert does not sync again, and a delete releases it. No HTTP case: a runtime deployment
+  reaches requests only through the database-backed model routes and the router's budget filter, and the chat route
+  reaches that filter after B10418; B10417's and B10418's cases cover the filter over HTTP.
+scope:
+  paths:
+    - crates/betterlite-router/src/routing_budget_state/service.rs
+    - crates/betterlite-router/src/routing_budget_state/tests/**
+    - crates/betterlite-router/src/budget_windows/service.rs
+    - crates/betterlite-router/src/routing_budgets.rs
+    - crates/betterlite-router/src/routing_budgets/**
+    - crates/betterlite-server/src/routing/routing_budgets.rs
+    - crates/betterlite-server/src/routing/routing_budgets/**
+    - crates/betterlite-server/src/routing/routing_budget_state.rs
+    - crates/betterlite-server/src/routing/routing_budget_state/**
+    - crates/betterlite-server/src/routing/budget_windows.rs
+    - crates/betterlite-server/src/routing/budget_windows/**
+    - crates/betterlite-server/src/routing/router_core.rs
+    - crates/betterlite-server/src/proxy_router/handle.rs
+    - crates/betterlite-server/src/state.rs
+    - crates/betterlite/src/deployment_sync/router_port.rs
+    - crates/betterlite/src/deployment_sync/router_port/catalog.rs
+    - crates/betterlite/src/deployment_sync/router_port/tests.rs
+    - crates/betterlite/src/deployment_sync/router_port/tests/**
+    - tools/oracle/src/router_probes/routing_budgets.rs
+    - tools/oracle/src/router_probes/routing_budget_state.rs
+    - tools/oracle/src/router_probes/routing_budget_state/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10183-L10265
+    why: delete_deployment unregisters; the limiter getter, the complete-limits test and _sync_deployment_budget_config.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9775-L9806
+    why: add_deployment syncs the budget last, after the deployment is in the model list.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2391-L2400
+    why: A missing limiter is created over the router's whole model list.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/budget_limiter.py#L105-L128
+    why: The constructor starts the sync task and adds the limiter to litellm.callbacks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/budget_limiter.py#L869-L913
+    why: The deployment windows need an id, max_budget and budget_duration; unregister empties the map to None.
+dod:
+  - text: RoutingBudgetState keeps its windows in an ArcSwap that sync_deployment and unregister_deployment edit, and every reader loads one snapshot per call.
+    proof: [window-tests, regressions]
+  - text: The budget slot lives on the shared RouterHandle, LiveRuntime's registered and released sync and release deployment windows through it, and the first budgeted deployment without a runtime installs one and registers RouterBudgetLimiting once.
+    proof: [registration-tests, sync-tests]
+checks:
+  optional: [mutants]
+  commands:
+    - id: window-tests
+      why: the windows cannot change at runtime, or a sync loses a window a reader holds
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^routing_budget_state::tests::behaviors::sync_deployment_/)'
+    - id: registration-tests
+      why: the slot does not register, release or start the limiter as LiteLLM does
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::routing_budgets::tests::registration::/)'
+    - id: sync-tests
+      why: the deployment sync's effects still ignore budgets
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::router_port::tests::budget_/)'
+    - id: regressions
+      why: the swappable windows or the moved slot broke the filter, the logger, the provider reads or the probes
+      run: >-
+        grep -q 'ArcSwap<BudgetWindows>' crates/betterlite-router/src/routing_budget_state/service.rs
+        && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^routing_budget_state::/) | test(/^routing_budgets::/) | test(/^budget_windows::/) | test(/^router_core::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::routing_budgets::/) | test(/^routing::routing_budget_state::/) | test(/^routing::budget_windows::/) | test(/^routing::router_core::/) | test(/^proxy_router::/) | test(/^server::logging_start::/)'
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The success logger, its startup registration and the provider reads: B10416. The filter in the selection: B10417."
+  - "The windows, increments and Redis sync: B326 and B383. Provider and tag budgets at startup: B020's install."
+  - "Shared.router and the Started handoff: B8610."
+  - "set_model_list on a config reload: LiteLLM syncs no budget there, and betterlite's startup RouterEffects keeps that."
+pitfalls:
+  - "_deployment_has_budget_limits needs all three of max_budget, budget_duration and model_info.id; should_init_router_budget_limiter instead starts on a truthy max_budget or any budget_duration, so a later install must use the stricter test for the deployment it adds."
+  - "unregister_deployment_budget sets the map to None when it empties, and the filter treats None as no deployment budgets; keep B383's behavior, do not leave an empty map."
+  - "upsert_deployment returns before add_deployment when nothing changed, so an unchanged upsert must not reach registered twice; the updater already skips it, check that LiveRuntime does not add a call of its own."
+  - "registered runs under the router registry mutex inside now_or_never; spawning the install is the only async step it may take, and the spawned task must not take that mutex."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

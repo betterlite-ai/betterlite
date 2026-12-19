@@ -1,7 +1,8 @@
 #![no_main]
 
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_prompts::arguments::json::Object;
-use betterlite_prompts::gitlab_client::payload::{decode_file_payload, decode_text};
+use betterlite_prompts::gitlab_client::payload::decode_file_payload;
 use betterlite_prompts::gitlab_templates::parse::{
     FrontmatterParser, parse_prompt_file, parse_yaml_basic,
 };
@@ -14,7 +15,7 @@ fuzz_target!(|bytes: &[u8]| {
         return;
     }
     drop(decode_file_payload(bytes));
-    drop(decode_text(bytes));
+    drop(decode_replacing_invalid(bytes));
     let Ok(content) = str::from_utf8(bytes) else {
         return;
     };

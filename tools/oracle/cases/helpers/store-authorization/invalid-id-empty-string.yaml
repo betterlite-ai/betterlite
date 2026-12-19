@@ -1,0 +1,11 @@
+kind: helper
+name: rag-store-invalid-id-empty-string
+call:
+  b3463:
+    settings: {}
+    team_id: blue
+    stores: []
+    ingest_options:
+      vector_store: {vector_store_id: ""}
+env: {}
+compare: {ignore: []}

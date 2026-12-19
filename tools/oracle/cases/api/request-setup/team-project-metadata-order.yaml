@@ -1,0 +1,146 @@
+{
+  "kind": "helper",
+  "name": "team-project-metadata-order",
+  "call": {
+    "b1103": {
+      "calls": [
+        {
+          "data": {
+            "model": "g",
+            "messages": [],
+            "metadata": {}
+          },
+          "request": {
+            "method": "POST",
+            "url": "http://proxy.local/v1/chat/completions",
+            "route": "/v1/chat/completions",
+            "query": [],
+            "query_unavailable": false,
+            "headers": [
+              [
+                "host",
+                "proxy.local"
+              ]
+            ],
+            "client_host": "10.1.2.3",
+            "received_at": 1700000000.0
+          },
+          "principal": {
+            "api_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "spend": 0.0,
+            "model_max_budget": {},
+            "metadata": {
+              "guardrails": [
+                "key-g"
+              ],
+              "policies": [
+                "key-policy"
+              ]
+            },
+            "team_metadata": {
+              "guardrails": [
+                "team-g",
+                "key-g"
+              ],
+              "policies": [
+                "team-policy"
+              ]
+            },
+            "project_metadata": {
+              "guardrails": [
+                "project-g"
+              ],
+              "policies": [
+                "project-policy"
+              ]
+            }
+          },
+          "via_virtual_key": false,
+          "version": null,
+          "general_settings": null,
+          "litellm_settings": {},
+          "carried_budget": {},
+          "credentials": [],
+          "policies": {
+            "key-policy": {
+              "guardrails": [
+                "key-pg"
+              ]
+            },
+            "team-policy": {
+              "guardrails": [
+                "team-pg"
+              ]
+            },
+            "project-policy": {
+              "guardrails": [
+                "project-pg"
+              ]
+            }
+          }
+        },
+        {
+          "data": {
+            "model": "g",
+            "messages": [],
+            "metadata": {}
+          },
+          "request": {
+            "method": "POST",
+            "url": "http://proxy.local/v1/chat/completions",
+            "route": "/v1/chat/completions",
+            "query": [],
+            "query_unavailable": false,
+            "headers": [
+              [
+                "host",
+                "proxy.local"
+              ]
+            ],
+            "client_host": null,
+            "received_at": 1700000000.0
+          },
+          "principal": {
+            "api_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "spend": 0.0,
+            "model_max_budget": {},
+            "metadata": {
+              "guardrails": [
+                "key-g"
+              ],
+              "policies": [
+                "key-policy"
+              ]
+            }
+          },
+          "via_virtual_key": false,
+          "version": null,
+          "general_settings": null,
+          "litellm_settings": {},
+          "carried_budget": {},
+          "credentials": [],
+          "policies": {
+            "key-policy": {
+              "guardrails": [
+                "key-pg"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": [
+      {
+        "pointer": "/value/calls/0/proxy_server_request/body/metadata",
+        "why": "deviation: betterlite snapshots body.metadata by value while LiteLLM keeps the live dict, so later principal projections do not leak into the audit snapshot"
+      },
+      {
+        "pointer": "/value/calls/1/proxy_server_request/body/metadata",
+        "why": "deviation: betterlite snapshots body.metadata by value while LiteLLM keeps the live dict, so later principal projections do not leak into the audit snapshot"
+      }
+    ]
+  }
+}

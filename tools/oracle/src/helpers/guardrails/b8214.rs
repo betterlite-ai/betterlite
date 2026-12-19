@@ -203,6 +203,7 @@ fn call_report(
             | GuardrailFailure::GuardrailRaised { .. }
             | GuardrailFailure::BlockedPii { .. }
             | GuardrailFailure::SensitiveDataRoute(_)
+            | GuardrailFailure::Undeliverable(_)
             | GuardrailFailure::Other(_),
         ) => report.kind = OutcomeKind::Error,
     }

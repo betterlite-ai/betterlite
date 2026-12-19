@@ -1,0 +1,6 @@
+task: B834
+deviations:
+  - what: License checks and capability/tuning quotas do not restrict model writes.
+    why: All MIT features are available without a paid tier or a user/team cap.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L551-L556
+kept_bugs: []

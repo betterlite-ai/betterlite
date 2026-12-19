@@ -16,9 +16,7 @@ use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::chat::first_message::first_message_has_content;
-use betterlite_core::operation::chat::{
-    ChatCall, ChatFailure, ChatRequest as DispatchChatRequest, ChatResult,
-};
+use betterlite_core::operation::chat::{ChatCall, ChatRequest as DispatchChatRequest, ChatResult};
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_error::envelope::EnvelopeError;
 use betterlite_error::normalize::{ErrorFacts, Normalizer, class::Class, provider::provider_facts};
@@ -30,29 +28,22 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 use uuid::Uuid;
 
+use crate::api::request_intake::{IntakeCaller, apply_edge_overrides};
 use crate::pre_call::rewrites::resolve_call_id;
-use crate::routing::simple_shuffle::pick_deployment;
-use crate::server::{failure, plain_failure};
+use crate::server::failure;
+use crate::server::render::{FailureShape, plain_failure};
 
+use self::failure::{chat_failure, internal_failure, not_found_failure};
 use headers::success_headers;
-
-// LiteLLM's MAX_LITELLM_CALL_ID_LENGTH, the longest client-supplied call id the routes accept
-pub(super) const MAX_CALL_ID_LENGTH: usize = 256;
+use intake::{intake_failure, intake_for, routed_deployment};
 
 pub(crate) fn chat_routes_with_call_id(
-    executor: Arc<ChatExecutor>,
+    calls: Arc<ChatCalls>,
     include_call_id: bool,
 ) -> Result<Router, EnvelopeError> {
     let errors = Arc::new(ErrorLayer::new()?);
-    let calls: Arc<dyn ChatCall> = Arc::new(ChatCalls {
-        executor: Arc::clone(&executor),
-    });
-    let log = Arc::new(TracingCallLog);
-    let dispatch = Arc::new(Dispatch::new(
-        executor.deployments.clone(),
-        Arc::new(NoRules),
-        log,
-    ));
+    let executor = Arc::clone(&calls.executor);
+    let call_port: Arc<dyn ChatCall> = calls;
     let router = Router::new()
         .route("/chat/completions", post(chat_completion))
         .route("/v1/chat/completions", post(chat_completion))
@@ -63,8 +54,7 @@ pub(crate) fn chat_routes_with_call_id(
         );
     Ok(router.with_state(ChatRouteState {
         executor,
-        calls,
-        dispatch,
+        calls: call_port,
         include_call_id,
         errors,
     }))
@@ -91,6 +81,7 @@ impl ErrorLayer {
                 ChatError::Timeout => Class::Timeout,
                 ChatError::Http { .. } => Class::APIConnectionError,
                 ChatError::UnknownModel { .. }
+                | ChatError::UnknownProvider { .. }
                 | ChatError::Request { .. }
                 | ChatError::Streaming
                 | ChatError::UnsupportedProvider { .. }
@@ -117,7 +108,6 @@ impl ErrorLayer {
 struct ChatRouteState {
     executor: Arc<ChatExecutor>,
     calls: Arc<dyn ChatCall>,
-    dispatch: Arc<Dispatch>,
     include_call_id: bool,
     errors: Arc<ErrorLayer>,
 }
@@ -130,9 +120,24 @@ pub(crate) struct CallContext<'id> {
     pub(crate) errors: &'id ErrorLayer,
 }
 
+fn parse_chat_request(body: &Bytes, call: &mut CallContext<'_>) -> Result<ChatRequest, ChatError> {
+    let request = match ChatRequest::parse(body) {
+        Ok(request) => request,
+        Err(source) => {
+            if let RequestError::Body { source: json } = &source {
+                // LiteLLM's _read_request_body treats an empty body as {} instead of raising.
+                call.include_in_body &= body.is_empty() || !(json.is_syntax() || json.is_eof());
+            }
+            return Err(ChatError::from(source));
+        }
+    };
+    Ok(request)
+}
+
 async fn chat_completion(
     State(state): State<ChatRouteState>,
     path_model: Option<Path<String>>,
+    caller: IntakeCaller,
     request_headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -145,39 +150,34 @@ async fn chat_completion(
         started,
         errors: &state.errors,
     };
-    let request = match ChatRequest::parse(&body) {
+    let request = match parse_chat_request(&body, &mut call) {
         Ok(request) => request,
-        Err(source) => {
-            if let RequestError::Body { source: json } = &source {
-                // LiteLLM's _read_request_body treats an empty body as {} instead of raising.
-                call.include_in_body &= body.is_empty() || !(json.is_syntax() || json.is_eof());
-            }
-            let error = ChatError::from(source);
-            log_unrouted_failure(&error, &call);
+        Err(error) => {
+            // only the dispatch's own terminal record covers a routed call; this covers one that never got there
+            let message = call
+                .errors
+                .redactor
+                .redact_internal_details(&error.to_string());
+            tracing::warn!(error = %message, "chat request failed before dispatch");
             return failure(&error, &call, None);
         }
+    };
+    let (intaked_request, intake) = match intake_for(&caller, request, &body) {
+        Ok(applied) => applied,
+        Err(error) => return intake_failure(&error, &call),
     };
     let model = path_model
         .map(|Path(model)| model)
-        .or_else(|| request.model.clone());
-    let deployment = match pick_deployment(&state.executor, model.as_deref().unwrap_or("None")) {
+        .or_else(|| intaked_request.model.clone());
+    let mut deployment = match routed_deployment(&state, model.as_deref(), &caller).await {
         Ok(deployment) => deployment,
-        Err(error) => {
-            log_unrouted_failure(&error, &call);
-            return failure(&error, &call, None);
-        }
+        Err(error) => return not_found_failure(&call, &error),
     };
+    if let Some(result) = &intake {
+        deployment = apply_edge_overrides(deployment, result);
+    }
     let has_content = first_message_has_content(&body);
-    execute_chat(&state, &request, has_content, deployment, &call).await
-}
-
-// only the dispatch's own terminal record covers a routed call; this covers one that never got there
-fn log_unrouted_failure(error: &ChatError, call: &CallContext<'_>) {
-    let message = call
-        .errors
-        .redactor
-        .redact_internal_details(&error.to_string());
-    tracing::warn!(error = %message, "chat request failed before dispatch");
+    execute_chat(&state, &intaked_request, has_content, &deployment, &call).await
 }
 
 async fn execute_chat(
@@ -187,6 +187,9 @@ async fn execute_chat(
     deployment: &ChatDeployment,
     call: &CallContext<'_>,
 ) -> Response {
+    // Dispatch must resolve the request's routed deployment, including intake overrides.
+    let log = Arc::new(TracingCallLog);
+    let dispatch = Dispatch::new(vec![deployment.clone()], Arc::new(NoRules), log);
     let operation = Operation::Chat(DispatchChatRequest {
         call_id: call.id.to_owned(),
         model_id: deployment.model_id.clone(),
@@ -200,7 +203,7 @@ async fn execute_chat(
         deadline: None,
         privacy: false,
     });
-    match state.dispatch.execute(operation, &context).await {
+    match dispatch.execute(operation, &context).await {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
             let response_headers = success_headers(
                 &answer.upstream_headers,
@@ -213,7 +216,7 @@ async fn execute_chat(
             (response_headers, json, answer.body).into_response()
         }
         Ok(CallResult::Chat(ChatResult::Stream(answer))) => {
-            render_stream(answer, deployment, request, call)
+            render_stream(answer, deployment, request, call, &state.executor).await
         }
         Ok(_) => dispatch_failure(
             DispatchError::NotBuilt { entry: "chat" },
@@ -247,9 +250,13 @@ fn dispatch_failure(
         } => plain_failure(
             call,
             deployment,
-            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            (&error_type, param),
-            message,
+            FailureShape {
+                status: StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                error_type: &error_type,
+                param,
+                message,
+                repeat_message: false,
+            },
         ),
         DispatchError::Embedding { .. }
         | DispatchError::NotBuilt { .. }
@@ -260,41 +267,6 @@ fn dispatch_failure(
     }
 }
 
-fn chat_failure(
-    chat_error: &ChatFailure,
-    call: &CallContext<'_>,
-    deployment: Option<&ChatDeployment>,
-) -> Response {
-    if let ChatFailure::Route(route) = chat_error {
-        return failure(route, call, deployment);
-    }
-    if let ChatFailure::InvalidControl { source } = chat_error {
-        let param = Some(source.param().to_owned());
-        let kind = ("invalid_request_error", param);
-        return plain_failure(
-            call,
-            deployment,
-            StatusCode::BAD_REQUEST,
-            kind,
-            source.to_string(),
-        );
-    }
-    internal_failure(&chat_error.to_string(), call, deployment)
-}
-
-fn internal_failure(
-    message: &str,
-    call: &CallContext<'_>,
-    deployment: Option<&ChatDeployment>,
-) -> Response {
-    let redacted = call.errors.redactor.redact_internal_details(message);
-    plain_failure(
-        call,
-        deployment,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        ("internal_server_error", None),
-        redacted,
-    )
-}
-
+mod failure;
+mod intake;
 mod tests;

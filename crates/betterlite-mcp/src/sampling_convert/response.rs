@@ -122,7 +122,7 @@ fn tools_result(
     for tool_call in tool_calls {
         content.push(McpContentBlock::ToolUse {
             id: tool_call.id.clone(),
-            name: tool_call.function.name.clone(),
+            name: tool_call.function.name.clone().unwrap_or_default(),
             input: parse_tool_arguments(&tool_call.function.arguments)?,
         });
     }

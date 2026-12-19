@@ -1,0 +1,15 @@
+kind: probe
+name: use-litellm-proxy
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      routing_budgets:
+        deployments:
+          - {id: a, model: openai/gpt-4o, use_litellm_proxy: true}
+          - {id: b, model: openai/gpt-4o-mini}
+        limit: 1
+        spends: {"provider_spend:litellm_proxy:1d": 1}
+        tags: []
+        remove: false
+compare: {}

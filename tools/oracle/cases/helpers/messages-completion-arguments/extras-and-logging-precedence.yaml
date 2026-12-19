@@ -1,0 +1,99 @@
+kind: helper
+name: messages-completion-arguments-extras-and-logging-precedence
+call:
+  messages_completion_arguments:
+    arguments:
+      max_tokens: 11
+      messages:
+      - role: user
+        content: hi
+      model: openai/gpt-4o-mini
+      stream: false
+    extra_kwargs:
+      temperature: 0.9
+      max_tokens: 99
+      output_config:
+        effort: low
+      safeguards:
+        x: 1
+      anthropic_messages: true
+      user: alice
+      nullish: null
+      prompt_cache_key: ""
+    translation:
+      translated:
+        model: gpt-4o-mini
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 11
+        temperature: 0.4
+        custom_llm_provider: openai
+        prompt_cache_key: derived
+      tool_name_mapping: {}
+calls:
+- messages_completion_arguments:
+    arguments:
+      max_tokens: 9
+      messages:
+      - role: user
+        content: stream
+      model: openai/gpt-4o-mini
+      stream: true
+    extra_kwargs:
+      litellm_logging_obj:
+        placeholder: true
+      custom_llm_provider: openai
+    logging_object: true
+    translation:
+      translated:
+        model: gpt-4o-mini
+        messages:
+        - role: user
+          content: stream
+        custom_llm_provider: openai
+      tool_name_mapping: {}
+- messages_completion_arguments:
+    arguments:
+      max_tokens: 5
+      messages:
+      - role: user
+        content: lookalike
+      model: openai/gpt-4o-mini
+    extra_kwargs:
+      litellm_logging_obj:
+        model_call_details: {}
+      custom_llm_provider: openai
+    logging_object: false
+    translation:
+      translated:
+        model: gpt-4o-mini
+        messages:
+        - role: user
+          content: lookalike
+        custom_llm_provider: openai
+      tool_name_mapping: {}
+- messages_completion_arguments:
+    arguments:
+      max_tokens: 7
+      messages:
+      - role: user
+        content: raw-stream
+      model: openai/gpt-4o-mini
+      stream: null
+    extra_kwargs:
+      litellm_logging_obj:
+        placeholder: true
+      stream: true
+      custom_llm_provider: openai
+    logging_object: true
+    translation:
+      translated:
+        model: gpt-4o-mini
+        messages:
+        - role: user
+          content: raw-stream
+        custom_llm_provider: openai
+      tool_name_mapping: {}
+env: {}
+compare: {ignore: []}

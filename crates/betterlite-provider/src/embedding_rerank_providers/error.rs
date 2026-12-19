@@ -8,6 +8,7 @@ use betterlite_openai::cohere_chat_v2::CohereV2ConfigError;
 use betterlite_openai::cohere_chat_v2::reply::ReplyError as CohereV2ReplyError;
 use betterlite_openai::cohere_embedding::CohereEmbeddingError;
 use betterlite_openai::cohere_rerank::CohereRerankError;
+use betterlite_openai::deepinfra::rerank::RerankError as DeepinfraRerankError;
 use betterlite_openai::embedding::EmbeddingError;
 use betterlite_openai::host_rerank::error::HostRerankError;
 use betterlite_openai::infinity_embedding::error::InfinityEmbeddingError;
@@ -20,6 +21,14 @@ use crate::operation::OperationError;
 pub enum FamilyError {
     #[error("the {provider} provider is not one of the embedding and rerank families")]
     Unsupported { provider: String },
+    #[error("the {provider} provider does not serve chat completions")]
+    UnknownProvider { provider: String },
+    #[error("the Cohere token usage exceeds the supported range")]
+    UsageOverflow,
+    #[error("a Cohere reply index exceeds the supported range")]
+    IndexOverflow,
+    #[error(transparent)]
+    Operation(#[from] OperationError),
     #[error("the request could not be written as JSON: {source}")]
     Encode {
         #[from]
@@ -69,6 +78,8 @@ pub enum FamilyError {
     #[error(transparent)]
     CohereRerank(#[from] CohereRerankError),
     #[error(transparent)]
+    DeepinfraRerank(#[from] DeepinfraRerankError),
+    #[error(transparent)]
     HostRerank(#[from] HostRerankError),
     #[error(transparent)]
     VoyageRerank(#[from] VoyageRerankError),
@@ -79,8 +90,12 @@ impl From<FamilyError> for OperationError {
         match error {
             FamilyError::Encode { source } => Self::Encode { source },
             FamilyError::Header { name, source } => Self::InvalidHeader { name, source },
+            FamilyError::Operation(inner) => inner,
+            FamilyError::UnknownProvider { provider } => Self::UnknownProvider { provider },
             // the framework has no variant for a family's own preparation failure, so it names the stage
             FamilyError::Unsupported { .. }
+            | FamilyError::UsageOverflow
+            | FamilyError::IndexOverflow
             | FamilyError::Url { .. }
             | FamilyError::HeaderName { .. }
             | FamilyError::Vocabulary
@@ -95,6 +110,7 @@ impl From<FamilyError> for OperationError {
             | FamilyError::JinaEmbedding(_)
             | FamilyError::InfinityEmbedding(_)
             | FamilyError::CohereRerank(_)
+            | FamilyError::DeepinfraRerank(_)
             | FamilyError::HostRerank(_)
             | FamilyError::VoyageRerank(_) => Self::UnsupportedOperation {
                 provider: String::from("embedding_rerank"),

@@ -13,24 +13,22 @@ use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use http::HeaderMap;
 use rstest::rstest;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::media_providers::MediaProviders;
 use super::speech_providers::SpeechProviders;
 use super::subscription::Subscription;
 use crate::anthropic_dispatch::Anthropic;
-use crate::azure_dispatch::Azure;
+use crate::anthropic_dispatch::base::Surface;
+use crate::azure_dispatch::call::Composition;
 use crate::bedrock_dispatch_contract::Bedrock;
-use crate::compatible_providers::Compatible;
-use crate::embedding_rerank_providers::EmbeddingRerank;
-use crate::foundry_dispatch::AzureAi;
 use crate::legacy_dispatch::Legacy;
 use crate::openai_dispatch::OpenAi;
-use crate::operation::{ChatOperation, OperationError, OperationRequest};
+use crate::operation::{ChatOperation, OperationError, OperationRequest, OperationResult};
+use crate::prepared::PreparedRequest;
 use crate::prepared::Upstream;
 use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
-use crate::self_hosted_dispatch::SelfHosted;
 use crate::studio_dispatch::Gemini;
 use crate::vertex_dispatch::VertexAi;
 use crate::xai_mistral::XaiMistral;
@@ -70,6 +68,11 @@ fn catalog() -> CatalogCapabilities {
     }
 }
 
+// the composition a caller builds once and hands to every provider construction
+fn azure_composition() -> Arc<Composition> {
+    Arc::new(Composition::default())
+}
+
 fn chat() -> OperationRequest {
     OperationRequest::Chat(Box::new(ChatOperation {
         model: String::from("up"),
@@ -84,18 +87,17 @@ fn client() -> ProxiedClient {
 }
 
 #[rstest]
-#[case::azure(Provider::Azure(Azure), "azure")]
-#[case::azure_ai(Provider::AzureAi(AzureAi), "azure_ai")]
-#[case::anthropic(Provider::Anthropic(Anthropic), "anthropic")]
+#[case::anthropic_text(
+    Provider::Anthropic(Anthropic {
+        surface: Surface::Legacy
+    }),
+    "anthropic"
+)]
 #[case::bedrock(Provider::Bedrock(Bedrock), "bedrock")]
 #[case::vertex_ai(Provider::VertexAi(VertexAi), "vertex_ai")]
 #[case::gemini(Provider::Gemini(Gemini), "gemini")]
 #[case::xai_mistral(Provider::XaiMistral(XaiMistral), "xai_mistral")]
-#[case::embedding_rerank(Provider::EmbeddingRerank(EmbeddingRerank), "embedding_rerank")]
-#[case::compatible(Provider::Compatible(Compatible), "compatible")]
-#[case::legacy(Provider::Legacy(Legacy), "legacy")]
-#[case::self_hosted(Provider::SelfHosted(SelfHosted), "self_hosted")]
-#[case::subscription(Provider::Subscription(Subscription), "subscription")]
+#[case::subscription(Provider::Subscription(Subscription::Chatgpt), "subscription")]
 #[case::media(Provider::MediaProviders(MediaProviders), "media_providers")]
 #[case::speech(Provider::SpeechProviders(SpeechProviders), "speech_providers")]
 #[tokio::test]
@@ -133,6 +135,100 @@ async fn provider_framework_tests_behavior(#[case] provider: Provider, #[case] n
         Err(error) => error,
     };
     assert!(matches!(decoded, OperationError::UnavailableAdapter { .. }));
+}
+
+// The compatible family answers its slugs and runs chat through the shared OpenAI execution.
+#[test]
+fn the_compatible_family_prepares_and_decodes_chat() {
+    let provider =
+        Provider::from_slug("empower", &azure_composition()).expect("the compatible slug resolves");
+    let prepared = provider
+        .prepare(&chat(), &deployment(), &catalog())
+        .expect("the compatible adapter prepares chat");
+    assert!(matches!(&prepared, PreparedRequest::Compatible(_)));
+    let upstream = Upstream::Buffered(UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: br#"{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"up","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#.to_vec(),
+    });
+    assert!(matches!(
+        provider
+            .decode(&prepared, upstream)
+            .expect("the reply decodes"),
+        OperationResult::Chat(_)
+    ));
+}
+
+#[rstest]
+#[case::litellm_proxy("litellm_proxy", Legacy::LitellmProxy)]
+#[case::aleph_alpha("aleph_alpha", Legacy::AlephAlpha)]
+#[case::custom("custom", Legacy::Custom)]
+fn legacy_slugs_select_a_legacy_provider(#[case] slug: &str, #[case] legacy: Legacy) {
+    let composition = azure_composition();
+    assert_eq!(
+        Provider::from_slug(slug, &composition).unwrap(),
+        Provider::Legacy(legacy)
+    );
+    assert_eq!(
+        Provider::from_slug(slug, &composition).unwrap().name(),
+        "legacy"
+    );
+}
+
+#[test]
+fn a_slug_no_family_answers_stays_unavailable() {
+    let composition = azure_composition();
+    let Err(OperationError::UnavailableAdapter { provider }) =
+        Provider::from_slug("not_a_provider", &composition)
+    else {
+        panic!("a slug no family answers has no adapter");
+    };
+    assert_eq!(provider, "not_a_provider");
+}
+
+// Both Azure slugs build the Azure adapter, which carries the one composition the caller injected.
+#[rstest]
+#[case::azure("azure")]
+#[case::azure_text("azure_text")]
+fn the_azure_slugs_build_the_azure_adapter(#[case] slug: &str) {
+    let composition = Arc::new(Composition::from_environment(BTreeMap::from([(
+        String::from("AZURE_API_KEY"),
+        String::from("injected-key"),
+    )])));
+    let provider = Provider::from_slug(slug, &composition).expect("the azure slug resolves");
+    let Provider::Azure(adapter) = &provider else {
+        panic!("the azure slug builds the azure adapter");
+    };
+    let carried = adapter
+        .composition
+        .0
+        .secret("AZURE_API_KEY")
+        .expect("the injected key travels with the adapter");
+    assert_eq!(carried.expose_secret(), "injected-key");
+    assert_eq!(provider.name(), "azure");
+}
+
+#[test]
+fn a_proxy_deployment_keeps_the_nested_model_without_the_proxy_prefix() {
+    let chat = listed(
+        "litellm_proxy/gemini/gemini-1.5-pro",
+        "https://proxy.example",
+    );
+    assert_eq!(
+        Provider::from_deployment(&chat, &azure_composition()).unwrap(),
+        Provider::Legacy(Legacy::LitellmProxy)
+    );
+    assert_eq!(Deployment::from_chat(&chat).model, "gemini/gemini-1.5-pro");
+}
+
+#[test]
+fn a_custom_deployment_strips_its_prefix() {
+    let chat = listed("custom/my-model", "https://custom.example/generate");
+    assert_eq!(
+        Provider::from_deployment(&chat, &azure_composition()).unwrap(),
+        Provider::Legacy(Legacy::Custom)
+    );
+    assert_eq!(Deployment::from_chat(&chat).model, "my-model");
 }
 
 mod foreign_operation;

@@ -1,0 +1,180 @@
+id: B10395
+title: One process-wide tool-call cache that the Responses bridge writes and every Responses reader shares
+description: >-
+  LiteLLM keeps one module-level `TOOL_CALLS_CACHE = InMemoryCache()` (responses/litellm_completion_transformation/
+  transformation.py L140), so 600 s and 200 items by default. When a Responses request runs over a chat model, the
+  chat answer becomes the Responses output in transform_chat_completion_tools_to_responses_tools (L2140-L2163), and
+  every tool call is stored there under its id. A later request that sends only a `function_call_output` for that
+  call_id gets the stored call back: _transform_responses_api_tool_call_output_to_chat_completion_message (L1552-L1687)
+  puts the assistant tool call in front of the tool message, and _ensure_tool_results_have_corresponding_tool_calls
+  (L1203-L1325) restores a missing one. Providers like Anthropic refuse a tool result whose tool use is missing, so
+  without the cache the second call fails. The v3 limiter counts a Responses request through the same transform and
+  the same cache (parallel_request_limiter_v3.py L3607-L3626). The streaming iterator stores the calls too, since its
+  response.completed event runs the same transform (streaming_iterator.py L1266-L1276).
+
+
+  betterlite computes the writes and drops them. B914's assemble_response (betterlite-core responses_chat_output.rs)
+  returns `cache_writes` (one `CacheWrite { key: call id, value: ToolCallRecord }` per call, from
+  responses_tool_namespaces/tool_outputs.rs), and nothing stores them: the records.rs comment says the caller stores
+  them, and neither caller does (responses_chat_call/handler.rs response_outcome, chat_response_stream/finalize.rs).
+  Every reader builds its own empty cache: the bridge (betterlite-server api/responses_routes/chat.rs) calls
+  betterlite-core's `empty_cache()` per call, and so do responses_routes/stream/cost.rs, stream/estimate.rs and
+  routes/responses_input_tokens.rs; B10374's v3 limiter builds one more with `Arc::new(empty_cache()?)`. So the
+  readers in responses_input_messages/item.rs and responses_tool_results/tool_output.rs never find a call.
+
+
+  One recipe. empty_cache (core shadow_requests/surfaces/environment.rs), betterlite-python's `tool_cache`
+  (guardrail_call/functions.rs) and betterlite-router's static_eligibility/tokens.rs each repeat the same
+  `DualLocalCache::new(None, None, &Settings::default(), clock, Diagnostics { redactor:
+  Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH), emit: no-op })`. Move it once into betterlite-context as
+  `DualLocalCache::with_clock(clock: Arc<dyn Fn() -> f64 + Send + Sync>) -> Result<Self, RedactionError>` in
+  local_ttl_cache/dual.rs, and make the three call it with the clock each uses today (empty_cache and tokens.rs keep
+  their zero clock, tool_cache its wall clock). No fourth copy is written.
+
+
+  The writer. Next to the reader, so the stored value is the shape `cached_definition` parses, add
+  `pub fn store_tool_calls(cache: &DualLocalCache, writes: Vec<CacheWrite>)` in
+  responses_tool_results/tool_output.rs: each write becomes the CacheValue of LiteLLM's ChatCompletionMessageToolCall
+  (id, type, function name and arguments, and provider_specific_fields when present) and goes in with `Ttl::Absent`,
+  in choice order, so a repeated id keeps the last call as set_cache does. response_outcome calls it with the
+  ResponseOutput's cache_writes before it answers. For the stream, `ResponseChatCall.cache` becomes
+  `Arc<DualLocalCache>` (records.rs), the handler hands a clone to the stream through StreamSetup
+  (chat_response_stream_tools/state.rs), and finalize.rs calls store_tool_calls with the completed response's writes.
+
+
+  The one cache. Shared (betterlite-server state/shared.rs) gains `pub tool_calls: Arc<DualLocalCache>`, built once
+  where server/shared_state.rs assembles Shared's process values (the same place builds it for production and for
+  shared_state::shared), with `DualLocalCache::with_clock(wall_clock())` from routing/routing_value_store.rs. A
+  RedactionError there stops the build through shared_state's error type, next to its ChainError. Then the bridge's ChatBridge::respond passes `Arc::clone(&state.shared.tool_calls)` as the ResponseChatCall's
+  cache instead of a fresh one, stream/cost.rs, stream/estimate.rs and routes/responses_input_tokens.rs read the same
+  Arc (estimate.rs keeps an Arc instead of owning a cache), and B10374's parallel_limiter port_inputs takes
+  `Arc::clone(&state.shared.tool_calls)` as `responses_cache` in place of `Arc::new(empty_cache()?)`, and ParallelLimiterError::Redactor goes when nothing else answers it.
+
+
+  Tests. betterlite-context local_ttl_cache tests: `with_clock_expires_after_the_default_ttl` (an entry set at t=0 is
+  read at t=599 and gone at t=601 under a stepped clock) and `with_clock_holds_two_hundred_items`.
+  betterlite-core responses_tool_results tests: `store_tool_calls_round_trips` (two writes, then
+  tool_call_output_messages for the first id answers the assistant call and the tool message, and an unknown id only
+  the tool message); responses_chat_call tests: `response_outcome_stores_the_tool_calls` (a chat answer with two
+  tool calls leaves both ids in the cache given to response_handler) and `stream_completion_stores_the_tool_calls`
+  (a streamed answer with a tool call leaves its id in the cache once the completed event is read). betterlite-server
+  state/shared/tests.rs: `tool_calls_cache_reads_wall_time` (the cache's clock answers within a second of
+  SystemTime::now, so a zero clock fails), and
+  api/responses_routes tests: `bridge_shares_the_tool_calls_cache`, a bridged call with a tool call answer leaves the
+  call in `state.shared.tool_calls`.
+
+
+  HTTP oracle cases in tools/oracle/cases/api/responses-tool-calls-cache/, through the booted proxy with master key
+  oracle-master and an anthropic model whose api_base is `{{upstream}}`, so /v1/responses runs over the chat bridge.
+  `tool-output-replays-the-cached-call.yaml`: step one posts a Responses request with one function tool and the
+  upstream answers a tool_use block; step two posts only a function_call_output for that call id, and the upstream
+  request it sends must carry the assistant tool_use before the tool_result, as LiteLLM's does. Compare the upstream
+  request body. `stream-completion-writes-the-cache.yaml`: the same with `stream: true` in step one. Add the
+  http_case fuzz corpus entries the other HTTP case folders have.
+scope:
+  paths:
+    - crates/betterlite-context/src/local_ttl_cache/dual.rs
+    - crates/betterlite-context/src/local_ttl_cache/tests.rs
+    - "crates/betterlite-context/src/local_ttl_cache/tests/**"
+    - crates/betterlite-core/src/shadow_requests/surfaces/environment.rs
+    - crates/betterlite-core/src/api/responses_tool_results/tool_output.rs
+    - crates/betterlite-core/src/api/responses_tool_results/tests.rs
+    - "crates/betterlite-core/src/api/responses_tool_results/tests/**"
+    - crates/betterlite-core/src/api/responses_tool_namespaces/records.rs
+    - crates/betterlite-core/src/api/responses_chat_call/records.rs
+    - crates/betterlite-core/src/api/responses_chat_call/handler.rs
+    - crates/betterlite-core/src/api/responses_chat_call/prepare.rs
+    - crates/betterlite-core/src/api/responses_chat_call/tests.rs
+    - "crates/betterlite-core/src/api/responses_chat_call/tests/**"
+    - crates/betterlite-core/src/api/chat_response_stream/finalize.rs
+    - crates/betterlite-core/src/api/chat_response_stream/tests.rs
+    - "crates/betterlite-core/src/api/chat_response_stream/tests/**"
+    - crates/betterlite-core/src/api/chat_response_stream_tools/state.rs
+    - crates/betterlite-core/src/api/chat_response_stream_tools/tests.rs
+    - "crates/betterlite-core/src/api/chat_response_stream_tools/tests/**"
+    - crates/betterlite-core/src/api/chat_response_stream_items/tests/fixtures.rs
+    - crates/betterlite-core/src/shadow_requests/surfaces/responses.rs
+    - crates/betterlite-python/src/guardrail_call/functions.rs
+    - crates/betterlite-python/src/responses/bridge.rs
+    - crates/betterlite-router/src/static_eligibility/tokens.rs
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/state/shared/tests.rs
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/api/responses_routes/chat.rs
+    - crates/betterlite-server/src/api/responses_routes/stream/cost.rs
+    - crates/betterlite-server/src/api/responses_routes/stream/estimate.rs
+    - crates/betterlite-server/src/api/responses_routes/tests.rs
+    - "crates/betterlite-server/src/api/responses_routes/tests/**"
+    - crates/betterlite-server/src/routes/responses_input_tokens.rs
+    - crates/betterlite-server/src/server/parallel_limiter.rs
+    - "tools/oracle/cases/api/responses-tool-calls-cache/**"
+    - "tools/oracle/fuzz/corpus/http_case/responses-tool-calls-cache-*"
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L140-L140
+    why: TOOL_CALLS_CACHE, one bare InMemoryCache per process (600 s, 200 items).
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L2140-L2163
+    why: The writer, every tool call of a bridged chat answer stored under its id.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L1552-L1687
+    why: The reader that puts the stored call in front of a function_call_output.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/streaming_iterator.py#L1266-L1276
+    why: The streamed response.completed event runs the same transform, so streams store their calls too.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L31-L50
+    why: InMemoryCache's defaults, the 200 items and the 600 s TTL.
+dod:
+  - text: >-
+      A bridged Responses answer, streamed or not, stores each tool call under its id in one process-wide cache with
+      LiteLLM's 600 s and 200 item defaults and a wall clock.
+    proof: [core-writes, server-cache, oracle]
+  - text: >-
+      The bridge, the stream cost and estimate, the input tokens route and the v3 limiter read that same cache, so a
+      later function_call_output gets the stored call in front of it, as LiteLLM sends it upstream.
+    proof: [server-cache, oracle]
+  - text: The DualLocalCache recipe exists once in betterlite-context, and core, Python and router call it.
+    proof: [one-recipe]
+  - text: The core, Python, router and server tests over the changed signatures still pass.
+    proof: [regression]
+checks:
+  optional: []
+  commands:
+    - id: one-recipe
+      why: a crate still builds its own DualLocalCache with a no-op diagnostics recipe, or the shared constructor's defaults are wrong
+      run: >-
+        test -z "$(grep -n 'DualLocalCache::new' crates/betterlite-core/src/shadow_requests/surfaces/environment.rs crates/betterlite-python/src/guardrail_call/functions.rs crates/betterlite-router/src/static_eligibility/tokens.rs)" &&
+        cargo nextest run --locked -p betterlite-context --no-tests=fail -E 'test(/^local_ttl_cache::.*with_clock_/)'
+    - id: core-writes
+      why: the computed cache writes are still dropped on the plain or the streamed path, or stored in a shape the reader cannot parse
+      run: >-
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_tool_results::.*store_tool_calls_round_trips$/) | test(/^api::responses_chat_call::.*(response_outcome|stream_completion)_stores_the_tool_calls$/)'
+    - id: server-cache
+      why: a server reader still builds a fresh cache, or the bridge writes a cache the limiter never sees
+      run: >-
+        test -z "$(grep -n 'empty_cache' crates/betterlite-server/src/api/responses_routes/chat.rs crates/betterlite-server/src/api/responses_routes/stream/cost.rs crates/betterlite-server/src/api/responses_routes/stream/estimate.rs crates/betterlite-server/src/routes/responses_input_tokens.rs crates/betterlite-server/src/server/parallel_limiter.rs)" &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::tests::tool_calls_cache_reads_wall_time$/) | test(/^api::responses_routes::.*bridge_shares_the_tool_calls_cache$/)'
+    - id: regression
+      why: the cache type or constructor change broke a Responses, limiter, Python or router test
+      run: >-
+        grep -q 'fn with_clock' crates/betterlite-context/src/local_ttl_cache/dual.rs &&
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_/) | test(/^api::chat_response_stream/) | test(/^shadow_requests::/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::/) | test(/^routes::responses_input_tokens::/) | test(/^server::parallel_limiter::/) | test(/^proxy_logging::v3_limiter::/)' &&
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^guardrail_call::/) | test(/^responses::/)' &&
+        cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^static_eligibility::/)'
+oracle_cases:
+  - tools/oracle/cases/api/responses-tool-calls-cache/tool-output-replays-the-cached-call.yaml
+  - tools/oracle/cases/api/responses-tool-calls-cache/stream-completion-writes-the-cache.yaml
+deviations: []
+out_of_scope:
+  - "The v3 limiter install and its port_inputs: B10374; this task changes only the responses_cache line there."
+  - "betterlite-python's Responses bridge (responses/bridge.rs) keeps one empty cache per call: the SDK process has no server state to hold one. B10445 gives the Python package one process cache for the bridge, the guardrails and NativeRouter, after this task."
+  - "The router's pre-call token count (static_eligibility/tokens.rs) keeps its zero-clock empty cache: no production route reaches it before B8630 wires the router pipeline, and that caller passes the server cache."
+  - "The shadow request surface keeps its empty cache: a shadow call never stores a tool call."
+pitfalls:
+  - "cached_definition returns None for a value it cannot parse, so a writer that stores another shape compiles and every read still misses; write and read through one tested pair."
+  - "empty_cache's clock answers 0.0, so an entry stored there never ages out; the server cache needs routing_value_store's wall_clock or LiteLLM's 600 s TTL never applies."
+  - "LiteLLM keys the cache by text ids and tool_call_output_messages never looks up a numeric call_id; store only text ids."
+  - "The Shared builder sits at clippy's 40-line limit; the cache is one line there, and if that crosses 40, move existing lines into a helper, never an expect."
+  - "ResponseChatCall is built in the server bridge, the Python bridge and core responses_chat_call tests, and chat_response_stream_tools' StreamSetup in handler.rs and in the chat_response_stream, chat_response_stream_items and chat_response_stream_tools test fixtures; every literal gets the new field, tests with a fresh with_clock cache."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

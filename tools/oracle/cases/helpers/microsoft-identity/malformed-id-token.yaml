@@ -1,0 +1,25 @@
+{
+  "kind": "helper",
+  "name": "microsoft-identity-malformed-id-token",
+  "call": {
+    "microsoft_identity": {
+      "attributes": {
+        "email": "userPrincipalName",
+        "display_name": "displayName",
+        "user_id": "id",
+        "first_name": "givenName",
+        "last_name": "surname"
+      },
+      "userinfo": {},
+      "team_ids": [
+        "team-1",
+        "team-1"
+      ],
+      "id_token": "not-a-jwt"
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

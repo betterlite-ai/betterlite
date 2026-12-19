@@ -10,8 +10,8 @@ use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::arguments::json::{Json, Object};
 use indexmap::IndexMap;
 
-use super::LogContext;
 use super::error::EmbeddingCallError;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) enum Input {
     Texts(Vec<String>),

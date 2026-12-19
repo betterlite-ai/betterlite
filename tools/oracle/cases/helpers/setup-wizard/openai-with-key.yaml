@@ -1,0 +1,7 @@
+kind: helper
+name: setup-wizard-openai-with-key
+call:
+  b8542: {"providers": ["openai"], "env_vars": {"OPENAI_API_KEY": "sk-openai"}, "master_key": "sk-master"}
+env: {}
+compare:
+  ignore: []

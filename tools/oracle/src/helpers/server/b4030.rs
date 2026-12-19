@@ -2,13 +2,13 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::alerting::model_alerts::model_added::{
+use betterlite_server_management::model_alerts::model_added::{
     RawModelInfoSource, render_model_added_message,
 };
-use betterlite_server::alerting::model_alerts::model_deprecation::{
+use betterlite_server_management::model_alerts::model_deprecation::{
     deprecation_alert_level, deprecation_alert_metadata,
 };
-use betterlite_server::model_deprecation::types::{
+use betterlite_server_management::model_deprecation::types::{
     DEFAULT_DEPRECATION_WARN_DAYS, DeprecationStatus, ModelDeprecationInfo,
     ModelDeprecationResponse,
 };

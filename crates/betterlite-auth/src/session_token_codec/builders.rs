@@ -4,6 +4,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_error::proxy_enums::special_proxy_strings::UI_TEAM_ID;
 use betterlite_secrets::error::SecretError;
 use betterlite_secrets::secret_codec::{NonceSource, StoredCipher};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -19,7 +20,6 @@ use crate::session_token_codec::{DecodeError, decode_session_token};
 use crate::user_roles::UserRole;
 
 const UI_TOKEN: &str = "ui-token";
-const UI_TEAM_ID: &str = "litellm-dashboard";
 const UI_RPM_LIMIT: i64 = 100;
 const UI_SESSION_MINUTES: i64 = 10;
 const CLI_SESSION_KEY_PREFIX: &str = "cli-session";

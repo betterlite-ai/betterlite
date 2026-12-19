@@ -478,19 +478,19 @@ async fn only_a_2xx_create_is_a_success(#[case] status: u16, #[case] succeeds: b
 }
 
 #[rstest]
-#[case::create(PUBLISHER, vec![reply_bytes(400, b"bad \xff job")], "bad ")]
-#[case::lookup(TUNED, vec![reply_bytes(404, b"gone \xfe")], "gone ")]
+#[case::create(PUBLISHER, vec![reply_bytes(400, b"bad \xff job")], "bad \u{FFFD} job")]
+#[case::lookup(TUNED, vec![reply_bytes(404, b"gone \xfe")], "gone \u{FFFD}")]
 #[tokio::test]
-async fn an_error_body_keeps_the_text_before_its_first_invalid_byte(
+async fn an_error_body_replaces_invalid_bytes(
     #[case] input: &str,
     #[case] replies: Vec<Reply>,
-    #[case] kept: &str,
+    #[case] message: &str,
 ) {
     let transport = Scripted::new(replies);
     let error = run(&transport, &transport, &base(&create(input)))
         .await
         .unwrap_err();
-    assert!(error.to_string().ends_with(&format!(": {kept}")));
+    assert!(error.to_string().ends_with(&format!(": {message}")));
 }
 
 #[tokio::test]

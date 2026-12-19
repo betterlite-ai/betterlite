@@ -19,7 +19,7 @@ use crate::converse_usage::error::{ConverseUsageError, UsageError};
 use crate::converse_usage::reasoning::thinking_tokens_from_fields;
 use crate::converse_usage::transform::{ReasoningTokenCounter, transform_usage};
 use crate::converse_usage::wire::ConverseTokenUsage;
-use crate::image_call::plan::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClockError {

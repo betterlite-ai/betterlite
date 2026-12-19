@@ -29,15 +29,51 @@ pub(crate) struct UsagePerChunk {
     cache_creation_token_details: Option<CacheCreationTokenDetails>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsageCounts {
+    pub prompt: Option<i64>,
+    pub completion: Option<i64>,
+    pub cache_creation: Option<i64>,
+    pub cache_read: Option<i64>,
+}
+
+// LiteLLM keeps a count until a later event reports a positive one, and a cache counter until one reports prompt-side usage.
+
 #[must_use]
-pub(crate) fn reports_prompt_side_usage(record: &RecordedUsage) -> bool {
-    record.prompt_tokens > 0
-        || record
-            .cache_creation_input_tokens
-            .is_some_and(|count| count > 0)
-        || record
-            .cache_read_input_tokens
-            .is_some_and(|count| count > 0)
+pub fn absorb_usage_counts(current: UsageCounts, incoming: UsageCounts) -> UsageCounts {
+    let reports_prompt_side = incoming.prompt.is_some_and(|count| count > 0)
+        || incoming.cache_creation.is_some_and(|count| count > 0)
+        || incoming.cache_read.is_some_and(|count| count > 0);
+    let mut prompt = current.prompt;
+    if let Some(count) = incoming.prompt
+        && (count > 0 || prompt.is_none())
+    {
+        prompt = Some(count);
+    }
+    let mut completion = current.completion;
+    if let Some(count) = incoming.completion
+        && (count > 0 || completion.is_none())
+    {
+        completion = Some(count);
+    }
+    let mut cache_creation = current.cache_creation;
+    if let Some(count) = incoming.cache_creation
+        && (reports_prompt_side || cache_creation.is_none())
+    {
+        cache_creation = Some(count);
+    }
+    let mut cache_read = current.cache_read;
+    if let Some(count) = incoming.cache_read
+        && (reports_prompt_side || cache_read.is_none())
+    {
+        cache_read = Some(count);
+    }
+    UsageCounts {
+        prompt,
+        completion,
+        cache_creation,
+        cache_read,
+    }
 }
 
 // A dict chunk only reads its usage key, while an SDK object with no usage attribute falls back to hidden params.
@@ -144,25 +180,26 @@ impl UsagePerChunk {
     }
 
     fn absorb_counts(&mut self, record: &RecordedUsage) {
-        if record.prompt_tokens > 0 || self.prompt_tokens.is_none() {
-            self.prompt_tokens = Some(record.prompt_tokens);
-        }
-        if record.completion_tokens > 0 || self.completion_tokens.is_none() {
-            self.completion_tokens = Some(record.completion_tokens);
-        }
+        let counts = absorb_usage_counts(
+            UsageCounts {
+                prompt: self.prompt_tokens,
+                completion: self.completion_tokens,
+                cache_creation: self.cache_creation_input_tokens,
+                cache_read: self.cache_read_input_tokens,
+            },
+            UsageCounts {
+                prompt: Some(record.prompt_tokens),
+                completion: Some(record.completion_tokens),
+                cache_creation: record.cache_creation_input_tokens,
+                cache_read: record.cache_read_input_tokens,
+            },
+        );
+        self.prompt_tokens = counts.prompt;
+        self.completion_tokens = counts.completion;
+        self.cache_creation_input_tokens = counts.cache_creation;
+        self.cache_read_input_tokens = counts.cache_read;
         if record.completion_tokens > 0 {
             self.completion_usage_updates = self.completion_usage_updates.saturating_add(1);
-        }
-        let reports_prompt_side = reports_prompt_side_usage(record);
-        if let Some(count) = record.cache_creation_input_tokens
-            && (reports_prompt_side || self.cache_creation_input_tokens.is_none())
-        {
-            self.cache_creation_input_tokens = Some(count);
-        }
-        if let Some(count) = record.cache_read_input_tokens
-            && (reports_prompt_side || self.cache_read_input_tokens.is_none())
-        {
-            self.cache_read_input_tokens = Some(count);
         }
     }
 

@@ -25,7 +25,7 @@ use crate::converse_response::request::{OptionalParams, RawReply, ReplyRequest};
 use crate::converse_response::transform::{TransformCall, TransformError, transform_response};
 use crate::converse_response::wire::{Message, ModelResponse};
 use crate::converse_usage::transform::ReasoningTokenCounter;
-use crate::image_call::plan::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) const MODEL: &str = "fixture-model";
 pub(super) const FIRST_ID: &str = "11111111-2222-3333-4444-555555555555";

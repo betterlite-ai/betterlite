@@ -24,7 +24,7 @@ pub(super) type Registry = BTreeMap<String, StoredEntry>;
 pub(super) type Entries = Arc<Mutex<Registry>>;
 
 // B1139 provisions the Redis the two peers seed; no redis-server binary exists in the gate image.
-pub(super) struct RedisServer {
+pub(crate) struct RedisServer {
     pub(super) addr: SocketAddr,
     entries: Entries,
     unsupported: Arc<Mutex<Option<String>>>,
@@ -34,7 +34,7 @@ pub(super) struct RedisServer {
 }
 
 impl RedisServer {
-    pub(super) fn start() -> Result<Self, ScenarioError> {
+    pub(crate) fn start() -> Result<Self, ScenarioError> {
         let listener = TcpListener::bind("127.0.0.1:0").map_err(ScenarioError::Io)?;
         let addr = listener.local_addr().map_err(ScenarioError::Io)?;
         let entries: Entries = Arc::new(Mutex::new(Registry::new()));
@@ -58,11 +58,11 @@ impl RedisServer {
         })
     }
 
-    pub(super) fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         format!("redis://{}/0", self.addr)
     }
 
-    pub(super) fn unsupported(&self) -> Option<String> {
+    pub(crate) fn unsupported(&self) -> Option<String> {
         locked(&self.unsupported).clone()
     }
 

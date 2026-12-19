@@ -112,7 +112,6 @@ async fn decrypt_with_times_out_a_stalled_transport() {
     let result = timeout(Duration::from_secs(5), decrypt_with(&client, "aGVsbG8="))
         .await
         .unwrap();
-    drop(listener);
     assert!(matches!(
         result,
         Err(AwsKmsError::Request(source)) if matches!(source.as_ref(), SdkError::TimeoutError(_))

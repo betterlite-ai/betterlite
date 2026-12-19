@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::{build, build_callback};
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::callback_logger::event::LoggerEvent;
 use crate::logging_pre_post::env::{DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv};
 use crate::logging_pre_post::hooks::InputCallback;
@@ -114,6 +115,7 @@ fn inputs(environment: &[(&str, &str)], yaml: &str) -> CatalogInputs {
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("valid proxy policy"),
     );
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(config),
         http: ProxiedClient::outbound(&policy).expect("http client"),
         env: Arc::new(environment_map(environment)),

@@ -4,18 +4,18 @@ use rstest::rstest;
 
 use super::*;
 
-#[test]
-fn stamping_without_calculator_changes_nothing() {
+#[tokio::test]
+async fn stamping_without_calculator_changes_nothing() {
     let mut transformed = response_with(
         "[]",
         r#","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}"#,
     );
-    stamp_usage_cost(&mut transformed, None::<&FixedCost>);
+    stamp_usage_cost(&mut transformed, None::<&FixedCost>).await;
     assert!(transformed.usage.as_ref().unwrap().cost.is_none());
     let mut object =
         json(r#"{"id":"r","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}"#);
     if let Json::Object(fields) = &mut object {
-        stamp_object_usage_cost(fields, None::<&FixedCost>);
+        stamp_object_usage_cost(fields, None::<&FixedCost>).await;
     }
     assert_eq!(
         field(&object, "usage"),
@@ -23,11 +23,11 @@ fn stamping_without_calculator_changes_nothing() {
     );
 }
 
-#[test]
-fn stamping_skips_missing_usage() {
+#[tokio::test]
+async fn stamping_skips_missing_usage() {
     let mut transformed = response("[]");
     let calculator = FixedCost::returning(Decimal::new(25, 2));
-    stamp_usage_cost(&mut transformed, Some(&calculator));
+    stamp_usage_cost(&mut transformed, Some(&calculator)).await;
     assert!(transformed.usage.is_none());
     assert!(calculator.calls().is_empty());
 }
@@ -36,13 +36,14 @@ fn stamping_skips_missing_usage() {
 #[case::zero("0", "0")]
 #[case::zero_decimal("0.0", "0.0")]
 #[case::decimal("2.5", "2.5")]
-fn stamping_keeps_existing_cost(#[case] cost: &str, #[case] expected: &str) {
+#[tokio::test]
+async fn stamping_keeps_existing_cost(#[case] cost: &str, #[case] expected: &str) {
     let extra = format!(
         r#","usage":{{"input_tokens":1,"output_tokens":1,"total_tokens":2,"cost":{cost}}}"#
     );
     let mut transformed = response_with("[]", &extra);
     let calculator = FixedCost::returning(Decimal::new(25, 2));
-    stamp_usage_cost(&mut transformed, Some(&calculator));
+    stamp_usage_cost(&mut transformed, Some(&calculator)).await;
     assert_eq!(
         transformed
             .usage
@@ -56,25 +57,25 @@ fn stamping_keeps_existing_cost(#[case] cost: &str, #[case] expected: &str) {
     assert!(calculator.calls().is_empty());
 }
 
-#[test]
-fn stamping_keeps_existing_cost_when_the_calculator_fails() {
+#[tokio::test]
+async fn stamping_keeps_existing_cost_when_the_calculator_fails() {
     let mut transformed = response_with(
         "[]",
         r#","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2,"cost":0.5}"#,
     );
     let calculator = FixedCost::failing();
-    stamp_usage_cost(&mut transformed, Some(&calculator));
+    stamp_usage_cost(&mut transformed, Some(&calculator)).await;
     assert!(calculator.calls().is_empty());
 }
 
-#[test]
-fn stamping_attaches_positive_costs() {
+#[tokio::test]
+async fn stamping_attaches_positive_costs() {
     let mut transformed = response_with(
         "[]",
         r#","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}"#,
     );
     let calculator = FixedCost::returning(Decimal::new(25, 2));
-    stamp_usage_cost(&mut transformed, Some(&calculator));
+    stamp_usage_cost(&mut transformed, Some(&calculator)).await;
     let usage = transformed.usage.as_ref().unwrap();
     assert_eq!(usage.cost, Some(Decimal::new(25, 2)));
     assert_eq!(calculator.calls(), ["resp_a"]);
@@ -85,7 +86,7 @@ fn stamping_attaches_positive_costs() {
         r#","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}"#,
     );
     let whole_calculator = FixedCost::returning(Decimal::new(3, 0));
-    stamp_usage_cost(&mut whole_transformed, Some(&whole_calculator));
+    stamp_usage_cost(&mut whole_transformed, Some(&whole_calculator)).await;
     let whole_usage = whole_transformed.usage.as_ref().unwrap();
     assert_eq!(number_text(field(&to_json(whole_usage), "cost")), "3.0");
 }
@@ -95,25 +96,26 @@ fn stamping_attaches_positive_costs() {
 #[case::negative(FixedCost::returning(Decimal::new(-1, 0)))]
 #[case::silent(FixedCost::silent())]
 #[case::failing(FixedCost::failing())]
-fn stamping_ignores_zero_negative_null_and_errors(#[case] calculator: FixedCost) {
+#[tokio::test]
+async fn stamping_ignores_zero_negative_null_and_errors(#[case] calculator: FixedCost) {
     let mut transformed = response_with(
         "[]",
         r#","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}"#,
     );
-    stamp_usage_cost(&mut transformed, Some(&calculator));
+    stamp_usage_cost(&mut transformed, Some(&calculator)).await;
     assert!(transformed.usage.as_ref().unwrap().cost.is_none());
     assert_eq!(calculator.calls(), ["resp_a"]);
 }
 
-#[test]
-fn stamping_happens_before_lifecycle_copies() {
+#[tokio::test]
+async fn stamping_happens_before_lifecycle_copies() {
     let output = format!("[{}]", message_with_text("msg_a", "hi"));
     let mut transformed = response_with(
         &output,
         r#","usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}"#,
     );
     let calculator = FixedCost::returning(Decimal::new(25, 2));
-    let items = build(&mut transformed, Some(&calculator), 2);
+    let items = build(&mut transformed, Some(&calculator), 2).await;
     assert_eq!(
         transformed.usage.as_ref().unwrap().cost,
         Some(Decimal::new(25, 2))
@@ -140,14 +142,14 @@ fn stamping_happens_before_lifecycle_copies() {
     );
 }
 
-#[test]
-fn object_stamping_rebinds_dict_usage_to_model() {
+#[tokio::test]
+async fn object_stamping_rebinds_dict_usage_to_model() {
     let mut object = json(
         r#"{"id":"r3","usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"extra_note":"x"}}"#,
     );
     let calculator = FixedCost::returning(Decimal::new(25, 2));
     if let Json::Object(fields) = &mut object {
-        stamp_object_usage_cost(fields, Some(&calculator));
+        stamp_object_usage_cost(fields, Some(&calculator)).await;
     }
     assert_eq!(
         field(&object, "usage"),
@@ -162,7 +164,8 @@ fn object_stamping_rebinds_dict_usage_to_model() {
 #[case::dict_cost(r#"{"total_cost":0.4}"#, "0.4")]
 #[case::zero("0", "0")]
 #[case::decimal("2.5", "2.5")]
-fn object_stamping_prevents_recalculation_for_existing_costs(
+#[tokio::test]
+async fn object_stamping_prevents_recalculation_for_existing_costs(
     #[case] cost: &str,
     #[case] expected: &str,
 ) {
@@ -172,7 +175,7 @@ fn object_stamping_prevents_recalculation_for_existing_costs(
     let mut object = json(&raw);
     let calculator = FixedCost::returning(Decimal::new(25, 2));
     if let Json::Object(fields) = &mut object {
-        stamp_object_usage_cost(fields, Some(&calculator));
+        stamp_object_usage_cost(fields, Some(&calculator)).await;
     }
     assert_eq!(
         number_text(at(&object, &["usage", "cost"])),
@@ -191,12 +194,13 @@ fn object_stamping_prevents_recalculation_for_existing_costs(
 )]
 #[case::bool_usage(r#"{"id":"r3","usage":true}"#)]
 #[case::list_usage(r#"{"id":"r3","usage":[1]}"#)]
-fn object_stamping_ignores_unusable_usage(#[case] raw: &str) {
+#[tokio::test]
+async fn object_stamping_ignores_unusable_usage(#[case] raw: &str) {
     let mut object = json(raw);
     let calculator = FixedCost::returning(Decimal::new(25, 2));
     let before = object.clone();
     if let Json::Object(fields) = &mut object {
-        stamp_object_usage_cost(fields, Some(&calculator));
+        stamp_object_usage_cost(fields, Some(&calculator)).await;
     }
     assert_eq!(object, before, "usage untouched for {raw}");
     assert!(calculator.calls().is_empty());
@@ -207,12 +211,13 @@ fn object_stamping_ignores_unusable_usage(#[case] raw: &str) {
 #[case::negative(FixedCost::returning(Decimal::new(-1, 0)))]
 #[case::silent(FixedCost::silent())]
 #[case::failing(FixedCost::failing())]
-fn object_stamping_ignores_nonpositive_costs(#[case] calculator: FixedCost) {
+#[tokio::test]
+async fn object_stamping_ignores_nonpositive_costs(#[case] calculator: FixedCost) {
     let mut object = json(
         r#"{"id":"r3","usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"cost":null}}"#,
     );
     if let Json::Object(fields) = &mut object {
-        stamp_object_usage_cost(fields, Some(&calculator));
+        stamp_object_usage_cost(fields, Some(&calculator)).await;
     }
     assert_eq!(
         at(&object, &["usage", "cost"]),
@@ -227,14 +232,14 @@ fn object_stamping_ignores_nonpositive_costs(#[case] calculator: FixedCost) {
     assert_eq!(calculator.calls(), ["r3"]);
 }
 
-#[test]
-fn object_stamping_attaches_positive_costs() {
+#[tokio::test]
+async fn object_stamping_attaches_positive_costs() {
     let mut object = json(
         r#"{"id":"r3","usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3,"cost":null}}"#,
     );
     let calculator = FixedCost::returning(Decimal::new(25, 2));
     if let Json::Object(fields) = &mut object {
-        stamp_object_usage_cost(fields, Some(&calculator));
+        stamp_object_usage_cost(fields, Some(&calculator)).await;
     }
     assert_eq!(number_text(at(&object, &["usage", "cost"])), "0.25");
     assert_eq!(calculator.calls(), ["r3"]);

@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
+use serde_with::{As, DefaultOnNull};
 
 use crate::providers::bedrock::request_policy::RawMetadataField;
 use crate::tls::VerifySetting;
@@ -49,6 +50,8 @@ pub(super) struct RawParams {
 #[derive(Debug, Deserialize, Default)]
 pub(super) struct RawInfo {
     pub(super) id: Option<String>,
+    #[serde(default, deserialize_with = "As::<DefaultOnNull>::deserialize")]
+    pub(super) access_groups: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -95,9 +98,10 @@ pub(super) struct RawLiteLlm {
     pub(super) modify_params: Option<bool>,
 }
 
+// public so RequestTimeout::resolve_configured can take the decoded value in its public signature
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
-pub(super) enum RawNumber {
+pub enum RawNumber {
     Integer(i64),
     Float(f64),
     Boolean(bool),

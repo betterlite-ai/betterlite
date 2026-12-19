@@ -1,0 +1,26 @@
+kind: helper
+name: bulk-user-write-assignment-order
+call:
+  bulk_user_write:
+    function: assignments
+    users:
+      - index: 0
+        user_id: ua
+        row:
+          user_id: ua
+          user_email: a@example.com
+        teams:
+          - {team_id: t2, user_role: user, max_budget_in_team: null}
+          - {team_id: t1, user_role: admin, max_budget_in_team: 3.5}
+      - index: 1
+        user_id: ub
+        row:
+          user_id: ub
+        teams:
+          - {team_id: t1, user_role: user, max_budget_in_team: 1.25}
+          - {team_id: t3, user_role: admin, max_budget_in_team: null}
+          - {team_id: t1, user_role: admin, max_budget_in_team: null}
+    writes: []
+    failures: []
+env: {}
+compare: {ignore: []}

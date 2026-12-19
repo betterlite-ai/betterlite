@@ -11,6 +11,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, Stream};
 use reqwest::header::HeaderMap;
@@ -788,9 +789,14 @@ async fn aim_guardrail_http_poster_reports_a_timeout_apart_from_a_failed_request
         )
         .await;
     assert!(matches!(silent, Err(AimError::Timeout(_))));
-    drop(listener);
+    let closed = RefusedPort::bind().unwrap();
     let refused = poster()
-        .post(&url, &HeaderMap::new(), b"{}", Some(Duration::from_secs(5)))
+        .post(
+            &format!("http://{}/fw/v1/analyze", closed.address),
+            &HeaderMap::new(),
+            b"{}",
+            Some(Duration::from_secs(5)),
+        )
         .await;
     assert!(matches!(refused, Err(AimError::Request(_))));
 }

@@ -1,0 +1,29 @@
+name: chat-nlp-cloud-stream
+config: |
+  model_list:
+    - model_name: regional-nlp-stream
+      litellm_params:
+        model: nlp_cloud/finetuned-llama-3-70b
+        api_base: "{{upstream}}/"
+        api_key: oracle-nlp-key
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-nlp-stream}
+  body:
+    model: regional-nlp-stream
+    messages:
+      - {role: user, content: Say hello over nlp cloud.}
+    stream: true
+upstream:
+  - status: 500
+    headers: {content-type: application/json, x-request-id: upstream-nlp-stream}
+    body: {error: the NLP Cloud host failed}
+compare:
+  headers: [content-type, x-litellm-call-id]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: "", why: "LiteLLM 1.105.1 raises a masked APIError on every NLP Cloud stream, so the two bodies name different errors while the status, the route and the key stay compared; the stream itself is proved by the Rust tests the deviation links"}

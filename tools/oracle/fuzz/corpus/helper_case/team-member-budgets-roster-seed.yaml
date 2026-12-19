@@ -1,0 +1,14 @@
+kind: helper
+name: team-member-budgets-roster-seed
+call:
+  team_member_budgets:
+    op: roster_user_id
+    user_id: null
+    user_email: a@example.com
+    roster:
+      - user_id: u1
+        role: user
+      - user_email: a@example.com
+        role: user
+env: {}
+compare: {ignore: []}

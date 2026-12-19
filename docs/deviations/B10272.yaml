@@ -1,0 +1,13 @@
+task: B10272
+deviations:
+  - what: >-
+      A deployment litellm_params.num_retries that u32 cannot hold, such as -1, fails the config load with an error
+      naming model_list.<index>.litellm_params.num_retries, where LiteLLM keeps the number as given.
+    why: >-
+      LiteLLM converts the value with int() and stores it on the exception without a range check (router.py
+      L3861-L3878), so -1 reaches the retry loop and yields no retries. betterlite holds a deployment count as u32, the
+      same type B017's ProviderFailure.deployment_num_retries uses, so the same file is refused before the section reads
+      it. A negative or oversized retry count is a config mistake rather than a working setup, and the test asserts the
+      rejection names the field.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3861-L3878
+kept_bugs: []

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use betterlite_models::decisions::Json;
 
 use crate::rejection_provider::{DeploymentSnapshot, ProviderResolution, SnapshotError};
@@ -10,7 +12,7 @@ mod tests;
 struct NoRouter;
 
 impl DeploymentSnapshot for NoRouter {
-    fn model_list(&self) -> Result<Option<&[Json]>, SnapshotError> {
+    fn model_list(&self) -> Result<Option<Arc<[Json]>>, SnapshotError> {
         Ok(None)
     }
 }

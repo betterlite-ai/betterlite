@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_config::loader::EnvironmentLookup;
 
+use crate::aws_credentials::AwsCredentials;
 use crate::finops::focus::destinations::focus_gcs_destination::FocusGcsDestination;
 use crate::finops::focus::destinations::focus_s3_destination::{FocusS3Destination, S3Connection};
 use crate::finops::vantage::destination::VantageDestination;
@@ -43,6 +44,7 @@ pub struct FocusDestinationFactory<GcsAuth, GcsHttp, CsvUpload, MavvrikHttp> {
     pub environment: Arc<dyn EnvironmentLookup + Send + Sync>,
     pub s3_http: Arc<dyn S3HttpClient>,
     pub s3_clock: Arc<dyn Clock>,
+    pub aws: Arc<dyn AwsCredentials>,
     pub gcs: GcsBucketBase<GcsAuth, GcsHttp>,
     pub vantage: CsvUpload,
     pub mavvrik: MavvrikHttp,
@@ -75,6 +77,7 @@ where
                     http: self.s3_http,
                     environment: self.environment,
                     clock: self.s3_clock,
+                    aws: self.aws,
                 };
                 FocusS3Destination::new(connection, prefix, settings)
                     .map(Destination::S3)

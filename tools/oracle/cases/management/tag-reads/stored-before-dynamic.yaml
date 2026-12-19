@@ -1,0 +1,56 @@
+# Stored rows come first; a tag that only the spend table names is a pinned dynamic entry with null models.
+name: tag-reads-stored-before-dynamic
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: managed-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: oracle-key
+env: {ORACLE_CASE_GROUP: tag-reads-stored-before-dynamic}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: tag-admin}
+    keys:
+      - {token: sk-tag-admin, user_id: tag-admin, role: proxy_admin}
+    daily_usage:
+      - {table: tag, id: spend-stored, entity_id: stored-tag, model: gpt-4o, date: "2024-05-01", key_index: 0, spend: 3.0, api_requests: 1, successful_requests: 1}
+      - {table: tag, id: spend-dynamic, entity_id: dynamic-only, model: gpt-4o, date: "2024-05-02", key_index: 0, spend: 2.0, api_requests: 1, successful_requests: 1}
+steps:
+  - request:
+      method: POST
+      path: /tag/new
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        name: stored-tag
+        description: stored one
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /tag/created_at
+          why: each server stamps the row with its own clock
+        - pointer: /tag/updated_at
+          why: each server stamps the row with its own clock
+  # the stored row is listed first and the spend-only tag follows with its fixed description
+  - request:
+      method: GET
+      path: /tag/list
+      headers:
+        authorization: Bearer oracle-master
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /0/created_at
+          why: each server stamps the tag row with its own clock
+        - pointer: /0/updated_at
+          why: each server stamps the tag row with its own clock

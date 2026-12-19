@@ -3,14 +3,21 @@ vendors:
   - id: openai
     limit_markers: ["hit your usage limit"]
     max_parallel: 12
-  - id: anthropic-2
+  - id: anthropic
     limit_markers: ["You've hit your", "Not logged in", "Can't reach the API server"]
-    max_parallel: 8
-    max_writers: 4
+    max_parallel: 14
   - id: deepseek
     limit_markers: ["Insufficient Balance", "Authentication Fails", "Rate Limit Reached", "Server Overloaded", "Can't reach the API server"]
     max_parallel: 40
     max_writers: 40
+  - id: vercel-deepinfra
+    limit_markers: ["Authentication failed. Check that your Vercel credential", "API Error: 402", "quota_for_entity_exceeded", "Rate limit exceeded", "Can't reach the API server"]
+    max_parallel: 2
+    max_writers: 2
+  - id: vercel-pareto
+    limit_markers: ["Authentication failed. Check that your Vercel credential", "API Error: 402", "quota_for_entity_exceeded", "Rate limit exceeded", "Can't reach the API server"]
+    max_parallel: 2
+    max_writers: 2
 runners:
   - id: codex-worker
     vendor: openai
@@ -24,12 +31,11 @@ runners:
     args: [exec, -c, 'service_tier="default"', --model, "{model}", -c, "model_reasoning_effort=\"{effort}\"", --sandbox, read-only, -c, "web_search=\"live\"", -c, "approval_policy=\"never\"", --ephemeral, --output-schema, "{schema}", -o, "{output}", --cd, "{worktree}", "-"]
     output: file
   - id: claude-worker
-    vendor: anthropic-2
+    vendor: anthropic
     program: claude
     args: [-p, --model, "{model}", --effort, "{effort}", --append-system-prompt-file, "{instructions}", --permission-mode, acceptEdits, --settings, "{sandbox_settings}", --allowedTools, Read, Edit, Write, Glob, Grep, WebSearch, WebFetch, --disallowedTools, Agent, --output-format, json, --json-schema, "{schema_text}", --strict-mcp-config]
     resume: [-p, --resume, "{session}", --model, "{model}", --effort, "{effort}", --append-system-prompt-file, "{instructions}", --permission-mode, acceptEdits, --settings, "{sandbox_settings}", --allowedTools, Read, Edit, Write, Glob, Grep, WebSearch, WebFetch, --disallowedTools, Agent, --output-format, json, --json-schema, "{schema_text}", --strict-mcp-config]
     output: claude-json
-    env_file: "{home}/.config/betterlite/claude-2.env"
   - id: deepseek-worker
     vendor: deepseek
     program: claude
@@ -37,12 +43,25 @@ runners:
     resume: [-p, --resume, "{session}", --model, "{model}", --effort, "{effort}", --append-system-prompt-file, "{instructions}", --permission-mode, acceptEdits, --settings, "{sandbox_settings}", --allowedTools, Read, Edit, Write, Glob, Grep, WebSearch, WebFetch, --disallowedTools, Agent, --output-format, json, --json-schema, "{schema_text}", --strict-mcp-config]
     output: claude-json
     env_file: "{home}/.config/betterlite/deepseek.env"
+  - id: vercel-deepinfra-worker
+    vendor: vercel-deepinfra
+    program: claude
+    args: [-p, --model, "{model}", --effort, "{effort}", --append-system-prompt-file, "{instructions}", --permission-mode, acceptEdits, --settings, "{sandbox_settings}", --allowedTools, Read, Edit, Write, Glob, Grep, WebSearch, WebFetch, --disallowedTools, Agent, --output-format, json, --json-schema, "{schema_text}", --strict-mcp-config]
+    resume: [-p, --resume, "{session}", --model, "{model}", --effort, "{effort}", --append-system-prompt-file, "{instructions}", --permission-mode, acceptEdits, --settings, "{sandbox_settings}", --allowedTools, Read, Edit, Write, Glob, Grep, WebSearch, WebFetch, --disallowedTools, Agent, --output-format, json, --json-schema, "{schema_text}", --strict-mcp-config]
+    output: claude-json
+    env_file: "{home}/.config/betterlite/vercel-deepinfra.env"
+  - id: vercel-pareto-worker
+    vendor: vercel-pareto
+    program: claude
+    args: [-p, --model, "{model}", --effort, "{effort}", --append-system-prompt-file, "{instructions}", --permission-mode, acceptEdits, --settings, "{sandbox_settings}", --allowedTools, Read, Edit, Write, Glob, Grep, WebSearch, WebFetch, --disallowedTools, Agent, --output-format, json, --json-schema, "{schema_text}", --strict-mcp-config]
+    resume: [-p, --resume, "{session}", --model, "{model}", --effort, "{effort}", --append-system-prompt-file, "{instructions}", --permission-mode, acceptEdits, --settings, "{sandbox_settings}", --allowedTools, Read, Edit, Write, Glob, Grep, WebSearch, WebFetch, --disallowedTools, Agent, --output-format, json, --json-schema, "{schema_text}", --strict-mcp-config]
+    output: claude-json
+    env_file: "{home}/.config/betterlite/vercel-pareto.env"
   - id: claude-reviewer
-    vendor: anthropic-2
+    vendor: anthropic
     program: claude
     args: [-p, --model, "{model}", --effort, "{effort}", --append-system-prompt-file, "{instructions}", --allowedTools, "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", Read, Glob, Grep, WebSearch, WebFetch, --disallowedTools, Edit, Write, Agent, --output-format, json, --json-schema, "{schema_text}", --no-session-persistence, --strict-mcp-config]
     output: claude-json
-    env_file: "{home}/.config/betterlite/claude-2.env"
   - id: deepseek-reviewer
     vendor: deepseek
     program: claude
@@ -53,6 +72,54 @@ roles:
   worker:
     instructions: roles/worker.md
     ladder:
+      - runner: claude-worker
+        model: claude-opus-5-5
+        effort: high
+        attempts: 2
+        timeout_minutes: 180
+        tasks: [B10358, B10365, B10294, B10299, B10295, B10297, B10359, B10361, B10298, B8610, B9320, B8656, B8613, B8891, B10300, B10309, B8742, B10345, B10342, B10334, B8632, B10343, B10341, B8633, B8803, B3815, B10331, B8668, B105, B8626, B8625, B8728, B9950, B077, B136, B10325, B10360, B9761, B10362, B10366, B8673, B10363, B091, B9764, B149, B10336, B8655, B9997, B10315, B10344, B10314, B8630, B10304, B10303, B8620, B8805, B8631, B8621, B8802, B363, B10196, B8622, B8482, B10178, B9654, B8661, B400, B8660, B336, B10378, B10372, B10374, B10377, B10376, B10381, B10379, B10389, B10390, B10282, B10380, B10388]
+      - runner: codex-worker
+        model: gpt-6.3-astra
+        effort: high
+        attempts: 2
+        timeout_minutes: 120
+        tasks: [B052, B056, B063, B077, B109, B137, B139, B140, B149, B160, B750, B754, B755, B756, B762, B768, B777, B788, B789, B790,
+          B792, B797, B802, B804, B805, B807, B808, B809, B812, B828, B829, B855, B862, B870, B875, B876, B889, B950, B951, B953,
+          B954, B955, B956, B957, B1202, B1206, B1207, B1221, B1225, B1226, B1227, B1613, B1614, B1615, B1616, B1621, B1622, B1624, B1627, B1628,
+          B2326, B2333, B4658, B4659, B4666, B4671, B4672, B4679, B4717, B4718, B4719, B4726, B4728, B4729, B4730, B5849, B6591, B6592, B7531, B7532,
+          B7841, B7842, B7970, B8195, B8196, B8197, B8198, B8199, B8460, B8461, B8462, B8463, B8465, B8592, B8625, B8626, B8720, B8723, B8725, B8727,
+          B8728, B8992, B9654, B9760, B9761, B9762, B9763, B9776, B9950,
+          B144, B148, B151, B779, B785, B895, B3247, B5071, B5072, B5073, B5075, B8372, B8374, B8387, B8389, B8393, B8399,
+          B8543, B8591, B8610, B8613, B8640, B8656, B8671, B8693, B8694, B8742, B8802, B8891, B9735, B9751, B10141, B10160,
+          B10178,
+          B018, B019, B020, B021, B023, B028, B030, B033, B034, B035, B036, B038, B039, B040, B041, B042, B043, B046, B047, B053,
+          B064, B066, B067, B071, B072, B073, B074, B075, B076, B078, B079, B082, B083, B084, B085, B086, B087, B089, B091, B092,
+          B093, B094, B096, B097, B098, B099, B10006, B10024, B10025, B10026, B10027, B101, B10142, B10143, B10150, B10196, B10197, B10199, B102, B10205,
+          B10257, B103, B1031, B1032, B104, B105, B1050, B1051, B106, B1067, B1068, B107, B1077, B108, B1085, B1086, B110, B111, B1125, B1126,
+          B116, B117, B119, B1203, B121, B1220, B1222, B124, B125, B128, B129, B130, B131, B132, B136, B138, B141, B142, B145, B146,
+          B147, B150, B1607, B162, B1626, B1636, B1637, B1638, B1639, B1640, B1643, B1647, B1648, B1657, B1663, B2370, B3125, B3249, B3251, B3253,
+          B3343, B3344, B3345, B336, B3372, B3426, B3427, B3428, B344, B3463, B3465, B349, B3499, B3507, B3546, B362, B3625, B3629, B363, B366,
+          B379, B3792, B3815, B400, B4785, B4787, B4788, B5076, B5078, B5838, B611, B616, B619, B6360, B6460, B680, B7326, B7430, B765, B774,
+          B775, B776, B780, B783, B7845, B7892, B791, B793, B795, B796, B7980, B810, B8210, B8272, B8275, B8276, B834, B835, B8353, B8354,
+          B8355, B8356, B8375, B838, B8482, B8540, B8541, B8542, B8544, B8587, B8589, B8606, B8607, B8608, B8609, B8620, B8621, B8622, B8623, B8624,
+          B8627, B8630, B8631, B8632, B8633, B8634, B8635, B8636, B8641, B8645, B8646, B8647, B8648, B8650, B8651, B8655, B8660, B8661, B8662, B8663,
+          B8665, B8666, B8667, B8668, B8669, B8670, B8672, B8673, B8675, B8676, B8677, B8680, B8682, B8700, B8701, B8702, B8747, B8749, B877, B8770,
+          B8771, B8772, B8774, B8775, B8776, B8790, B8803, B8804, B8805, B8850, B899, B8991, B8993, B9010, B9030, B9093, B9200, B9210, B9211, B9230,
+          B9231, B9250, B9280, B9320, B9321, B9322, B9323, B9324, B9372, B940, B941, B9460, B9464, B9465, B9550, B9551, B9560, B9561, B9690, B9691,
+          B9692, B9693, B9694, B9695, B9730, B9731, B9732, B9733, B9734, B9741, B9742, B9743, B9744, B9752, B9753, B9764, B9765, B9766, B9767, B9770,
+          B9771, B9772, B9773, B9774, B9775, B9810, B9821, B9822, B9823, B9824, B9825, B9840, B989, B994, B9946, B995, B9966, B9987, B9997, B9998, B10267]
+      - runner: vercel-deepinfra-worker
+        model: "deepseek/deepseek-v4.1-flash-1017[1m]"
+        effort: max
+        attempts: 3
+        timeout_minutes: 90
+        tasks: [B9947, B624, B1111, B3453, B3999, B9370, B3457]
+      - runner: vercel-pareto-worker
+        model: "deepseek/deepseek-v4.1-flash-1017[1m]"
+        effort: max
+        attempts: 3
+        timeout_minutes: 90
+        tasks: [B342, B8746, B3454, B3455, B4442, B9991, B3459]
       - runner: claude-worker
         model: claude-opus-5-5
         effort: high
@@ -113,6 +180,12 @@ roles:
         effort: max
         attempts: 2
         timeout_minutes: 90
+        tasks: [B1141, B1516, B3543, B3862, B656, B9988, B1066, B1524, B1546, B1553, B2456, B2480, B2481, B2482, B3123, B315, B3451, B3462, B3544, B541]
+      - runner: deepseek-worker
+        model: deepseek-flash[1m]
+        effort: max
+        attempts: 2
+        timeout_minutes: 90
       - runner: deepseek-worker
         model: deepseek-flash[1m]
         effort: max
@@ -120,9 +193,9 @@ roles:
         timeout_minutes: 90
       - runner: codex-worker
         model: gpt-6-luna
-        effort: medium
-        attempts: 1
-        timeout_minutes: 45
+        effort: high
+        attempts: 3
+        timeout_minutes: 90
       - runner: claude-worker
         model: claude-sonnet-5-5
         effort: high
@@ -134,10 +207,15 @@ roles:
         attempts: 2
         timeout_minutes: 180
       - runner: codex-worker
-        model: gpt-6-astra
+        model: gpt-6.3-astra
         effort: high
-        attempts: 1
+        attempts: 3
         timeout_minutes: 120
+      - runner: deepseek-worker
+        model: deepseek-flash[1m]
+        effort: max
+        attempts: 3
+        timeout_minutes: 90
   reviewer:
     instructions: roles/reviewer.md
     ladder:
@@ -145,14 +223,14 @@ roles:
         model: deepseek-flash[1m]
         effort: max
         attempts: 1
-        timeout_minutes: 30
+        timeout_minutes: 90
       - runner: claude-reviewer
         model: claude-sonnet-5-5
         effort: high
         attempts: 1
         timeout_minutes: 30
       - runner: codex-reviewer
-        model: gpt-6-astra
+        model: gpt-6.3-astra
         effort: high
         attempts: 1
         timeout_minutes: 30
@@ -163,14 +241,14 @@ roles:
         model: deepseek-flash[1m]
         effort: max
         attempts: 1
-        timeout_minutes: 45
+        timeout_minutes: 90
       - runner: claude-reviewer
         model: claude-opus-5-5
         effort: high
         attempts: 1
         timeout_minutes: 45
       - runner: codex-reviewer
-        model: gpt-6-astra
+        model: gpt-6.3-astra
         effort: xhigh
         attempts: 1
         timeout_minutes: 45
@@ -181,14 +259,14 @@ roles:
         model: deepseek-flash[1m]
         effort: max
         attempts: 1
-        timeout_minutes: 45
+        timeout_minutes: 90
       - runner: claude-reviewer
         model: claude-opus-5-5
         effort: high
         attempts: 1
         timeout_minutes: 45
       - runner: codex-reviewer
-        model: gpt-6-astra
+        model: gpt-6.3-astra
         effort: xhigh
         attempts: 1
         timeout_minutes: 45
@@ -196,7 +274,7 @@ roles:
     instructions: roles/planner.md
     ladder:
       - runner: codex-worker
-        model: gpt-6-astra
+        model: gpt-6.3-astra
         effort: xhigh
         attempts: 1
         timeout_minutes: 60

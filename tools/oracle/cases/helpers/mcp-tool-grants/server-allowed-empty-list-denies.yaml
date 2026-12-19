@@ -1,0 +1,1 @@
+{"kind": "helper", "name": "mcp-tool-grants-server-allowed-empty-list-denies", "call": {"b4672": {"function": "server", "name": "s", "allowed": []}}, "env": {}, "compare": {"ignore": []}}

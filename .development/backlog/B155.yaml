@@ -1,7 +1,7 @@
 id: B155
 milestone: M11 distribution
 title: LiteLLM's Terraform provider working against betterlite
-status: todo
+status: done
 depends_on: [B7760, B7761]
 file: tasks/B155-terraform-provider-release.yaml
 covers:
@@ -17,7 +17,7 @@ covers:
   - "terraform/provider/terraform-registry-manifest.json"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3852

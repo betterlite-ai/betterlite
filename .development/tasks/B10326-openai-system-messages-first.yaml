@@ -1,0 +1,135 @@
+id: B10326
+title: openai and azure chat put system messages first when openai_system_messages_first is set, read per call
+description: >-
+  LiteLLM moves system and developer messages to the front of an openai or azure chat request when
+  litellm.openai_system_messages_first is truthy (llms/openai/chat/gpt_transformation.py L470, the provider list
+  OPENAI_SYSTEM_MESSAGES_FIRST_PROVIDERS in constants.py L1890; llms/azure/chat/gpt_transformation.py L279), read on
+  every call. A config file sets it at load and a stored litellm_settings row after that (proxy_server.py
+  L8058-L8062). betterlite parses the key (betterlite-config sections/openai_chat_content.rs) but no request reads it:
+  azure_dispatch's `Composition.openai_system_messages_first` (betterlite-provider azure_dispatch/call.rs L26) is set
+  false in `from_environment` (L52) and state/azure_runtime.rs never sets it, and neither OpenAI chat body builder
+  (openai_dispatch.rs `chat_request` L131-L143 and openai_dispatch/compose.rs L111, both over prepared/body.rs
+  `chat_fields`) reorders.
+
+
+  Carrier. prepared::Deployment (prepared/deployment.rs) is the per-call set of trusted values a deployment hands its
+  provider, and it already carries a litellm global that way (`global_drop_params`, litellm.drop_params). Add
+  `pub openai_system_messages_first: bool` beside it, false in `from_chat`, and the field to every Deployment literal
+  in betterlite-provider's tests. Azure: azure_dispatch.rs `chat_call` copies it into ChatCall (call.rs L108),
+  compose.rs passes `call.openai_system_messages_first` to wire::chat (L95-L100) instead of the Composition's, and the
+  Composition field goes, since only from_environment writes it. OpenAI: both chat body builders reorder the messages
+  when the deployment's flag is true, through betterlite-prompts' existing
+  `message_fields::system_runs::system_messages_first`, the reorder betterlite-openai chat_content already applies for
+  openai and azure (betterlite-provider depends on betterlite-prompts already).
+
+
+  Server. The per-call Deployment is built at server/chat_setup/provider_call.rs (L98) and
+  routes/completions/streaming.rs (L77). `Runtimes` (provider_call.rs L36) and `StreamRoute` gain
+  `system_messages_first: bool`, and each literal of them fills it from `shared.runtime_overrides.current(...)`
+  (B10322) with config.sections.openai_chat_content.openai_system_messages_first as the startup value. A stored value
+  counts by Python truthiness, as LiteLLM's `if not` check reads it, through betterlite-openai small_chat_hosts'
+  `json_is_truthy`. The Runtimes literals are in server.rs (L221), routes/chat/streaming.rs (L111),
+  routes/completions/bridge.rs (L111), server/chat_setup/provider_call/embedding.rs (L61), routes/embeddings/vertex.rs
+  (L54) and the embeddings tests; the StreamRoute literals in routes/chat/streaming.rs (L160),
+  routes/completions/streaming.rs (L230), routes/completions/bridge.rs (L153) and routes/completions/streaming/tests.rs.
+
+
+  Tests. betterlite-provider tests named `system_messages_first_`: with the flag an openai and an azure chat body
+  lead with the system and developer messages in their original order, without it the body keeps the request order,
+  and a non-openai provider never reorders. betterlite-server tests named `db_override_openai_system_messages_first`:
+  the config value reorders the next chat completion, a stored true does so without a restart, and a stored false
+  over a config true stops it.
+scope:
+  paths:
+    - crates/betterlite-provider/src/prepared/deployment.rs
+    - crates/betterlite-provider/src/prepared/body.rs
+    - crates/betterlite-provider/src/prepared/tests.rs
+    - crates/betterlite-provider/src/prepared/tests/**
+    - crates/betterlite-provider/src/azure_dispatch.rs
+    - crates/betterlite-provider/src/azure_dispatch/call.rs
+    - crates/betterlite-provider/src/azure_dispatch/compose.rs
+    - crates/betterlite-provider/src/azure_dispatch/wire.rs
+    - crates/betterlite-provider/src/openai_dispatch.rs
+    - crates/betterlite-provider/src/openai_dispatch/**
+    - crates/betterlite-provider/src/aiohttp_openai_dispatch/tests.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/tests/gateway/support.rs
+    - crates/betterlite-provider/src/azure_dispatch/tests/http_dispatch.rs
+    - crates/betterlite-provider/src/compatible_providers_m_z/tests.rs
+    - crates/betterlite-provider/src/compatible_providers/tests/bindings.rs
+    - crates/betterlite-provider/src/embedding_rerank_providers/tests.rs
+    - crates/betterlite-provider/src/foundry_dispatch/tests/support.rs
+    - crates/betterlite-provider/src/hosted_platform_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/hosted_platform_dispatch/perplexity/tests.rs
+    - crates/betterlite-provider/src/openai_dispatch/recovery/tests.rs
+    - crates/betterlite-provider/src/openai_dispatch/tests/drop_params.rs
+    - crates/betterlite-provider/src/openai_dispatch/tests/http_dispatch.rs
+    - crates/betterlite-provider/src/operation/tests.rs
+    - crates/betterlite-provider/src/provider/subscription/tests.rs
+    - crates/betterlite-provider/src/provider/tests/openai.rs
+    - crates/betterlite-provider/src/provider/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/embedding_gateway/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/tests/regional_calls.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/nlp_cloud_gateway/tests.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/native/tests.rs
+    - crates/betterlite-provider/src/studio_dispatch/tests.rs
+    - crates/betterlite-provider/src/transform_retry/tests.rs
+    - crates/betterlite-provider/src/vertex_dispatch/tests.rs
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/server/chat_setup/provider_call.rs
+    - crates/betterlite-server/src/server/chat_setup/provider_call/**
+    - crates/betterlite-server/src/server/chat_setup/tests.rs
+    - crates/betterlite-server/src/server/chat_setup/tests/**
+    - crates/betterlite-server/src/routes/chat/streaming.rs
+    - crates/betterlite-server/src/routes/chat/tests.rs
+    - crates/betterlite-server/src/routes/chat/tests/**
+    - crates/betterlite-server/src/routes/completions/bridge.rs
+    - crates/betterlite-server/src/routes/completions/streaming.rs
+    - crates/betterlite-server/src/routes/completions/streaming/**
+    - crates/betterlite-server/src/routes/completions/tests.rs
+    - crates/betterlite-server/src/routes/completions/tests/**
+    - crates/betterlite-server/src/routes/embeddings/vertex.rs
+    - crates/betterlite-server/src/routes/embeddings/tests.rs
+    - crates/betterlite-server/src/routes/embeddings/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/chat/gpt_transformation.py#L465-L475
+    why: The openai reorder, a truthiness check on the module attribute per call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/chat/gpt_transformation.py#L275-L283
+    why: The azure reorder behind the same flag.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L1890
+    why: Only openai and azure reorder.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8058-L8062
+    why: A stored litellm_settings row sets the attribute without a restart.
+dod:
+  - text: With openai_system_messages_first true, openai and azure chat bodies lead with the system and developer messages; other providers and a false flag keep the request order.
+    proof: [system-first-bodies]
+  - text: The config value reaches the next chat completion, and a stored value replaces it per call without a restart.
+    proof: [system-first-override]
+  - text: The provider dispatch and chat, completions and embeddings route tests the change touches still pass.
+    proof: [system-first-regression]
+checks:
+  optional: []
+  commands:
+    - id: system-first-bodies
+      why: the openai or azure body ignores the flag, or a provider outside the list reorders
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/::system_messages_first_/)'
+    - id: system-first-override
+      why: the config flag never reaches a request, or a stored value needs a restart
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_openai_system_messages_first/)'
+    - id: system-first-regression
+      why: the new Deployment field or the Runtimes and StreamRoute field changed an unrelated call
+      run: grep -q 'openai_system_messages_first' crates/betterlite-provider/src/prepared/deployment.rs && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^azure_dispatch::/) | test(/^openai_dispatch::/) | test(/^prepared::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routes::chat::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Providers outside OPENAI_SYSTEM_MESSAGES_FIRST_PROVIDERS that build a ChatContent with the flag false (compatible_providers_m_z, databricks, regional and self-hosted gateways): LiteLLM never reorders for them either."
+pitfalls:
+  - "LiteLLM checks truthiness, so a stored string \"false\" turns the reorder on; parsing the stored value as a strict bool would differ."
+  - "The reorder keeps the relative order of the system and developer messages and of the rest; a sort by role would not."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

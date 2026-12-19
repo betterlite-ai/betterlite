@@ -12,6 +12,7 @@ use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 
@@ -40,7 +41,7 @@ enum Step {
 #[derive(Debug, Deserialize)]
 pub(super) struct SplitStep {
     #[serde(default)]
-    pub(super) mode: Mode,
+    pub(super) mode: EntryPoint,
     pub(super) splitters: usize,
     pub(super) rounds: usize,
     #[serde(default)]
@@ -51,14 +52,6 @@ pub(super) struct SplitStep {
     pub(super) messages_attr: Option<Vec<Json>>,
     #[serde(default)]
     pub(super) failure: Option<FailureInput>,
-}
-
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Mode {
-    #[default]
-    Sync,
-    Async,
 }
 
 #[derive(Debug, Deserialize)]

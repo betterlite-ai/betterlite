@@ -1,0 +1,2 @@
+chart
+model_group=first&model_group=last&start_date=2024-01-01

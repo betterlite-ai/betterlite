@@ -19,8 +19,8 @@ use crate::bedrock_http_stream::{
 use crate::bedrock_settings::ResponseBody;
 use crate::converse_response::request::RawReply;
 use crate::converse_response::transform::TransformError;
-use crate::image_call::plan::LogContext;
 use crate::invoke_events::fake::FakeStream;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(crate) const TIMEOUT_MESSAGE: &str = "Timeout error occurred.";
 

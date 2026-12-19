@@ -1,0 +1,33 @@
+kind: helper
+name: v2-unbound-400
+call:
+  b791:
+    calls:
+      - endpoint: v2
+        caller: {user_id: null, user_role: null}
+        query: null
+        database: true
+        users: []
+        keys: []
+        teams: []
+        admin_rows: null
+        listed_teams: []
+        listed_failure: null
+        master_key_hash: null
+        disable_master_key_return: false
+      - endpoint: v2
+        caller: {user_id: null, user_role: null}
+        query: "user_id=bob"
+        database: true
+        users:
+          - {user_id: bob, user_email: bob@example.com}
+        keys: []
+        teams: []
+        admin_rows: null
+        listed_teams: []
+        listed_failure: null
+        master_key_hash: null
+        disable_master_key_return: false
+env: {}
+compare:
+  ignore: []

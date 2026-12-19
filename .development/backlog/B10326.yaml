@@ -1,0 +1,13 @@
+id: B10326
+milestone: M8 platform
+title: openai and azure chat put system messages first when openai_system_messages_first is set, read per call
+status: todo
+depends_on: [B10322, B10289]
+file: tasks/B10326-openai-system-messages-first.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

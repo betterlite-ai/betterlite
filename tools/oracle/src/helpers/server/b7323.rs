@@ -1,4 +1,4 @@
-use betterlite_server::custom_url::{get_custom_url, join_paths};
+use betterlite_server_base::custom_url::{get_custom_url, join_paths};
 use serde::Deserialize;
 use serde_json::Value;
 

@@ -1,0 +1,22 @@
+kind: helper
+name: ui-settings-config-wins-over-successfully-written-db-flag
+call:
+  b1660:
+    database: true
+    row_present: true
+    stored:
+      enable_chat_ui: false
+    yaml:
+      enable_chat_ui: false
+    store_model_in_db: true
+    ptu_env: null
+    steps:
+      - action: patch
+        body:
+          enable_chat_ui: true
+        role: proxy_admin
+      - action: get
+        body: {}
+        role: proxy_admin
+env: {}
+compare: {ignore: []}

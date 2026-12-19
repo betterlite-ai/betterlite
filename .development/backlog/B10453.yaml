@@ -1,0 +1,13 @@
+id: B10453
+milestone: M8 platform
+title: The success helper's full-reply step records the response cost, the provider headers and the metadata's hidden params through a SuccessCost port
+status: done
+depends_on: []
+file: tasks/B10453-success-log-response-cost.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4213

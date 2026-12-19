@@ -1,0 +1,18 @@
+kind: helper
+name: key_context-seed
+call:
+  key_context:
+    checks:
+      - scenario: corpus-seed
+        function: assemble
+        user: {user_id: user-1, user_role: internal_user}
+        token: {user_email: seed@example.com}
+      - scenario: corpus-end-user
+        function: end_user
+        token: {end_user_id: eu-1}
+        end_user_error: other
+      - scenario: corpus-model
+        function: model
+        body: {fallbacks: [fb-a, {model: fb-b}]}
+env: {}
+compare: {ignore: []}

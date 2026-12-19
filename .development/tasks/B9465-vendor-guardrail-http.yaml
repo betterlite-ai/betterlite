@@ -6,7 +6,9 @@ description: >-
   HTTP cases that show each configured guardrail really runs on a chat request: B3780 and B3781 build Noma, B3782
   Noma v2, B3783 Onyx, B3784 Ovalix, B3785 Pangea, B3791 and B3792 Prompt Security, B3793 and B3794 Repello, B3801 to
   B3803 the custom code guardrail and B3809 the judge; B8521 registers the wire names, B8666 runs a held guardrail
-  through its class, B8613 installs the callbacks, B8399 runs the proxy hooks, B3683 starts the config guardrails, B004
+  through its class (over B10300's vendor hook seam: B3792 routes Prompt Security there, B10307 builds Noma, Pangea and
+  Repello, B10305 Noma v2, Onyx and Ovalix, and B10304 the judge, whose router completion B8790 sets at start; the
+  custom code variant comes from B10330 and B10331), B8613 installs the callbacks, B8399 runs the proxy hooks, B3683 starts the config guardrails, B004
   serves the chat route and B9850 lets a case skip one captured request body. It writes no code and registers no
   route, guardrail kind or class. A case that fails because a class answers differently from
   LiteLLM goes back to that class's task as a finding and is never fixed here.
@@ -212,7 +214,7 @@ oracle_cases:
   - tools/oracle/cases/guardrails/m-z-vendor-http/no-auth.yaml
 deviations: []
 out_of_scope:
-  - "The classes and their initializers: B3780 and B3781 (Noma), B3782 (Noma v2), B3783 (Onyx), B3784 (Ovalix), B3785 (Pangea), B3791 and B3792 (Prompt Security), B3793 and B3794 (Repello), B3801 to B3803 (custom code) and B3809 (judge). Registry arms: B8521. Running a held guardrail: B8666. Installing callbacks: B8613. Proxy hook dispatch: B8399. Config guardrail startup: B3683."
+  - "The classes and their initializers: B3780 and B3781 (Noma), B3782 (Noma v2), B3783 (Onyx), B3784 (Ovalix), B3785 (Pangea), B3791 and B3792 (Prompt Security), B3793 and B3794 (Repello), B3801 to B3803 (custom code) and B3809 (judge). Registry arms: B8521, and B3792 for prompt_security. Running a held guardrail: B8666. Installing callbacks: B8613. Proxy hook dispatch: B8399. Config guardrail startup: B3683."
   - "The `/upstream/{i}/body` selector the Onyx and Noma v2 cases use: B9850. The fields inside those scan bodies (Onyx's proxy_server_request, Noma v2's request_data and litellm_logging_obj) are left to B3783's and B3782's tests."
   - "Prompt Security file and image sanitization (/api/sanitizeFile): B3791's helper cases cover it."
   - "Streamed responses: Noma's buffered stream (B3781) and Repello's stream blocking (B3794) own that code; the streaming cases across guardrails are B8993's."

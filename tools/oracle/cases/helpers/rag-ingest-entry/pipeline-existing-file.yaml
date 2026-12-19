@@ -1,0 +1,12 @@
+kind: helper
+name: pipeline_existing_file
+call:
+  b3460:
+    mode: pipeline
+    provider: bedrock
+    supports_existing_file_id: false
+    ocr_configured: false
+    file_id: file-existing
+    script: {chunks: [first]}
+env: {}
+compare: {ignore: []}

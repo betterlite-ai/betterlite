@@ -1,3 +1,4 @@
+use async_trait::async_trait;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::{ResponseApiUsage, ResponsesApiResponse};
 use indexmap::IndexMap;
@@ -12,8 +13,9 @@ pub enum UsageSource<'usage> {
     Value(&'usage Json),
 }
 
-pub trait UsageEstimate {
-    fn estimate(&self) -> Option<ResponseApiUsage>;
+#[async_trait]
+pub trait UsageEstimate: Send + Sync {
+    async fn estimate(&self) -> Option<ResponseApiUsage>;
 }
 
 #[must_use]
@@ -33,7 +35,7 @@ pub enum BilledTerminal<'response> {
 }
 
 #[must_use]
-pub fn billed_terminal_response<'response, E>(
+pub async fn billed_terminal_response<'response, E>(
     response: &'response ResponsesApiResponse,
     estimate: Option<&E>,
 ) -> BilledTerminal<'response>
@@ -47,12 +49,12 @@ where
         return BilledTerminal::Same(response);
     }
     let mut copied = response.clone();
-    copied.usage = estimator.estimate();
+    copied.usage = estimator.estimate().await;
     BilledTerminal::Estimated(Box::new(copied))
 }
 
 #[must_use]
-pub fn billed_terminal_object<E>(
+pub async fn billed_terminal_object<E>(
     object: &Json,
     estimate: Option<&E>,
 ) -> Option<IndexMap<String, Json>>
@@ -76,7 +78,7 @@ where
     let Some(estimator) = estimate else {
         return Some(constructed);
     };
-    let usage = estimator.estimate();
+    let usage = estimator.estimate().await;
     constructed.insert("usage".to_owned(), usage_json(usage.as_ref()));
     Some(constructed)
 }

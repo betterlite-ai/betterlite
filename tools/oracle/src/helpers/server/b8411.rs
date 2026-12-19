@@ -1,8 +1,8 @@
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::proxy_request_contracts::cost_estimate::CostEstimateRequest;
-use betterlite_server::proxy_request_contracts::key::{KeyRequest, ResetSpendRequest};
+use betterlite_server_management::proxy_request_contracts::cost_estimate::CostEstimateRequest;
+use betterlite_server_management::proxy_request_contracts::key::{KeyRequest, ResetSpendRequest};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

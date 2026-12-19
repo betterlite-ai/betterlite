@@ -6,8 +6,13 @@ description: >-
   `async_post_call_success_hook` and `run_pillar_guardrail` (pillar.py L196-L496). Without them a configured
   `guardrail: pillar` has nothing to run. Build them as `PillarGuard` in betterlite-guardrails, module pillar_runtime
   (crates/betterlite-guardrails/src/pillar_runtime.rs and pillar_runtime/, with error.rs and tests.rs). B8218 builds the
-  initializer arguments (`PillarArgs` in third_party_init_b), B8521 holds the spec variant, and B8666 constructs this
-  value and dispatches the hooks to it, so this task registers nothing and reads no process globals.
+  initializer arguments (`PillarArgs` in third_party_init_b), B8521 holds the spec variant, and B8666 dispatches the hooks
+  over B10300's vendor hook seam. B10300 routes HookKind::Pillar to a NotBuilt stub `pillar::build(ports, args, base)` in
+  crates/betterlite-server-guardrails/src/guardrail_dispatch/pillar.rs; this task replaces that body, building this
+  value with the pooled client and the section's Settings from `Raw::default().convert(&SharedEnvironment(...))` over
+  `ports.environment` (LiteLLM reads the PILLAR_* variables when the guardrail is built), and wraps it in a `VendorHook` in pillar/hook.rs (class_name
+  "PillarGuardrail", pre_call, moderation and post_call_success forwarding to the three hooks), with build failures in
+  B10300's empty `PillarBuildError` (betterlite-guardrails guardrail_registry/classes/pillar_error.rs). It registers nothing else and reads no process globals.
 
 
   Config section pillar_runtime (crates/betterlite-config/src/sections/pillar_runtime.rs and its folder; the skeleton
@@ -54,19 +59,23 @@ description: >-
   fallback block fails with its 503.
 
 
-  The class defines these three hooks and no apply_guardrail, so B8666 reports exactly pre_call, moderation and
-  post_call_success as overridden. Tests in pillar_runtime/tests.rs use the rstest function `pillar_runtime_cases`
+  The class defines these three hooks and no apply_guardrail, so its VendorHook reports exactly pre_call, moderation
+  and post_call.success as overridden; a test in guardrail_dispatch/pillar/tests.rs builds a held pillar guardrail
+  through LiveGuardrail::build with B8666's tests.rs `ports()` and checks those overrides and a blocked pre_call. Tests in pillar_runtime/tests.rs use the rstest function `pillar_runtime_cases`
   and an axum server on 127.0.0.1 as the Pillar endpoint, as the crate's other HTTP tests do: the constructor
   precedence and fallbacks for every field, the missing key error, each hook's gate skip, a flagged block, monitor and
   mask on pre_call, a post_call scan that sends request plus response messages and leaves the response unchanged, an
   empty messages bypass with no call, and fallback allow and block on a 500 and on a refused connection. The client
-  sees this code through the chat route once B8666 dispatches it; B9464 adds those HTTP cases, so this task has none.
+  sees this code through the chat route once B8613 installs the callbacks; B9464 adds those HTTP cases, so this task has none.
 scope:
   paths:
     - crates/betterlite-guardrails/src/pillar_runtime.rs
     - crates/betterlite-guardrails/src/pillar_runtime/**
     - crates/betterlite-config/src/sections/pillar_runtime.rs
     - crates/betterlite-config/src/sections/pillar_runtime/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/pillar.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/pillar/**
+    - crates/betterlite-guardrails/src/guardrail_registry/classes/pillar_error.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/pillar/pillar.py#L180-L306
@@ -92,6 +101,8 @@ dod:
     proof: [runtime-tests]
   - text: run skips a request without messages and sends API failures to the allow or block fallback while a detection block passes through.
     proof: [runtime-tests]
+  - text: A held pillar guardrail builds through LiveGuardrail::build over B10300's seam and reports exactly pre_call, moderation and post_call.success.
+    proof: [dispatch-tests]
 checks:
   optional: [mutants]
   commands:
@@ -101,12 +112,15 @@ checks:
     - id: runtime-tests
       why: the Pillar class is missing, resolves a setting differently or runs a hook LiteLLM would skip
       run: cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^pillar_runtime::/)'
+    - id: dispatch-tests
+      why: a held pillar guardrail still answers NotBuilt or reports the wrong hooks
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::pillar::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
   - "Payload, headers, the protect call, response processing, evidence headers, the boolean resolver and the API error fallback (pillar.py L48-L168 and L502-L838): B3790."
   - "get_config_model returns the form model: B6562's form tables. get_supported_event_hooks: B8521's supported hook list."
-  - "The initializer and its _get_config_value helper: B8218. The spec variant: B8521. Building this value, the pooled client and the hook dispatch: B8666."
+  - "The initializer and its _get_config_value helper: B8218. The spec variant: B8521. The hook dispatch: B8666, over B10300's seam and its pillar stub. Building this value in that stub: this task."
   - "add_guardrail_to_applied_guardrails_header: B3680 (MetadataGuardrailRecorder). should_run_guardrail: B3665."
   - "The PillarGuardrailMissingSecrets and PillarGuardrailAPIError classes are only Python exception names; the first becomes this module's error variant and the second has no raiser at the pin."
   - "The booted-proxy cases: B9464."

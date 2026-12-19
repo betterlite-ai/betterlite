@@ -1,0 +1,47 @@
+task: B1621
+deviations:
+  - what: >-
+      A Graph @odata.nextLink outside the configured Graph origin is rejected before the Bearer header is built for
+      the follow-up request, and group retrieval logs the failure and returns an empty list. LiteLLM follows the next
+      link to any URL and forwards the Authorization header with it.
+    why: >-
+      B009 requires origin validation for provider-returned follow-up URLs, and Microsoft Graph is the only party a
+      working setup needs to receive the access token.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L4484-L4516
+  - what: >-
+      A Graph request carries no Authorization header when the access token is absent. LiteLLM formats the header
+      unconditionally, so a missing token is sent as the literal text "Bearer None".
+    why: >-
+      The compatibility rules make an absent value absent instead of a stringified Python None, and no working setup
+      reads the literal "Bearer None" as a credential.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L4481
+  - what: >-
+      An os.environ/ reference under litellm_settings.default_team_params that names an unset variable fails the
+      config load with MissingEnvironment naming the variable. LiteLLM's loader replaces the reference with None, so
+      the proxy starts with that key set to null.
+    why: >-
+      The shared config resolution (B002) refuses a reference it cannot resolve, so a typo cannot silently send a null
+      budget or model list; a deployment whose referenced variable is always set creates the same team limits as
+      LiteLLM, since a reference to a declared numeric field is read through the shared parser as that field's type.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5782-L5786
+kept_bugs:
+  - what: >-
+      A Group assignment whose principalId is null or the empty string still makes the assignment list non-empty.
+      The list then filters user membership and drops every group, though the null or empty id can never match a
+      membership id and no team is created for it.
+    why: >-
+      The filter tests the assignment list's length, not its matches, and a working setup can depend on a service
+      principal whose only group assignment is malformed to leave SSO users with no teams.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L4498
+  - what: >-
+      A Graph response is parsed as JSON without looking at its status, so a non-200 page whose body is JSON with a
+      value list supplies group ids. A non-JSON body fails the parse and returns an empty list instead.
+    why: >-
+      LiteLLM calls response.json() first and its membership loop only ever sees parsed pages; an SSO login behind a
+      proxy that answers an error status with a JSON body sees these ids from a working setup.
+    link: >-
+      https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L4512-L4516

@@ -1,0 +1,219 @@
+mod answer;
+mod arm;
+mod input;
+mod live;
+
+mod tests;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_mcp::tools::schemas::McpTool;
+use betterlite_models::controls::json_value::JsonValue;
+use betterlite_openai::api::responses_objects::ResponsesApiResponse;
+use betterlite_openai::api::vector_store_records::records::vector::VectorStoreSearchResponse;
+
+use crate::api::api_boundaries::ApiLimits;
+use crate::api::responses_create::bridge::Created;
+use crate::api::responses_create::error::InterceptionError;
+use crate::api::responses_create::interception::{
+    CreateInterception, DispatchArgs, FileSearchArgs, Interception, InterceptionResult,
+};
+use crate::api::responses_file_search_loop::ports::{
+    FollowUpRequest, ResponsesFollowUp, SearchRequest, VectorStoreSearches,
+};
+use crate::api::responses_file_search_loop::records::ClockSource;
+use crate::api::responses_mcp_discovery::McpToolListing;
+use crate::api::responses_mcp_discovery::records::ResponsesMcpDiscoveryInput;
+use crate::api::responses_mcp_discovery::service::ResponsesMcpDiscovery;
+use crate::api::responses_mcp_dispatch::prepare::config_or_other;
+use crate::api::responses_mcp_dispatch::records::{
+    DispatchSettings, ResponsesMcpAnswer, ResponsesMcpDispatchInput, ResponsesMcpDispatchResult,
+};
+use crate::api::responses_mcp_followup::records::IdSource;
+use crate::api::responses_mcp_selection::ports::{
+    McpServerRegistry, ToolsetCatalog, ToolsetPermissionSource,
+};
+use crate::api::responses_mcp_selection::tools::{
+    McpToolConfig, should_use_mcp_gateway, split_mcp_tools,
+};
+use crate::api::responses_mcp_stream_loop::records::ToolExecutor;
+use crate::api::responses_mcp_stream_round::log::RoundLog;
+use crate::api::responses_mcp_stream_round::provider::InitialProvider;
+use crate::api::responses_routes::interception::FILE_SEARCH_ENTRY;
+
+use self::answer::file_search_answer;
+
+use super::{GatewayCreate, RefetchTools};
+
+// B1078's CreateInterception over B955's dispatch, with every port a caller may replace kept generic
+pub struct DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog>
+{
+    pub create: Create,
+    pub search: Option<(FollowUp, Searches)>,
+    pub discovery: ResponsesMcpDiscovery<Listing, Permissions, Registry>,
+    pub toolsets: Catalog,
+    pub executor: Arc<dyn ToolExecutor>,
+    pub provider: Arc<dyn InitialProvider>,
+    pub round_log: Arc<dyn RoundLog>,
+    pub ids: IdSource,
+    pub clock: ClockSource,
+    pub limits: ApiLimits,
+    pub settings: DispatchSettings,
+    pub proxy_logging: bool,
+    pub key_header_name: Option<String>,
+    pub upstream_header_names: Vec<String>,
+    pub timeout: Duration,
+}
+
+#[async_trait]
+impl<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog> CreateInterception<()>
+    for DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog>
+where
+    Create: GatewayCreate,
+    FollowUp: ResponsesFollowUp,
+    Searches: VectorStoreSearches,
+    Listing: McpToolListing<Auth = UserAPIKeyAuth>,
+    Permissions: ToolsetPermissionSource,
+    Registry: McpServerRegistry,
+    Catalog: ToolsetCatalog,
+{
+    fn mcp_requested(&self, tools: Option<&[JsonValue]>) -> bool {
+        should_use_mcp_gateway(&input::tool_configs(tools))
+    }
+
+    async fn mcp(&self, args: &DispatchArgs<'_>, _context: ()) -> InterceptionResult<()> {
+        let prepared = Box::pin(self.prepare(args)).await?;
+        let follow_up = NoFileSearch;
+        let searches = NoFileSearch;
+        let service = self.service((&follow_up, &searches));
+        let result = service
+            .run(&prepared)
+            .await
+            .map_err(|error| InterceptionError {
+                message: error.to_string(),
+            })?;
+        match result {
+            ResponsesMcpDispatchResult::Direct => Ok(Interception::Continue(())),
+            ResponsesMcpDispatchResult::Handled(handled) => match handled.answer {
+                ResponsesMcpAnswer::Created(created) => {
+                    Ok(Interception::Handled(Box::new(created)))
+                }
+                ResponsesMcpAnswer::Streaming(streaming) => {
+                    let live = self.live(args, *streaming, &prepared)?;
+                    Ok(Interception::Handled(Box::new(Created::Live(Box::new(
+                        live,
+                    )))))
+                }
+            },
+            ResponsesMcpDispatchResult::FileSearch(found) => {
+                Ok(Interception::Handled(Box::new(file_search_answer(*found))))
+            }
+        }
+    }
+
+    async fn file_search(&self, args: &FileSearchArgs<'_>, _context: ()) -> InterceptionResult<()> {
+        let Some((follow_up, searches)) = &self.search else {
+            return Err(InterceptionError {
+                message: String::from(FILE_SEARCH_ENTRY),
+            });
+        };
+        let prepared = self.search_input(args).await?;
+        let service = self.service((follow_up, searches));
+        match service
+            .run(&prepared)
+            .await
+            .map_err(|error| InterceptionError {
+                message: error.to_string(),
+            })? {
+            ResponsesMcpDispatchResult::FileSearch(found) => {
+                Ok(Interception::Handled(Box::new(file_search_answer(*found))))
+            }
+            ResponsesMcpDispatchResult::Direct | ResponsesMcpDispatchResult::Handled(_) => {
+                Err(InterceptionError {
+                    message: String::from("the emulated file search dispatch did not run its loop"),
+                })
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog> RefetchTools
+    for DispatchInterception<Create, FollowUp, Searches, Listing, Permissions, Registry, Catalog>
+where
+    Create: GatewayCreate,
+    FollowUp: ResponsesFollowUp,
+    Searches: VectorStoreSearches,
+    Listing: McpToolListing<Auth = UserAPIKeyAuth>,
+    Permissions: ToolsetPermissionSource,
+    Registry: McpServerRegistry,
+    Catalog: ToolsetCatalog,
+{
+    type Error = InterceptionError;
+
+    // the second listing repeats the first one with the auth L209 read (main.py:404-L421)
+    async fn refetch(
+        &self,
+        dispatch: &ResponsesMcpDispatchInput,
+    ) -> Result<Vec<McpTool>, InterceptionError> {
+        let configs: Vec<McpToolConfig> = dispatch
+            .tools
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(config_or_other)
+            .collect();
+        let served: BTreeSet<String> = dispatch.served_names.iter().cloned().collect();
+        let split = split_mcp_tools(&configs, &served);
+        let auth = input::discovery_auth(&dispatch.kwargs)?;
+        let request = input::discovery_request(&dispatch.kwargs, auth, &dispatch.request.model)?;
+        let discovered = self
+            .discovery
+            .discover(&ResponsesMcpDiscoveryInput {
+                request,
+                tools: configs,
+                gateway_tools: split.gateway_tools,
+                permission_context: None,
+            })
+            .await
+            .map_err(|error| InterceptionError {
+                message: error.to_string(),
+            })?;
+        Ok(discovered.tools)
+    }
+}
+
+// the pair a caller without an emulated loop names; the mcp arm passes has_file_search_tool false, so neither runs
+pub struct NoFileSearch;
+
+#[async_trait]
+impl ResponsesFollowUp for NoFileSearch {
+    type Error = InterceptionError;
+
+    async fn call(
+        &self,
+        _request: FollowUpRequest<'_>,
+    ) -> Result<ResponsesApiResponse, InterceptionError> {
+        Err(InterceptionError {
+            message: String::from(FILE_SEARCH_ENTRY),
+        })
+    }
+}
+
+#[async_trait]
+impl VectorStoreSearches for NoFileSearch {
+    type Error = InterceptionError;
+
+    async fn asearch(
+        &self,
+        _request: SearchRequest<'_>,
+    ) -> Result<VectorStoreSearchResponse, InterceptionError> {
+        Err(InterceptionError {
+            message: String::from(FILE_SEARCH_ENTRY),
+        })
+    }
+}

@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use betterlite_config::vertex::VertexDispatchSettings;
+use indexmap::IndexMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -22,11 +24,12 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 use tracing::subscriber::set_default;
 use uuid::Uuid;
 
-use super::ChatExecutor;
+use super::{ChatError, ChatExecutor};
+use crate::chat::deployment::request_params::merged_request;
 use crate::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use crate::chat::response::{ChatResponse, ChatUsage};
 use crate::chat::{ChatRequest, MockSettings};
@@ -65,6 +68,7 @@ fn echo_mock(
         usage: ChatUsage::default(),
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     })
 }
 
@@ -93,11 +97,23 @@ fn resolved_deployments(entries: &str) -> Vec<ChatDeployment> {
         api_bases: Vec::new(),
         api_keys: Vec::new(),
         organization: Some("org-7".to_owned()),
+        global_drop_params: false,
     };
     config
         .model_list
         .iter()
-        .map(|deployment| ChatDeployment::resolve(deployment, &defaults).unwrap())
+        .enumerate()
+        .map(|(index, deployment)| {
+            let mut resolved = ChatDeployment::resolve(deployment, &defaults).unwrap();
+            resolved.request_params = config
+                .sections
+                .deployment_request_params
+                .deployments
+                .get(index)
+                .cloned()
+                .unwrap_or_default();
+            resolved
+        })
         .collect()
 }
 
@@ -116,6 +132,8 @@ fn executor(
     });
     let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
     ChatExecutor {
+        vertex_dispatch_settings: VertexDispatchSettings::default(),
+        vertex_chat: None,
         client: ProxiedClient::outbound(&policy).unwrap(),
         deployments,
         catalog: CatalogCapabilities {
@@ -127,6 +145,7 @@ fn executor(
         next_id: fixed_id,
         mock: MockSettings {
             responses,
+            mock_timeouts: BTreeSet::new(),
             usage: UsageDefaults::default(),
             permission,
         },
@@ -199,6 +218,101 @@ async fn sends_the_mapped_body_and_answers_with_the_requested_model() {
         client_body,
         serde_json::from_str::<Value>(client_expected).unwrap()
     );
+}
+
+#[rstest]
+#[case::the_deployments_effort_fills_an_absent_one(Some("low"), None, Some("low"))]
+#[case::the_requests_effort_wins(Some("high"), Some("low"), Some("low"))]
+#[case::a_deployment_without_an_effort_sends_none(None, None, None)]
+#[tokio::test]
+async fn a_deployment_effort_reaches_the_upstream_body(
+    #[case] declared: Option<&str>,
+    #[case] requested: Option<&str>,
+    #[case] expected: Option<&str>,
+) {
+    let (listener, base) = listen().await;
+    let effort_param =
+        declared.map_or_else(String::new, |value| format!(", reasoning_effort: {value}"));
+    let entries = format!(
+        "[{{model_name: g, litellm_params: {{model: openai/up, api_base: '{base}', api_key: k{effort_param}}}}}]"
+    );
+    let chat = executor(&entries, 1, None, MockPermission::default());
+    let body = requested.map_or_else(
+        || String::from(r#"{"model":"g","messages":[]}"#),
+        |value| format!(r#"{{"model":"g","messages":[],"reasoning_effort":"{value}"}}"#),
+    );
+    let request = ChatRequest::parse(body.as_bytes()).unwrap();
+    let (sent, answered) = tokio::join!(
+        provider(listener, 200, ANSWER, Duration::ZERO),
+        chat.send(chat.deployments.first().unwrap(), &request)
+    );
+    drop(answered.unwrap());
+    let upstream: Value = serde_json::from_str(sent.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let observed = upstream.get("reasoning_effort").and_then(Value::as_str);
+    assert_eq!(observed, expected);
+}
+
+async fn sent_with_deployment_params(params: &str, body: &str) -> Value {
+    let (listener, base) = listen().await;
+    let entries = format!(
+        "[{{model_name: g, litellm_params: {{model: openai/up, api_base: '{base}', api_key: k{params}}}}}]"
+    );
+    let chat = executor(&entries, 1, None, MockPermission::default());
+    let request = ChatRequest::parse(body.as_bytes()).unwrap();
+    let (sent, answered) = tokio::join!(
+        provider(listener, 200, ANSWER, Duration::ZERO),
+        chat.send(chat.deployments.first().unwrap(), &request)
+    );
+    drop(answered.unwrap());
+    serde_json::from_str(sent.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn a_deployments_temperature_and_max_tokens_reach_the_upstream_body() {
+    let upstream = sent_with_deployment_params(
+        ", temperature: 0.2, max_tokens: 50",
+        r#"{"model":"g","messages":[]}"#,
+    )
+    .await;
+    let expected = r#"{"model":"up","temperature":0.2,"max_tokens":50,"messages":[]}"#;
+    assert_eq!(upstream, serde_json::from_str::<Value>(expected).unwrap());
+}
+
+#[tokio::test]
+async fn the_requests_temperature_wins_and_the_deployments_max_tokens_still_applies() {
+    let upstream = sent_with_deployment_params(
+        ", temperature: 0.2, max_tokens: 50",
+        r#"{"model":"g","messages":[],"temperature":0.9}"#,
+    )
+    .await;
+    let expected = r#"{"model":"up","temperature":0.9,"max_tokens":50,"messages":[]}"#;
+    assert_eq!(upstream, serde_json::from_str::<Value>(expected).unwrap());
+}
+
+fn merged_with_thinking(effort: Option<&str>) -> ChatRequest {
+    let entries = "[{model_name: g, litellm_params: {model: openai/up, api_base: 'http://127.0.0.1:1', api_key: k, thinking: {type: enabled, budget_tokens: 1024}}}]";
+    let deployments = resolved_deployments(entries);
+    let body = effort.map_or_else(
+        || String::from(r#"{"model":"g","messages":[]}"#),
+        |value| format!(r#"{{"model":"g","messages":[],"reasoning_effort":"{value}"}}"#),
+    );
+    let request = ChatRequest::parse(body.as_bytes()).unwrap();
+    merged_request(&deployments[0], &request)
+}
+
+#[test]
+fn a_request_effort_drops_the_deployments_thinking() {
+    let merged = merged_with_thinking(Some("high"));
+    assert_eq!(merged.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(merged.passthrough.get("thinking"), None);
+}
+
+#[test]
+fn without_a_request_effort_the_deployments_thinking_is_merged() {
+    let merged = merged_with_thinking(None);
+    let expected =
+        serde_json::from_str::<Value>(r#"{"type":"enabled","budget_tokens":1024}"#).unwrap();
+    assert_eq!(merged.passthrough.get("thinking"), Some(&expected));
 }
 
 #[rstest]
@@ -281,9 +395,16 @@ async fn refuses_calls_it_cannot_make(
 )]
 #[case::buffered(r#"{"messages":[]}"#, None)]
 fn stream_options_preserve_caller(#[case] input: &str, #[case] usage: Option<bool>) {
-    let chat = executor("[]", 1, None, MockPermission::default());
+    let chat = executor(
+        "[{model_name: g, litellm_params: {model: openai/up, api_key: k}}]",
+        1,
+        None,
+        MockPermission::default(),
+    );
     let request = ChatRequest::parse(input.as_bytes()).unwrap();
-    let body = chat.body(&request, "up").unwrap();
+    let body = chat
+        .body(chat.deployments.first().unwrap(), &request, "up")
+        .unwrap();
     assert_eq!(
         body.get("stream"),
         request.stream.then_some(&Value::Bool(true))
@@ -521,6 +642,77 @@ async fn mock_calls_behavior_tests_behavior(
             assert!(!sent.contains("mock_tool_calls"), "{sent}");
         }
     }
+}
+
+// LiteLLM sleeps the deployment timeout and answers its timeout when litellm_params.mock_timeout is exactly True
+#[tokio::test(start_paused = true)]
+async fn a_mock_timeout_deployment_waits_its_timeout_and_sends_nothing_upstream() {
+    let (listener, base) = listen().await;
+    let entries = format!(
+        "[{{model_name: g, litellm_params: {{model: openai/up, api_base: '{base}', api_key: k, timeout: 30}}}}]"
+    );
+    let mut chat = executor(&entries, 1, None, MockPermission::default());
+    let deployment = chat.deployments.first().unwrap();
+    let wait = deployment.timeout;
+    let model_id = deployment.model_id.clone();
+    chat.mock.mock_timeouts.insert(model_id);
+    let request = ChatRequest::parse(br#"{"model":"g","messages":[]}"#).unwrap();
+    let started = Instant::now();
+    let error = chat
+        .send(&chat.deployments[0], &request)
+        .await
+        .err()
+        .expect("the mock timeout fails the call");
+    assert_eq!(started.elapsed(), wait);
+    assert!(matches!(error, ChatError::Timeout));
+    let failure = error.failure(&chat.redactor);
+    assert_eq!(failure.status, 408);
+    assert_eq!(failure.error_type, "invalid_request_error");
+    let connected = timeout(Duration::from_millis(200), listener.accept()).await;
+    connected.unwrap_err();
+}
+
+// LiteLLM checks mock_timeout before mock_completion, so a deployment carrying both answers the timeout
+#[tokio::test(start_paused = true)]
+async fn a_mock_timeout_deployment_answers_the_timeout_before_its_mock_response() {
+    let (_listener, base) = listen().await;
+    let entries = format!(
+        "[{{model_name: g, litellm_params: {{model: openai/up, api_base: '{base}', api_key: k, timeout: 30}}}}]"
+    );
+    let mut chat = executor(
+        &entries,
+        1,
+        Some(MockResponse::Text(String::from("hello"))),
+        MockPermission::default(),
+    );
+    let deployment = chat.deployments.first().unwrap();
+    chat.mock.mock_timeouts.insert(deployment.model_id.clone());
+    let request = ChatRequest::parse(br#"{"model":"g","messages":[]}"#).unwrap();
+    let error = chat
+        .send(&chat.deployments[0], &request)
+        .await
+        .err()
+        .expect("the timeout answers over the mock response");
+    assert!(matches!(error, ChatError::Timeout));
+}
+
+// the flag names one deployment's model id, so its neighbour in the same model group still calls the provider
+#[tokio::test]
+async fn a_deployment_without_the_mock_timeout_flag_still_reaches_the_provider() {
+    let (listener, base) = listen().await;
+    let entries = format!(
+        "[{{model_name: timed, litellm_params: {{model: openai/up, api_base: '{base}', api_key: k, timeout: 0.05}}}}, {{model_name: plain, litellm_params: {{model: openai/up, api_base: '{base}', api_key: k, timeout: 0.05}}}}]"
+    );
+    let mut chat = executor(&entries, 1, None, MockPermission::default());
+    let timed_id = chat.deployments[0].model_id.clone();
+    chat.mock.mock_timeouts.insert(timed_id);
+    let request = ChatRequest::parse(br#"{"model":"plain","messages":[]}"#).unwrap();
+    let (sent, answered) = tokio::join!(
+        provider(listener, 200, UPSTREAM_ANSWER, Duration::ZERO),
+        chat.send(&chat.deployments[1], &request)
+    );
+    drop(answered.expect("an unflagged deployment reaches the provider"));
+    assert!(sent.contains(r#""model":"up""#), "{sent}");
 }
 
 #[tokio::test]

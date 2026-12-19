@@ -1,0 +1,55 @@
+name: anthropic-messages-gateway-and-auth-rejections
+config: |
+  general_settings:
+    master_key: sk-route-test
+env: {}
+upstream: []
+steps:
+  # no key at all on the ordinary route
+  - request:
+      method: POST
+      path: /v1/messages
+      headers: {content-type: application/json, anthropic-version: "2023-06-01"}
+      body:
+        model: messages-test
+        max_tokens: 16
+        messages:
+          - role: user
+            content: hello
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own missing-key message}]
+  # a key no database can resolve: both proxies answer the no-db failure, with their own text
+  - request:
+      method: POST
+      path: /v1/messages
+      headers: {content-type: application/json, x-api-key: sk-wrong, anthropic-version: "2023-06-01"}
+      body:
+        model: messages-test
+        max_tokens: 16
+        messages:
+          - role: user
+            content: hello
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own invalid-key message}]
+  # the alias exists, but the gateway setting is omitted
+  - request:
+      method: POST
+      path: /claude_code_gateway/v1/messages
+      headers: {content-type: application/json, authorization: Bearer sk-route-test, anthropic-version: "2023-06-01"}
+      body:
+        model: messages-test
+        max_tokens: 16
+        messages:
+          - role: user
+            content: hello
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

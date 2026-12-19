@@ -1,0 +1,18 @@
+task: B957
+deviations:
+  - what: Drain the initial stream even when tool processing or the follow-up call fails.
+    why: A continuation failure must not lose the initial completion's spend log.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/chat_completions_handler.py#L358-L366
+  - what: Bound collected chunks, event sizes, response sizes, follow-up messages and continuation waits with the supplied API limits and timeout.
+    why: Unbounded collection and waits can exhaust a gateway's resources.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/chat_completions_handler.py#L343-L345
+  - what: Treat skip_mcp_handler as trusted for every follow-up and remove a conflicting passthrough value.
+    why: Provider parameters must not reactivate the MCP handler recursively.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/chat_completions_handler.py#L466-L470
+  - what: Follow-up chunk diagnostics omit the raw chunk payload.
+    why: Provider content and tool arguments may carry credentials and must not enter debug logs. Diagnostic levels and lifecycle ordering are retained.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/chat_completions_handler.py#L394
+kept_bugs:
+  - what: Repeat the last initial chunk when the source ends without a finish reason.
+    why: Existing chat stream consumers can observe this fallback terminal delivery.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/chat_completions_handler.py#L370-L382

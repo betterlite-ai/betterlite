@@ -1,0 +1,141 @@
+use super::gateway::{rejected, unavailable};
+use super::runtime::BedrockRuntime;
+use super::{BedrockChat, Call, Completion, compose, runtime_route, selection};
+use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
+use crate::bedrock_dispatch_contract::{BedrockAwsSettings, BedrockPlanRequest};
+use crate::operation::{ChatOperation, OperationError};
+use crate::prepared::body::{chat_request_fields, convert, parameter_policy};
+use crate::prepared::deployment::Deployment;
+use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
+use betterlite_bedrock::model_routes::{BedrockRoute, ParamMap, ParamValue};
+use betterlite_models::params::ParameterError;
+use betterlite_openai::openai_base_config::CatalogCapabilities;
+use indexmap::IndexSet;
+use std::collections::BTreeMap;
+
+// The chat request as the provider sees it: fields, merged headers, prompts and the plan the route dispatch reads.
+#[rustfmt::skip]
+pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream: bool, provider: BedrockChat, ) -> Result<Call, OperationError> {
+    let fields = chat_request_fields(&chat.request)?.params;
+    let (policy, _global) = parameter_policy(&fields, deployment)?;
+    let mut optional: ParamMap = convert(fields)?;
+    let plan = BedrockPlanRequest {
+        model: deployment.model.clone(),
+        api_base: Some(deployment.api_base.clone()).filter(|value| !value.is_empty()),
+        request_params: optional.clone(),
+        additional_drop_params: policy.additional_drop_params,
+        model_id: optional.get("model_id").map(convert).transpose()?.flatten(),
+        aws_region_name: None,
+        aws_bedrock_runtime_endpoint: None,
+        settings: BedrockAwsSettings::default(),
+        price_map: ParamMap::new(),
+        converse_models: IndexSet::new(),
+        request_metadata_owned: false,
+    };
+    let headers = merged_headers(&mut optional, &plan.model)?;
+    let prompts = optional
+        .shift_remove("custom_prompt_dict")
+        .map(convert)
+        .transpose()?
+        .flatten()
+        .unwrap_or_default();
+    filter(&mut optional, &plan, provider, stream);
+    Ok(Call {
+        plan,
+        headers,
+        prompts,
+        api_key: deployment.api_key.clone(),
+        optional,
+        metadata: ParamMap::new(),
+        stream,
+        provider,
+    })
+}
+
+fn filter(optional: &mut ParamMap, plan: &BedrockPlanRequest, provider: BedrockChat, stream: bool) {
+    // Direct Mantle treats both stream values as droppable options, independently of the transport.
+    let direct_mantle = provider == BedrockChat::Mantle;
+    if direct_mantle {
+        optional.insert("stream".to_owned(), ParamValue::Bool(stream));
+    }
+    optional.retain(|name, value| {
+        !matches!(value, ParamValue::Null)
+            && !matches!(
+                name.as_str(),
+                "allowed_openai_params"
+                    | "additional_drop_params"
+                    | "drop_params"
+                    | "aws_bedrock_client"
+            )
+            && !AUTHENTICATION_PARAMS.contains(&name.as_str())
+            && !plan.additional_drop_params.contains(name)
+    });
+    if stream && !direct_mantle {
+        optional.insert("stream".to_owned(), ParamValue::Bool(true));
+    }
+}
+
+#[rustfmt::skip]
+pub(super) fn configure( shared: &AnthropicRuntime, runtime: &BedrockRuntime, index: usize, input: &mut Call, ) -> Result<(), OperationError> {
+    input.plan.request_metadata_owned = runtime.policy.is_some();
+    let endpoints = &runtime.endpoints;
+    input.plan.settings = BedrockAwsSettings {
+        aws_region_name: endpoints.aws_region_name.clone(),
+        aws_region: endpoints.aws_region.clone(),
+        session_region: endpoints.session_region.clone(),
+        aws_bedrock_runtime_endpoint: endpoints.aws_bedrock_runtime_endpoint.clone(),
+    };
+    let deployments = &runtime.settings.deployments;
+    let deployment = deployments.get(index).ok_or_else(unavailable)?;
+    let region = &mut input.plan.aws_region_name;
+    region.clone_from(&deployment.region_name);
+    if input.prompts.is_empty() {
+        input.prompts = convert(runtime.invoke.resolve(index).custom_prompt_dict)?;
+    }
+    selection::catalog_entries(shared, &mut input.plan)
+}
+
+#[rustfmt::skip]
+fn merged_headers( optional: &mut ParamMap, model: &str, ) -> Result<BTreeMap<String, String>, OperationError> {
+    if !matches!(
+        optional.get("aws_bedrock_runtime_endpoint"),
+        None | Some(ParamValue::Null)
+    ) {
+        return Err(OperationError::Parameters {
+            source: ParameterError::Unsupported {
+                model: model.to_owned(),
+                names: vec!["aws_bedrock_runtime_endpoint".to_owned()],
+            },
+        });
+    }
+    let mut headers = BTreeMap::new();
+    for key in ["headers", "extra_headers"] {
+        if let Some(value) = optional.shift_remove(key) {
+            let supplied: Option<BTreeMap<String, String>> = convert(value)?;
+            headers.extend(supplied.unwrap_or_default());
+        }
+    }
+    Ok(headers)
+}
+
+// get_llm_provider's second pass: a converse_like model is re-routed on its stripped name alone.
+#[rustfmt::skip]
+pub(super) fn resolve( input: Call, runtime: &BedrockRuntime, catalog: &CatalogCapabilities, ) -> Result<Completion, OperationError> {
+    let mut plan = input.plan.clone();
+    let mut completion = compose(input, &runtime.globals, catalog).map_err(rejected)?;
+    if completion.route == BedrockRoute::ConverseLike {
+        plan.model.clone_from(&completion.model);
+        // get_llm_provider runs again on the stripped model alone: the request's parameters and drops do not reach it.
+        plan.request_params = ParamMap::new();
+        plan.additional_drop_params.clear();
+        let (route, target) = runtime_route(&plan).map_err(rejected)?;
+        completion.tag = selection::select(&plan.model, route, catalog).map_err(rejected)?;
+        completion.target = Some(target);
+    }
+    for key in ["metadata", "litellm_metadata", "aws_bedrock_project_id"] {
+        if let Some(value) = completion.optional.shift_remove(key) {
+            completion.metadata.insert(key.to_owned(), value);
+        }
+    }
+    Ok(completion)
+}

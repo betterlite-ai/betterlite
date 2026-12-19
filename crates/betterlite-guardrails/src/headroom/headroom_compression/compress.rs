@@ -1,13 +1,13 @@
 use std::collections::BTreeSet;
 
 use betterlite_http::proxy::limits::{TransportLimits, read_bounded};
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::Number;
 use thiserror::Error;
 
 use super::HeadroomGuardrail;
-use crate::headroom::text::lossy_text;
 use crate::headroom_failure::{
     CompressFailure, CompressResult, build_compress_failure_detail, handle_compress_failure,
     read_ccr_hashes,
@@ -87,7 +87,7 @@ pub(crate) async fn call_compress(
         Ok(body) => body,
         Err(error) => return unreachable(request.rows, &error.to_string(), fallback),
     };
-    let text = lossy_text(&body);
+    let text = decode_replacing_invalid(&body);
     if status != 200 {
         let detail = build_compress_failure_detail(status, &text);
         return failure(fallback, request.rows, SERVICE_ERROR, &detail)

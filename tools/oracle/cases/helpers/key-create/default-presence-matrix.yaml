@@ -1,0 +1,69 @@
+kind: helper
+name: key-create-default-presence-matrix
+call:
+  key_create:
+    calls:
+      - body: {key: sk-oracle-custom-key-123456}
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults:
+          max_budget: 10
+          user_id: default-user
+          team_id: default-team
+          max_parallel_requests: 2
+          tpm_limit: 3
+          rpm_limit: 4
+          budget_duration: 1d
+          duration: 2d
+          models: [default-model]
+          metadata: {default-key: default-value}
+        organization: null
+        memberships: []
+        fail: null
+      - body:
+          key: sk-oracle-custom-key-123456
+          max_budget: null
+          user_id: null
+          team_id: null
+          duration: null
+          budget_duration: null
+          max_parallel_requests: null
+          tpm_limit: null
+          rpm_limit: null
+          models: null
+          metadata: null
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults:
+          max_budget: 10
+          user_id: default-user
+          team_id: default-team
+          max_parallel_requests: 2
+          tpm_limit: 3
+          rpm_limit: 4
+          budget_duration: 1d
+          duration: 2d
+          models: [default-model]
+          metadata: {default-key: default-value}
+        organization: null
+        memberships: []
+        fail: null
+      - body: {key: sk-oracle-custom-key-123456, models: [], metadata: {}, budget_duration: 3d}
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults:
+          max_budget: 10
+          user_id: default-user
+          team_id: default-team
+          max_parallel_requests: 2
+          tpm_limit: 3
+          rpm_limit: 4
+          budget_duration: 1d
+          duration: 2d
+          models: [default-model]
+          metadata: {default-key: default-value}
+        organization: null
+        memberships: []
+        fail: null
+env: {}
+compare: {ignore: []}

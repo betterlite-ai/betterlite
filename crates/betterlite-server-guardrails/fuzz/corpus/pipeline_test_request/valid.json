@@ -1,0 +1,1 @@
+{"pipeline":{"mode":"pre_call","steps":[{"guardrail":"pii","on_fail":"block","on_pass":"allow","pass_data":false}]},"test_messages":[{"role":"user","content":"hello"}]}

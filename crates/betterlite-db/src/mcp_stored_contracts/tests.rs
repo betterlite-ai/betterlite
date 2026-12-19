@@ -655,7 +655,9 @@ fn literal_objects_rejected(#[case] input: &str) {
 #[rstest]
 #[case::number_marker(r#"{"$serde_json::private::Number":"1"}"#)]
 #[case::marker_and_sibling(r#"{"$serde_json::private::Number":"1","other":2}"#)]
-#[case::nested_markers(r#"[{"$serde_json::private::Number":"1"},{"$serde_json::private::Number":"not a number"},{"$serde_json::private::RawValue":"1"}]"#)]
+#[case::nested_markers(
+    r#"[{"$serde_json::private::Number":"1"},{"$serde_json::private::Number":"not a number"}]"#
+)]
 #[case::numbers("[1,1.25,18446744073709551616,1.234567890123456789]")]
 fn metadata_marker_roundtrip(#[case] custom: &str) {
     let input = format!(r#"{{"custom":{custom}}}"#);
@@ -672,7 +674,9 @@ fn metadata_marker_roundtrip(#[case] custom: &str) {
 #[rstest]
 #[case::number_marker(r#"{"$serde_json::private::Number":"1"}"#)]
 #[case::marker_and_sibling(r#"{"$serde_json::private::Number":"1","other":2}"#)]
-#[case::nested_markers(r#"[{"$serde_json::private::Number":"1"},{"$serde_json::private::Number":"not a number"},{"$serde_json::private::RawValue":"1"}]"#)]
+#[case::nested_markers(
+    r#"[{"$serde_json::private::Number":"1"},{"$serde_json::private::Number":"not a number"}]"#
+)]
 #[case::numbers("[1,1.25,18446744073709551616,1.234567890123456789]")]
 fn pinned_schema_marker_roundtrip(#[case] nested: &str) {
     let input = format!(r#"{{"description":"","input_schema":{{"nested":{nested}}}}}"#);
@@ -696,7 +700,6 @@ fn pinned_schema_marker_roundtrip(#[case] nested: &str) {
 #[rstest]
 #[case::object(r#"{"$serde_json::private::Number":"1"}"#)]
 #[case::nested(r#"[{"$serde_json::private::Number":"1"},1]"#)]
-#[case::raw_marker(r#"{"$serde_json::private::RawValue":"1"}"#)]
 #[case::number("1.234567890123456789")]
 fn json_marker_roundtrip(#[case] input: &str) {
     let decoded = wire(input);
@@ -708,6 +711,14 @@ fn json_marker_roundtrip(#[case] input: &str) {
     let raw: Box<RawValue> = serde_json::from_str(input).unwrap();
     let captured = JsonValue::deserialize(raw.as_ref()).unwrap();
     assert_eq!(captured, decoded);
+}
+
+#[test]
+fn raw_value_marker_stays_an_ordinary_key_only_in_the_stored_decoder() {
+    let input = r#"{"$serde_json::private::RawValue":"1"}"#;
+    serde_json::from_str::<JsonValue>(input).unwrap_err();
+    let decoded = decode_mcp_stored_contract(input.as_bytes()).unwrap();
+    assert_eq!(serde_json::to_string(&decoded).unwrap(), input);
 }
 
 #[rstest]

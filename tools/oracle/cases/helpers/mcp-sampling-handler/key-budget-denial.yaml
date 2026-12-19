@@ -1,0 +1,21 @@
+kind: helper
+name: b8193-key-budget-denial
+call:
+  b8193:
+    params:
+      messages:
+        - role: user
+          content: {type: text, text: hi}
+      maxTokens: 32
+    default_model: gpt-4o
+    token:
+      api_key: hash-1
+      token: hash-1
+      models: [gpt-4o]
+      budget_limits:
+        - budget_duration: 1d
+          max_budget: 1.0
+    spends: [2.0]
+    budget_denial: "ExceededBudget: Key over 1d budget. Spend=$2.0000, Limit=$1.00"
+env: {}
+compare: {ignore: []}

@@ -77,7 +77,8 @@ pub fn advance_session_state(state: &mut SessionState, turn: &Turn) {
     for call in &turn.tool_calls {
         state.tool_call_history.push(format!(
             "{}({})",
-            call.function.name, call.function.arguments
+            call.function.name.as_deref().unwrap_or_default(),
+            call.function.arguments
         ));
     }
     let overflow = state

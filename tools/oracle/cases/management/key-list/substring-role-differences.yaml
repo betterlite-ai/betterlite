@@ -1,0 +1,51 @@
+# Exact matching by default and substring matching when the flag is set. Substring user
+# matching is admin-only (LiteLLM line 6628) and the master caller is a proxy admin; the
+# non-admin refusal is proven by the list_admin_user_substring domain test, since no booted
+# request authenticates with a virtual key yet (B10165). Alias substring matching needs only
+# the flag, on either role.
+name: key-list-substring-role-differences
+config: |
+  general_settings:
+    master_key: oracle-master-key-list-substring
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}, {user_id: alicia}]
+    keys:
+      - {token: sk-alice-token, user_id: alice}
+      - {token: sk-alicia-token, user_id: alicia}
+    finops:
+      key_metadata:
+        - {token: sk-alice-token, key_alias: Team-Alpha}
+        - {token: sk-alicia-token, key_alias: team-alpha-two}
+steps:
+  - request:
+      method: GET
+      path: /key/list?user_id=alice
+      headers:
+        authorization: Bearer oracle-master-key-list-substring
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/list?user_id=ali&substring_matching=true
+      headers:
+        authorization: Bearer oracle-master-key-list-substring
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/list?key_alias=Team-Alpha
+      headers:
+        authorization: Bearer oracle-master-key-list-substring
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /key/list?key_alias=team-alpha&substring_matching=true
+      headers:
+        authorization: Bearer oracle-master-key-list-substring
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

@@ -1,0 +1,13 @@
+id: B10482
+milestone: M8 platform
+title: A full /v1/responses reply and a full text completion log as SuccessResult::Typed, so their hidden params reach the success log
+status: todo
+depends_on: [B10449, B10349, B10350]
+file: tasks/B10482-responses-and-text-completion-log-typed.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

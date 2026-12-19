@@ -7,7 +7,7 @@ use betterlite_anthropic::batches::handler::{
     AnthropicBatchesHandler, RetrieveRequest, default_batch_logging,
 };
 use betterlite_anthropic::batches::timestamps::Clock;
-use betterlite_anthropic::response::Logging;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
@@ -56,7 +56,7 @@ fn retrieve_scenario(now: i64, scenario: &RetrieveScenario) -> Result<Value, Box
         &runtime,
         &handler,
         scenario,
-        Logging {
+        LogContext {
             state: &mut state,
             env: &env,
         },
@@ -95,7 +95,7 @@ fn send(
     runtime: &Runtime,
     handler: &AnthropicBatchesHandler<&Replay>,
     scenario: &RetrieveScenario,
-    logging: Logging<'_>,
+    logging: LogContext<'_, '_>,
 ) -> Result<BatchObject, BatchesError> {
     // the source accepts the call timeout and retry count but never forwards them to the client
     let api_key = scenario.api_key.as_deref().map(SecretString::from);

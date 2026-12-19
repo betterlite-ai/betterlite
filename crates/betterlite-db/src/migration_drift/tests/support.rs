@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use betterlite_postgres_fixture::pinned_schema;
 use betterlite_postgres_fixture::sql::BASELINE;
 use rstest::rstest;
 use secrecy::SecretString;
@@ -26,7 +27,6 @@ use crate::migration_ledger::lock::MIGRATION_LOCK_KEY;
 use crate::schema_agent_identity::MIGRATION_CATALOG as B709;
 use crate::schema_contract::catalog::Attribute;
 use crate::schema_contract::comparison::{Change, Comparison};
-use crate::schema_contract::history::litellm_statements;
 use crate::schema_contract::{Fact, ObjectKind, SchemaContract};
 
 fn b709_names() -> Vec<String> {

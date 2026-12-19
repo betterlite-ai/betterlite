@@ -1,0 +1,28 @@
+task: B10228
+deviations:
+  - what: >-
+      A signature whose ds:SignatureMethod is rsa-sha1 or dsa-sha1, or whose ds:DigestMethod is sha1, is refused, as
+      python3-saml 1.16.0 does with rejectDeprecatedAlgorithm on; LiteLLM leaves that setting at its default false, so it
+      accepts SHA-1 signed login responses.
+    why: >-
+      SHA-1 is broken for collisions, and a forged signature on a login response is an account takeover. Okta, Entra ID,
+      Google and ADFS sign with SHA-256 by default, so only an IdP still set to SHA-1 has to change.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/sso/saml_sso.py#L184-L222
+  - what: >-
+      A strict response is not validated against python3-saml's saml-schema-protocol-2.0.xsd; the typed model, the
+      one-assertion rule and the signature placement rules refuse malformed documents instead, so a response that
+      breaks only the schema can pass where LiteLLM answers 401.
+    why: The XSD bundle and a schema validator are outside python3-saml's call path this task ports, and every rule an attacker needs to break is checked directly.
+    link: https://github.com/SAML-Toolkits/python3-saml/blob/v1.16.0/src/onelogin/saml2/response.py#L101-L107
+  - what: An AttributeValue that holds a saml:NameID child contributes the NameID text, where python3-saml adds a dict that LiteLLM's attribute mapping then fails on.
+    why: VerifiedAttribute carries strings, and the dict form gives a LiteLLM user nothing but a 401.
+    link: https://github.com/SAML-Toolkits/python3-saml/blob/v1.16.0/src/onelogin/saml2/response.py#L604-L612
+kept_bugs:
+  - what: >-
+      The receiving URL that Destination and Recipient are checked against is the ACS URL's scheme and authority plus
+      /sso/saml/callback, so any path in PROXY_BASE_URL is dropped while the IdP posts to the prefixed ACS URL.
+    why: >-
+      LiteLLM's _prepare_request_data builds that URL from the request's host and the fixed callback route, so a
+      deployment behind a prefixed proxy gets the same Destination rejection from betterlite as from LiteLLM, and
+      switching a running setup to betterlite cannot change who logs in.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/sso/saml_sso.py#L212-L222

@@ -25,7 +25,7 @@ pub(super) fn predicates(request: &PredicateRequest) -> Value {
     let trailing_indexes: Vec<usize> = items
         .iter()
         .enumerate()
-        .filter(|(_, item)| trailing.iter().any(|kept| ptr::eq(*kept, *item)))
+        .filter(|(_, item)| trailing.iter().any(|kept| ptr::addr_eq(*kept, *item)))
         .map(|(index, _)| index)
         .collect();
     json!({

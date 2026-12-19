@@ -1,0 +1,9 @@
+task: B10215
+deviations:
+  - what: The failure log of a refused realtime session carries an empty traceback where LiteLLM passes traceback.format_exc() of the ConnectionClosed.
+    why: A Rust error has no Python stack to format; the class, message and code the payload reads are the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/realtime_streaming.py#L1148-L1154
+  - what: A realtime session's success payload carries messages null; LiteLLM builds every payload's messages from model_call_details["messages"], which the realtime log fills with the session transcript.
+    why: B190's payload builder fills messages from the logging state's messages field, which a realtime session never sets, and that builder is outside this task's scope; the transcript still reaches the state's model_call_details, the way this task's success request records it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L3280-L3290
+kept_bugs: []

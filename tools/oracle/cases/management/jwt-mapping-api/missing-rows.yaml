@@ -1,0 +1,50 @@
+kind: helper
+name: missing-rows
+call:
+  b767:
+    calls:
+      # info, update and delete answer 404 for an id the table does not hold
+      - route: info
+        body: null
+        query: {id: m9}
+        rows: []
+        caller: &admin {user_id: admin-user, user_role: proxy_admin}
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      - route: update
+        body: {id: m9, description: absent}
+        query: {}
+        rows: []
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      - route: delete
+        body: {id: m9}
+        query: {}
+        rows: []
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # no database at all answers its own 500 before any table call
+      - route: info
+        body: null
+        query: {id: m1}
+        rows: null
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      - route: list
+        body: null
+        query: {}
+        rows: null
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+env: {}
+compare:
+  ignore: []

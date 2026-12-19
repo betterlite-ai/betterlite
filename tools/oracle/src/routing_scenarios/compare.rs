@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::{self, Write as _};
 use std::path::Path;
 
 use super::{HttpStep, Scenario, ScenarioStep};
@@ -7,6 +8,7 @@ use crate::artifacts;
 use crate::case::{Compare, ScenarioCase};
 use crate::compare;
 use crate::http::Response;
+use crate::runner::compare_cases::failure_lines;
 use crate::runner::native_feature_eligibility;
 use betterlite_oracle_runner::compare::Difference;
 use betterlite_oracle_runner::mock::ProviderRequest;
@@ -64,7 +66,27 @@ pub(crate) fn compare_scenario_case(input: &ScenarioCompareInput<'_>) -> Result<
         &artifact_directory,
         input.case.native_feature_eligibility,
     )?;
+    report(&case.name, result.as_ref().err(), input)?;
     Ok(result.is_err())
+}
+
+// a fix round reads only the gate log, so a scenario prints its PASS or FAIL line like an Http case
+fn report(
+    name: &str,
+    difference: Option<&Difference>,
+    input: &ScenarioCompareInput<'_>,
+) -> Result<(), OracleError> {
+    let slices = (
+        input.first,
+        input.second,
+        input.first_requests,
+        input.second_requests,
+    );
+    let lines = difference.map_or_else(
+        || vec![format!("PASS {name}")],
+        |found| failure_lines(name, &found.pointer, slices),
+    );
+    writeln!(io::stdout().lock(), "{}", lines.join("\n")).map_err(OracleError::Output)
 }
 
 pub(super) fn compare_responses(

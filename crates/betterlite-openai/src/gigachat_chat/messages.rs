@@ -78,7 +78,8 @@ pub async fn transform_messages(
             content,
             attachments,
             function_call: first_call.map(|call| GigachatFunctionCall {
-                name: call.function.name.clone(),
+                // GigaChat's transform reads func.get("name", ""), so an absent name sends an empty one
+                name: call.function.name.clone().unwrap_or_default(),
                 arguments: serde_json::from_str(&call.function.arguments)
                     .unwrap_or_else(|_| Value::Object(Object::new())),
             }),
