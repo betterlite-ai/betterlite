@@ -11,7 +11,6 @@ use crate::autorouter_turn_sql::transaction::AutoRouterTurnTransaction;
 use crate::baseline::flush::queue::BaselineQueue;
 use crate::key_user_writes::hash::hash_token;
 use crate::redis_spend::log_row::SpendLogValue;
-use crate::request_usage::fixtures::{turn_metadata, turn_payload};
 use crate::request_usage::queues::UsageQueue;
 use crate::request_usage::{AutorouterQueues, TurnEnvironment};
 use crate::spend_log_storage::batch_claim::{BatchChargeRow, SpendLogAttachment};
@@ -30,6 +29,27 @@ use super::{PayloadFuture, SpendPayloadSource, SpendUpdateRequest};
 
 const PAYLOAD: &str = r#"{"user":"u1","api_key":"k1","model":"gpt-4o","custom_llm_provider":"openai","model_group":"gpt-4o","prompt_tokens":3,"completion_tokens":4,"request_id":"req-1","total_tokens":7,"startTime":"2025-01-02T03:04:05Z","endTime":"2025-01-02T03:04:06Z","request_tags":"[]","metadata":"{}","status":"success","spend":0.25}"#;
 const BATCH_PAYLOAD: &str = r#"{"user":"u1","api_key":"k1","model":"gpt-4o","custom_llm_provider":"openai","model_group":"gpt-4o","prompt_tokens":3,"completion_tokens":4,"request_id":"batch-1","total_tokens":7,"startTime":"2025-01-02T03:04:05Z","call_type":"aretrieve_batch","status":"success","spend":0.25}"#;
+
+// The metadata a routed request logs, with the capture only when the case records one.
+pub(crate) fn turn_metadata(capture: Option<&str>) -> String {
+    let mut metadata = String::from(
+        r#"{"routing_decision":{"router_model_name":"auto-router","savings_baseline_model":"anthropic/claude-opus-5"}"#,
+    );
+    if let Some(observation) = capture {
+        metadata.push_str(r#","autorouter_baseline_observation":"#);
+        metadata.push_str(&serde_json::to_string(observation).unwrap());
+    }
+    metadata.push('}');
+    metadata
+}
+
+// A successful routed request whose daily attribution and turn both build.
+pub(crate) fn turn_payload(metadata: &str) -> String {
+    let quoted = serde_json::to_string(metadata).unwrap();
+    format!(
+        r#"{{"status":"success","model":"anthropic/claude-sonnet-5","model_group":"claude-sonnet-5","api_key":"sk-capture","user":"u1","session_id":"sess-1","startTime":"2026-01-02T03:04:05Z","endTime":"2026-01-02T03:04:06Z","prompt_tokens":3,"completion_tokens":4,"spend":0.25,"request_id":"req-log","model_id":"dep-1","custom_llm_provider":"anthropic","metadata":{quoted}}}"#
+    )
+}
 
 struct OwnedPayload(String);
 

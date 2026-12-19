@@ -23,7 +23,7 @@ use crate::request_usage::turn_enqueue::{TurnEnqueueError, enqueue_autorouter_tu
 use crate::request_usage::{AutorouterQueues, TurnEnvironment};
 use crate::spend_log_storage::rows::SpendLogQueue;
 
-pub(super) use crate::request_usage::fixtures::{turn_metadata, turn_payload};
+pub(super) use crate::spend_writer::request::tests::{turn_metadata, turn_payload};
 
 // A canonical record B1699 stores: the cap test only needs records the queue admits, not the capture that built them.
 const TEMPLATE_RECORD: &str = r#"{"scope":"autorouter-baseline:v3:0000000000000000000000000000000000000000000000000000000000000000","api_key":"sk-capture","session_id":"sess-1","router_name":"auto-router","baseline_model":"anthropic/claude-opus-5","observation":{"request_id":"req-template","started_at":1.5,"available_at":2.0,"outcome":"complete","baseline_equivalent":true},"pricing":{"model":"m","provider":"anthropic","prices":null,"basis":[null,null,null],"actual_spend":0.5,"classifier_cost":0.0},"turn":null,"daily":null}"#;

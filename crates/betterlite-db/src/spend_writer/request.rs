@@ -20,7 +20,7 @@ use crate::spend_log_storage::batch_claim::{
 };
 use crate::spend_queues::entity::SpendAmount;
 
-mod tests;
+pub(crate) mod tests;
 
 pub type PayloadFuture<'call, Failure> =
     Pin<Box<dyn Future<Output = Result<Vec<u8>, Failure>> + Send + 'call>>;
