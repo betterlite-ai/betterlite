@@ -34,6 +34,7 @@ use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tempfile::{NamedTempFile, TempDir};
+use tokio::task::yield_now;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 use tracing::Level;
@@ -447,7 +448,7 @@ async fn layers_preflight_methods() {
 }
 
 async fn fail_route() -> StatusCode {
-    tokio::task::yield_now().await;
+    yield_now().await;
     panic!("test panic")
 }
 
@@ -755,11 +756,12 @@ async fn layers_server_span() {
         .iter()
         .map(|attribute| (attribute.key.as_str(), attribute.value.to_string()))
         .collect::<BTreeMap<_, _>>();
-    assert_eq!(attributes.get("http.request.method").unwrap(), "GET");
-    assert_eq!(attributes.get("url.path").unwrap(), TRACE_PATH);
-    assert_eq!(attributes.get("http.route").unwrap(), TRACE_PATH);
-    assert_eq!(attributes.get("http.response.status_code").unwrap(), "200");
-    assert_eq!(attributes.get("root.stamp").unwrap(), "recorded");
+    let value = |key: &str| attributes.get(key).map(String::as_str);
+    assert_eq!(value("http.request.method"), Some("GET"));
+    assert_eq!(value("url.path"), Some(TRACE_PATH));
+    assert_eq!(value("http.route"), Some(TRACE_PATH));
+    assert_eq!(value("http.response.status_code"), Some("200"));
+    assert_eq!(value("root.stamp"), Some("recorded"));
 }
 
 #[tokio::test]

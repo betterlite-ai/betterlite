@@ -147,12 +147,12 @@ async fn rewrite(
     if let Some(failure) = extensions.get::<ProxyFailure>() {
         return proxy_exception_response(details.request(), Failure::Exception(&failure.0));
     }
-    let problem = extensions.get::<ProblemDetail>().or_else(|| {
+    let management = extensions.get::<ProblemDetail>().or_else(|| {
         extensions
             .get::<Arc<ManagementProblem>>()
             .map(|error| &error.0)
     });
-    if let Some(problem) = problem {
+    if let Some(problem) = management {
         return management_problem_response(details.request(), problem);
     }
     if is_method_mismatch(&response) {

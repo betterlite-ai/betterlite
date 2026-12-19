@@ -18,7 +18,7 @@ use crate::routes::tests::state_for;
 fn assets() -> TempDir {
     let directory = TempDir::new().unwrap();
     let folder = directory.path();
-    fs::create_dir(folder.join("_next")).unwrap();
+    fs::create_dir_all(folder.join("_next")).unwrap();
     fs::write(folder.join("_next/script.js"), "bundle").unwrap();
     fs::write(folder.join("login.html"), "login").unwrap();
     directory
