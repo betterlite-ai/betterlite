@@ -75,6 +75,7 @@ caseless = "0.2.2"
 chrono = { workspace = true, features = ["clock"] }
 cookie = "0.18.3"
 deadpool-postgres.workspace = true
+fancy-regex = "0.19.2"
 form_urlencoded = "1.2.2"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc", "async-await", "sink", "std"] }
 garde = { version = "0.23.0", default-features = false, features = ["derive", "regex", "rust_decimal"] }
