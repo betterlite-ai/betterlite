@@ -91,38 +91,35 @@ pub(super) const OPENROUTER: BearerRouteSpec = BearerRouteSpec {
 pub(super) async fn bearer_route(
     deps: &CommonRoutesDeps,
     endpoint: String,
-    mut request: Request,
+    request: Request,
     spec: &BearerRouteSpec,
 ) -> Response {
+    match bearer_response(deps, endpoint, request, spec).await {
+        Ok(response) => response,
+        Err(failure) => *failure,
+    }
+}
+
+async fn bearer_response(
+    deps: &CommonRoutesDeps,
+    endpoint: String,
+    mut request: Request,
+    spec: &BearerRouteSpec,
+) -> RouteResult<Response> {
     let Some(key) = request.extensions().get::<UserAPIKeyAuth>().cloned() else {
-        return internal_error(MISSING_AUTHENTICATION);
+        return Err(Box::new(internal_error(MISSING_AUTHENTICATION)));
     };
-    let base = match route_base(deps, spec).await {
-        Ok(base) => base,
-        Err(response) => return *response,
-    };
-    let target = match bearer_target(deps, spec, &base, &endpoint) {
-        Ok(target) => target,
-        Err(response) => return *response,
-    };
-    let api_key = match deps
+    let base = route_base(deps, spec).await?;
+    let target = bearer_target(deps, spec, &base, &endpoint)?;
+    let api_key = deps
         .credentials
         .get_credentials(spec.credential_provider, None)
         .await
-    {
-        Ok(secret) => secret,
-        Err(error) => return internal_error(&error.to_string()),
-    };
-    let streaming =
-        match route_streaming(spec, &target, &mut request, deps.streaming.as_ref()).await {
-            Ok(streaming) => streaming,
-            Err(response) => return *response,
-        };
-    let headers = match bearer_headers(api_key.as_ref(), spec.content_type) {
-        Ok(headers) => headers,
-        Err(response) => return *response,
-    };
-    deps.handler
+        .map_err(|error| Box::new(internal_error(&error.to_string())))?;
+    let streaming = route_streaming(spec, &target, &mut request, deps.streaming.as_ref()).await?;
+    let headers = bearer_headers(api_key.as_ref(), spec.content_type)?;
+    Ok(deps
+        .handler
         .call_route(
             RouteParams {
                 endpoint,
@@ -137,7 +134,7 @@ pub(super) async fn bearer_route(
                 key: &key,
             },
         )
-        .await
+        .await)
 }
 
 // the base variable through os.getenv on the live map or through get_secret_str

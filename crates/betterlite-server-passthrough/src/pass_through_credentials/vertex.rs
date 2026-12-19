@@ -71,7 +71,7 @@ pub fn vertex_config_from(
     environment: &BTreeMap<String, String>,
     lookup: &SecretLookup,
 ) -> Result<VertexPassThroughCredentials, CredentialError> {
-    let Some(mut config) = config else {
+    let Some(mut document) = config else {
         return Ok(VertexPassThroughCredentials {
             vertex_project: nonempty_secret(lookup, environment, "DEFAULT_VERTEXAI_PROJECT")?,
             vertex_location: nonempty_secret(lookup, environment, "DEFAULT_VERTEXAI_LOCATION")?,
@@ -83,7 +83,7 @@ pub fn vertex_config_from(
             .map(Json::Text),
         });
     };
-    for (field, value) in &mut config {
+    for (field, value) in &mut document {
         let valid = match field.as_str() {
             "vertex_project" | "vertex_location" => matches!(value, Json::Text(_) | Json::Null),
             "vertex_credentials" => matches!(value, Json::Text(_) | Json::Object(_) | Json::Null),
@@ -103,9 +103,9 @@ pub fn vertex_config_from(
         *value = nonempty_secret(lookup, environment, reference)?.map_or(Json::Null, Json::Text);
     }
     Ok(VertexPassThroughCredentials {
-        vertex_project: json_text(config.get("vertex_project")).map(str::to_owned),
-        vertex_location: json_text(config.get("vertex_location")).map(str::to_owned),
-        vertex_credentials: match config.get("vertex_credentials") {
+        vertex_project: json_text(document.get("vertex_project")).map(str::to_owned),
+        vertex_location: json_text(document.get("vertex_location")).map(str::to_owned),
+        vertex_credentials: match document.get("vertex_credentials") {
             Some(value @ (Json::Text(_) | Json::Object(_))) => Some(value.clone()),
             _ => None,
         },

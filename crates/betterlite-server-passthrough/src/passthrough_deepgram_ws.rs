@@ -16,7 +16,7 @@ use betterlite_core::api::deepgram::listen_metadata::target::{
     ListenTarget, parse_listen_target, websocket_target,
 };
 use betterlite_models::catalog::ModelCatalog;
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretString};
 
 use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::passthrough_openai_routes::negotiated_subprotocol;
@@ -64,30 +64,60 @@ async fn listen(State(deps): State<Arc<DeepgramDeps>>, request: Request) -> Resp
 
 pub async fn deepgram_listen_route(socket: Arc<dyn RouteSocket>, deps: &DeepgramDeps) -> Response {
     let query = decode_listen_query(socket.query().as_bytes());
-    let key = match deps
+    let Some(key) = authenticate_socket(socket.as_ref(), deps, &query).await else {
+        return Response::new(Body::empty());
+    };
+    let Some(api_key) = deepgram_api_key(socket.as_ref(), deps).await else {
+        return Response::new(Body::empty());
+    };
+    let Some(target) = deepgram_target(socket.as_ref(), deps, &query).await else {
+        return Response::new(Body::empty());
+    };
+    let relay = deps.relay.as_ref();
+    let authorization = format!("Token {}", api_key.expose_secret());
+    relay_authorized_socket(socket.as_ref(), &key, relay, authorization, target).await;
+    Response::new(Body::empty())
+}
+
+async fn authenticate_socket(
+    socket: &dyn RouteSocket,
+    deps: &DeepgramDeps,
+    query: &ListenQuery,
+) -> Option<UserAPIKeyAuth> {
+    match deps
         .auth
-        .authenticate(socket.as_ref(), query.requested_model())
+        .authenticate(socket, query.requested_model())
         .await
     {
-        ModelAuth::Key(key) => *key,
-        ModelAuth::Closed => return Response::new(Body::empty()),
-    };
-    let api_key = match deps.credentials.get_credentials("deepgram", None).await {
-        Ok(Some(api_key)) => api_key,
+        ModelAuth::Key(key) => Some(*key),
+        ModelAuth::Closed => None,
+    }
+}
+
+async fn deepgram_api_key(socket: &dyn RouteSocket, deps: &DeepgramDeps) -> Option<SecretString> {
+    match deps.credentials.get_credentials("deepgram", None).await {
+        Ok(Some(api_key)) => Some(api_key),
         Ok(None) => {
-            close_socket(socket.as_ref(), 1011, MISSING_KEY).await;
-            return Response::new(Body::empty());
+            close_socket(socket, 1011, MISSING_KEY).await;
+            None
         }
         Err(error) => {
             let failure = error.to_string();
-            close_socket(socket.as_ref(), 1011, &failure).await;
-            return Response::new(Body::empty());
+            close_socket(socket, 1011, &failure).await;
+            None
         }
-    };
-    accept_with_subprotocol(socket.as_ref()).await;
-    if let Some(reason) = query_rejection(&query) {
-        close_socket(socket.as_ref(), 1008, &reason).await;
-        return Response::new(Body::empty());
+    }
+}
+
+async fn deepgram_target(
+    socket: &dyn RouteSocket,
+    deps: &DeepgramDeps,
+    query: &ListenQuery,
+) -> Option<String> {
+    accept_with_subprotocol(socket).await;
+    if let Some(reason) = query_rejection(query) {
+        close_socket(socket, 1008, &reason).await;
+        return None;
     }
     let api_base = match deps
         .credentials
@@ -98,27 +128,24 @@ pub async fn deepgram_listen_route(socket: Arc<dyn RouteSocket>, deps: &Deepgram
         Ok(api_base) => api_base,
         Err(error) => {
             let failure = error.to_string();
-            close_socket(socket.as_ref(), 1011, &failure).await;
-            return Response::new(Body::empty());
+            close_socket(socket, 1011, &failure).await;
+            return None;
         }
     };
     let base_text = api_base.as_ref().map(ExposeSecret::expose_secret);
-    let (target, parsed) = match listen_target(base_text, &query) {
+    let (target, parsed) = match listen_target(base_text, query) {
         Ok(target) => target,
         Err(error) => {
             tracing::warn!(%error, "the Deepgram listen target could not be built");
-            close_socket(socket.as_ref(), 1011, INVALID_TARGET).await;
-            return Response::new(Body::empty());
+            close_socket(socket, 1011, INVALID_TARGET).await;
+            return None;
         }
     };
     if let Some(reason) = pricing_rejection(deps.catalog.as_ref(), &parsed) {
-        close_socket(socket.as_ref(), 1008, &reason).await;
-        return Response::new(Body::empty());
+        close_socket(socket, 1008, &reason).await;
+        return None;
     }
-    let relay = deps.relay.as_ref();
-    let authorization = format!("Token {}", api_key.expose_secret());
-    relay_authorized_socket(socket.as_ref(), &key, relay, authorization, target).await;
-    Response::new(Body::empty())
+    Some(target)
 }
 
 fn query_rejection(query: &ListenQuery) -> Option<String> {

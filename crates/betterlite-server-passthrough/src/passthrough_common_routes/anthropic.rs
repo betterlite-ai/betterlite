@@ -88,33 +88,7 @@ async fn upstream_headers(
     api_key: Option<&SecretString>,
     base: &str,
 ) -> RouteResult<HeaderMap> {
-    let (environment_key, auth_token) = if api_key.is_some() {
-        (None, None)
-    } else {
-        let account_key = match deps
-            .credentials
-            .secrets
-            .raw_secret_str("ANTHROPIC_API_KEY")
-            .await
-        {
-            Ok(account_key) => account_key,
-            Err(error) => return Err(Box::new(internal_error(&error.to_string()))),
-        };
-        let bearer_token = if account_key.is_some() {
-            None
-        } else {
-            match deps
-                .credentials
-                .secrets
-                .raw_secret_str("ANTHROPIC_AUTH_TOKEN")
-                .await
-            {
-                Ok(token) => token,
-                Err(error) => return Err(Box::new(internal_error(&error.to_string()))),
-            }
-        };
-        (account_key, bearer_token)
-    };
+    let (environment_key, auth_token) = anthropic_env_credentials(deps, api_key).await?;
     let settings = AnthropicSettings {
         api_key: environment_key,
         auth_token,
@@ -127,6 +101,47 @@ async fn upstream_headers(
         headers.insert(header.name.to_owned(), header.value);
         headers
     });
+    let upstream = anthropic_caller_headers(deps, request_headers, key, proxy_header.as_ref())?;
+    secret_header_map(&upstream).map_err(|error| Box::new(internal_error(&error.to_string())))
+}
+
+async fn anthropic_env_credentials(
+    deps: &CommonRoutesDeps,
+    api_key: Option<&SecretString>,
+) -> RouteResult<(Option<SecretString>, Option<SecretString>)> {
+    if api_key.is_some() {
+        return Ok((None, None));
+    }
+    let account_key = match deps
+        .credentials
+        .secrets
+        .raw_secret_str("ANTHROPIC_API_KEY")
+        .await
+    {
+        Ok(account_key) => account_key,
+        Err(error) => return Err(Box::new(internal_error(&error.to_string()))),
+    };
+    if account_key.is_some() {
+        return Ok((account_key, None));
+    }
+    let token = match deps
+        .credentials
+        .secrets
+        .raw_secret_str("ANTHROPIC_AUTH_TOKEN")
+        .await
+    {
+        Ok(token) => token,
+        Err(error) => return Err(Box::new(internal_error(&error.to_string()))),
+    };
+    Ok((None, token))
+}
+
+fn anthropic_caller_headers(
+    deps: &CommonRoutesDeps,
+    request_headers: &HeaderMap,
+    key: &UserAPIKeyAuth,
+    proxy_header: Option<&IndexMap<String, SecretString>>,
+) -> RouteResult<IndexMap<String, SecretString>> {
     let endpoint_headers: Vec<&JsonObject> = deps.caller_headers.endpoint_headers.iter().collect();
     let filters = FilterSettings {
         master_key: deps.caller_headers.master_key.as_ref(),
@@ -135,15 +150,6 @@ async fn upstream_headers(
         litellm_key_header_name: deps.caller_headers.litellm_key_header_name.as_deref(),
         endpoint_headers: &endpoint_headers,
     };
-    let upstream =
-        match anthropic_upstream_headers(request_headers, key, proxy_header.as_ref(), &filters) {
-            Ok(headers) => headers,
-            Err(error) => {
-                return Err(Box::new(detail_response(
-                    error.status(),
-                    &error.to_string(),
-                )));
-            }
-        };
-    secret_header_map(&upstream).map_err(|error| Box::new(internal_error(&error.to_string())))
+    anthropic_upstream_headers(request_headers, key, proxy_header, &filters)
+        .map_err(|error| Box::new(detail_response(error.status(), &error.to_string())))
 }

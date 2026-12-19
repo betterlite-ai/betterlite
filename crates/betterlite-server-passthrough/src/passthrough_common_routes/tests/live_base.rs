@@ -29,8 +29,8 @@ async fn live_base_reads_cohere_from_the_map_per_call() {
         "COHERE_API_BASE".to_owned(),
         "https://cohere.second.example".to_owned(),
     );
-    let response = send(harness.router(), authenticated("POST", "/cohere/v1/chat")).await;
-    assert_eq!(response.status(), StatusCode::CREATED);
+    let second_response = send(harness.router(), authenticated("POST", "/cohere/v1/chat")).await;
+    assert_eq!(second_response.status(), StatusCode::CREATED);
     assert_eq!(
         harness.parts.handler.calls()[1].target,
         "https://cohere.second.example/v1/chat"
@@ -94,6 +94,23 @@ async fn live_base_keeps_anthropic_off_the_manager() {
             .iter()
             .any(|name| name == "ANTHROPIC_API_BASE")
     );
+}
+
+#[tokio::test]
+async fn live_base_anthropic_removal_falls_back_to_default() {
+    let environment = environment_map(&[
+        ("ANTHROPIC_API_KEY", "anthropic-upstream"),
+        ("ANTHROPIC_API_BASE", "https://map.example"),
+    ]);
+    let (secrets, manager) = manager_secrets(
+        Arc::clone(&environment),
+        &[("ANTHROPIC_API_BASE", "https://manager.example")],
+    );
+    let harness = harness_with_credentials(
+        credentials_with_secrets(secrets),
+        default_parts(),
+        Vec::new(),
+    );
     environment.lock().await.remove("ANTHROPIC_API_BASE");
     let response = send(
         harness.router(),
@@ -102,7 +119,7 @@ async fn live_base_keeps_anthropic_off_the_manager() {
     .await;
     assert_eq!(response.status(), StatusCode::CREATED);
     assert_eq!(
-        harness.parts.handler.calls()[1].target,
+        harness.parts.handler.calls()[0].target,
         "https://api.anthropic.com/v1/messages"
     );
     assert!(
