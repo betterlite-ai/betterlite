@@ -39,11 +39,11 @@ pub mod video_runtime;
 use std::future::{Ready, ready};
 use std::sync::Arc;
 
-use axum::Router;
+use axum::{Extension, Router};
 
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_search_routes;
-use crate::auth::auth_route_patterns::AuthSettings;
+use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
@@ -59,14 +59,10 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
-    // The route table omits supported_openai_params, so apply the shared key check outside that table.
-    router.merge(utility::mount(
-        state,
-        AuthSettings {
-            master_key: state.config.general_settings.master_key.clone(),
-            routes: state.config.sections.auth_route_patterns.clone(),
-        },
-    ))
+    let routes = utility::mount(state)
+        .with_state(Arc::clone(state))
+        .layer(Extension(Arc::clone(state)));
+    router.merge(with_request_timeout(routes))
 }
 
 #[cfg_attr(test, mutants::skip)]
