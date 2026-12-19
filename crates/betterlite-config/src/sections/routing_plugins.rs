@@ -4,12 +4,11 @@ use serde::Deserialize;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
-use crate::resolve::resolve_number;
+use crate::resolve::{resolve_number, resolve_string};
 use crate::sections::Section;
 
 mod tests;
 
-// ComplexityRouterConfig.classifier_plugin_timeout_ms's declaration default
 pub const DEFAULT_CLASSIFIER_TIMEOUT_MS: u64 = 3000;
 
 #[derive(Debug, Default, Deserialize)]
@@ -70,11 +69,8 @@ impl Section for Raw {
         let mut deployments = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
             let complexity = deployment.litellm_params.complexity_router_config;
-            deployments.push(
-                complexity
-                    .map(|raw| complexity_plugins(raw, index, lookup))
-                    .transpose()?,
-            );
+            let resolved = complexity.map(|raw| complexity_plugins(raw, index, lookup));
+            deployments.push(resolved.transpose()?);
         }
         Ok(Settings {
             router_plugins: self.router_settings.plugins.unwrap_or_default(),
@@ -83,29 +79,25 @@ impl Section for Raw {
     }
 }
 
-fn complexity_plugins<L>(
+fn complexity_plugins(
     raw: RawComplexity,
     index: usize,
-    lookup: &L,
-) -> Result<ComplexityPlugins, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    let path = format!(
-        "model_list.{index}.litellm_params.complexity_router_config.classifier_plugin_timeout_ms"
-    );
-    let declared = resolve_number(
-        raw.classifier_plugin_timeout_ms,
-        &path,
-        lookup,
-        |text, at| {
-            text.parse::<u64>()
-                .map_err(|source| ConfigError::InvalidInteger {
-                    path: at.to_owned(),
-                    source,
-                })
-        },
-    )?;
+    lookup: &dyn EnvironmentLookup,
+) -> Result<ComplexityPlugins, ConfigError> {
+    let prefix = format!("model_list.{index}.litellm_params.complexity_router_config");
+    let classifier_plugin = raw
+        .classifier_plugin
+        .map(|name| resolve_string(name, &format!("{prefix}.classifier_plugin"), lookup))
+        .transpose()?;
+    let path = format!("{prefix}.classifier_plugin_timeout_ms");
+    let timeout = raw.classifier_plugin_timeout_ms;
+    let declared = resolve_number(timeout, &path, lookup, |text, at| {
+        text.parse::<u64>()
+            .map_err(|source| ConfigError::InvalidInteger {
+                path: at.to_owned(),
+                source,
+            })
+    })?;
     let millis = declared.unwrap_or(DEFAULT_CLASSIFIER_TIMEOUT_MS);
     // the declaration says gt=0, so a zero budget is refused instead of timing out at once
     if millis == 0 {
@@ -113,7 +105,7 @@ where
     }
     Ok(ComplexityPlugins {
         plugins: raw.plugins.unwrap_or_default(),
-        classifier_plugin: raw.classifier_plugin,
+        classifier_plugin,
         classifier_timeout: Duration::from_millis(millis),
     })
 }

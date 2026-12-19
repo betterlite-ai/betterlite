@@ -48,6 +48,7 @@ fn router_plugins_keep_config_order() {
 
 #[rstest]
 #[case::default_budget("        classifier_plugin: pkg.cls\n", &[], plugins(3000, Some("pkg.cls")))]
+#[case::classifier_path("        classifier_plugin: os.environ/CLS\n", &[("CLS", "policy.classifier")], plugins(3000, Some("policy.classifier")))]
 #[case::one_millisecond("        classifier_plugin_timeout_ms: 1\n", &[], plugins(1, None))]
 #[case::environment("        classifier_plugin_timeout_ms: os.environ/BUDGET\n", &[("BUDGET", "250")], plugins(250, None))]
 #[case::empty_environment("        classifier_plugin_timeout_ms: os.environ/BUDGET\n", &[("BUDGET", "")], plugins(3000, None))]
@@ -58,6 +59,16 @@ fn classifier_budget_resolves(
 ) {
     let settings = load(&complexity(fields), variables).unwrap();
     assert_eq!(settings.deployments, vec![Some(expected)]);
+}
+
+#[test]
+fn missing_classifier_env_names_the_field() {
+    let source = complexity("        classifier_plugin: os.environ/CLS\n");
+    let error = load(&source, &[]).unwrap_err();
+    assert_eq!(
+        error,
+        "environment variable CLS for model_list.0.litellm_params.complexity_router_config.classifier_plugin is not set"
+    );
 }
 
 #[rstest]
