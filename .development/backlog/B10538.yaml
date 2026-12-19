@@ -1,0 +1,13 @@
+id: B10538
+milestone: M8 platform
+title: The budget reservation runs in production over the shared spend counters and reads the router once per request
+status: todo
+depends_on: [B1225, B8480, B3001, B3002, B3004, B3003, B3015, B1695, B8481, B8610, B8611, B10249, B860, B8662, B8680, B10376, B10344]
+file: tasks/B10538-reservation-production-ports.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

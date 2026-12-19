@@ -1,9 +1,5 @@
 use std::sync::Arc;
 
-use betterlite_db::queues::pod_lock::PodLockEventSink;
-use betterlite_db::queues::pod_lock::PodLockManager;
-use betterlite_db::queues::pod_lock::cache::RedisLockCache;
-use betterlite_db::queues::pod_lock::owner::PodId;
 use betterlite_db::redis_spend::buffer::RedisUpdateBuffer;
 use betterlite_db::redis_spend::events::RedisBufferEventSink;
 use betterlite_db::redis_spend::lists::{RedisSpendLists, SpendBufferLists, SpendBufferPush};
@@ -90,22 +86,4 @@ fn redis_lists(cache: Option<&Arc<RedisCache>>) -> RedisListHandles {
         buffer: Some(buffer),
         push: Some(push),
     }
-}
-
-pub(super) fn build_leases(
-    settings: &SpendRuntimeSettings,
-    cache: Option<&Arc<RedisCache>>,
-    events: Arc<dyn PodLockEventSink>,
-    pod_id: PodId,
-) -> Arc<PodLockManager<RedisLockCache>> {
-    Arc::new(PodLockManager::new(
-        cache.map(|connected| {
-            Arc::new(RedisLockCache {
-                cache: Arc::clone(connected),
-            })
-        }),
-        settings.queue.default_lock_ttl_seconds,
-        events,
-        pod_id,
-    ))
 }

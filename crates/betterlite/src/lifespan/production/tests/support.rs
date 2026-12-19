@@ -18,8 +18,8 @@ use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::db_lifecycle::HealthFailureReporter;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::queues::pod_lock::NoPodLockEventSink;
 use betterlite_db::queues::pod_lock::owner::PodId;
+use betterlite_db::queues::pod_lock::{NoPodLockEventSink, PodLockManager};
 use betterlite_db::redis_spend::events::NoRedisBufferEventSink;
 use betterlite_db::spend_flush::monitor::SpendMonitorSettings;
 use betterlite_db::spend_queues::events::NoSpendQueueEventSink;
@@ -548,9 +548,13 @@ pub(super) fn spend_runtime(
             lookup: NoPrices,
             zone: TimeZoneDatabase::none(),
         }),
-        pod_id: PodId::try_from(Uuid::new_v4()).unwrap(),
+        leases: Arc::new(PodLockManager::new(
+            None,
+            60,
+            Arc::new(NoPodLockEventSink),
+            PodId::try_from(Uuid::new_v4()).unwrap(),
+        )),
         failures: Arc::new(NoSpendWriterFailureSink),
-        pod_lock_events: Arc::new(NoPodLockEventSink),
         queue_events: Arc::new(NoSpendQueueEventSink),
         redis_events: Arc::new(NoRedisBufferEventSink),
         usage: SpendUsageQueues::default(),
