@@ -91,7 +91,7 @@ const TAG_ROUTE_PATHS: [&str; 4] = ["/tag/new", "/tag/info", "/tag/update", "/ta
 const TOOL_ROUTE_PATTERNS: [&str; 1] = ["/v1/tool/{tool_name:path}"];
 
 // B1642's discovery routes answer before the SCIM resource routers carry a route of their own
-const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
+const SCIM_DISCOVERY_ROUTES: [&str; 9] = [
     "/scim/v2",
     "/scim/v2/",
     "/scim/v2/ResourceTypes",
@@ -99,6 +99,8 @@ const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
     "/scim/v2/Schemas",
     "/scim/v2/Schemas/{schema_id:path}",
     "/scim/v2/ServiceProviderConfig",
+    "/scim/v2/placeholders",
+    "/scim/v2/placeholders/{user_id}/merge",
 ];
 
 // B1208's members/me is self-managed in LiteLLM, so no admitted table carries it

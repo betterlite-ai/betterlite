@@ -11,7 +11,7 @@ const ACCOUNTS_NAMED_SQL: &str = r#"SELECT "user_id" FROM "LiteLLM_UserTable" WH
 const KEYED_USER_SQL: &str = r#"SELECT 1 FROM "LiteLLM_UserTable" WHERE "user_id" = $1"#;
 
 // an email matches the way new_user matches one, case-insensitively, while an SSO subject is exact
-pub(crate) async fn users_named_by_member_value(
+pub async fn users_named_by_member_value(
     store: &PostgresStore,
     value: &str,
     take: Option<i64>,
