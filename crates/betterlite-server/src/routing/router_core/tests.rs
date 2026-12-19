@@ -465,21 +465,25 @@ async fn cool_rate_limited(runtime: &Runtime, handle: &RouterHandle) -> bool {
         header_retry_after: None,
         requested_model_group: None,
     };
-    let router = handle.get().unwrap();
-    let snapshot = router.catalog_snapshot();
-    let lookup = router.catalog_queries(&snapshot).lookup;
-    runtime
-        .cooldowns
-        .cool_deployment(&lookup, CooldownSource::Callback(&attempt))
-        .await
-        .unwrap()
+    let cooling = {
+        let router = handle.get().unwrap();
+        let snapshot = router.catalog_snapshot();
+        let lookup = router.catalog_queries(&snapshot).lookup;
+        runtime
+            .cooldowns
+            .cool_deployment(&lookup, CooldownSource::Callback(&attempt))
+    };
+    cooling.await.unwrap()
 }
 
 #[tokio::test]
 async fn a_cooled_deployment_is_dropped_by_the_route_and_named_by_the_cooldown_list() {
     let (runtime, handle, services) = cooldown_runtime(COOLDOWN_CONFIG, true);
     assert!(services.cooldown_list().is_empty());
-    assert_eq!(services.min_cooldown(&[String::from("dep-1")]), 7.0_f64);
+    assert_eq!(
+        services.min_cooldown(&[String::from("dep-1")]).to_bits(),
+        7.0_f64.to_bits()
+    );
     assert!(cool_rate_limited(&runtime, &handle).await);
     assert_eq!(services.cooldown_list(), vec![String::from("dep-1")]);
     let pool = [
@@ -488,7 +492,10 @@ async fn a_cooled_deployment_is_dropped_by_the_route_and_named_by_the_cooldown_l
     ];
     let chosen = selected_from(&services, &pool).await.unwrap();
     assert_eq!(chosen.id(), Some("dep-2"));
-    assert_eq!(services.min_cooldown(&[String::from("dep-1")]), 7.0_f64);
+    assert_eq!(
+        services.min_cooldown(&[String::from("dep-1")]).to_bits(),
+        7.0_f64.to_bits()
+    );
 }
 
 #[tokio::test]
@@ -518,8 +525,8 @@ async fn cooldown_reads_without_a_service_answer_defaults() {
     let services = router_services(&[]);
     assert!(services.cooldown_list().is_empty());
     assert_eq!(
-        services.min_cooldown(&[String::from("dep-1")]),
-        DEFAULT_MIN_COOLDOWN
+        services.min_cooldown(&[String::from("dep-1")]).to_bits(),
+        DEFAULT_MIN_COOLDOWN.to_bits()
     );
     let cooling = services.cooling_deployments(&[String::from("dep-1")]).await;
     assert!(cooling.is_empty());
@@ -536,5 +543,8 @@ async fn a_cooldown_read_error_filters_nothing_and_answers_the_router_default() 
     let (_, _, services) = cooldown_runtime(COOLDOWN_CONFIG, false);
     let ids = vec!["a".repeat(2_000)];
     assert!(services.cooling_deployments(&ids).await.is_empty());
-    assert_eq!(services.min_cooldown(&ids), DEFAULT_MIN_COOLDOWN);
+    assert_eq!(
+        services.min_cooldown(&ids).to_bits(),
+        DEFAULT_MIN_COOLDOWN.to_bits()
+    );
 }

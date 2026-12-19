@@ -36,12 +36,12 @@ pub enum RuntimeError {
 }
 
 pub struct Runtime {
-    pub(crate) counters: Arc<RouterCounters<RoutingStateStore>>,
-    pub(crate) cooldowns: Arc<CooldownPolicyService<RoutingStateStore>>,
-    local: Arc<RoutingValueStore>,
-    io: Arc<DualIoCounter>,
-    pool: Arc<BoundedPool>,
-    refunds: TaskTracker,
+    pub counters: Arc<RouterCounters<RoutingStateStore>>,
+    pub cooldowns: Arc<CooldownPolicyService<RoutingStateStore>>,
+    pub local: Arc<RoutingValueStore>,
+    pub io: Arc<DualIoCounter>,
+    pub pool: Arc<BoundedPool>,
+    pub refunds: TaskTracker,
 }
 
 impl Runtime {
@@ -63,27 +63,7 @@ impl Runtime {
             Arc::clone(&local),
             remote.clone(),
         ));
-        let policy = cooldown_decisions::cooldown_policy(&config.sections.cooldown_decisions)?;
-        let cache_settings = cooldown_state::cooldown_settings(
-            &config.sections.cooldown_state,
-            policy.cooldown_time.0,
-        );
-        let cooldowns = Arc::new(CooldownPolicyService::new(
-            policy,
-            CooldownCache::new(
-                &cache_settings,
-                Arc::new(StoreCooldowns {
-                    store: remote.clone(),
-                }),
-                wall_clock(),
-            ),
-            Arc::clone(&counters),
-            AllowedFailsStore {
-                local: Arc::clone(&local),
-                remote: remote.clone(),
-            },
-            Vec::new(),
-        ));
+        let cooldowns = cooldown_service(config, &counters, &local, remote.clone())?;
         let io = DualIoCounter {
             local: local_store(&config.sections.local_ttl_cache, wall_clock())?,
             remote,
@@ -114,6 +94,33 @@ impl Runtime {
             counters.retire().await;
         });
     }
+}
+
+fn cooldown_service(
+    config: &Config,
+    counters: &Arc<RouterCounters<RoutingStateStore>>,
+    local: &Arc<RoutingValueStore>,
+    remote: Option<Arc<RoutingStateStore>>,
+) -> Result<Arc<CooldownPolicyService<RoutingStateStore>>, RuntimeError> {
+    let policy = cooldown_decisions::cooldown_policy(&config.sections.cooldown_decisions)?;
+    let cache_settings =
+        cooldown_state::cooldown_settings(&config.sections.cooldown_state, policy.cooldown_time.0);
+    Ok(Arc::new(CooldownPolicyService::new(
+        policy,
+        CooldownCache::new(
+            &cache_settings,
+            Arc::new(StoreCooldowns {
+                store: remote.clone(),
+            }),
+            wall_clock(),
+        ),
+        Arc::clone(counters),
+        AllowedFailsStore {
+            local: Arc::clone(local),
+            remote,
+        },
+        Vec::new(),
+    )))
 }
 
 #[must_use]
