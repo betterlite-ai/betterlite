@@ -158,6 +158,7 @@ scope:
   - crates/betterlite-server/src/proxy_logging/adapters/skills/tests/**
   - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/tests/**
   - crates/betterlite/src/db_object_sync/settings_reloads/tests/units/**
+  - tools/oracle/src/helpers/mcp/b8201.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2211-L2216
