@@ -226,15 +226,9 @@ pub struct MavvrikEngines {
     parts: EngineParts,
 }
 
-impl MavvrikEngines {
-    pub fn new(
-        environment: Arc<BTreeMap<String, String>>,
-        client: Arc<ProxiedClient>,
-        aws: Arc<AwsCredentialChain>,
-        store: Arc<PostgresStore>,
-    ) -> Self {
-        let parts = FocusEngines::new(environment, client, aws, store).parts;
-        Self { parts }
+impl From<FocusEngines> for MavvrikEngines {
+    fn from(focus: FocusEngines) -> Self {
+        Self { parts: focus.parts }
     }
 }
 

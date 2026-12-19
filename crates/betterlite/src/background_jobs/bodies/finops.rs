@@ -111,15 +111,15 @@ where
 
     fn focus_job(&self, names: &[String]) -> Option<ExportJob> {
         self.ensure_focus_logger(names);
-        let capture = FocusCapture::<FocusF>(Mutex::new(None));
-        let init = {
-            let loggers = self
-                .focus_loggers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            init_focus_export_job(loggers.as_slice(), &capture)
-        };
-        finish_job(&capture, init)
+        self.focus_capture_job(&FocusCapture::<FocusF>(Mutex::new(None)))
+    }
+
+    fn focus_capture_job(&self, capture: &FocusCapture<FocusF>) -> Option<ExportJob> {
+        let loggers = self
+            .focus_loggers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        finish_job(capture, init_focus_export_job(loggers.as_slice(), capture))
     }
 
     async fn vantage_job(&self, names: &[String]) -> Option<ExportJob> {

@@ -21,10 +21,6 @@ use super::FinopsExports;
 
 const FOCUS_CALLBACK: &str = "focus";
 
-fn names_include(names: &[String], callback: &str) -> bool {
-    names.iter().any(|name| name == callback)
-}
-
 impl<FocusF, MavvrikF, Sender, Time> FinopsExports<FocusF, MavvrikF, Sender, Time>
 where
     FocusF: FocusEngineFactory + Clone + 'static,
@@ -44,7 +40,7 @@ where
     }
 
     pub(super) fn ensure_focus_logger(&self, names: &[String]) {
-        if !names_include(names, FOCUS_CALLBACK) {
+        if !names.iter().any(|name| name == FOCUS_CALLBACK) {
             return;
         }
         let mut loggers = self
@@ -70,7 +66,7 @@ where
     }
 
     pub(super) fn ensure_cloudzero_logger(&self, names: &[String]) {
-        if !names_include(names, CLOUDZERO_CALLBACK) {
+        if names.iter().all(|name| name != CLOUDZERO_CALLBACK) {
             return;
         }
         let mut loggers = self
@@ -102,7 +98,7 @@ where
     }
 
     pub(super) fn ensure_vantage_logger(&self, names: &[String]) {
-        if !names_include(names, VANTAGE_CALLBACK)
+        if !names.iter().any(|name| name == VANTAGE_CALLBACK)
             || self
                 .vantage_loggers
                 .has_registered_in(VantageCallbackList::Callbacks)
