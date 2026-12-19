@@ -18,7 +18,7 @@ use betterlite_router::cooldown_policy::service::{CooldownPolicyService, Cooldow
 use betterlite_router::cooldown_state::cooldown::CooldownCache;
 use betterlite_router::cooldown_state::record::CooldownRecord;
 use betterlite_router::cooldown_state::settings::Settings as CooldownSettings;
-use betterlite_router::cooldown_state::shared::SharedCooldowns;
+use betterlite_router::cooldown_state::shared::{CooldownWriteFuture, SharedCooldowns};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::alias::AliasMap;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
@@ -218,11 +218,18 @@ impl SharedCooldowns for FakeCooldowns {
         })
     }
 
-    fn write(&self, key: &RouteKey, record: &CooldownRecord, _ttl_seconds: f64) {
-        self.records
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), record.clone());
+    fn write<'store>(
+        &'store self,
+        key: &'store RouteKey,
+        record: &'store CooldownRecord,
+        _ttl_seconds: f64,
+    ) -> CooldownWriteFuture<'store> {
+        Box::pin(async move {
+            self.records
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key.clone(), record.clone());
+        })
     }
 }
 
