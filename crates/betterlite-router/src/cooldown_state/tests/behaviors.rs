@@ -20,8 +20,8 @@ use crate::routing_read_batch::store::ReadWarning;
 
 pub(crate) async fn run(name: &str) {
     match name {
-        "add_masks_the_exception_and_writes_both_tiers" => add_masks_the_exception(),
-        "add_uses_an_explicit_cooldown_time" => add_uses_an_explicit_cooldown_time(),
+        "add_masks_the_exception_and_writes_both_tiers" => add_masks_the_exception().await,
+        "add_uses_an_explicit_cooldown_time" => add_uses_an_explicit_cooldown_time().await,
         "read_answers_from_memory_without_a_shared_read" => {
             read_answers_from_memory().await;
         }
@@ -29,9 +29,11 @@ pub(crate) async fn run(name: &str) {
         "a_warning_from_the_shared_tier_is_not_an_error" => a_warning_is_not_an_error().await,
         "an_expired_cooldown_leaves_the_memory_tier" => an_expired_cooldown_leaves().await,
         "a_promoted_entry_keeps_the_remaining_time" => a_promoted_entry_is_corrected().await,
-        "an_unexpired_local_ttl_survives_a_second_add" => a_second_add_keeps_the_local_ttl(),
-        "a_re_add_after_the_local_ttl_expired_takes_the_new_ttl" => a_second_add_after_expiry(),
-        "local_expiries_report_the_memory_tier_deadlines" => local_expiries_report(),
+        "an_unexpired_local_ttl_survives_a_second_add" => a_second_add_keeps_the_local_ttl().await,
+        "a_re_add_after_the_local_ttl_expired_takes_the_new_ttl" => {
+            a_second_add_after_expiry().await;
+        }
+        "local_expiries_report_the_memory_tier_deadlines" => local_expiries_report().await,
         "set_states_keeps_an_unexpired_local_ttl" => set_states_keeps_the_local_ttl(),
         "the_minimum_cooldown_is_the_smallest_configured_time" => minimum_cooldown_is_smallest(),
         "the_minimum_cooldown_falls_back_to_the_router_default" => minimum_cooldown_falls_back(),
@@ -103,12 +105,12 @@ fn run_pool(name: &str) {
     }
 }
 
-fn add_masks_the_exception() {
+async fn add_masks_the_exception() {
     let clock = TestClock::new();
     let shared = Arc::new(MemoryCooldowns::default());
     let cache = cache(&clock, Arc::clone(&shared), &settings());
     clock.set(100.0);
-    cache.add("a", &"x".repeat(60), 429, None).unwrap();
+    cache.add("a", &"x".repeat(60), 429, None).await.unwrap();
     assert_eq!(
         shared.writes(),
         vec![Written {
@@ -124,12 +126,13 @@ fn add_masks_the_exception() {
     );
 }
 
-fn add_uses_an_explicit_cooldown_time() {
+async fn add_uses_an_explicit_cooldown_time() {
     let clock = TestClock::new();
     let shared = Arc::new(MemoryCooldowns::default());
     let cache = cache(&clock, Arc::clone(&shared), &settings());
     cache
         .add("a", "rate limited", 500, Some(2.0_f64))
+        .await
         .expect("the cooldown is stored");
     assert_eq!(
         shared.writes(),
@@ -150,7 +153,7 @@ async fn read_answers_from_memory() {
     let clock = TestClock::new();
     let shared = Arc::new(MemoryCooldowns::default());
     let cache = cache(&clock, Arc::clone(&shared), &settings());
-    cache.add("a", "boom", 429, None).unwrap();
+    cache.add("a", "boom", 429, None).await.unwrap();
     let results = read_at(&cache, &clock, 1.0, &["a"]).await;
     assert_eq!(results, vec![Some(record(0.0, 5.0))]);
     assert!(shared.reads().is_empty());
@@ -226,13 +229,16 @@ async fn a_promoted_entry_is_corrected() {
     );
 }
 
-fn a_second_add_keeps_the_local_ttl() {
+async fn a_second_add_keeps_the_local_ttl() {
     let clock = TestClock::new();
     let shared = Arc::new(MemoryCooldowns::default());
     let cache = cache(&clock, Arc::clone(&shared), &settings());
-    cache.add("a", "boom", 429, Some(5.0_f64)).unwrap();
+    cache.add("a", "boom", 429, Some(5.0_f64)).await.unwrap();
     clock.set(2.0);
-    cache.add("a", "boom again", 500, Some(30.0_f64)).unwrap();
+    cache
+        .add("a", "boom again", 500, Some(30.0_f64))
+        .await
+        .unwrap();
     assert_eq!(
         cache.local_expiries(&ids(&["a"])).unwrap(),
         vec![Some(5.0_f64)]
@@ -249,25 +255,28 @@ fn a_second_add_keeps_the_local_ttl() {
     );
 }
 
-fn a_second_add_after_expiry() {
+async fn a_second_add_after_expiry() {
     let clock = TestClock::new();
     let shared = Arc::new(MemoryCooldowns::default());
     let cache = cache(&clock, Arc::clone(&shared), &settings());
-    cache.add("a", "boom", 429, Some(5.0_f64)).unwrap();
+    cache.add("a", "boom", 429, Some(5.0_f64)).await.unwrap();
     clock.set(6.0);
-    cache.add("a", "boom again", 429, Some(30.0_f64)).unwrap();
+    cache
+        .add("a", "boom again", 429, Some(30.0_f64))
+        .await
+        .unwrap();
     assert_eq!(
         cache.local_expiries(&ids(&["a"])).unwrap(),
         vec![Some(36.0_f64)]
     );
 }
 
-fn local_expiries_report() {
+async fn local_expiries_report() {
     let clock = TestClock::new();
     let shared = Arc::new(MemoryCooldowns::default());
     let cache = cache(&clock, Arc::clone(&shared), &settings());
-    cache.add("a", "boom", 429, Some(5.0_f64)).unwrap();
-    cache.add("b", "boom", 429, Some(9.0_f64)).unwrap();
+    cache.add("a", "boom", 429, Some(5.0_f64)).await.unwrap();
+    cache.add("b", "boom", 429, Some(9.0_f64)).await.unwrap();
     clock.set(5.0);
     assert_eq!(
         cache.local_expiries(&ids(&["a", "b", "c"])).unwrap(),

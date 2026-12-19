@@ -36,7 +36,7 @@ pub async fn provider_factory_route(
     call: ProviderRouteCall<'_>,
 ) -> Result<Response, Box<ProxyException>> {
     let provider = call.custom_llm_provider;
-    let prepared = match prepare_route(deps, provider, call.endpoint) {
+    let prepared = match prepare_route(deps, provider, call.endpoint).await {
         Ok(prepared) => prepared,
         Err(response) => return Ok(*response),
     };
@@ -69,7 +69,7 @@ struct PreparedRoute {
     custom_headers: HeaderMap,
 }
 
-fn prepare_route(
+async fn prepare_route(
     deps: &ProviderRouteDeps<'_>,
     provider: &str,
     endpoint: &str,
@@ -85,7 +85,13 @@ fn prepare_route(
         tracing::error!(%error, "the provider api base could not be joined to the endpoint");
         Box::new(internal_error())
     })?;
-    let provider_api_key = deps.credentials.get_credentials(provider, None);
+    let provider_api_key = match deps.credentials.get_credentials(provider, None).await {
+        Ok(provider_api_key) => provider_api_key,
+        Err(error) => {
+            tracing::error!(%error, "the pass-through provider credential lookup failed");
+            return Err(Box::new(internal_error()));
+        }
+    };
     match header_map(&info.validate_environment(provider_api_key.as_ref())) {
         Ok(custom_headers) => Ok(PreparedRoute {
             target,

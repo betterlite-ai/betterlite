@@ -118,7 +118,7 @@ scope:
     - crates/betterlite/src/background_jobs/adapters/spend_flush/tests.rs
     - crates/betterlite/src/background_jobs/adapters/spend_flush/tests/**
     - docs/deviations/B10389.yaml
-  lint_tables: false
+  lint_tables: true
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4396-L4407
     why: The request-time spend log, tool, model and auto-router turn queues live on PrismaClient, one per process.
@@ -202,6 +202,7 @@ out_of_scope:
   - "Recording shadow eval funnel stages into runtime.usage.funnel: B10408, whose RuntimeFunnel is the FunnelRecorder of the ShadowEvalStartup it builds."
   - "Filling the PipelineSlot when the server installs its logging wiring: B10375."
 pitfalls:
+  - "Architect ruling (12-19): clippy significant_drop_tightening (nursery) follows struct fields through Arc into every binding of ServerState once the runtime keeps Arc<BaselineQueue>, whose records hold a tokio OwnedSemaphorePermit as long-lived queue capacity, not a scoped guard (640 false positives in 181 files, CI run 50476885207). The fix is one root lint table line, significant_drop_tightening = \"allow\" with that reason; keep BaselineQueue and its permits as they are, and add no per-binding expects or drops. Reviewers do not ask for those."
   - "The census counts every queue in RequestUsageQueues; a second instance of any of them anywhere means the job drains one while requests fill the other."
   - "The usage queues reach the writer only with spend_logs set; LiteLLM's enqueue helpers return without a prisma client, so a pod without a database queues no usage it can never write."
   - "Hash the token with hash_token_if_needed, which leaves an already hashed token alone; hashing a hash would point the log at no key."

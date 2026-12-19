@@ -63,6 +63,8 @@ use chrono::{DateTime, FixedOffset};
 use http::{HeaderMap, Method, StatusCode};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
+use secrecy::ExposeSecret as _;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
 use url::Url;
 use uuid::Uuid;
@@ -71,10 +73,9 @@ use super::assembly::LITELLM_CALL_ID;
 use super::rates::SharedPrices;
 use super::streams::MessageProbe;
 use super::{PassThroughRuntime, RuntimeInputs};
-use crate::config_override_support::environment::EnvironmentSnapshot;
 use crate::cost_estimate_route::testing::service_from;
 use crate::cost_service::CostService;
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::{PassThroughSecrets, PassthroughEndpointRouter};
 use crate::pass_through_logging::provider_dispatch::branch::{ProviderBranch, branch_name};
 use crate::pass_through_logging::provider_dispatch::error::ProviderLogError;
 use crate::pass_through_logging::provider_dispatch::input::{
@@ -83,6 +84,7 @@ use crate::pass_through_logging::provider_dispatch::input::{
 use crate::pass_through_logging::success_completion::early_exit::AssemblyAiCall;
 use crate::pass_through_logging::success_completion::exchange::{ExchangeBody, UpstreamExchange};
 use crate::pass_through_logging::tinyfish::billing::RunSettings;
+use crate::pass_through_logging::tinyfish::fetch::RunCredentials as _;
 use crate::pass_through_logging::transcribe_logging::{
     TRANSCRIBE_PRICED_MODEL, TranscribeRates as _,
 };
@@ -310,7 +312,10 @@ fn credential_router() -> PassthroughEndpointRouter {
         deployments: Vec::new(),
         resolve_provider: Arc::new(|_model: &str, _provider: Option<&str>| None),
         credentials: CredentialSnapshot::default(),
-        environment: Arc::new(EnvironmentSnapshot::default()),
+        secrets: PassThroughSecrets {
+            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+            lookup: Arc::new(SecretLookup::environment_only()),
+        },
         vertex_by_deployment_key: BTreeMap::new(),
         default_vertex_config: None,
     }
@@ -897,4 +902,47 @@ async fn a_failed_assemblyai_poll_releases_its_call() {
         1,
         "only the fresh call waits for its own delayed log"
     );
+}
+
+#[tokio::test]
+async fn tinyfish_credentials_read_the_live_router_key() {
+    let router = Arc::new(credential_router());
+    router
+        .secrets
+        .environment
+        .lock()
+        .await
+        .insert("TINYFISH_API_KEY".to_owned(), "first-key".to_owned());
+    let credentials = super::media::TinyfishCredentials {
+        router: Arc::clone(&router),
+    };
+    assert_eq!(
+        credentials
+            .api_key()
+            .await
+            .expect("the first key")
+            .expose_secret(),
+        "first-key"
+    );
+    router
+        .secrets
+        .environment
+        .lock()
+        .await
+        .insert("TINYFISH_API_KEY".to_owned(), "second-key".to_owned());
+    assert_eq!(
+        credentials
+            .api_key()
+            .await
+            .expect("the rotated key")
+            .expose_secret(),
+        "second-key"
+    );
+    router
+        .secrets
+        .environment
+        .lock()
+        .await
+        .remove("TINYFISH_API_KEY");
+    assert!(credentials.api_key().await.is_none());
 }
