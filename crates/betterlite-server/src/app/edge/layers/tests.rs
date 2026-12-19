@@ -24,6 +24,7 @@ use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prometheus::collector_registry::metric::{CollectorKind, PrometheusMetric};
 use betterlite_prometheus::multiprocess::writer::MultiProcessWriter;
 use betterlite_prometheus::scrape_endpoint::RESPONSE_CHUNK_SIZE_BYTES;
+use betterlite_server_base::middleware::budget_release::BudgetReleaseLayer;
 use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use betterlite_server_ops::app_setup::cors::LITELLM_UI_ALLOW_HEADERS;
 use http_body::Body as _;
@@ -709,8 +710,11 @@ async fn layers_shared_counts(
     }
 }
 
+#[rstest]
+#[case::edge(false)]
+#[case::outer_layer(true)]
 #[tokio::test]
-async fn layers_release_reservation() {
+async fn layers_release_reservation(#[case] preinstalled: bool) {
     let mut startup = StartupOutputs::in_memory().unwrap();
     startup.db = Some(Arc::new(PostgresStore { pool: None }));
     let state = with_startup("", startup).await;
@@ -725,8 +729,17 @@ async fn layers_release_reservation() {
             },
         ),
     );
+    let application = if preinstalled {
+        // Only the outer layer has a settlement backend, so replacing its slot loses the release.
+        wrap(router, &state_for(&empty_config())).layer(BudgetReleaseLayer {
+            releaser: state.shared.budget.releaser(),
+            tasks: TaskTracker::new(),
+        })
+    } else {
+        wrap(router, &state)
+    };
     let response = send(
-        &wrap(router, &state),
+        &application,
         Request::post("/").extension(TaskTracker::new()),
     )
     .await;

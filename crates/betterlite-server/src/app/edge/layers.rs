@@ -10,7 +10,9 @@ use std::sync::Arc;
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_server_base::middleware::budget_release::BudgetReleaseLayer;
+use betterlite_server_base::middleware::budget_release::slot::ReservationSlot;
 use tokio_util::task::TaskTracker;
 use tower::{Layer as _, Service as _};
 
@@ -21,9 +23,16 @@ pub(super) async fn release(
     request: Request,
     next: Next,
 ) -> Response {
+    let extensions = request.extensions();
+    // An enclosing release layer already owns this request's reservation and cleanup.
+    if extensions
+        .get::<ReservationSlot<ReservationHandle>>()
+        .is_some()
+    {
+        return next.run(request).await;
+    }
     // server.rs supplies the tracker it drains on shutdown outside router().
-    let tasks = request
-        .extensions()
+    let tasks = extensions
         .get::<TaskTracker>()
         .unwrap_or(&state.auth_key_lookup.tasks);
     let layer = BudgetReleaseLayer {
