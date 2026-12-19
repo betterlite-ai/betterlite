@@ -67,7 +67,15 @@ pub(super) fn state_with(extra_yaml: &str) -> Arc<ServerState> {
 
 // built through application(), so callbacks::start finds the limiter and the builtin hooks it registers
 pub(super) async fn started_with(extra_yaml: &str) -> Arc<ServerState> {
-    started_state(&config(&format!("{MODEL_LIST}{extra_yaml}"), &[])).await
+    let loaded = config(&format!("{MODEL_LIST}{extra_yaml}"), &[]);
+    let state = started_state(&loaded).await;
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_from_config(&loaded, false))
+    );
+    state
 }
 
 pub(super) fn alert_update(

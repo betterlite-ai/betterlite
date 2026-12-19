@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::types::Config;
 use betterlite_core::operation::embedding::EmbeddingCall;
+use betterlite_logging::callback_logger::resolver::LoggerResolver as _;
 use betterlite_logging::logging_service_events::middleware::ServiceEventState;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_openai::chat::execution::ChatExecutor;
@@ -59,6 +61,7 @@ pub(super) fn build_logging(
     // _add_proxy_hooks appends after the configured callbacks, the limiter first, then PROXY_HOOKS order
     logging.register_limiter_loggers(&mut registry);
     logging.register_builtin_loggers(&mut registry);
+    warn_unbuilt_service_callbacks(config, state);
     let built_logging = start_logging(config, registry, Arc::clone(&shared.stream_assembler))?;
     let wiring = logging_wiring::Slot::install(state, built_logging);
     let events = ServiceEventState {
@@ -91,5 +94,15 @@ fn builtin_inputs(config: &Config, state: &Arc<ServerState>) -> BuiltinHookInput
         environment,
         session_hooks: session,
         skills_hook: skills_hook(state),
+    }
+}
+
+// the registry records a service callback the resolver builds no logger for as not built, so the warning is given here
+fn warn_unbuilt_service_callbacks(config: &Config, state: &ServerState) {
+    let resolver = state.callback_loggers.resolver();
+    for name in &config.sections.service_callback.service_callbacks {
+        if let Ok(None) = resolver.resolve(name, &BTreeMap::new()) {
+            tracing::warn!(service_callback = %name, "service callback is not installed");
+        }
     }
 }

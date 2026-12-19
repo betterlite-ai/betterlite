@@ -1,7 +1,8 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::io::{Result as IoResult, Write};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Router;
 use axum::body::Body;
@@ -15,8 +16,12 @@ use betterlite_logging::registry::phases::CallbackList;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
+use tracing::Level;
+use tracing::subscriber::set_default;
+use tracing_subscriber::fmt::MakeWriter;
 
 use super::{mount, mount_public, start, wrap};
 use crate::proxy_logging::adapters::limiter::loggers::logger_identity;
@@ -158,4 +163,64 @@ async fn application_fills_the_success_registry_through_the_resolver() {
     assert!(registry.failure_counter().is_some());
     assert!(state.shared.proxy_logging.skills_hook().is_some());
     wiring.pipeline.stop().await;
+}
+
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl Write for LogBuffer {
+    fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> IoResult<()> {
+        Ok(())
+    }
+}
+
+impl MakeWriter<'_> for LogBuffer {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
+    }
+}
+
+#[rstest]
+#[case::no_logger("generic_api", true)]
+#[case::built_logger("pagerduty", false)]
+#[tokio::test]
+async fn application_warns_for_a_service_callback_it_builds_no_logger_for(
+    #[case] name: &str,
+    #[case] warned: bool,
+) {
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(Level::WARN)
+        .with_writer(buffer.clone())
+        .finish();
+    let guard = set_default(subscriber);
+    let config = loaded(&format!(
+        "litellm_settings:\n  service_callback: [{name}]\n"
+    ));
+    let state = started_state(&config).await;
+    drop(guard);
+    let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    let line = format!("service_callback={name}");
+    assert_eq!(
+        logs.lines().any(
+            |logged| logged.contains("service callback is not installed") && logged.contains(&line)
+        ),
+        warned
+    );
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
 }
