@@ -27,6 +27,7 @@ use super::error::ScimDirectoryError;
 use super::filter::{parse_scim_eq_filter, team_where_conditions};
 use super::query::{SCIM_MAX_PAGE_SIZE, ScimListQuery, ScimListQueryError, decode_scim_list_query};
 use super::route::routes;
+use super::rows::UserPredicate;
 use crate::auth::auth_identity::AuthContext;
 use crate::scim_projections::error::ProjectionError;
 use crate::scim_records::group::Group;
@@ -767,6 +768,17 @@ async fn scim_directory_reads_every_read_without_a_database_is_a_server_error() 
         group,
         ScimDirectoryError::Projection(ProjectionError::NoDatabase)
     ));
+}
+
+#[tokio::test]
+async fn scim_directory_reads_database_query_errors_keep_the_database_error() {
+    let (fixture, pool) = provision(Vec::new()).await;
+    let error = super::rows::users_page(&store(&pool), &UserPredicate::Unfiltered, 0, 10)
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(error, ProjectionError::Database { .. }));
+    close(fixture, pool).await;
 }
 
 #[rstest]

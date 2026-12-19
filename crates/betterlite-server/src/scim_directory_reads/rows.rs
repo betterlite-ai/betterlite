@@ -181,3 +181,6 @@ pub async fn teams_count(
     }
     count_rows(store, TEAMS_COUNT_SQL, &[]).await
 }
+
+#[cfg(test)]
+mod tests;
