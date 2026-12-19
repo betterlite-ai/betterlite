@@ -158,14 +158,12 @@ fn datadog(catalog: &CallbackLoggers, pairs: &[(&str, &str)]) -> Option<Arc<Data
     }
 }
 
+// another logger type for the name reads as no generic_api logger
 fn generic(catalog: &CallbackLoggers, name: &str) -> Option<Arc<GenericApiLogger>> {
-    match catalog.resolve(name, &BTreeMap::new())? {
-        ResolvedLogger::GenericApi(logger) => Some(logger),
-        ResolvedLogger::Prometheus(_)
-        | ResolvedLogger::Datadog(_)
-        | ResolvedLogger::NewRelicMetrics(_)
-        | ResolvedLogger::LitellmAgent(_) => panic!("{name} resolves to a generic_api logger"),
-    }
+    let Some(ResolvedLogger::GenericApi(logger)) = catalog.resolve(name, &BTreeMap::new()) else {
+        return None;
+    };
+    Some(logger)
 }
 
 #[tokio::test]
@@ -236,9 +234,7 @@ async fn datadog_eviction_stops_the_evicted_logger_once() {
     let first = datadog(&fixture.catalog, &team).unwrap();
     fixture.seconds.store(3601, Ordering::SeqCst);
     let fresh = datadog(&fixture.catalog, &team).unwrap();
-    for _ in 0_u8..4 {
-        yield_now().await;
-    }
+    settle().await;
     assert!(!Arc::ptr_eq(&first, &fresh));
     assert!(first.stopped.is_cancelled());
     assert!(!fresh.stopped.is_cancelled());
@@ -386,7 +382,10 @@ async fn agent_prompts_compile_keeps_only_the_prompt_id() {
     let client = prompts.compile_template(&request).await.unwrap();
     let expected = PromptManagementClient {
         prompt_id: Some("prompt-1".to_owned()),
-        ..PromptManagementClient::default()
+        prompt_template: Vec::new(),
+        prompt_template_model: None,
+        prompt_optional_params: None,
+        completed_messages: None,
     };
     assert_eq!(client, expected);
 }

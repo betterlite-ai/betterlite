@@ -1,5 +1,4 @@
 use std::sync::{Arc, PoisonError};
-use std::time::Duration;
 
 use betterlite_config::sections::callback_settings::generic_api::GenericApiEntry;
 use betterlite_logging::generic_api_logger::generic_logger::{
@@ -19,60 +18,47 @@ pub(super) enum GenericLookup {
     NotGeneric,
 }
 
-// the seven callback_settings values LiteLLM compares before it reuses the cached logger
-#[derive(PartialEq)]
-struct GenericInputs {
-    endpoint: Option<String>,
-    headers: Option<IndexMap<String, String>>,
-    event_types: Option<Vec<String>>,
-    log_format: Option<String>,
-    max_retries: i64,
-    retry_delay: f64,
-    timeout: Option<Duration>,
-}
-
-// a cached logger, the settings it was built from (none for a compatible name) and the guard that stops its timer
+// a cached logger, the args it was built from (none for a compatible name) and the guard that stops its timer
 pub(super) struct GenericSlot {
-    inputs: Option<GenericInputs>,
+    args: Option<GenericApiArgs>,
     logger: Arc<GenericApiLogger>,
     _timer: DropGuard,
 }
 
-impl From<&GenericApiEntry> for GenericInputs {
-    fn from(entry: &GenericApiEntry) -> Self {
-        Self {
-            endpoint: entry
-                .endpoint
-                .as_ref()
-                .map(|endpoint| endpoint.expose_secret().to_owned()),
-            headers: entry.headers.as_ref().map(|headers| {
-                headers
-                    .iter()
-                    .map(|(header, value)| (header.clone(), value.expose_secret().to_owned()))
-                    .collect()
-            }),
-            event_types: entry.event_types.clone(),
-            log_format: entry.log_format.clone(),
-            max_retries: entry.max_retries,
-            retry_delay: entry.retry_delay,
-            timeout: entry.timeout,
-        }
+// both types live in other crates, so the conversion is a function here
+fn entry_args(entry: &GenericApiEntry) -> GenericApiArgs {
+    GenericApiArgs {
+        callback_name: None,
+        endpoint: entry
+            .endpoint
+            .as_ref()
+            .map(|endpoint| endpoint.expose_secret().to_owned()),
+        event_types: entry.event_types.clone(),
+        headers: entry.headers.as_ref().map(|headers| {
+            headers
+                .iter()
+                .map(|(header, value)| (header.clone(), value.expose_secret().to_owned()))
+                .collect()
+        }),
+        log_format: entry.log_format.clone(),
+        max_retries: Some(entry.max_retries),
+        retry_delay: Some(entry.retry_delay),
+        timeout: entry.timeout,
     }
 }
 
-impl From<&GenericInputs> for GenericApiArgs {
-    fn from(inputs: &GenericInputs) -> Self {
-        Self {
-            callback_name: None,
-            endpoint: inputs.endpoint.clone(),
-            event_types: inputs.event_types.clone(),
-            headers: inputs.headers.clone(),
-            log_format: inputs.log_format.clone(),
-            max_retries: Some(inputs.max_retries),
-            retry_delay: Some(inputs.retry_delay),
-            timeout: inputs.timeout,
-        }
-    }
+// the seven values LiteLLM compares before it reuses the cached logger
+fn same_values(cached: &GenericApiArgs, wanted: &GenericApiArgs) -> bool {
+    let cached_values = (
+        (&cached.endpoint, &cached.headers, &cached.event_types),
+        (&cached.log_format, cached.max_retries, cached.timeout),
+    );
+    let wanted_values = (
+        (&wanted.endpoint, &wanted.headers, &wanted.event_types),
+        (&wanted.log_format, wanted.max_retries, wanted.timeout),
+    );
+    cached_values == wanted_values
+        && cached.retry_delay.map(f64::to_bits) == wanted.retry_delay.map(f64::to_bits)
 }
 
 pub(super) fn configured(
@@ -84,21 +70,24 @@ pub(super) fn configured(
         tracing::warn!("generic_api callback '{name}' is missing endpoint or headers, skipping.");
         return GenericLookup::NotGeneric;
     }
-    let inputs = GenericInputs::from(entry);
+    let args = entry_args(entry);
     let mut slots = catalog
         .generic
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     if let Some(slot) = slots.get(name)
-        && slot.inputs.as_ref() == Some(&inputs)
+        && slot
+            .args
+            .as_ref()
+            .is_some_and(|cached| same_values(cached, &args))
     {
         return GenericLookup::Handled(Some(Arc::clone(&slot.logger)));
     }
-    let Some((logger, timer)) = build(catalog, name, GenericApiArgs::from(&inputs)) else {
+    let Some((logger, timer)) = build(catalog, name, args.clone()) else {
         return GenericLookup::Handled(None);
     };
     let slot = GenericSlot {
-        inputs: Some(inputs),
+        args: Some(args),
         logger: Arc::clone(&logger),
         _timer: timer,
     };
@@ -132,7 +121,7 @@ pub(super) fn named(
     };
     let (logger, timer) = build(catalog, name, args)?;
     let slot = GenericSlot {
-        inputs: None,
+        args: None,
         logger: Arc::clone(&logger),
         _timer: timer,
     };

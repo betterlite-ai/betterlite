@@ -20,61 +20,64 @@ const DATADOG_TEAM_KEYS: [&str; 3] = ["dd_api_key", "dd_site", "dd_agent_host"];
 const NEWRELIC_TEAM_KEY: &str = "newrelic_api_key";
 const INIT_ERROR: &str = "[Non-Blocking Error] Error initializing custom logger";
 
-pub(super) fn datadog_cache(ports: &CatalogPorts) -> DynamicLoggerCache<Arc<DatadogLogger>> {
+pub(super) type TeamCaches = (
+    DynamicLoggerCache<Arc<DatadogLogger>>,
+    DynamicLoggerCache<Arc<NewRelicMetricsLogger>>,
+);
+
+// the datadog and newrelic team caches; an eviction stops the evicted logger
+pub(super) fn team_caches(ports: &CatalogPorts) -> TeamCaches {
     let tasks = ports.tasks.clone();
     // DataDogLogger's stop is async and the eviction effect is a plain Fn, so the stop runs on the tracker
-    let stop: RemovalEffect<Arc<DatadogLogger>> = Arc::new(move |logger: Arc<DatadogLogger>| {
-        spawn_tracked(&tasks, async move { batch::stop(&logger).await });
-    });
-    DynamicLoggerCache::new(stop, Arc::clone(&ports.clock))
-}
-
-pub(super) fn newrelic_cache(
-    ports: &CatalogPorts,
-) -> DynamicLoggerCache<Arc<NewRelicMetricsLogger>> {
+    let datadog_stop: RemovalEffect<Arc<DatadogLogger>> =
+        Arc::new(move |logger: Arc<DatadogLogger>| {
+            spawn_tracked(&tasks, async move { batch::stop(&logger).await });
+        });
     // the metrics logger's stop schedules its own final drain on its tracker
-    let stop: RemovalEffect<Arc<NewRelicMetricsLogger>> =
+    let newrelic_stop: RemovalEffect<Arc<NewRelicMetricsLogger>> =
         Arc::new(|logger: Arc<NewRelicMetricsLogger>| {
             let drained = logger.stop();
             tracing::debug!(drained, "New Relic Metrics: stopped the evicted logger");
         });
-    DynamicLoggerCache::new(stop, Arc::clone(&ports.clock))
+    (
+        DynamicLoggerCache::new(datadog_stop, Arc::clone(&ports.clock)),
+        DynamicLoggerCache::new(newrelic_stop, Arc::clone(&ports.clock)),
+    )
 }
 
 pub(super) fn datadog(
     catalog: &CallbackLoggers,
     params: &BTreeMap<String, String>,
 ) -> Option<Arc<DatadogLogger>> {
-    let deps = DatadogDeps {
-        transport: Arc::clone(&catalog.ports.datadog),
-        clock: Arc::new(SystemClock),
-        ids: uuid_id,
-        tasks: Some(catalog.ports.tasks.clone()),
-    };
     let team_scoped = DATADOG_TEAM_KEYS
         .iter()
         .any(|key| params.get(*key).is_some_and(|value| !value.is_empty()));
     if !team_scoped {
-        return global_datadog(catalog, deps);
+        return global_datadog(catalog);
     }
     // no config section reads datadog_params or datadog_use_v1, so both keep their defaults
     let settings = DatadogTeamSettings {
         params: DatadogInitParams::default(),
         use_v1: false,
     };
-    get_datadog_logger_for_request(
-        params,
-        &catalog.datadog_cache,
-        catalog.ports.environment.as_ref(),
-        deps,
-        settings,
-    )
-    .inspect_err(|error| tracing::error!("{INIT_ERROR}: {error}"))
-    .ok()
+    let environment = catalog.ports.environment.as_ref();
+    let deps = datadog_deps(catalog);
+    get_datadog_logger_for_request(params, &catalog.datadog_cache, environment, deps, settings)
+        .inspect_err(|error| tracing::error!("{INIT_ERROR}: {error}"))
+        .ok()
+}
+
+fn datadog_deps(catalog: &CallbackLoggers) -> DatadogDeps {
+    DatadogDeps {
+        transport: Arc::clone(&catalog.ports.datadog),
+        clock: Arc::new(SystemClock),
+        ids: uuid_id,
+        tasks: Some(catalog.ports.tasks.clone()),
+    }
 }
 
 // the one env-credential DataDogLogger, built on first use and reused after
-fn global_datadog(catalog: &CallbackLoggers, deps: DatadogDeps) -> Option<Arc<DatadogLogger>> {
+fn global_datadog(catalog: &CallbackLoggers) -> Option<Arc<DatadogLogger>> {
     let mut global = catalog
         .datadog
         .lock()
@@ -83,7 +86,7 @@ fn global_datadog(catalog: &CallbackLoggers, deps: DatadogDeps) -> Option<Arc<Da
         return Some(Arc::clone(logger));
     }
     let environment = catalog.ports.environment.as_ref();
-    let logger = DatadogLogger::new(&DatadogInit::default(), environment, deps)
+    let logger = DatadogLogger::new(&DatadogInit::default(), environment, datadog_deps(catalog))
         .inspect_err(|error| tracing::error!("{INIT_ERROR}: {error}"))
         .ok()?;
     *global = Some(Arc::clone(&logger));
@@ -95,10 +98,7 @@ pub(super) fn newrelic(
     catalog: &CallbackLoggers,
     params: &BTreeMap<String, String>,
 ) -> Option<Arc<NewRelicMetricsLogger>> {
-    let team_scoped = params
-        .get(NEWRELIC_TEAM_KEY)
-        .is_some_and(|key| !key.is_empty());
-    if !team_scoped {
+    if params.get(NEWRELIC_TEAM_KEY).is_none_or(String::is_empty) {
         return None;
     }
     let deps = NewRelicDeps {

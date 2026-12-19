@@ -115,13 +115,14 @@ impl CallbackLoggers {
             .iter()
             .filter_map(|(name, entry)| Some((name.clone(), entry.generic_api.clone()?)))
             .collect();
+        let (datadog_cache, newrelic_cache) = team::team_caches(&ports);
         Self {
             batch,
             generic_entries,
             compatible,
             datadog: Mutex::new(None),
-            datadog_cache: team::datadog_cache(&ports),
-            newrelic_cache: team::newrelic_cache(&ports),
+            datadog_cache,
+            newrelic_cache,
             agent: Mutex::new(None),
             generic: Mutex::new(BTreeMap::new()),
             ports,
