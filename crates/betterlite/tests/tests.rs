@@ -101,10 +101,10 @@ async fn short_config_alias_starts_server() {
 }
 
 #[rstest]
-#[case::version(&["--version"], 0, "LiteLLM: Current Version =", None)]
-#[case::probe(&["--test"], 1, "Making a test ChatCompletions request", Some("Invalid test value"))]
-#[case::login(&["xai-oauth", "login"], 1, "", Some("the xAI OAuth login"))]
-#[case::validate(&["--validate_config"], 1, "", Some("LiteLLM: config validation failed:"))]
+#[case::version(&["--version"], 0_i32, "LiteLLM: Current Version =", None)]
+#[case::probe(&["--test"], 1_i32, "Making a test ChatCompletions request", Some("Invalid test value"))]
+#[case::login(&["xai-oauth", "login"], 1_i32, "", Some("the xAI OAuth login"))]
+#[case::validate(&["--validate_config"], 1_i32, "", Some("LiteLLM: config validation failed:"))]
 #[tokio::test]
 async fn diagnostics_run_before_server_config_loading(
     #[case] arguments: &[&str],
