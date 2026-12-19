@@ -12,6 +12,7 @@ use crate::api::skills::get_delete::handler::SkillsHandlerError;
 use crate::api::skills::get_delete::hosted::{HostedSkillRequest, HostedSkillsHandler};
 use crate::api::skills::list::hosted::{HostedListSkillsRequest, HostedSkillsLister};
 use crate::skills::operations::HostedSkillOps;
+use crate::skills::operations::hosted::HostedSkillHandler;
 use crate::skills::store::repository::{SkillRepository, SkillWrite};
 use crate::skills::store::{HostedSkillStore, SkillPage};
 
@@ -94,7 +95,7 @@ fn upload_tuple(name: &str, content: &str, file_type: Option<&str>) -> Json {
 fn hosted_handler_create_maps_request_fields_into_the_store() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(r#"{"user_id":"alice"}"#);
         let mut metadata = IndexMap::new();
         metadata.insert("tier".to_owned(), number(2));
@@ -135,7 +136,7 @@ fn hosted_handler_create_maps_request_fields_into_the_store() {
 fn hosted_handler_create_defaults_a_two_element_tuple_to_zip() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(r#"{"user_id":"alice"}"#);
         let files = vec![Json::List(vec![
             support::text("first.zip"),
@@ -165,7 +166,7 @@ fn hosted_handler_create_defaults_a_two_element_tuple_to_zip() {
 fn hosted_handler_create_keeps_a_null_tuple_type_empty() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(r#"{"user_id":"alice"}"#);
         let files = vec![Json::List(vec![
             support::text("first.zip"),
@@ -195,7 +196,7 @@ fn hosted_handler_create_keeps_a_null_tuple_type_empty() {
 fn hosted_handler_create_without_files_stores_no_file() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(r#"{"user_id":"alice"}"#);
         let request = HostedCreateSkillRequest {
             display_title: Some("Title"),
@@ -221,7 +222,7 @@ fn hosted_handler_create_without_files_stores_no_file() {
 fn hosted_handler_create_uses_the_primary_scope_of_a_service_account_caller() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(
             r#"{"team_id":"team-9","team_alias":"Team","team_member":{"user_id":"member-1","role":"admin"},"key_alias":"alias","api_key":"api-key","token":"token-key","user_role":"internal_user","organization_id":"org-9","organization_alias":"Org","project_id":"proj-9","project_alias":"Project","end_user_id":"end-9","user_email":"a@example.com"}"#,
         );
@@ -248,7 +249,7 @@ fn hosted_handler_create_uses_the_primary_scope_of_a_service_account_caller() {
 fn hosted_handler_create_accepts_a_principal_shaped_caller() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(
             r#"{"principal_type":"human","subject":"alice","auth_method":"api_key","user":{"id":"alice"},"teams":[{"id":"team-1"}],"organization":{"id":"org-1"},"credential_ref":{"key_id":"key-1","token_id":"token-1"}}"#,
         );
@@ -274,7 +275,7 @@ fn hosted_handler_create_accepts_a_principal_shaped_caller() {
 fn hosted_handler_create_reports_missing_identity_as_provider_error() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let request = HostedCreateSkillRequest {
             display_title: Some("Title"),
             description: None,
@@ -304,7 +305,7 @@ fn hosted_handler_create_reports_a_repository_failure_as_provider_error() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
         repository.update(|state| state.create_failure = true);
-        let ops = support::ops(repository);
+        let ops = support::handler(repository);
         let caller = caller_json(r#"{"user_id":"alice"}"#);
         let request = HostedCreateSkillRequest {
             display_title: None,
@@ -330,7 +331,7 @@ fn hosted_handler_create_reports_a_repository_failure_as_provider_error() {
 fn hosted_handler_create_rejects_a_malformed_file_tuple() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(r#"{"user_id":"alice"}"#);
         let files = vec![Json::List(vec![support::text("only.zip")])];
         let request = HostedCreateSkillRequest {
@@ -358,7 +359,7 @@ fn hosted_handler_create_rejects_a_malformed_file_tuple() {
 fn hosted_handler_create_rejects_invalid_base64_in_a_file_tuple() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(r#"{"user_id":"alice"}"#);
         let files = vec![Json::List(vec![
             support::text("first.zip"),
@@ -388,7 +389,7 @@ fn hosted_handler_create_rejects_invalid_base64_in_a_file_tuple() {
 fn hosted_handler_create_rejects_a_non_text_file_type() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(r#"{"user_id":"alice"}"#);
         let files = vec![Json::List(vec![
             support::text("first.zip"),
@@ -419,7 +420,7 @@ fn hosted_handler_create_rejects_a_non_text_file_type() {
 fn hosted_handler_create_rejects_a_non_object_caller() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = support::text("alice");
         let request = HostedCreateSkillRequest {
             display_title: None,
@@ -448,7 +449,7 @@ fn hosted_handler_create_rejects_a_non_object_caller() {
 fn hosted_handler_create_rejects_a_mistyped_caller_field() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(r#"{"user_id":7}"#);
         let request = HostedCreateSkillRequest {
             display_title: None,
@@ -477,7 +478,7 @@ fn hosted_handler_create_rejects_a_mistyped_caller_field() {
 fn hosted_handler_list_forwards_limit_offset_and_caller_scopes() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(r#"{"user_id":"alice"}"#);
         let request = HostedListSkillsRequest {
             limit: 15,
@@ -508,7 +509,7 @@ fn hosted_handler_list_marks_a_full_page_as_more() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
         repository.update(|state| state.page = vec![support::stored_row("alice")]);
-        let ops = support::ops(repository);
+        let ops = support::handler(repository);
         let caller = caller_json(r#"{"user_id":"alice"}"#);
         let request = HostedListSkillsRequest {
             limit: 1,
@@ -529,7 +530,7 @@ fn hosted_handler_list_marks_a_full_page_as_more() {
 fn hosted_handler_list_leaves_an_admin_unscoped() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(r#"{"user_id":"root","user_role":"proxy_admin"}"#);
         let request = HostedListSkillsRequest {
             limit: 20,
@@ -557,7 +558,7 @@ fn hosted_handler_list_leaves_an_admin_unscoped() {
 fn hosted_handler_list_without_a_caller_is_unscoped() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let request = HostedListSkillsRequest {
             limit: 20,
             offset: 0,
@@ -584,7 +585,7 @@ fn hosted_handler_list_without_a_caller_is_unscoped() {
 fn hosted_handler_list_refuses_a_caller_without_scopes() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json("{}");
         let request = HostedListSkillsRequest {
             limit: 20,
@@ -605,7 +606,7 @@ fn hosted_handler_list_refuses_a_caller_without_scopes() {
 fn hosted_handler_get_returns_the_skill_to_its_owner() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::with_row(support::stored_row("alice"));
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(r#"{"user_id":"alice"}"#);
         let request = HostedSkillRequest {
             skill_id: support::SKILL_ID,
@@ -626,7 +627,7 @@ fn hosted_handler_get_returns_the_skill_to_its_owner() {
 fn hosted_handler_get_accepts_an_api_key_scope() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::with_row(support::stored_row("key:key-9"));
-        let ops = support::ops(repository);
+        let ops = support::handler(repository);
         let caller = caller_json(r#"{"api_key":"key-9","token":"token-9"}"#);
         let request = HostedSkillRequest {
             skill_id: support::SKILL_ID,
@@ -642,7 +643,7 @@ fn hosted_handler_get_accepts_an_api_key_scope() {
 fn hosted_handler_get_treats_a_null_caller_as_absent() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::with_row(support::stored_row("alice"));
-        let ops = support::ops(repository);
+        let ops = support::handler(repository);
         let request = HostedSkillRequest {
             skill_id: support::SKILL_ID,
             user_api_key_auth: Some(&Json::Null),
@@ -657,7 +658,7 @@ fn hosted_handler_get_treats_a_null_caller_as_absent() {
 fn hosted_handler_get_accepts_a_principal_shaped_admin() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::with_row(support::stored_row("team:other"));
-        let ops = support::ops(repository);
+        let ops = support::handler(repository);
         let caller = caller_json(
             r#"{"principal_type":"human","subject":"root","auth_method":"api_key","user":{"id":"root"},"roles":["platform_admin"]}"#,
         );
@@ -677,7 +678,7 @@ fn hosted_handler_get_accepts_a_principal_shaped_admin() {
 fn hosted_handler_get_refuses_a_caller_who_does_not_own_the_skill() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::with_row(support::stored_row("alice"));
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(r#"{"user_id":"bob"}"#);
         let request = HostedSkillRequest {
             skill_id: support::SKILL_ID,
@@ -702,7 +703,7 @@ fn hosted_handler_get_refuses_a_caller_who_does_not_own_the_skill() {
 fn hosted_handler_get_reports_a_missing_skill_as_provider_error() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(r#"{"user_id":"alice"}"#);
         let request = HostedSkillRequest {
             skill_id: "skill_missing",
@@ -730,7 +731,9 @@ fn hosted_handler_get_reports_no_database_as_provider_error() {
             Arc::new(|| "00000000-0000-4000-8000-000000000000".to_owned());
         let clock: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(|| 1_000.0_f64);
         let store = HostedSkillStore::new(UnavailableRepository, ids, clock).unwrap();
-        let ops = HostedSkillOps { store };
+        let ops = HostedSkillHandler {
+            ops: HostedSkillOps { store },
+        };
         let caller = caller_json(r#"{"user_id":"alice"}"#);
         let request = HostedSkillRequest {
             skill_id: support::SKILL_ID,
@@ -751,7 +754,7 @@ fn hosted_handler_get_reports_no_database_as_provider_error() {
 fn hosted_handler_delete_removes_the_skill_for_its_owner() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::with_row(support::stored_row("alice"));
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(r#"{"user_id":"alice"}"#);
         let request = HostedSkillRequest {
             skill_id: support::SKILL_ID,
@@ -777,7 +780,7 @@ fn hosted_handler_delete_removes_the_skill_for_its_owner() {
 fn hosted_handler_delete_refuses_a_caller_who_does_not_own_the_skill() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::with_row(support::stored_row("alice"));
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(r#"{"user_id":"bob"}"#);
         let request = HostedSkillRequest {
             skill_id: support::SKILL_ID,
@@ -802,7 +805,7 @@ fn hosted_handler_delete_refuses_a_caller_who_does_not_own_the_skill() {
 fn hosted_handler_delete_reports_a_missing_skill_as_provider_error() {
     support::runtime().block_on(async {
         let repository = ScriptedRepository::default();
-        let ops = support::ops(repository.clone());
+        let ops = support::handler(repository.clone());
         let caller = caller_json(r#"{"user_id":"root","user_role":"proxy_admin"}"#);
         let request = HostedSkillRequest {
             skill_id: "skill_missing",

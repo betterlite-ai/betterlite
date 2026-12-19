@@ -22,6 +22,7 @@ use betterlite_core::api::skills::list::service::ListSkillsService;
 use betterlite_core::api::skills::transport::create::CreateTransport;
 use betterlite_core::api::skills::transport::{HttpSkills, SkillFileSource as _};
 use betterlite_core::skills::operations::HostedSkillOps;
+use betterlite_core::skills::operations::hosted::HostedSkillHandler;
 use betterlite_core::skills::store::HostedSkillStore;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_state::LoggingState;
@@ -36,7 +37,7 @@ pub type SkillArgs = IndexMap<String, Json>;
 pub type Blobs = Vec<Vec<u8>>;
 pub type SkillLog<'log> = &'log mut LoggingState;
 pub type SkillResult = Result<Json, SkillCallError>;
-type Hosted = HostedSkillsHandlers<HostedSkillOps<OwnedSkillRepository>>;
+type Hosted = HostedSkillsHandlers<HostedSkillHandler<OwnedSkillRepository>>;
 macro_rules! invoke {
     ($calls:ident, $kind:ident, $http:expr, $method:ident, $request:ident) => {{
         let service = $kind {
@@ -103,7 +104,9 @@ impl SkillCalls {
         )
         .ok()
         .map(|store| {
-            let handler = Arc::new(HostedSkillOps { store });
+            let handler = Arc::new(HostedSkillHandler {
+                ops: HostedSkillOps { store },
+            });
             HostedSkillsHandlers {
                 create: Box::new(move || Arc::clone(&handler)),
                 cached: Mutex::new(None),

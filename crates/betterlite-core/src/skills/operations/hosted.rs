@@ -36,18 +36,23 @@ macro_rules! skill_action {
                     principal: principal.as_ref(),
                     call_id: request.litellm_call_id,
                 };
-                Self::$name(self, target)
+                self.ops
+                    .$name(target)
                     .await
                     .map_err(|error| internal_error(error.to_string()))
             }
         }
     };
 }
-impl<R: SkillRepository> HostedSkillsHandler for HostedSkillOps<R> {
+// The hosted handler traits on a type of their own, since HostedSkillOps's inherent methods share their names
+pub struct HostedSkillHandler<R> {
+    pub ops: HostedSkillOps<R>,
+}
+impl<R: SkillRepository> HostedSkillsHandler for HostedSkillHandler<R> {
     skill_action!(get_skill, "get_skill", Skill);
     skill_action!(delete_skill, "delete_skill", DeleteSkillResponse);
 }
-impl<R: SkillRepository> HostedSkillsCreator for HostedSkillOps<R> {
+impl<R: SkillRepository> HostedSkillsCreator for HostedSkillHandler<R> {
     async fn create_skill(
         &self,
         request: HostedCreateSkillRequest<'_>,
@@ -69,17 +74,18 @@ impl<R: SkillRepository> HostedSkillsCreator for HostedSkillOps<R> {
             principal: principal.as_ref(),
             litellm_call_id: request.litellm_call_id,
         };
-        Self::create_skill(self, &mut logging, creation)
+        self.ops
+            .create_skill(&mut logging, creation)
             .await
             .map_err(|error| internal_error(error.to_string()))
     }
 }
-impl<R: SkillRepository> HostedSkillsLister for HostedSkillOps<R> {
+impl<R: SkillRepository> HostedSkillsLister for HostedSkillHandler<R> {
     fn list_skills(
         &self,
         request: HostedListSkillsRequest<'_>,
     ) -> impl Future<Output = Result<ListSkillsResponse, SkillsHandlerError>> + Send {
-        list_hosted(self, request)
+        list_hosted(&self.ops, request)
     }
 }
 async fn list_hosted<R>(
