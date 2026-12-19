@@ -1,5 +1,7 @@
 name: chat-stream-generator-restamp-client-model
 config: |
+  general_settings:
+    disable_budget_reservation: true
   model_list:
     - model_name: oracle-alias
       litellm_params:

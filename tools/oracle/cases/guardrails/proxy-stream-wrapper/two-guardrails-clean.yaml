@@ -1,5 +1,7 @@
 name: proxy-stream-wrapper-two-guardrails-clean
 config: |
+  general_settings:
+    disable_budget_reservation: true
   model_list:
     - model_name: oracle-model
       litellm_params:
