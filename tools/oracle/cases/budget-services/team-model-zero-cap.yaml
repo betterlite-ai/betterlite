@@ -1,0 +1,46 @@
+# A team whose model_max_budget caps the requested model at 0 refuses its team key, which sets no cap of its own.
+name: budget-services-team-model-zero-cap
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: budget-capped-model
+      litellm_params:
+        model: openai/budget-capped-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+    - model_name: budget-uncapped-model
+      litellm_params:
+        model: openai/budget-uncapped-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-budget-team-key
+  body:
+    model: budget-capped-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+database:
+  seed:
+    users: [{user_id: budget-member}]
+    teams:
+      - {team_id: budget-team, model_max_budget: {budget-capped-model: {max_budget: 0, budget_duration: 1d}}}
+    memberships:
+      - {user_id: budget-member, team_id: budget-team}
+    keys:
+      - {token: sk-budget-team-key, user_id: budget-member, team_id: budget-team, role: internal_user}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own message

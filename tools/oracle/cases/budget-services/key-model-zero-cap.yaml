@@ -1,0 +1,42 @@
+# A key whose model_max_budget caps the requested model at 0 is refused before the provider: no spend is already at the cap.
+name: budget-services-key-model-zero-cap
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: budget-capped-model
+      litellm_params:
+        model: openai/budget-capped-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+    - model_name: budget-uncapped-model
+      litellm_params:
+        model: openai/budget-uncapped-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-budget-zero-cap
+  body:
+    model: budget-capped-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+database:
+  seed:
+    users: [{user_id: budget-owner}]
+    keys:
+      - {token: sk-budget-zero-cap, user_id: budget-owner, role: internal_user, model_max_budget: {budget-capped-model: {max_budget: 0, budget_duration: 1d}}}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own message
