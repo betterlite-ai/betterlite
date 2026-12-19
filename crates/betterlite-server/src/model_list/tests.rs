@@ -145,7 +145,7 @@ async fn lists_openai_catalog(#[case] path: &str, #[case] literal: bool) {
     assert_eq!(status, 200);
     let mut catalog = ProviderModelSets::default();
     catalog.add_known_models(&BundledCatalog::default().get());
-    let openai = catalog.models_by_provider.get("openai").unwrap();
+    let openai = &catalog.models_by_provider["openai"];
     assert!(openai.contains("gpt-4o"));
     let mut expected = Vec::new();
     if literal {

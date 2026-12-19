@@ -59,10 +59,10 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
-    let routes = utility::mount(state)
+    let utilities = utility::mount(state)
         .with_state(Arc::clone(state))
         .layer(Extension(Arc::clone(state)));
-    router.merge(with_request_timeout(routes))
+    router.merge(with_request_timeout(utilities))
 }
 
 #[cfg_attr(test, mutants::skip)]

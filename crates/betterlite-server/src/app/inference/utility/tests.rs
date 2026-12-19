@@ -99,7 +99,7 @@ async fn mounted_utils_require_key(
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
     let text = str::from_utf8(&bytes).unwrap();
     assert!(text.contains(expected), "{text}");
 }
@@ -130,7 +130,7 @@ impl ProxyCallback for Filter {
         }
     }
 
-    fn class_name(&self) -> &str {
+    fn class_name(&self) -> &'static str {
         "ListingFilter"
     }
 
@@ -153,14 +153,14 @@ impl ProxyCallback for Filter {
     async fn filter_listed_models(
         &self,
         auth: &UserAPIKeyAuth,
-        mut names: Vec<String>,
+        mut model_names: Vec<String>,
     ) -> Result<Vec<String>, ProxyHookError> {
         assert!(user_api_key_has_admin_view(auth));
-        assert_eq!(names, ["gpt-4o", "private", "nickname"]);
+        assert_eq!(model_names, ["gpt-4o", "private", "nickname"]);
         match self {
             Self::HidePrivate => {
-                names.retain(|name| name != "private");
-                Ok(names)
+                model_names.retain(|name| name != "private");
+                Ok(model_names)
             }
             Self::Fail => Err(ProxyHookError::Other("filter failed".to_owned())),
         }
