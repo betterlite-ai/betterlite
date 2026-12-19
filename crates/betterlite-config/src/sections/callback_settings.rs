@@ -9,7 +9,9 @@ use crate::env_integer::get_env_int;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::resolve_string;
 use crate::sections::Section;
+use generic_api::{CALLBACK_TYPE, GenericApiEntry, Nested};
 
+pub mod generic_api;
 pub mod names;
 mod tests;
 
@@ -80,6 +82,8 @@ enum RawValue {
     Number(serde_json::Number),
     Flag(bool),
     Null,
+    Strings(Vec<String>),
+    Table(IndexMap<String, String>),
     Other(IgnoredAny),
 }
 
@@ -99,7 +103,7 @@ impl RawValue {
             Self::Number(number) => Some(CallbackValue::Number(number.to_string())),
             Self::Flag(set) => Some(CallbackValue::Flag(set)),
             Self::Null => Some(CallbackValue::Null),
-            Self::Other(_) => None,
+            Self::Strings(_) | Self::Table(_) | Self::Other(_) => None,
         })
     }
 }
@@ -127,6 +131,7 @@ impl CallbackValue {
 #[derive(Clone, Debug, Default)]
 pub struct CallbackEntry {
     values: IndexMap<String, CallbackValue>,
+    pub generic_api: Option<GenericApiEntry>,
 }
 
 impl CallbackEntry {
@@ -148,7 +153,14 @@ pub struct Settings {
     pub max_callbacks: usize,
 }
 
-fn unavailable_paths(lists: &RawLiteLlm) -> Vec<String> {
+// LiteLLM's _add_custom_callback_generic_api_str turns a name its generic_api entry declares into a logger in every list
+fn unavailable_paths(lists: &RawLiteLlm, entries: &BTreeMap<String, CallbackEntry>) -> Vec<String> {
+    let unknown = |name: &str| {
+        names::CallbackName::from_name(name).is_none()
+            && !entries
+                .get(name)
+                .is_some_and(|entry| entry.generic_api.is_some())
+    };
     let mut paths = Vec::new();
     let callbacks = lists
         .callbacks
@@ -157,52 +169,59 @@ fn unavailable_paths(lists: &RawLiteLlm) -> Vec<String> {
         .unwrap_or_default();
     // LiteLLM's non-list branch hands the value to get_instance_fn without checking the known list
     let scalar_callback = matches!(&lists.callbacks, Some(RawCallbackList::One(_)));
-    if scalar_callback
-        || callbacks
-            .iter()
-            .any(|name| names::CallbackName::from_name(name).is_none())
-    {
+    if scalar_callback || callbacks.iter().any(|name| unknown(name)) {
         paths.push("litellm_settings.callbacks".to_owned());
     }
     for (path, names) in [
         ("litellm_settings.success_callback", &lists.success_callback),
         ("litellm_settings.failure_callback", &lists.failure_callback),
     ] {
-        if names
-            .iter()
-            .any(|name| names::CallbackName::from_name(name).is_none())
-        {
+        if names.iter().any(|name| unknown(name)) {
             paths.push(path.to_owned());
         }
     }
     paths
 }
 
-fn callback_entries<L>(
-    raw: BTreeMap<String, IndexMap<String, RawValue>>,
+fn callback_entry<L>(
+    name: &str,
+    values: IndexMap<String, RawValue>,
     paths: &mut Vec<String>,
     lookup: &L,
-) -> Result<BTreeMap<String, CallbackEntry>, ConfigError>
+) -> Result<CallbackEntry, ConfigError>
 where
     L: EnvironmentLookup,
 {
-    let mut entries = BTreeMap::new();
-    for (name, values) in raw {
-        let mut converted = IndexMap::new();
-        for (key, value) in values {
-            let path = format!("callback_settings.{name}.{key}");
-            if let Some(setting) = value.into_callback_value(&path, lookup)? {
-                converted.insert(key, setting);
-                continue;
-            }
-            let owned = name == OTEL_ENTRY && OTEL_NESTED_KEYS.contains(&key.as_str());
-            if !owned {
-                paths.push(path);
-            }
+    let generic =
+        matches!(values.get("callback_type"), Some(RawValue::Text(kind)) if kind == CALLBACK_TYPE);
+    let mut nested = Nested::default();
+    let mut converted = IndexMap::new();
+    for (key, value) in values {
+        let path = format!("callback_settings.{name}.{key}");
+        let remaining = if generic {
+            nested.take(&key, value, &path, lookup)?
+        } else {
+            Some(value)
+        };
+        let Some(unclaimed) = remaining else {
+            continue;
+        };
+        if let Some(setting) = unclaimed.into_callback_value(&path, lookup)? {
+            converted.insert(key, setting);
+            continue;
         }
-        entries.insert(name, CallbackEntry { values: converted });
+        let owned = name == OTEL_ENTRY && OTEL_NESTED_KEYS.contains(&key.as_str());
+        if !owned {
+            paths.push(path);
+        }
     }
-    Ok(entries)
+    let generic_api = generic
+        .then(|| generic_api::entry(nested, &converted, name))
+        .transpose()?;
+    Ok(CallbackEntry {
+        values: converted,
+        generic_api,
+    })
 }
 
 impl Section for Raw {
@@ -218,8 +237,14 @@ impl Section for Raw {
         );
         // a negative or oversized limit admits nothing, exactly as LiteLLM's negative limit skips every add
         let max_callbacks = usize::try_from(raw_capacity).unwrap_or_default();
-        let mut paths = unavailable_paths(&self.litellm_settings);
-        let callback_settings = callback_entries(self.callback_settings, &mut paths, lookup)?;
+        let mut entry_paths = Vec::new();
+        let mut callback_settings = BTreeMap::new();
+        for (name, values) in self.callback_settings {
+            let entry = callback_entry(&name, values, &mut entry_paths, lookup)?;
+            callback_settings.insert(name, entry);
+        }
+        let mut paths = unavailable_paths(&self.litellm_settings, &callback_settings);
+        paths.extend(entry_paths);
         if !paths.is_empty() {
             return Err(ConfigError::Unsupported { paths });
         }

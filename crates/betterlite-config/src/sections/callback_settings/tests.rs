@@ -1,10 +1,13 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use indexmap::IndexMap;
 use rstest::rstest;
+use secrecy::ExposeSecret;
 
+use super::generic_api::GenericApiEntry;
 use super::names::CallbackName;
 use super::{RawCallbackList, Settings};
 use crate::loader::{ConfigError, ConfigLoader};
@@ -379,4 +382,181 @@ fn callback_registry_tests_behavior(#[case] scenario: Scenario) {
             assert_eq!(many.into_names(), ["a", "b"]);
         }
     }
+}
+
+const WEBHOOK: &str = "callback_settings:\n  my_webhook:\n    callback_type: generic_api\n    endpoint: https://hook\n    headers:\n      Authorization: Bearer sk-hook\n";
+
+fn webhook(lines: &str, environment: &[(&str, &str)]) -> Result<GenericApiEntry, ConfigError> {
+    let source =
+        format!("callback_settings:\n  my_webhook:\n    callback_type: generic_api\n{lines}");
+    let settings = load(&source, environment)?;
+    Ok(settings
+        .callback_settings
+        .get("my_webhook")
+        .and_then(|entry| entry.generic_api.clone())
+        .expect("a generic_api entry keeps its values"))
+}
+
+#[rstest]
+#[case::callbacks("callbacks")]
+#[case::success_callback("success_callback")]
+#[case::failure_callback("failure_callback")]
+fn generic_api_entry_name_loads_in_every_list(#[case] list: &str) {
+    let source = format!("{WEBHOOK}litellm_settings:\n  {list}: [my_webhook]\n");
+    let settings = load(&source, &[]).unwrap();
+    let stored = match list {
+        "callbacks" => &settings.callbacks,
+        "success_callback" => &settings.success_callback,
+        _ => &settings.failure_callback,
+    };
+    assert_eq!(stored, &["my_webhook".to_owned()]);
+}
+
+#[rstest]
+#[case::no_entry("")]
+#[case::other_callback_type(
+    "callback_settings:\n  my_webhook:\n    callback_type: custom\n    endpoint: https://hook\n"
+)]
+#[case::entry_without_callback_type(
+    "callback_settings:\n  my_webhook:\n    endpoint: https://hook\n"
+)]
+fn free_name_without_a_generic_api_entry_fails(#[case] entries: &str) {
+    let source = format!("{entries}litellm_settings:\n  callbacks: [my_webhook]\n");
+    let error = load(&source, &[]).unwrap_err();
+    assert!(matches!(error, ConfigError::Unsupported { paths }
+        if paths == ["litellm_settings.callbacks"]));
+}
+
+#[test]
+fn generic_api_entry_reads_its_seven_values() {
+    let lines = "    endpoint: os.environ/HOOK_URL\n    headers:\n      Authorization: os.environ/HOOK_TOKEN\n      X-Team: blue\n    event_types: [llm_api_success]\n    log_format: ndjson\n    max_retries: 3\n    retry_delay: 1.5\n    timeout: 2.5\n";
+    let environment = [
+        ("HOOK_URL", "https://hook/url"),
+        ("HOOK_TOKEN", "Bearer sk-env"),
+    ];
+    let generic = webhook(lines, &environment).unwrap();
+    assert_eq!(
+        generic.endpoint.as_ref().map(ExposeSecret::expose_secret),
+        Some("https://hook/url")
+    );
+    let headers: Vec<(&str, &str)> = generic
+        .headers
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.expose_secret()))
+        .collect();
+    assert_eq!(
+        headers,
+        [("Authorization", "Bearer sk-env"), ("X-Team", "blue")]
+    );
+    assert_eq!(
+        generic.event_types,
+        Some(vec!["llm_api_success".to_owned()])
+    );
+    assert_eq!(generic.log_format.as_deref(), Some("ndjson"));
+    assert_eq!(generic.max_retries, 3);
+    assert_eq!(generic.retry_delay.to_bits(), 1.5_f64.to_bits());
+    assert_eq!(generic.timeout, Some(Duration::from_millis(2500)));
+    let debug = format!("{generic:?}");
+    assert!(!debug.contains("sk-env"));
+    assert!(!debug.contains("https://hook/url"));
+}
+
+#[test]
+fn generic_api_entry_defaults_absent_values() {
+    let generic = webhook("    log_format: null\n    max_retries: null\n", &[]).unwrap();
+    assert!(generic.endpoint.is_none());
+    assert!(generic.headers.is_none());
+    assert!(generic.event_types.is_none());
+    assert!(generic.log_format.is_none());
+    assert_eq!(generic.max_retries, 0);
+    assert_eq!(generic.retry_delay.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(generic.timeout, None);
+}
+
+#[rstest]
+#[case::negative_retries_become_zero("max_retries: -2", &[], 0, 0.0)]
+#[case::one_retry_is_kept("max_retries: 1", &[], 1, 0.0)]
+#[case::negative_delay_becomes_zero("retry_delay: -1.5", &[], 0, 0.0)]
+#[case::small_delay_is_kept("retry_delay: 0.25", &[], 0, 0.25)]
+#[case::retries_from_the_environment(
+    "max_retries: os.environ/HOOK_RETRIES",
+    &[("HOOK_RETRIES", " 4 ")],
+    4,
+    0.0
+)]
+#[case::empty_environment_counts_as_unset(
+    "max_retries: os.environ/HOOK_RETRIES",
+    &[("HOOK_RETRIES", "")],
+    0,
+    0.0
+)]
+fn generic_api_entry_clamps_retry_values(
+    #[case] line: &str,
+    #[case] environment: &[(&str, &str)],
+    #[case] retries: i64,
+    #[case] delay: f64,
+) {
+    let generic = webhook(&format!("    {line}\n"), environment).unwrap();
+    assert_eq!(generic.max_retries, retries);
+    assert_eq!(generic.retry_delay.to_bits(), delay.to_bits());
+}
+
+#[rstest]
+#[case::flag_retries("max_retries: true", "max_retries")]
+#[case::fractional_retries("max_retries: 2.5", "max_retries")]
+#[case::text_delay("retry_delay: soon", "retry_delay")]
+#[case::negative_timeout("timeout: -1", "timeout")]
+#[case::text_timeout("timeout: later", "timeout")]
+#[case::flag_endpoint("endpoint: false", "endpoint")]
+#[case::flag_log_format("log_format: true", "log_format")]
+fn generic_api_entry_rejects_a_wrong_type(#[case] line: &str, #[case] key: &str) {
+    let error = webhook(&format!("    {line}\n"), &[]).unwrap_err();
+    let named = match error {
+        ConfigError::InvalidScalar { path, .. }
+        | ConfigError::InvalidInteger { path, .. }
+        | ConfigError::InvalidFloat { path, .. } => path,
+        other => panic!("unexpected error {other}"),
+    };
+    assert_eq!(named, format!("callback_settings.my_webhook.{key}"));
+}
+
+#[rstest]
+#[case::other_nested_key("    extra:\n      depth: 1\n", "callback_settings.my_webhook.extra")]
+#[case::headers_as_a_list("    headers: [a]\n", "callback_settings.my_webhook.headers")]
+#[case::event_types_as_a_map(
+    "    event_types:\n      a: b\n",
+    "callback_settings.my_webhook.event_types"
+)]
+fn generic_api_entry_keeps_other_nested_values_unsupported(
+    #[case] lines: &str,
+    #[case] expected: &str,
+) {
+    let error = webhook(lines, &[]).unwrap_err();
+    assert!(matches!(error, ConfigError::Unsupported { paths } if paths == [expected]));
+}
+
+#[test]
+fn generic_api_header_missing_environment_variable_fails() {
+    let error = webhook(
+        "    headers:\n      Authorization: os.environ/HOOK_TOKEN\n",
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, ConfigError::MissingEnvironment { variable, path }
+        if variable == "HOOK_TOKEN" && path == "callback_settings.my_webhook.headers.Authorization")
+    );
+}
+
+#[test]
+fn entry_without_generic_api_type_has_no_generic_values() {
+    let settings = load(
+        "callback_settings:\n  langfuse:\n    endpoint: https://collector\n",
+        &[],
+    )
+    .unwrap();
+    let entry = settings.callback_settings.get("langfuse").unwrap();
+    assert!(entry.generic_api.is_none());
 }
