@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Arc;
 
+use betterlite_config::loader::startup::load_config;
 use betterlite_logging::metrics_cleanup::{CleanupError, mark_dead_workers};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
@@ -10,7 +11,7 @@ use betterlite_prometheus::multiprocess::writer::MultiProcessWriter;
 
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::config_source::{self, ConfigSource};
-use crate::lifespan::error::LifespanError;
+use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::initialize;
 use crate::lifespan::ports::TracingSession;
 use crate::lifespan::started::Started;
@@ -65,6 +66,12 @@ pub async fn start(inputs: &mut LifespanInputs) -> Result<Startup, LifespanError
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigFileError {
+    #[error("{path} could not be loaded, and the config loader logged the cause")]
+    Rejected { path: String },
+}
+
 struct Runner<'inputs> {
     inputs: &'inputs mut LifespanInputs,
 }
@@ -73,7 +80,14 @@ impl LifespanInputs {
     pub(super) fn load_config_file(&mut self, path: &str) -> Result<(), LifespanError> {
         // WORKER_CONFIG can point back to the file the CLI already loaded and applied overrides to.
         if self.loaded_config_path.take().as_deref() != Some(path) {
-            self.config = config_source::load(path, &self.environment)?;
+            // the loader logs the cause's category only: a YAML excerpt would print the keys beside the error
+            let loaded = load_config(Path::new(path), self.environment.clone());
+            self.config = loaded.ok_or_else(|| {
+                let rejected = ConfigFileError::Rejected {
+                    path: path.to_owned(),
+                };
+                StepError::new("config_file", rejected)
+            })?;
         }
         Ok(())
     }

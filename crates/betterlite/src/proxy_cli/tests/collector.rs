@@ -86,11 +86,10 @@ fn collector_reaches_run_collector_with_the_address() {
     );
 }
 
-#[test]
-fn collector_loads_its_config_without_the_database_step() {
+fn collect_with_config(text: &str) -> (Outcome, Vec<String>) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("collector.yaml");
-    fs::write(&path, "general_settings:\n  master_key: sk-test\n").unwrap();
+    fs::write(&path, text).unwrap();
     let refused = RefusedPort::bind().unwrap();
     let address = format!("tcp://{}", refused.address);
     let recorder = Recorder::default();
@@ -107,13 +106,31 @@ fn collector_loads_its_config_without_the_database_step() {
         &[],
         &parts,
     );
+    (outcome, recorder.entries())
+}
+
+#[test]
+fn collector_loads_its_config_without_the_database_step() {
+    let (outcome, entries) = collect_with_config("general_settings:\n  master_key: sk-test\n");
     assert_eq!(outcome.code, ExitCode::FAILURE);
     assert!(
         outcome.stderr.contains("could not be bound"),
         "{}",
         outcome.stderr
     );
-    assert!(recorder.entries().iter().any(|entry| entry == "jwt_auth"));
+    assert!(entries.iter().any(|entry| entry == "jwt_auth"));
+}
+
+#[test]
+fn collector_config_errors_keep_the_config_text_out_of_stderr() {
+    let secret = "sk-collector-secret-must-not-be-logged";
+    let (outcome, _entries) = collect_with_config(&format!(
+        "general_settings:\n  master_key: {secret}\n  broken: [\n"
+    ));
+    assert_eq!(outcome.code, ExitCode::FAILURE);
+    let stderr = &outcome.stderr;
+    assert!(stderr.contains("config_file failed"), "{stderr}");
+    assert!(!stderr.contains(secret), "{stderr}");
 }
 
 #[test]

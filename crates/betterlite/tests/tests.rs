@@ -231,30 +231,44 @@ async fn dropping_server_guard_kills_server() {
     drop(server);
     assert!(exited_within(pid, Duration::from_secs(60)).await);
 }
+#[rstest]
+#[case::cli_config(&["--config", "{config}", "--host", "127.0.0.1", "--port", "0"], false)]
+#[case::config_file_path(&["--host", "127.0.0.1", "--port", "0"], true)]
+#[case::collector(&["--config", "{config}", "collector", "--address", "{address}"], false)]
 #[tokio::test]
-async fn malformed_config_does_not_log_master_key() {
+async fn malformed_config_does_not_log_master_key(
+    #[case] arguments: &[&str],
+    #[case] through_environment: bool,
+) {
     let secret = "config-secret-must-not-be-logged";
     let (_directory, config_path) = fixture(&format!(
         "general_settings:\n  master_key: {secret}\n  broken: [\n"
     ))
     .await;
-    let output = Command::new("setpriv")
+    let config = config_path.to_str().unwrap();
+    // the collector never gets here on a bad config, and a taken address fails it fast if it does
+    let taken = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = format!("tcp://{}", taken.local_addr().unwrap());
+    let filled = arguments.iter().map(|argument| match *argument {
+        "{config}" => config,
+        "{address}" => address.as_str(),
+        other => other,
+    });
+    let mut command = Command::new("setpriv");
+    command
         .args(["--pdeathsig", "KILL", "--"])
         .arg(binary_path())
-        .args([
-            "--config",
-            config_path.to_str().unwrap(),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            "0",
-        ])
-        .output()
+        .args(filled);
+    if through_environment {
+        command.env("CONFIG_FILE_PATH", config);
+    }
+    let output = timeout(Duration::from_secs(60), command.output())
         .await
+        .unwrap()
         .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(!stderr.contains(secret));
+    assert!(!stderr.contains(secret), "{stderr}");
 }
 #[tokio::test]
 async fn unsupported_config_logs_paths() {

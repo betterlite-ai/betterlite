@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::fs;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -839,4 +840,36 @@ async fn the_override_setting_allows_an_unset_master_key() {
             .contains("Never run this outside local development")
     );
     outcome.result.unwrap();
+}
+
+#[tokio::test]
+async fn config_file_path_errors_keep_the_config_text_out_of_the_error_and_logs() {
+    let secret = "sk-config-secret-must-not-be-logged";
+    let directory = tempfile::tempdir().unwrap();
+    let source = format!("general_settings:\n  master_key: {secret}\n  broken: [\n");
+    let path = write_file(&directory, "broken.yaml", &source);
+    let (logs, _guard) = capture_logs();
+    let mut harness = base_harness();
+    harness
+        .environment
+        .insert("CONFIG_FILE_PATH".to_owned(), path.clone());
+    let outcome = harness.run().await;
+    let error = outcome
+        .result
+        .expect_err("the malformed config stops startup");
+    let mut chain = error.to_string();
+    let mut cause = error.source();
+    while let Some(inner) = cause {
+        chain.push_str(&inner.to_string());
+        cause = inner.source();
+    }
+    assert!(chain.contains(&path), "{chain}");
+    assert!(!chain.contains(secret), "{chain}");
+    let contents = logs.contents();
+    assert!(
+        contents.contains("failed to read or resolve configuration"),
+        "{contents}"
+    );
+    assert!(!contents.contains(secret), "{contents}");
+    assert!(!outcome.stderr.contains(secret), "{}", outcome.stderr);
 }
