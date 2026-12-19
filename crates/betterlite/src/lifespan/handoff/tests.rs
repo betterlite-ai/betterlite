@@ -46,72 +46,94 @@ async fn handoff_outputs_share_the_database_and_redis_handles() {
         ..PLAIN
     };
     let handoff = start_handoff(setup).await;
-    let src = handoff.started();
-    let out = src.outputs();
-    let store = &src.database.as_ref().unwrap().store;
-    assert!(Arc::ptr_eq(out.db.as_ref().unwrap(), store));
-    assert!(Arc::ptr_eq(&out.redis.factory, &src.redis_factory));
-    let usage = src.usage_redis.as_ref().unwrap();
-    assert!(Arc::ptr_eq(out.redis.usage.as_ref().unwrap(), usage));
-    let buffer = src.buffer_redis.as_ref().unwrap();
-    assert!(Arc::ptr_eq(out.redis.buffer.as_ref().unwrap(), buffer));
-    drop(out);
+    let started = handoff.started();
+    let outputs = started.outputs();
+    let store = &started.database.as_ref().unwrap().store;
+    assert!(Arc::ptr_eq(outputs.db.as_ref().unwrap(), store));
+    assert!(Arc::ptr_eq(&outputs.redis.factory, &started.redis_factory));
+    let usage = started.usage_redis.as_ref().unwrap();
+    assert!(Arc::ptr_eq(outputs.redis.usage.as_ref().unwrap(), usage));
+    let buffer = started.buffer_redis.as_ref().unwrap();
+    assert!(Arc::ptr_eq(outputs.redis.buffer.as_ref().unwrap(), buffer));
+    drop(outputs);
     handoff.stop().await;
 }
 
 #[tokio::test]
 async fn handoff_outputs_share_the_caches() {
     let handoff = start_handoff(PLAIN).await;
-    let src = handoff.started();
-    let out = src.outputs();
-    assert!(Arc::ptr_eq(&out.auth_cache, &src.auth_cache.cache));
-    assert!(Arc::ptr_eq(&out.response_cache, &src.cache.slot));
-    assert!(Arc::ptr_eq(&out.cache_reinit, &src.cache.reinit));
-    assert!(Arc::ptr_eq(&out.cache_settings, &src.cache.settings));
-    assert!(Arc::ptr_eq(&out.cache_writes, &src.cache_writes));
-    let counter = &src.spend_counter_cache;
-    assert!(Arc::ptr_eq(&out.spend_counter_cache, counter));
-    drop(out);
+    let started = handoff.started();
+    let outputs = started.outputs();
+    assert!(Arc::ptr_eq(&outputs.auth_cache, &started.auth_cache.cache));
+    assert!(Arc::ptr_eq(&outputs.response_cache, &started.cache.slot));
+    assert!(Arc::ptr_eq(&outputs.cache_reinit, &started.cache.reinit));
+    assert!(Arc::ptr_eq(
+        &outputs.cache_settings,
+        &started.cache.settings
+    ));
+    assert!(Arc::ptr_eq(&outputs.cache_writes, &started.cache_writes));
+    assert!(Arc::ptr_eq(
+        &outputs.spend_counter_cache,
+        &started.spend_counter_cache
+    ));
+    drop(outputs);
     handoff.stop().await;
 }
 
 #[tokio::test]
 async fn handoff_outputs_share_the_request_services() {
     let handoff = start_handoff(PLAIN).await;
-    let src = handoff.started();
-    let out = src.outputs();
-    assert!(Arc::ptr_eq(&out.secrets, &src.secrets));
-    assert!(Arc::ptr_eq(&out.plugins, &src.plugins));
-    assert!(Arc::ptr_eq(&out.jwt_signer, &src.jwt_signer));
-    assert!(Arc::ptr_eq(&out.proxy_logging, &src.proxy_logging));
-    assert!(Arc::ptr_eq(&out.router, &src.router));
-    assert!(Arc::ptr_eq(&out.credentials, &src.credentials));
-    assert!(Arc::ptr_eq(&out.proxy_config, &src.proxy_config));
-    assert!(Arc::ptr_eq(&out.prompts, &src.prompts));
-    assert!(Arc::ptr_eq(&out.agents, &src.agents));
-    assert!(Arc::ptr_eq(&out.python_hooks, &src.python_hooks));
-    drop(out);
+    let started = handoff.started();
+    let outputs = started.outputs();
+    assert!(Arc::ptr_eq(&outputs.secrets, &started.secrets));
+    assert!(Arc::ptr_eq(&outputs.plugins, &started.plugins));
+    assert!(Arc::ptr_eq(&outputs.jwt_signer, &started.jwt_signer));
+    assert!(Arc::ptr_eq(&outputs.proxy_logging, &started.proxy_logging));
+    assert!(Arc::ptr_eq(&outputs.router, &started.router));
+    assert!(Arc::ptr_eq(&outputs.credentials, &started.credentials));
+    assert!(Arc::ptr_eq(&outputs.proxy_config, &started.proxy_config));
+    assert!(Arc::ptr_eq(&outputs.prompts, &started.prompts));
+    assert!(Arc::ptr_eq(&outputs.agents, &started.agents));
+    assert!(Arc::ptr_eq(&outputs.python_hooks, &started.python_hooks));
+    drop(outputs);
     handoff.stop().await;
 }
 
 #[tokio::test]
 async fn handoff_outputs_share_the_process_runtime() {
     let handoff = start_handoff(PLAIN).await;
-    let src = handoff.started();
-    let out = src.outputs();
-    assert!(Arc::ptr_eq(&out.periodic_reloads, &src.periodic_reloads));
-    assert!(Arc::ptr_eq(&out.gateway_requests, &src.gateway_requests));
-    assert!(Arc::ptr_eq(&out.vantage_loggers, &src.vantage_loggers));
-    assert!(Arc::ptr_eq(&out.spend_producer, &src.spend_producer));
-    assert!(Arc::ptr_eq(&out.failure_alerts, &src.failure_alerts));
-    let registry = &src.prometheus_registry;
-    assert!(Arc::ptr_eq(&out.prometheus_registry, registry));
-    assert!(Arc::ptr_eq(&out.in_flight, &src.in_flight));
-    assert!(Arc::ptr_eq(&out.shutdown, &src.shutdown));
-    assert!(Arc::ptr_eq(&out.environment, &src.environment));
-    let held = address_of(&*out.model_reconcile_lock);
-    assert_eq!(held, address_of(&*src.model_reconcile_lock));
-    drop(out);
+    let started = handoff.started();
+    let outputs = started.outputs();
+    assert!(Arc::ptr_eq(
+        &outputs.periodic_reloads,
+        &started.periodic_reloads
+    ));
+    assert!(Arc::ptr_eq(
+        &outputs.gateway_requests,
+        &started.gateway_requests
+    ));
+    assert!(Arc::ptr_eq(
+        &outputs.vantage_loggers,
+        &started.vantage_loggers
+    ));
+    assert!(Arc::ptr_eq(
+        &outputs.spend_producer,
+        &started.spend_producer
+    ));
+    assert!(Arc::ptr_eq(
+        &outputs.failure_alerts,
+        &started.failure_alerts
+    ));
+    assert!(Arc::ptr_eq(
+        &outputs.prometheus_registry,
+        &started.prometheus_registry
+    ));
+    assert!(Arc::ptr_eq(&outputs.in_flight, &started.in_flight));
+    assert!(Arc::ptr_eq(&outputs.shutdown, &started.shutdown));
+    assert!(Arc::ptr_eq(&outputs.environment, &started.environment));
+    let held = address_of(&*outputs.model_reconcile_lock);
+    assert_eq!(held, address_of(&*started.model_reconcile_lock));
+    drop(outputs);
     handoff.stop().await;
 }
 
