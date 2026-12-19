@@ -201,11 +201,11 @@ fn entry(path: &str, value: &Json) -> PayloadResult<ReservationEntry> {
     })
 }
 
-fn optional_field<T>(
+fn optional_field<T, Parse: FnOnce(&Json, String) -> PayloadResult<T>>(
     fields: &MetadataMap,
     parent: &str,
     key: &str,
-    parse: impl FnOnce(&Json, String) -> PayloadResult<T>,
+    parse: Parse,
 ) -> PayloadResult<Option<T>> {
     let path = format!("{parent}.{key}");
     match fields.get(key) {
