@@ -12,7 +12,6 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::sso_assertion_rows::PostgresAssertionRows;
 use betterlite_db::table_ops::{DEFAULT_ACQUIRE_TIMEOUT, DEFAULT_QUERY_TIMEOUT};
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::key_create_caller::CreateCaller;
 use betterlite_server_management::key_management::error::CaughtFailure;
 use betterlite_server_management::key_regenerate::ports::MasterKeyRotation;
@@ -28,13 +27,13 @@ use crate::db_row_decrypt::warnings::Warnings;
 use crate::mcp_rotation::tables::{
     McpUserEnvVars, PostgresRotationStore as McpPostgresRotationStore,
 };
+use crate::state::shared::Shared;
 
 // B785's _rotate_master_key, reached only from regenerate_key_fn's master branch.
 pub(super) struct RotatingMaster<'deps> {
     pub(super) store: Option<&'deps PostgresStore>,
     pub(super) cipher: &'deps Arc<DbCipher>,
-    pub(super) environment: &'deps BTreeMap<String, String>,
-    pub(super) secrets: &'deps Arc<SecretLookup>,
+    pub(super) shared: &'deps Shared,
     pub(super) tasks: &'deps TaskTracker,
 }
 
@@ -63,7 +62,7 @@ impl MasterKeyRotation for RotatingMaster<'_> {
         };
         let warnings = Arc::new(Warnings::default());
         let mut runtime = RuntimeEnvironment {
-            boot: self.environment.clone(),
+            boot: self.shared.environment.clone(),
             overlay: BTreeMap::new(),
         };
         let mut rotation = Rotation {
@@ -73,7 +72,7 @@ impl MasterKeyRotation for RotatingMaster<'_> {
             assertions: &assertions,
             cipher: self.cipher,
             new_master_key,
-            secrets: self.secrets,
+            secrets: &self.shared.secrets,
             warnings: &warnings,
             tasks: self.tasks,
             runtime: &mut runtime,
