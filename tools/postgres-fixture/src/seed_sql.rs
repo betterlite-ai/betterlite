@@ -5,7 +5,7 @@ use tokio_postgres::{Client, types::ToSql};
 
 use crate::dashboard::payload::JsonPayload;
 use crate::{
-    daily_usage, dashboard, dashboard_governance, discovery_skills,
+    credentials, daily_usage, dashboard, dashboard_governance, discovery_skills,
     error::FixtureError,
     finops, pinned_schema, scim, search_tools,
     seed::{CallerRole, FixtureSeed, JwtMappingRow, TeamRow},
@@ -170,6 +170,9 @@ async fn seed_extensions(client: &Client, seed: &FixtureSeed) -> Result<(), Fixt
     }
     if let Some(discovery) = &seed.discovery_skills {
         discovery_skills::seed(client, discovery).await?;
+    }
+    if let Some(rows) = &seed.credentials {
+        credentials::seed(client, rows).await?;
     }
     if let Some(search) = &seed.search_tools {
         search_tools::seed(client, search).await?;
