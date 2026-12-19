@@ -3,6 +3,9 @@ use std::sync::Arc;
 
 use betterlite_config::sections::includes::ConfigMap;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_server::alerting::bindings::failure_alerts::{
+    FailureAlertInputs, fill_failure_alerts,
+};
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
@@ -55,6 +58,7 @@ pub(super) async fn load(
     let cache = caches(runner, first, shared, &values)?;
     let audit = start_audit(runner, first, shared, client).await?;
     apply_alerting(&runner.inputs.config, Arc::clone(&shared.proxy_logging))?;
+    fill_alerts(runner, first, shared)?;
     let timezones = runner.inputs.startup.timezones();
     boot_router(RouterBootInputs {
         config: &mut runner.inputs.config,
@@ -75,6 +79,19 @@ pub(super) async fn load(
         values,
     };
     Ok((loaded, read))
+}
+
+// load_config sets alerting before _setup_prisma_client, so database_setup's health check reports through a filled slot
+fn fill_alerts(runner: &Runner<'_>, first: &First, shared: &Shared) -> Result<(), LifespanError> {
+    let inputs = FailureAlertInputs {
+        logging: &shared.proxy_logging,
+        environment: &runner.inputs.environment,
+        tasks: &first.tasks,
+        service_logging: None,
+    };
+    fill_failure_alerts(&first.failure_alerts, inputs)
+        .map_err(|error| StepError::new("failure_alerts", error))?;
+    Ok(())
 }
 
 async fn start_audit(
