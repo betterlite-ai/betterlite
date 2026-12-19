@@ -26,12 +26,14 @@ use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use inputs::ServerInputs;
 use logging_start::start_logging;
 use shared_state::shared_from_startup;
-pub(crate) use startup_error::ServerError;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::{net::TcpListener, task::JoinSet};
 use tokio_util::task::TaskTracker;
+
+pub type ServerError = startup_error::ServerError;
+
 const MAX_CONNECTIONS: usize = 1024;
 const OUTBOUND_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 

@@ -13,7 +13,6 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_logging::registry::error::RegistryError;
 use betterlite_logging::registry::phases::CallbackList;
-use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -25,11 +24,13 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use super::{mount, mount_public, start, wrap};
 use crate::proxy_logging::adapters::limiter::loggers::logger_identity;
+use crate::proxy_logging::startup::PROXY_HOOKS;
+use crate::proxy_logging::state::callbacks::{callbacks, get_proxy_hook};
 use crate::routes::router;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared_from_process;
-use crate::server::{ServerError, application};
+use crate::server::shared_state::shared;
+use crate::server::{ServerError, application as build_application};
 use crate::state::{ServerState, logging_wiring};
 
 #[must_use]
@@ -95,12 +96,19 @@ async fn aggregator_stubs_pass_router_through() {
 
 // a state as application() builds it, so init_callbacks finds the limiter and the builtin hooks installed
 pub(crate) async fn started_state(config: &Config) -> Arc<ServerState> {
+    application_state(config).await.unwrap()
+}
+
+async fn application_state(config: &Config) -> Result<Arc<ServerState>, ServerError> {
     let chat = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let shared = shared_from_process(config, &chat, Arc::new(PythonHooks::new(None))).unwrap();
-    let (_router, state) = application(config, chat, shared, &TaskTracker::new())
-        .await
-        .unwrap();
-    state
+    let values = shared(
+        Arc::clone(&chat.bundled_catalog),
+        chat.client.clone(),
+        BTreeMap::new(),
+    )?;
+    let (_router, state) =
+        build_application(config, chat, Arc::new(values), &TaskTracker::new()).await?;
+    Ok(state)
 }
 
 fn loaded(source: &str) -> Config {
@@ -113,7 +121,37 @@ fn loaded(source: &str) -> Config {
 
 #[tokio::test]
 async fn aggregator_start_completes() {
-    start(&started_state(&empty_config()).await).await.unwrap();
+    let state = started_state(&empty_config()).await;
+    let logging = &state.shared.proxy_logging;
+    assert!(get_proxy_hook(logging, "parallel_request_limiter").is_none());
+    start(&state).await.unwrap();
+    let active = callbacks(logging).await;
+    assert!(PROXY_HOOKS.iter().all(|(name, _)| {
+        let hook = get_proxy_hook(logging, name).unwrap();
+        active
+            .iter()
+            .filter(|built| Arc::ptr_eq(built, &hook))
+            .count()
+            == 1
+    }));
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+}
+
+#[tokio::test]
+async fn application_stops_on_an_uninstalled_callback_before_start() {
+    let config = loaded("litellm_settings:\n  callbacks: [bitbucket]\n");
+    let Err(error) = application_state(&config).await else {
+        panic!("bitbucket has no installed adapter");
+    };
+    assert!(error.to_string().contains("bitbucket"));
+    let ServerError::CallbackLoggers(RegistryError::UnavailableAdapter { name }) = error else {
+        panic!("unexpected startup error: {error}");
+    };
+    assert_eq!(name, "bitbucket");
 }
 
 #[tokio::test]
@@ -192,6 +230,7 @@ impl MakeWriter<'_> for LogBuffer {
 
 #[rstest]
 #[case::no_logger("generic_api", true)]
+#[case::unavailable("bitbucket", true)]
 #[case::built_logger("pagerduty", false)]
 #[tokio::test]
 async fn application_warns_for_a_service_callback_it_builds_no_logger_for(
@@ -210,17 +249,25 @@ async fn application_warns_for_a_service_callback_it_builds_no_logger_for(
     ));
     let state = started_state(&config).await;
     drop(guard);
+    let wiring = logging_wiring::Slot::wiring(&state).unwrap();
+    let installed = wiring
+        .success
+        .registry
+        .list_identities(CallbackList::Service);
+    assert_eq!(
+        installed.iter().any(|entry| entry.class_name == name),
+        !warned
+    );
     let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
     let line = format!("service_callback={name}");
     assert_eq!(
-        logs.lines().any(
-            |logged| logged.contains("service callback is not installed") && logged.contains(&line)
-        ),
-        warned
+        logs.lines()
+            .filter(
+                |logged| logged.contains("service callback is not installed")
+                    && logged.contains(&line)
+            )
+            .count(),
+        usize::from(warned)
     );
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
+    wiring.pipeline.stop().await;
 }
