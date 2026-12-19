@@ -1,6 +1,8 @@
 pub mod budget;
 pub mod finops;
 
+mod tests;
+
 use std::future::{Ready, ready};
 use std::sync::Arc;
 
@@ -10,15 +12,50 @@ use betterlite_db::database_tls::options::native_connection_options;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_spend::daily_activity_router;
+use betterlite_server_spend::user_agent_analytics;
+use betterlite_server_spend::user_agent_analytics::state::UserAgentAnalyticsState;
+use betterlite_server_spend::user_agent_analytics::store::{
+    PostgresAnalyticsStore, UserAgentAnalyticsStore,
+};
 use deadpool_postgres::{Manager, Pool};
 use secrecy::ExposeSecret as _;
 
 use crate::cache_activity_routes;
 use crate::cache_activity_routes::store::{CacheActivityStore, DatabaseCacheActivityStore};
+use crate::management::gateway_request_activity;
+use crate::management::gateway_request_activity::GatewayActivityState;
+use crate::management::gateway_request_activity::store::{
+    GatewayActivityStore, PostgresActivityStore,
+};
 use crate::state::ServerState;
 use crate::state::end_user_identity::{production_cache, user_lookup};
 
+// LiteLLM includes daily_activity_router, then user_agent_analytics_router, then gateway_request_router
 pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
+    let clock = &state.shared.gateway_requests.clock;
+    let database = state.shared.db.as_deref();
+    let analytics = UserAgentAnalyticsState {
+        store: database.map(|store| -> Arc<dyn UserAgentAnalyticsStore> {
+            Arc::new(PostgresAnalyticsStore {
+                store: PostgresStore::clone(store),
+            })
+        }),
+        clock: Arc::clone(clock),
+    };
+    let gateway = GatewayActivityState {
+        store: database.map(|store| -> Arc<dyn GatewayActivityStore> {
+            Arc::new(PostgresActivityStore {
+                store: PostgresStore::clone(store),
+            })
+        }),
+        clock: Arc::clone(clock),
+    };
+    daily_activity(router, state)
+        .merge(user_agent_analytics::routes(analytics))
+        .merge(gateway_request_activity::router(gateway))
+}
+
+fn daily_activity(router: Router, state: &Arc<ServerState>) -> Router {
     let store = cli_writer_store(state);
     let cache = store.as_ref().map(|writer| -> Arc<dyn CacheActivityStore> {
         Arc::new(DatabaseCacheActivityStore {
