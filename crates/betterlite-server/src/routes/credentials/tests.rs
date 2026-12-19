@@ -278,11 +278,12 @@ fn auth_admits_registered_paths(#[case] path: &str, #[case] method: &str) {
 #[rstest]
 #[case::empty("", r#"{"type":"missing","loc":["body"],"msg":"Field required"}"#)]
 #[case::null("null", r#"{"type":"missing","loc":["body"],"msg":"Field required"}"#)]
-#[case::non_object("[]", r#""type":"model_attributes_type""#)]
+#[case::non_object("[]", r#"{"type":"model_attributes_type","loc":["body"],"msg":"Input should be a valid dictionary or object to extract fields from"}"#)]
 #[case::missing_info(
     r#"{"credential_name":"name"}"#,
     r#"{"type":"missing","loc":["body","credential_info"],"msg":"Field required"}"#
 )]
+#[case::object_name(r#"{"credential_name":{},"credential_info":{}}"#, r#"{"type":"string_type","loc":["body","credential_name"],"msg":"Input should be a valid string"}"#)]
 #[case::wrong_name(r#"{"credential_name":null,"credential_info":{}}"#, r#"{"type":"string_type","loc":["body","credential_name"],"msg":"Input should be a valid string"}"#)]
 #[case::wrong_values(r#"{"credential_name":"name","credential_info":{},"credential_values":"private"}"#, r#"{"type":"dict_type","loc":["body","credential_values"],"msg":"Input should be a valid dictionary"}"#)]
 #[case::wrong_model(
@@ -294,7 +295,7 @@ async fn invalid_patch_detail(#[case] body: &'static str, #[case] issue: &str) {
     let app = routes(&state_for(&empty_config()));
     let (status, response) = call(&app, Method::PATCH, "/credentials/name", body).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(response.contains(issue));
+    assert_eq!(response, format!(r#"{{"detail":[{issue}]}}"#));
     assert!(!response.contains("private"));
 }
 
