@@ -104,7 +104,8 @@ pub struct FocusEngines {
 }
 
 impl FocusEngines {
-    pub fn new(
+    #[must_use]
+    pub const fn new(
         environment: Arc<BTreeMap<String, String>>,
         client: Arc<ProxiedClient>,
         aws: Arc<AwsCredentialChain>,
