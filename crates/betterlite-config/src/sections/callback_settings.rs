@@ -131,7 +131,7 @@ impl CallbackValue {
 #[derive(Clone, Debug, Default)]
 pub struct CallbackEntry {
     values: IndexMap<String, CallbackValue>,
-    pub generic_api: Option<GenericApiEntry>,
+    generic_api: Option<GenericApiEntry>,
 }
 
 impl CallbackEntry {
@@ -153,13 +153,24 @@ pub struct Settings {
     pub max_callbacks: usize,
 }
 
+impl Settings {
+    // the entries whose callback_type is generic_api, by callback name
+    #[must_use]
+    pub fn generic_api_entries(&self) -> BTreeMap<String, GenericApiEntry> {
+        self.callback_settings
+            .iter()
+            .filter_map(|(name, entry)| Some((name.clone(), entry.generic_api.clone()?)))
+            .collect()
+    }
+}
+
 // LiteLLM's _add_custom_callback_generic_api_str turns a name its generic_api entry declares into a logger in every list
 fn unavailable_paths(lists: &RawLiteLlm, entries: &BTreeMap<String, CallbackEntry>) -> Vec<String> {
     let unknown = |name: &str| {
         names::CallbackName::from_name(name).is_none()
-            && !entries
+            && entries
                 .get(name)
-                .is_some_and(|entry| entry.generic_api.is_some())
+                .is_none_or(|entry| entry.generic_api.is_none())
     };
     let mut paths = Vec::new();
     let callbacks = lists

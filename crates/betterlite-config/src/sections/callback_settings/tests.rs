@@ -391,9 +391,8 @@ fn webhook(lines: &str, environment: &[(&str, &str)]) -> Result<GenericApiEntry,
         format!("callback_settings:\n  my_webhook:\n    callback_type: generic_api\n{lines}");
     let settings = load(&source, environment)?;
     Ok(settings
-        .callback_settings
-        .get("my_webhook")
-        .and_then(|entry| entry.generic_api.clone())
+        .generic_api_entries()
+        .remove("my_webhook")
         .expect("a generic_api entry keeps its values"))
 }
 
@@ -476,21 +475,21 @@ fn generic_api_entry_defaults_absent_values() {
 }
 
 #[rstest]
-#[case::negative_retries_become_zero("max_retries: -2", &[], 0, 0.0)]
-#[case::one_retry_is_kept("max_retries: 1", &[], 1, 0.0)]
-#[case::negative_delay_becomes_zero("retry_delay: -1.5", &[], 0, 0.0)]
-#[case::small_delay_is_kept("retry_delay: 0.25", &[], 0, 0.25)]
+#[case::negative_retries_become_zero("max_retries: -2", &[], 0, 0.0_f64)]
+#[case::one_retry_is_kept("max_retries: 1", &[], 1, 0.0_f64)]
+#[case::negative_delay_becomes_zero("retry_delay: -1.5", &[], 0, 0.0_f64)]
+#[case::small_delay_is_kept("retry_delay: 0.25", &[], 0, 0.25_f64)]
 #[case::retries_from_the_environment(
     "max_retries: os.environ/HOOK_RETRIES",
     &[("HOOK_RETRIES", " 4 ")],
     4,
-    0.0
+    0.0_f64
 )]
 #[case::empty_environment_counts_as_unset(
     "max_retries: os.environ/HOOK_RETRIES",
     &[("HOOK_RETRIES", "")],
     0,
-    0.0
+    0.0_f64
 )]
 fn generic_api_entry_clamps_retry_values(
     #[case] line: &str,
@@ -557,6 +556,6 @@ fn entry_without_generic_api_type_has_no_generic_values() {
         &[],
     )
     .unwrap();
-    let entry = settings.callback_settings.get("langfuse").unwrap();
-    assert!(entry.generic_api.is_none());
+    assert!(settings.callback_settings.contains_key("langfuse"));
+    assert!(settings.generic_api_entries().is_empty());
 }

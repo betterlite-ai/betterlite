@@ -124,13 +124,7 @@ impl CallbackLoggers {
             tracing::error!(%error, "the generic_api compatible callbacks are unavailable");
             CompatibleCallbacks::default()
         });
-        let generic_entries = config
-            .sections
-            .callback_settings
-            .callback_settings
-            .iter()
-            .filter_map(|(name, entry)| Some((name.clone(), entry.generic_api.clone()?)))
-            .collect();
+        let generic_entries = config.sections.callback_settings.generic_api_entries();
         let (datadog_cache, newrelic_cache) = team::team_caches(&ports);
         Self {
             batch,
