@@ -85,7 +85,8 @@ impl PipelineUnifiedHooks for Unused {
     where
         'scope: 'call,
     {
-        Box::pin(ready(Err(GuardrailFailure::Other(UNUSED.to_owned()))))
+        let untouched: Option<GuardrailValue> = None;
+        Box::pin(async move { Ok(untouched) })
     }
 }
 
