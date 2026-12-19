@@ -3,7 +3,6 @@ mod error;
 mod members;
 mod profile;
 mod tests;
-mod validation;
 
 use std::sync::{Arc, PoisonError};
 
@@ -13,13 +12,14 @@ use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{post, put};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::route_match::templates::check_route_access;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_server_base::json_body::decode_body;
 use betterlite_server_management::scim_access_reconciliation::cleanup::postgres::PostgresScimUserReferences;
 use betterlite_server_management::scim_access_reconciliation::key_blocks::ports::AuthStoreKeyEviction;
 use betterlite_server_management::scim_access_reconciliation::key_blocks::postgres::PostgresScimKeyRows;
@@ -28,17 +28,21 @@ use betterlite_server_management::scim_projections::error::ProjectionError;
 use betterlite_server_management::scim_projections::lookups::ScimLookups;
 use betterlite_server_management::scim_records::user::User;
 use betterlite_server_management::scim_user_delete::ScimUserDeletion;
+use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use self::error::LifecycleError;
 use self::members::Members;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
+use crate::routes::user_management::Engine;
 use crate::routes::{team_member_delete, team_member_writes};
 use crate::state::ServerState;
 
 const COLLECTION: &str = "/scim/v2/Users";
 const RESOURCE: &str = "/scim/v2/Users/{user_id}";
+// Pydantic reads these lax booleans, so their custom decode errors keep its boolean issue.
+const BOOLEANS: [&str; 2] = ["active", "primary"];
 
 pub(crate) fn admits(route: &str, method: &str) -> bool {
     match method {
@@ -50,13 +54,20 @@ pub(crate) fn admits(route: &str, method: &str) -> bool {
 
 struct Service {
     state: Arc<ServerState>,
+    engine: Arc<Engine>,
     members: Members,
     publish: PublishTasks,
     new_id: fn() -> Uuid,
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let (add, _) = team_member_writes::enrollment(state);
+    let (add, audit) = team_member_writes::enrollment(state);
+    let engine = Engine {
+        server: Arc::clone(state),
+        store: state.shared.db.clone(),
+        teams: Arc::clone(&add),
+        audit,
+    };
     let members = Members {
         add,
         remove: team_member_delete::engine::build(state),
@@ -67,6 +78,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .route_layer(middleware::from_fn(require_auth))
         .with_state(Arc::new(Service {
             state: Arc::clone(state),
+            engine: Arc::new(engine),
             members,
             publish: PublishTasks::default(),
             new_id: Uuid::new_v4,
@@ -137,11 +149,12 @@ impl Service {
 async fn write_user(
     State(service): State<Arc<Service>>,
     resource: Option<Path<String>>,
+    Extension(tasks): Extension<TaskTracker>,
     body: Bytes,
 ) -> Response {
-    let user = match validation::decode(&body) {
+    let user = match decode_body::<User>(&body) {
         Ok(user) => user,
-        Err(response) => return *response,
+        Err(error) => return error.typed(&BOOLEANS).into_response(),
     };
     let id = resource.as_ref().map(|Path(id)| id.as_str());
     let status = if id.is_some() {
@@ -153,7 +166,7 @@ async fn write_user(
         let session = service.session(id)?;
         match id {
             Some(user_id) => Box::pin(session.replace(user_id, &user)).await,
-            None => Box::pin(session.provision(&user)).await,
+            None => Box::pin(session.provision(&user, &tasks)).await,
         }
     }
     .await;

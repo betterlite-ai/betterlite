@@ -26,6 +26,7 @@ use betterlite_server_management::scim_role_settings::roles::{
     default_scim_user_role, resolve_scim_user_role,
 };
 use tokio_postgres::types::Json;
+use tokio_util::task::TaskTracker;
 
 use super::Session;
 use super::error::LifecycleError;
@@ -46,7 +47,11 @@ struct Changes<'input> {
 }
 
 impl Session<'_> {
-    pub(super) async fn provision(&self, user: &User) -> Result<User, LifecycleError> {
+    pub(super) async fn provision(
+        &self,
+        user: &User,
+        tasks: &TaskTracker,
+    ) -> Result<User, LifecycleError> {
         let data = extract_scim_user_data(user);
         let id = self.requested_id(user.user_name.as_deref()).await?;
         let metadata = build_scim_metadata(&data, None)?;
@@ -75,7 +80,7 @@ impl Session<'_> {
             let updated = self.update(&existing, &teams, changes).await?;
             return self.project(&updated).await;
         }
-        self.create(id, data, metadata, role.unwrap_or(fallback))
+        self.create(id, data, metadata, role.unwrap_or(fallback), tasks)
             .await
     }
 

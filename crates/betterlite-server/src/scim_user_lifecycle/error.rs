@@ -5,20 +5,14 @@ use betterlite_auth::resolved_key::auth::AuthError;
 use betterlite_config::loader::ConfigError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::user_repository::projection::UserRecordError;
-use betterlite_server_base::key_fields::error::DecodeError;
-use betterlite_server_management::proxy_request_contracts::ContractError;
 use betterlite_server_management::scim_access_reconciliation::key_blocks::error::ScimKeyBlockError;
 use betterlite_server_management::scim_access_reconciliation::membership::error::ScimRosterSyncError;
 use betterlite_server_management::scim_projections::error::ProjectionError;
 use betterlite_server_management::scim_role_settings::metadata::MetadataError;
 use betterlite_server_management::scim_user_delete::error::ScimUserDeleteCaught;
-use betterlite_server_management::user_delete::audit::UserAuditError;
-use betterlite_server_management::user_fields::duplicates::DuplicateError;
-use betterlite_server_management::user_management::error::CreateError;
 use serde::Serialize;
 use std::panic::Location;
 
-use super::create::generation::WriteError;
 use crate::api::proxy_endpoint_support::{
     CaughtException, FailureFacts, HttpFailure, handle_exception_on_proxy,
 };
@@ -49,16 +43,12 @@ pub(super) enum LifecycleError {
     Roster(ScimRosterSyncError),
     #[error("invalid SCIM account fields")]
     Json(#[from] serde_json::Error),
-    #[error(transparent)]
-    Contract(#[from] ContractError),
-    #[error(transparent)]
-    Decode(#[from] DecodeError),
-    #[error(transparent)]
-    Create(Box<CreateError<WriteError>>),
+    #[error("the user creation failed")]
+    Create(Box<Response>),
+    #[error("the created user could not be read")]
+    Body(#[from] axum::Error),
     #[error(transparent)]
     Principal(#[from] AuthError),
-    #[error(transparent)]
-    Audit(#[from] UserAuditError),
     #[error(transparent)]
     Settings(Box<ConfigError>),
 }
@@ -87,7 +77,10 @@ impl LifecycleError {
         }
     }
 
-    pub(super) fn response(&self, state: &ServerState, success: StatusCode) -> Response {
+    pub(super) fn response(self, state: &ServerState, success: StatusCode) -> Response {
+        if let Self::Create(response) = self {
+            return *response;
+        }
         let message = self.to_string();
         let caught = if let Some(status) = self.http_status() {
             if success == StatusCode::CREATED {
@@ -104,10 +97,8 @@ impl LifecycleError {
                 detail: message,
             })
         } else {
-            let status_code = if let Self::Roster(sync) = self {
+            let status_code = if let Self::Roster(sync) = &self {
                 Some(sync.status_code())
-            } else if let Self::Create(source) = self {
-                creation_status(source)
             } else {
                 None
             };
@@ -121,27 +112,6 @@ impl LifecycleError {
             })
         };
         proxy_response(state, caught)
-    }
-}
-
-fn creation_status(source: &CreateError<WriteError>) -> Option<u16> {
-    match source {
-        CreateError::NoDatabase => Some(400),
-        CreateError::AdministrativeRole { .. } | CreateError::Delegation(_) => Some(403),
-        CreateError::Duration(guard) => guard.status_code().map(u16::from),
-        CreateError::Duplicate(DuplicateError::Conflict(_)) => Some(409),
-        CreateError::Effect(WriteError::Permission(problem)) => {
-            problem.status_code().map(u16::from)
-        }
-        CreateError::Effect(WriteError::Persist(problem)) => problem.response().0,
-        CreateError::Effect(WriteError::Random(_) | WriteError::Input(_))
-        | CreateError::Fields(_)
-        | CreateError::Team(_)
-        | CreateError::TeamIds(_)
-        | CreateError::MissingUserId
-        | CreateError::Duplicate(
-            DuplicateError::DatabaseNotConnected | DuplicateError::Lookup(_),
-        ) => None,
     }
 }
 

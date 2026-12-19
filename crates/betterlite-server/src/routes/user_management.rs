@@ -51,11 +51,11 @@ mod input;
 mod organizations;
 mod tests;
 
-struct Engine {
-    server: Arc<ServerState>,
-    store: Option<Arc<PostgresStore>>,
-    teams: Arc<NativeEnrollment>,
-    audit: Option<Arc<AuditEventSink>>,
+pub(crate) struct Engine {
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) store: Option<Arc<PostgresStore>>,
+    pub(crate) teams: Arc<NativeEnrollment>,
+    pub(crate) audit: Option<Arc<AuditEventSink>>,
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
@@ -100,7 +100,7 @@ fn install_defaults(state: &Arc<ServerState>, adder: Arc<dyn TeamMemberAdder>) {
         .unwrap_or_else(PoisonError::into_inner) = Installed::Ready(Arc::new(lookup));
 }
 
-async fn create(
+pub(crate) async fn create(
     State(engine): State<Arc<Engine>>,
     authenticated: Option<Extension<AuthContext>>,
     token: Option<Extension<UserAPIKeyAuth>>,

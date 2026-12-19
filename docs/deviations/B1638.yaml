@@ -3,8 +3,8 @@ deviations:
   - what: A successful POST or PUT emits a single application/scim+json Content-Type header.
     why: The shared SCIM response helper sets the effective media type once. FastAPI can also leave its initial application/json header in the response.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L1661-L1667
-  - what: A malformed SCIM user produces a 422 detail array with the first decoding error. Pydantic can report multiple errors and more specific messages.
-    why: The shared SCIM resource decoder stops at the first invalid field. The response identifies the field without exposing request values.
+  - what: A malformed SCIM user produces a 422 detail array with the first decoding error. Pydantic can report multiple errors, and a mistyped field other than a boolean, list or string keeps value_error with the decoder's message instead of pydantic's type name.
+    why: The shared JSON body decoder stops at the first invalid field. The response identifies the field without exposing request values.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L1736-L1750
 kept_bugs:
   - what: POST drops active and externalId, including active=false, when building the user request. Reprovisioning an existing email also replaces metadata without a stored active flag.

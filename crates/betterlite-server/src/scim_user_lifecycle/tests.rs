@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use crate::auth::route_match::admit;
 use crate::proxy_config_state::state::ProxyConfigState;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -26,21 +27,15 @@ use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use super::members::Members;
 use super::profile::role_settings;
-use super::{COLLECTION, Service, routes};
+use super::{COLLECTION, routes};
 use crate::routes::tests::{empty_config, state_for};
-use crate::routes::{team_member_delete, team_member_writes};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::audit_sink;
 use crate::state::{ServerState, auth_key_lookup};
-use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_auth::auth_user_lookup::cache::UserCache as _;
 use betterlite_config::scim_role_settings::ScimUserRole;
-use betterlite_server_management::organization_members::service::{
-    MemberAccess as _, MemberAccessError, MemberCaller,
-};
 use betterlite_server_management::scim_projections::lookups::ScimLookups;
 use tokio_util::task::TaskTracker;
 
@@ -93,7 +88,9 @@ impl Database {
         let audit = TaskTracker::new();
         let _parts = audit_sink::Slot::parts_with_tracker(&state, &audit);
         let _auth = auth_key_lookup::Slot::install(&state).await.unwrap();
-        let app = routes(&state).layer(Extension(principal()));
+        let app = routes(&state)
+            .layer(Extension(principal()))
+            .layer(Extension(audit.clone()));
         let db = Self {
             fixture,
             pool,
@@ -498,7 +495,9 @@ async fn authentication_and_validation() {
     send(&app, "POST", COLLECTION, "{}", StatusCode::UNAUTHORIZED).await;
     send(&app, "PUT", ACCOUNT, "{}", StatusCode::UNAUTHORIZED).await;
     send(&app, "DELETE", ACCOUNT, "", StatusCode::UNAUTHORIZED).await;
-    let authorized = app.layer(Extension(principal()));
+    let authorized = app
+        .layer(Extension(principal()))
+        .layer(Extension(TaskTracker::new()));
     let missing = send(
         &authorized,
         "POST",
@@ -522,7 +521,9 @@ async fn authentication_and_validation() {
 
 #[tokio::test]
 async fn no_database() {
-    let authorized = routes(&state_for(&empty_config())).layer(Extension(principal()));
+    let authorized = routes(&state_for(&empty_config()))
+        .layer(Extension(principal()))
+        .layer(Extension(TaskTracker::new()));
     let response = send(
         &authorized,
         "POST",
@@ -647,6 +648,9 @@ async fn exact_email_match() {
 #[case::null("null", "missing", r#"["body"]"#)]
 #[case::syntax("{?", "json_invalid", r#"["body",1]"#)]
 #[case::truncated("{", "json_invalid", r#"["body",1]"#)]
+#[case::second_line("{\n?", "json_invalid", r#"["body",2]"#)]
+#[case::characters("{\"userName\":\"\u{e9}\"?", "json_invalid", r#"["body",15]"#)]
+#[case::trailing(r#"{"schemas":[]} x"#, "json_invalid", r#"["body",15]"#)]
 #[case::active(
     r#"{"schemas":[],"active":"perhaps"}"#,
     "bool_parsing",
@@ -670,7 +674,9 @@ async fn exact_email_match() {
 )]
 #[tokio::test]
 async fn invalid_field(#[case] input: &str, #[case] kind: &str, #[case] loc: &str) {
-    let app = routes(&state_for(&empty_config())).layer(Extension(principal()));
+    let app = routes(&state_for(&empty_config()))
+        .layer(Extension(principal()))
+        .layer(Extension(TaskTracker::new()));
     let response = send(
         &app,
         "POST",
@@ -683,33 +689,6 @@ async fn invalid_field(#[case] input: &str, #[case] kind: &str, #[case] loc: &st
     let expected: JsonValue = serde_json::from_str(loc).unwrap();
     assert_eq!(error["detail"][0]["type"], kind);
     assert_eq!(error["detail"][0]["loc"], expected);
-}
-
-#[tokio::test]
-async fn enrollment_requires_admin() {
-    let db = Database::open(None, "").await;
-    let (add, _) = team_member_writes::enrollment(&db.state);
-    let service = Service {
-        state: Arc::clone(&db.state),
-        members: Members {
-            add,
-            remove: team_member_delete::engine::build(&db.state),
-        },
-        publish: PublishTasks::default(),
-        new_id: Uuid::new_v4,
-    };
-    let session = service.session(None).unwrap();
-    let member = MemberCaller {
-        user_id: Some("member".to_owned()),
-        user_role: Some("internal_user".to_owned()),
-        admin_view: false,
-    };
-    assert!(matches!(
-        session.verify("org", &member).await,
-        Err(MemberAccessError::Denied)
-    ));
-    drop(service);
-    db.close().await;
 }
 
 #[rstest]
@@ -829,4 +808,18 @@ fn invalid_role_settings_name_the_field() {
         invalid_role.to_string(),
         "invalid scalar at general_settings.default_internal_user_params.user_role"
     );
+}
+
+#[rstest]
+#[case::create("POST", "/scim/v2/Users", true)]
+#[case::replace("PUT", "/scim/v2/Users/abc", true)]
+#[case::delete("DELETE", "/scim/v2/Users/abc", true)]
+#[case::patch("PATCH", "/scim/v2/Users/abc", false)]
+#[case::post_resource("POST", "/scim/v2/Users/abc", false)]
+#[case::delete_collection("DELETE", "/scim/v2/Users", false)]
+#[case::empty("PUT", "/scim/v2/Users/", false)]
+#[case::nested("DELETE", "/scim/v2/Users/a/b", false)]
+#[case::group("POST", "/scim/v2/Groups", false)]
+fn scim_user_write_admission(#[case] method: &str, #[case] path: &str, #[case] allowed: bool) {
+    assert_eq!(admit(path, method).is_ok(), allowed);
 }
