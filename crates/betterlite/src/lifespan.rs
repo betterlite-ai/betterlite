@@ -65,6 +65,7 @@ pub trait StartupHooks: Send + Sync {
 
 pub struct LifespanInputs {
     pub config: Config,
+    pub loaded_config_path: Option<String>,
     pub environment: BTreeMap<String, String>,
     pub host: String,
     pub port: u16,

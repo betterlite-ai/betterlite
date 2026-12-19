@@ -69,6 +69,16 @@ struct Runner<'inputs> {
     inputs: &'inputs mut LifespanInputs,
 }
 
+impl LifespanInputs {
+    pub(super) fn load_config_file(&mut self, path: &str) -> Result<(), LifespanError> {
+        // WORKER_CONFIG can point back to the file the CLI already loaded and applied overrides to.
+        if self.loaded_config_path.take().as_deref() != Some(path) {
+            self.config = config_source::load(path, &self.environment)?;
+        }
+        Ok(())
+    }
+}
+
 impl Runner<'_> {
     async fn early(&self, prometheus_directory: Option<&Path>) -> Result<(), LifespanError> {
         self.apply_verbose_levels();
@@ -142,29 +152,15 @@ impl Runner<'_> {
         }
         match config_source::resolve(&self.inputs.environment)? {
             ConfigSource::ConfigFile(path) | ConfigSource::WorkerFile(path) => {
-                self.load_config_file(path)
+                self.inputs.load_config_file(&path)?;
+                Ok(Some(path))
             }
             ConfigSource::Bucket => Err(LifespanError::NotBuilt {
                 feature: "LITELLM_CONFIG_BUCKET_NAME",
             }),
-            ConfigSource::WorkerObject(values) => {
-                initialize::run(
-                    &mut self.inputs.config,
-                    &mut self.inputs.environment,
-                    &values,
-                    &mut *self.inputs.output,
-                    self.inputs.startup.as_ref(),
-                )
-                .await
-            }
+            ConfigSource::WorkerObject(values) => initialize::run(self.inputs, &values).await,
             ConfigSource::None => Ok(None),
         }
-    }
-
-    fn load_config_file(&mut self, path: String) -> Result<Option<String>, LifespanError> {
-        let loaded = config_source::load(&path, &self.inputs.environment)?;
-        self.inputs.config = loaded;
-        Ok(Some(path))
     }
 
     async fn semantic_filter(&self) -> Result<(), LifespanError> {

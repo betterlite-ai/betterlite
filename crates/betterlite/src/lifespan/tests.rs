@@ -357,6 +357,7 @@ impl Harness {
         let errors: Box<dyn Write + Send + Sync> = Box::new(self.stderr);
         let inputs = LifespanInputs {
             config: self.config,
+            loaded_config_path: None,
             environment: self.environment,
             host: "127.0.0.1".to_owned(),
             port: 4000,

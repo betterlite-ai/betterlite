@@ -29,8 +29,15 @@ pub(crate) fn inputs(
 ) -> Result<LifespanInputs, RunError> {
     let (startup, shutdown, serve) = lifecycle_parts(launch)?;
     let python_hooks = Arc::new(PythonHooks::new(hooks_path(launch)));
+    // The collector skips the database step that loads the proxy's --config.
+    let loaded_config_path = if launch.cli.command.is_none() {
+        launch.cli.config.clone()
+    } else {
+        None
+    };
     Ok(LifespanInputs {
         config,
+        loaded_config_path,
         environment: launch.environment.clone(),
         host: launch.resolved.server.host.clone(),
         port,

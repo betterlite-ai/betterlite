@@ -1,3 +1,4 @@
+use std::fs;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -83,6 +84,36 @@ fn collector_reaches_run_collector_with_the_address() {
             .iter()
             .any(|entry| entry.starts_with("lifespan ") || entry.starts_with("serve "))
     );
+}
+
+#[test]
+fn collector_loads_its_config_without_the_database_step() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("collector.yaml");
+    fs::write(&path, "general_settings:\n  master_key: sk-test\n").unwrap();
+    let refused = RefusedPort::bind().unwrap();
+    let address = format!("tcp://{}", refused.address);
+    let recorder = Recorder::default();
+    let mut parts = serving_parts(&recorder);
+    parts.collector_handler = Some(Arc::new(PendingHandler));
+    let outcome = run(
+        &[
+            "--config",
+            path.to_str().unwrap(),
+            "collector",
+            "--address",
+            &address,
+        ],
+        &[],
+        &parts,
+    );
+    assert_eq!(outcome.code, ExitCode::FAILURE);
+    assert!(
+        outcome.stderr.contains("could not be bound"),
+        "{}",
+        outcome.stderr
+    );
+    assert!(recorder.entries().iter().any(|entry| entry == "jwt_auth"));
 }
 
 #[test]

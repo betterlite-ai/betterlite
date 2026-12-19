@@ -103,6 +103,7 @@ pub(super) fn lifespan_inputs(
     let serve: Arc<dyn ProxyServe> = Arc::new(NoServe);
     LifespanInputs {
         config,
+        loaded_config_path: None,
         environment,
         host: "127.0.0.1".to_owned(),
         port: 4000,

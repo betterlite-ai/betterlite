@@ -151,6 +151,19 @@ async fn server_reports_config_warnings_once() {
     assert_eq!(warnings.count(), 1_usize);
 }
 
+#[tokio::test]
+async fn independent_config_file_path_overrides_the_cli_config() {
+    let (_directory, path) = fixture("model_list: []\n").await;
+    let (_worker, worker_path) = fixture(STANDARD_CONFIG).await;
+    let (server, _port) = start_server(
+        "--config",
+        &path,
+        &[("CONFIG_FILE_PATH", worker_path.to_str().unwrap())],
+    )
+    .await;
+    drop(server);
+}
+
 async fn answer_health_probe(listener: &TcpListener) {
     let (mut probe, _peer) = listener.accept().await.unwrap();
     let mut lines = BufReader::new(&mut probe).lines();
