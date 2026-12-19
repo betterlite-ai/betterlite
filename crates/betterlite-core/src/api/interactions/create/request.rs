@@ -1,0 +1,86 @@
+use crate::api::api_boundaries::ApiLimits;
+use crate::api::interactions::utils::selection::InteractionsProvider;
+use betterlite_anthropic::stream_state::state::IdSource;
+use betterlite_config::env_integer::timeout::RequestTimeout;
+use betterlite_http::interactions::base::clients::HttpClients;
+use betterlite_http::interactions::base::{ErrorClasses, Logging, Params};
+use betterlite_http::interactions::create::CreateInteractionConfig;
+use betterlite_interactions::poll_settings::PollSettings;
+use betterlite_interactions::polling::host::FetchInteraction;
+use betterlite_interactions::polling::registry::BackgroundPollRegistry;
+use betterlite_interactions::types::interaction::InteractionInput;
+use betterlite_interactions::types::response::InteractionsApiResponse;
+use betterlite_logging::logging_interactions::completion::{
+    InteractionLoggingObject, InteractionLoggingState,
+};
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
+use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::decisions::Json;
+use betterlite_models::resolution::ResolutionContext;
+use betterlite_redact::secret::Redactor;
+use indexmap::IndexMap;
+use jiff::tz::TimeZone;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+pub trait InteractionConfigLookup: Send + Sync {
+    type Config: CreateInteractionConfig<Output = InteractionsApiResponse> + Send + Sync;
+    fn config(
+        &self,
+        provider: InteractionsProvider,
+        model: Option<&str>,
+    ) -> Option<Arc<Self::Config>>;
+}
+pub type CreateProviderError<Lookup> =
+    <<Lookup as InteractionConfigLookup>::Config as ErrorClasses>::Error;
+pub struct InteractionCreateRequest<'request> {
+    pub model: Option<&'request str>,
+    pub agent: Option<&'request str>,
+    pub input: Option<&'request InteractionInput>,
+    pub tools: Option<&'request JsonValue>,
+    pub system_instruction: Option<&'request str>,
+    pub generation_config: Option<&'request JsonValue>,
+    pub stream: Option<bool>,
+    pub store: Option<bool>,
+    pub background: Option<bool>,
+    pub environment: Option<&'request JsonValue>,
+    pub response_modalities: Option<&'request JsonValue>,
+    pub response_format: Option<&'request JsonValue>,
+    pub response_mime_type: Option<&'request str>,
+    pub previous_interaction_id: Option<&'request str>,
+    pub extra_headers: BTreeMap<String, String>,
+    pub extra_body: Option<&'request Params>,
+    pub timeout: Option<Duration>,
+    pub request_timeout: RequestTimeout,
+    pub custom_llm_provider: Option<&'request str>,
+    pub kwargs: &'request IndexMap<String, Json>,
+}
+pub struct InteractionCreateDeps<'deps, 'resolution> {
+    pub clients: &'deps mut HttpClients,
+    pub http: &'deps mut Logging,
+    pub logging: &'deps mut LoggingState,
+    pub redactor: &'deps Redactor,
+    pub resolution: &'deps ResolutionContext<'resolution>,
+    pub ids: &'deps dyn IdSource,
+    pub zone: &'deps TimeZone,
+    pub limits: ApiLimits,
+}
+pub struct PollingDeps<'deps, Host, FetchError> {
+    pub registry: &'deps mut BackgroundPollRegistry<Host>,
+    pub fetch: FetchInteraction<Host, FetchError>,
+    pub settings: PollSettings,
+}
+pub struct AsyncInteractionCreateDeps<'deps, 'resolution, Release, FetchError> {
+    pub clients: &'deps mut HttpClients,
+    pub http: &'deps mut Logging,
+    pub logging: &'deps Arc<Mutex<Option<InteractionLoggingState>>>,
+    pub callbacks: &'deps Arc<OwnedSuccessHandler>,
+    pub release: Release,
+    pub redactor: &'deps Redactor,
+    pub resolution: &'deps ResolutionContext<'resolution>,
+    pub ids: &'deps dyn IdSource,
+    pub zone: &'deps TimeZone,
+    pub limits: ApiLimits,
+    pub polling: PollingDeps<'deps, InteractionLoggingObject<Release>, FetchError>,
+}
