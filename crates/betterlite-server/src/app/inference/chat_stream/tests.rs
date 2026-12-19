@@ -1,0 +1,404 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, Uri};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_server_management::python_hooks::PythonHooks;
+use futures_util::StreamExt as _;
+use futures_util::stream;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use rstest::rstest;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::sleep;
+use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
+
+use super::end_of_stream::StreamEnd;
+use super::items::{UpstreamItems, upstream_items};
+use super::logging::ChatRequestLogging;
+use super::snapshot::ChunkLog;
+use super::{chunk_log, hidden_params, stream_caller};
+use crate::api::request_intake::IntakeCaller;
+use crate::app::inference::stream_generator::stream_generator;
+use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
+use crate::routes::completions::streaming::chunks::Origin;
+use crate::server::application;
+use crate::server::chat_setup::chat_executor;
+use crate::server::error::STREAM_FAILURE_MESSAGE;
+use crate::server::shared_state::shared_from_process;
+use crate::sse_data_generator::types::{
+    CleanupOutcome, FailureKind, FailureParam, FailureType, ItemStream, StreamCleanup,
+    StreamFailure, StreamSnapshot as _, StreamSource,
+};
+use crate::state::ServerState;
+use crate::stream_chunks::StreamItem;
+use crate::stream_cleanup::cleanup::DisconnectCleanup;
+use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, SlotRelease};
+
+pub(super) const FIRST: &str = concat!(
+    r#"data: {"id":"c1","object":"chat.completion.chunk","created":7,"model":"gpt-4o-mini","#,
+    r#""choices":[{"index":0,"delta":{"role":"assistant","content":"hel"},"finish_reason":null}]}"#,
+    "\n\n"
+);
+pub(super) const LAST: &str = concat!(
+    r#"data: {"id":"c2","object":"chat.completion.chunk","created":7,"model":"gpt-4o-mini","#,
+    r#""choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":"stop"}]}"#,
+    "\n\n"
+);
+pub(super) const DONE: &str = "data: [DONE]\n\n";
+
+pub(super) fn config(upstream: &str, extra: &str) -> String {
+    format!(
+        "model_list:\n  - model_name: chat\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_key: sk-test\n      api_base: http://{upstream}/v1\n{extra}"
+    )
+}
+
+pub(super) async fn booted(yaml: &str) -> (Router, Arc<ServerState>) {
+    let environment = BTreeMap::new();
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(yaml)
+    .unwrap();
+    let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(5)).unwrap();
+    let shared = shared_from_process(&config, &chat, Arc::new(PythonHooks::new(None))).unwrap();
+    application(&config, chat, shared, &TaskTracker::new())
+        .await
+        .unwrap()
+}
+
+pub(super) fn caller() -> UserAPIKeyAuth {
+    UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap()
+}
+
+// reads the request head and its content-length body, then answers with a stream that goes quiet between chunks
+async fn quiet_upstream(listener: TcpListener) {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    read_request(&mut socket).await;
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+    socket.write_all(head.as_bytes()).await.unwrap();
+    socket.write_all(FIRST.as_bytes()).await.unwrap();
+    socket.flush().await.unwrap();
+    sleep(Duration::from_millis(1500)).await;
+    socket.write_all(LAST.as_bytes()).await.unwrap();
+    socket.write_all(DONE.as_bytes()).await.unwrap();
+    socket.shutdown().await.unwrap();
+}
+
+async fn read_request(socket: &mut TcpStream) {
+    let mut received = Vec::new();
+    while !received.ends_with(b"\r\n\r\n") {
+        received.push(socket.read_u8().await.unwrap());
+    }
+    let head = String::from_utf8(received).unwrap().to_lowercase();
+    let length: usize = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .map_or(0, |value| value.trim().parse().unwrap());
+    let mut sent = vec![0_u8; length];
+    socket.read_exact(&mut sent).await.unwrap();
+}
+
+#[tokio::test]
+async fn quiet_upstream_gets_ping() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    // the router's deployment view only exists after the lifespan, so the global interval drives the ping here
+    let extra = "litellm_settings:\n  sse_keepalive_ping_interval_seconds: 1\n";
+    let (app, _state) = booted(&config(&address, extra)).await;
+    let request = Request::post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
+        ))
+        .unwrap();
+    let ((), (status, body)) = tokio::join!(quiet_upstream(listener), async {
+        let response = app.oneshot(request).await.unwrap();
+        let status = response.status();
+        (
+            status,
+            to_bytes(response.into_body(), usize::MAX).await.unwrap(),
+        )
+    });
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let first = text.find(r#""content":"hel""#).expect("the first chunk");
+    let ping = text.find(": ping\n\n").expect("a keepalive ping");
+    let last = text.find(r#""content":"lo""#).expect("the last chunk");
+    assert!(first < ping && ping < last, "{text}");
+    assert_eq!(text.matches(": ping").count(), 1, "{text}");
+    assert!(text.ends_with(DONE), "{text}");
+}
+
+pub(super) struct CountedRelease(pub(super) Arc<AtomicUsize>);
+
+impl SlotRelease<UserAPIKeyAuth> for CountedRelease {
+    fn release_on_disconnect<'call>(
+        &'call self,
+        _key: &'call UserAPIKeyAuth,
+    ) -> CleanupFuture<'call, Result<(), CleanupError>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+// B8605's cleanup behind a recorder of what the generator handed it
+struct SeenCleanup {
+    inner: DisconnectCleanup<UserAPIKeyAuth>,
+    seen: Arc<Mutex<Vec<(bool, usize)>>>,
+}
+
+impl StreamCleanup<UserAPIKeyAuth> for SeenCleanup {
+    fn finalize(&self, outcome: CleanupOutcome<UserAPIKeyAuth>) {
+        let chunks = outcome
+            .response
+            .as_ref()
+            .map_or(0, |snapshot| snapshot.collected().chunks.len());
+        self.seen
+            .lock()
+            .unwrap()
+            .push((outcome.client_disconnected, chunks));
+        self.inner.finalize(outcome);
+    }
+}
+
+fn items_over(
+    state: &ServerState,
+    upstream: Vec<String>,
+    log: &ChunkLog,
+    tracker: &TaskTracker,
+) -> ItemStream {
+    let bytes = upstream.into_iter().map(|text| Ok(text.into_bytes()));
+    upstream_items(UpstreamItems {
+        upstream: stream::iter(bytes).chain(stream::pending()).boxed(),
+        model: "chat".to_owned(),
+        include_usage: false,
+        origin: Origin::Bedrock,
+        executor: Arc::clone(&state.executor),
+        hidden: JsonObject::new(),
+        end: StreamEnd {
+            logging: Arc::new(ChatRequestLogging {
+                logged: None,
+                tracker: tracker.clone(),
+            }),
+            log: log.clone(),
+            request_data: JsonObject::new(),
+            tracker: tracker.clone(),
+        },
+    })
+}
+
+#[tokio::test]
+async fn dropped_body_cleans_up_once() {
+    let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
+    let tracker = TaskTracker::new();
+    let released = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let cleanup = SeenCleanup {
+        inner: DisconnectCleanup {
+            logging: Arc::new(ChatRequestLogging {
+                logged: None,
+                tracker: tracker.clone(),
+            }),
+            slots: Arc::new(CountedRelease(Arc::clone(&released))),
+            tracker: tracker.clone(),
+            disable_streaming_logging: true,
+        },
+        seen: Arc::clone(&seen),
+    };
+    let log = ChunkLog::default();
+    let items = items_over(&state, vec![FIRST.to_owned()], &log, &tracker);
+    let generator = stream_generator(&state, Arc::new(cleanup), None).await;
+    let mut body = generator.generate(GeneratorInput {
+        response: StreamSource {
+            items,
+            hidden: JsonObject::new(),
+            snapshot: Some(Arc::new(log)),
+        },
+        key: caller(),
+        request_data: BTreeMap::new(),
+        request: None,
+        responses_stream_errors: false,
+    });
+    let first = body.next().await.unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&first).contains(r#""content":"hel""#));
+    drop(body);
+    tracker.close();
+    tracker.wait().await;
+    assert_eq!(*seen.lock().unwrap(), vec![(true, 1)]);
+    assert_eq!(released.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn chunk_log_keeps_chunk_order() {
+    let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
+    let tracker = TaskTracker::new();
+    let deployment = state.executor.deployments.first().unwrap();
+    let data: JsonObject =
+        serde_json::from_str(r#"{"messages":[{"role":"user","content":"hi"}]}"#).unwrap();
+    let log = chunk_log(&data, deployment);
+    let after_done = [FIRST, LAST, DONE, FIRST].map(str::to_owned).to_vec();
+    let items: Vec<_> = items_over(&state, after_done, &log, &tracker)
+        .collect()
+        .await;
+    let bodies: Vec<JsonObject> = items
+        .into_iter()
+        .map(|item| match item {
+            Ok(StreamItem::Chunk(chunk)) => chunk.body,
+            other => panic!("not a chunk: {other:?}"),
+        })
+        .collect();
+    let ids: Vec<_> = bodies.iter().map(|body| body.get("id").cloned()).collect();
+    let expected = [
+        Some(Json::Text("c1".to_owned())),
+        Some(Json::Text("c2".to_owned())),
+    ];
+    assert_eq!(ids, expected);
+    let collected = log.collected();
+    assert_eq!(collected.chunks, bodies);
+    assert_eq!(collected.model.as_deref(), Some("gpt-4o-mini"));
+    let messages: Json = serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
+    assert_eq!(collected.messages.map(Json::List), Some(messages));
+    let unlisted: JsonObject = serde_json::from_str(r#"{"messages":"hi"}"#).unwrap();
+    assert_eq!(chunk_log(&unlisted, deployment).collected().messages, None);
+}
+
+fn failure(
+    error_type: FailureType,
+    param: FailureParam,
+    message: &str,
+    status: u16,
+) -> StreamFailure {
+    StreamFailure {
+        message: message.to_owned(),
+        error_type,
+        param,
+        status_code: Some(status),
+        code: None,
+        body: None,
+        kind: FailureKind::Other,
+    }
+}
+
+#[rstest]
+#[case::typed_text_code(
+    r#"{"error":{"message":"m","type":"t","param":"p","code":"429"}}"#,
+    failure(FailureType::Text("t".to_owned()), FailureParam::Text("p".to_owned()), "m", 429)
+)]
+#[case::numeric_code(
+    r#"{"error":{"message":"m","type":null,"param":null,"code":400}}"#,
+    failure(FailureType::Null, FailureParam::Null, "m", 400)
+)]
+#[case::absent_fields(
+    r#"{"error":{"message":"m"}}"#,
+    failure(FailureType::Missing, FailureParam::Missing, "m", 500)
+)]
+#[case::unreadable_code(
+    r#"{"error":{"message":7,"type":1,"param":[],"code":"rate"}}"#,
+    failure(FailureType::Null, FailureParam::Null, STREAM_FAILURE_MESSAGE, 500)
+)]
+#[case::text_error(
+    r#"{"error":"boom"}"#,
+    failure(FailureType::Null, FailureParam::Null, STREAM_FAILURE_MESSAGE, 500)
+)]
+#[case::broken_json(
+    "{\"choices\":",
+    failure(FailureType::Null, FailureParam::Null, STREAM_FAILURE_MESSAGE, 500)
+)]
+#[tokio::test]
+async fn provider_error_ends_items(#[case] event: &str, #[case] expected: StreamFailure) {
+    let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
+    let log = ChunkLog::default();
+    let upstream = vec![
+        FIRST.to_owned(),
+        format!("data: {event}\n\n"),
+        LAST.to_owned(),
+    ];
+    let items: Vec<_> = items_over(&state, upstream, &log, &TaskTracker::new())
+        .collect()
+        .await;
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert_eq!(items.last(), Some(&Err(expected)));
+    assert_eq!(log.collected().chunks.len(), 1);
+}
+
+#[tokio::test]
+async fn hidden_params_name_provider_headers() {
+    let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
+    let deployment = state.executor.deployments.first().unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("x-request-id", HeaderValue::from_static("abc"));
+    headers.insert("llm_provider-kept", HeaderValue::from_static("as-is"));
+    headers.insert("x-binary", HeaderValue::from_bytes(b"\xff").unwrap());
+    let text = format!(
+        r#"{{"model_id":"{}","additional_headers":{{"llm_provider-x-request-id":"abc","llm_provider-kept":"as-is"}}}}"#,
+        deployment.model_id
+    );
+    let expected: JsonObject = serde_json::from_str(&text).unwrap();
+    assert_eq!(hidden_params(deployment, &headers), expected);
+}
+
+fn intake_caller(server: Option<Arc<ServerState>>) -> IntakeCaller {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-test", HeaderValue::from_static("1"));
+    IntakeCaller {
+        server,
+        auth: None,
+        uri: Uri::from_static("/v1/chat/completions"),
+        headers,
+        host: None,
+        client_host: None,
+        event_recorder: None,
+        tasks: None,
+    }
+}
+
+const FLAGGED: &[u8] = br#"{"model":"chat","messages":[],"include_fallback_errors":true}"#;
+
+#[rstest]
+#[case::hidden_by_default("", false)]
+#[case::exposed("general_settings:\n  expose_fallback_errors_to_caller: true\n", true)]
+#[tokio::test]
+async fn stream_caller_drops_flag(#[case] extra: &str, #[case] kept: bool) {
+    let (_app, state) = booted(&config("127.0.0.1:1", extra)).await;
+    let mut request = ChatRequest::parse(FLAGGED).unwrap();
+    let caller = intake_caller(Some(state));
+    let captured = stream_caller(
+        &caller,
+        None,
+        FLAGGED,
+        Some("asked".to_owned()),
+        &mut request,
+    )
+    .expect("a caller with a server");
+    assert_eq!(captured.data.contains_key("include_fallback_errors"), kept);
+    assert!(!request.passthrough.contains_key("include_fallback_errors"));
+    assert_eq!(
+        captured.data.get("_litellm_client_requested_model"),
+        Some(&Json::Text("asked".to_owned()))
+    );
+    assert_eq!(captured.parts.method, "POST");
+    assert_eq!(captured.parts.uri, "/v1/chat/completions");
+    assert_eq!(captured.parts.headers.get("x-test").unwrap(), "1");
+    assert!(captured.source_key.is_none());
+}
+
+#[test]
+fn bare_route_has_no_stream_caller() {
+    let mut request = ChatRequest::parse(FLAGGED).unwrap();
+    let captured = stream_caller(&intake_caller(None), None, FLAGGED, None, &mut request);
+    assert!(captured.is_none());
+    assert!(!request.passthrough.contains_key("include_fallback_errors"));
+}

@@ -5,7 +5,6 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use axum::http::HeaderMap;
-use axum::response::Response;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
 use betterlite_config::types::Config;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
@@ -37,9 +36,6 @@ use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use tokio::sync::OnceCell;
 
-use super::CallContext;
-use super::headers::stream_headers;
-use crate::routes::completions::streaming::chunks::{Origin, first_answer};
 use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_stream};
 use crate::server::chat_setup::provider_call::{Runtimes, answer_chat, control_options};
 use crate::server::error::{ChatCallsError, chat_failure};
@@ -47,9 +43,7 @@ use crate::state::ServerState;
 use futures_util::StreamExt as _;
 
 use self::mock::mock_stream;
-use self::relay::{
-    AnthropicAnswer, answered_result, anthropic_answer, relay_bytes, relayed_stream,
-};
+use self::relay::{AnthropicAnswer, answered_result, anthropic_answer, relayed_stream};
 
 // the existing chat implementation, reached through the dispatch pipeline's port
 pub(crate) struct ChatCalls {
@@ -267,30 +261,8 @@ fn completion_failure(failure: CompletionFailure) -> ChatFailure {
     }
 }
 
-pub(super) async fn render_stream(
-    answer: ChatStreamAnswer,
-    deployment: &ChatDeployment,
-    request: &ChatRequest,
-    call: &CallContext<'_>,
-    executor: &Arc<ChatExecutor>,
-) -> Response {
-    let headers = stream_headers(
-        &answer.upstream_headers,
-        deployment,
-        call.id,
-        answer.upstream_time,
-        call.started.elapsed(),
-    );
-    let origin = Origin::from(deployment);
-    let frames = relay_bytes(answer.body, request, origin, Arc::clone(executor));
-    // first_chunk_answer's streaming branch adds the buffering headers back; a JSON error keeps the deployment set.
-    let mut resolved = headers;
-    resolved.remove("cache-control");
-    resolved.remove("x-accel-buffering");
-    first_answer(frames.boxed(), &resolved, call.include_in_body).await
-}
-
 mod mock;
 pub(crate) mod recovery;
 mod relay;
+pub(super) mod render;
 mod tests;
