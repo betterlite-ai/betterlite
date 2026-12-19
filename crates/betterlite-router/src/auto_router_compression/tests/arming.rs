@@ -50,6 +50,14 @@ fn data(text: &str) -> Object {
     r#"{"model":"group","metadata":{"other":true},"litellm_metadata":{}}"#,
     r#"{"model":"group","metadata":{"other":true},"litellm_metadata":{"guardrails":["model"]}}"#
 )]
+#[case::null_internal(
+    r#"{"model":"alias","metadata":{"keep":"value"},"litellm_metadata":null}"#,
+    r#"{"model":"alias","metadata":{"keep":"value"},"litellm_metadata":{"guardrails":["model"]}}"#
+)]
+#[case::malformed(
+    r#"{"model":"alias","metadata":"wrong"}"#,
+    r#"{"model":"alias","metadata":{"guardrails":["model"]}}"#
+)]
 fn arms_only_the_active_model(#[case] input: &str, #[case] expected: &str) {
     let rows = catalog(&[MODEL]);
     let mut context = Context::default();

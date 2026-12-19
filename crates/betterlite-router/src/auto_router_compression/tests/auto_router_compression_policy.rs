@@ -114,6 +114,7 @@ fn test_policy_for_model_team() {
         .unwrap();
     assert_eq!(policy.model, None);
     assert_eq!(policy.routing, None);
+    assert!(policy.is_same);
 }
 
 #[test]

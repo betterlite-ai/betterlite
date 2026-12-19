@@ -155,7 +155,11 @@ pub fn arm_pre_call(
     };
     let fields = ["metadata", "litellm_metadata", "litellm_params"]
         .into_iter()
-        .filter_map(|key| data.get(key).map(|value| (key.to_owned(), value.clone())))
+        .filter_map(|key| {
+            // Presence selects the internal bucket even when it needs to be initialized.
+            let object = data.get(key)?.as_object().cloned().unwrap_or_default();
+            Some((key.to_owned(), JsonValue::Object(object)))
+        })
         .collect();
     let kwargs = JsonValue::Object(fields);
     let request = Object::deserialize(&kwargs)?;
