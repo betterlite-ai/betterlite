@@ -276,11 +276,8 @@ impl ProxyHooks for LiveProxyHooks {
         &'call self,
         call: ChunkCall<'call>,
     ) -> BoxFuture<'call, Result<StreamItem, ProxyHookError>> {
-        Box::pin(post_call_streaming_chunk(
-            &self.post_call,
-            call.chunk,
-            call.capabilities,
-        ))
+        let future = post_call_streaming_chunk(&self.post_call, call.chunk, call.capabilities);
+        Box::pin(future)
     }
 
     fn set_prompt_templates(&self, templates: Arc<dyn PromptTemplates>) {

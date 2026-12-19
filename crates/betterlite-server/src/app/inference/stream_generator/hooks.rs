@@ -139,37 +139,33 @@ fn raised_error(failure: &StreamFailure) -> ProxyHookError {
 
 // The generator's except branch: an HTTPException is raised again, anything else keeps what getattr reads off it
 pub(super) fn hook_failure(error: &ProxyHookError) -> StreamFailure {
-    let (status_code, kind) = match error {
-        ProxyHookError::Http { status, .. } => (Some(*status), FailureKind::Http),
-        ProxyHookError::GuardrailRaised { status, .. } => (Some(*status), FailureKind::Other),
-        ProxyHookError::Proxy(exception) => (exception.code.parse().ok(), FailureKind::Other),
+    let mut failure = StreamFailure {
+        message: error.to_string(),
+        error_type: FailureType::Missing,
+        param: FailureParam::Missing,
+        status_code: None,
+        code: None,
+        body: None,
+        kind: FailureKind::Other,
+    };
+    match error {
+        ProxyHookError::Http { status, .. } => {
+            failure.status_code = Some(*status);
+            failure.kind = FailureKind::Http;
+        }
+        ProxyHookError::GuardrailRaised { status, .. } => failure.status_code = Some(*status),
+        ProxyHookError::Proxy(exception) => {
+            failure.status_code = exception.code.parse().ok();
+            failure.error_type = FailureType::Text(exception.error_type.clone());
+            failure.param = exception
+                .param
+                .clone()
+                .map_or(FailureParam::Null, FailureParam::Text);
+        }
         ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
-        | ProxyHookError::Other(_) => (None, FailureKind::Other),
-    };
-    let (error_type, param) = match error {
-        ProxyHookError::Proxy(exception) => (
-            FailureType::Text(exception.error_type.clone()),
-            exception
-                .param
-                .clone()
-                .map_or(FailureParam::Null, FailureParam::Text),
-        ),
-        ProxyHookError::Http { .. }
-        | ProxyHookError::GuardrailRaised { .. }
-        | ProxyHookError::SensitiveDataRoute(_)
-        | ProxyHookError::ModifyResponse(_)
-        | ProxyHookError::RejectedRequest { .. }
-        | ProxyHookError::Other(_) => (FailureType::Missing, FailureParam::Missing),
-    };
-    StreamFailure {
-        message: error.to_string(),
-        error_type,
-        param,
-        status_code,
-        code: None,
-        body: None,
-        kind,
+        | ProxyHookError::Other(_) => {}
     }
+    failure
 }

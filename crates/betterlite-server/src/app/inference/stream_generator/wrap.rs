@@ -155,20 +155,20 @@ impl Crossing {
         Err(UpstreamError { message })
     }
 
-    // A chunk goes in as the dict LiteLLM's guardrails read, its hidden params under _hidden_params
     fn entered(&self, item: StreamItem) -> Result<GuardItem, StreamFailure> {
         match item {
-            StreamItem::Chunk(chunk) => {
-                *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = chunk.kind;
-                let mut body: BTreeMap<String, GuardrailValue> =
-                    convert(&chunk.body).map_err(|error| hook_failure(&error))?;
-                let hidden = convert(&chunk.hidden).map_err(|error| hook_failure(&error))?;
-                body.insert(HIDDEN_PARAMS.to_owned(), hidden);
-                Ok(GuardItem::Json(GuardrailValue::Object(body)))
-            }
+            StreamItem::Chunk(chunk) => self.chunk_in(chunk).map_err(|error| hook_failure(&error)),
             StreamItem::Bytes(bytes) => Ok(GuardItem::Bytes(bytes.to_vec())),
             StreamItem::Text(text) => Ok(GuardItem::Json(GuardrailValue::Text(text))),
         }
+    }
+
+    // A chunk goes in as the dict LiteLLM's guardrails read, its hidden params under _hidden_params
+    fn chunk_in(&self, chunk: StreamChunk) -> Result<GuardItem, ProxyHookError> {
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = chunk.kind;
+        let mut body: BTreeMap<String, GuardrailValue> = convert(&chunk.body)?;
+        body.insert(HIDDEN_PARAMS.to_owned(), convert(&chunk.hidden)?);
+        Ok(GuardItem::Json(GuardrailValue::Object(body)))
     }
 
     pub(super) fn outbound(
@@ -176,19 +176,10 @@ impl Crossing {
         item: Result<GuardItem, StreamWrapError>,
     ) -> Result<StreamItem, StreamFailure> {
         match item {
-            Ok(GuardItem::Json(GuardrailValue::Object(mut body))) => {
-                let hidden = match body.remove(HIDDEN_PARAMS) {
-                    Some(value) => convert(&value).map_err(|error| hook_failure(&error))?,
-                    None => JsonObject::new(),
-                };
-                let kind = *self.latest.lock().unwrap_or_else(PoisonError::into_inner);
-                let fields = convert(&body).map_err(|error| hook_failure(&error))?;
-                Ok(StreamItem::Chunk(StreamChunk {
-                    body: fields,
-                    kind,
-                    hidden,
-                }))
-            }
+            Ok(GuardItem::Json(GuardrailValue::Object(body))) => self
+                .chunk_out(body)
+                .map(StreamItem::Chunk)
+                .map_err(|error| hook_failure(&error)),
             Ok(GuardItem::Json(GuardrailValue::Text(text))) => Ok(StreamItem::Text(text)),
             Ok(GuardItem::Bytes(bytes)) => Ok(StreamItem::Bytes(Bytes::from(bytes))),
             Ok(GuardItem::Json(
@@ -207,6 +198,22 @@ impl Crossing {
             }
             Err(error) => Err(self.failed(&error)),
         }
+    }
+
+    // A dict out of the guardrails is a chunk again, its _hidden_params split back out
+    fn chunk_out(
+        &self,
+        mut body: BTreeMap<String, GuardrailValue>,
+    ) -> Result<StreamChunk, ProxyHookError> {
+        let hidden = match body.remove(HIDDEN_PARAMS) {
+            Some(value) => convert(&value)?,
+            None => JsonObject::new(),
+        };
+        Ok(StreamChunk {
+            body: convert(&body)?,
+            kind: *self.latest.lock().unwrap_or_else(PoisonError::into_inner),
+            hidden,
+        })
     }
 
     // A provider failure comes back whole; any other wrapper error keeps only its message

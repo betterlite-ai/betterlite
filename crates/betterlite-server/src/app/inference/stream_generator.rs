@@ -42,6 +42,7 @@ pub async fn stream_generator(
         router,
         global_keepalive: sections
             .assistant_keepalive
+            // ast-grep-ignore: no-long-names - the field keeps the name of LiteLLM's litellm_settings key, declared in betterlite-config
             .sse_keepalive_ping_interval_seconds
             .clone(),
         expose_fallback_errors: sections.fallback_errors.expose_to_caller,
