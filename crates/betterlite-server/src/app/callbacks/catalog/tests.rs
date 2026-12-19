@@ -522,7 +522,10 @@ async fn prometheus_input_sequence_length_label_follows_the_config(
     let carried: Vec<Option<String>> = latency
         .series_in_use_order()
         .into_iter()
-        .map(|(values, _sample)| position.and_then(|index| values.get(index).cloned()))
+        .map(|(values, _sample)| {
+            let index = position?;
+            values.get(index).cloned()
+        })
         .collect();
     let bucket = expected.then(|| sequence_length_bucket(Some(2)).to_owned());
     assert_eq!(carried, [bucket]);
