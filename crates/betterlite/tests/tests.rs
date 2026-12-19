@@ -12,7 +12,8 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, ChildStderr, Command};
 use tokio::time::timeout;
-const STANDARD_CONFIG: &str = "general_settings:\n  master_key: test-master\n";
+const STANDARD_CONFIG: &str =
+    "general_settings:\n  master_key: test-master\n  disable_budget_reservation: true\n";
 #[derive(serde::Deserialize)]
 struct LogEvent {
     timestamp: String,
@@ -185,8 +186,10 @@ async fn missing_environment_logs_variable_and_path() {
 }
 #[tokio::test]
 async fn reads_config_references_from_the_process_environment() {
-    let (_directory, config_path) =
-        fixture("general_settings:\n  master_key: os.environ/B004_MASTER\n").await;
+    let (_directory, config_path) = fixture(
+        "general_settings:\n  master_key: os.environ/B004_MASTER\n  disable_budget_reservation: true\n",
+    )
+    .await;
     let (server, port) = start_server(
         "--config",
         &config_path,
