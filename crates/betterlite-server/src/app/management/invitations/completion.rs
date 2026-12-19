@@ -1,3 +1,4 @@
+mod reply;
 mod tests;
 
 use std::fmt::Display;
@@ -19,6 +20,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::router_core::headers;
 use uuid::Uuid;
 
+use self::reply::Shape;
 use super::super::QUEUE_CHAT;
 use super::stream::source;
 use crate::api::request_intake::IntakeCaller;
@@ -68,7 +70,7 @@ impl ScheduledChat {
         caller: &Principal,
         data: &JsonMap,
         stream: bool,
-    ) -> Result<ChatResult, ErrorClass> {
+    ) -> Result<(ChatResult, Shape), ErrorClass> {
         let calls = self.calls.as_ref().map_err(|error| self.failure(error))?;
         let (mut request, has_content) =
             provider_request(data).map_err(|error| self.failure(&error))?;
@@ -77,6 +79,7 @@ impl ScheduledChat {
         let deployment = selection
             .pick(&calls.executor)
             .map_err(|error| self.failure(&error))?;
+        let shape = reply::shape(deployment, &calls.executor.mock);
         // Core dispatch selects the text bridge and qualifies shared provider models.
         let dispatch = Dispatch::new(
             vec![deployment.clone()],
@@ -98,6 +101,7 @@ impl ScheduledChat {
         };
         chat::execute(&dispatch, operation, &context)
             .await
+            .map(|result| (result, shape))
             .map_err(|error| self.failure(&error))
     }
 
@@ -144,14 +148,16 @@ impl QueueCompletion for ScheduledChat {
                 self.failure(CommonProxyErrors::NoLlmRouter.as_str()),
             ));
         }
-        match Box::pin(self.dispatch(caller, data, stream)).await? {
+        let (result, shape) = Box::pin(self.dispatch(caller, data, stream)).await?;
+        match result {
             ChatResult::Stream(answer) => Ok(QueueAnswer {
                 response: headers::Response::Stream,
                 stream: Some(source(answer)),
             }),
             ChatResult::Completion(answer) => {
-                let body =
+                let mut body =
                     serde_json::from_slice(&answer.body).map_err(|error| self.failure(&error))?;
+                reply::restore_fields(&mut body, shape);
                 Ok(QueueAnswer {
                     response: headers::Response::Object(body),
                     stream: None,

@@ -14,6 +14,7 @@ use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::error::class_message;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_response::CompletionResponse;
@@ -243,7 +244,17 @@ async fn queue_requires_a_key_and_observes_router_installation() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers().get("x-litellm-priority").unwrap(), "0");
-    let answer: ChatResponse = serde_json::from_str(&text(response).await).unwrap();
+    assert_mock_reply(&text(response).await);
+}
+
+fn assert_mock_reply(body: &str) {
+    assert!(body.contains(r#""function_call":null"#));
+    assert!(body.contains(r#""tool_calls":null"#));
+    assert!(body.contains(r#""provider_specific_fields":null"#));
+    assert_eq!(body.matches("provider_specific_fields").count(), 1);
+    assert!(!body.contains("moderation"));
+    assert!(!body.contains("service_tier"));
+    let answer: ChatResponse = serde_json::from_str(body).unwrap();
     assert_eq!(
         answer.choices.first().unwrap().message.content.as_deref(),
         Some("queued")
@@ -438,6 +449,8 @@ async fn queued_provider(model: &str, path: &str, reply: &'static str, streaming
 #[tokio::test]
 async fn queued_text_deployments_return_chat_messages(#[case] model: &str) {
     let body = queued_provider(model, TEXT_PATH, TEXT_REPLY, false).await;
+    assert!(body.contains(r#""function_call":null"#));
+    assert!(!body.contains("moderation"));
     let answer: ChatResponse = serde_json::from_str(&body).unwrap();
     assert_eq!(answer.object, "chat.completion");
     assert_eq!(
@@ -449,6 +462,9 @@ async fn queued_text_deployments_return_chat_messages(#[case] model: &str) {
 #[tokio::test]
 async fn queued_fine_tune_retains_text_choices() {
     let body = queued_provider("openai/ft:babbage-002", TEXT_PATH, TEXT_REPLY, false).await;
+    assert!(body.contains(r#""system_fingerprint":null"#));
+    assert!(body.contains(r#""logprobs":null"#));
+    assert!(!body.contains("moderation"));
     let answer: CompletionResponse = serde_json::from_str(&body).unwrap();
     assert_eq!(
         answer.choices.first().unwrap().text.as_deref(),
@@ -477,15 +493,70 @@ async fn queued_text_stream_converts_provider_events() {
 }
 
 #[rstest]
-#[case::xai("xai/grok-2")]
-#[case::mistral("mistral/mistral-large-latest")]
-#[case::codestral("codestral/codestral-latest")]
+#[case::xai("xai/grok-2", false)]
+#[case::mistral("mistral/mistral-large-latest", false)]
+#[case::codestral("codestral/codestral-latest", true)]
 #[tokio::test]
-async fn queued_shared_adapter_resolves_provider_prefix(#[case] model: &str) {
+async fn queued_shared_adapter_resolves_provider_prefix(#[case] model: &str, #[case] sdk: bool) {
     let body = queued_provider(model, "/v1/chat/completions", CHAT_REPLY, false).await;
+    assert!(body.contains(r#""function_call":null"#));
+    assert_eq!(body.contains(r#""moderation":null"#), sdk);
+    assert_eq!(
+        body.contains(r#""provider_specific_fields":{"refusal":null}"#),
+        sdk
+    );
     let answer: ChatResponse = serde_json::from_str(&body).unwrap();
     assert_eq!(
         answer.choices.first().unwrap().message.content.as_deref(),
         Some("qualified")
+    );
+}
+
+#[tokio::test]
+async fn queued_openai_response_keeps_populated_fields_across_choices() {
+    let reply = r#"{
+        "id":"chatcmpl-tools","object":"chat.completion","created":1700000000,
+        "model":"gpt-4o-mini","system_fingerprint":"fp_123","service_tier":"default",
+        "choices":[
+            {"index":0,"message":{"role":"assistant","content":"first"},"finish_reason":"stop"},
+            {"index":1,"message":{"role":"assistant","content":null,"tool_calls":[
+                {"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}
+            ]},"finish_reason":"tool_calls"}
+        ],
+        "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4,
+            "prompt_tokens_details":{"cached_tokens":2}}
+    }"#;
+    let body = queued_provider("openai/gpt-4o-mini", "/v1/chat/completions", reply, false).await;
+    assert_eq!(body.matches(r#""function_call":null"#).count(), 2);
+    assert_eq!(body.matches(r#""tool_calls":null"#).count(), 1);
+    assert!(body.contains(r#""id":"call_1""#));
+    assert!(body.contains(r#""system_fingerprint":"fp_123""#));
+    assert!(body.contains(r#""service_tier":"default""#));
+    assert!(body.contains(r#""cached_tokens":2"#));
+}
+
+#[tokio::test]
+async fn queued_openai_response_keeps_nullable_model_fields() {
+    let body = queued_provider(
+        "openai/gpt-4o-mini",
+        "/v1/chat/completions",
+        CHAT_REPLY,
+        false,
+    )
+    .await;
+    let expected = r#"{
+        "id":"chatcmpl-qualified","object":"chat.completion","created":1700000000,
+        "model":"test","system_fingerprint":null,"moderation":null,"service_tier":null,
+        "choices":[{
+            "index":0,"finish_reason":"stop","provider_specific_fields":{},
+            "message":{"role":"assistant","content":"qualified","tool_calls":null,
+                "function_call":null,"provider_specific_fields":{"refusal":null}}
+        }],
+        "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4,
+            "completion_tokens_details":null,"prompt_tokens_details":null}
+    }"#;
+    assert_eq!(
+        serde_json::from_str::<JsonObject>(&body).unwrap(),
+        serde_json::from_str::<JsonObject>(expected).unwrap()
     );
 }
