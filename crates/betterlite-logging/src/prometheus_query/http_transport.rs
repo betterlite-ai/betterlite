@@ -24,11 +24,11 @@ pub enum HttpPrometheusError {
     },
 }
 
-fn transport_failure(error: TransportError) -> HttpPrometheusError {
+const fn transport_failure(error: TransportError) -> HttpPrometheusError {
     if let TransportError::BodyTooLarge { limit } = &error {
-        let limit = *limit;
+        let body_limit = *limit;
         return HttpPrometheusError::BodyLimit {
-            limit,
+            limit: body_limit,
             source: error,
         };
     }
