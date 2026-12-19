@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
+
 use betterlite_context::local_ttl_cache::CacheValue;
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_context::local_ttl_cache::dual::{DualLocalCache, Ttl};
 use betterlite_logging::python_json::dumps;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
@@ -10,6 +12,9 @@ use super::records::{
     ToolContent, ToolMessage, text_field,
 };
 use crate::api::responses_codex_tools::custom_tools::serialize_tool_call_arguments;
+use crate::api::responses_codex_tools::records::{AttributeValue, attribute_fields};
+use crate::api::responses_tool_namespaces::records::{CacheWrite, ProviderFields, ToolCallRecord};
+use crate::api::responses_tool_namespaces::values::has_value;
 
 fn image_url(part: &IndexMap<String, Json>) -> Option<&str> {
     let candidate = match part.get("image_url") {
@@ -154,4 +159,79 @@ pub fn tool_call_output_messages(
         ResultMessage::CachedCall(replayed_call(&definition)?),
         tool_message,
     ])
+}
+
+fn cache_value(value: &Json) -> CacheValue {
+    match value {
+        Json::Null => CacheValue::Null,
+        Json::Bool(flag) => CacheValue::Boolean(*flag),
+        Json::Number(number) => match number.as_i64() {
+            Some(integer) => CacheValue::Integer(integer),
+            None => number.as_f64().map_or(CacheValue::Null, CacheValue::Float),
+        },
+        Json::Text(text) => CacheValue::Text(text.clone()),
+        Json::List(items) => CacheValue::Array(items.iter().map(cache_value).collect()),
+        Json::Object(fields) => CacheValue::Object(
+            fields
+                .iter()
+                .map(|(name, entry)| (name.clone(), cache_value(entry)))
+                .collect(),
+        ),
+    }
+}
+
+fn cached_provider_fields(call: &ToolCallRecord) -> Option<BTreeMap<String, CacheValue>> {
+    let chosen = [
+        &call.provider_specific_fields,
+        &call.function.provider_specific_fields,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|fields| match fields {
+        ProviderFields::Mapping(mapping) => !mapping.is_empty(),
+        ProviderFields::Attributes(AttributeValue::Plain(value)) => has_value(value),
+        ProviderFields::Attributes(AttributeValue::Record(_)) => true,
+    })?;
+    let fields = match chosen {
+        ProviderFields::Mapping(mapping) => mapping.clone(),
+        ProviderFields::Attributes(attributes) => attribute_fields(attributes).ok()?,
+    };
+    if fields.is_empty() {
+        return None;
+    }
+    Some(
+        fields
+            .iter()
+            .map(|(name, value)| (name.clone(), cache_value(value)))
+            .collect(),
+    )
+}
+
+fn tool_call_value(call: &ToolCallRecord) -> CacheValue {
+    let mut function = BTreeMap::new();
+    function.insert(
+        "name".to_owned(),
+        CacheValue::Text(call.function.name.clone()),
+    );
+    function.insert(
+        "arguments".to_owned(),
+        CacheValue::Text(serialize_tool_call_arguments(&call.function.arguments, "")),
+    );
+    let mut fields = BTreeMap::new();
+    fields.insert("id".to_owned(), CacheValue::Text(call.id.clone()));
+    fields.insert("type".to_owned(), CacheValue::Text(call.kind.clone()));
+    fields.insert("function".to_owned(), CacheValue::Object(function));
+    if let Some(provider) = cached_provider_fields(call) {
+        fields.insert(
+            "provider_specific_fields".to_owned(),
+            CacheValue::Object(provider),
+        );
+    }
+    CacheValue::Object(fields)
+}
+
+pub fn store_tool_calls(cache: &DualLocalCache, writes: Vec<CacheWrite>) {
+    for write in writes {
+        cache.set(&write.key, tool_call_value(&write.value), Ttl::Absent);
+    }
 }

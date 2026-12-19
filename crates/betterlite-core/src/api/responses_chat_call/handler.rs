@@ -1,3 +1,7 @@
+use std::mem::take;
+use std::sync::Arc;
+
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::StreamOptions as WrapperStreamOptions;
@@ -11,6 +15,7 @@ use crate::api::chat_response_stream_tools::state::StreamSetup;
 use crate::api::responses_chat_output::assemble_response;
 use crate::api::responses_chat_output::records::{ChatCompletionResponse, RequestFields};
 use crate::api::responses_session_history::{ColdStorageReader, SessionHistory, SpendLogQuery};
+use crate::api::responses_tool_results::tool_output::store_tool_calls;
 
 use super::completions::{CompletionBody, CompletionClient, CompletionOutput};
 use super::error::{AsyncCallError, CallError, ConversionError};
@@ -99,6 +104,7 @@ where
             sources: call.sources,
             context: call.context,
             limits: deps.limits,
+            cache: Arc::new(DualLocalCache::clone(deps.cache)),
         },
         output,
     )
@@ -130,9 +136,11 @@ fn response_outcome<Context>(
         .map_err(|source| ConversionError::Request { source })?;
     let request: RequestFields =
         serde_json::from_value(encoded).map_err(|source| ConversionError::Request { source })?;
-    let assembled = assemble_response(&delivery.input, &request, chat, delivery.limits, || {
-        (delivery.sources.ids)()
-    })?;
+    let mut assembled =
+        assemble_response(&delivery.input, &request, chat, delivery.limits, || {
+            (delivery.sources.ids)()
+        })?;
+    store_tool_calls(delivery.cache.as_ref(), take(&mut assembled.cache_writes));
     Ok(CallOutcome::Response(Box::new(assembled)))
 }
 
@@ -160,7 +168,7 @@ where
         },
         body,
     );
-    let stream = ChatResponseStream::new(
+    let mut stream = ChatResponseStream::new(
         StreamSetup {
             model: &delivery.identity.model,
             logging_context: delivery.context,
@@ -173,6 +181,7 @@ where
         delivery.sources,
         source,
     )?;
+    stream.state.cache = Some(delivery.cache);
     Ok(CallOutcome::Stream(Box::new(stream)))
 }
 

@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::sync::Arc;
 
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
@@ -75,4 +76,5 @@ pub struct Delivery<Context> {
     pub sources: EventSources,
     pub context: Context,
     pub limits: ApiLimits,
+    pub cache: Arc<DualLocalCache>,
 }

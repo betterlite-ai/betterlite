@@ -17,8 +17,11 @@ use super::outbound_call::{
     ApplyPatchOperation, CallIdentity, FunctionToolCall, apply_patch_tool_call,
 };
 use super::records::{CachedCallMessage, FunctionChunk, ResultMessage, ToolCallChunk, ToolMessage};
-use super::tool_output::{tool_call_output_messages, tool_output_content};
+use super::tool_output::{store_tool_calls, tool_call_output_messages, tool_output_content};
 use crate::api::responses_codex_tools::records::AttributeValue;
+use crate::api::responses_tool_namespaces::records::{
+    CacheWrite, FunctionRecord, ProviderFields, ToolCallRecord,
+};
 
 fn parse(text: &str) -> Json {
     serde_json::from_str(text).unwrap()
@@ -482,4 +485,149 @@ fn apply_patch_uses_the_call_id_and_keeps_the_index(
     let mut expected = call_chunk("call_0", "function", "apply_patch", arguments);
     expected.index = 4;
     assert_eq!(converted, expected);
+}
+
+fn write(key: &str, name: &str, arguments: Json) -> CacheWrite {
+    CacheWrite {
+        key: key.to_owned(),
+        value: ToolCallRecord {
+            id: key.to_owned(),
+            kind: "function".to_owned(),
+            function: FunctionRecord {
+                name: name.to_owned(),
+                arguments,
+                status: None,
+                provider_specific_fields: None,
+            },
+            provider_specific_fields: None,
+        },
+    }
+}
+
+#[test]
+fn store_tool_calls_round_trips() {
+    let cache = cache(&[]);
+    store_tool_calls(
+        &cache,
+        vec![
+            write(
+                "call_1",
+                "lookup",
+                Json::Text(r#"{"city":"Paris"}"#.to_owned()),
+            ),
+            write("call_2", "other", Json::Null),
+        ],
+    );
+    assert_eq!(
+        wire(
+            &tool_call_output_messages(&fields(r#"{"call_id":"call_1","output":"done"}"#), &cache)
+                .unwrap()
+        ),
+        parse(
+            r#"[
+                {"role":"assistant","tool_calls":[{"id":"call_1","type":"function","index":0,
+                  "function":{"name":"lookup","arguments":"{\"city\":\"Paris\"}"}}]},
+                {"role":"tool","content":"done","tool_call_id":"call_1"}
+            ]"#
+        )
+    );
+    assert_eq!(
+        tool_call_output_messages(&fields(r#"{"call_id":"call_9","output":"done"}"#), &cache)
+            .unwrap(),
+        vec![tool_message("call_9", "done")]
+    );
+}
+
+#[test]
+fn store_tool_calls_keeps_the_chat_tool_call_shape() {
+    let cache = cache(&[]);
+    let mut call = write(
+        "call_1",
+        "lookup",
+        Json::Text(r#"{"city":"Paris"}"#.to_owned()),
+    );
+    call.value.provider_specific_fields = Some(ProviderFields::Mapping(IndexMap::from([(
+        "thought_signature".to_owned(),
+        Json::Text("sig".to_owned()),
+    )])));
+    store_tool_calls(&cache, vec![call]);
+    assert_eq!(
+        cache.get("call_1"),
+        Some(
+            serde_json::from_str::<CacheValue>(
+                r#"{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\"city\":\"Paris\"}"},
+                    "provider_specific_fields":{"thought_signature":"sig"}}"#
+            )
+            .unwrap()
+        )
+    );
+}
+
+#[test]
+fn store_tool_calls_converts_provider_attribute_fields() {
+    let cache = cache(&[]);
+    let mut call = write("call_1", "lookup", Json::Null);
+    let attributes = AttributeValue::Record(vec![
+        parse(r#"["sig","s"]"#),
+        parse(r#"["count",2]"#),
+        parse(r#"["score",1.5]"#),
+        parse(r#"["ok",true]"#),
+        parse(r#"["nil",null]"#),
+        parse(r#"["items",[1]]"#),
+        parse(r#"["nested",{"k":"v"}]"#),
+    ]);
+    call.value.provider_specific_fields = Some(ProviderFields::Attributes(attributes));
+    store_tool_calls(&cache, vec![call]);
+    assert_eq!(
+        cache.get("call_1"),
+        Some(
+            serde_json::from_str::<CacheValue>(
+                r#"{"id":"call_1","type":"function","function":{"name":"lookup","arguments":""},
+                    "provider_specific_fields":{"sig":"s","count":2,"score":1.5,"ok":true,"nil":null,
+                    "items":[1],"nested":{"k":"v"}}}"#
+            )
+            .unwrap()
+        )
+    );
+}
+
+#[test]
+fn store_tool_calls_skips_empty_provider_fields() {
+    let cache = cache(&[]);
+    let mut call = write("call_1", "lookup", Json::Null);
+    call.value.provider_specific_fields = Some(ProviderFields::Mapping(IndexMap::new()));
+    call.value.function.provider_specific_fields = Some(ProviderFields::Attributes(
+        AttributeValue::Plain(Json::Bool(false)),
+    ));
+    store_tool_calls(&cache, vec![call]);
+    assert_eq!(
+        cache.get("call_1"),
+        Some(
+            serde_json::from_str::<CacheValue>(
+                r#"{"id":"call_1","type":"function","function":{"name":"lookup","arguments":""}}"#
+            )
+            .unwrap()
+        )
+    );
+}
+
+#[test]
+fn store_tool_calls_repeated_id_keeps_the_last_call() {
+    let cache = cache(&[]);
+    store_tool_calls(
+        &cache,
+        vec![
+            write("call_1", "first", Json::Null),
+            write("call_1", "last", Json::Text("{}".to_owned())),
+        ],
+    );
+    assert_eq!(
+        cache.get("call_1"),
+        Some(
+            serde_json::from_str::<CacheValue>(
+                r#"{"id":"call_1","type":"function","function":{"name":"last","arguments":"{}"}}"#
+            )
+            .unwrap()
+        )
+    );
 }

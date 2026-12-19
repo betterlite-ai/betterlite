@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_event_records::records::KnownResponseEvent;
@@ -70,7 +72,6 @@ pub struct StreamProgress {
     pub queued_web_search_call_ids: BTreeSet<String>,
 }
 
-#[derive(Debug)]
 pub struct ChatStreamState<Context = LoggingState> {
     pub model: String,
     pub logging_context: Context,
@@ -82,6 +83,7 @@ pub struct ChatStreamState<Context = LoggingState> {
     pub namespace_tool_names: BTreeMap<String, NamespacedName>,
     pub limits: ApiLimits,
     pub progress: StreamProgress,
+    pub cache: Option<Arc<DualLocalCache>>,
 }
 
 pub struct StreamSetup<'setup, Context> {
@@ -108,6 +110,7 @@ impl<Context> ChatStreamState<Context> {
             namespace_tool_names: name_map(tools)?,
             limits: setup.limits,
             progress: StreamProgress::default(),
+            cache: None,
         };
         // output index 0 is reserved for the message item, so the first tool call takes 1
         state.progress.next_tool_output_index = FIRST_TOOL_OUTPUT_INDEX;

@@ -1,3 +1,5 @@
+use std::mem::take;
+
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_event_records::event_types::{Extra, ResponseEvent};
 use betterlite_openai::api::responses_event_records::records::KnownResponseEvent;
@@ -18,6 +20,7 @@ use crate::api::response_id_traversal::response_id::{
 };
 use crate::api::responses_chat_output::assemble_response;
 use crate::api::responses_chat_output::records::{ChatCompletionResponse, RequestFields};
+use crate::api::responses_tool_results::tool_output::store_tool_calls;
 
 use super::chunk;
 use super::error::ChatResponseStreamError;
@@ -59,11 +62,14 @@ fn completed_event<Context>(
     let request_text = serde_json::to_string(&state.responses_api_request)?;
     let request: RequestFields = serde_json::from_str(&request_text)
         .map_err(|source| ChatResponseStreamError::Request { source })?;
-    let mut response =
+    let mut assembled =
         assemble_response(&state.request_input, &request, &chat, state.limits, || {
             (sources.ids)()
-        })?
-        .response;
+        })?;
+    if let Some(cache) = state.cache.as_deref() {
+        store_tool_calls(cache, take(&mut assembled.cache_writes));
+    }
+    let mut response = assembled.response;
     if let Some(raw_id) = state.progress.cached_response_id.clone() {
         response.id = raw_id;
     }
