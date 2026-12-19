@@ -26,9 +26,7 @@ class KeepSpec(Strict):
 
 class ClassifierSpec(Strict):
     label: str | None = None
-    hang: bool = False
-    fail: bool = False
-    cancel: bool = False
+    action: Literal["answer", "hang", "fail", "cancel"] = "answer"
 
 
 class Output(Strict):
@@ -95,11 +93,11 @@ class Classifier:
         self.seen.append(list(context.candidate_models))
         # the snapshot is informational, so clearing it must not change the pick
         context.candidate_models.clear()
-        if self.spec.hang:
+        if self.spec.action == "hang":
             raise TimeoutError("the scripted classifier plugin hung past its deadline")
-        if self.spec.cancel:
+        if self.spec.action == "cancel":
             raise asyncio.CancelledError
-        if self.spec.fail:
+        if self.spec.action == "fail":
             raise RuntimeError("the scripted classifier plugin failed")
         return self.spec.label
 

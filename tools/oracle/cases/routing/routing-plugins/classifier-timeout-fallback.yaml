@@ -11,7 +11,7 @@ probes:
           MEDIUM: [m-m]
           COMPLEX: [m-c1, m-c2]
           REASONING: [m-r]
-        classifier: {label: SIMPLE, hang: true}
+        classifier: {label: SIMPLE, action: hang}
         timeout_ms: 20
         default_model_fallback: true
         default_model: m-r
@@ -27,6 +27,6 @@ probes:
           MEDIUM: [m-m]
           COMPLEX: [m-c1, m-c2]
           REASONING: [m-r]
-        classifier: {label: REASONING, fail: true}
+        classifier: {label: REASONING, action: fail}
         messages:
           - {role: user, content: hello}

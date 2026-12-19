@@ -15,7 +15,7 @@ use betterlite_router::tier_definitions::model::{TierModelEntry, TierPool, TierS
 use indexmap::IndexMap;
 use serde_json::Number;
 
-use super::{ClassifierSpec, KeepSpec};
+use super::{Action, ClassifierSpec, KeepSpec};
 
 pub(super) type Seen = Arc<Mutex<Vec<Vec<String>>>>;
 
@@ -73,14 +73,10 @@ impl RoutingPlugin for Keep {
         next.metadata
             .insert("pad".to_owned(), Json::Text("x".repeat(self.spec.pad)));
         if self.spec.echo {
-            let raw = context.raw_messages.iter().cloned().map(Json::Object);
+            let raw = next.raw_messages.iter().cloned().map(Json::Object);
             next.signals
                 .insert("raw".to_owned(), Json::List(raw.collect()));
-            let structured = context
-                .structured_messages
-                .iter()
-                .cloned()
-                .map(Json::Object);
+            let structured = next.structured_messages.iter().cloned().map(Json::Object);
             next.signals
                 .insert("structured".to_owned(), Json::List(structured.collect()));
         }
@@ -101,22 +97,15 @@ impl ClassifierPlugin for Classifier {
         _deadline: Duration,
     ) -> Result<Verdict, PluginCallError> {
         record(&self.seen, &context.candidate_models);
-        if self.spec.hang {
-            return pending().await;
-        }
-        if self.spec.cancel {
-            return Err(PluginCallError::Cancelled);
-        }
-        if self.spec.fail {
-            return Err(PluginCallError::Raised {
+        let ClassifierSpec { action, label } = &self.spec;
+        match action {
+            Action::Hang => pending().await,
+            Action::Cancel => Err(PluginCallError::Cancelled),
+            Action::Fail => Err(PluginCallError::Raised {
                 class: "builtins.RuntimeError".to_owned(),
-            });
+            }),
+            Action::Answer => Ok(label.clone().map_or(Verdict::Declined, Verdict::Tier)),
         }
-        Ok(self
-            .spec
-            .label
-            .clone()
-            .map_or(Verdict::Declined, Verdict::Tier))
     }
 }
 

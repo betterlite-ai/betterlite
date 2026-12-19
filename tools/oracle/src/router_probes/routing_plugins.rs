@@ -1,6 +1,7 @@
 mod plugins;
 
 use std::fmt::Display;
+use std::mem::take;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -66,22 +67,34 @@ pub struct KeepSpec {
 #[serde(default, deny_unknown_fields)]
 pub struct ClassifierSpec {
     pub label: Option<String>,
-    pub hang: bool,
-    pub fail: bool,
-    pub cancel: bool,
+    pub action: Action,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    #[default]
+    Answer,
+    Hang,
+    Fail,
+    Cancel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Output(Box<Fields>);
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Output {
-    pub seen: Vec<Vec<String>>,
-    pub signals: Option<JsonObject>,
-    pub candidates: Option<Vec<String>>,
-    pub kept: Option<Vec<String>>,
-    pub tier: Option<String>,
-    pub tier_signals: Vec<String>,
-    pub cause: Option<RoutingDecisionCause>,
-    pub model: Option<String>,
-    pub error: Option<String>,
+struct Fields {
+    seen: Vec<Vec<String>>,
+    signals: Option<JsonObject>,
+    candidates: Option<Vec<String>>,
+    kept: Option<Vec<String>>,
+    tier: Option<String>,
+    tier_signals: Vec<String>,
+    cause: Option<RoutingDecisionCause>,
+    model: Option<String>,
+    error: Option<String>,
 }
 
 fn invalid(error: &dyn Display) -> OperationError {
@@ -110,8 +123,8 @@ pub(crate) fn run(
         })
         .collect();
     let mut output = runtime.block_on(drive(input, &plugins, &seen, random))?;
-    output.seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    Ok(ProbeOutput::RoutingPlugins(output))
+    output.seen = take(&mut *seen.lock().unwrap_or_else(PoisonError::into_inner));
+    Ok(ProbeOutput::RoutingPlugins(Output(Box::new(output))))
 }
 
 async fn drive(
@@ -119,7 +132,7 @@ async fn drive(
     plugins: &[Arc<dyn RoutingPlugin>],
     seen: &Seen,
     random: &mut InjectedRandom<'_>,
-) -> Result<Output, OperationError> {
+) -> Result<Fields, OperationError> {
     let messages = PluginMessages {
         raw_messages: input.messages.clone(),
         structured_messages: input.messages.clone(),
@@ -158,12 +171,12 @@ async fn complexity_stage(
     plugins: &[Arc<dyn RoutingPlugin>],
     messages: PluginMessages,
     random: &mut InjectedRandom<'_>,
-) -> Result<Output, OperationError> {
-    let mut output = Output::default();
-    let classified = classifier
+) -> Result<Fields, OperationError> {
+    let mut output = Fields::default();
+    let outcome = classifier
         .classify(&REQUEST, messages.clone(), JsonObject::new())
         .await;
-    let classification = match classified {
+    let classification = match outcome {
         Ok(classification) => classification,
         Err(ClassifierError::Cancelled) => {
             output.error = Some("cancelled".to_owned());
@@ -210,8 +223,8 @@ async fn router_stage(
     input: &Input,
     plugins: &[Arc<dyn RoutingPlugin>],
     messages: PluginMessages,
-) -> Output {
-    let mut output = Output::default();
+) -> Fields {
+    let mut output = Fields::default();
     let mut metadata = JsonObject::new();
     if let Err(error) =
         run_routing_plugins(plugins, input.models.clone(), messages, &mut metadata).await

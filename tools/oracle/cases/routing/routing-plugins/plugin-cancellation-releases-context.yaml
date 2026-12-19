@@ -11,7 +11,7 @@ probes:
           MEDIUM: [m-m]
           COMPLEX: [m-c1, m-c2]
           REASONING: [m-r]
-        classifier: {label: COMPLEX, cancel: true}
+        classifier: {label: COMPLEX, action: cancel}
         default_model_fallback: true
         default_model: m-m
         messages:
@@ -26,7 +26,7 @@ probes:
           MEDIUM: [m-m]
           COMPLEX: [m-c1, m-c2]
           REASONING: [m-r]
-        classifier: {label: COMPLEX, cancel: true}
+        classifier: {label: COMPLEX, action: cancel}
         plugins:
           - {signal: pool}
         messages:
