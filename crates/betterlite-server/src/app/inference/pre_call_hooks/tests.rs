@@ -18,6 +18,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_policy::attachment::AttachmentRegistry;
 use betterlite_policy::registry::{PolicyRegistry, PolicySource};
 use betterlite_policy::values::{Policy, PolicyAttachment};
+use betterlite_router::auto_router_compression::Context;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
@@ -117,7 +118,7 @@ async fn guardrail_blocks_skip_bypasses() {
     let _hook = install_pre_call(&harness.logging);
     register(&harness.logging, Arc::new(BlockingGuardrail));
     let hooks = ProxyPreCallHooks {
-        context: Arc::default(),
+        context: Arc::new(Mutex::new(Ok(Context::default()))),
         logging: Arc::clone(&harness.logging),
     };
     let caller = key(r#"{"api_key":"key-1"}"#);
@@ -162,7 +163,7 @@ async fn local_rate_limit_is_limited(#[case] route_type: RouteType) {
     hook.set_endpoint_pre_call_hook(endpoint_hook);
     register(&harness.logging, proxy_hook);
     let hooks = ProxyPreCallHooks {
-        context: Arc::default(),
+        context: Arc::new(Mutex::new(Ok(Context::default()))),
         logging: Arc::clone(&harness.logging),
     };
     let caller = key(r#"{"api_key":"key-1","rpm_limit":1,"tpm_limit":100}"#);

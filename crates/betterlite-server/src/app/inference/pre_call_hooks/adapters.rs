@@ -1,6 +1,6 @@
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -13,11 +13,11 @@ use betterlite_error::proxy_exception::{
 use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_router::auto_router_compression::Context;
 use serde::Deserialize as _;
 use serde::de::IntoDeserializer as _;
 use serde::de::value::{Error as NameError, StrDeserializer};
 
+use super::compression::ArmingState;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pre_call_hook::walk::ports::{PreCallMode, PreCallRequest};
 use crate::pre_call::failure::PreCallFailure;
@@ -33,7 +33,7 @@ pub(super) const RAISED_STATUS: u16 = 500;
 // proxy_logging_obj.pre_call_hook with LiteLLM's default endpoint type and the step's one flag
 pub(super) struct ProxyPreCallHooks {
     pub(super) logging: Arc<ProxyLogging>,
-    pub(super) context: Arc<Mutex<Context>>,
+    pub(super) context: ArmingState,
 }
 
 #[async_trait]
@@ -48,6 +48,11 @@ where
         route_type: RouteType,
         skip_guardrails: bool,
     ) -> Result<JsonMap, PreCallFailure> {
+        let context = self
+            .context
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
         let installed = self
             .logging
             .pre_call
@@ -58,15 +63,12 @@ where
             return Ok(data);
         };
         let mut listed = callbacks::callbacks(&self.logging).await;
-        {
-            let context = self.context.lock().unwrap_or_else(PoisonError::into_inner);
-            listed.retain(|callback| {
-                callback
-                    .guardrail()
-                    .and_then(|guard| guard.guardrail_name())
-                    .is_none_or(|name| !context.suppressed_guardrails.contains(name))
-            });
-        }
+        listed.retain(|callback| {
+            callback
+                .guardrail()
+                .and_then(|guard| guard.guardrail_name())
+                .is_none_or(|name| !context.suppressed_guardrails.contains(name))
+        });
         let mode = if skip_guardrails {
             PreCallMode::SkipGuardrails
         } else {

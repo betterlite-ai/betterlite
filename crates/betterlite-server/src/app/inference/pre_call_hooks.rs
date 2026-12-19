@@ -6,15 +6,14 @@ mod retrieval;
 mod tests;
 
 use std::borrow::Borrow;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_router::auto_router_compression::Context;
 use tokio_util::task::TaskTracker;
 
 use self::adapters::ProxyPreCallHooks;
 use self::budgets::{TagBudgetChecks, TagReads};
-use self::compression::RequestGuardrails;
+use self::compression::{ArmingState, RequestGuardrails};
 use self::merge::ModelGuardrailMerge;
 use self::retrieval::RetrievalAttach;
 use crate::app::spend::cli_writer_store;
@@ -27,7 +26,7 @@ use crate::state::ServerState;
 pub struct PreCallHookPorts<K: PreCallKey> {
     pub guardrail_merge: Arc<dyn GuardrailMerge>,
     pub compression: Arc<dyn CompressionArming>,
-    pub context: Arc<Mutex<Context>>,
+    pub context: ArmingState,
     pub hooks: Arc<dyn PreCallHooks<K>>,
     pub tag_budgets: Arc<dyn TagBudgets<K>>,
     pub retrieval: Arc<dyn RetrievalPipelines<K>>,

@@ -11,6 +11,7 @@ use betterlite_router::auto_router_compression::Context;
 use betterlite_router::auto_router_compression::routing::ReadThrough as _;
 use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use betterlite_server_base::registry_read_through::lookup::GuardrailLookup;
 use betterlite_server_base::registry_read_through::{RegistryReadThrough, Resync, ResyncError};
 use std::sync::Arc;
@@ -22,6 +23,7 @@ use super::super::pre_call_hook_ports;
 use super::support::{
     BlockingGuardrail, TestKey, data, install_pre_call, key, register, router, server_state,
 };
+use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
@@ -35,19 +37,27 @@ fn guardrail(name: &str) -> GuardrailCallback {
     }
 }
 
-fn state_with_marker() -> Arc<ServerState> {
+fn state_with_team_markers() -> Arc<ServerState> {
     let state = server_state();
-    let proxy = router(&[super::PLAIN]);
+    let mut proxy = router(&[super::PLAIN]);
+    proxy
+        .aliases
+        .insert("route".to_owned(), AliasTarget::Name("shared".to_owned()));
     let mut catalog = (*proxy.catalog_snapshot()).clone();
-    catalog.push(DeploymentSpec {
-        model_name: "route".to_owned(),
-        litellm_params: serde_json::from_str(
-            r#"{"model":"auto_router/x","auto_router_model_compression":"compact"}"#,
-        )
-        .unwrap(),
-        model_info: JsonObject::new(),
-        extra: JsonObject::new(),
-    });
+    for (team, choice) in [("other", "none"), ("owner", "compact")] {
+        catalog.push(DeploymentSpec {
+            model_name: format!("{team}-private"),
+            litellm_params: serde_json::from_str(&format!(
+                r#"{{"model":"auto_router/x","auto_router_model_compression":"{choice}"}}"#,
+            ))
+            .unwrap(),
+            model_info: serde_json::from_str(&format!(
+                r#"{{"team_id":"{team}","team_public_model_name":"shared"}}"#,
+            ))
+            .unwrap(),
+            extra: JsonObject::new(),
+        });
+    }
     *proxy.catalog.write().unwrap() = Arc::new(catalog);
     assert!(state.shared.router.install(proxy));
     state
@@ -56,13 +66,16 @@ fn state_with_marker() -> Arc<ServerState> {
 #[tokio::test]
 async fn arms_and_filters_the_current_request_only() {
     let tasks = TaskTracker::new();
-    let state = state_with_marker();
+    let state = state_with_team_markers();
     let _hook = install_pre_call(&state.shared.proxy_logging);
     register(&state.shared.proxy_logging, Arc::new(BlockingGuardrail));
     let guards = [guardrail("compact"), guardrail("blocking-guardrail")];
     let request = RequestGuardrails {
         active: guards.iter().collect(),
-        authority: Authority::default(),
+        authority: Authority {
+            team_id: Some("owner"),
+            proxy_admin: false,
+        },
     };
     let ports = pre_call_hook_ports::<TestKey>(&state, &tasks, request);
     let next = pre_call_hook_ports::<TestKey>(&state, &tasks, RequestGuardrails::default());
@@ -72,8 +85,10 @@ async fn arms_and_filters_the_current_request_only() {
         body,
         data(r#"{"model":"route","metadata":{"guardrails":["compact"]}}"#)
     );
-    assert!(ports.context.lock().unwrap().model_hop_armed);
-    assert_eq!(*next.context.lock().unwrap(), Context::default());
+    let context = ports.context.lock().unwrap().clone().unwrap();
+    assert!(context.model_hop_armed);
+    assert!(context.suppressed_guardrails.contains("blocking-guardrail"));
+    assert_eq!(*next.context.lock().unwrap(), Ok(Context::default()));
     let caller = key(r#"{"api_key":"key-1"}"#);
     let passed = ports
         .hooks
@@ -85,6 +100,46 @@ async fn arms_and_filters_the_current_request_only() {
         .pre_call_hook(&caller, body, RouteType::Completion, false)
         .await
         .unwrap_err();
+    tasks.close();
+    tasks.wait().await;
+}
+
+#[tokio::test]
+async fn ambiguous_admin_stops_before_guardrails() {
+    let tasks = TaskTracker::new();
+    let state = state_with_team_markers();
+    let _hook = install_pre_call(&state.shared.proxy_logging);
+    register(&state.shared.proxy_logging, Arc::new(BlockingGuardrail));
+    let request = RequestGuardrails {
+        active: Vec::new(),
+        authority: Authority {
+            team_id: None,
+            proxy_admin: true,
+        },
+    };
+    let ports = pre_call_hook_ports::<TestKey>(&state, &tasks, request);
+    let caller = key(r#"{"api_key":"admin"}"#);
+    let mut body = data(r#"{"model":"shared"}"#);
+    ports.compression.arm(&mut body).await;
+    let failure = ports
+        .hooks
+        .pre_call_hook(&caller, body, RouteType::Completion, false)
+        .await
+        .unwrap_err();
+    let PreCallFailure::Proxy(error) = failure else {
+        panic!("the blocking guardrail ran before the catalog error");
+    };
+    assert_eq!(error.code, "400");
+    assert_eq!(error.openai_code.as_deref(), Some("400"));
+    assert_eq!(error.error_type, "invalid_request_error");
+    assert_eq!(error.param, None);
+    assert_eq!(
+        error.message,
+        "Model name 'shared' matches deployments from multiple teams. Specify the deployment ID directly to disambiguate."
+    );
+    let mut retry = data(r#"{"model":"plain"}"#);
+    ports.compression.arm(&mut retry).await;
+    assert_eq!(*ports.context.lock().unwrap(), Ok(Context::default()));
     tasks.close();
     tasks.wait().await;
 }

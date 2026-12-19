@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_registry::callback::GuardrailCallback;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -15,6 +16,8 @@ use betterlite_server_base::registry_read_through::lookup::GuardrailLookup;
 use betterlite_server_base::registry_read_through::lookup::get_guardrail_with_read_through as read_guardrail;
 use betterlite_server_base::registry_read_through::{RegistryReadThrough, Resync};
 
+use super::adapters::proxy_exception;
+use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::ports::CompressionArming;
 use crate::proxy_router::handle::RouterHandle;
 
@@ -25,12 +28,15 @@ pub struct RequestGuardrails<'request> {
     pub authority: Authority<'request>,
 }
 
+// CompressionArming returns unit. Its paired hook checks this result before dispatching callbacks.
+pub type ArmingState = Arc<Mutex<Result<Context, PreCallFailure>>>;
+
 pub(super) struct Arming {
     router: Arc<RouterHandle>,
     active: BTreeSet<String>,
     team_id: Option<String>,
     proxy_admin: bool,
-    pub(super) context: Arc<Mutex<Context>>,
+    pub(super) context: ArmingState,
 }
 
 impl RequestGuardrails<'_> {
@@ -41,7 +47,7 @@ impl RequestGuardrails<'_> {
             active,
             team_id: self.authority.team_id.map(str::to_owned),
             proxy_admin: self.authority.proxy_admin,
-            context: Arc::default(),
+            context: Arc::new(Mutex::new(Ok(Context::default()))),
         }
     }
 }
@@ -62,11 +68,17 @@ impl CompressionArming for Arming {
                     proxy_admin: self.proxy_admin,
                 },
             });
-        let mut context = self.context.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Err(error) = arm_pre_call(&mut context, markers.as_ref(), data, self.active.clone())
-        {
-            tracing::warn!(%error, "auto-router compression could not be armed");
-        }
+        let mut context = Context::default();
+        let outcome = arm_pre_call(&mut context, markers.as_ref(), data, self.active.clone())
+            .map(|()| context)
+            .map_err(|error| {
+                PreCallFailure::Proxy(Box::new(proxy_exception(
+                    error.to_string(),
+                    openai_error_type_for(400),
+                    400,
+                )))
+            });
+        *self.context.lock().unwrap_or_else(PoisonError::into_inner) = outcome;
     }
 }
 

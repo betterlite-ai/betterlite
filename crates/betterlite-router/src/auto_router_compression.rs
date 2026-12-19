@@ -112,7 +112,7 @@ pub fn policy_for_model(
     Ok(untagged.into_iter().find_map(policy_from_litellm_params))
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Context {
     pub suppressed_guardrails: BTreeSet<String>,
     pub model_hop_armed: bool,
