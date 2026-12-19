@@ -149,6 +149,18 @@ impl Config {
             .unwrap_or_else(PoisonError::into_inner)
             .push(seen);
     }
+
+    fn record_response(&self, model: Option<&str>, response: &UpstreamResponse, logging: &Logging) {
+        let input = logging
+            .pre_call
+            .as_ref()
+            .map_or_else(String::new, |call| call.input.clone());
+        self.record(Seen::Response {
+            model: model.map(str::to_owned),
+            status: response.status_code,
+            input,
+        });
+    }
 }
 
 impl ErrorClasses for Config {
@@ -200,15 +212,7 @@ impl CreateInteractionConfig for Config {
         response: &UpstreamResponse,
         logging: &mut Logging,
     ) -> Result<InteractionsApiResponse, FixtureError> {
-        let input = logging
-            .pre_call
-            .as_ref()
-            .map_or_else(String::new, |call| call.input.clone());
-        self.record(Seen::Response {
-            model: model.map(str::to_owned),
-            status: response.status_code,
-            input,
-        });
+        self.record_response(model, response, logging);
         serde_json::from_slice(&response.body).map_err(FixtureError::Body)
     }
 }
@@ -222,10 +226,9 @@ impl SyncStreamingConfig for Config {
         model: Option<&str>,
         _logging: &mut Logging,
     ) -> Result<Self::SyncStream, FixtureError> {
-        Ok(FakeSyncStream {
-            model: model.map(str::to_owned),
-            status: response.status_code,
-        })
+        let model = model.map(str::to_owned);
+        let status = response.status_code;
+        Ok(FakeSyncStream { model, status })
     }
 }
 
@@ -239,7 +242,7 @@ impl AsyncStreamingConfig for Config {
         _logging: &mut Logging,
     ) -> Result<Self::AsyncStream, FixtureError> {
         Ok(FakeAsyncStream {
-            model: model.map(str::to_owned),
+            model: model.map(String::from),
         })
     }
 }
@@ -516,77 +519,110 @@ impl IdSource for FixedIds {
     }
 }
 
-pub(super) struct SyncHarness {
-    pub(super) clients: HttpClients,
-    pub(super) http: Logging,
-    pub(super) logging: LoggingState,
-    pub(super) redactor: Redactor,
+struct HarnessParts {
+    clients: HttpClients,
+    http: Logging,
+    redactor: Redactor,
     ids: FixedIds,
     zone: TimeZone,
+}
+
+impl HarnessParts {
+    fn new() -> Self {
+        Self {
+            clients: HttpClients::new(policy(), proxy()),
+            http: Logging::default(),
+            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds"),
+            ids: FixedIds,
+            zone: TimeZone::UTC,
+        }
+    }
+
+    fn deps<'deps, 'resolution>(
+        &'deps mut self,
+        resolution: &'deps ResolutionContext<'resolution>,
+    ) -> HarnessDeps<'deps, 'resolution> {
+        HarnessDeps {
+            clients: &mut self.clients,
+            http: &mut self.http,
+            redactor: &self.redactor,
+            resolution,
+            ids: &self.ids,
+            zone: &self.zone,
+        }
+    }
+
+    fn sync_logging(&self) -> LoggingState {
+        logging_state(&self.redactor)
+    }
+
+    fn async_logging(&self) -> Arc<Mutex<Option<InteractionLoggingState>>> {
+        Arc::new(Mutex::new(Some(InteractionLoggingState {
+            logging: logging_state(&self.redactor),
+            correlation: CorrelationContext::default(),
+        })))
+    }
+}
+
+struct HarnessDeps<'deps, 'resolution> {
+    clients: &'deps mut HttpClients,
+    http: &'deps mut Logging,
+    redactor: &'deps Redactor,
+    resolution: &'deps ResolutionContext<'resolution>,
+    ids: &'deps FixedIds,
+    zone: &'deps TimeZone,
+}
+
+pub(super) struct SyncHarness {
+    parts: HarnessParts,
+    pub(super) logging: LoggingState,
 }
 
 impl SyncHarness {
     #[must_use]
     pub(super) fn new() -> Self {
-        let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds");
-        let logging = logging_state(&redactor);
-        Self {
-            clients: HttpClients::new(policy(), proxy()),
-            http: Logging::default(),
-            logging,
-            redactor,
-            ids: FixedIds,
-            zone: TimeZone::UTC,
-        }
+        let parts = HarnessParts::new();
+        let logging = parts.sync_logging();
+        Self { parts, logging }
     }
 
     pub(super) fn deps<'deps, 'resolution>(
         &'deps mut self,
         resolution: &'deps ResolutionContext<'resolution>,
     ) -> InteractionCreateDeps<'deps, 'resolution> {
+        let base = self.parts.deps(resolution);
         InteractionCreateDeps {
-            clients: &mut self.clients,
-            http: &mut self.http,
+            clients: base.clients,
+            http: base.http,
             logging: &mut self.logging,
-            redactor: &self.redactor,
-            resolution,
-            ids: &self.ids,
-            zone: &self.zone,
+            redactor: base.redactor,
+            resolution: base.resolution,
+            ids: base.ids,
+            zone: base.zone,
             limits: ApiLimits::default(),
         }
     }
 }
 
 pub(super) struct AsyncHarness {
-    pub(super) clients: HttpClients,
-    pub(super) http: Logging,
+    parts: HarnessParts,
     pub(super) logging: Arc<Mutex<Option<InteractionLoggingState>>>,
     pub(super) callbacks: Arc<OwnedSuccessHandler>,
     pub(super) release: FakeRelease,
-    pub(super) redactor: Redactor,
     pub(super) registry: BackgroundPollRegistry<InteractionLoggingObject<FakeRelease>>,
-    ids: FixedIds,
-    zone: TimeZone,
 }
 
 impl AsyncHarness {
     #[must_use]
     pub(super) fn new() -> Self {
-        let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds");
-        let logging = Arc::new(Mutex::new(Some(InteractionLoggingState {
-            logging: logging_state(&redactor),
-            correlation: CorrelationContext::default(),
-        })));
+        let parts = HarnessParts::new();
+        let logging = parts.async_logging();
         Self {
-            clients: HttpClients::new(policy(), proxy()),
-            http: Logging::default(),
+            parts,
             logging,
             callbacks: success_handler(),
             release: FakeRelease::new(),
-            redactor,
             registry: BackgroundPollRegistry::default(),
-            ids: FixedIds,
-            zone: TimeZone::UTC,
         }
     }
 
@@ -596,16 +632,17 @@ impl AsyncHarness {
         fetch: FetchInteraction<InteractionLoggingObject<FakeRelease>, FetchError>,
         settings: PollSettings,
     ) -> AsyncInteractionCreateDeps<'deps, 'resolution, FakeRelease, FetchError> {
+        let base = self.parts.deps(resolution);
         AsyncInteractionCreateDeps {
-            clients: &mut self.clients,
-            http: &mut self.http,
+            clients: base.clients,
+            http: base.http,
             logging: &self.logging,
             callbacks: &self.callbacks,
             release: self.release.clone(),
-            redactor: &self.redactor,
-            resolution,
-            ids: &self.ids,
-            zone: &self.zone,
+            redactor: base.redactor,
+            resolution: base.resolution,
+            ids: base.ids,
+            zone: base.zone,
             limits: ApiLimits::default(),
             polling: PollingDeps {
                 registry: &mut self.registry,
@@ -616,6 +653,7 @@ impl AsyncHarness {
     }
 }
 
+#[derive(Default)]
 pub(super) struct FixtureRequest {
     pub(super) model: Option<String>,
     pub(super) agent: Option<String>,
@@ -634,41 +672,12 @@ pub(super) struct FixtureRequest {
     pub(super) extra_headers: BTreeMap<String, String>,
     pub(super) extra_body: Option<Params>,
     pub(super) timeout: Option<Duration>,
-    pub(super) request_timeout: RequestTimeout,
+    request_timeout: Option<RequestTimeout>,
     pub(super) custom_llm_provider: Option<String>,
     pub(super) kwargs: IndexMap<String, Json>,
 }
 
 impl FixtureRequest {
-    #[must_use]
-    pub(super) fn new() -> Self {
-        Self {
-            model: None,
-            agent: None,
-            input: None,
-            tools: None,
-            system_instruction: None,
-            generation_config: None,
-            stream: None,
-            store: None,
-            background: None,
-            environment: None,
-            response_modalities: None,
-            response_format: None,
-            response_mime_type: None,
-            previous_interaction_id: None,
-            extra_headers: BTreeMap::new(),
-            extra_body: None,
-            timeout: None,
-            request_timeout: RequestTimeout {
-                seconds: RequestTimeout::DEFAULT_SECONDS,
-                explicitly_set: false,
-            },
-            custom_llm_provider: None,
-            kwargs: IndexMap::new(),
-        }
-    }
-
     #[must_use]
     pub(super) fn model(mut self, value: &str) -> Self {
         self.model = Some(value.to_owned());
@@ -713,7 +722,10 @@ impl FixtureRequest {
             extra_headers: self.extra_headers.clone(),
             extra_body: self.extra_body.as_ref(),
             timeout: self.timeout,
-            request_timeout: self.request_timeout,
+            request_timeout: self.request_timeout.unwrap_or(RequestTimeout {
+                seconds: RequestTimeout::DEFAULT_SECONDS,
+                explicitly_set: false,
+            }),
             custom_llm_provider: self.custom_llm_provider.as_deref(),
             kwargs: &self.kwargs,
         }

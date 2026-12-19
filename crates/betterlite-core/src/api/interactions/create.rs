@@ -28,6 +28,7 @@ use betterlite_interactions::types::response::InteractionsApiResponse;
 use betterlite_logging::logging_interactions::reservation::ReservationRelease;
 use betterlite_redact::secret::Redactor;
 use std::fmt::Display;
+use std::sync::Arc;
 pub enum CreateAnswer<NativeStream, BridgeStream> {
     Complete(Box<InteractionsApiResponse>),
     Native(NativeStream),
@@ -47,34 +48,61 @@ pub type AsyncFailure<Lookup, Operation> = InteractionCreateFailure<
     CreateProviderError<Lookup>,
     <Operation as AsyncResponsesOperation>::Error,
 >;
-#[derive(Clone, Copy)]
-struct CallParts<'call> {
-    prepared: &'call Prepared,
-    redactor: &'call Redactor,
+enum DispatchRoute<'route, Config, Operation, Context> {
+    Native {
+        kind: InteractionsProvider,
+        config: Arc<Config>,
+    },
+    Bridge {
+        operation: &'route Operation,
+        context: Context,
+    },
 }
-fn native_sync<Lookup, Operation>(
-    config: &Lookup::Config,
-    kind: InteractionsProvider,
-    deps: NativeSyncDeps<'_>,
+fn dispatch_sync<Lookup, Operation>(
+    deps: InteractionCreateDeps<'_, '_>,
+    route: DispatchRoute<'_, Lookup::Config, Operation, <Operation as ResponsesOperation>::Context>,
     request: &InteractionCreateRequest<'_>,
-    parts: CallParts<'_>,
+    prepared: &Prepared,
 ) -> Result<SyncAnswer<Lookup, Operation>, SyncFailure<Lookup, Operation>>
 where
     Lookup: InteractionConfigLookup,
     CreateProviderError<Lookup>: ProviderFailure,
     Operation: ResponsesOperation,
 {
-    let outcome = native::call_sync::<Lookup::Config, Operation::Error>(
-        config,
-        deps,
-        request,
-        parts.prepared,
-        kind,
-    )
-    .map_err(|error| failure(error, parts.prepared.failure.clone(), parts.redactor))?;
-    match outcome {
-        CreateOutcome::Response(response) => Ok(CreateAnswer::Complete(Box::new(response))),
-        CreateOutcome::Stream(stream) => Ok(CreateAnswer::Native(stream)),
+    match route {
+        DispatchRoute::Native { kind, config } => {
+            let native = NativeSyncDeps {
+                clients: deps.clients,
+                http: deps.http,
+                logging: deps.logging,
+            };
+            let outcome = native::call_sync::<Lookup::Config, Operation::Error>(
+                config.as_ref(),
+                native,
+                request,
+                prepared,
+                kind,
+            )
+            .map_err(|error| failure(error, prepared.failure.clone(), deps.redactor))?;
+            match outcome {
+                CreateOutcome::Response(response) => Ok(CreateAnswer::Complete(Box::new(response))),
+                CreateOutcome::Stream(stream) => Ok(CreateAnswer::Native(stream)),
+            }
+        }
+        DispatchRoute::Bridge { operation, context } => {
+            let call = BridgeCall::new(prepared, request, deps.ids, deps.zone, deps.limits);
+            let answer = bridge::call_sync(operation, context, &call).map_err(|error| {
+                failure(
+                    InteractionCreateError::Bridge(Box::new(error)),
+                    prepared.failure.clone(),
+                    deps.redactor,
+                )
+            })?;
+            match answer {
+                InteractionsAnswer::Complete(response) => Ok(CreateAnswer::Complete(response)),
+                InteractionsAnswer::Stream(iterator) => Ok(CreateAnswer::Bridge(*iterator)),
+            }
+        }
     }
 }
 pub fn create<Lookup, Operation>(
@@ -91,51 +119,24 @@ where
 {
     let PreparedConfig { prepared, selected } =
         prepare::<Lookup, Operation::Error>(request, lookup, deps.resolution, deps.redactor)?;
-    match selected {
-        Some((kind, config)) => {
-            let native = NativeSyncDeps {
-                clients: deps.clients,
-                http: deps.http,
-                logging: deps.logging,
-            };
-            let parts = CallParts {
-                prepared: &prepared,
-                redactor: deps.redactor,
-            };
-            native_sync::<Lookup, Operation>(config.as_ref(), kind, native, request, parts)
-        }
-        None => sync_bridge::<Lookup, Operation>(deps, operation, context, request, &prepared),
-    }
+    let route = match selected {
+        Some((kind, config)) => DispatchRoute::Native { kind, config },
+        None => DispatchRoute::Bridge { operation, context },
+    };
+    dispatch_sync(deps, route, request, &prepared)
 }
-fn sync_bridge<Lookup, Operation>(
-    deps: InteractionCreateDeps<'_, '_>,
-    operation: &Operation,
-    context: Operation::Context,
-    request: &InteractionCreateRequest<'_>,
-    prepared: &Prepared,
-) -> Result<SyncAnswer<Lookup, Operation>, SyncFailure<Lookup, Operation>>
-where
-    Lookup: InteractionConfigLookup,
-    CreateProviderError<Lookup>: ProviderFailure,
-    Operation: ResponsesOperation,
-{
-    let call = BridgeCall::new(prepared, request, deps.ids, deps.zone, deps.limits);
-    let answer = bridge::call_sync(operation, context, &call).map_err(|error| {
-        failure(
-            InteractionCreateError::Bridge(Box::new(error)),
-            prepared.failure.clone(),
-            deps.redactor,
-        )
-    })?;
-    match answer {
-        InteractionsAnswer::Complete(response) => Ok(CreateAnswer::Complete(response)),
-        InteractionsAnswer::Stream(iterator) => Ok(CreateAnswer::Bridge(*iterator)),
-    }
+enum AsyncOutcome<NativeStream, BridgeError> {
+    Native(CreateOutcome<InteractionsApiResponse, NativeStream>),
+    Bridge(InteractionsAnswer<InteractionsAsyncIterator<BridgeError>>),
 }
-async fn native_async<Lookup, Operation, Release, FetchError>(
+async fn dispatch_async<Lookup, Operation, Release, FetchError>(
     mut deps: AsyncInteractionCreateDeps<'_, '_, Release, FetchError>,
-    config: &Lookup::Config,
-    kind: InteractionsProvider,
+    route: DispatchRoute<
+        '_,
+        Lookup::Config,
+        Operation,
+        <Operation as AsyncResponsesOperation>::Context,
+    >,
     request: &InteractionCreateRequest<'_>,
     prepared: &Prepared,
 ) -> Result<AsyncAnswer<Lookup, Operation>, AsyncFailure<Lookup, Operation>>
@@ -146,26 +147,51 @@ where
     Release: ReservationRelease + Clone + 'static,
     FetchError: Display + Send + 'static,
 {
-    let outcome = native::call_async::<Lookup::Config, Operation::Error>(
-        config,
-        NativeAsyncDeps {
-            clients: &mut *deps.clients,
-            http: &mut *deps.http,
-            logging: deps.logging,
-        },
-        request,
-        prepared,
-        kind,
-    )
-    .await
-    .map_err(|error| failure(error, prepared.failure.clone(), deps.redactor))?;
+    let outcome = match route {
+        DispatchRoute::Native { kind, config } => {
+            let native = NativeAsyncDeps {
+                clients: &mut *deps.clients,
+                http: &mut *deps.http,
+                logging: deps.logging,
+            };
+            let result = native::call_async::<Lookup::Config, Operation::Error>(
+                config.as_ref(),
+                native,
+                request,
+                prepared,
+                kind,
+            )
+            .await
+            .map_err(|error| failure(error, prepared.failure.clone(), deps.redactor))?;
+            AsyncOutcome::Native(result)
+        }
+        DispatchRoute::Bridge { operation, context } => {
+            let call = BridgeCall::new(prepared, request, deps.ids, deps.zone, deps.limits);
+            let result = bridge::call_async(operation, context, &call)
+                .await
+                .map_err(|error| {
+                    failure(
+                        InteractionCreateError::Bridge(Box::new(error)),
+                        prepared.failure.clone(),
+                        deps.redactor,
+                    )
+                })?;
+            AsyncOutcome::Bridge(result)
+        }
+    };
     match outcome {
-        CreateOutcome::Response(response) => Ok(CreateAnswer::Complete(complete_response(
-            &mut deps,
-            prepared,
-            Box::new(response),
-        ))),
-        CreateOutcome::Stream(stream) => Ok(CreateAnswer::Native(stream)),
+        AsyncOutcome::Native(CreateOutcome::Response(response)) => {
+            let response = complete_response(&mut deps, prepared, Box::new(response));
+            Ok(CreateAnswer::Complete(response))
+        }
+        AsyncOutcome::Native(CreateOutcome::Stream(stream)) => Ok(CreateAnswer::Native(stream)),
+        AsyncOutcome::Bridge(InteractionsAnswer::Complete(response)) => {
+            let response = complete_response(&mut deps, prepared, response);
+            Ok(CreateAnswer::Complete(response))
+        }
+        AsyncOutcome::Bridge(InteractionsAnswer::Stream(iterator)) => {
+            Ok(CreateAnswer::Bridge(*iterator))
+        }
     }
 }
 pub async fn acreate<Lookup, Operation, Release, FetchError>(
@@ -184,55 +210,11 @@ where
 {
     let PreparedConfig { prepared, selected } =
         prepare::<Lookup, Operation::Error>(request, lookup, deps.resolution, deps.redactor)?;
-    match selected {
-        Some((kind, config)) => {
-            native_async::<Lookup, Operation, Release, FetchError>(
-                deps,
-                config.as_ref(),
-                kind,
-                request,
-                &prepared,
-            )
-            .await
-        }
-        None => {
-            async_bridge::<Lookup, Operation, Release, FetchError>(
-                deps, operation, context, request, &prepared,
-            )
-            .await
-        }
-    }
-}
-async fn async_bridge<Lookup, Operation, Release, FetchError>(
-    mut deps: AsyncInteractionCreateDeps<'_, '_, Release, FetchError>,
-    operation: &Operation,
-    context: Operation::Context,
-    request: &InteractionCreateRequest<'_>,
-    prepared: &Prepared,
-) -> Result<AsyncAnswer<Lookup, Operation>, AsyncFailure<Lookup, Operation>>
-where
-    Lookup: InteractionConfigLookup,
-    CreateProviderError<Lookup>: ProviderFailure,
-    Operation: AsyncResponsesOperation,
-    Release: ReservationRelease + Clone + 'static,
-    FetchError: Display + Send + 'static,
-{
-    let call = BridgeCall::new(prepared, request, deps.ids, deps.zone, deps.limits);
-    let answer = bridge::call_async(operation, context, &call)
-        .await
-        .map_err(|error| {
-            failure(
-                InteractionCreateError::Bridge(Box::new(error)),
-                prepared.failure.clone(),
-                deps.redactor,
-            )
-        })?;
-    match answer {
-        InteractionsAnswer::Complete(response) => Ok(CreateAnswer::Complete(complete_response(
-            &mut deps, prepared, response,
-        ))),
-        InteractionsAnswer::Stream(iterator) => Ok(CreateAnswer::Bridge(*iterator)),
-    }
+    let route = match selected {
+        Some((kind, config)) => DispatchRoute::Native { kind, config },
+        None => DispatchRoute::Bridge { operation, context },
+    };
+    dispatch_async(deps, route, request, &prepared).await
 }
 fn complete_response<Release, FetchError>(
     deps: &mut AsyncInteractionCreateDeps<'_, '_, Release, FetchError>,

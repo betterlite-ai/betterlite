@@ -113,8 +113,14 @@ impl ReservationRelease for InteractionRelease {
 type PayloadResult<T> = Result<T, ReservationPayloadError>;
 
 fn reservation_handle(fields: &MetadataMap) -> PayloadResult<ReservationHandle> {
-    let reserved_cost = decimal_field(fields, "reserved_cost")?;
-    let input_cost = decimal_field(fields, "input_cost")?;
+    let reserved_cost = decimal_value(
+        required(fields, "reserved_cost", "reserved_cost".to_owned())?,
+        "reserved_cost".to_owned(),
+    )?;
+    let input_cost = decimal_value(
+        required(fields, "input_cost", "input_cost".to_owned())?,
+        "input_cost".to_owned(),
+    )?;
     let finalized = bool_field(fields, "finalized")?;
     let callback_bound = bool_field(fields, "callback_bound")?;
     let entries = entries_field(fields)?;
@@ -127,68 +133,84 @@ fn reservation_handle(fields: &MetadataMap) -> PayloadResult<ReservationHandle> 
 }
 
 fn entries_field(fields: &MetadataMap) -> PayloadResult<Vec<ReservationEntry>> {
-    match required(fields, "entries", "entries".to_owned())? {
-        Json::Array(items) => items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| entry(&format!("entries[{index}]"), item))
-            .collect(),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_) => {
-            Err(wrong_type("entries".to_owned(), "a list"))
-        }
-    }
+    let value = required(fields, "entries", "entries".to_owned())?;
+    let Json::Array(items) = value else {
+        return Err(ReservationPayloadError::FieldType(
+            "entries".to_owned(),
+            "a list",
+        ));
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| entry(&format!("entries[{index}]"), item))
+        .collect()
 }
 
 fn entry(path: &str, value: &Json) -> PayloadResult<ReservationEntry> {
     let Json::Object(fields) = value else {
-        return Err(wrong_type(path.to_owned(), "an object"));
+        return Err(ReservationPayloadError::FieldType(
+            path.to_owned(),
+            "an object",
+        ));
     };
     let entity_type = match required(fields, "entity_type", format!("{path}.entity_type"))? {
         Json::Text(name) => entity_type(name).ok_or_else(|| {
             ReservationPayloadError::EntityType(format!("{path}.entity_type"), name.clone())
         })?,
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
-            return Err(wrong_type(format!("{path}.entity_type"), "a string"));
+            return Err(ReservationPayloadError::FieldType(
+                format!("{path}.entity_type"),
+                "a string",
+            ));
         }
     };
     let entity_id = match required(fields, "entity_id", format!("{path}.entity_id"))? {
         Json::Text(id) => id.clone(),
         Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
-            return Err(wrong_type(format!("{path}.entity_id"), "a string"));
+            return Err(ReservationPayloadError::FieldType(
+                format!("{path}.entity_id"),
+                "a string",
+            ));
         }
     };
     Ok(ReservationEntry {
-        counter_key: optional_text(fields, path, "counter_key")?,
+        counter_key: optional_field(fields, path, "counter_key", |value, field| match value {
+            Json::Text(text) => Ok(text.clone()),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
+                Err(ReservationPayloadError::FieldType(field, "a string"))
+            }
+        })?,
         entity_type,
         entity_id,
-        reserved_cost: optional_decimal(fields, path, "reserved_cost")?,
-        applied_adjustment: decimal_entry(fields, path, "applied_adjustment")?,
+        reserved_cost: optional_field(fields, path, "reserved_cost", |value, field| match value {
+            Json::Number(number) => parse_decimal_lexeme(&number.to_string())
+                .map_err(|source| ReservationPayloadError::Decimal(field, source)),
+            Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => {
+                Err(ReservationPayloadError::FieldType(field, "a number"))
+            }
+        })?,
+        applied_adjustment: decimal_value(
+            required(
+                fields,
+                "applied_adjustment",
+                format!("{path}.applied_adjustment"),
+            )?,
+            format!("{path}.applied_adjustment"),
+        )?,
     })
 }
 
-fn optional_text(fields: &MetadataMap, parent: &str, key: &str) -> PayloadResult<Option<String>> {
-    match fields.get(key) {
-        Some(Json::Text(text)) => Ok(Some(text.clone())),
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            Err(wrong_type(format!("{parent}.{key}"), "a string"))
-        }
-    }
-}
-
-fn optional_decimal(
+fn optional_field<T>(
     fields: &MetadataMap,
     parent: &str,
     key: &str,
-) -> PayloadResult<Option<Decimal>> {
+    parse: impl FnOnce(&Json, String) -> PayloadResult<T>,
+) -> PayloadResult<Option<T>> {
+    let path = format!("{parent}.{key}");
     match fields.get(key) {
-        Some(Json::Number(number)) => parse_decimal_lexeme(&number.to_string())
-            .map(Some)
-            .map_err(|source| ReservationPayloadError::Decimal(format!("{parent}.{key}"), source)),
         None | Some(Json::Null) => Ok(None),
-        Some(Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
-            Err(wrong_type(format!("{parent}.{key}"), "a number"))
-        }
+        Some(value) => parse(value, path).map(Some),
     }
 }
 
@@ -198,21 +220,12 @@ fn required<'map>(fields: &'map MetadataMap, key: &str, path: String) -> Payload
         .ok_or_else(|| ReservationPayloadError::Missing(path))
 }
 
-fn decimal_field(fields: &MetadataMap, key: &str) -> PayloadResult<Decimal> {
-    decimal_value(required(fields, key, key.to_owned())?, key.to_owned())
-}
-
-fn decimal_entry(fields: &MetadataMap, parent: &str, key: &str) -> PayloadResult<Decimal> {
-    let value = required(fields, key, format!("{parent}.{key}"))?;
-    decimal_value(value, format!("{parent}.{key}"))
-}
-
 fn decimal_value(value: &Json, path: String) -> PayloadResult<Decimal> {
     match value {
         Json::Number(number) => parse_decimal_lexeme(&number.to_string())
             .map_err(|source| ReservationPayloadError::Decimal(path, source)),
         Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => {
-            Err(wrong_type(path, "a number"))
+            Err(ReservationPayloadError::FieldType(path, "a number"))
         }
     }
 }
@@ -220,14 +233,10 @@ fn decimal_value(value: &Json, path: String) -> PayloadResult<Decimal> {
 fn bool_field(fields: &MetadataMap, key: &str) -> PayloadResult<bool> {
     match required(fields, key, key.to_owned())? {
         Json::Bool(flag) => Ok(*flag),
-        Json::Null | Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => {
-            Err(wrong_type(key.to_owned(), "a boolean"))
-        }
+        Json::Null | Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => Err(
+            ReservationPayloadError::FieldType(key.to_owned(), "a boolean"),
+        ),
     }
-}
-
-fn wrong_type(path: String, expected: &'static str) -> ReservationPayloadError {
-    ReservationPayloadError::FieldType(path, expected)
 }
 
 fn entity_type(name: &str) -> Option<CounterEntityType> {

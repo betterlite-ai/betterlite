@@ -87,6 +87,16 @@ pub(super) struct Operation {
     calls: Mutex<Vec<OperationCall>>,
 }
 
+enum PlannedAnswer {
+    Complete(Box<ResponsesApiResponse>),
+    Stream,
+}
+
+struct AnswerMap<T> {
+    complete: fn(Box<ResponsesApiResponse>) -> T,
+    stream: fn() -> T,
+}
+
 impl Operation {
     #[must_use]
     pub(super) fn new() -> Self {
@@ -136,6 +146,33 @@ impl Operation {
         };
         held.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
+
+    fn execute(
+        &self,
+        asynchronous: bool,
+        request: &ResponsesRequest,
+        context: String,
+    ) -> Result<PlannedAnswer, OperationError> {
+        self.record(asynchronous, context, request);
+        match self.plan(asynchronous) {
+            Plan::Complete(body) => Ok(PlannedAnswer::Complete(complete_response(body))),
+            Plan::Stream => Ok(PlannedAnswer::Stream),
+            Plan::Fail(message) => Err(OperationError::Refused(message.to_owned())),
+        }
+    }
+
+    fn answer<T>(
+        &self,
+        asynchronous: bool,
+        request: &ResponsesRequest,
+        context: String,
+        map: AnswerMap<T>,
+    ) -> Result<T, OperationError> {
+        match self.execute(asynchronous, request, context)? {
+            PlannedAnswer::Complete(response) => Ok((map.complete)(response)),
+            PlannedAnswer::Stream => Ok((map.stream)()),
+        }
+    }
 }
 
 fn complete_response(body: &str) -> Box<ResponsesApiResponse> {
@@ -172,16 +209,19 @@ impl ResponsesOperation for Operation {
         request: &ResponsesRequest,
         context: Self::Context,
     ) -> Result<SyncResponsesAnswer<Self::Error>, Self::Error> {
-        self.record(false, context, request);
-        match self.plan(false) {
-            Plan::Complete(body) => Ok(ResponsesAnswer::Complete(complete_response(body))),
-            Plan::Stream => {
-                let stream: Box<dyn SyncResponsesEventStream<Error = Self::Error>> =
-                    Box::new(EmptySyncStream);
-                Ok(ResponsesAnswer::Stream(stream))
-            }
-            Plan::Fail(message) => Err(OperationError::Refused(message.to_owned())),
-        }
+        self.answer(
+            false,
+            request,
+            context,
+            AnswerMap {
+                complete: ResponsesAnswer::Complete,
+                stream: || {
+                    let stream: Box<dyn SyncResponsesEventStream<Error = Self::Error>> =
+                        Box::new(EmptySyncStream);
+                    ResponsesAnswer::Stream(stream)
+                },
+            },
+        )
     }
 }
 
@@ -195,15 +235,18 @@ impl AsyncResponsesOperation for Operation {
         request: &ResponsesRequest,
         context: Self::Context,
     ) -> Result<AsyncResponsesAnswer<Self::Error>, Self::Error> {
-        self.record(true, context, request);
-        match self.plan(true) {
-            Plan::Complete(body) => Ok(ResponsesAnswer::Complete(complete_response(body))),
-            Plan::Stream => {
-                let stream: Box<dyn AsyncResponsesEventStream<Error = Self::Error>> =
-                    Box::new(EmptyAsyncStream);
-                Ok(ResponsesAnswer::Stream(stream))
-            }
-            Plan::Fail(message) => Err(OperationError::Refused(message.to_owned())),
-        }
+        self.answer(
+            true,
+            request,
+            context,
+            AnswerMap {
+                complete: ResponsesAnswer::Complete,
+                stream: || {
+                    let stream: Box<dyn AsyncResponsesEventStream<Error = Self::Error>> =
+                        Box::new(EmptyAsyncStream);
+                    ResponsesAnswer::Stream(stream)
+                },
+            },
+        )
     }
 }

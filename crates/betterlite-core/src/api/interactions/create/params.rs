@@ -62,48 +62,99 @@ pub(crate) fn input_json(
     });
     converted.transpose()
 }
-fn text(value: Option<&str>) -> JsonValue {
-    value.map_or(JsonValue::Null, |text| JsonValue::Text(text.to_owned()))
-}
-fn flag(value: Option<bool>) -> JsonValue {
-    value.map_or(JsonValue::Null, JsonValue::Bool)
-}
-fn copied(value: Option<&JsonValue>) -> JsonValue {
-    value.cloned().unwrap_or(JsonValue::Null)
-}
-fn named<const N: usize>(entries: [(&str, JsonValue); N]) -> Params {
-    Params::from(entries.map(|(name, value)| (name.to_owned(), value)))
-}
 fn request_params(request: &InteractionCreateRequest<'_>, input: Option<&JsonValue>) -> Params {
-    named([
-        ("model", text(request.model)),
-        ("agent", text(request.agent)),
-        ("input", copied(input)),
-        ("tools", copied(request.tools)),
-        ("system_instruction", text(request.system_instruction)),
-        ("generation_config", copied(request.generation_config)),
-        ("stream", flag(request.stream)),
-        ("store", flag(request.store)),
-        ("background", flag(request.background)),
-        ("environment", copied(request.environment)),
-        ("response_modalities", copied(request.response_modalities)),
-        ("response_format", copied(request.response_format)),
-        ("response_mime_type", text(request.response_mime_type)),
+    Params::from([
         (
-            "previous_interaction_id",
-            text(request.previous_interaction_id),
+            "model".to_owned(),
+            request
+                .model
+                .map_or(JsonValue::Null, |value| JsonValue::Text(value.to_owned())),
+        ),
+        (
+            "agent".to_owned(),
+            request
+                .agent
+                .map_or(JsonValue::Null, |value| JsonValue::Text(value.to_owned())),
+        ),
+        (
+            "input".to_owned(),
+            input.cloned().unwrap_or(JsonValue::Null),
+        ),
+        (
+            "tools".to_owned(),
+            request.tools.cloned().unwrap_or(JsonValue::Null),
+        ),
+        (
+            "system_instruction".to_owned(),
+            request
+                .system_instruction
+                .map_or(JsonValue::Null, |value| JsonValue::Text(value.to_owned())),
+        ),
+        (
+            "generation_config".to_owned(),
+            request
+                .generation_config
+                .cloned()
+                .unwrap_or(JsonValue::Null),
+        ),
+        (
+            "stream".to_owned(),
+            request.stream.map_or(JsonValue::Null, JsonValue::Bool),
+        ),
+        (
+            "store".to_owned(),
+            request.store.map_or(JsonValue::Null, JsonValue::Bool),
+        ),
+        (
+            "background".to_owned(),
+            request.background.map_or(JsonValue::Null, JsonValue::Bool),
+        ),
+        (
+            "environment".to_owned(),
+            request.environment.cloned().unwrap_or(JsonValue::Null),
+        ),
+        (
+            "response_modalities".to_owned(),
+            request
+                .response_modalities
+                .cloned()
+                .unwrap_or(JsonValue::Null),
+        ),
+        (
+            "response_format".to_owned(),
+            request.response_format.cloned().unwrap_or(JsonValue::Null),
+        ),
+        (
+            "response_mime_type".to_owned(),
+            request
+                .response_mime_type
+                .map_or(JsonValue::Null, |value| JsonValue::Text(value.to_owned())),
+        ),
+        (
+            "previous_interaction_id".to_owned(),
+            request
+                .previous_interaction_id
+                .map_or(JsonValue::Null, |value| JsonValue::Text(value.to_owned())),
         ),
     ])
 }
 fn transport_params(request: &InteractionCreateRequest<'_>) -> Params {
-    named([
-        ("extra_headers", extra_headers_value(&request.extra_headers)),
+    Params::from([
         (
-            "extra_body",
+            "extra_headers".to_owned(),
+            extra_headers_value(&request.extra_headers),
+        ),
+        (
+            "extra_body".to_owned(),
             request.extra_body.map_or(JsonValue::Null, params_value),
         ),
-        ("timeout", timeout_value(request.timeout)),
-        ("custom_llm_provider", text(request.custom_llm_provider)),
+        ("timeout".to_owned(), timeout_value(request.timeout)),
+        (
+            "custom_llm_provider".to_owned(),
+            request
+                .custom_llm_provider
+                .map_or(JsonValue::Null, |value| JsonValue::Text(value.to_owned())),
+        ),
     ])
 }
 pub(crate) fn completion_kwargs(

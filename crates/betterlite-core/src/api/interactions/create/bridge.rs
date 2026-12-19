@@ -61,15 +61,7 @@ pub(crate) fn call_sync<Operation>(
 where
     Operation: ResponsesOperation,
 {
-    let setup = IteratorSetup {
-        model: call.model,
-        request_input: call.input_json,
-        optional_params: call.optional_params,
-        custom_llm_provider: Some(call.provider),
-        litellm_metadata: &call.metadata,
-        ids: call.ids,
-        limits: call.limits,
-    };
+    let setup = iterator_setup(call, Some(call.provider));
     let request = HandlerRequest {
         setup,
         stream: call.stream,
@@ -95,21 +87,27 @@ where
     let responses_request =
         to_responses_request(call.model, call.input_json, call.optional_params, &extras)
             .map_err(InteractionsHandlerError::Transform)?;
-    let setup = IteratorSetup {
-        model: call.model,
-        request_input: call.input_json,
-        optional_params: call.optional_params,
-        custom_llm_provider: None,
-        litellm_metadata: &call.metadata,
-        ids: call.ids,
-        limits: call.limits,
-    };
+    let setup = iterator_setup(call, None);
     let request = AsyncHandlerRequest {
         responses_request: &responses_request,
         setup,
         zone: call.zone,
     };
     async_interactions_api_handler(operation, &request, context).await
+}
+fn iterator_setup<'call>(
+    call: &'call BridgeCall<'call>,
+    custom_llm_provider: Option<&'call str>,
+) -> IteratorSetup<'call> {
+    IteratorSetup {
+        model: call.model,
+        request_input: call.input_json,
+        optional_params: call.optional_params,
+        custom_llm_provider,
+        litellm_metadata: &call.metadata,
+        ids: call.ids,
+        limits: call.limits,
+    }
 }
 fn async_extras(call: &BridgeCall<'_>) -> Params {
     let mut extras = call.extras.clone();

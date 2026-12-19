@@ -53,8 +53,7 @@ where
         logging,
     } = deps;
     record_call(logging, prepared).map_err(InteractionCreateError::Logging)?;
-    let request_timeout = request_timeout::<Config, Call>(request)?;
-    let litellm_params = kwargs_pairs(&prepared.stripped_kwargs).collect();
+    let (request_timeout, litellm_params) = request_fields::<Config, Call>(request, prepared)?;
     let sent = http_request(request, prepared, kind, &litellm_params, request_timeout);
     create_interaction(config, clients, http, None, &sent)
         .map_err(|error| InteractionCreateError::Native(Box::new(error)))
@@ -86,12 +85,24 @@ where
         };
         record_call(&mut state.logging, prepared).map_err(InteractionCreateError::Logging)?;
     }
-    let request_timeout = request_timeout::<Config, Call>(request)?;
-    let litellm_params = kwargs_pairs(&prepared.stripped_kwargs).collect();
+    let (request_timeout, litellm_params) = request_fields::<Config, Call>(request, prepared)?;
     let sent = http_request(request, prepared, kind, &litellm_params, request_timeout);
     async_create_interaction(config, clients, http, None, &sent)
         .await
         .map_err(|error| InteractionCreateError::Native(Box::new(error)))
+}
+fn request_fields<Config, Call>(
+    request: &InteractionCreateRequest<'_>,
+    prepared: &Prepared,
+) -> Result<(Duration, Params), InteractionCreateError<Config::Error, Call>>
+where
+    Config: CreateInteractionConfig,
+    Config::Error: ProviderFailure,
+    Call: StdError + Send + Sync + 'static,
+{
+    let timeout = request_timeout::<Config, Call>(request)?;
+    let params = kwargs_pairs(&prepared.stripped_kwargs).collect();
+    Ok((timeout, params))
 }
 fn request_timeout<Config, Call>(
     request: &InteractionCreateRequest<'_>,
