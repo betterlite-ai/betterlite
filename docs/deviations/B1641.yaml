@@ -3,4 +3,4 @@ deviations: []
 kept_bugs:
   - what: A group filter containing "displayName eq" without the exact "displayName eq " separator returns a server error.
     why: The directory read preserves LiteLLM's split-index failure for this malformed filter.
-    litellm: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2433-L2436
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2433-L2436
