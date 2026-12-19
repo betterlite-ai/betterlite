@@ -134,20 +134,20 @@ where
     }
 }
 
-struct ResponseView<'a> {
-    input: &'a Json,
-    request: &'a Json,
-    chat: &'a ChatCompletionResponse,
+struct ResponseView<'view> {
+    input: &'view Json,
+    request: &'view Json,
+    chat: &'view ChatCompletionResponse,
     limits: ApiLimits,
-    sources: &'a EventSources,
-    cache: &'a DualLocalCache,
+    sources: &'view EventSources,
+    cache: &'view DualLocalCache,
 }
 
-impl<'a> ResponseView<'a> {
+impl<'view> ResponseView<'view> {
     const fn new<Context>(
-        delivery: &'a Delivery<Context>,
-        chat: &'a ChatCompletionResponse,
-        cache: &'a DualLocalCache,
+        delivery: &'view Delivery<Context>,
+        chat: &'view ChatCompletionResponse,
+        cache: &'view DualLocalCache,
     ) -> Self {
         let input = &delivery.input;
         let request = &delivery.request;
