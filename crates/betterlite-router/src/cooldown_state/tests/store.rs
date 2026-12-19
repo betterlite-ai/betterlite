@@ -120,26 +120,11 @@ async fn store_local_expiries_answer_the_memory_entry_deadlines() {
     let cache = CooldownCache::new(&settings(), Arc::clone(&shared), clock.handle());
     clock.set(0.0);
     cache.add("a", "boom", 429, Some(5.0_f64)).await.unwrap();
+    cache.add("b", "boom", 429, Some(5.0_f64)).await.unwrap();
     assert_eq!(
-        cache.local_expiries(&ids(&["a"])).unwrap(),
-        vec![Some(5.0_f64)]
+        cache.local_expiries(&ids(&["a", "b"])).unwrap(),
+        vec![Some(5.0_f64), Some(5.0_f64)]
     );
-    clock.set(5.0);
-    assert_eq!(
-        cache.local_expiries(&ids(&["a"])).unwrap(),
-        vec![Some(5.0_f64)]
-    );
-    clock.set(5.1);
-    assert_eq!(cache.local_expiries(&ids(&["a"])).unwrap(), vec![None]);
-}
-
-#[tokio::test]
-async fn store_re_add_keeps_a_running_local_expiry_and_replaces_an_expired_one() {
-    let clock = TestClock::new();
-    let shared: Arc<dyn SharedCooldowns> = Arc::new(StoreCooldowns { store: None });
-    let cache = CooldownCache::new(&settings(), Arc::clone(&shared), clock.handle());
-    clock.set(0.0);
-    cache.add("a", "boom", 429, Some(5.0_f64)).await.unwrap();
     clock.set(2.0);
     cache
         .add("a", "boom again", 429, Some(30.0_f64))
@@ -150,6 +135,10 @@ async fn store_re_add_keeps_a_running_local_expiry_and_replaces_an_expired_one()
         vec![Some(5.0_f64)]
     );
     clock.set(5.0);
+    assert_eq!(
+        cache.local_expiries(&ids(&["b"])).unwrap(),
+        vec![Some(5.0_f64)]
+    );
     cache
         .add("a", "boom thrice", 429, Some(30.0_f64))
         .await
@@ -158,6 +147,8 @@ async fn store_re_add_keeps_a_running_local_expiry_and_replaces_an_expired_one()
         cache.local_expiries(&ids(&["a"])).unwrap(),
         vec![Some(35.0_f64)]
     );
+    clock.set(5.1);
+    assert_eq!(cache.local_expiries(&ids(&["b"])).unwrap(), vec![None]);
 }
 
 #[tokio::test]
