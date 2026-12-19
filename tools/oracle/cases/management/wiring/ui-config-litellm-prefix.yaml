@@ -1,0 +1,15 @@
+name: management-ui-config-litellm-prefix
+config: |
+  general_settings: {master_key: oracle-master}
+env: {PROXY_BASE_URL: "https://proxy.example.com"}
+request:
+  method: GET
+  path: /litellm/.well-known/litellm-ui-config
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: [content-type]
+  upstream_headers: []
+  ignore: []

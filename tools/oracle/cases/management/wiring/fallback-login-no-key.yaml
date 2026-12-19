@@ -1,0 +1,17 @@
+name: management-fallback-login-no-key
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+request:
+  method: GET
+  path: /fallback/login
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: [content-type]
+  upstream_headers: []
+  ignore:
+    - pointer: ""
+      why: The B799 login page uses betterlite branding.

@@ -1,0 +1,15 @@
+name: management-ui-config-defaults
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+request:
+  method: GET
+  path: /.well-known/litellm-ui-config
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: [content-type]
+  upstream_headers: []
+  ignore: []

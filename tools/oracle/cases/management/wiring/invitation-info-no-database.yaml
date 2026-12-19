@@ -1,0 +1,17 @@
+name: management-invitation-info-no-database
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+request:
+  method: GET
+  path: /invitation/info?invitation_id=missing
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -1,0 +1,15 @@
+name: management-ui-config-sso-redirect
+config: |
+  general_settings: {master_key: oracle-master}
+env: {GOOGLE_CLIENT_ID: ui-client, AUTO_REDIRECT_UI_LOGIN_TO_SSO: "true"}
+request:
+  method: GET
+  path: /.well-known/litellm-ui-config
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: [content-type]
+  upstream_headers: []
+  ignore: []

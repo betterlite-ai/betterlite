@@ -1,0 +1,19 @@
+name: management-invitation-new-no-database
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+request:
+  method: POST
+  path: /invitation/new
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+  body: {user_id: alice}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own error message
