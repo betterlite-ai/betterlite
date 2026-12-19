@@ -6,8 +6,8 @@ use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::spend_queue::SpendQueueSettings;
 use betterlite_db::model_usage::ModelUsageTransaction;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::queues::pod_lock::PodLockEventSink;
-use betterlite_db::queues::pod_lock::owner::PodId;
+use betterlite_db::queues::pod_lock::PodLockManager;
+use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_db::redis_spend::events::RedisBufferEventSink;
 use betterlite_db::request_usage::queues::UsageQueue;
 use betterlite_db::spend_commit::daily::postgres::PostgresDailyChunks;
@@ -84,9 +84,9 @@ pub struct SpendRuntimeParts {
     pub spend_logs: Option<Arc<PostgresSpendLogsWriter>>,
     pub redis: Option<Arc<RedisCache>>,
     pub pricing: Arc<dyn SpendPricingSource>,
-    pub pod_id: PodId,
+    // the one manager start made, so the flush leader lease and the scheduled jobs share one pod owner
+    pub leases: Arc<PodLockManager<RedisLockCache>>,
     pub failures: Arc<dyn SpendWriterFailureSink>,
-    pub pod_lock_events: Arc<dyn PodLockEventSink>,
     pub queue_events: Arc<dyn SpendQueueEventSink>,
     pub redis_events: Arc<dyn RedisBufferEventSink>,
     pub usage: SpendUsageQueues,
