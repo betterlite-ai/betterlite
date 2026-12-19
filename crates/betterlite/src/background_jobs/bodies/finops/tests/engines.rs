@@ -153,7 +153,9 @@ async fn serve_http(
 ) -> Vec<CapturedRequest> {
     let mut captured = Vec::new();
     for response in responses {
-        let (socket, _) = listener.accept().await.unwrap();
+        let Ok(Ok((socket, _))) = timeout(Duration::from_secs(10), listener.accept()).await else {
+            break;
+        };
         captured.push(serve_connection(socket, &response).await);
     }
     captured
@@ -166,7 +168,9 @@ async fn serve_tls(
 ) -> Vec<CapturedRequest> {
     let mut captured = Vec::new();
     for response in responses {
-        let (socket, _) = listener.accept().await.unwrap();
+        let Ok(Ok((socket, _))) = timeout(Duration::from_secs(10), listener.accept()).await else {
+            break;
+        };
         let stream = acceptor.accept(socket).await.unwrap();
         captured.push(serve_connection(stream, &response).await);
     }
