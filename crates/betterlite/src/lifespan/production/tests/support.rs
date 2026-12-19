@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::io::{Result as IoResult, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -716,7 +717,8 @@ fn noop_gateway_flush() -> GatewayFlush {
 pub(super) fn job_inputs(tuning: Arc<dyn TuningGate>) -> BackgroundJobInputs {
     let empty = SettingsStore::from(Section::GeneralSettings);
     let live = empty.clone();
-    let current_general_settings: CurrentGeneralSettings = Arc::new(move || live.clone());
+    let current_general_settings: CurrentGeneralSettings =
+        Arc::new(move || -> BoxFuture<'static, SettingsStore> { Box::pin(ready(live.clone())) });
     let handles = noop_job_handles();
     let gateway_flush = noop_gateway_flush();
     BackgroundJobInputs {

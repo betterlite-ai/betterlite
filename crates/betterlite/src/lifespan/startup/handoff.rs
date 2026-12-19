@@ -16,6 +16,7 @@ use super::loading::Loaded;
 use super::redis::RedisSelection;
 use super::shared::Shared;
 use crate::background_jobs::ModelInfoRefresh;
+use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::ports::{Env, TracingSession};
@@ -36,6 +37,7 @@ pub(super) struct Ending {
     pub(super) scheduler: Option<ProxyScheduler>,
     pub(super) tracing: Option<Box<dyn TracingSession>>,
     pub(super) jwt_handler: JwtHandler,
+    pub(super) deployment_sync: Arc<DeploymentSync>,
 }
 
 pub(super) struct Booted {
@@ -77,7 +79,7 @@ pub(super) fn stop_parts(
         tracing: ending.tracing,
         jwt_handler: ending.jwt_handler,
         health_cancel: first.health_cancel.clone(),
-        deployment_sync: None,
+        deployment_sync: Some(ending.deployment_sync),
         billing_registry: None,
         prometheus_directory,
         environment: kept,
