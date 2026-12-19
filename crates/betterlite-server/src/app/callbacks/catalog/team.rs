@@ -35,9 +35,8 @@ pub(super) fn newrelic_cache(
     // the metrics logger's stop schedules its own final drain on its tracker
     let stop: RemovalEffect<Arc<NewRelicMetricsLogger>> =
         Arc::new(|logger: Arc<NewRelicMetricsLogger>| {
-            if !logger.stop() {
-                tracing::debug!("New Relic Metrics: the evicted logger could not drain");
-            }
+            let drained = logger.stop();
+            tracing::debug!(drained, "New Relic Metrics: stopped the evicted logger");
         });
     DynamicLoggerCache::new(stop, Arc::clone(&ports.clock))
 }
