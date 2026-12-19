@@ -178,7 +178,10 @@ async fn upstream_404_keeps_the_status_and_provider_message() {
 
     assert_eq!(error.status, 404);
     assert_eq!(error.error_type, "invalid_request_error");
-    assert!(error.message.contains("missing skill"), "{}", error.message);
+    assert_eq!(
+        error.message,
+        "anthropic: the provider could not find the requested resource"
+    );
     let sent = serving.finish().expect("the upstream request");
     assert!(
         sent.line.starts_with("GET /v1/skills/missing "),
