@@ -236,22 +236,22 @@ async fn the_weekly_report_groups_rows_into_seven_day_buckets() {
                 "User-Agent:alpha",
                 1,
                 "Week 1 (Nov 24)",
-                "2025-11-24",
-                "2025-11-30"
+                "2025-11-24 00:00:00",
+                "2025-11-30 00:00:00"
             ),
             point(
                 "User-Agent:alpha",
                 1,
                 "Week 6 (Dec 29)",
-                "2025-12-29",
-                "2026-01-04"
+                "2025-12-29 00:00:00",
+                "2026-01-04 00:00:00"
             ),
             point(
                 "User-Agent:alpha",
                 2,
                 "Week 7 (Jan 05)",
-                "2026-01-05",
-                "2026-01-11"
+                "2026-01-05 00:00:00",
+                "2026-01-11 00:00:00"
             ),
         ]
     );
@@ -272,8 +272,8 @@ async fn the_weekly_report_filters_rows_inside_the_window() {
             "User-Agent:alpha",
             1,
             "Week 7 (Jan 05)",
-            "2026-01-05",
-            "2026-01-11"
+            "2026-01-05 00:00:00",
+            "2026-01-11 00:00:00"
         )]
     );
     close(fixture, pool).await;
