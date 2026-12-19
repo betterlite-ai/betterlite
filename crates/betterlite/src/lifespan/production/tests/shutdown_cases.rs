@@ -1,18 +1,41 @@
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::future::pending;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use betterlite_auth::jwt_claims::handler::JwtHandler;
+use betterlite_config::audit::Settings as AuditSettings;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::redis_spend::log_row::SpendLogRow;
 use betterlite_db::spend_flush::redis::jobs::SPEND_JOB_RETRIES;
 use betterlite_db::spend_queues::entity::SpendAmount;
 use betterlite_db::spend_writer::accounting::{SpendAccounting, SpendAccountingAdmission as _};
+use betterlite_logging::audit::callbacks::{
+    AuditLoggerBuildError, DedicatedAuditLoggerBuilder, NamedAuditCallbacks,
+};
+use betterlite_logging::audit::delivery::AuditDelivery;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::resolver::LoggerResolver;
+use betterlite_logging::registry::error::RegistryError;
+use betterlite_logging::worker::{LoggingWorker, WorkerSettings};
 use betterlite_server::spend::runtime::SpendRuntime;
+use betterlite_server_base::audit_events::enums::{AuditAction, AuditTable};
+use betterlite_server_base::audit_events::record::AuditLogRecord;
+use betterlite_server_base::audit_events::sink::{
+    AuditLogRepository, AuditRepositoryError, SystemAuditClock,
+};
+use betterlite_server_management::audit::service::{
+    AuditService, AuditServiceDeps, AuditSubmission,
+};
 use betterlite_server_ops::database_startup::native::Running;
+use chrono::DateTime;
 use rust_decimal::Decimal;
+use tokio::task::yield_now;
+use tokio::time::Instant;
 use tokio::time::error::Elapsed;
 use tokio::time::timeout;
 
@@ -412,4 +435,99 @@ async fn flush_gateway_requests_logs_and_restores_without_a_database() {
             .contains("failed to commit 1 rows, retrying on the next flush:")
     );
     assert_eq!(acc.drain().len(), 1);
+}
+
+const PENDING_NOW: &str = "2024-05-06T07:08:09.123+00:00";
+
+struct PendingRepository;
+
+#[async_trait]
+impl AuditLogRepository for PendingRepository {
+    fn available(&self) -> bool {
+        true
+    }
+
+    async fn insert_audit_log(&self, _record: &AuditLogRecord) -> Result<(), AuditRepositoryError> {
+        pending::<()>().await;
+        Ok(())
+    }
+}
+
+struct NoAuditCallbacks;
+
+impl LoggerResolver for NoAuditCallbacks {
+    fn resolve(
+        &self,
+        _name: &str,
+        _params: &BTreeMap<String, String>,
+    ) -> Result<Option<Arc<dyn CallbackLogger>>, RegistryError> {
+        Ok(None)
+    }
+}
+
+impl DedicatedAuditLoggerBuilder for NoAuditCallbacks {
+    fn build(&self, _params: &JsonValue) -> Result<Arc<dyn CallbackLogger>, AuditLoggerBuildError> {
+        Err(AuditLoggerBuildError::Parameters {
+            source: serde_json::from_str::<String>("[").unwrap_err(),
+        })
+    }
+}
+
+fn pending_record() -> AuditLogRecord {
+    AuditLogRecord {
+        id: "audit-1".to_owned(),
+        updated_at: DateTime::parse_from_rfc3339(PENDING_NOW).expect("the timestamp parses"),
+        changed_by: None,
+        changed_by_api_key: None,
+        action: AuditAction::Created,
+        table_name: AuditTable::Key,
+        object_id: "key-1".to_owned(),
+        before_value: None,
+        updated_values: None,
+    }
+}
+
+fn pending_service(worker_settings: WorkerSettings) -> AuditService {
+    let delivery = Arc::new(AuditDelivery {
+        named: NamedAuditCallbacks {
+            resolver: Arc::new(NoAuditCallbacks),
+            dedicated: Arc::new(NoAuditCallbacks),
+            cache: Mutex::default(),
+        },
+        worker: LoggingWorker::start(worker_settings).expect("the delivery worker starts"),
+    });
+    AuditService::start(AuditServiceDeps {
+        settings: AuditSettings::default(),
+        callbacks: Vec::new(),
+        delivery,
+        repository: Arc::new(PendingRepository),
+        clock: Arc::new(SystemAuditClock),
+        new_id: Arc::new(|| "audit-1".to_owned()),
+        worker_settings,
+    })
+    .expect("the audit service starts")
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_audit_ends_within_the_drain_bound() {
+    let worker_settings = WorkerSettings {
+        max_queue_size: 8,
+        concurrency: 1,
+        event_timeout: Duration::from_secs(3600),
+        shutdown_drain: Duration::from_secs(1),
+        timeout_summary_window: Duration::from_secs(1),
+    };
+    let service = pending_service(worker_settings);
+    assert_eq!(
+        service.try_submit(pending_record()),
+        AuditSubmission::Accepted
+    );
+    yield_now().await;
+    let shutdown = test_shutdown();
+    let started = Instant::now();
+    timeout(Duration::from_secs(10), shutdown.stop_audit(&service))
+        .await
+        .expect("the audit drain ends within its timeout")
+        .unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(1));
 }

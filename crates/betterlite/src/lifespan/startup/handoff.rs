@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::jwt_claims::handler::JwtHandler;
+use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 
 use super::first::First;
@@ -28,8 +29,9 @@ const SHUTDOWN_VARIABLES: [&str; 2] = [
     "SCHEDULED_JOB_SHUTDOWN_CANCEL_TIMEOUT_SECONDS",
 ];
 
-// what the steps after the database hand to stop
+// what start hands to stop: the audit service and the steps after the database
 pub(super) struct Ending {
+    pub(super) audit: Arc<AuditService>,
     pub(super) model_info: Option<ModelInfoRefresh>,
     pub(super) scheduler: Option<ProxyScheduler>,
     pub(super) tracing: Option<Box<dyn TracingSession>>,
@@ -67,6 +69,7 @@ pub(super) fn stop_parts(
         })
         .collect();
     let stop = StopParts {
+        audit: ending.audit,
         running,
         lifecycle,
         scheduler: ending.scheduler,

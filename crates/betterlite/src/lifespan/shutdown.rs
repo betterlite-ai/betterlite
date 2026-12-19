@@ -66,8 +66,14 @@ impl Runner<'_> {
     async fn sequence(&mut self) -> Result<(), LifespanError> {
         let database = self.started.database.is_some();
         let started = self.start_steps().await;
+        let audit = guarded(
+            ShutdownStep::StopAudit,
+            self.inputs.steps.stop_audit(&self.started.stop.audit),
+        )
+        .await;
         self.stop_worker_tasks().await;
         started?;
+        audit?;
         if database {
             self.database_early_steps().await?;
         }
