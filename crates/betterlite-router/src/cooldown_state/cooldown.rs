@@ -71,21 +71,22 @@ impl CooldownCache {
         let now = (self.clock)();
         let record = CooldownRecord::new(exception, status_code, now, ttl, &self.masker);
         let tier = &self.tier;
-        let mut state = tier.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let kept_expiry = state
-            .entries
-            .get(&key)
-            .map(|entry| entry.expires_at)
-            .filter(|expiry| *expiry > now);
-        let expires_at = kept_expiry.unwrap_or_else(|| ttl.mul_add(1.0_f64, now));
-        state.entries.insert(
-            key.clone(),
-            LocalEntry {
-                value: record.clone(),
-                expires_at,
-            },
-        );
-        drop(state);
+        {
+            let mut state = tier.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let kept_expiry = state
+                .entries
+                .get(&key)
+                .map(|entry| entry.expires_at)
+                .filter(|expiry| *expiry > now);
+            let expires_at = kept_expiry.unwrap_or_else(|| ttl.mul_add(1.0_f64, now));
+            state.entries.insert(
+                key.clone(),
+                LocalEntry {
+                    value: record.clone(),
+                    expires_at,
+                },
+            );
+        }
         self.shared.write(&key, &record, ttl).await;
         Ok(())
     }

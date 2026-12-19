@@ -22,10 +22,13 @@ pub(crate) async fn write_json(
     Ok(())
 }
 
-pub(crate) async fn read_json_batch<T: DeserializeOwned>(
+pub(crate) async fn read_json_batch<T>(
     state: &RedisState,
     namespaced: &[String],
-) -> Result<Vec<Option<T>>, StateStoreError> {
+) -> Result<Vec<Option<T>>, StateStoreError>
+where
+    T: DeserializeOwned,
+{
     let replies = state.transport.async_mget(namespaced).await?;
     let mut values = Vec::with_capacity(replies.len());
     for (key, reply) in namespaced.iter().zip(replies) {

@@ -64,5 +64,5 @@ async fn abandoned_startup_retires() {
 #[test]
 fn runtime_cooldowns_share_the_runtime_counters() {
     let runtime = Runtime::new(&empty_config()).unwrap();
-    assert!(Arc::ptr_eq(&runtime.cooldowns.counters, &runtime.counters));
+    assert!(Arc::ptr_eq(runtime.cooldowns.counters(), &runtime.counters));
 }

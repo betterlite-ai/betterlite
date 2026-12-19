@@ -58,7 +58,7 @@ pub enum CooldownSource<'failure> {
 // Router's cooldown services: the cache B307 keeps entries in, the minute counters B304 keeps, the shared allowed-fails counters and the observers
 pub struct CooldownPolicyService<S: DeltaStore + 'static> {
     pub(super) settings: CooldownPolicy,
-    pub counters: Arc<RouterCounters<S>>,
+    pub(super) counters: Arc<RouterCounters<S>>,
     pub(super) cooldowns: CooldownCache,
     pub(super) fails: AllowedFailsStore,
     observers: RwLock<Vec<Arc<dyn CooldownObserver>>>,
@@ -255,6 +255,12 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
                     .active_from_results(model_ids, &results)
                     .map_err(CooldownPolicyError::from)
             })
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions
+    pub const fn counters(&self) -> &Arc<RouterCounters<S>> {
+        &self.counters
     }
 }
 

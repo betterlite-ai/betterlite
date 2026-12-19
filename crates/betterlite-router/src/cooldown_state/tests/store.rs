@@ -96,9 +96,8 @@ async fn store_non_record_text_reads_none() {
 #[tokio::test]
 async fn store_absent_cache_keeps_cooling_in_memory_without_warning() {
     let clock = TestClock::new();
-    let shared = Arc::new(StoreCooldowns { store: None });
-    let shared_cooldowns: Arc<dyn SharedCooldowns> = Arc::clone(&shared);
-    let cache = CooldownCache::new(&settings(), shared_cooldowns, clock.handle());
+    let shared: Arc<dyn SharedCooldowns> = Arc::new(StoreCooldowns { store: None });
+    let cache = CooldownCache::new(&settings(), Arc::clone(&shared), clock.handle());
     clock.set(0.0);
     cache.add("a", "boom", 429, None).await.unwrap();
     assert_eq!(
@@ -117,9 +116,8 @@ async fn store_absent_cache_keeps_cooling_in_memory_without_warning() {
 #[tokio::test]
 async fn store_local_expiries_answer_the_memory_entry_deadlines() {
     let clock = TestClock::new();
-    let shared = Arc::new(StoreCooldowns { store: None });
-    let shared_cooldowns: Arc<dyn SharedCooldowns> = Arc::clone(&shared);
-    let cache = CooldownCache::new(&settings(), shared_cooldowns, clock.handle());
+    let shared: Arc<dyn SharedCooldowns> = Arc::new(StoreCooldowns { store: None });
+    let cache = CooldownCache::new(&settings(), Arc::clone(&shared), clock.handle());
     clock.set(0.0);
     cache.add("a", "boom", 429, Some(5.0_f64)).await.unwrap();
     assert_eq!(
@@ -177,11 +175,10 @@ async fn store_redis_failure_keeps_the_memory_entry_and_answers_unavailable() {
     let shared_store = store(&redis, 5);
     redis.set_down(true);
     let clock = TestClock::new();
-    let shared = Arc::new(StoreCooldowns {
+    let shared: Arc<dyn SharedCooldowns> = Arc::new(StoreCooldowns {
         store: Some(shared_store),
     });
-    let shared_cooldowns: Arc<dyn SharedCooldowns> = Arc::clone(&shared);
-    let cache = CooldownCache::new(&settings(), shared_cooldowns, clock.handle());
+    let cache = CooldownCache::new(&settings(), Arc::clone(&shared), clock.handle());
     clock.set(0.0);
     cache.add("a", "boom", 429, Some(5.0_f64)).await.unwrap();
     let read = shared.batch_read(&[key("a")]).await;
