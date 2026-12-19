@@ -61,6 +61,22 @@ pub fn registered_paths() -> Vec<RegisteredPath> {
     paths
 }
 
+// The route-match stage runs this on every request, so it compares the path in place instead of building the list
+#[must_use]
+pub fn is_registered_path(route: &str) -> bool {
+    ENTITIES.into_iter().any(|entity| {
+        let cache_leakage = (entity == Entity::User).then_some(CACHE_LEAKAGE_PATH);
+        entity_resolver(entity).route_prefixes.iter().any(|prefix| {
+            route.strip_prefix(*prefix).is_some_and(|rest| {
+                REPORT_PATHS
+                    .into_iter()
+                    .chain(cache_leakage)
+                    .any(|suffix| suffix == rest)
+            })
+        })
+    })
+}
+
 // Every daily activity route of the six resolvers, then the analytics router's cache activity route, as proxy_server includes them
 pub fn routes(
     database: Option<Arc<PostgresStore>>,

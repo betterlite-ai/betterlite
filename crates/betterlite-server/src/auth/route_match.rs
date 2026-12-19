@@ -12,6 +12,7 @@ use betterlite_auth::route_match::classifier;
 use betterlite_auth::route_match::templates::{
     RouteValue, check_route_access, route_matches_pattern,
 };
+use betterlite_server_spend::daily_activity_router::is_registered_path;
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 
@@ -167,6 +168,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || route == DEBUG_REPORT_PATH
         || vector_route(route, method)
         || route == CACHE_ACTIVITY_PATH
+        || is_registered_path(route)
         || route == EVENT_LOGGING_PATH
         || route == MAKE_PUBLIC_PATH
         || route == USEFUL_LINKS_PATH

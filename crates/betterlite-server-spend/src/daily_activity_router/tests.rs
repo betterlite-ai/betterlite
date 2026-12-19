@@ -12,7 +12,7 @@ use tower::ServiceExt as _;
 
 use crate::daily_activity_entities::testing::user_lookup;
 
-use super::{registered_paths, routes};
+use super::{is_registered_path, registered_paths, routes};
 
 const CACHE_ACTIVITY: &str = "/global/activity/cache_hits";
 
@@ -152,6 +152,7 @@ fn end_user_paths_stay_out_of_the_schema() {
 #[case::agent_export("/agent/daily/activity/export")]
 #[tokio::test]
 async fn every_path_answers_its_get(#[case] path: &str) {
+    assert!(is_registered_path(path));
     assert_eq!(status(path).await, StatusCode::UNAUTHORIZED);
 }
 
@@ -164,7 +165,18 @@ async fn every_path_answers_its_get(#[case] path: &str) {
 #[case::agent("/agent/daily/activity/aggregated/cache_leakage_keys")]
 #[tokio::test]
 async fn cache_leakage_exists_only_under_user(#[case] path: &str) {
+    assert!(!is_registered_path(path));
     assert_eq!(status(path).await, StatusCode::NOT_FOUND);
+}
+
+#[rstest]
+#[case::daily_activity_page("/user/daily/activity")]
+#[case::unknown_prefix("/project/daily/activity/aggregated")]
+#[case::trailing_slash("/customer/daily/activity/aggregated/")]
+#[case::no_leading_slash("agent/daily/activity/export")]
+#[case::extra_segment("/end_user/daily/activity/export/extra")]
+fn near_misses_are_not_registered_paths(#[case] path: &str) {
+    assert!(!is_registered_path(path));
 }
 
 #[tokio::test]
