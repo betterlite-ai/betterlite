@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
@@ -6,8 +7,6 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
-use betterlite_config::loader::EnvironmentLookup;
-use betterlite_config::sections::otel_settings::FeatureFlag;
 use betterlite_logging::otel::plumbing::context::context_slots::AnchoredSpan;
 use betterlite_logging::otel::proxy_runtime::slot::{
     RequestSlot, anchor_request_root, enter_request_slot_sync, request_slot_scope,
@@ -19,11 +18,10 @@ use opentelemetry::trace::{Span as _, SpanKind, Status, TraceContextExt as _, Tr
 use opentelemetry::{Context, KeyValue, global};
 use opentelemetry_http::HeaderExtractor;
 
-pub(crate) fn policy(env: &dyn EnvironmentLookup) -> Option<ServerSpanPolicy> {
-    let enabled = FeatureFlag::default().enabled(env).unwrap_or_else(|error| {
-        tracing::debug!(%error, "skipping OpenTelemetry server spans");
-        false
-    });
+use crate::app::callbacks::telemetry::otel_v2_enabled;
+
+pub(crate) fn policy(env: &BTreeMap<String, String>) -> Option<ServerSpanPolicy> {
+    let enabled = otel_v2_enabled(env);
     ServerSpanPolicy::from_gate(enabled, env).unwrap_or_else(|error| {
         tracing::debug!(%error, "skipping OpenTelemetry server spans");
         None

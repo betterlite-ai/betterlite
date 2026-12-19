@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -32,11 +33,14 @@ use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use rstest::rstest;
 use rust_decimal::Decimal;
-use tempfile::TempDir;
+use tempfile::{NamedTempFile, TempDir};
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
+use tracing::Level;
+use tracing::subscriber::with_default;
 
 use super::error_map::ProxyFailure;
+use super::server_span;
 use crate::admin_settings_views::denial::ModelAccessError;
 use crate::app::edge::{mount_public, wrap};
 use crate::list_api::problem::{ManagementProblem, invalid_query_parameter};
@@ -794,6 +798,43 @@ async fn layers_span_on_panic_drop() {
     assert!(span.attributes.iter().any(
         |pair| pair.key.as_str() == "http.response.status_code" && pair.value.as_str() == "500"
     ));
+}
+
+#[rstest]
+#[case::invalid_gate(
+    "bad",
+    "",
+    "WARN",
+    "LITELLM_OTEL_V2 is not a boolean; treating OTEL V2 as off"
+)]
+#[case::invalid_pattern("true", "[", "DEBUG", "skipping OpenTelemetry server spans")]
+fn layers_span_policy_diagnostics(
+    #[case] gate: &str,
+    #[case] excluded: &str,
+    #[case] level: &str,
+    #[case] message: &str,
+) {
+    let environment = BTreeMap::from([
+        ("LITELLM_OTEL_V2".to_owned(), gate.to_owned()),
+        (
+            "OTEL_PYTHON_FASTAPI_EXCLUDED_URLS".to_owned(),
+            excluded.to_owned(),
+        ),
+    ]);
+    let log = NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(Level::DEBUG)
+        .with_ansi(false)
+        .with_writer(Arc::new(log.reopen().unwrap()))
+        .finish();
+    let policy = with_default(subscriber, || server_span::policy(&environment));
+    assert!(policy.is_none());
+    let output = fs::read_to_string(log.path()).unwrap();
+    assert!(
+        output
+            .lines()
+            .any(|line| line.contains(level) && line.contains(message))
+    );
 }
 
 #[rstest]
