@@ -5,11 +5,11 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L240-L272
   - what: Each generic_api logger's flush timer flushes once more and stops when its logger is replaced in the cache or after its first flush once the server shuts down.
     why: LiteLLM's periodic_flush loops until the event loop ends, so a replaced logger keeps a task flushing an unused queue; betterlite tracks its tasks and drains them at shutdown.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_batch_logger.py#L44-L48
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_batch_logger.py#L48-L52
   - what: The callback_settings generic_api cache reuses its logger when the seven configured values equal the ones it was built from.
     why: LiteLLM compares the raw config headers and log_format with the logger's merged headers (Content-Type added) and its defaulted log_format, so a normal config never matches and every call builds a new logger with a new flush task, a leak.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L197-L207
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L203-L214
   - what: A generic_api logger that cannot be built (no endpoint after the GENERIC_LOGGER_ENDPOINT fallback, or a log_format other than json_array, ndjson or single) is logged at error level with its text and the name resolves to nothing.
     why: LiteLLM's _add_custom_callback_generic_api_str lets the ValueError out of the callback add, so the proxy fails to start; the task asks for the logged skip.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L209-L234
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L216-L242
 kept_bugs: []
