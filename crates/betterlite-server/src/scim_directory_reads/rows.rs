@@ -9,7 +9,7 @@ use betterlite_db::user_repository::RowDecodeError;
 use betterlite_db::user_repository::projection::{UserRecordError, decode_user_record};
 use tokio_postgres::types::ToSql;
 
-use crate::scim_projections::error::ProjectionError;
+use betterlite_server_management::scim_projections::error::ProjectionError;
 
 // Prisma orders by the stored column and Postgres puts nulls first on DESC; skip/take become OFFSET/LIMIT
 const USERS_SQL: &str = r#"SELECT row_to_json(entry)::text FROM "LiteLLM_UserTable" AS entry ORDER BY entry."created_at" DESC LIMIT $1 OFFSET $2"#;

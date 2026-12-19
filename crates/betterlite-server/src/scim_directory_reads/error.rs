@@ -6,7 +6,7 @@ use thiserror::Error;
 
 use super::query::ScimListQueryError;
 use crate::error_body::json_error;
-use crate::scim_projections::error::ProjectionError;
+use betterlite_server_management::scim_projections::error::ProjectionError;
 
 #[derive(Debug, Error)]
 pub enum ScimDirectoryError {

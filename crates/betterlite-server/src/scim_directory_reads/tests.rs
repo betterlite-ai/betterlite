@@ -32,12 +32,12 @@ use super::rows::UserPredicate;
 use super::rows::{team_record_failure, user_record_failure};
 use crate::auth::auth_identity::AuthContext;
 use crate::routes::tests::{empty_config, state_for};
-use crate::scim_projections::error::ProjectionError;
-use crate::scim_records::group::Group;
-use crate::scim_records::list_response::ListResponse;
-use crate::scim_records::user::User;
 use betterlite_db::team_repository::decoder::TeamRecordError;
 use betterlite_db::user_repository::projection::UserRecordError;
+use betterlite_server_management::scim_projections::error::ProjectionError;
+use betterlite_server_management::scim_records::group::Group;
+use betterlite_server_management::scim_records::list_response::ListResponse;
+use betterlite_server_management::scim_records::user::User;
 
 fn query(start_index: u64, count: u64, filter: Option<&str>) -> ScimListQuery {
     ScimListQuery {

@@ -6,13 +6,13 @@ use super::error::ScimDirectoryError;
 use super::filter::{ScimEqFilter, parse_scim_eq_filter, team_where_conditions};
 use super::query::ScimListQuery;
 use super::rows::{self, UserPredicate};
-use crate::scim_projections::group::project_group;
-use crate::scim_projections::lookups::ScimLookups;
-use crate::scim_projections::member::team_member_user_ids;
-use crate::scim_projections::user::ScimUserSource;
-use crate::scim_records::group::{Group, Member};
-use crate::scim_records::list_response::{ListResponse, ListSchemas};
-use crate::scim_records::user::User;
+use betterlite_server_management::scim_projections::group::project_group;
+use betterlite_server_management::scim_projections::lookups::ScimLookups;
+use betterlite_server_management::scim_projections::member::team_member_user_ids;
+use betterlite_server_management::scim_projections::user::ScimUserSource;
+use betterlite_server_management::scim_records::group::{Group, Member};
+use betterlite_server_management::scim_records::list_response::{ListResponse, ListSchemas};
+use betterlite_server_management::scim_records::user::User;
 
 // LiteLLM maps only the two attributes it knows; any other or malformed expression leaves the directory unfiltered
 fn user_predicate(filter: Option<&str>) -> UserPredicate {
