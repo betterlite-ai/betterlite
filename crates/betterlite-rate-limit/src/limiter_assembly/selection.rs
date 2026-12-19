@@ -6,190 +6,167 @@ pub enum LimiterChoice {
     Batch,
 }
 
-macro_rules! inference_call_types {
+macro_rules! main_call_types {
     () => {
+        // inference, media and realtime
         CallType::Embedding
-            | CallType::Aembedding
-            | CallType::Completion
-            | CallType::Acompletion
-            | CallType::AtextCompletion
-            | CallType::TextCompletion
-            | CallType::ImageGeneration
-            | CallType::AimageGeneration
-            | CallType::ImageEdit
-            | CallType::AimageEdit
-            | CallType::Moderation
-            | CallType::Amoderation
-            | CallType::Atranscription
-            | CallType::Transcription
-            | CallType::Aspeech
-            | CallType::Speech
-            | CallType::Rerank
-            | CallType::Arerank
-            | CallType::Search
-            | CallType::Asearch
-            | CallType::Decisions
-            | CallType::Adecisions
-            | CallType::Systemone
-            | CallType::Asystemone
-            | CallType::PrivateArealtime
-            | CallType::PrivateAresponsesWebsocket
-    };
-}
-
-macro_rules! batch_call_types {
-    () => {
-        CallType::CreateBatch
-            | CallType::AretrieveBatch
-            | CallType::RetrieveBatch
-            | CallType::AcancelBatch
-            | CallType::CancelBatch
-            | CallType::PassThroughEndpoint
-            | CallType::AnthropicMessages
-            | CallType::AanthropicMessages
-    };
-}
-
-macro_rules! assistant_call_types {
-    () => {
-        CallType::GetAssistants
-            | CallType::AgetAssistants
-            | CallType::CreateAssistants
-            | CallType::AcreateAssistants
-            | CallType::DeleteAssistant
-            | CallType::AdeleteAssistant
-            | CallType::AcreateThread
-            | CallType::CreateThread
-            | CallType::AgetThread
-            | CallType::GetThread
-            | CallType::AAddMessage
-            | CallType::AddMessage
-            | CallType::AgetMessages
-            | CallType::GetMessages
-            | CallType::ArunThread
-            | CallType::RunThread
-            | CallType::ArunThreadStream
-            | CallType::RunThreadStream
-            | CallType::AfileRetrieve
-            | CallType::FileRetrieve
-            | CallType::AfileDelete
-            | CallType::FileDelete
-            | CallType::AfileList
-            | CallType::FileList
-            | CallType::AcreateFile
-            | CallType::CreateFile
-            | CallType::AfileContent
-            | CallType::FileContent
-            | CallType::CreateFineTuningJob
-            | CallType::AcreateFineTuningJob
-    };
-}
-
-macro_rules! video_call_types {
-    () => {
-        CallType::CreateVideo
-            | CallType::AcreateVideo
-            | CallType::VideoGeneration
-            | CallType::AvideoGeneration
-            | CallType::AvideoRetrieve
-            | CallType::VideoRetrieve
-            | CallType::AvideoContent
-            | CallType::VideoContent
-            | CallType::VideoRemix
-            | CallType::AvideoRemix
-            | CallType::VideoList
-            | CallType::AvideoList
-            | CallType::VideoRetrieveJob
-            | CallType::AvideoRetrieveJob
-            | CallType::VideoDelete
-            | CallType::AvideoDelete
-            | CallType::VideoCreateCharacter
-            | CallType::AvideoCreateCharacter
-            | CallType::VideoGetCharacter
-            | CallType::AvideoGetCharacter
-            | CallType::VideoEdit
-            | CallType::AvideoEdit
-            | CallType::VideoExtension
-            | CallType::AvideoExtension
-    };
-}
-
-macro_rules! vector_store_call_types {
-    () => {
-        CallType::VectorStoreFileCreate
-            | CallType::AvectorStoreFileCreate
-            | CallType::VectorStoreFileList
-            | CallType::AvectorStoreFileList
-            | CallType::VectorStoreFileRetrieve
-            | CallType::AvectorStoreFileRetrieve
-            | CallType::VectorStoreFileContent
-            | CallType::AvectorStoreFileContent
-            | CallType::VectorStoreFileUpdate
-            | CallType::AvectorStoreFileUpdate
-            | CallType::VectorStoreFileDelete
-            | CallType::AvectorStoreFileDelete
-            | CallType::VectorStoreCreate
-            | CallType::AvectorStoreCreate
-            | CallType::VectorStoreSearch
-            | CallType::AvectorStoreSearch
-            | CallType::Ingest
-            | CallType::Aingest
-            | CallType::Query
-            | CallType::Aquery
-            | CallType::CreateInteraction
-            | CallType::AcreateInteraction
-    };
-}
-
-macro_rules! container_call_types {
-    () => {
-        CallType::CreateContainer
-            | CallType::AcreateContainer
-            | CallType::ListContainers
-            | CallType::AlistContainers
-            | CallType::RetrieveContainer
-            | CallType::AretrieveContainer
-            | CallType::DeleteContainer
-            | CallType::AdeleteContainer
-            | CallType::ListContainerFiles
-            | CallType::AlistContainerFiles
-            | CallType::UploadContainerFile
-            | CallType::AuploadContainerFile
-            | CallType::CreateSandbox
-            | CallType::AcreateSandbox
-            | CallType::DeleteSandbox
-            | CallType::AdeleteSandbox
-            | CallType::RunCode
-            | CallType::ArunCode
-            | CallType::CodeInterpreterTool
-            | CallType::AcodeInterpreterTool
-    };
-}
-
-macro_rules! tuning_and_misc_call_types {
-    () => {
-        CallType::AcancelFineTuningJob
-            | CallType::CancelFineTuningJob
-            | CallType::AlistFineTuningJobs
-            | CallType::ListFineTuningJobs
-            | CallType::AretrieveFineTuningJob
-            | CallType::RetrieveFineTuningJob
-            | CallType::Responses
-            | CallType::Aresponses
-            | CallType::AlistInputItems
-            | CallType::LlmPassthroughRoute
-            | CallType::AllmPassthroughRoute
-            | CallType::GenerateContent
-            | CallType::AgenerateContent
-            | CallType::GenerateContentStream
-            | CallType::AgenerateContentStream
-            | CallType::Ocr
-            | CallType::Aocr
-            | CallType::CallMcpTool
-            | CallType::ListMcpTools
-            | CallType::AsendMessage
-            | CallType::SendMessage
-            | CallType::AcreateSkill
+        | CallType::Aembedding
+        | CallType::Completion
+        | CallType::Acompletion
+        | CallType::AtextCompletion
+        | CallType::TextCompletion
+        | CallType::ImageGeneration
+        | CallType::AimageGeneration
+        | CallType::ImageEdit
+        | CallType::AimageEdit
+        | CallType::Moderation
+        | CallType::Amoderation
+        | CallType::Atranscription
+        | CallType::Transcription
+        | CallType::Aspeech
+        | CallType::Speech
+        | CallType::Rerank
+        | CallType::Arerank
+        | CallType::Search
+        | CallType::Asearch
+        | CallType::Decisions
+        | CallType::Adecisions
+        | CallType::Systemone
+        | CallType::Asystemone
+        | CallType::PrivateArealtime
+        | CallType::PrivateAresponsesWebsocket
+        // batch and passthrough
+        | CallType::CreateBatch
+        | CallType::AretrieveBatch
+        | CallType::RetrieveBatch
+        | CallType::AcancelBatch
+        | CallType::CancelBatch
+        | CallType::PassThroughEndpoint
+        | CallType::AnthropicMessages
+        | CallType::AanthropicMessages
+        // assistants, threads and files
+        | CallType::GetAssistants
+        | CallType::AgetAssistants
+        | CallType::CreateAssistants
+        | CallType::AcreateAssistants
+        | CallType::DeleteAssistant
+        | CallType::AdeleteAssistant
+        | CallType::AcreateThread
+        | CallType::CreateThread
+        | CallType::AgetThread
+        | CallType::GetThread
+        | CallType::AAddMessage
+        | CallType::AddMessage
+        | CallType::AgetMessages
+        | CallType::GetMessages
+        | CallType::ArunThread
+        | CallType::RunThread
+        | CallType::ArunThreadStream
+        | CallType::RunThreadStream
+        | CallType::AfileRetrieve
+        | CallType::FileRetrieve
+        | CallType::AfileDelete
+        | CallType::FileDelete
+        | CallType::AfileList
+        | CallType::FileList
+        | CallType::AcreateFile
+        | CallType::CreateFile
+        | CallType::AfileContent
+        | CallType::FileContent
+        | CallType::CreateFineTuningJob
+        | CallType::AcreateFineTuningJob
+        // video
+        | CallType::CreateVideo
+        | CallType::AcreateVideo
+        | CallType::VideoGeneration
+        | CallType::AvideoGeneration
+        | CallType::AvideoRetrieve
+        | CallType::VideoRetrieve
+        | CallType::AvideoContent
+        | CallType::VideoContent
+        | CallType::VideoRemix
+        | CallType::AvideoRemix
+        | CallType::VideoList
+        | CallType::AvideoList
+        | CallType::VideoRetrieveJob
+        | CallType::AvideoRetrieveJob
+        | CallType::VideoDelete
+        | CallType::AvideoDelete
+        | CallType::VideoCreateCharacter
+        | CallType::AvideoCreateCharacter
+        | CallType::VideoGetCharacter
+        | CallType::AvideoGetCharacter
+        | CallType::VideoEdit
+        | CallType::AvideoEdit
+        | CallType::VideoExtension
+        | CallType::AvideoExtension
+        // vector stores, ingest and interactions
+        | CallType::VectorStoreFileCreate
+        | CallType::AvectorStoreFileCreate
+        | CallType::VectorStoreFileList
+        | CallType::AvectorStoreFileList
+        | CallType::VectorStoreFileRetrieve
+        | CallType::AvectorStoreFileRetrieve
+        | CallType::VectorStoreFileContent
+        | CallType::AvectorStoreFileContent
+        | CallType::VectorStoreFileUpdate
+        | CallType::AvectorStoreFileUpdate
+        | CallType::VectorStoreFileDelete
+        | CallType::AvectorStoreFileDelete
+        | CallType::VectorStoreCreate
+        | CallType::AvectorStoreCreate
+        | CallType::VectorStoreSearch
+        | CallType::AvectorStoreSearch
+        | CallType::Ingest
+        | CallType::Aingest
+        | CallType::Query
+        | CallType::Aquery
+        | CallType::CreateInteraction
+        | CallType::AcreateInteraction
+        // containers, sandboxes and code
+        | CallType::CreateContainer
+        | CallType::AcreateContainer
+        | CallType::ListContainers
+        | CallType::AlistContainers
+        | CallType::RetrieveContainer
+        | CallType::AretrieveContainer
+        | CallType::DeleteContainer
+        | CallType::AdeleteContainer
+        | CallType::ListContainerFiles
+        | CallType::AlistContainerFiles
+        | CallType::UploadContainerFile
+        | CallType::AuploadContainerFile
+        | CallType::CreateSandbox
+        | CallType::AcreateSandbox
+        | CallType::DeleteSandbox
+        | CallType::AdeleteSandbox
+        | CallType::RunCode
+        | CallType::ArunCode
+        | CallType::CodeInterpreterTool
+        | CallType::AcodeInterpreterTool
+        // fine tuning, responses, ocr, mcp and messages
+        | CallType::AcancelFineTuningJob
+        | CallType::CancelFineTuningJob
+        | CallType::AlistFineTuningJobs
+        | CallType::ListFineTuningJobs
+        | CallType::AretrieveFineTuningJob
+        | CallType::RetrieveFineTuningJob
+        | CallType::Responses
+        | CallType::Aresponses
+        | CallType::AlistInputItems
+        | CallType::LlmPassthroughRoute
+        | CallType::AllmPassthroughRoute
+        | CallType::GenerateContent
+        | CallType::AgenerateContent
+        | CallType::GenerateContentStream
+        | CallType::AgenerateContentStream
+        | CallType::Ocr
+        | CallType::Aocr
+        | CallType::CallMcpTool
+        | CallType::ListMcpTools
+        | CallType::AsendMessage
+        | CallType::SendMessage
+        | CallType::AcreateSkill
     };
 }
 
@@ -201,15 +178,6 @@ pub const fn select_call_type_limiter(call_type: HookCallType) -> LimiterChoice 
             LimiterChoice::Batch
         }
         HookCallType::Known(CallType::AcreateBatch) => LimiterChoice::Batch,
-        HookCallType::Unlisted(_)
-        | HookCallType::Known(
-            inference_call_types!()
-            | batch_call_types!()
-            | assistant_call_types!()
-            | video_call_types!()
-            | vector_store_call_types!()
-            | container_call_types!()
-            | tuning_and_misc_call_types!(),
-        ) => LimiterChoice::Main,
+        HookCallType::Unlisted(_) | HookCallType::Known(main_call_types!()) => LimiterChoice::Main,
     }
 }
