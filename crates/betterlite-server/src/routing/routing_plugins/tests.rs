@@ -17,7 +17,7 @@ use tempfile::TempDir;
 
 use super::PythonPlugin;
 
-const PLUGINS: &str = "import asyncio\n\n\nclass Narrow:\n    async def run(self, context):\n        context.candidate_models = [m for m in context.candidate_models if m != 'b']\n        context.signals['messages'] = len(context.raw_messages)\n        return context\n\n    async def classify(self, context):\n        return context.candidate_models[0]\n\n\nclass Answer:\n    def __init__(self, value):\n        self.value = value\n\n    async def classify(self, context):\n        return self.value\n\n\nclass Raises:\n    async def run(self, context):\n        raise ValueError('the prompt was: secret')\n\n    async def classify(self, context):\n        raise ValueError('the prompt was: secret')\n\n\nclass Cancels:\n    async def run(self, context):\n        raise asyncio.CancelledError()\n\n    async def classify(self, context):\n        raise asyncio.CancelledError()\n\n\nclass Hangs:\n    async def classify(self, context):\n        await asyncio.sleep(60)\n\n\nnarrow = Narrow()\ndeclines = Answer(None)\nnumber = Answer(7)\nraises = Raises()\ncancels = Cancels()\nhangs = Hangs()\n";
+const PLUGINS: &str = "import asyncio\nimport concurrent.futures\n\n\nclass Narrow:\n    async def run(self, context):\n        context.candidate_models = [m for m in context.candidate_models if m != 'b']\n        context.signals['messages'] = len(context.raw_messages)\n        return context\n\n    async def classify(self, context):\n        return context.candidate_models[0]\n\n\nclass Answer:\n    def __init__(self, value):\n        self.value = value\n\n    async def classify(self, context):\n        return self.value\n\n\nclass Raises:\n    async def run(self, context):\n        raise ValueError('the prompt was: secret')\n\n    async def classify(self, context):\n        raise ValueError('the prompt was: secret')\n\n\nclass CancelledError(Exception):\n    pass\n\n\nclass RequestStopped(asyncio.CancelledError):\n    pass\n\n\nclass Cancels:\n    def __init__(self, error):\n        self.error = error\n\n    async def run(self, context):\n        raise self.error()\n\n    async def classify(self, context):\n        raise self.error()\n\n\nclass Hangs:\n    async def classify(self, context):\n        await asyncio.sleep(60)\n\n\nnarrow = Narrow()\ndeclines = Answer(None)\nnumber = Answer(7)\nraises = Raises()\ncancels = Cancels(asyncio.CancelledError)\nsubclass = Cancels(RequestStopped)\nunrelated = Cancels(CancelledError)\nworker = Cancels(concurrent.futures.CancelledError)\nhangs = Hangs()\n";
 
 const DEADLINE: Duration = Duration::from_secs(5);
 
@@ -75,6 +75,10 @@ async fn python_plugin_classify_reads_the_verdict(#[case] name: &str, #[case] ex
 #[case::classify_raises("raises", true, PluginCallError::Raised { class: "builtins.ValueError".to_owned() })]
 #[case::run_cancelled("cancels", false, PluginCallError::Cancelled)]
 #[case::classify_cancelled("cancels", true, PluginCallError::Cancelled)]
+#[case::asyncio_subclass("subclass", true, PluginCallError::Cancelled)]
+#[case::worker_cancelled("worker", true, PluginCallError::Raised { class: "concurrent.futures._base.CancelledError".to_owned() })]
+#[case::unrelated_name("unrelated", true, PluginCallError::Raised { class: "b363_plugins.CancelledError".to_owned() })]
+#[case::routing_worker_cancelled("worker", false, PluginCallError::Raised { class: "concurrent.futures._base.CancelledError".to_owned() })]
 #[case::classify_hangs("hangs", true, PluginCallError::TimedOut)]
 #[tokio::test]
 async fn python_plugin_failures_keep_only_the_class(

@@ -1,27 +1,30 @@
 use std::collections::BTreeMap;
+use std::ffi::CStr;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_pyhost::call_error::{CallError, PythonError};
-use betterlite_pyhost::hook_object::{HookError, RawMethodCall};
+use betterlite_pyhost::callable_handle::CallableHandle;
+use betterlite_pyhost::host::PythonHost;
 use betterlite_router::routing_plugins::error::PluginCallError;
 use betterlite_router::routing_plugins::{
     ClassifierPlugin, RoutingContext, RoutingPlugin, Verdict,
 };
 use betterlite_server_management::python_hooks::deadline::HOOK_DEADLINE;
 use betterlite_server_management::python_hooks::slots::LoadedHook;
-use pyo3::types::{PyAnyMethods as _, PyDict, PyTypeMethods as _};
-use pyo3::{Bound, Py, PyAny, PyResult, Python};
+use pyo3::types::{PyAnyMethods as _, PyDict, PyModule, PyTypeMethods as _};
+use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python};
 
 mod tests;
 
-// One operator plugin B8587 loaded; the router sees it only through the two plugin ports.
+// run_coroutine_threadsafe translates cancellation between asyncio and concurrent.futures, so preserve the original exception as data.
+const INVOKE: &CStr = c"async def invoke(method, context):\n    try:\n        return True, await method(context)\n    except BaseException as error:\n        return False, error\n";
+
 pub struct PythonPlugin {
     pub hook: LoadedHook,
 }
 
 impl PythonPlugin {
-    // the context goes in as an attribute namespace, so the plugin reads and mutates fields as on LiteLLM's RoutingContext
     async fn call<T, R>(
         &self,
         method: &str,
@@ -31,34 +34,40 @@ impl PythonPlugin {
     ) -> Result<T, PluginCallError>
     where
         T: Send + 'static,
-        R: for<'py> FnOnce(&Bound<'py, PyAny>) -> Result<T, PluginCallError> + Send + 'static,
+        R: for<'py> FnOnce(&Bound<'py, PyAny>) -> PyResult<T> + Send + 'static,
     {
         let payload =
             serde_json::to_string(context).map_err(|_error| PluginCallError::Unavailable)?;
         let host = &self.hook.host;
         let tracker = &self.hook.tracker;
-        let built = tracker
+        let Some(handler) = self.hook.object.method(host, method) else {
+            return Err(PluginCallError::Unavailable);
+        };
+        let (guard, built) = tracker
             .run(host, deadline, move |py| {
-                context_object(py, &payload)
-                    .map_err(|error| exception_outcome(&PythonError::from_pyerr(py, &error)))
+                prepare(py, &payload).map_err(|error| PythonError::from_pyerr(py, &error))
             })
             .await
-            .map_err(|_error| PluginCallError::Unavailable)??;
-        let call = RawMethodCall {
-            name: method,
-            args: vec![built],
-            kwargs: BTreeMap::new(),
-        };
-        let answer = self
-            .hook
-            .object
-            .call_method_raw(host, tracker, deadline, call)
+            .map_err(|_error| PluginCallError::Unavailable)?
+            .map_err(|error| exception_outcome(host, &error))?;
+        let args = vec![handler.object, built];
+        let answer = guard
+            .call_raw(host, tracker, deadline, args, BTreeMap::new())
             .await
-            .map_err(failure)?;
+            .map_err(|error| match error {
+                CallError::TimedOut { .. } => PluginCallError::TimedOut,
+                CallError::Python(raised) => exception_outcome(host, &raised),
+                CallError::Value(_) | CallError::Work(_) => PluginCallError::Unavailable,
+            })?;
         tracker
-            .run(host, deadline, move |py| read(answer.bind(py)))
+            .run(host, deadline, move |py| {
+                unpack(answer.bind(py))
+                    .and_then(|value| read(&value))
+                    .map_err(|error| PythonError::from_pyerr(py, &error))
+            })
             .await
             .map_err(|_error| PluginCallError::Unavailable)?
+            .map_err(|error| exception_outcome(host, &error))
     }
 }
 
@@ -80,60 +89,53 @@ impl ClassifierPlugin for PythonPlugin {
     }
 }
 
-// the proxy's Python may lack the betterlite wheel, so the context is a SimpleNamespace of the decoded fields
-fn context_object(py: Python<'_>, payload: &str) -> PyResult<Py<PyAny>> {
+// The embedded interpreter may lack the wheel, so the five fields travel as a SimpleNamespace.
+fn prepare(py: Python<'_>, payload: &str) -> PyResult<(CallableHandle, Py<PyAny>)> {
     let fields = py.import("json")?.call_method1("loads", (payload,))?;
     let namespace = py.import("types")?.getattr("SimpleNamespace")?;
-    Ok(namespace.call((), Some(fields.cast::<PyDict>()?))?.unbind())
+    let context = namespace.call((), Some(fields.cast::<PyDict>()?))?;
+    let module = PyModule::from_code(py, INVOKE, c"<routing-plugin>", c"_betterlite_routing")?;
+    let guard = CallableHandle {
+        object: module.getattr("invoke")?.unbind(),
+        is_async: true,
+    };
+    Ok((guard, context.unbind()))
 }
 
-// the reply is read from its attributes, so a plugin may also return a fresh object with the same fields
-fn reply_json(reply: &Bound<'_, PyAny>) -> Result<Vec<u8>, PluginCallError> {
-    let py = reply.py();
-    reply
-        .getattr("__dict__")
-        .and_then(|fields| py.import("json")?.call_method1("dumps", (fields,)))
-        .and_then(|json| json.extract::<String>())
-        .map(String::into_bytes)
-        .map_err(|error| exception_outcome(&PythonError::from_pyerr(py, &error)))
+fn unpack<'py>(answer: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let (success, value) = answer.extract::<(bool, Bound<'py, PyAny>)>()?;
+    if success {
+        Ok(value)
+    } else {
+        Err(PyErr::from_value(value))
+    }
 }
 
-fn verdict(value: &Bound<'_, PyAny>) -> Result<Verdict, PluginCallError> {
+fn reply_json(reply: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
+    let fields = reply.getattr("__dict__")?;
+    let json = reply.py().import("json")?;
+    let encoded = json.call_method1("dumps", (fields,))?;
+    Ok(encoded.extract::<String>()?.into_bytes())
+}
+
+fn verdict(value: &Bound<'_, PyAny>) -> PyResult<Verdict> {
     if value.is_none() {
         return Ok(Verdict::Declined);
     }
-    let answer = match value.extract::<String>() {
-        Ok(label) => Verdict::Tier(label),
-        Err(_not_text) => Verdict::NotText {
-            type_name: value
-                .get_type()
-                .name()
-                .map(|name| ToString::to_string(&name))
-                .unwrap_or_default(),
-        },
-    };
-    Ok(answer)
+    match value.extract::<String>() {
+        Ok(label) => Ok(Verdict::Tier(label)),
+        Err(_not_text) => Ok(Verdict::NotText {
+            type_name: value.get_type().name()?.extract()?,
+        }),
+    }
 }
 
-// only the exception's class leaves Python: its message may carry the prompt or a credential
-fn exception_outcome(error: &PythonError) -> PluginCallError {
-    if error.type_name == "CancelledError" {
+// Only the exception's class leaves Python because the message may carry the prompt or a credential.
+fn exception_outcome(host: &PythonHost, error: &PythonError) -> PluginCallError {
+    if error.is_instance_of(host, "asyncio.CancelledError") {
         return PluginCallError::Cancelled;
     }
     PluginCallError::Raised {
         class: format!("{}.{}", error.module, error.type_name),
-    }
-}
-
-fn failure(error: HookError) -> PluginCallError {
-    match error {
-        HookError::Call(CallError::TimedOut { .. }) => PluginCallError::TimedOut,
-        HookError::Call(CallError::Python(raised)) | HookError::Python(raised) => {
-            exception_outcome(&raised)
-        }
-        HookError::Call(CallError::Value(_) | CallError::Work(_))
-        | HookError::NoSuchMethod { .. }
-        | HookError::NotClass { .. }
-        | HookError::ArgumentsNotObject { .. } => PluginCallError::Unavailable,
     }
 }
