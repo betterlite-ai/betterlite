@@ -1,8 +1,36 @@
 #![cfg(test)]
 
+use super::projection::{Changes, PatchError, apply_patch};
+use super::validation::decode;
 use super::{MemberPath, decode_scim_member_path, parse_member_entries, routes};
+use crate::app::spend::cli_writer_store;
+use crate::routes::tests::{empty_config, state_for};
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
+use crate::state::auth_key_lookup::Slot;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use axum::{Extension, Router};
+use betterlite_auth::auth_user_lookup::cache::UserCache as _;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::identity_rows::Payload;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
+use betterlite_server_management::scim_projections::lookups::ScimLookups;
+use betterlite_server_management::scim_records::patch::Patch;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use clap::Parser;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::{fs, path::PathBuf};
+use tower::ServiceExt as _;
 
 #[rstest]
 #[case::unquoted("groups[value eq id]")]
@@ -13,7 +41,6 @@ use std::{fs, path::PathBuf};
 #[case::leading("extra groups[value eq 'id']")]
 #[case::attribute("members[value eq 'id']")]
 #[case::field("groups[display eq 'id']")]
-#[case::operator("groups[value ne 'id']")]
 #[case::space("groups[value eq'id']")]
 #[case::newline("groups[value eq 'a\\\nb']")]
 #[case::missing("groups")]
@@ -34,6 +61,7 @@ fn filters_keep_case_and_unescape() {
         ["\u{fc}'ser"]
     );
     assert!(decode_scim_member_path(path, MemberPath::Members).is_empty());
+    assert!(decode_scim_member_path(b"groups[value ne 'id']", MemberPath::Groups).is_empty());
     assert!(decode_scim_member_path(b"\xff", MemberPath::Groups).is_empty());
 }
 
@@ -66,12 +94,6 @@ fn parses_members_and_preserves_group_types() {
     );
 }
 
-use super::projection::{Changes, PatchError, apply_patch};
-use super::validation::decode;
-use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::identity_rows::Payload;
-use betterlite_server_management::scim_records::patch::Patch;
-
 fn project(ops: &str) -> Result<Changes, PatchError> {
     let patch: Patch = serde_json::from_str(&format!(r#"{{"Operations":{ops}}}"#)).unwrap();
     let metadata = serde_json::from_str(r#"{"scim_metadata":{"familyName":"Old","other":1},"custom":4,"scim_roles":[{"value":"old"}]}"#).unwrap();
@@ -83,6 +105,7 @@ fn pathless_fields_and_named_metadata() {
     let result = project(r#"[
         {"op":"Add","value":{"Groups":["bad"],"ignored":3,"name.givenName":"bad","roles.foo":"bad",
             "NAME":{"familyNAME":"new","formatted":"bad"},"Active":"TrUe","displayName":2,"externalID":"id"}},
+        {"op":"add","value":{"name":"ignored"}},
         {"op":"remove","path":"CUSTOM"},
         {"op":"replace","path":"Foo.Bar","value":{"nested":false}},
         {"op":"add","path":"NAME.givenName","value":true},
@@ -198,35 +221,12 @@ fn whole_attributes_normalize_and_keep_duplicates() {
 #[case::subfield(r#"[{"op":"replace","path":"entitlements.value","value":"x"}]"#)]
 #[case::no_add(r#"[{"op":"add","path":"roles"}]"#)]
 #[case::no_replace(r#"[{"op":"replace","value":{"entitlements":null}}]"#)]
+#[case::bad_scalar(r#"[{"op":"replace","path":"roles","value":false}]"#)]
 #[case::bad_list(r#"[{"op":"add","value":{"roles":["ok",1]}}]"#)]
 #[case::bad_entry(r#"[{"op":"add","path":"entitlements","value":{"value":true}}]"#)]
 fn rejects_invalid_attributes(#[case] operations: &str) {
     project(operations).unwrap_err();
 }
-
-use crate::app::spend::cli_writer_store;
-use crate::routes::tests::{empty_config, state_for};
-use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared;
-use crate::state::ServerState;
-use crate::state::auth_key_lookup::Slot;
-use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode, header};
-use axum::{Extension, Router};
-use betterlite_auth::auth_user_lookup::cache::UserCache as _;
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_config::loader::ConfigLoader;
-use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
-use betterlite_server_management::scim_projections::lookups::ScimLookups;
-use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
-use clap::Parser;
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
-use secrecy::{ExposeSecret as _, SecretString};
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use tower::ServiceExt as _;
 
 #[derive(Parser)]
 struct Environment {
