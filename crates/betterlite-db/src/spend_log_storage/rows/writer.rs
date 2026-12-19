@@ -103,8 +103,8 @@ impl SpendLogFailureSink for NoSpendLogFailureSink {
 
 // db_writer_client is declared None and never assigned, so a production flush has no value of this type and never posts
 #[derive(Debug)]
-pub struct NoExternalSpendWriter {
-    never: Infallible,
+pub enum NoExternalSpendWriter {
+    Never(Infallible),
 }
 
 impl SpendUpdateClient for NoExternalSpendWriter {
@@ -115,7 +115,8 @@ impl SpendUpdateClient for NoExternalSpendWriter {
         &'call self,
         _request: SpendUpdateRequest<'call>,
     ) -> SpendLogFuture<'call, Result<u16, Infallible>> {
-        match self.never {}
+        let &Self::Never(never) = self;
+        match never {}
     }
 }
 
