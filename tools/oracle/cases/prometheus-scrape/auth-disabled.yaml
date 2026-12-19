@@ -2,6 +2,7 @@ name: prometheus-scrape-auth-disabled
 config: |
   general_settings:
     master_key: oracle-master
+    disable_budget_reservation: true
   litellm_settings:
     callbacks: [prometheus]
     require_auth_for_metrics_endpoint: false
