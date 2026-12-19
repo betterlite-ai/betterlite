@@ -44,6 +44,8 @@ scope:
     - tools/oracle/helpers/b1640/**
     - tools/oracle/src/helpers/server/b1640.rs
     - tools/oracle/src/helpers/server/b1640/**
+    - crates/betterlite-config/src/sections.rs
+    - crates/betterlite-config/src/scim_role_settings.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2511-L2708
@@ -79,6 +81,7 @@ out_of_scope:
   - "scim_v2.py shared implementations: B1633 L81-L157/L272-L302/L952-L963/L1145-L1168; B1634 L487-L753/L790-L851; B1635 L305-L484; B1636 L764-L787/L854-L949/L1097-L1142; B1637 L966-L1094/L2200-L2322/L2819-L2864."
   - "All remaining scim_v2.py function ranges: B1638 L164-L232/L1661-L1879; B1639 L1965-L2197/L2325-L2397; B1641 L1556-L1658/L2405-L2508; B1642 L1171-L1553; B1643 L1882-L1962; B064 L2711-L2816/L2867-L2945."
 pitfalls:
+  - "Architect ruling (12-19): B1635 built the scim_role_settings parser but never registered it, so the loader refuses scim_upsert_user and scim_admin_group. This task adds only that one section's pub mod line and list entry in crates/betterlite-config/src/sections.rs, plus what scim_role_settings.rs must expose for it (its Raw section and default settings); no other sections.rs change."
   - PUT serializes the team object returned before roster reconciliation, whereas PATCH performs a final reread.
   - Deleting a group uses a direct team-row delete after user updates, so substituting the broader team-delete service changes both effects and failures.
 budget:
