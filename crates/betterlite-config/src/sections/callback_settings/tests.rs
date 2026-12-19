@@ -513,13 +513,13 @@ fn generic_api_entry_clamps_retry_values(
 #[case::flag_log_format("log_format: true", "log_format")]
 fn generic_api_entry_rejects_a_wrong_type(#[case] line: &str, #[case] key: &str) {
     let error = webhook(&format!("    {line}\n"), &[]).unwrap_err();
-    let named = match error {
-        ConfigError::InvalidScalar { path, .. }
-        | ConfigError::InvalidInteger { path, .. }
-        | ConfigError::InvalidFloat { path, .. } => path,
-        other => panic!("unexpected error {other}"),
-    };
-    assert_eq!(named, format!("callback_settings.my_webhook.{key}"));
+    let expected = format!("callback_settings.my_webhook.{key}");
+    assert!(
+        matches!(&error, ConfigError::InvalidScalar { path, .. }
+            | ConfigError::InvalidInteger { path, .. }
+            | ConfigError::InvalidFloat { path, .. } if *path == expected),
+        "{error}"
+    );
 }
 
 #[rstest]
