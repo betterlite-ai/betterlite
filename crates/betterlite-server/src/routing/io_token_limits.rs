@@ -2,6 +2,10 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
 use betterlite_config::types::Config;
+use betterlite_router::cooldown_policy::counter::AllowedFailsStore;
+use betterlite_router::cooldown_policy::service::CooldownPolicyService;
+use betterlite_router::cooldown_state::cooldown::CooldownCache;
+use betterlite_router::cooldown_state::store::StoreCooldowns;
 use betterlite_router::io_token_limits::Attempt;
 use betterlite_router::io_token_reservations::counter::DualIoCounter;
 use betterlite_router::io_token_reservations::estimate::TokenizerInputCounter;
@@ -15,22 +19,33 @@ use betterlite_tokenizer::reservation::schedule::BoundedPool;
 use tokio::time::sleep;
 use tokio_util::task::TaskTracker;
 
+use super::cooldown_decisions::{self, CooldownDecisionError};
+use super::cooldown_state;
 use super::model_rate_limits::{ModelRateLimitStores, build};
 use super::routing_value_store::{local_store, shared_store, wall_clock};
 use crate::state::ServerState;
 
 mod tests;
 
+#[derive(Debug, thiserror::Error)]
+pub enum RuntimeError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Policy(#[from] CooldownDecisionError),
+}
+
 pub struct Runtime {
-    counters: Arc<RouterCounters<RoutingStateStore>>,
-    local: Arc<RoutingValueStore>,
-    io: Arc<DualIoCounter>,
-    pool: Arc<BoundedPool>,
-    refunds: TaskTracker,
+    pub counters: Arc<RouterCounters<RoutingStateStore>>,
+    pub cooldowns: Arc<CooldownPolicyService<RoutingStateStore>>,
+    pub local: Arc<RoutingValueStore>,
+    pub io: Arc<DualIoCounter>,
+    pub pool: Arc<BoundedPool>,
+    pub refunds: TaskTracker,
 }
 
 impl Runtime {
-    pub fn new(config: &Config) -> Result<Self, StoreError> {
+    pub fn new(config: &Config) -> Result<Self, RuntimeError> {
         let local = Arc::new(local_store(&config.sections.local_ttl_cache, wall_clock())?);
         let remote = shared_store(
             config,
@@ -48,12 +63,14 @@ impl Runtime {
             Arc::clone(&local),
             remote.clone(),
         ));
+        let cooldowns = cooldown_service(config, &counters, &local, remote.clone())?;
         let io = DualIoCounter {
             local: local_store(&config.sections.local_ttl_cache, wall_clock())?,
             remote,
         };
         Ok(Self {
             counters,
+            cooldowns,
             local,
             io: Arc::new(io),
             pool: Arc::new(BoundedPool::new(4)),
@@ -77,6 +94,33 @@ impl Runtime {
             counters.retire().await;
         });
     }
+}
+
+fn cooldown_service(
+    config: &Config,
+    counters: &Arc<RouterCounters<RoutingStateStore>>,
+    local: &Arc<RoutingValueStore>,
+    remote: Option<Arc<RoutingStateStore>>,
+) -> Result<Arc<CooldownPolicyService<RoutingStateStore>>, RuntimeError> {
+    let policy = cooldown_decisions::cooldown_policy(&config.sections.cooldown_decisions)?;
+    let cache_settings =
+        cooldown_state::cooldown_settings(&config.sections.cooldown_state, policy.cooldown_time.0);
+    Ok(Arc::new(CooldownPolicyService::new(
+        policy,
+        CooldownCache::new(
+            &cache_settings,
+            Arc::new(StoreCooldowns {
+                store: remote.clone(),
+            }),
+            wall_clock(),
+        ),
+        Arc::clone(counters),
+        AllowedFailsStore {
+            local: Arc::clone(local),
+            remote,
+        },
+        Vec::new(),
+    )))
 }
 
 #[must_use]

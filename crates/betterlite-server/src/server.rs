@@ -2,44 +2,41 @@ pub mod chat_setup;
 
 use crate::app;
 use crate::middleware::request_stack;
+use crate::proxy_logging::translations::error::TranslationsError;
+use crate::proxy_logging::translations::registry::{install_translations, translation_registry};
 use crate::routes::chat::headers::failure_headers;
-use crate::routes::chat::streaming::ChatCalls;
-use crate::routes::chat::{CallContext, chat_routes_with_call_id};
-use crate::routes::embeddings::embedding_routes;
-use crate::routes::{self, guarded};
+use crate::routes::chat::{CallContext, chat_routes_with_call_id, streaming::ChatCalls};
+use crate::routes::{self, embeddings::embedding_routes, guarded};
 use crate::server::connections::{
     Background, accept_connection, configure_connection_builder, drain_connections,
     serve_connection,
 };
 use crate::server::filter::{ComponentRoutes, filter_route};
 use crate::shutdown::build_shutdown_signal;
-use crate::state::shared::Shared;
-use crate::state::{ServerState, auth_key_lookup::Slot, logging_wiring};
-use axum::http::StatusCode;
+use crate::state::{ServerState, auth_key_lookup::Slot, logging_wiring, shared::Shared};
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response as AxumResponse};
-use axum::{Extension, Json, Router};
+use axum::{Extension, Json, Router, http::StatusCode};
 use betterlite_config::types::Config;
 use betterlite_error::envelope::{EnvelopeError, error_body_call_id};
 use betterlite_logging::logging_service_events::middleware::service_events;
 use betterlite_logging::logging_service_events::pipeline::PipelineError;
 use betterlite_logging::logging_service_events::wiring::LoggingWiring;
-use betterlite_logging::logging_success::ports::StreamAssembler;
-use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::{logging_success::ports::StreamAssembler, registry::CallbackRegistry};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use chat_setup::vertex_embedding::VertexEmbeddingSetupError;
 use error::ChatCallsError;
 use inputs::ServerInputs;
 use logging_start::{SuccessInputsError, start_logging};
+use parallel_limiter::error::ParallelLimiterError;
 use shared_state::{SharedStateError, shared_from_startup};
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use thiserror::Error;
-use tokio::net::TcpListener;
-use tokio::task::JoinSet;
+use tokio::{net::TcpListener, task::JoinSet};
 use tokio_util::task::TaskTracker;
 const MAX_CONNECTIONS: usize = 1024;
 const OUTBOUND_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -81,6 +78,10 @@ pub enum ServerError {
     Logging(#[from] PipelineError),
     #[error(transparent)]
     SuccessInputs(#[from] SuccessInputsError),
+    #[error(transparent)]
+    ParallelLimiter(#[from] ParallelLimiterError),
+    #[error(transparent)]
+    Translations(#[from] TranslationsError),
 }
 // what run builds before it binds: Shared from the lifespan's values and the tracker it drains at shutdown
 struct Prepared {
@@ -200,10 +201,12 @@ pub(crate) async fn application(
     tasks: &TaskTracker,
 ) -> Result<(Router, Arc<ServerState>), ServerError> {
     let (state, executor, vertex) = steps::build_state(config, chat, &shared, tasks).await?;
+    install_translations(&state.shared.proxy_logging, translation_registry(&state)?)?;
+    let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
+    parallel_limiter::install(&state, &calls.counter, tasks)?;
     let (events, intake_recorder) = steps::build_logging(config, &state, &shared)?;
     let shared_cache = Slot::install(&state).await.is_some();
     tracing::debug!(shared_cache, "the shared key cache is ready at startup");
-    let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
     let counter = Arc::clone(&calls.counter);
     let read_through = state.model_read_through.read_through.clone();
     let error_body = &config.sections.error_body_call_id;
@@ -298,6 +301,7 @@ pub mod filter;
 pub mod inputs;
 pub mod listener;
 pub mod logging_start;
+pub mod parallel_limiter;
 pub(crate) mod render;
 pub mod shared_state;
 mod steps;

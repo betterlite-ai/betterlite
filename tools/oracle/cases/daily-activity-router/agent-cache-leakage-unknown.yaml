@@ -1,0 +1,11 @@
+# only the user entity registers cache leakage, so the agent path is unknown.
+name: daily-activity-router-agent-cache-leakage-unknown
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: daily-activity-router-seeded}
+request: {method: GET, path: "/agent/daily/activity/aggregated/cache_leakage_keys?start_date=2024-01-01&end_date=2024-01-02", headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+database:
+  seed: {users: [{user_id: admin-user}, {user_id: ordinary-user}], keys: [{token: sk-ordinary-token, user_id: ordinary-user, role: internal_user}], teams: [{team_id: team-red, team_alias: Red Team}]}
+compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

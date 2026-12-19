@@ -12,6 +12,7 @@ use rust_decimal::Decimal;
 use super::first::First;
 use super::handoff::{Booted, Ending, started, stop_parts};
 use super::loading::{self, Loaded};
+use super::model_sync::ModelSyncParts;
 use super::redis::{RedisSelection, Selecting, select_redis};
 use super::shared::{self, Shared};
 use super::{
@@ -39,7 +40,7 @@ struct Finalizing {
     agents: Arc<AgentRegistry>,
     redis: RedisSelection,
     ending: Ending,
-    model_sync: ModelSync,
+    model_sync: ModelSyncParts,
     config_sync: ConfigSync,
     chat: ChatExecutor,
 }
@@ -55,14 +56,16 @@ impl Booting<'_, '_> {
         let directory = prometheus_directory.as_deref();
         let shared = shared::shared(self.runner, first, &resolved, directory)?;
         boot::run(self.runner, config_path.as_deref()).await?;
-        let (loaded, read) =
-            loading::load(self.runner, first, &shared, config_path.as_deref()).await?;
-        let non_llm = non_llm::load(
-            &self.runner.inputs.config,
+        let (loaded, read) = loading::load(
+            self.runner,
+            first,
+            &shared,
             config_path.as_deref(),
-            &resolved,
+            &resolved.chat.client,
         )
         .await?;
+        let config = &self.runner.inputs.config;
+        let non_llm = non_llm::load(config, config_path.as_deref(), &resolved).await?;
         let agents = &non_llm.agents;
         database::open(self.runner, first, &shared, agents, &mut self.opened).await?;
         let built = self.build_model_sync(&resolved, &loaded)?;
@@ -102,6 +105,13 @@ impl Booting<'_, '_> {
         let (database, stop) = stop_parts(first, opened, ending, prometheus_directory, environment);
         let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
         let booted = Booted {
+            model_sync: ModelSync {
+                reload_sources: model_sync.reload.sources,
+                cost_map: model_sync.reload.cost_map,
+                beta_headers: model_sync.reload.beta_headers,
+                config_params: model_sync.config_params,
+                spend_leases: Arc::clone(&redis.leases),
+            },
             loaded,
             redis,
             database,
@@ -109,7 +119,6 @@ impl Booting<'_, '_> {
             reloads: Arc::new(reloads),
             agents,
             config_sync,
-            model_sync,
         };
         Ok(Startup {
             started: started(first, shared, booted),
@@ -121,7 +130,7 @@ impl Booting<'_, '_> {
         &self,
         resolved: &shared::Resolved,
         loaded: &Loaded,
-    ) -> Result<ModelSync, StepError> {
+    ) -> Result<ModelSyncParts, StepError> {
         model_sync::build(
             &self.runner.inputs.config,
             &self.runner.inputs.environment,
@@ -152,9 +161,8 @@ impl Booting<'_, '_> {
         let mock = &config.sections.mock_testing_params;
         warnings::warn_mock_testing(mock, &GATED_MOCK_PARAM_NAMES);
         self.runner.semantic_filter().await?;
-        let jwt_agents = Arc::clone(agents);
         let jwt_handler = startup
-            .jwt_auth(&shared.auth_cache, config, jwt_agents)
+            .jwt_auth(&shared.auth_cache, config, Arc::clone(agents))
             .await?;
         startup.prompt_injection(config).await?;
         let max_budget = startup.max_budget(config);
@@ -169,6 +177,7 @@ impl Booting<'_, '_> {
         warnings::warn_fail_closed_without_redis(fail_closed, redis.usage_presence());
         let (model_info, scheduler) = runtime(self.runner, database).await?;
         let ending = Ending {
+            audit: Arc::clone(&loaded.audit),
             model_info,
             scheduler,
             tracing: self.runner.tracing().await?,

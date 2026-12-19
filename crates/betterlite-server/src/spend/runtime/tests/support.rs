@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use betterlite_db::daily_records::projection::CallTypeEndpoints;
-use betterlite_db::queues::pod_lock::NoPodLockEventSink;
 use betterlite_db::queues::pod_lock::owner::PodId;
+use betterlite_db::queues::pod_lock::{NoPodLockEventSink, PodLockManager};
 use betterlite_db::redis_spend::events::NoRedisBufferEventSink;
 use betterlite_db::spend_flush::service::{ServiceFuture, SpendLogsService};
 use betterlite_db::spend_queues::entity::SpendAmount;
@@ -36,7 +36,7 @@ use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use crate::spend::runtime::parts::{SpendRuntimeParts, SpendUsageQueues};
+use crate::spend::runtime::parts::SpendRuntimeParts;
 use crate::spend::runtime::pricing::{PriceFuture, PricingView, SpendPricingSource};
 
 // A pricing source over no public rates: identities resolve and every daily row prices at zero.
@@ -106,12 +106,15 @@ pub(super) fn parts_with(pricing: Arc<dyn SpendPricingSource>) -> SpendRuntimePa
         spend_logs: None,
         redis: None,
         pricing,
-        pod_id: PodId::try_from(Uuid::new_v4()).expect("a fresh pod id"),
+        leases: Arc::new(PodLockManager::new(
+            None,
+            60,
+            Arc::new(NoPodLockEventSink),
+            PodId::try_from(Uuid::new_v4()).expect("a fresh pod id"),
+        )),
         failures: Arc::new(NoSpendWriterFailureSink),
-        pod_lock_events: Arc::new(NoPodLockEventSink),
         queue_events: Arc::new(NoSpendQueueEventSink),
         redis_events: Arc::new(NoRedisBufferEventSink),
-        usage: SpendUsageQueues::default(),
     }
 }
 

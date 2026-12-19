@@ -1,0 +1,22 @@
+name: prometheus-scrape-content-negotiation-proto
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  litellm_settings:
+    callbacks: [prometheus]
+env: {}
+upstream: []
+request:
+  method: GET
+  path: "/metrics/?name[]=litellm_in_flight_requests"
+  headers:
+    authorization: "Bearer oracle-master"
+    accept-encoding: "identity"
+    accept: "application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encoding=delimited"
+  body: null
+compare:
+  headers: [content-type, content-encoding, transfer-encoding]
+  headers_present: [transfer-encoding]
+  upstream_headers: []
+  ignore: []

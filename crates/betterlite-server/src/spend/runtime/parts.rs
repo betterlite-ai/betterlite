@@ -4,12 +4,16 @@ use betterlite_auth::auth_cache::AuthCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::spend_queue::SpendQueueSettings;
+use betterlite_db::autorouter_turn_sql::transaction::AutoRouterTurnTransaction;
+use betterlite_db::baseline::flush::queue::BaselineQueue;
+use betterlite_db::guardrail_usage_rollups::SharedPendingRollups;
 use betterlite_db::model_usage::ModelUsageTransaction;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::queues::pod_lock::PodLockEventSink;
-use betterlite_db::queues::pod_lock::owner::PodId;
+use betterlite_db::queues::pod_lock::PodLockManager;
+use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_db::redis_spend::events::RedisBufferEventSink;
 use betterlite_db::request_usage::queues::UsageQueue;
+use betterlite_db::shadow_tables::funnel::FunnelQueue;
 use betterlite_db::spend_commit::daily::postgres::PostgresDailyChunks;
 use betterlite_db::spend_flush::daily::DailyCommitParts;
 use betterlite_db::spend_log_storage::postgres::PostgresSpendLogsWriter;
@@ -72,11 +76,15 @@ fn daily_queue(
     )?))
 }
 
-// B1744 builds the usage buffers and hands them in; the runtime only reads them while it charges a request.
-#[derive(Clone, Default)]
+// The request-time queues the spend logs job drains, built once by the runtime: a second instance would fill while the job drains the first.
+#[derive(Clone)]
 pub struct SpendUsageQueues {
-    pub tool_usage: Option<Arc<UsageQueue<ToolUsageTransaction>>>,
-    pub model_usage: Option<Arc<UsageQueue<ModelUsageTransaction>>>,
+    pub tool_usage: Arc<UsageQueue<ToolUsageTransaction>>,
+    pub model_usage: Arc<UsageQueue<ModelUsageTransaction>>,
+    pub turns: Arc<UsageQueue<AutoRouterTurnTransaction>>,
+    pub baseline: Arc<BaselineQueue>,
+    pub funnel: Arc<FunnelQueue>,
+    pub guardrail_rollups: SharedPendingRollups,
 }
 
 // What the composition root supplies once: the database attachment, the cache, the pricing source and every event sink.
@@ -84,12 +92,11 @@ pub struct SpendRuntimeParts {
     pub spend_logs: Option<Arc<PostgresSpendLogsWriter>>,
     pub redis: Option<Arc<RedisCache>>,
     pub pricing: Arc<dyn SpendPricingSource>,
-    pub pod_id: PodId,
+    // the one manager start made, so the flush leader lease and the scheduled jobs share one pod owner
+    pub leases: Arc<PodLockManager<RedisLockCache>>,
     pub failures: Arc<dyn SpendWriterFailureSink>,
-    pub pod_lock_events: Arc<dyn PodLockEventSink>,
     pub queue_events: Arc<dyn SpendQueueEventSink>,
     pub redis_events: Arc<dyn RedisBufferEventSink>,
-    pub usage: SpendUsageQueues,
 }
 
 // What every spend commit needs once a database is open; daily is the one retry recipe the entity, daily and tag commits share.

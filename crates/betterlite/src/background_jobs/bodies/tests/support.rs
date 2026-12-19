@@ -16,10 +16,11 @@ use betterlite_db::gateway_request_tracking::GatewayRequestClock;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::queues::pod_lock::NoPodLockEventSink;
 use betterlite_db::queues::pod_lock::owner::PodId;
+use betterlite_db::queues::pod_lock::{NoPodLockEventSink, PodLockManager};
 use betterlite_db::redis_spend::events::NoRedisBufferEventSink;
 use betterlite_db::reload_schedule::ReloadSchedule;
+use betterlite_db::spend_batches::StatementLimits;
 use betterlite_db::spend_flush::monitor::SpendMonitorSettings;
 use betterlite_db::spend_flush::service::{ServiceFuture, SpendLogsService};
 use betterlite_db::spend_partitions::catalog::RemainingBudget;
@@ -44,7 +45,7 @@ use betterlite_models::source::CatalogProvenance;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings, OsNonces};
-use betterlite_server::spend::runtime::parts::{SpendRuntimeParts, SpendUsageQueues};
+use betterlite_server::spend::runtime::parts::SpendRuntimeParts;
 use betterlite_server::spend::runtime::pricing::{PriceFuture, SpendPricingSource};
 use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
 use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
@@ -770,6 +771,11 @@ impl SpendPricingSource for TestPricing {
     }
 }
 
+const STATEMENT_LIMITS: StatementLimits = StatementLimits {
+    max_bytes: 2_000_000,
+    max_rows: 100,
+};
+
 pub(super) fn runtime(use_redis: bool, disable_spend_logs: Option<bool>) -> Arc<SpendRuntime> {
     let settings = SpendRuntimeSettings {
         writer: SpendWriterSettings {
@@ -789,6 +795,8 @@ pub(super) fn runtime(use_redis: bool, disable_spend_logs: Option<bool>) -> Arc<
         accounting_capacity: 4,
         use_redis_transaction_buffer: use_redis,
         dequeue_count: 1,
+        statement_limits: STATEMENT_LIMITS,
+        spend_logs_url: None,
     };
     let parts = SpendRuntimeParts {
         spend_logs: None,
@@ -797,12 +805,15 @@ pub(super) fn runtime(use_redis: bool, disable_spend_logs: Option<bool>) -> Arc<
             lookup: NoPrices,
             zone: TimeZoneDatabase::none(),
         }),
-        pod_id: PodId::try_from(Uuid::new_v4()).unwrap(),
+        leases: Arc::new(PodLockManager::new(
+            None,
+            60,
+            Arc::new(NoPodLockEventSink),
+            PodId::try_from(Uuid::new_v4()).unwrap(),
+        )),
         failures: Arc::new(NoSpendWriterFailureSink),
-        pod_lock_events: Arc::new(NoPodLockEventSink),
         queue_events: Arc::new(NoSpendQueueEventSink),
         redis_events: Arc::new(NoRedisBufferEventSink),
-        usage: SpendUsageQueues::default(),
     };
     SpendRuntime::new(settings, parts).unwrap()
 }

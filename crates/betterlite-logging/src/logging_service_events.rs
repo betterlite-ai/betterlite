@@ -1,7 +1,7 @@
 pub mod clock;
 pub mod middleware;
 pub mod pipeline;
-mod pod_lock;
+pub mod pod_lock;
 pub mod sink;
 pub mod spend_queue;
 pub mod stream;

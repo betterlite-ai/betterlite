@@ -1,3 +1,5 @@
+use std::future::{Future, ready};
+use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::cooldown_state::filter::HealthInputs;
@@ -17,7 +19,10 @@ use crate::routing_plugins::RoutingPlugin;
 pub struct Cancelled;
 
 // Router.default_cooldown_time, which get_min_cooldown reports when no deployment of the model is cooling down
-const DEFAULT_MIN_COOLDOWN: f64 = 5.0;
+pub const DEFAULT_MIN_COOLDOWN: f64 = 5.0;
+
+pub type CoolingDeploymentsFuture<'read> =
+    Pin<Box<dyn Future<Output = Vec<String>> + Send + 'read>>;
 
 // The dynamic state a route reads: every method is an insertion point, and a router with none answers the default.
 pub trait RouteServices: Send + Sync {
@@ -31,6 +36,15 @@ pub trait RouteServices: Send + Sync {
     #[must_use]
     fn cooldown_list(&self) -> Vec<String> {
         vec![]
+    }
+
+    // _async_get_cooldown_deployments: the cooling deployments among the candidates, awaited before the filter
+    #[must_use]
+    fn cooling_deployments<'read>(
+        &'read self,
+        _model_ids: &'read [String],
+    ) -> CoolingDeploymentsFuture<'read> {
+        Box::pin(ready(Vec::<String>::new()))
     }
 
     // _async_filter_health_check_unhealthy_deployments: whether health routing is on, its group allowlist, and the deployments the snapshot marks unhealthy

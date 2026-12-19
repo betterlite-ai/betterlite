@@ -1,13 +1,13 @@
 id: B10385
 milestone: M8 platform
 title: Production FOCUS and Mavvrik export engines, and the FinOps exporters the configured callbacks name
-status: todo
+status: done
 depends_on: [B10379, B10298, B10291, B3066, B3067, B3068, B3071]
 file: tasks/B10385-finops-export-engines.yaml
 covers: []
 parent: null
 split_from: B10298
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4240

@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use betterlite_config::sections::includes::ConfigMap;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_server::shared_ports::cache::CacheAttachTargets;
+use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 
 use super::Runner;
@@ -12,6 +14,7 @@ use super::shared::Shared;
 use crate::db_config_overlay::source::{ConfigSource, read_config};
 use crate::db_object_sync::prompts::Prompts;
 use crate::lifespan::config_load::alerting::apply_alerting;
+use crate::lifespan::config_load::audit::AuditInputs;
 use crate::lifespan::config_load::prompts::load_prompts;
 use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::router_boot::plugins::resolve_plugins;
@@ -23,6 +26,7 @@ use crate::lifespan::sync_wiring::values::{SyncValues, sync_values};
 
 pub(super) struct Loaded {
     pub(super) cache: CacheBoot,
+    pub(super) audit: Arc<AuditService>,
     pub(super) prompts: Prompts,
     pub(super) proxy_config: Arc<ProxyConfigState>,
     pub(super) values: SyncValues,
@@ -42,6 +46,7 @@ pub(super) async fn load(
     first: &First,
     shared: &Shared,
     config_path: Option<&str>,
+    client: &ProxiedClient,
 ) -> Result<(Loaded, ConfigRead), LifespanError> {
     let settings = &runner.inputs.config;
     let param_cache = settings.sections.config_param_cache;
@@ -49,6 +54,7 @@ pub(super) async fn load(
     let values = sync_values(&settings.general_settings, param_cache, clock)?;
     let (config_state, read) = file_state(runner, &values, config_path).await?;
     let cache = caches(runner, first, shared, &values)?;
+    let audit = start_audit(runner, first, shared, client).await?;
     apply_alerting(&runner.inputs.config, Arc::clone(&shared.proxy_logging))?;
     let timezones = runner.inputs.startup.timezones();
     let file = config_path.map(Path::new);
@@ -69,11 +75,36 @@ pub(super) async fn load(
     let prompts = load_prompts(&runner.inputs.config, file, callbacks).await?;
     let loaded = Loaded {
         cache,
+        audit,
         prompts,
         proxy_config: config_state,
         values,
     };
     Ok((loaded, read))
+}
+
+async fn start_audit(
+    runner: &Runner<'_>,
+    first: &First,
+    shared: &Shared,
+    client: &ProxiedClient,
+) -> Result<Arc<AuditService>, LifespanError> {
+    let inputs = AuditInputs {
+        config: &runner.inputs.config,
+        environment: &runner.inputs.environment,
+        secrets: Arc::clone(&shared.secrets),
+        client: client.clone(),
+        tasks: first.tasks.clone(),
+        shutdown: first.health_cancel.child_token(),
+        store_slot: Arc::clone(&first.store_slot),
+        python_hooks: shared.python_hooks.as_ref(),
+    };
+    runner
+        .inputs
+        .startup
+        .start_audit(inputs)
+        .await
+        .map_err(LifespanError::from)
 }
 
 // configuration already refused LITELLM_CONFIG_BUCKET_NAME, so the source has no bucket reader

@@ -1,0 +1,24 @@
+name: utils-wiring-transform-request
+config: |
+  general_settings:
+    disable_budget_reservation: true
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /utils/transform_request
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    call_type: completion
+    request_body:
+      model: openai/gpt-oss-20b
+      custom_llm_provider: groq
+      messages: [{role: user, content: Say hello.}]
+      stream: true
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

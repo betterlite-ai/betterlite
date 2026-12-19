@@ -22,6 +22,7 @@ betterlite-anthropic = { path = "../betterlite-anthropic" }
 betterlite-auth = { path = "../betterlite-auth" }
 betterlite-azure = { path = "../betterlite-azure" }
 betterlite-bedrock = { path = "../betterlite-bedrock" }
+betterlite-billing = { path = "../betterlite-billing" }
 betterlite-cache = { path = "../betterlite-cache" }
 betterlite-config = { path = "../betterlite-config" }
 betterlite-context = { path = "../betterlite-context" }
@@ -88,6 +89,7 @@ jsonwebtoken = { version = "11.1.0", default-features = false, features = ["aws_
 multipart-rs = "0.2.3"
 num-traits = "0.2.19"
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }
+opentelemetry-http = { version = "0.33.1", default-features = false }
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["testing", "trace"] }
 percent-encoding.workspace = true
 phf.workspace = true
@@ -110,6 +112,7 @@ tokio = { workspace = true, features = ["time"] }
 tokio-postgres = { workspace = true, features = ["with-chrono-0_4", "with-serde_json-1"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tower = { workspace = true, features = ["timeout", "util"] }
+tower-http = { version = "0.6.11", features = ["catch-panic", "cors", "fs"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url = "2.5.8"
@@ -133,7 +136,6 @@ betterlite-test-ports = { path = "../betterlite-test-ports" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 mutants = "0.0.4"
-opentelemetry-http = { version = "0.33.1", default-features = false }
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 rstest = "=0.27.0"
 rustls = { workspace = true, features = ["std", "tls12"] }
