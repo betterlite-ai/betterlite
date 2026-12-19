@@ -36,26 +36,17 @@ async fn split_events_emit_one_chunk_and_no_done_frame(#[case] tail: &str) {
     assert!(stream.next().await.is_none());
 }
 
+#[rstest]
+#[case::timeout(Err(HttpError::Timeout), "the queued chat stream was interrupted")]
+#[case::oversized(Ok(vec![0_u8; 1_048_577]), "the queued chat event exceeded the byte limit")]
+#[case::malformed(Ok(b"data: secret\n\n".to_vec()), "invalid queued chat chunk")]
 #[tokio::test]
-async fn invalid_queue_streams_return_sanitized_errors() {
-    let cases = [
-        (
-            Err(HttpError::Timeout),
-            "the queued chat stream was interrupted",
-        ),
-        (
-            Ok(vec![0_u8; 1_048_577]),
-            "the queued chat event exceeded the byte limit",
-        ),
-        (
-            Ok(b"data: secret\n\n".to_vec()),
-            "invalid queued chat chunk",
-        ),
-    ];
-    for (part, expected) in cases {
-        let mut items = source(answer(vec![part])).items;
-        let error = items.next().await.unwrap().unwrap_err();
-        assert_eq!(error.message, expected);
-        assert!(items.next().await.is_none());
-    }
+async fn invalid_queue_streams_return_sanitized_errors(
+    #[case] part: Result<Vec<u8>, HttpError>,
+    #[case] expected: &str,
+) {
+    let mut items = source(answer(vec![part])).items;
+    let error = items.next().await.unwrap().unwrap_err();
+    assert_eq!(error.message, expected);
+    assert!(items.next().await.is_none());
 }

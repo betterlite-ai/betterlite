@@ -273,12 +273,12 @@ async fn queued_stream_uses_configured_completion_model() {
     assert_eq!(frames.matches("data: [DONE]").count(), 1);
 }
 
-#[test]
-fn route_admission_is_exact_for_keyed_paths() {
-    for path in ["/queue/chat/completions", "/invitation/update"] {
-        admit(path, "POST").unwrap();
-        assert!(admit(&format!("{path}/unrelated"), "POST").is_err());
-    }
+#[rstest]
+#[case::queue(QUEUE)]
+#[case::update("/invitation/update")]
+fn route_admission_is_exact_for_keyed_paths(#[case] path: &str) {
+    admit(path, "POST").unwrap();
+    assert!(admit(&format!("{path}/unrelated"), "POST").is_err());
 }
 
 #[rstest]
