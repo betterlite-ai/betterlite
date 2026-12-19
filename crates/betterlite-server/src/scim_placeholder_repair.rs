@@ -30,6 +30,9 @@ use self::membership::Members;
 use crate::routes::{team_member_delete, team_member_writes};
 use crate::state::ServerState;
 
+pub(crate) const SCIM_PLACEHOLDERS_PATH: &str = "/scim/v2/placeholders";
+pub(crate) const SCIM_PLACEHOLDER_MERGE_PATH: &str = "/scim/v2/placeholders/{user_id}/merge";
+
 struct Repair {
     server: Arc<ServerState>,
     members: Members,
@@ -42,8 +45,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         delete: team_member_delete::engine::build(state),
     };
     Router::new()
-        .route("/scim/v2/placeholders", get(inspect))
-        .route("/scim/v2/placeholders/{user_id}/merge", post(merge))
+        .route(SCIM_PLACEHOLDERS_PATH, get(inspect))
+        .route(SCIM_PLACEHOLDER_MERGE_PATH, post(merge))
         .with_state(Arc::new(Repair {
             server: Arc::clone(state),
             members,

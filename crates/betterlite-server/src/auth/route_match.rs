@@ -28,6 +28,7 @@ use crate::router_settings::ROUTE_PATHS;
 use crate::routes::model_public_settings::{MAKE_PUBLIC_PATH, USEFUL_LINKS_PATH};
 use crate::routes::organization_activity::ORGANIZATION_ACTIVITY_PATH;
 use crate::routes::team_models::{ADD_PATH, DELETE_PATH};
+use crate::scim_placeholder_repair::{SCIM_PLACEHOLDER_MERGE_PATH, SCIM_PLACEHOLDERS_PATH};
 use crate::shadow_eval_results::SHADOW_EVAL_ROUTES;
 use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
@@ -91,7 +92,7 @@ const TAG_ROUTE_PATHS: [&str; 4] = ["/tag/new", "/tag/info", "/tag/update", "/ta
 const TOOL_ROUTE_PATTERNS: [&str; 1] = ["/v1/tool/{tool_name:path}"];
 
 // B1642's discovery routes answer before the SCIM resource routers carry a route of their own
-const SCIM_DISCOVERY_ROUTES: [&str; 9] = [
+const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
     "/scim/v2",
     "/scim/v2/",
     "/scim/v2/ResourceTypes",
@@ -99,9 +100,9 @@ const SCIM_DISCOVERY_ROUTES: [&str; 9] = [
     "/scim/v2/Schemas",
     "/scim/v2/Schemas/{schema_id:path}",
     "/scim/v2/ServiceProviderConfig",
-    "/scim/v2/placeholders",
-    "/scim/v2/placeholders/{user_id}/merge",
 ];
+// LiteLLM registers placeholder repair separately from its shared management route table.
+const SCIM_PLACEHOLDER_ROUTES: [&str; 2] = [SCIM_PLACEHOLDERS_PATH, SCIM_PLACEHOLDER_MERGE_PATH];
 
 // B1208's members/me is self-managed in LiteLLM, so no admitted table carries it
 const MEMBER_SELF_ROUTE_PATTERNS: [&str; 1] = ["/team/{team_id}/members/me"];
@@ -165,6 +166,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || TAG_ROUTE_PATHS.contains(&route)
         || check_route_access(route, &TOOL_ROUTE_PATTERNS)
         || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
+        || check_route_access(route, &SCIM_PLACEHOLDER_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == DEBUG_REPORT_PATH
