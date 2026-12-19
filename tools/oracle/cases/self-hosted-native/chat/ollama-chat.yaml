@@ -33,7 +33,7 @@ upstream:
       message:
         role: assistant
         thinking: &thinking Check the second city.
-        content: '{"next":"Oslo"}'
+        content: &answer '{"next":"Oslo"}'
         tool_calls:
           - id: call-oslo
             type: function
@@ -55,6 +55,11 @@ compare:
       rust: *thinking
       why: The proxy must retain thinking even when a tool call ends the turn.
       link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/chat/transformation.py#L347
+    - pointer: /choices/0/message/content
+      reference: *answer
+      rust: *answer
+      why: The visible message stays separate from thinking and the function arguments.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/chat/transformation.py#L381-L383
     - pointer: /choices/0/finish_reason
       reference: tool_calls
       rust: tool_calls

@@ -26,6 +26,12 @@ compare:
   headers: [content-type, x-litellm-call-id]
   headers_present: [x-litellm-call-id]
   upstream_headers: [authorization, content-type]
+  expected_difference:
+    - pointer: /choices/0/finish_reason
+      reference: stop
+      rust: stop
+      why: The joined tensor output also receives LiteLLM's default choice finish reason.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L1669
   ignore:
     - {pointer: /id, why: Each proxy generates its own completion ID.}
     - {pointer: /created, why: Each proxy timestamps its reply.}

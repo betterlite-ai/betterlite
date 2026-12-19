@@ -21,7 +21,7 @@ upstream:
     body:
       model: llama3.1
       thinking: &thinking Add the two numbers.
-      response: Two
+      response: &answer Two
       done: true
       done_reason: stop
       prompt_eval_count: 12
@@ -36,6 +36,11 @@ compare:
       rust: *thinking
       why: A successful answer must retain the separate generate reasoning.
       link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/completion/transformation.py#L348
+    - pointer: /choices/0/message/content
+      reference: *answer
+      rust: *answer
+      why: The generated answer stays separate from the reasoning text.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/completion/transformation.py#L346-L348
   ignore:
     - {pointer: /id, why: Each proxy generates its own completion ID.}
     - {pointer: /created, why: Each proxy timestamps its reply.}
