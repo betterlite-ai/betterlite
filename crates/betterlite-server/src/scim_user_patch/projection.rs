@@ -1,0 +1,253 @@
+use super::{MemberPath, decode_scim_member_path, parse_member_entries, python_text};
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::identity_rows::Payload;
+use betterlite_server_management::scim_access_reconciliation::active::SCIM_ACTIVE_METADATA_KEY;
+use betterlite_server_management::scim_member_identity::member_value::json_object_fields;
+use betterlite_server_management::scim_projections::truthiness::is_set;
+use betterlite_server_management::scim_records::attribute::DirectoryAttribute;
+use betterlite_server_management::scim_records::patch::{Patch, PatchOp, PatchOperation};
+use betterlite_server_management::scim_records::{ENTITLEMENTS_METADATA_KEY, ROLES_METADATA_KEY};
+use indexmap::IndexMap;
+use serde::Serialize;
+use serde_json::value::RawValue;
+use std::collections::{BTreeMap, BTreeSet};
+
+const NAMES: &str = "scim_metadata";
+
+#[derive(Debug, thiserror::Error)]
+pub enum PatchError {
+    #[error("patch the whole {0} attribute")]
+    Partial(String),
+    #[error("the {0} attribute requires a value")]
+    Missing(String),
+    #[error("expected a string or directory attribute")]
+    Shape,
+    #[error("invalid SCIM patch value")]
+    Value(#[from] serde_json::Error),
+    #[error("stored SCIM names must be an object")]
+    Names,
+}
+
+// Missing columns stay untouched, while remove explicitly writes a SQL NULL.
+#[derive(Debug, Serialize)]
+pub struct Column(pub Option<String>);
+
+#[derive(Debug, Serialize)]
+pub struct Changes {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_alias: Option<Column>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sso_user_id: Option<Column>,
+    pub metadata: Payload,
+    pub teams: Vec<String>,
+}
+
+struct Working {
+    alias: Option<Column>,
+    external: Option<Column>,
+    metadata: Payload,
+    names: JsonData,
+    teams: BTreeSet<String>,
+    replacement: Option<BTreeSet<String>>,
+}
+
+pub fn apply_patch(
+    mut metadata: Payload,
+    teams: &[String],
+    patch: &Patch,
+) -> Result<Changes, PatchError> {
+    let names = metadata
+        .0
+        .remove(NAMES)
+        .unwrap_or_else(|| JsonData::Object(BTreeMap::new()));
+    let mut working = Working {
+        alias: None,
+        external: None,
+        metadata,
+        names,
+        teams: teams.iter().cloned().collect(),
+        replacement: None,
+    };
+    for operation in &patch.operations {
+        working.apply(operation)?;
+    }
+    working.metadata.0.insert(NAMES.to_owned(), working.names);
+    Ok(Changes {
+        user_alias: working.alias,
+        sso_user_id: working.external,
+        metadata: working.metadata,
+        teams: working
+            .replacement
+            .unwrap_or(working.teams)
+            .into_iter()
+            .collect(),
+    })
+}
+
+impl Working {
+    fn apply(&mut self, operation: &PatchOperation) -> Result<(), PatchError> {
+        let path = operation.path.as_deref().unwrap_or_default();
+        let lower = path.to_lowercase();
+        let raw = operation.value.as_deref().map_or("null", RawValue::get);
+        if path.is_empty() && raw.starts_with('{') {
+            return self.pathless(operation.op, raw);
+        }
+        let value: JsonData = serde_json::from_str(raw)?;
+        let base = lower.split(['[', '.']).next().unwrap_or_default();
+        let op = operation.op;
+        match base {
+            "entitlements" | "roles" if lower != base => Err(PatchError::Partial(base.to_owned())),
+            _ if lower.starts_with("groups") => self.groups(op, path, &value),
+            _ => self.field(&lower, op, value),
+        }
+    }
+
+    fn pathless(&mut self, op: PatchOp, raw: &str) -> Result<(), PatchError> {
+        // Preserve wire order when different spellings name the same attribute.
+        let fields: IndexMap<String, Box<RawValue>> = serde_json::from_str(raw)?;
+        for (key, entry) in fields {
+            let lower = key.to_lowercase();
+            match lower.as_str() {
+                "active" | "displayname" | "externalid" | "roles" | "entitlements" => {
+                    self.field(&lower, op, serde_json::from_str(entry.get())?)?;
+                }
+                "name" if entry.get().starts_with('{') => {
+                    self.nested_names(op, entry.get())?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn nested_names(&mut self, op: PatchOp, raw: &str) -> Result<(), PatchError> {
+        let names: IndexMap<String, JsonData> = serde_json::from_str(raw)?;
+        for (name, value) in names {
+            let sub = name.to_lowercase();
+            if matches!(sub.as_str(), "givenname" | "familyname") {
+                self.field(&format!("name.{sub}"), op, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn field(&mut self, path: &str, op: PatchOp, value: JsonData) -> Result<(), PatchError> {
+        let remove = op == PatchOp::Remove;
+        let fields = &mut self.metadata.0;
+        match path {
+            "displayname" | "externalid" => {
+                let text = if remove {
+                    None
+                } else {
+                    Some(python_text(&value)?)
+                };
+                let column = if path == "displayname" {
+                    &mut self.alias
+                } else {
+                    &mut self.external
+                };
+                *column = Some(Column(text));
+            }
+            "name.givenname" | "name.familyname" => {
+                self.name(path, remove, &value)?;
+            }
+            "entitlements" | "roles" => self.directory(path, op, value)?,
+            "active" if remove => {
+                fields.remove(SCIM_ACTIVE_METADATA_KEY);
+            }
+            "active" => {
+                let active = if let JsonData::String(text) = &value {
+                    text.eq_ignore_ascii_case("true")
+                } else {
+                    is_set(&value)
+                };
+                fields.insert(SCIM_ACTIVE_METADATA_KEY.to_owned(), JsonData::Bool(active));
+            }
+            _ if remove => {
+                fields.remove(path);
+            }
+            _ => {
+                fields.insert(path.to_owned(), value);
+            }
+        }
+        Ok(())
+    }
+
+    fn name(&mut self, path: &str, remove: bool, value: &JsonData) -> Result<(), PatchError> {
+        let JsonData::Object(names) = &mut self.names else {
+            return Err(PatchError::Names);
+        };
+        let key = if path == "name.givenname" {
+            "givenName"
+        } else {
+            "familyName"
+        };
+        if remove {
+            names.remove(key);
+        } else {
+            names.insert(key.to_owned(), JsonData::String(python_text(value)?));
+        }
+        Ok(())
+    }
+
+    fn directory(&mut self, path: &str, op: PatchOp, value: JsonData) -> Result<(), PatchError> {
+        let key = if path == "roles" {
+            ROLES_METADATA_KEY
+        } else {
+            ENTITLEMENTS_METADATA_KEY
+        };
+        if op == PatchOp::Remove {
+            self.metadata.0.remove(key);
+            return Ok(());
+        }
+        let entries = match value {
+            JsonData::Null => return Err(PatchError::Missing(path.to_owned())),
+            JsonData::Array(items) => items,
+            single @ (JsonData::String(_) | JsonData::Object(_)) => vec![single],
+            JsonData::Bool(_) | JsonData::Number(_) => return Err(PatchError::Shape),
+        };
+        let mut attributes = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if !matches!(entry, JsonData::String(_)) && json_object_fields(&entry).is_none() {
+                return Err(PatchError::Shape);
+            }
+            let attribute: DirectoryAttribute =
+                serde_json::from_str(&serde_json::to_string(&entry)?)?;
+            let mut fields: Payload = serde_json::from_str(&serde_json::to_string(&attribute)?)?;
+            fields.0.retain(|_, item| !matches!(item, JsonData::Null));
+            attributes.push(JsonData::Object(fields.0));
+        }
+        if op == PatchOp::Add
+            && let Some(JsonData::Array(existing)) = self.metadata.0.get_mut(key)
+        {
+            existing.append(&mut attributes);
+        } else {
+            self.metadata
+                .0
+                .insert(key.to_owned(), JsonData::Array(attributes));
+        }
+        Ok(())
+    }
+
+    fn groups(&mut self, op: PatchOp, path: &str, value: &JsonData) -> Result<(), PatchError> {
+        let ids = if matches!(value, JsonData::Null) {
+            decode_scim_member_path(path.as_bytes(), MemberPath::Groups)
+        } else {
+            parse_member_entries(value)?
+                .into_iter()
+                .map(|member| member.value)
+                .collect()
+        };
+        // User PATCH selects the last replacement after all edits to the original set.
+        match op {
+            PatchOp::Replace => self.replacement = Some(ids.into_iter().collect()),
+            PatchOp::Add => self.teams.extend(ids),
+            PatchOp::Remove => {
+                for id in ids {
+                    self.teams.remove(&id);
+                }
+            }
+        }
+        Ok(())
+    }
+}

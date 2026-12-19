@@ -65,3 +65,122 @@ fn parses_members_and_preserves_group_types() {
         Some("Name")
     );
 }
+
+use super::projection::{Changes, PatchError, apply_patch};
+use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::identity_rows::Payload;
+use betterlite_server_management::scim_records::patch::Patch;
+
+fn project(ops: &str) -> Result<Changes, PatchError> {
+    let patch: Patch = serde_json::from_str(&format!(r#"{{"Operations":{ops}}}"#)).unwrap();
+    let metadata = serde_json::from_str(r#"{"scim_metadata":{"familyName":"Old","other":1},"custom":4,"scim_roles":[{"value":"old"}]}"#).unwrap();
+    apply_patch(metadata, &["team".to_owned()], &patch)
+}
+
+#[test]
+fn pathless_fields_and_named_metadata() {
+    let result = project(r#"[
+        {"op":"Add","value":{"Groups":["bad"],"ignored":3,"name.givenName":"bad","roles.foo":"bad",
+            "NAME":{"familyNAME":"new","formatted":"bad"},"Active":"TrUe","displayName":2,"externalID":"id"}},
+        {"op":"remove","path":"CUSTOM"},
+        {"op":"replace","path":"Foo.Bar","value":{"nested":false}},
+        {"op":"add","path":"NAME.givenName","value":true},
+        {"op":"remove","path":"displayName"}
+    ]"#).unwrap();
+    assert_eq!(result.teams, ["team"]);
+    assert_eq!(result.user_alias.unwrap().0, None);
+    assert_eq!(result.sso_user_id.unwrap().0.as_deref(), Some("id"));
+    let expected: Payload = serde_json::from_str(r#"{"scim_metadata":{"familyName":"new","givenName":"True","other":1},"scim_active":true,"foo.bar":{"nested":false},"scim_roles":[{"value":"old"}]}"#).unwrap();
+    assert_eq!(result.metadata, expected);
+}
+
+#[test]
+fn removes_names_and_columns() {
+    let result = project(
+        r#"[
+        {"op":"replace","path":"displayName","value":"Alias"},
+        {"op":"remove","path":"externalID"},
+        {"op":"remove","value":{"name":{"givenName":null,"familyName":null},"roles":null}},
+        {"op":"replace","path":"active","value":"true "},
+        {"op":"add","value":2}
+    ]"#,
+    )
+    .unwrap();
+    assert_eq!(result.user_alias.unwrap().0.as_deref(), Some("Alias"));
+    assert_eq!(result.sso_user_id.unwrap().0, None);
+    assert_eq!(
+        result.metadata,
+        serde_json::from_str::<Payload>(
+            r#"{"scim_metadata":{"other":1},"scim_active":false,"custom":4,"":2}"#
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+fn groups_use_filters_only_without_values() {
+    let result = project(
+        r#"[
+        {"op":"replace","path":"externalId","value":false},
+        {"op":"add","path":"groups","value":["A","A",{"value":"B"}]},
+        {"op":"remove","path":"groups[value eq 'A']","value":[]},
+        {"op":"remove","path":"GrOups[value eq 'B']"},
+        {"op":"remove","path":"groups[value eq 'team']","value":"missing"},
+        {"op":"add","path":"groups","value":"c"}
+    ]"#,
+    )
+    .unwrap();
+    assert_eq!(result.teams, ["A", "c", "team"]);
+    assert_eq!(result.sso_user_id.unwrap().0.as_deref(), Some("False"));
+}
+
+#[test]
+fn last_group_replace_wins() {
+    let result = project(
+        r#"[
+        {"op":"replace","path":"groups","value":["first"]},
+        {"op":"replace","path":"Groups","value":"last"},
+        {"op":"remove","path":"groups","value":"last"},
+        {"op":"add","path":"groups","value":"later"}
+    ]"#,
+    )
+    .unwrap();
+    assert_eq!(result.teams, ["last"]);
+    assert!(
+        project(r#"[{"op":"replace","path":"groups"}]"#)
+            .unwrap()
+            .teams
+            .is_empty()
+    );
+}
+
+#[test]
+fn whole_attributes_normalize_and_keep_duplicates() {
+    let result = project(r#"[
+        {"op":"add","path":"roles","value":["old",{"primary":"yes","value":null,"extra":2,"drop":null}]},
+        {"op":"add","value":{"entitlements":"old"}},
+        {"op":"replace","path":"ENTITLEMENTS","value":[]}
+    ]"#).unwrap();
+    assert_eq!(
+        result.metadata.0["scim_roles"],
+        serde_json::from_str::<JsonData>(
+            r#"[{"value":"old"},{"value":"old"},{"primary":true,"extra":2}]"#
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        result.metadata.0["scim_entitlements"],
+        JsonData::Array(Vec::new())
+    );
+}
+
+#[rstest]
+#[case::filtered(r#"[{"op":"remove","path":"roles[value eq 'x']"}]"#)]
+#[case::subfield(r#"[{"op":"replace","path":"entitlements.value","value":"x"}]"#)]
+#[case::no_add(r#"[{"op":"add","path":"roles"}]"#)]
+#[case::no_replace(r#"[{"op":"replace","value":{"entitlements":null}}]"#)]
+#[case::bad_list(r#"[{"op":"add","value":{"roles":["ok",1]}}]"#)]
+#[case::bad_entry(r#"[{"op":"add","path":"entitlements","value":{"value":true}}]"#)]
+fn rejects_invalid_attributes(#[case] operations: &str) {
+    project(operations).unwrap_err();
+}

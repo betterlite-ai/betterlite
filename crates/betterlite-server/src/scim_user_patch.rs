@@ -1,3 +1,4 @@
+pub mod projection;
 mod tests;
 
 use crate::state::ServerState;
