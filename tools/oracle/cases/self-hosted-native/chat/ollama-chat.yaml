@@ -1,6 +1,6 @@
 name: ollama-chat
 config: |
-  general_settings: {master_key: sk-test, background_health_checks: false}
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
   router_settings: {num_retries: 0}
   model_list:
     - model_name: conversation
