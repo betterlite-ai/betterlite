@@ -58,7 +58,7 @@ pub enum CooldownSource<'failure> {
 // Router's cooldown services: the cache B307 keeps entries in, the minute counters B304 keeps, the shared allowed-fails counters and the observers
 pub struct CooldownPolicyService<S: DeltaStore + 'static> {
     pub(super) settings: CooldownPolicy,
-    pub(super) counters: RouterCounters<S>,
+    pub(super) counters: Arc<RouterCounters<S>>,
     pub(super) cooldowns: CooldownCache,
     pub(super) fails: AllowedFailsStore,
     pub(super) observers: Vec<Arc<dyn CooldownObserver>>,
@@ -69,7 +69,7 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
     pub const fn new(
         settings: CooldownPolicy,
         cooldowns: CooldownCache,
-        counters: RouterCounters<S>,
+        counters: Arc<RouterCounters<S>>,
         fails: AllowedFailsStore,
         observers: Vec<Arc<dyn CooldownObserver>>,
     ) -> Self {
@@ -89,7 +89,7 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
         source: CooldownSource<'_>,
     ) -> impl Future<Output = Result<bool, CooldownPolicyError>> + Send + 'call + use<'call, S>
     {
-        let resolution = prepare(&self.counters, &self.settings, lookup, source);
+        let resolution = prepare(self.counters.as_ref(), &self.settings, lookup, source);
         async move {
             let Some(prepared) = resolution? else {
                 return Ok(false);

@@ -63,6 +63,8 @@ description: >-
   alias-listing-entries, claude-code-view-ids and display-names-blank.
 scope:
   paths:
+  - "tools/oracle/src/helpers/server/model_visibility/output.rs"
+  - "crates/betterlite-server-management/src/model_visibility/tests.rs"
   - crates/betterlite-server-management/src/model_listing.rs
   - crates/betterlite-server-management/src/model_listing/team_names.rs
   - crates/betterlite-server-management/src/model_listing/team_names/**
@@ -81,6 +83,11 @@ scope:
   - crates/betterlite-config/src/sections/model_visibility/tests.rs
   - tools/oracle/cases/helpers/model-listing/**
   - tools/oracle/fuzz/corpus/helper_case/model-listing-*
+  - tools/oracle/helpers/b10490.py
+  - tools/oracle/helpers/operations.txt
+  - tools/oracle/src/helpers/server/lib.rs
+  - tools/oracle/src/helpers/server/b10490.rs
+  - crates/betterlite-server-ops/src/health_router_state/tests.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/model_listing_utils.py#L241-L372
@@ -103,7 +110,7 @@ dod:
 - text: The Claude Code user-agent prefixes and the compatibility id codec live in one place each.
   proof: [one-codec]
 checks:
-  mutants_tests: 'test(/^sections::model_visibility::/)'
+  mutants_tests: 'test(/^sections::model_visibility::/) | test(/^model_listing::/) | test(/^auth_context_sources::claude_view::/) | test(/^claude_code_client::/) | test(/^cache_defaults::/)'
   optional: [mutants]
   commands:
   - id: listing-names-tests

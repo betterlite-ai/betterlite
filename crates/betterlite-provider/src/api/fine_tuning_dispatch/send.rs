@@ -9,29 +9,32 @@ use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json;
 use betterlite_openai::fine_tuning::job::{FineTuneJob, decode_fine_tune_job};
 
-use super::convert::failures::provider_error;
-use super::convert::requests::{WireCall, cancel_call, create_call, read_call, request_for};
-use super::error::WireError;
+use super::error::FineTuningDispatchError;
+use super::provider_error::provider_error;
+use super::requests::{WireCall, cancel_call, create_call, read_call, request_for};
 
 // The client every native fine-tuning call sends through.
 #[derive(Clone)]
-pub(crate) struct WireDispatch {
-    pub(crate) client: ProxiedClient,
+pub struct WireDispatch {
+    pub client: ProxiedClient,
 }
 
 impl WireDispatch {
-    async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, WireError> {
+    async fn send(
+        &self,
+        request: OutboundRequest,
+    ) -> Result<UpstreamResponse, FineTuningDispatchError> {
         let stream = self
             .client
             .send_following(request)
             .await
-            .map_err(|source| WireError::Transport {
+            .map_err(|source| FineTuningDispatchError::Transport {
                 source: Box::new(source),
             })?;
         stream
             .buffered(TransportLimits::DEFAULT.body_bytes)
             .await
-            .map_err(|source| WireError::Transport {
+            .map_err(|source| FineTuningDispatchError::Transport {
                 source: Box::new(source),
             })
     }
@@ -41,14 +44,14 @@ impl WireDispatch {
         &self,
         call: WireCall<'_>,
         integrations: Option<&[Json]>,
-    ) -> Result<(UpstreamResponse, bool), WireError> {
+    ) -> Result<(UpstreamResponse, bool), FineTuningDispatchError> {
         let (request, is_azure) = request_for(call, integrations)?;
         let response = accepted(self.send(request).await?)?;
         Ok((response, is_azure))
     }
 }
 
-fn accepted(response: UpstreamResponse) -> Result<UpstreamResponse, WireError> {
+fn accepted(response: UpstreamResponse) -> Result<UpstreamResponse, FineTuningDispatchError> {
     if (200..300).contains(&response.status) {
         return Ok(response);
     }
@@ -57,13 +60,13 @@ fn accepted(response: UpstreamResponse) -> Result<UpstreamResponse, WireError> {
 
 // The create call's loose integrations list rides beside the core record, which only takes objects.
 #[derive(Clone)]
-pub(crate) struct CreateDispatch {
-    pub(crate) inner: WireDispatch,
-    pub(crate) integrations: Option<Vec<Json>>,
+pub struct CreateDispatch {
+    pub inner: WireDispatch,
+    pub integrations: Option<Vec<Json>>,
 }
 
 impl FineTuningCreateDispatch for CreateDispatch {
-    type Error = WireError;
+    type Error = FineTuningDispatchError;
 
     async fn create(&self, target: FineTuningCreateTarget) -> Result<FineTuneJob, Self::Error> {
         let (response, is_azure) = self
@@ -71,12 +74,12 @@ impl FineTuningCreateDispatch for CreateDispatch {
             .exchange(create_call(&target)?, self.integrations.as_deref())
             .await?;
         decode_fine_tune_job(&response.body, is_azure)
-            .map_err(|source| WireError::Decode { source })
+            .map_err(|source| FineTuningDispatchError::Decode { source })
     }
 }
 
 impl FineTuningReadDispatch for WireDispatch {
-    type Error = WireError;
+    type Error = FineTuningDispatchError;
 
     async fn read(&self, target: ReadTarget<'_>) -> Result<Vec<u8>, Self::Error> {
         let (response, _is_azure) = self.exchange(read_call(&target), None).await?;
@@ -85,11 +88,11 @@ impl FineTuningReadDispatch for WireDispatch {
 }
 
 impl FineTuningCancelDispatch for WireDispatch {
-    type Error = WireError;
+    type Error = FineTuningDispatchError;
 
     async fn cancel(&self, target: FineTuningCancelTarget<'_>) -> Result<FineTuneJob, Self::Error> {
         let (response, is_azure) = self.exchange(cancel_call(&target), None).await?;
         decode_fine_tune_job(&response.body, is_azure)
-            .map_err(|source| WireError::Decode { source })
+            .map_err(|source| FineTuningDispatchError::Decode { source })
     }
 }

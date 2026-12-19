@@ -1,8 +1,6 @@
 use std::vec::IntoIter;
 
-use async_trait::async_trait;
 use betterlite_anthropic::credentials::AnthropicSettings;
-use betterlite_models::decisions::Json;
 use betterlite_models::judge_primitives::provider_qualified::ProviderCache;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -14,9 +12,6 @@ use betterlite_server::shadow_eval_lifecycle::error::LifecycleError;
 use betterlite_server::shadow_eval_lifecycle::start::{StartCall, StartDeps, start_shadow_eval};
 use betterlite_server::shadow_eval_lifecycle::stop::stop_shadow_eval_job;
 use betterlite_server_base::caller_identity::Identity;
-use betterlite_server_inference::judge_targets::call::JudgeCall;
-use betterlite_server_inference::judge_targets::error::JudgeDispatchError;
-use betterlite_server_inference::judge_targets::sdk::JudgeSdk;
 use betterlite_server_inference::shadow_eval_validation::request::StartShadowEvalRequest;
 use betterlite_server_inference::shadow_eval_validation::router_view::{
     AnthropicCredentials, ShadowEvalRouter,
@@ -45,17 +40,6 @@ pub(super) struct Probe<'probe> {
     pub(super) resolution: &'probe ResolutionContext<'probe>,
     pub(super) now: DateTime<Utc>,
     pub(super) minted: IntoIter<Uuid>,
-}
-
-struct NoSdk;
-
-#[async_trait]
-impl JudgeSdk for NoSdk {
-    async fn acompletion(&self, _call: JudgeCall) -> Result<Json, JudgeDispatchError> {
-        Err(JudgeDispatchError {
-            message: "the lifecycle probe never dispatches a judge call".to_owned(),
-        })
-    }
 }
 
 impl Probe<'_> {
@@ -91,7 +75,6 @@ impl Probe<'_> {
         request: &StartShadowEvalRequest,
     ) -> StepOutcome {
         let provider = |_model: &str| -> Option<String> { None };
-        let sdk = NoSdk;
         let deps = StartDeps {
             router: Some(ShadowEvalRouter {
                 catalog: &self.fixture.catalog,
@@ -99,7 +82,6 @@ impl Probe<'_> {
                 routing_groups: &self.fixture.groups,
                 inferred_provider: &provider,
             }),
-            sdk: &sdk,
             cache: self.cache,
             resolution: self.resolution,
             credentials: AnthropicCredentials {

@@ -46,9 +46,12 @@ use crate::deployment_sync::{DeploymentSync, ports::DatabaseHandle};
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::ports::{Env, TracingSession};
+use crate::lifespan::started::config_sync::ConfigSync;
 use crate::lifespan::started::model_sync::ModelSync;
 use crate::proxy_state::ProxyState;
 use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
+
+pub mod config_sync;
 
 // each Arc here is the one instance startup made; later code clones it
 pub struct Started {
@@ -79,6 +82,7 @@ pub struct Started {
     pub python_hooks: Arc<PythonHooks>,
     pub gateway_requests: Arc<GatewayRequestAccumulator>,
     pub proxy_config: Arc<ProxyConfigState>,
+    pub config_sync: ConfigSync,
     pub periodic_reloads: Arc<PeriodicReloads>,
     pub model_sync: ModelSync,
     pub model_reconcile_lock: ModelReconcileLock,

@@ -1,4 +1,4 @@
-use std::sync::PoisonError;
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_models::decisions::Json;
 use rstest::rstest;
@@ -6,8 +6,13 @@ use rstest::rstest;
 use super::support::{
     Check, Cooldown, InfoLimits, Support, facts as empty_facts, ids, message, spec, with_param,
 };
+use crate::catalog_updates::catalog::DeploymentCatalog;
+use crate::cooldown_decisions::failure::{ErrorStatus, FailureClass, Seconds};
 use crate::deployment_catalog::types::Candidates;
 use crate::deployment_identity::spec::DeploymentSpec;
+use crate::model_catalog_lookup::alias::AliasMap;
+use crate::model_catalog_lookup::lookup::CatalogLookup;
+use crate::routing_groups::index::RoutingGroupIndex;
 use crate::static_eligibility::error::EligibilityError;
 use crate::static_eligibility::filter::{
     Cause, EligibilityInput, EligibilityResult, EligibilityServices, eligible,
@@ -696,20 +701,35 @@ async fn async_pre_call_checks_record_the_cooldown_then_fail() {
     let cooldown = Cooldown::default();
     let deployment = spec("gpt", "d1", "openai/gpt-4o", "");
     let checks = [view];
+    let catalog = DeploymentCatalog::default();
+    let aliases = AliasMap::new();
+    let groups = RoutingGroupIndex::default();
+    let no_provider = |_model: &str| -> Option<String> { None };
+    let lookup = CatalogLookup {
+        catalog: &catalog,
+        model_group_alias: &aliases,
+        routing_groups: &groups,
+        inferred_provider: &no_provider,
+    };
     let result = PreCallChecks {
         deployment: &deployment,
         checks: &checks,
     }
-    .run_async(&cooldown)
+    .run_async(&cooldown, &lookup, Seconds(12.5_f64))
     .await;
-    assert!(matches!(result, Err(PreCallError::RateLimited { .. })));
-    assert_eq!(
-        *cooldown
-            .recorded
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-        [(String::from("d1"), 429)]
-    );
+    let error = result.unwrap_err();
+    assert_eq!(error.to_string(), "deployment d1 is over its limit");
+    let recorded = cooldown
+        .recorded
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].deployment_id, "d1");
+    assert_eq!(recorded[0].failure.class, FailureClass::RateLimit);
+    assert_eq!(recorded[0].failure.status, ErrorStatus::Code(429));
+    assert_eq!(recorded[0].exception, "deployment d1 is over its limit");
+    assert_eq!(recorded[0].time_to_cooldown, Some(Seconds(12.5_f64)));
+    assert_eq!(recorded[0].requested_model_group, None);
 }
 
 // Only a rate limit records the cooldown; any other failure goes up with the cooldown untouched.
@@ -724,12 +744,22 @@ async fn async_pre_call_checks_do_not_record_a_plain_failure() {
     let cooldown = Cooldown::default();
     let deployment = spec("gpt", "d1", "openai/gpt-4o", "");
     let checks = [view];
+    let catalog = DeploymentCatalog::default();
+    let aliases = AliasMap::new();
+    let groups = RoutingGroupIndex::default();
+    let no_provider = |_model: &str| -> Option<String> { None };
+    let lookup = CatalogLookup {
+        catalog: &catalog,
+        model_group_alias: &aliases,
+        routing_groups: &groups,
+        inferred_provider: &no_provider,
+    };
     assert_eq!(
         PreCallChecks {
             deployment: &deployment,
             checks: &checks,
         }
-        .run_async(&cooldown)
+        .run_async(&cooldown, &lookup, Seconds(12.5_f64))
         .await,
         Err(PreCallError::Failed {
             message: "over budget".to_owned(),
@@ -742,6 +772,48 @@ async fn async_pre_call_checks_do_not_record_a_plain_failure() {
             .unwrap_or_else(PoisonError::into_inner)
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn async_pre_call_checks_keep_the_rate_limit_when_the_cooldown_fails() {
+    let check = Check {
+        outcome: Err(PreCallError::RateLimited {
+            deployment_id: "d1".to_owned(),
+            status: 429,
+        }),
+    };
+    let view: &dyn DeploymentPreCallCheck = &check;
+    let cooldown = Cooldown {
+        recorded: Mutex::new(Vec::new()),
+        fail: true,
+    };
+    let deployment = spec("gpt", "d1", "openai/gpt-4o", "");
+    let checks = [view];
+    let catalog = DeploymentCatalog::default();
+    let aliases = AliasMap::new();
+    let groups = RoutingGroupIndex::default();
+    let no_provider = |_model: &str| -> Option<String> { None };
+    let lookup = CatalogLookup {
+        catalog: &catalog,
+        model_group_alias: &aliases,
+        routing_groups: &groups,
+        inferred_provider: &no_provider,
+    };
+    let result = PreCallChecks {
+        deployment: &deployment,
+        checks: &checks,
+    }
+    .run_async(&cooldown, &lookup, Seconds(5.0_f64))
+    .await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "deployment d1 is over its limit"
+    );
+    let recorded = cooldown
+        .recorded
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(recorded.len(), 1);
 }
 
 #[rstest]

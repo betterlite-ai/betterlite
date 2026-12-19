@@ -1,0 +1,5 @@
+task: B10391
+deviations:
+  - what: A scheduled key rotation runs the rotated key event hook once, through the delivery the regeneration queues, so each rotated key gets one rotated audit record and one secret-manager rotation; LiteLLM awaits the hook a second time after regenerate_key_fn already queued it and writes both twice.
+    why: The second run is a LiteLLM bug no working setup relies on, and it doubles audit rows and secret-manager writes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/key_rotation_manager.py#L201-L208
