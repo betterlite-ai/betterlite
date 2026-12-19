@@ -1,0 +1,57 @@
+use std::sync::Arc;
+
+use betterlite_config::types::Config;
+use betterlite_core::operation::embedding::EmbeddingCall;
+use betterlite_logging::logging_service_events::middleware::ServiceEventState;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_openai::chat::execution::ChatExecutor;
+use tokio_util::task::TaskTracker;
+
+use super::ServerError;
+use super::chat_setup::vertex_embedding::{vertex_chat_runtime, vertex_embedding_calls};
+use super::logging_start::start_logging;
+use crate::api::request_intake::IntakeServiceEventRecorder;
+use crate::pre_call::rewrites::resolve_call_id;
+use crate::state::shared::Shared;
+use crate::state::{ServerState, audit_sink, logging_wiring};
+
+type VertexEmbedding = Option<Arc<dyn EmbeddingCall>>;
+
+pub(super) async fn build_state(
+    config: &Config,
+    mut chat: ChatExecutor,
+    shared: &Arc<Shared>,
+    tasks: &TaskTracker,
+) -> Result<(Arc<ServerState>, Arc<ChatExecutor>, VertexEmbedding), ServerError> {
+    let vertex = vertex_embedding_calls(config, &chat, tasks, &shared.aws_credentials)?;
+    chat.vertex_chat = vertex_chat_runtime(config, &chat, tasks, &shared.aws_credentials)?;
+    let executor = Arc::new(chat);
+    let state = Arc::new(ServerState::new(
+        config,
+        Arc::clone(&executor),
+        Arc::clone(shared),
+    ));
+    // the audit writes run on the tracker the shutdown closes and waits, so they finish before the process does
+    audit_sink::Slot::install(&state, tasks).await;
+    Ok((state, executor, vertex))
+}
+
+// proxy_server adds the one model_max_budget_limiter to litellm.callbacks at import, before load_config adds a configured callback
+pub(super) fn build_logging(
+    config: &Config,
+    state: &Arc<ServerState>,
+    shared: &Shared,
+) -> Result<(ServiceEventState, Arc<IntakeServiceEventRecorder>), ServerError> {
+    let mut registry = CallbackRegistry::new(config.sections.callback_settings.max_callbacks);
+    let registration = shared.budget.register(&mut registry);
+    tracing::debug!(?registration, "model max budget limiter registration");
+    let built_logging = start_logging(config, registry, Arc::clone(&shared.stream_assembler))?;
+    let logging = logging_wiring::Slot::install(state, built_logging);
+    let events = ServiceEventState {
+        pipeline: Arc::clone(&logging.pipeline),
+        call_id: resolve_call_id,
+    };
+    let intake_recorder: Arc<IntakeServiceEventRecorder> =
+        Arc::new(move |event| logging.pipeline.record(event));
+    Ok((events, intake_recorder))
+}

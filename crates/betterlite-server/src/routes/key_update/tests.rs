@@ -5,6 +5,7 @@ use super::wiring::UpdateState;
 use super::wrapper::UpdateCache;
 use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
+use crate::server::inputs::{ServerInputs, StartupOutputs};
 use crate::server::shared_state::shared_from_process;
 use crate::server::{ServerError, application, run};
 use crate::state::ServerState;
@@ -152,18 +153,17 @@ async fn occupied_port_stops_hook_server() {
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
-    .load("model_list: []")
+    .load("model_list: []\ngeneral_settings:\n  disable_budget_reservation: true\n")
     .unwrap();
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
-    let error = run(
+    let inputs = ServerInputs {
         config,
         chat,
-        "127.0.0.1",
+        host: "127.0.0.1".to_owned(),
         port,
-        Arc::new(PythonHooks::new(None)),
-    )
-    .await
-    .unwrap_err();
+        startup: StartupOutputs::in_memory().unwrap(),
+    };
+    let error = run(inputs).await.unwrap_err();
     assert!(matches!(error, ServerError::Bind { .. }));
 }
 

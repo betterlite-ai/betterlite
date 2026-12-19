@@ -32,8 +32,11 @@ pub struct Slot {
 
 impl Slot {
     #[must_use]
-    pub fn new(_config: &Config, _shared: &Shared) -> Self {
+    pub fn new(_config: &Config, shared: &Shared) -> Self {
         let counters = Arc::new(SpendCounterScope::default());
+        // one alerts slot for the central checks, the key read hook and the database health reporter
+        let mut central_ports = PortsInstall::default();
+        central_ports.alerts = Arc::clone(&shared.failure_alerts.alerts);
         Self {
             custom: None,
             post: None,
@@ -46,7 +49,7 @@ impl Slot {
             }),
             internal_admission: Some(Arc::new(ProductionAdmission)),
             counters,
-            central_ports: PortsInstall::default(),
+            central_ports,
         }
     }
 }

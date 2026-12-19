@@ -1,3 +1,4 @@
+use std::fs;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -83,6 +84,53 @@ fn collector_reaches_run_collector_with_the_address() {
             .iter()
             .any(|entry| entry.starts_with("lifespan ") || entry.starts_with("serve "))
     );
+}
+
+fn collect_with_config(text: &str) -> (Outcome, Vec<String>) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("collector.yaml");
+    fs::write(&path, text).unwrap();
+    let refused = RefusedPort::bind().unwrap();
+    let address = format!("tcp://{}", refused.address);
+    let recorder = Recorder::default();
+    let mut parts = serving_parts(&recorder);
+    parts.collector_handler = Some(Arc::new(PendingHandler));
+    let outcome = run(
+        &[
+            "--config",
+            path.to_str().unwrap(),
+            "collector",
+            "--address",
+            &address,
+        ],
+        &[],
+        &parts,
+    );
+    (outcome, recorder.entries())
+}
+
+#[test]
+fn collector_loads_its_config_without_the_database_step() {
+    let (outcome, entries) = collect_with_config("general_settings:\n  master_key: sk-test\n");
+    assert_eq!(outcome.code, ExitCode::FAILURE);
+    assert!(
+        outcome.stderr.contains("could not be bound"),
+        "{}",
+        outcome.stderr
+    );
+    assert!(entries.iter().any(|entry| entry == "jwt_auth"));
+}
+
+#[test]
+fn collector_config_errors_keep_the_config_text_out_of_stderr() {
+    let secret = "sk-collector-secret-must-not-be-logged";
+    let (outcome, _entries) = collect_with_config(&format!(
+        "general_settings:\n  master_key: {secret}\n  broken: [\n"
+    ));
+    assert_eq!(outcome.code, ExitCode::FAILURE);
+    let stderr = &outcome.stderr;
+    assert!(stderr.contains("config_file failed"), "{stderr}");
+    assert!(!stderr.contains(secret), "{stderr}");
 }
 
 #[test]

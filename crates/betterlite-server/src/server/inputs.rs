@@ -1,1 +1,83 @@
+#![allow(
+    clippy::disallowed_types,
+    reason = "the spend producer slot starts empty and its owner fills it once"
+)]
 
+#[cfg(any(test, feature = "testing"))]
+pub mod memory;
+mod tests;
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
+
+use betterlite_auth::agent_registry::AgentRegistry;
+use betterlite_auth::auth_cache::AuthCache;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::DualCache;
+use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_config::types::Config;
+use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
+use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_prometheus::collector_registry::CollectorRegistry;
+use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
+use betterlite_server_ops::plugin_routes::config::PluginRegistry;
+use betterlite_server_spend::finops::vantage::store::VantageLoggers;
+use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
+
+use crate::admission_control::in_flight::InFlightRequests;
+use crate::cache_settings_update::manager::CacheSettingsManager;
+use crate::credentials::registry::CredentialRegistry;
+use crate::health_readiness::shutdown_state::ShutdownState;
+use crate::proxy_logging::state::ProxyLogging;
+use crate::proxy_router::handle::RouterHandle;
+use crate::shared_ports::cache::{ResponseCacheReinit, ResponseCacheSlot};
+use crate::spend::startup::SpendProducerHandle;
+use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
+use crate::state::shared::SharedRedis;
+
+// the one instance of each value the lifespan's start made; Shared clones these and derives the rest once
+pub struct StartupOutputs {
+    pub db: Option<Arc<PostgresStore>>,
+    pub redis: SharedRedis,
+    pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
+    pub response_cache: Arc<ResponseCacheSlot>,
+    pub cache_reinit: Arc<ResponseCacheReinit>,
+    pub cache_settings: Arc<CacheSettingsManager>,
+    pub cache_writes: Arc<CacheWriteTracker>,
+    pub secrets: Arc<SecretLookup>,
+    pub plugins: Arc<PluginRegistry>,
+    pub jwt_signer: Arc<JwtSignerSlot>,
+    pub proxy_logging: Arc<ProxyLogging>,
+    pub router: Arc<RouterHandle>,
+    pub credentials: Arc<CredentialRegistry>,
+    pub periodic_reloads: Arc<PeriodicReloads>,
+    pub model_reconcile_lock: ModelReconcileLock,
+    pub gateway_requests: Arc<GatewayRequestAccumulator>,
+    pub vantage_loggers: Arc<VantageLoggers>,
+    pub spend_producer: Arc<OnceLock<SpendProducerHandle>>,
+    pub failure_alerts: Arc<DbFailureAlerts>,
+    pub spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
+    pub proxy_config: Arc<ProxyConfigState>,
+    pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
+    pub agents: Arc<AgentRegistry>,
+    pub python_hooks: Arc<PythonHooks>,
+    pub prometheus_registry: Arc<CollectorRegistry>,
+    pub in_flight: Arc<InFlightRequests>,
+    pub shutdown: Arc<ShutdownState>,
+    pub environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
+}
+
+pub struct ServerInputs {
+    pub config: Config,
+    pub chat: ChatExecutor,
+    pub host: String,
+    pub port: u16,
+    pub startup: StartupOutputs,
+}

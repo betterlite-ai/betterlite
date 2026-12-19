@@ -1,11 +1,18 @@
+#![allow(
+    clippy::disallowed_types,
+    reason = "the pass-through logging and MCP area slots start empty and their owners fill each once"
+)]
+
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
 
 use betterlite_bedrock::credentials::chain::{AwsCredentialChain, ChainError};
+use betterlite_cache::backend::BackendError;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
+#[cfg(any(test, feature = "testing"))]
 use betterlite_config::loader::startup::process_environment;
 #[cfg(any(test, feature = "testing"))]
-use betterlite_config::sections::health_readiness::Settings as HealthReadinessSettings;
 use betterlite_config::types::Config;
 use betterlite_core::stream_log_assembly::LoggedStreamAssembler;
 use betterlite_http::proxy::ProxiedClient;
@@ -13,49 +20,163 @@ use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
 use betterlite_logging::logging_success::ports::StreamAssembler;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_prometheus::collector_registry::CollectorRegistry;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+#[cfg(any(test, feature = "testing"))]
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_vertex::gemini_response::logging::transform;
+use thiserror::Error;
+use tokio_util::task::TaskTracker;
 
+#[cfg(any(test, feature = "testing"))]
 use crate::admission_control::in_flight::InFlightRequests;
+use crate::budget_services::BudgetServices;
+use crate::budget_services::error::BudgetServicesError;
+use crate::budget_services::production::{ProductionBudget, build};
+#[cfg(any(test, feature = "testing"))]
 use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
+use crate::router_views::RouterViews;
+use crate::routing::routing_value_store::wall_clock;
+use crate::server::inputs::StartupOutputs;
+#[cfg(any(test, feature = "testing"))]
+use crate::server::inputs::memory::InMemoryError;
+use crate::shared_ports::agents::SharedAgents;
 use crate::state::shared::Shared;
+
+// LiteLLM's InMemoryCache max_size_per_item, in KiB
+const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
+
+#[derive(Debug, Error)]
+pub enum SharedStateError {
+    #[error("the AWS credential chain cannot be built")]
+    AwsCredentials(#[source] Box<ChainError>),
+    #[error("the budget services cannot be built")]
+    Budget(#[source] Box<BudgetServicesError>),
+    #[error("the shared memory and Redis cache cannot be built")]
+    Cache(#[source] Box<BackendError>),
+    #[cfg(any(test, feature = "testing"))]
+    #[error("the in-memory startup values cannot be built")]
+    InMemory(#[source] Box<InMemoryError>),
+}
 
 struct SharedValues {
     catalog: Arc<ModelCatalog>,
     client: ProxiedClient,
     environment: BTreeMap<String, String>,
-    python_hooks: Arc<PythonHooks>,
     stream_assembler: Arc<dyn StreamAssembler>,
-    graceful_timeout: Duration,
+    startup: StartupOutputs,
+    tasks: TaskTracker,
+    reservations_enabled: bool,
 }
 
-// the one AWS credential chain the process shares; the same environment-only lookup the CLI writer uses
-fn assemble(values: SharedValues) -> Result<Shared, ChainError> {
-    let secrets = SecretLookup::environment_only();
-    let aws_credentials = AwsCredentialChain::from_environment(
-        values.environment.clone(),
-        &values.client,
-        Arc::new(secrets),
-    )?;
-    let prometheus_registry = Arc::new(CollectorRegistry::default());
-    let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
-    let counter: Arc<dyn InFlightCounter> = Arc::<InFlightRequests>::clone(&in_flight);
-    let shutdown = Arc::new(ShutdownState::new(counter, values.graceful_timeout));
-    let http = values.client.clone();
-    Ok(Shared {
-        bundled_catalog: values.catalog,
-        client: values.client,
-        http,
-        aws_credentials,
-        environment: values.environment,
-        python_hooks: values.python_hooks,
-        stream_assembler: values.stream_assembler,
-        prometheus_registry,
-        in_flight,
-        shutdown,
+// what Shared builds once over the lifespan's values
+struct Derived {
+    aws_credentials: AwsCredentialChain,
+    cache: Arc<DualCache<LocalMemoryOps>>,
+    router_views: Arc<RouterViews>,
+    agents: Arc<SharedAgents>,
+    budget: Arc<BudgetServices>,
+}
+
+// the one AWS credential chain the process shares reads the lifespan's secret lookup
+fn derive(values: &SharedValues) -> Result<Derived, SharedStateError> {
+    let startup = &values.startup;
+    let environment = values.environment.clone();
+    let secrets = Arc::clone(&startup.secrets);
+    let aws_credentials =
+        AwsCredentialChain::from_environment(environment, &values.client, secrets)
+            .map_err(|source| SharedStateError::AwsCredentials(Box::new(source)))?;
+    let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock())
+        .map_err(|source| SharedStateError::Cache(Box::new(source)))?;
+    let settings = DualCacheSettings::from_environment(&values.environment);
+    let cache = DualCache::new(Arc::new(memory), startup.redis.usage.clone(), settings);
+    let budget = build(ProductionBudget {
+        db: startup.db.clone(),
+        auth_cache: Arc::clone(&startup.auth_cache),
+        catalog: Arc::clone(&values.catalog),
+        tasks: values.tasks.clone(),
+        reservations_enabled: values.reservations_enabled,
+        spend_counter_cache: Arc::clone(&startup.spend_counter_cache),
     })
+    .map_err(|source| SharedStateError::Budget(Box::new(source)))?;
+    let store = startup.db.as_deref().cloned();
+    let agents = SharedAgents::new(
+        Arc::clone(&startup.agents),
+        store,
+        Arc::clone(&startup.proxy_config),
+    );
+    let handle = Arc::clone(&startup.router);
+    Ok(Derived {
+        aws_credentials,
+        cache: Arc::new(cache),
+        router_views: Arc::new(RouterViews { handle }),
+        agents: Arc::new(agents),
+        budget: budget.services,
+    })
+}
+
+fn assemble(values: SharedValues, derived: Derived) -> Shared {
+    Shared {
+        bundled_catalog: values.catalog,
+        http: values.client.clone(),
+        client: values.client,
+        aws_credentials: derived.aws_credentials,
+        environment: values.environment,
+        python_hooks: values.startup.python_hooks,
+        stream_assembler: values.stream_assembler,
+        prometheus_registry: values.startup.prometheus_registry,
+        in_flight: values.startup.in_flight,
+        shutdown: values.startup.shutdown,
+        db: values.startup.db,
+        redis: values.startup.redis,
+        auth_cache: values.startup.auth_cache,
+        cache: derived.cache,
+        response_cache: values.startup.response_cache,
+        cache_reinit: values.startup.cache_reinit,
+        cache_settings: values.startup.cache_settings,
+        cache_writes: values.startup.cache_writes,
+        secrets: values.startup.secrets,
+        plugins: values.startup.plugins,
+        jwt_signer: values.startup.jwt_signer,
+        proxy_logging: values.startup.proxy_logging,
+        router: values.startup.router,
+        router_views: derived.router_views,
+        credentials: values.startup.credentials,
+        periodic_reloads: values.startup.periodic_reloads,
+        model_reconcile_lock: values.startup.model_reconcile_lock,
+        gateway_requests: values.startup.gateway_requests,
+        vantage_loggers: values.startup.vantage_loggers,
+        spend_producer: values.startup.spend_producer,
+        failure_alerts: values.startup.failure_alerts,
+        spend_counter_cache: values.startup.spend_counter_cache,
+        proxy_config: values.startup.proxy_config,
+        prompts: values.startup.prompts,
+        agents: derived.agents,
+        budget: derived.budget,
+        pass_through_logging: OnceLock::new(),
+        mcp_area: OnceLock::new(),
+    }
+}
+
+pub(crate) async fn shared_from_startup(
+    executor: &ChatExecutor,
+    startup: StartupOutputs,
+    tasks: &TaskTracker,
+    reservations_enabled: bool,
+) -> Result<Arc<Shared>, SharedStateError> {
+    let environment = startup.environment.lock().await.clone();
+    let values = SharedValues {
+        catalog: Arc::clone(&executor.bundled_catalog),
+        client: executor.client.clone(),
+        environment,
+        stream_assembler: Arc::new(LoggedStreamAssembler {
+            chat: ChatStreamAssembler,
+            gemini: transform,
+        }),
+        startup,
+        tasks: tasks.clone(),
+        reservations_enabled,
+    };
+    let derived = derive(&values)?;
+    Ok(Arc::new(assemble(values, derived)))
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -63,34 +184,47 @@ pub(crate) fn shared(
     bundled_catalog: Arc<ModelCatalog>,
     client: ProxiedClient,
     environment: BTreeMap<String, String>,
-) -> Result<Shared, ChainError> {
+) -> Result<Shared, SharedStateError> {
     let values = SharedValues {
         catalog: bundled_catalog,
         client,
         environment,
-        python_hooks: Arc::new(PythonHooks::new(None)),
         stream_assembler: Arc::new(ChatStreamAssembler),
-        graceful_timeout: HealthReadinessSettings::default().graceful_shutdown_timeout,
+        startup: StartupOutputs::in_memory()
+            .map_err(|source| SharedStateError::InMemory(Box::new(source)))?,
+        tasks: TaskTracker::new(),
+        // the in-memory values have no database to settle a reservation
+        reservations_enabled: false,
     };
-    assemble(values)
+    let derived = derive(&values)?;
+    Ok(assemble(values, derived))
 }
 
-// tests hand shared their own map, so only the server root reads the process environment
-pub(crate) fn shared_from_process(
+// the process environment and the config's drain timeout, over in-memory lifespan values
+#[cfg(any(test, feature = "testing"))]
+pub fn shared_from_process(
     config: &Config,
     executor: &ChatExecutor,
     python_hooks: Arc<PythonHooks>,
-) -> Result<Arc<Shared>, ChainError> {
+) -> Result<Arc<Shared>, SharedStateError> {
+    let mut startup = StartupOutputs::in_memory()
+        .map_err(|source| SharedStateError::InMemory(Box::new(source)))?;
+    startup.python_hooks = python_hooks;
+    let counter: Arc<dyn InFlightCounter> = Arc::<InFlightRequests>::clone(&startup.in_flight);
+    let drain = config.sections.health_readiness.graceful_shutdown_timeout;
+    startup.shutdown = Arc::new(ShutdownState::new(counter, drain));
     let values = SharedValues {
         catalog: Arc::clone(&executor.bundled_catalog),
         client: executor.client.clone(),
         environment: process_environment(),
-        python_hooks,
         stream_assembler: Arc::new(LoggedStreamAssembler {
             chat: ChatStreamAssembler,
             gemini: transform,
         }),
-        graceful_timeout: config.sections.health_readiness.graceful_shutdown_timeout,
+        startup,
+        tasks: TaskTracker::new(),
+        reservations_enabled: false,
     };
-    Ok(Arc::new(assemble(values)?))
+    let derived = derive(&values)?;
+    Ok(Arc::new(assemble(values, derived)))
 }

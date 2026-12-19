@@ -1324,6 +1324,7 @@ dependencies = [
 name = "betterlite-backend"
 version = "0.1.0"
 dependencies = [
+ "betterlite",
  "betterlite-routes",
  "betterlite-server",
  "clap",
@@ -2066,6 +2067,7 @@ name = "betterlite-gateway"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "betterlite",
  "betterlite-routes",
  "betterlite-server",
  "clap",
