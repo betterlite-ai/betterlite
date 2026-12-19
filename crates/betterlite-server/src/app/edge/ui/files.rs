@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
@@ -36,7 +37,7 @@ pub(super) fn detail(status: StatusCode) -> Response {
 }
 
 pub(super) async fn stream(mut request: Request, file: File) -> Response {
-    let Some(name) = file.path.file_name().and_then(|part| part.to_str()) else {
+    let Some(name) = file.path.file_name().and_then(OsStr::to_str) else {
         return detail(StatusCode::NOT_FOUND);
     };
     let Some(directory) = file.path.parent() else {

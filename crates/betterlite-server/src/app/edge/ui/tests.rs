@@ -493,9 +493,15 @@ async fn dashboard_static_mounts_once() {
 
 #[test]
 fn dashboard_static_io_errors() {
-    let denied = UiAssetError::Read(io::Error::from(io::ErrorKind::PermissionDenied));
+    let denied = UiAssetError::Read {
+        path: PathBuf::from("index.html"),
+        source: io::Error::from(io::ErrorKind::PermissionDenied),
+    };
     assert_eq!(denied.into_response().status(), StatusCode::UNAUTHORIZED);
-    let absent = UiAssetError::Read(io::Error::from(io::ErrorKind::NotFound));
+    let absent = UiAssetError::Read {
+        path: PathBuf::from("gone"),
+        source: io::Error::from(io::ErrorKind::NotFound),
+    };
     assert_eq!(absent.into_response().status(), StatusCode::NOT_FOUND);
 }
 
@@ -609,5 +615,39 @@ async fn dashboard_static_flat_export() {
     assert_eq!(
         to_bytes(response.into_body(), 1024).await.unwrap(),
         r#"{"detail":"Not Found"}"#
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn dashboard_static_alias_boundary() {
+    use std::os::unix::fs::symlink;
+    let directory = ready();
+    symlink("../index.html", directory.path().join("_next/link")).unwrap();
+    let router = dashboard(&directory, "");
+    let blocked = fetch(router.clone(), "/_next/link").await;
+    assert_eq!(blocked.status(), StatusCode::NOT_FOUND);
+    let response = fetch(router, "/ui/_next/link").await;
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(to_bytes(response.into_body(), 1024).await.unwrap(), "home");
+}
+
+#[tokio::test]
+async fn dashboard_static_rewrite_once() {
+    let directory = ready();
+    let index = directory.path().join("index.html");
+    fs::write(&index, "/litellm-asset-prefix/app").unwrap();
+    let original = fetch(dashboard(&directory, "/first"), "/ui/").await;
+    assert_eq!(
+        to_bytes(original.into_body(), 1024).await.unwrap(),
+        "/first/app"
+    );
+    let later = fetch(dashboard(&directory, "/second"), "/ui/").await;
+    assert_eq!(
+        to_bytes(later.into_body(), 1024).await.unwrap(),
+        "/first/app"
     );
 }

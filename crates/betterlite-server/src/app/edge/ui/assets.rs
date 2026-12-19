@@ -5,7 +5,7 @@ use std::str;
 
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::{Method, StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::any;
 use betterlite_config::sections::dashboard_assets::Settings;
@@ -62,17 +62,25 @@ pub enum UiAssetError {
     Invalid,
     #[error("unsafe dashboard path: {0}")]
     Unsafe(#[from] PathError),
-    #[error("cannot open dashboard file: {0}")]
-    Read(#[from] io::Error),
+    #[error("invalid dashboard path encoding: {0}")]
+    Encoding(#[from] str::Utf8Error),
+    #[error("cannot open dashboard file at {path:?}: {source}")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
 }
 
 impl IntoResponse for UiAssetError {
     fn into_response(self) -> Response {
         let status = match self {
-            Self::Read(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            Self::Read { source, .. } if source.kind() == io::ErrorKind::PermissionDenied => {
                 StatusCode::UNAUTHORIZED
             }
-            Self::Read(_) | Self::Invalid | Self::Unsafe(_) => StatusCode::NOT_FOUND,
+            Self::Read { .. } | Self::Invalid | Self::Encoding(_) | Self::Unsafe(_) => {
+                StatusCode::NOT_FOUND
+            }
         };
         files::detail(status)
     }
@@ -82,7 +90,7 @@ pub fn decode_ui_asset_path(input: &[u8]) -> Result<String, UiAssetError> {
     if input.len() > 8192 {
         return Err(UiAssetError::Invalid);
     }
-    let raw = str::from_utf8(input).map_err(|_error| UiAssetError::Invalid)?;
+    let raw = str::from_utf8(input)?;
     let path = raw.split_once('?').map_or(raw, |(before, _query)| before);
     let relative = path.strip_prefix('/').unwrap_or(path);
     let decoded = decoded_route_path(relative).ok_or(UiAssetError::Invalid)?;
@@ -141,7 +149,7 @@ async fn serve(State(mount): State<Mount>, request: Request) -> Response {
         let mut response = files::detail(StatusCode::METHOD_NOT_ALLOWED);
         response
             .headers_mut()
-            .insert(header::ALLOW, header::HeaderValue::from_static("GET, HEAD"));
+            .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
         return response;
     }
     let tail = path.strip_prefix(mount.prefix).unwrap_or(path);
@@ -215,6 +223,9 @@ fn regular(path: &Path) -> Result<Option<fs::Metadata>, UiAssetError> {
         {
             Ok(None)
         }
-        Err(error) => Err(UiAssetError::Read(error)),
+        Err(source) => Err(UiAssetError::Read {
+            path: path.to_owned(),
+            source,
+        }),
     }
 }
