@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use axum::response::Response;
 use betterlite_core::operation::chat::ChatStreamAnswer;
@@ -43,6 +44,7 @@ pub(crate) async fn render_stream(
                 request,
                 executor: Arc::clone(executor),
                 call_id: call.id,
+                now: SystemTime::now,
             };
             match Box::pin(chat_stream(input)).await {
                 Ok(frames) => frames,

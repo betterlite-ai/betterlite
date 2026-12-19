@@ -6,6 +6,7 @@ mod tests;
 
 use std::io;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request};
@@ -16,11 +17,13 @@ use betterlite_guardrails::guardrail_metadata::{
     RequestData as GuardrailData, logging_caching_headers,
 };
 use betterlite_http::error::HttpError;
+use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::files::stream::flatten_headers;
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
 use tokio_util::task::TaskTracker;
@@ -43,12 +46,6 @@ use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, RequestLogging, 
 
 const FALLBACK_ERRORS_FLAG: &str = "include_fallback_errors";
 const CLIENT_MODEL_KEY: &str = "_litellm_client_requested_model";
-const RATE_LIMIT_HEADERS: [&str; 4] = [
-    "x-ratelimit-limit-requests",
-    "x-ratelimit-remaining-requests",
-    "x-ratelimit-limit-tokens",
-    "x-ratelimit-remaining-tokens",
-];
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ChatStreamError {
@@ -80,6 +77,7 @@ pub(crate) struct ChatStreamInput<'input> {
     pub(crate) request: &'input ChatRequest,
     pub(crate) executor: Arc<ChatExecutor>,
     pub(crate) call_id: &'input str,
+    pub(crate) now: fn() -> SystemTime,
 }
 
 // _arelease_max_parallel_requests_on_disconnect over the v3 limiter, which finds this request's stash by its call id
@@ -157,6 +155,7 @@ pub(crate) async fn chat_stream(
     let logging = Arc::new(ChatRequestLogging {
         logged: None,
         tracker: tracker.clone(),
+        now: input.now,
     });
     let request_logging: Arc<dyn RequestLogging> = Arc::<ChatRequestLogging>::clone(&logging);
     let cleanup = DisconnectCleanup {
@@ -258,31 +257,15 @@ fn chunk_log(data: &JsonObject, deployment: &ChatDeployment) -> ChunkLog {
     }
 }
 
-// _hidden_params: the deployment id the keepalive lookup reads and the provider headers as llm_provider-{name}
+// _hidden_params: the deployment id the keepalive lookup reads and process_response_headers over httpx's header dict
 fn hidden_params(deployment: &ChatDeployment, upstream_headers: &HeaderMap) -> JsonObject {
-    let mut headers = JsonObject::new();
-    for (name, value) in upstream_headers {
-        let Ok(text) = value.to_str() else {
-            continue;
-        };
-        let forwarded = if name.as_str().contains("llm_provider") {
-            name.as_str().to_owned()
-        } else {
-            format!("llm_provider-{name}")
-        };
-        headers.insert(forwarded, Json::Text(text.to_owned()));
-    }
-    // get_response_headers also keeps OpenAI's four rate limit headers under their own names
-    for name in RATE_LIMIT_HEADERS {
-        if let Some(Ok(text)) = upstream_headers.get(name).map(HeaderValue::to_str) {
-            headers.insert(name.to_owned(), Json::Text(text.to_owned()));
-        }
-    }
+    let headers = flatten_headers(upstream_headers);
+    let additional = process_response_headers(HeaderSource::Upstream(&headers));
     JsonObject::from([
         (
             "model_id".to_owned(),
             Json::Text(deployment.model_id.clone()),
         ),
-        ("additional_headers".to_owned(), Json::Object(headers)),
+        ("additional_headers".to_owned(), Json::Object(additional)),
     ])
 }

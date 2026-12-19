@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::CorrelationContext;
@@ -27,6 +28,8 @@ pub(crate) struct LoggedRequest {
 pub(crate) struct ChatRequestLogging {
     pub(crate) logged: Option<LoggedRequest>,
     pub(crate) tracker: TaskTracker,
+    // the route's clock, read by stream_chunk_builder when the stream ends
+    pub(crate) now: fn() -> SystemTime,
 }
 
 impl RequestLogging for ChatRequestLogging {
@@ -99,7 +102,7 @@ impl RequestLogging for ChatRequestLogging {
             if self.logged.is_none() {
                 return Ok(None);
             }
-            assembled_chunks(chunks, messages).await
+            assembled_chunks(chunks, messages, (self.now)()).await
         })
     }
 

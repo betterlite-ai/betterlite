@@ -16,6 +16,7 @@ use crate::stream_cleanup::ports::CleanupError;
 pub(super) async fn assembled_chunks(
     chunks: &[JsonObject],
     messages: Option<&[Json]>,
+    now: SystemTime,
 ) -> Result<Option<JsonObject>, CleanupError> {
     let records = chunks
         .iter()
@@ -27,10 +28,7 @@ pub(super) async fn assembled_chunks(
         CleanupError::Port("the bundled token counter could not be loaded".to_owned())
     })?;
     let hooks = silent_hooks().map_err(|error| CleanupError::Port(error.to_string()))?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     let request = Request {
         chunks: Some(&records),
         messages: typed.as_deref(),
@@ -39,7 +37,7 @@ pub(super) async fn assembled_chunks(
         costs: &NoCosts,
         counter: &counter,
         metadata: None,
-        now: i64::try_from(now).unwrap_or(i64::MAX),
+        now: i64::try_from(seconds).unwrap_or(i64::MAX),
     };
     let Some(response) = stream_chunk_builder(&request, &hooks)
         .await

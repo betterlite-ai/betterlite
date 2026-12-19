@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use betterlite_core::cost::recording::PortFailure;
 use betterlite_logging::logging_state::parked_stream::ParkedAssembled;
@@ -57,6 +58,7 @@ fn parked_logging(
             success: Arc::clone(&Slot::wiring(server).unwrap().success),
         }),
         tracker: TaskTracker::new(),
+        now: SystemTime::now,
     };
     (logging, parking)
 }
@@ -87,6 +89,7 @@ async fn chat_logging_without_state() {
     let logging = ChatRequestLogging {
         logged: None,
         tracker: TaskTracker::new(),
+        now: SystemTime::now,
     };
     let data = JsonObject::new();
     logging.edit_call_details(&data, mark_edited);
@@ -130,4 +133,24 @@ async fn fire_runs_parked_completion() {
     parking.tasks.wait().await;
     assert_eq!(runs.load(Ordering::SeqCst), 1);
     assert!(parking.state.lock().unwrap().parked.assembled.is_none());
+}
+
+// an audio delta with no expiry expires an hour after the clock the stream's logging was handed
+const AUDIO_CHUNK: &str = r#"{"id":"c1","object":"chat.completion.chunk","created":7,"model":"m","choices":[{"index":0,"delta":{"content":"A","audio":{"data":"YQ==","transcript":"hi"}}}]}"#;
+
+#[tokio::test]
+async fn assembly_reads_the_passed_clock() {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let (mut logging, _parking) = parked_logging(&server, None, false);
+    logging.now = || {
+        UNIX_EPOCH
+            .checked_add(Duration::from_secs(1_000_000_000))
+            .unwrap()
+    };
+    let chunk: JsonObject = serde_json::from_str(AUDIO_CHUNK).unwrap();
+    let assembled = logging
+        .assemble_partial(&JsonObject::new(), &[chunk], None)
+        .await;
+    let text = serde_json::to_string(&assembled.unwrap().unwrap()).unwrap();
+    assert!(text.contains(r#""expires_at":1000003600"#), "{text}");
 }

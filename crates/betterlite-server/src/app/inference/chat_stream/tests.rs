@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -261,6 +261,7 @@ fn items_over(
             logging: Arc::new(ChatRequestLogging {
                 logged: None,
                 tracker: tracker.clone(),
+                now: SystemTime::now,
             }),
             log: log.clone(),
             request_data: JsonObject::new(),
@@ -281,6 +282,7 @@ async fn dropped_body_cleans_up_once() {
             logging: Arc::new(ChatRequestLogging {
                 logged: None,
                 tracker: tracker.clone(),
+                now: SystemTime::now,
             }),
             slots: Arc::new(CountedRelease(Arc::clone(&released))),
             tracker: tracker.clone(),
@@ -410,11 +412,15 @@ async fn hidden_params_prefix_headers() {
     let deployment = state.executor.deployments.first().unwrap();
     let mut headers = HeaderMap::new();
     headers.insert("x-request-id", HeaderValue::from_static("abc"));
+    headers.append("x-request-id", HeaderValue::from_static("def"));
     headers.insert("llm_provider-kept", HeaderValue::from_static("as-is"));
+    headers.insert("x-llm_provider-inner", HeaderValue::from_static("1"));
     headers.insert("x-binary", HeaderValue::from_bytes(b"\xff").unwrap());
     headers.insert("x-ratelimit-limit-tokens", HeaderValue::from_static("90"));
+    headers.insert("x-ratelimit-reset-tokens", HeaderValue::from_static("1s"));
+    headers.insert("set-cookie", HeaderValue::from_static("a=b"));
     let text = format!(
-        r#"{{"model_id":"{}","additional_headers":{{"llm_provider-x-request-id":"abc","llm_provider-kept":"as-is","llm_provider-x-ratelimit-limit-tokens":"90","x-ratelimit-limit-tokens":"90"}}}}"#,
+        r#"{{"model_id":"{}","additional_headers":{{"x-ratelimit-limit-tokens":"90","x-ratelimit-reset-tokens":"1s","llm_provider-kept":"as-is","llm_provider-x-request-id":"abc, def","llm_provider-x-llm_provider-inner":"1","llm_provider-x-binary":"ÿ","llm_provider-x-ratelimit-limit-tokens":"90","llm_provider-x-ratelimit-reset-tokens":"1s"}}}}"#,
         deployment.model_id
     );
     let expected: JsonObject = serde_json::from_str(&text).unwrap();

@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::assembled::FINAL_STREAM_DISPATCH_MARKER;
@@ -72,14 +72,12 @@ fn ended(
     let state = Arc::new(Mutex::new(logged));
     let tracker = TaskTracker::new();
     let log = ChunkLog::default();
-    log.stream.lock().unwrap().messages = messages;
+    let mut collected = log.stream.lock().unwrap();
+    collected.messages = messages;
     for chunk in chunks {
-        log.stream
-            .lock()
-            .unwrap()
-            .chunks
-            .push(serde_json::from_str(chunk).unwrap());
+        collected.chunks.push(serde_json::from_str(chunk).unwrap());
     }
+    drop(collected);
     let logging = Arc::new(ChatRequestLogging {
         logged: Some(LoggedRequest {
             state: Arc::clone(&state),
@@ -87,6 +85,7 @@ fn ended(
             success: Arc::new(success),
         }),
         tracker: tracker.clone(),
+        now: SystemTime::now,
     });
     let end = StreamEnd {
         logging,
