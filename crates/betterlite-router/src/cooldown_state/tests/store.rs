@@ -71,24 +71,22 @@ async fn store_record_written_through_store_comes_back_from_batch_read() {
 
 #[tokio::test]
 async fn store_namespace_prefixes_written_and_read_keys() {
-    let redis = FakeRedis::start().await;
-    let shared = StoreCooldowns {
+    let redis = FakeRedis::try_start().await.unwrap();
+    let namespaced = StoreCooldowns {
         store: Some(store(&redis, 5, Some("ns"))),
     };
-    let written = record(10.0, 5.0);
+    let value = record(10.0, 5.0);
     let entry = key("a");
-    shared.write(&entry, &written, 5.0).await;
+    namespaced.write(&entry, &value, 5.0).await;
+    assert!(redis.raw("deployment:a:cooldown").is_none());
     let (bytes, ttl) = redis.raw("ns:deployment:a:cooldown").unwrap();
     assert_eq!(ttl, 5);
-    assert_eq!(
-        serde_json::from_slice::<CooldownRecord>(&bytes).unwrap(),
-        written
-    );
-    assert!(redis.raw("deployment:a:cooldown").is_none());
-    let encoded = serde_json::to_vec(&written).unwrap();
+    let parsed: CooldownRecord = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(parsed, value);
+    let encoded = serde_json::to_vec(&value).unwrap();
     redis.seed("ns:deployment:b:cooldown", &encoded, 5);
-    let read = shared.batch_read(&[key("b")]).await;
-    assert_eq!(read.values, vec![Some(written)]);
+    let read = namespaced.batch_read(&[key("b")]).await;
+    assert_eq!(read.values, vec![Some(value)]);
     assert_eq!(read.warning, None);
 }
 
