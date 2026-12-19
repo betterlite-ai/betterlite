@@ -1,5 +1,6 @@
 pub mod chat_setup;
 
+use crate::alerting::bindings::AlertBindingError;
 use crate::app;
 use crate::middleware::request_stack;
 use crate::proxy_logging::translations::error::TranslationsError;
@@ -82,6 +83,8 @@ pub enum ServerError {
     ParallelLimiter(#[from] ParallelLimiterError),
     #[error(transparent)]
     Translations(#[from] TranslationsError),
+    #[error(transparent)]
+    AlertBindings(#[from] AlertBindingError),
 }
 // what run builds before it binds: Shared from the lifespan's values and the tracker it drains at shutdown
 struct Prepared {
@@ -125,7 +128,7 @@ async fn launch(
     let shared = prepared.shared;
     let (app, state) =
         application(config, prepared.chat, Arc::clone(&shared), &prepared.tasks).await?;
-    app::start(&state).await;
+    app::start(&state).await?;
     let layered = match routes {
         Some(component) => app.layer(Extension(component)),
         None => app,
