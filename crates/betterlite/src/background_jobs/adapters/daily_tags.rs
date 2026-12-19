@@ -9,7 +9,7 @@ use betterlite_db::spend_commit::daily::postgres::PostgresDailyChunks;
 use betterlite_db::spend_flush::daily::DailyCommitParts;
 use betterlite_db::spend_flush::redis::lease::SpendPodLease;
 use betterlite_db::spend_flush::redis::tags::{
-    DailyTagCommit as _, MemoryTagFlush, RedisTagFlush, TagCommitFailure,
+    DailyTagCommit, MemoryTagFlush, RedisTagFlush, TagCommitFailure,
 };
 use betterlite_server::spend::runtime::SpendRuntime;
 use tokio_util::sync::CancellationToken;
@@ -74,6 +74,18 @@ where
     }
 }
 
+async fn run_tag_commit<Flush>(flush: &Flush, retries: u32) -> Result<(), JobBodyError>
+where
+    Flush: DailyTagCommit,
+{
+    flush
+        .commit_daily_tag_spend(retries)
+        .await
+        .as_ref()
+        .map_err(tag_commit_error)
+        .copied()
+}
+
 async fn commit_tags(source: TagCommitSource<'_>, retries: u32) -> Result<(), JobBodyError> {
     let Some(runtime) = source.runtime.get() else {
         tracing::debug!("no spend runtime is installed");
@@ -93,12 +105,7 @@ async fn commit_tags(source: TagCommitSource<'_>, retries: u32) -> Result<(), Jo
                 commits: &runtime.tasks,
                 shutdown: &shutdown,
             };
-            flush
-                .commit_daily_tag_spend(retries)
-                .await
-                .as_ref()
-                .map_err(tag_commit_error)
-                .copied()
+            run_tag_commit(&flush, retries).await
         }
         TagCommitTarget::Memory => {
             let flush = MemoryTagFlush {
@@ -107,12 +114,7 @@ async fn commit_tags(source: TagCommitSource<'_>, retries: u32) -> Result<(), Jo
                 commits: &runtime.tasks,
                 shutdown: &shutdown,
             };
-            flush
-                .commit_daily_tag_spend(retries)
-                .await
-                .as_ref()
-                .map_err(tag_commit_error)
-                .copied()
+            run_tag_commit(&flush, retries).await
         }
     }
 }

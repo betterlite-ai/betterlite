@@ -135,7 +135,11 @@ async fn fallback_metric_without_a_url_is_an_error() {
                 "PROMETHEUS_URL not set please set 'PROMETHEUS_URL=<>' in .env"
             );
         }
-        other => panic!("expected a message error, got {other:?}"),
+        other @ (JobBodyError::Duration(_)
+        | JobBodyError::Cancelled
+        | JobBodyError::SpendFlush(_)) => {
+            panic!("expected a message error, got {other:?}");
+        }
     }
 }
 
