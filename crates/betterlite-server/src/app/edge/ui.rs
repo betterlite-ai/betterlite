@@ -1,16 +1,19 @@
 use std::collections::BTreeMap;
 use std::env::current_exe;
+use std::path::Path;
 
 use axum::Router;
-use axum::extract::{Request, State};
-use axum::http::{HeaderValue, header};
-use axum::middleware::{Next, from_fn_with_state};
-use axum::response::Response;
-use betterlite_server_base::middleware::request_root_paths::get_request_root_path;
+use betterlite_config::sections::Section as _;
+use betterlite_config::sections::dashboard_assets::{Raw, Settings};
 use betterlite_server_ops::app_setup::ui_content::{restructure_ui_folder, rewrite_root_path};
-use betterlite_server_ops::app_setup::ui_folder::{select_ui_folder, validate_ui_folder};
-use tower_http::services::ServeDir;
+use betterlite_server_ops::app_setup::ui_folder::{
+    UI_PATH_ENV, select_ui_folder, validate_ui_folder,
+};
 
+use self::assets::Paths;
+
+pub mod assets;
+mod files;
 mod tests;
 
 pub(super) fn mount(router: Router, env: &BTreeMap<String, String>, root: &str) -> Router {
@@ -21,45 +24,42 @@ pub(super) fn mount(router: Router, env: &BTreeMap<String, String>, root: &str) 
             return router;
         }
     };
-    let folder = select_ui_folder(env, &executable.with_file_name("ui"));
-    if !validate_ui_folder(&folder) {
-        return router;
-    }
-    if let Err(error) = restructure_ui_folder(&folder) {
-        tracing::error!(%error, folder = %folder.display(), "cannot prepare the admin UI");
-        return router;
-    }
-    rewrite_root_path(&folder, root);
-    let assets = ServeDir::new(folder.join("_next")).append_index_html_on_directories(false);
-    let pages = Router::new()
-        .nest_service("/ui", ServeDir::new(folder))
-        .layer(from_fn_with_state(root.to_owned(), directory_redirect));
-    router
-        .nest_service("/_next", assets.clone())
-        .nest_service("/litellm-asset-prefix/_next", assets)
-        .merge(pages)
-}
-
-// ServeDir sees the path after nest_service strips the mount prefix.
-async fn directory_redirect(
-    State(scalar): State<String>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let root = get_request_root_path(request.extensions(), &scalar);
-    let mut response = next.run(request).await;
-    if let Some(target) = response
-        .headers()
-        .get(header::LOCATION)
-        .and_then(|value| value.to_str().ok())
-    {
-        let location = format!("{}/ui{target}", root.trim_end_matches('/'));
-        match HeaderValue::from_str(&location) {
-            Ok(value) => {
-                response.headers_mut().insert(header::LOCATION, value);
-            }
-            Err(error) => tracing::error!(%error, "invalid admin UI redirect"),
+    // The edge injects its environment snapshot before the static routes are added.
+    match Raw::default().convert(env) {
+        Ok(settings) => mount_at(router, &settings, root, &executable),
+        Err(error) => {
+            tracing::error!(%error, "invalid dashboard asset settings");
+            router
         }
     }
-    response
+}
+
+fn mount_at(router: Router, settings: &Settings, root: &str, executable: &Path) -> Router {
+    let paths = Paths::resolve(settings, executable);
+    let mut inputs = BTreeMap::new();
+    // create_dir_all("") succeeds in Rust, but copying there would overwrite the working directory.
+    if paths.runtime_ui.as_os_str().is_empty() {
+        tracing::warn!("empty UI path cannot be populated, using the packaged UI");
+    } else if let Some(runtime) = paths.runtime_ui.to_str() {
+        inputs.insert(UI_PATH_ENV.to_owned(), runtime.to_owned());
+    }
+    let folder = select_ui_folder(&inputs, &paths.packaged_ui);
+    if !validate_ui_folder(&folder) {
+        tracing::warn!(folder = %folder.display(), "admin UI bundle is missing or incomplete");
+        return router;
+    }
+    // A privileged gateway can pass access(W_OK) even on an explicitly read-only bundle.
+    if folder
+        .metadata()
+        .is_ok_and(|info| info.permissions().readonly())
+    {
+        tracing::warn!(folder = %folder.display(), "admin UI is not writable, leaving files unchanged");
+    } else {
+        rewrite_root_path(&folder, root);
+        if let Err(error) = restructure_ui_folder(&folder) {
+            tracing::error!(%error, folder = %folder.display(), "cannot prepare the admin UI");
+            return router;
+        }
+    }
+    assets::routes(router, &folder, root)
 }
