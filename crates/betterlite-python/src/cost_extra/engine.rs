@@ -19,6 +19,7 @@ use betterlite_models::ocr_pricing::{OcrCostError, ocr_batch_cost, ocr_cost};
 use betterlite_models::price_lookup::PriceLookup as _;
 use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_models::usage_sum::Usage;
+use betterlite_provider::pricing::rerank::rerank_price;
 use rust_decimal::Decimal;
 
 use crate::cost::convert::Amount;
@@ -126,7 +127,7 @@ impl Engine {
 
     pub(crate) fn rerank_cost(&self, request: &RerankRequest) -> Result<Pair, RerankFailure> {
         let (provider, model_info) = support::rerank_record(&self.settings, request)?;
-        let cost = match betterlite_provider::pricing::rerank::rerank_price(&RerankPriceRequest {
+        let cost = match rerank_price(&RerankPriceRequest {
             provider: &provider,
             model: &request.model,
             billed_units: request.billed_units.as_ref(),

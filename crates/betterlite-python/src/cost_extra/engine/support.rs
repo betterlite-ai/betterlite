@@ -17,6 +17,7 @@ use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
 use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_models::usage_sum::{PromptTokensDetails, Usage, UsageSumError, usage_sum};
+use betterlite_provider::pricing::rerank::numeric as provider_numeric;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use thiserror::Error;
@@ -161,7 +162,7 @@ pub(crate) fn numeric(
     record: Option<&PriceRecord>,
     key: &str,
 ) -> Result<Option<Decimal>, RerankFailure> {
-    betterlite_provider::pricing::rerank::numeric(record, key).map_err(|error| match error {
+    provider_numeric(record, key).map_err(|error| match error {
         PolicyError::InvalidPrice(source) => RerankFailure::Rate(source),
         PolicyError::Overflow => RerankFailure::Overflow,
         PolicyError::UnavailableAdapter(provider) => RerankFailure::UnknownProvider { provider },
