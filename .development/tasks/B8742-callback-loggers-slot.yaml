@@ -124,6 +124,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Building CatalogColdStorage and handing it to PayloadSources.cold_storage (the line 52 step): B10541. B1729's spend_storage is not a registered config section, so the loader refuses cold_storage_custom_logger, and the server loads no spend storage settings yet (architect, 12-19)."
   - "Building the builtin hook objects and their loggers: B10336 with B10337, B10338 and B10340. The model max budget limiter registration: B8610."
   - "The server arms and their caches: B8655. The catalog and its modules: B8741 and the logger tasks."
   - "The alerting::bindings::install line above init_callbacks in app::callbacks::start, and the alert loggers it installs: B8891."
