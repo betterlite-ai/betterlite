@@ -21,6 +21,7 @@ use betterlite_server_management::key_management::error::{CaughtFailure, DetailV
 use betterlite_server_management::key_management::flow::{
     KeyManagementSettings, RouteCall, generate_key, generate_service_account_key,
 };
+use betterlite_server_management::python_hooks::slots::LoadedHook;
 use serde::Deserialize;
 use tokio_util::task::TaskTracker;
 
@@ -39,6 +40,7 @@ use crate::management_effects::wrapper::{
     ManagementCall, ManagementFailure, NoEffects, default_management_auth,
     management_endpoint_wrapper, no_effect_deps,
 };
+use crate::routes::key_update::hooks::LoadedHooks;
 
 const NORMAL_FUNCTION: &str = "generate_key_fn";
 const SERVICE_FUNCTION: &str = "generate_service_account_key_fn";
@@ -71,7 +73,16 @@ pub(super) async fn generate(
         Ok(data) => data,
         Err(response) => return *response,
     };
-    let settings = route_settings(&state);
+    let hooks = state.loaded_hooks().await;
+    if let Some(error) = hooks.error.as_ref() {
+        let route = if service {
+            RouteError::Service(error.clone())
+        } else {
+            RouteError::Normal(caught_proxy(&state.server, error))
+        };
+        return render(route);
+    }
+    let settings = route_settings(&state, hooks.hooks.generate.as_ref());
     let call = Call {
         state: &state,
         auth: &auth,
@@ -90,7 +101,7 @@ pub(super) async fn generate(
         } else {
             NORMAL_FUNCTION
         },
-        run_flow(&call, data, changed_by.as_deref(), service),
+        run_flow(&call, &hooks, data, changed_by.as_deref(), service),
     ))
     .await;
     match outcome {
@@ -131,11 +142,12 @@ where
 
 async fn run_flow(
     call: &Call<'_>,
+    hooks: &LoadedHooks,
     mut data: GenerateKeyRequest,
     changed_by: Option<&str>,
     service: bool,
 ) -> Result<JsonData, Box<ManagementFailure<RouteError>>> {
-    let effects = ProductionEffects::new(call.state, call.auth, call.principal, call.tasks);
+    let effects = ProductionEffects::new(call.state, hooks, call.auth, call.principal, call.tasks);
     let caller = key_caller(call.auth)
         .map_err(|error| Box::new(failure(call, service, error.to_string())))?;
     let route = RouteCall {
@@ -163,12 +175,15 @@ async fn run_flow(
         .map_err(|error| Box::new(failure(call, service, error.to_string())))
 }
 
-fn route_settings(state: &KeyManagementState) -> KeyManagementSettings<'_> {
+fn route_settings<'hook>(
+    state: &KeyManagementState,
+    hook: Option<&'hook LoadedHook>,
+) -> KeyManagementSettings<'hook> {
     let sections = &state.server.config.sections;
     KeyManagementSettings {
         org_admin: sections.org_admin_keys.clone(),
         key_generation: sections.key_access.key_generation.clone(),
-        hook: None,
+        hook,
     }
 }
 
