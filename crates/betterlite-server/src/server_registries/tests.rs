@@ -19,7 +19,8 @@ use secrecy::SecretString;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::PassThroughState;
-use crate::pass_through_credentials::{PassThroughSecrets, ProviderResolver, vertex_config_from};
+use crate::pass_through_credentials::vertex::vertex_config_from;
+use crate::pass_through_credentials::{PassThroughSecrets, ProviderResolver};
 use crate::passthrough::route_registration::{PassthroughParams, RouteSpec, add_exact_path_route};
 
 struct NoCredentials;

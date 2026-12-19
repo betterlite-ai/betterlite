@@ -43,10 +43,11 @@ pub(super) async fn anthropic_route(
         Ok(streaming) => streaming,
         Err(response) => return response,
     };
-    let headers = match upstream_headers(&deps, &request, &key, api_key.as_ref(), &base).await {
-        Ok(headers) => headers,
-        Err(response) => return *response,
-    };
+    let headers =
+        match upstream_headers(&deps, request.headers(), &key, api_key.as_ref(), &base).await {
+            Ok(headers) => headers,
+            Err(response) => return *response,
+        };
     deps.handler
         .call_route(
             RouteParams {
@@ -82,7 +83,7 @@ fn anthropic_base(environment: &BTreeMap<String, String>) -> String {
 // get_auth_header's proxy header, then the caller merge that refuses a request with no credential
 async fn upstream_headers(
     deps: &CommonRoutesDeps,
-    request: &Request,
+    request_headers: &HeaderMap,
     key: &UserAPIKeyAuth,
     api_key: Option<&SecretString>,
     base: &str,
@@ -135,7 +136,7 @@ async fn upstream_headers(
         endpoint_headers: &endpoint_headers,
     };
     let upstream =
-        match anthropic_upstream_headers(request.headers(), key, proxy_header.as_ref(), &filters) {
+        match anthropic_upstream_headers(request_headers, key, proxy_header.as_ref(), &filters) {
             Ok(headers) => headers,
             Err(error) => {
                 return Err(Box::new(detail_response(

@@ -9,9 +9,10 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use tokio::sync::Mutex as AsyncMutex;
 
+use super::vertex::vertex_config_from;
 use super::{
     CredentialError, DeploymentParameters, PassThroughDeployment, PassThroughSecrets,
-    PassthroughEndpointRouter, vertex_config_from,
+    PassthroughEndpointRouter,
 };
 
 fn resolve_provider(model: &str, custom_provider: Option<&str>) -> Option<String> {

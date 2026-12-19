@@ -8,8 +8,9 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_server::server_registries::PassThroughState;
+use betterlite_server_passthrough::pass_through_credentials::vertex::vertex_config_from;
 use betterlite_server_passthrough::pass_through_credentials::{
-    PassThroughSecrets, ProviderResolver, vertex_config_from,
+    PassThroughSecrets, ProviderResolver,
 };
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;

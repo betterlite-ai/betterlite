@@ -13,7 +13,6 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use self::error::PassThroughSecretError;
 use self::vertex::resolved_vertex_deployments;
-pub use self::vertex::vertex_config_from;
 
 pub mod error;
 
@@ -267,4 +266,4 @@ const fn json_text(value: Option<&Json>) -> Option<&str> {
 }
 
 mod tests;
-mod vertex;
+pub mod vertex;

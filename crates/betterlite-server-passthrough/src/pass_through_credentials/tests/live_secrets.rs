@@ -3,7 +3,8 @@
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
-use super::{available, router_with_secrets, text, vertex_config_from};
+use super::{available, router_with_secrets, text};
+use crate::pass_through_credentials::vertex::vertex_config_from;
 use crate::passthrough_openai_routes::tests::testing::{
     environment_map, environment_secrets, manager_secrets,
 };

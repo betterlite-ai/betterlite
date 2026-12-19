@@ -212,7 +212,7 @@ pub(crate) fn manager_secrets(
         access_mode: SecretAccessMode::ReadOnly,
         hosted_keys: None,
     };
-    let mut lookup = SecretLookup::environment_only();
+    let lookup = SecretLookup::environment_only();
     *lookup
         .manager
         .write()

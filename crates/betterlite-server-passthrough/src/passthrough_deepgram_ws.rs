@@ -16,7 +16,7 @@ use betterlite_core::api::deepgram::listen_metadata::target::{
     ListenTarget, parse_listen_target, websocket_target,
 };
 use betterlite_models::catalog::ModelCatalog;
-use secrecy::ExposeSecret as _;
+use secrecy::ExposeSecret;
 
 use crate::pass_through_credentials::PassthroughEndpointRouter;
 use crate::passthrough_openai_routes::negotiated_subprotocol;
@@ -102,7 +102,7 @@ pub async fn deepgram_listen_route(socket: Arc<dyn RouteSocket>, deps: &Deepgram
             return Response::new(Body::empty());
         }
     };
-    let base_text = api_base.as_ref().map(|base| base.expose_secret().as_str());
+    let base_text = api_base.as_ref().map(ExposeSecret::expose_secret);
     let (target, parsed) = match listen_target(base_text, &query) {
         Ok(target) => target,
         Err(error) => {
