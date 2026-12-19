@@ -89,6 +89,7 @@ fn global_datadog(catalog: &CallbackLoggers) -> Option<Arc<DatadogLogger>> {
         .inspect_err(|error| tracing::error!("{INIT_ERROR}: {error}"))
         .ok()?;
     *global = Some(Arc::clone(&logger));
+    drop(global);
     Some(logger)
 }
 

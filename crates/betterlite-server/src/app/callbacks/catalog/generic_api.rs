@@ -93,6 +93,7 @@ pub(super) fn configured(
     };
     // the replaced slot drops here, so its timer flushes once more and stops
     slots.insert(name.to_owned(), slot);
+    drop(slots);
     GenericLookup::Handled(Some(logger))
 }
 
@@ -126,6 +127,7 @@ pub(super) fn named(
         _timer: timer,
     };
     slots.insert(name.to_owned(), slot);
+    drop(slots);
     Some(logger)
 }
 

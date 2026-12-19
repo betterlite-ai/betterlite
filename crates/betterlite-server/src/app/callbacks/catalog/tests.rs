@@ -14,6 +14,8 @@ use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::callback_logger::CallbackLogger as _;
+use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::datadog_logging::logger::DatadogLogger;
 use betterlite_logging::datadog_logging::transport::{
     PostRequest as DatadogPost, Transport, TransportFailure, TransportResponse,
@@ -42,9 +44,10 @@ use betterlite_models::prompt_contracts::{
     PromptAsyncCompileRequest, PromptIgnoreFlags, PromptManagementClient,
 };
 use betterlite_prometheus::collector_registry::CollectorRegistry;
+use betterlite_prometheus::input_sequence_length::sequence_length_bucket;
 use betterlite_prompts::litellm_agent_resolver::LitellmAgentResolver;
 use betterlite_prompts::orchestration::prompt_orchestration::{
-    ChatCompletionPromptRequest, PromptManagementBackend,
+    ChatCompletionPromptRequest, PromptManagementBackend as _,
 };
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
@@ -236,7 +239,7 @@ fn fixture(source: &str, environment: &[(&str, &str)]) -> Fixture {
     let tasks = TaskTracker::new();
     let clock_seconds = Arc::clone(&seconds);
     let prometheus = unwired_prometheus(&lookup);
-    let ports = CatalogPorts {
+    let catalog_ports = CatalogPorts {
         environment: Arc::new(lookup),
         tasks: tasks.clone(),
         shutdown: Arc::clone(&shutdown),
@@ -248,7 +251,7 @@ fn fixture(source: &str, environment: &[(&str, &str)]) -> Fixture {
         prometheus,
     };
     Fixture {
-        catalog: CallbackLoggers::with_ports(&config, ports),
+        catalog: CallbackLoggers::with_ports(&config, catalog_ports),
         posts,
         seconds,
         shutdown,
@@ -492,43 +495,39 @@ async fn prometheus_input_sequence_length_label_follows_the_config(
     #[case] expected: bool,
 ) {
     let fixture = fixture(source, &[]);
-    assert!(
-        fixture
-            .catalog
-            .resolve("prometheus", &BTreeMap::new())
-            .is_some()
-    );
-    let latency = fixture
-        .catalog
-        .ports
-        .prometheus
-        .registry
+    let Some(ResolvedLogger::Prometheus(hooks)) =
+        fixture.catalog.resolve("prometheus", &BTreeMap::new())
+    else {
+        panic!("prometheus resolves to the hooks");
+    };
+    let event = LoggerEvent {
+        payload: Arc::new(payload()),
+        dynamic_params: Arc::new(Json::Object(IndexMap::new())),
+        litellm_metadata: Arc::new(IndexMap::new()),
+        stream: false,
+        guardrail_snapshot: None,
+    };
+    hooks
+        .async_log_success_event(Arc::new(event))
+        .await
+        .unwrap();
+    let registry = &fixture.catalog.ports.prometheus.registry;
+    let latency = registry
         .get("litellm_request_total_latency_metric")
-        .expect("the latency histogram is registered");
-    let labels = &latency.description.label_names;
-    assert_eq!(
-        labels.iter().any(|label| label == "input_sequence_length"),
-        expected
-    );
-}
-
-// a deviation: no section reads prometheus_emit_stream_label, so the stream label stays off
-#[tokio::test]
-async fn prometheus_total_requests_metric_has_no_stream_label() {
-    let fixture = fixture("", &[]);
-    assert!(
-        fixture
-            .catalog
-            .resolve("prometheus", &BTreeMap::new())
-            .is_some()
-    );
-    let total = fixture
-        .catalog
-        .ports
-        .prometheus
-        .registry
-        .get("litellm_proxy_total_requests_metric")
-        .expect("the total requests counter is registered");
+        .unwrap();
+    let names = &latency.description.label_names;
+    let position = names
+        .iter()
+        .position(|label| label == "input_sequence_length");
+    let carried: Vec<Option<String>> = latency
+        .series_in_use_order()
+        .into_iter()
+        .map(|(values, _sample)| position.and_then(|index| values.get(index).cloned()))
+        .collect();
+    let bucket = expected.then(|| sequence_length_bucket(Some(2)).to_owned());
+    assert_eq!(carried, [bucket]);
+    // a deviation: no section reads prometheus_emit_stream_label, so the stream label stays off
+    let total = registry.get("litellm_proxy_total_requests_metric").unwrap();
     assert!(
         !total
             .description
@@ -655,11 +654,11 @@ async fn budget_lookups_read_the_user_from_the_cache_and_fail_past_it() {
         user_id_upsert: false,
         check_db_only: true,
     };
-    let user = lookups
+    let database_error = lookups
         .user_info("user-1", from_database)
         .await
         .unwrap_err();
-    assert!(!user.message.is_empty());
+    assert!(!database_error.message.is_empty());
     let team = lookups.team_info("team-1").await.unwrap_err();
     assert_eq!(team.message, TEAM_MISSING);
     let org = lookups.org_info("org-1", false).await.unwrap_err();

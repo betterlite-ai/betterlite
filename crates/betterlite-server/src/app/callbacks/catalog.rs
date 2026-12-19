@@ -158,9 +158,13 @@ impl CallbackLoggers {
             "datadog" => team::datadog(self, params).map(ResolvedLogger::Datadog),
             "newrelic" => team::newrelic(self, params).map(ResolvedLogger::NewRelicMetrics),
             "litellm_agent" => {
-                let mut installed = self.agent.lock().unwrap_or_else(PoisonError::into_inner);
-                let resolver = installed.get_or_insert_with(|| Arc::new(LitellmAgentResolver));
-                Some(ResolvedLogger::LitellmAgent(Arc::clone(resolver)))
+                let resolver = Arc::clone(
+                    self.agent
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get_or_insert_with(|| Arc::new(LitellmAgentResolver)),
+                );
+                Some(ResolvedLogger::LitellmAgent(resolver))
             }
             "generic_api" => generic_api::named(self, name, None).map(ResolvedLogger::GenericApi),
             _ => None,

@@ -1,7 +1,7 @@
 task: B8655
 deviations:
   - what: generic_api, a callback_settings entry with callback_type generic_api and every name in generic_api_compatible_callbacks.json build a real GenericApiLogger.
-    why: LiteLLM without litellm_enterprise binds GenericAPILogger to the do-nothing CustomLogger, but the GenericAPILogger code is MIT in litellm/integrations/generic_api; only its import sits in the enterprise try block.
+    why: LiteLLM binds GenericAPILogger to the do-nothing CustomLogger when an optional import fails, but the GenericAPILogger code is MIT in litellm/integrations/generic_api, so betterlite builds the real logger.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L240-L272
   - what: Each generic_api logger's flush timer flushes once more and stops when its logger is replaced in the cache or after its first flush once the server shuts down.
     why: LiteLLM's periodic_flush loops until the event loop ends, so a replaced logger keeps a task flushing an unused queue; betterlite tracks its tasks and drains them at shutdown.
