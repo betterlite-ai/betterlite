@@ -6,7 +6,6 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::completion_chat_bridge::{ChatEndpoint, chat_endpoint};
 use betterlite_provider::provider::Provider;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,17 +16,12 @@ pub(super) enum Shape {
     Text,
 }
 
-pub(super) fn shape(
+pub(super) fn chat_shape(
     deployment: &ChatDeployment,
     mocks: &MockSettings,
     registry: &JSONProviderRegistry,
     experimental_handler: bool,
 ) -> Shape {
-    match chat_endpoint(deployment) {
-        ChatEndpoint::Text { convert: false } => return Shape::Text,
-        ChatEndpoint::Text { convert: true } => return Shape::Generated,
-        ChatEndpoint::Chat => {}
-    }
     // The gateway strips client mocks, so only a deployment can supply a generated reply.
     if mocks.responses.contains_key(&deployment.model_id) {
         return Shape::Generated;

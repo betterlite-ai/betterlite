@@ -17,8 +17,8 @@ use betterlite_core::operation::chat::{ChatRequest as DispatchRequest, ChatResul
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_openai::chat::deployment::Provider;
-use betterlite_openai::chat::{ChatRequest, RequestError};
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
+use betterlite_openai::chat::{ChatRequest, MockSettings, RequestError};
 use betterlite_openai::completion_chat_bridge::{ChatEndpoint, chat_endpoint};
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object as JsonMap};
 use betterlite_router::router_core::headers;
@@ -71,6 +71,26 @@ impl ScheduledChat {
         scope(&intake, model).await
     }
 
+    fn prepare(
+        &self,
+        request: &mut ChatRequest,
+        deployment: &ChatDeployment,
+        mocks: &MockSettings,
+    ) -> Shape {
+        match chat_endpoint(deployment) {
+            ChatEndpoint::Text { convert: false } => return Shape::Text,
+            ChatEndpoint::Text { convert: true } => return Shape::Generated,
+            ChatEndpoint::Chat => allow_catalog_user(request, &deployment.provider, &self.catalog),
+        }
+        let provider = &self.state.config.sections.openai_provider;
+        reply::chat_shape(
+            deployment,
+            mocks,
+            &self.registry,
+            provider.experimental_handler,
+        )
+    }
+
     async fn dispatch(
         &self,
         caller: &Principal,
@@ -85,16 +105,7 @@ impl ScheduledChat {
         let deployment = selection
             .pick(&calls.executor)
             .map_err(|error| self.failure(&error))?;
-        if chat_endpoint(deployment) == ChatEndpoint::Chat {
-            allow_catalog_user(&mut request, &deployment.provider, &self.catalog);
-        }
-        let provider = &self.state.config.sections.openai_provider;
-        let shape = reply::shape(
-            deployment,
-            &calls.executor.mock,
-            &self.registry,
-            provider.experimental_handler,
-        );
+        let shape = self.prepare(&mut request, deployment, &calls.executor.mock);
         // Core dispatch selects the text bridge and qualifies shared provider models.
         let dispatch = Dispatch::new(
             vec![deployment.clone()],
