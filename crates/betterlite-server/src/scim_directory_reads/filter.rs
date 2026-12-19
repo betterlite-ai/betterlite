@@ -19,6 +19,7 @@ pub struct TeamWhereConditions {
     pub team_alias: Option<String>,
 }
 
+#[must_use]
 pub fn parse_scim_eq_filter(filter: &str) -> Option<ScimEqFilter> {
     let regex = Regex::new(SCIM_EQ_PATTERN).ok()?;
     let captures = regex.captures(filter).ok()??;
