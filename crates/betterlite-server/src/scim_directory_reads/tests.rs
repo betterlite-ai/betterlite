@@ -432,7 +432,7 @@ fn scim_directory_reads_query_errors_name_their_field(
 #[case::trailing_dot_attribute("userName. eq x", Some(("username.", "x")))]
 #[case::no_space_before_the_operator("userNameeq x", None)]
 #[case::not_an_equality("userName ne x", None)]
-#[case::unicode_attribute("üserName eq x", Some(("üsername", "x")))]
+#[case::unicode_attribute("\u{fc}serName eq x", Some(("\u{fc}sername", "x")))]
 #[case::combining_mark("user\u{301}Name eq x", None)]
 #[case::python_word_excludes_combining_marks("a\u{301} eq x", None)]
 #[case::leading_control_space("\u{1c}userName eq x", Some(("username", "x")))]
@@ -449,7 +449,7 @@ fn scim_directory_reads_eq_filter_grammar(
     let parsed = parse_scim_eq_filter(filter);
     let pair = parsed
         .as_ref()
-        .map(|parsed| (parsed.attribute.as_str(), parsed.value.as_str()));
+        .map(|found| (found.attribute.as_str(), found.value.as_str()));
     assert_eq!(pair, expected);
 }
 

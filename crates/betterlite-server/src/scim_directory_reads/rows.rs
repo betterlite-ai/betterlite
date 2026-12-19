@@ -36,24 +36,24 @@ pub enum UserPredicate {
 impl UserPredicate {
     const fn page_sql(&self) -> &'static str {
         match self {
-            UserPredicate::Unfiltered => USERS_SQL,
-            UserPredicate::EmailOrId(_) => USERS_BY_EMAIL_OR_ID_SQL,
-            UserPredicate::Email(_) => USERS_BY_EMAIL_SQL,
+            Self::Unfiltered => USERS_SQL,
+            Self::EmailOrId(_) => USERS_BY_EMAIL_OR_ID_SQL,
+            Self::Email(_) => USERS_BY_EMAIL_SQL,
         }
     }
 
     const fn count_sql(&self) -> &'static str {
         match self {
-            UserPredicate::Unfiltered => USERS_COUNT_SQL,
-            UserPredicate::EmailOrId(_) => USERS_BY_EMAIL_OR_ID_COUNT_SQL,
-            UserPredicate::Email(_) => USERS_BY_EMAIL_COUNT_SQL,
+            Self::Unfiltered => USERS_COUNT_SQL,
+            Self::EmailOrId(_) => USERS_BY_EMAIL_OR_ID_COUNT_SQL,
+            Self::Email(_) => USERS_BY_EMAIL_COUNT_SQL,
         }
     }
 
     const fn value(&self) -> Option<&String> {
         match self {
-            UserPredicate::Unfiltered => None,
-            UserPredicate::EmailOrId(value) | UserPredicate::Email(value) => Some(value),
+            Self::Unfiltered => None,
+            Self::EmailOrId(value) | Self::Email(value) => Some(value),
         }
     }
 }
@@ -102,9 +102,9 @@ async fn count_rows(
     row.try_get(0).map_err(query_failure)
 }
 
-fn decode_users(texts: Vec<String>) -> Result<Vec<LiteLLMUserTable>, ProjectionError> {
+fn decode_users(texts: &[String]) -> Result<Vec<LiteLLMUserTable>, ProjectionError> {
     let mut users = Vec::with_capacity(texts.len());
-    for text in &texts {
+    for text in texts {
         let Some(mut user) = decode_user_record(text.as_bytes()).map_err(user_record_failure)?
         else {
             continue;
@@ -128,7 +128,7 @@ pub async fn users_page(
     params.push(&limit);
     params.push(&offset);
     let texts = page_texts(store, predicate.page_sql(), &params).await?;
-    decode_users(texts)
+    decode_users(&texts)
 }
 
 pub async fn users_count(

@@ -1,5 +1,3 @@
-use std::sync::OnceLock;
-
 use fancy_regex::Regex;
 
 use super::error::ScimDirectoryError;
@@ -7,7 +5,6 @@ use super::error::ScimDirectoryError;
 const GROUP_SEPARATOR: &str = "displayName eq ";
 const GROUP_SUBSTRING: &str = "displayName eq";
 const SCIM_EQ_PATTERN: &str = r#"(?i)\A[\s\x{1c}-\x{1f}]*([\p{L}\p{N}_.]+)[\s\x{1c}-\x{1f}]+eq[\s\x{1c}-\x{1f}]+(["']?)(.*?)\2[\s\x{1c}-\x{1f}]*$"#;
-static SCIM_EQ_REGEX: OnceLock<Option<Regex>> = OnceLock::new();
 
 // the pair LiteLLM's `_parse_scim_eq_filter` returns for the user directory
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,8 +20,8 @@ pub struct TeamWhereConditions {
 }
 
 pub fn parse_scim_eq_filter(filter: &str) -> Option<ScimEqFilter> {
-    let regex = SCIM_EQ_REGEX.get_or_init(|| Regex::new(SCIM_EQ_PATTERN).ok());
-    let captures = regex.as_ref()?.captures(filter).ok()??;
+    let regex = Regex::new(SCIM_EQ_PATTERN).ok()?;
+    let captures = regex.captures(filter).ok()??;
     let attribute = captures.get(1)?.as_str();
     let value = captures.get(3)?.as_str();
     Some(ScimEqFilter {

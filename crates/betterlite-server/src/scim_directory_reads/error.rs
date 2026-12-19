@@ -19,7 +19,7 @@ pub enum ScimDirectoryError {
 
 impl ScimDirectoryError {
     #[must_use]
-    pub fn status_code(&self) -> StatusCode {
+    pub const fn status_code(&self) -> StatusCode {
         match self {
             Self::Projection(error) => error.status_code(),
             Self::GroupFilterSplit => StatusCode::INTERNAL_SERVER_ERROR,
@@ -28,6 +28,7 @@ impl ScimDirectoryError {
 }
 
 // the `{"error": {...}}` envelope LiteLLM's ProxyException handler renders for every caught exception
+#[must_use]
 pub fn directory_failure(error: &ScimDirectoryError) -> Response {
     let status = error.status_code();
     json_error(
@@ -39,6 +40,7 @@ pub fn directory_failure(error: &ScimDirectoryError) -> Response {
 }
 
 // FastAPI rejects a query value before the handler, so its validation detail replaces the proxy envelope
+#[must_use]
 pub fn query_failure(errors: &[ScimListQueryError]) -> Response {
     let detail = errors
         .iter()

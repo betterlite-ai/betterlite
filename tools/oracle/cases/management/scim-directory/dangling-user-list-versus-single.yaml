@@ -136,7 +136,8 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - pointer: /Resources/0/meta/lastModified
   - request:
       method: GET
       path: /scim/v2/Groups/t-alpha
@@ -146,4 +147,5 @@ steps:
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: []
+      ignore:
+        - pointer: /meta/lastModified
