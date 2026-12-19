@@ -1,0 +1,28 @@
+name: ui-project-info-unavailable
+config: |
+  general_settings: {master_key: sk-admin}
+env: {ORACLE_CASE_GROUP: ui-project-info-unavailable}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: "/project/info?project_id=qa%20%2F%26"
+      headers: {authorization: Bearer sk-admin, content-type: application/json}
+      body: null
+    compare: &unavailable
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /detail
+          reference: Not Found
+          rust: Not Found
+          why: The MIT router provides no handler even with a valid master key
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L950-L971
+  - request:
+      method: GET
+      path: "/project/info?project_id=qa%20%2F%26"
+      headers: {content-type: application/json}
+      body: null
+    compare: *unavailable

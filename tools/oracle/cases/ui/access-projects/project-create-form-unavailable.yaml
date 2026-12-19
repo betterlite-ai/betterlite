@@ -1,0 +1,40 @@
+name: ui-project-create-form-unavailable
+config: |
+  general_settings: {master_key: sk-admin}
+env: {ORACLE_CASE_GROUP: ui-project-create-form-unavailable}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /project/new
+      headers: {authorization: Bearer sk-admin, content-type: application/json}
+      body: &form
+        team_id: eng
+        project_alias: Reports
+        description: Monthly summaries
+        models: [gpt-4o]
+        max_budget: 25.5
+        blocked: false
+        guardrails: [redact]
+        metadata: {owner: analytics}
+        model_rpm_limit: {gpt-4o: 10}
+        model_tpm_limit: {gpt-4o: 1200}
+        model_itpm_limit: {gpt-4o: 800}
+        model_otpm_limit: {gpt-4o: 400}
+    compare: &unavailable
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /detail
+          reference: Not Found
+          rust: Not Found
+          why: The MIT router provides no handler even with a valid master key
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L950-L971
+  - request:
+      method: POST
+      path: /project/new
+      headers: {content-type: application/json}
+      body: *form
+    compare: *unavailable
