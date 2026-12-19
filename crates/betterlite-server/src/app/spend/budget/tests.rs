@@ -3,13 +3,15 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use axum::body::{Body, Bytes};
+use axum::http::Request;
 use betterlite_auth::current_spend::{SpendQuery, WindowDescriptors};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::spend_increments::error::SpendIncrementError;
 use betterlite_auth::spend_writes::error::{LayersError, SpendWriteError};
-use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::types::{Config, ProxyTrust};
+use betterlite_config::types::ProxyTrust;
+use betterlite_core::api::request_body::{ParsedBody, RequestBodyInput};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::error::ErrorClass;
@@ -20,15 +22,21 @@ use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use rstest::rstest;
 use rust_decimal::Decimal;
+use secrecy::SecretString;
 use tokio_util::task::TaskTracker;
 
 use super::shadow_spend;
+use crate::auth::auth_admission::install::{AdmissionFacts, install_rule};
+use crate::auth::auth_identity::{
+    AuthBackend, StageFailure, StageInput, dispatch, prefetch_stage, stage_input,
+};
 use crate::auth::auth_key_validation::adapters::Ports;
 use crate::auth::auth_key_validation::dependencies;
 use crate::budget_services::production::{ProductionBudget, build};
 use crate::budget_services::tests::support::{disabled_services, seed_spend};
-use crate::routes::tests::state_for;
+use crate::routes::tests::{empty_config, state_for};
 use crate::server::shared_state::shared;
 use crate::state::auth_key_validation::Slot as ValidationSlot;
 use crate::state::auth_model_budgets::Slot as ModelBudgetSlot;
@@ -41,7 +49,7 @@ const TEAM: &str = "budget-team";
 const END_USER: &str = "budget-end-user";
 const MODEL: &str = "gpt-4o";
 const CAP: &str = r#"{"gpt-4o": {"max_budget": 2, "budget_duration": "1d"}}"#;
-const SHADOW_KEY: &str = "spend:shadow_eval_job:job-1";
+const SHADOW_KEY: &str = "spend:shadow_eval:job-1";
 const CHARGED: &str = r#"{"id": "charge", "trace_id": "trace", "session_id": "session", "call_type": "completion",
     "response_cost": 3, "status": "success",
     "status_fields": {"llm_api_status": "success", "guardrail_status": "not_run"},
@@ -60,24 +68,19 @@ fn runtime_shared() -> Shared {
     shared(BundledCatalog::default().get(), client, BTreeMap::new()).unwrap()
 }
 
-fn empty_config() -> Config {
-    ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load("")
-    .unwrap()
-}
-
-fn caps() -> BTreeMap<String, JsonData> {
-    serde_json::from_str(CAP).unwrap()
-}
-
 fn capped_token() -> UserAPIKeyAuth {
     let fields = BTreeMap::from([
         ("token".to_owned(), JsonData::String(KEY_HASH.to_owned())),
         ("user_id".to_owned(), JsonData::String(USER.to_owned())),
         ("team_id".to_owned(), JsonData::String(TEAM.to_owned())),
-        ("model_max_budget".to_owned(), JsonData::Object(caps())),
+        (
+            "model_max_budget".to_owned(),
+            serde_json::from_str(CAP).unwrap(),
+        ),
+        (
+            "budget_fallbacks".to_owned(),
+            serde_json::from_str(r#"{"primary":["gpt-4o"]}"#).unwrap(),
+        ),
     ]);
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
 }
@@ -130,6 +133,7 @@ async fn budget_auth_slots_see_the_callback_charge() {
     let slot = ModelBudgetSlot::new(&config, &resources);
     let validation = ValidationSlot::new(&config, &resources);
     let token = capped_token();
+    let caps = serde_json::from_str(CAP).unwrap();
     let key_port = slot.key_limiter.as_deref().unwrap();
     let user_port = slot.user_limiter.as_deref().unwrap();
     let team_port = slot.team_limiter.as_deref().unwrap();
@@ -167,7 +171,7 @@ async fn budget_auth_slots_see_the_callback_charge() {
     assert_eq!(key.max_budget, Decimal::from(2_i32));
     let user = refusal(
         user_port
-            .is_user_within_model_budget(USER, &caps(), MODEL)
+            .is_user_within_model_budget(USER, &caps, MODEL)
             .await
             .unwrap_err(),
     );
@@ -175,7 +179,7 @@ async fn budget_auth_slots_see_the_callback_charge() {
     assert_eq!(user.current_cost, Decimal::from(3_i32));
     let team = refusal(
         team_port
-            .is_team_within_model_budget(TEAM, &caps(), None, MODEL)
+            .is_team_within_model_budget(TEAM, &caps, None, MODEL)
             .await
             .unwrap_err(),
     );
@@ -187,7 +191,7 @@ async fn budget_auth_slots_see_the_callback_charge() {
     let end_user = refusal(
         deps.end_user_model_budget
             .unwrap()
-            .is_end_user_within_model_budget(END_USER, &caps(), MODEL)
+            .is_end_user_within_model_budget(END_USER, &caps, MODEL)
             .await
             .unwrap_err(),
     );
@@ -240,21 +244,97 @@ async fn budget_auth_slot_fallback_port_is_the_shared_limiter() {
     let resources = runtime_shared();
     let slot = ModelBudgetSlot::new(&empty_config(), &resources);
     let token = capped_token();
-    let fallback = slot
-        .key_limiter
-        .as_deref()
-        .unwrap()
-        .fallback_model_within_budget(&token, MODEL)
+    let limiter = slot.key_limiter.as_ref().unwrap();
+    assert!(Arc::ptr_eq(limiter, &resources.budget.key_limiter()));
+    let fallback = limiter
+        .fallback_model_within_budget(&token, "primary")
         .await
         .unwrap();
-    let direct = resources
+    assert_eq!(fallback.as_deref(), Some(MODEL));
+    resources
         .budget
-        .key_limiter()
-        .fallback_model_within_budget(&token, MODEL)
+        .callback()
+        .async_log_success_event(charge(&["user_api_key_model_max_budget"], 2_i32))
         .await
         .unwrap();
-    assert_eq!(fallback, None);
-    assert_eq!(fallback, direct);
+    let exhausted = limiter
+        .fallback_model_within_budget(&token, "primary")
+        .await
+        .unwrap();
+    assert_eq!(exhausted, None);
+}
+
+#[rstest]
+#[case::single(br#"{"model":"gpt-4o"}"#)]
+#[case::second(br#"{"model":["other","gpt-4o"]}"#)]
+#[tokio::test]
+async fn budget_stage_enforces_the_key_resolved_for_model_access(#[case] data: &'static [u8]) {
+    let state = state_for(&empty_config());
+    let master = SecretString::from("secret-master-key");
+    let context = dispatch(
+        AuthBackend::MasterKey,
+        &StageInput::MasterKey(Some(master.clone())),
+        &master,
+    )
+    .unwrap();
+    let bytes = Bytes::from_static(data);
+    let mut request = Request::post("/v1/chat/completions")
+        .body(Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(Arc::clone(&state));
+    let input = RequestBodyInput {
+        cached_body: Some(ParsedBody::from_client_body(
+            serde_json::from_slice(data).unwrap(),
+        )),
+        method: "POST".to_owned(),
+        route_path: "/v1/chat/completions".to_owned(),
+        body: data.to_vec(),
+        headers: BTreeMap::new(),
+        query_params: BTreeMap::new(),
+        client_requested_model: None,
+        form_fields: None,
+    };
+    request.extensions_mut().insert(input);
+    let token = capped_token();
+    install_rule(
+        &mut request,
+        AdmissionFacts {
+            token: &token,
+            context: &context,
+            bytes: &bytes,
+            master: Some(&master),
+            force_virtual_key_checks: false,
+            stage_loop: true,
+            api_key: SecretString::from("sk-capped"),
+            cli_model: None,
+        },
+    )
+    .await
+    .unwrap();
+    let stage = || {
+        stage_input(
+            AuthBackend::AuthModelBudgets,
+            &request,
+            Some(&context),
+            &state.auth_request_models.resolver,
+            Some(&bytes),
+        )
+        .unwrap()
+    };
+    prefetch_stage(stage()).await.unwrap();
+    state
+        .shared
+        .budget
+        .callback()
+        .async_log_success_event(charge(&["user_api_key_model_max_budget"], 2_i32))
+        .await
+        .unwrap();
+    let Err(StageFailure::ModelBudgets(exception)) = prefetch_stage(stage()).await else {
+        panic!("the resolved key has reached its cap");
+    };
+    assert_eq!(exception.code, "422");
+    assert_eq!(exception.error_type, "budget_exceeded");
+    assert!(exception.param.is_none());
 }
 
 #[tokio::test]
@@ -295,7 +375,7 @@ async fn budget_shadow_pair_reads_the_shared_counter_cache() {
         .unwrap();
     assert_eq!(seeded, Decimal::new(15_i64, 1_u32));
     let missing = (pair.read_spend)(
-        "spend:shadow_eval_job:other".to_owned(),
+        "spend:shadow_eval:other".to_owned(),
         Decimal::from(7_i32),
         Decimal::MAX,
     )
