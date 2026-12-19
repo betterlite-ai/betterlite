@@ -136,7 +136,10 @@ async fn pipeline_slot_without_a_pipeline_reaches_nothing() {
         pipeline: Arc::default(),
     };
     slot.emit(released_event());
-    assert!(slot.pipeline.get().is_none());
+    // the slot keeps nothing, so a pipeline set afterwards never sees the earlier event
+    let Ok(()) = slot.pipeline.set(Arc::clone(&pipeline)) else {
+        panic!("the slot starts empty");
+    };
     let report = pipeline.stop().await;
     assert_eq!(report.accepted, 0);
     assert!(sink.0.lock().unwrap().is_empty());

@@ -93,11 +93,7 @@ impl Booting<'_, '_> {
             agents,
             redis,
             ending,
-            model_sync:
-                ModelSyncParts {
-                    reload,
-                    config_params,
-                },
+            model_sync,
             config_sync,
             chat,
         } = finalizing;
@@ -106,8 +102,14 @@ impl Booting<'_, '_> {
         let opened = self.opened.take();
         let (database, stop) = stop_parts(first, opened, ending, prometheus_directory, environment);
         let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
-        let spend_leases = Arc::clone(&redis.leases);
         let booted = Booted {
+            model_sync: ModelSync {
+                reload_sources: model_sync.reload.sources,
+                cost_map: model_sync.reload.cost_map,
+                beta_headers: model_sync.reload.beta_headers,
+                config_params: model_sync.config_params,
+                spend_leases: Arc::clone(&redis.leases),
+            },
             loaded,
             redis,
             database,
@@ -115,13 +117,6 @@ impl Booting<'_, '_> {
             reloads: Arc::new(reloads),
             agents,
             config_sync,
-            model_sync: ModelSync {
-                reload_sources: reload.sources,
-                cost_map: reload.cost_map,
-                beta_headers: reload.beta_headers,
-                config_params,
-                spend_leases,
-            },
         };
         Ok(Startup {
             started: started(first, shared, booted),
