@@ -203,9 +203,7 @@ struct SilentMailer;
 
 #[async_trait]
 impl KeyCreatedMailer for SilentMailer {
-    async fn send(&self, _event: WebhookEvent) {
-        drop(_event);
-    }
+    async fn send(&self, _event: WebhookEvent) {}
 }
 
 #[derive(Default)]
