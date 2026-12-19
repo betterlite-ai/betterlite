@@ -71,7 +71,7 @@ impl Helper for Op {
                 let key = runtime
                     .block_on(router.get_credentials(provider, region.as_deref()))
                     .map_err(|error| failure("RuntimeError", error))?;
-                json!(key.map(|key| key.expose_secret().to_owned()))
+                json!(key.map(|secret| secret.expose_secret().to_owned()))
             }
             Call::VertexDeployments { model } => {
                 json!(router.vertex_deployment_credentials(model.as_deref()))
