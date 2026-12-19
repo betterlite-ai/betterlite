@@ -33,8 +33,8 @@ struct Reason {
 impl MetricsAuthenticator for VirtualKey {
     async fn authenticate(&self, mut request: Request) -> Result<Request, MetricsAuthError> {
         request.extensions_mut().insert(Arc::clone(&self.0));
-        // PrometheusAuthMiddleware passes "" for a missing Azure key. Even empty,
-        // that argument wins over the remaining provider headers in get_api_key.
+
+        // LiteLLM defaults a missing Azure key to "" so later provider headers cannot win.
         let supplied = request.headers().contains_key(AZURE_API_KEY);
         request
             .headers_mut()
