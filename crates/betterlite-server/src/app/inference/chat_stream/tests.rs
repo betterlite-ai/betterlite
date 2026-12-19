@@ -10,9 +10,17 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode, Uri};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_http::error::HttpError;
+use betterlite_logging::logging_state::correlation::{
+    CorrelationContext, CorrelationSettings, CorrelationSetup,
+};
+use betterlite_logging::logging_state::parked_stream::{ParkedArgs, StreamCompletion};
+use betterlite_logging::logging_state::{LoggingInit, LoggingState};
+use betterlite_logging::passthrough_stream_lifecycle::ports::StreamWork;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_redact::secret::Redactor;
 use betterlite_server_management::python_hooks::PythonHooks;
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -29,7 +37,9 @@ use super::end_of_stream::StreamEnd;
 use super::items::{UpstreamItems, upstream_items};
 use super::logging::ChatRequestLogging;
 use super::snapshot::ChunkLog;
-use super::{StreamCaller, chunk_log, guardrail_headers, hidden_params, stream_caller};
+use super::{
+    ProxySlotRelease, StreamCaller, chunk_log, guardrail_headers, hidden_params, stream_caller,
+};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::stream_generator::stream_generator;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
@@ -83,18 +93,72 @@ pub(super) fn caller() -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap()
 }
 
+// a streamed acompletion's logging object, as the chat route's B012 state would hold it
+pub(super) fn logging_state() -> LoggingState {
+    let init: LoggingInit = serde_json::from_str(
+        r#"{"model":"gpt-4o-mini","call_type":"acompletion","start_time":"2026-02-01T00:00:00+00:00","litellm_call_id":"call-end","function_id":"function-end","stream":true}"#,
+    )
+    .unwrap();
+    let mut context = CorrelationContext::default();
+    let setup = CorrelationSetup {
+        context: &mut context,
+        settings: CorrelationSettings::default(),
+    };
+    let redactor = Redactor::new(16).unwrap();
+    let next_trace = || "trace-end".to_owned();
+    LoggingState::new(init, setup, &redactor, next_trace, || Duration::ZERO).unwrap()
+}
+
+// the parked completion post-call guardrails arm, counting its runs
+#[derive(Default)]
+pub(super) struct Counted(pub(super) Arc<AtomicUsize>);
+
+impl StreamCompletion for Counted {
+    fn complete(&self, _args: ParkedArgs) -> StreamWork {
+        let runs = Arc::clone(&self.0);
+        Box::pin(async move {
+            runs.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+}
+
+const USAGE: &str = concat!(
+    r#"data: {"id":"c3","object":"chat.completion.chunk","created":7,"model":"gpt-4o-mini","#,
+    r#""choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#,
+    "\n\n"
+);
+
 // reads the request head and its content-length body, then answers with a stream that goes quiet between chunks
-async fn quiet_upstream(listener: TcpListener) {
+async fn quiet_upstream(listener: TcpListener, pause: Duration) {
     let (mut socket, _) = listener.accept().await.unwrap();
     read_request(&mut socket).await;
     let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
     socket.write_all(head.as_bytes()).await.unwrap();
     socket.write_all(FIRST.as_bytes()).await.unwrap();
     socket.flush().await.unwrap();
-    sleep(Duration::from_millis(1500)).await;
-    socket.write_all(LAST.as_bytes()).await.unwrap();
-    socket.write_all(DONE.as_bytes()).await.unwrap();
+    sleep(pause).await;
+    for frame in [LAST, USAGE, DONE] {
+        socket.write_all(frame.as_bytes()).await.unwrap();
+    }
     socket.shutdown().await.unwrap();
+}
+
+// the booted gateway's answer to one streamed chat request, read while the upstream is still sending
+async fn streamed(extra: &str, body: &'static str, pause: Duration) -> (StatusCode, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (app, _state) = booted(&config(&address, extra)).await;
+    let request = Request::post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    let ((), (status, bytes)) = tokio::join!(quiet_upstream(listener, pause), async {
+        let response = app.oneshot(request).await.unwrap();
+        let status = response.status();
+        let read = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, read)
+    });
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
 async fn read_request(socket: &mut TcpStream) {
@@ -113,26 +177,10 @@ async fn read_request(socket: &mut TcpStream) {
 
 #[tokio::test]
 async fn quiet_upstream_gets_ping() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap().to_string();
     // the router's deployment view only exists after the lifespan, so the global interval drives the ping here
     let extra = "litellm_settings:\n  sse_keepalive_ping_interval_seconds: 1\n";
-    let (app, _state) = booted(&config(&address, extra)).await;
-    let request = Request::post("/v1/chat/completions")
-        .header("content-type", "application/json")
-        .body(Body::from(
-            r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
-        ))
-        .unwrap();
-    let ((), (status, body)) = tokio::join!(quiet_upstream(listener), async {
-        let response = app.oneshot(request).await.unwrap();
-        let status = response.status();
-        (
-            status,
-            to_bytes(response.into_body(), usize::MAX).await.unwrap(),
-        )
-    });
-    let text = String::from_utf8(body.to_vec()).unwrap();
+    let body = r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
+    let (status, text) = streamed(extra, body, Duration::from_millis(1500)).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let first = text.find(r#""content":"hel""#).expect("the first chunk");
     let ping = text.find(": ping\n\n").expect("a keepalive ping");
@@ -140,6 +188,23 @@ async fn quiet_upstream_gets_ping() {
     assert!(first < ping && ping < last, "{text}");
     assert_eq!(text.matches(": ping").count(), 1, "{text}");
     assert!(text.ends_with(DONE), "{text}");
+}
+
+#[rstest]
+#[case::asked(
+    r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#,
+    true
+)]
+#[case::declined(
+    r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":false}}"#,
+    false
+)]
+#[tokio::test]
+async fn usage_chunk_follows_client_ask(#[case] body: &'static str, #[case] kept: bool) {
+    let (status, text) = streamed("", body, Duration::ZERO).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(text.contains(r#""total_tokens":5"#), kept, "{text}");
+    assert_eq!(text.matches(DONE).count(), 1, "{text}");
 }
 
 pub(super) struct CountedRelease(pub(super) Arc<AtomicUsize>);
@@ -174,15 +239,21 @@ impl StreamCleanup<UserAPIKeyAuth> for SeenCleanup {
     }
 }
 
+fn sse(frames: &[&str]) -> Vec<Result<Vec<u8>, HttpError>> {
+    frames
+        .iter()
+        .map(|frame| Ok(frame.as_bytes().to_vec()))
+        .collect()
+}
+
 fn items_over(
     state: &ServerState,
-    upstream: Vec<String>,
+    upstream: Vec<Result<Vec<u8>, HttpError>>,
     log: &ChunkLog,
     tracker: &TaskTracker,
 ) -> ItemStream {
-    let bytes = upstream.into_iter().map(|text| Ok(text.into_bytes()));
     upstream_items(UpstreamItems {
-        upstream: stream::iter(bytes).chain(stream::pending()).boxed(),
+        upstream: stream::iter(upstream).chain(stream::pending()).boxed(),
         model: "chat".to_owned(),
         include_usage: false,
         origin: Origin::Bedrock,
@@ -219,7 +290,7 @@ async fn dropped_body_cleans_up_once() {
         seen: Arc::clone(&seen),
     };
     let log = ChunkLog::default();
-    let items = items_over(&state, vec![FIRST.to_owned()], &log, &tracker);
+    let items = items_over(&state, sse(&[FIRST]), &log, &tracker);
     let generator = stream_generator(&state, Arc::new(cleanup), None).await;
     let mut body = generator.generate(GeneratorInput {
         response: StreamSource {
@@ -249,15 +320,17 @@ async fn chunk_log_keeps_chunk_order() {
     let data: JsonObject =
         serde_json::from_str(r#"{"messages":[{"role":"user","content":"hi"}]}"#).unwrap();
     let log = chunk_log(&data, deployment);
-    let after_done = [FIRST, LAST, DONE, FIRST].map(str::to_owned).to_vec();
+    let after_done = sse(&[FIRST, LAST, DONE, FIRST]);
     let items: Vec<_> = items_over(&state, after_done, &log, &tracker)
         .collect()
         .await;
     let bodies: Vec<JsonObject> = items
         .into_iter()
-        .map(|item| match item {
-            Ok(StreamItem::Chunk(chunk)) => chunk.body,
-            other => panic!("not a chunk: {other:?}"),
+        .map(|item| {
+            let Ok(StreamItem::Chunk(chunk)) = item else {
+                panic!("not a chunk: {item:?}");
+            };
+            chunk.body
         })
         .collect();
     let ids: Vec<_> = bodies.iter().map(|body| body.get("id").cloned()).collect();
@@ -321,11 +394,8 @@ fn failure(
 async fn provider_error_ends_items(#[case] event: &str, #[case] expected: StreamFailure) {
     let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
     let log = ChunkLog::default();
-    let upstream = vec![
-        FIRST.to_owned(),
-        format!("data: {event}\n\n"),
-        LAST.to_owned(),
-    ];
+    let framed = format!("data: {event}\n\n");
+    let upstream = sse(&[FIRST, &framed, LAST]);
     let items: Vec<_> = items_over(&state, upstream, &log, &TaskTracker::new())
         .collect()
         .await;
@@ -335,7 +405,37 @@ async fn provider_error_ends_items(#[case] event: &str, #[case] expected: Stream
 }
 
 #[tokio::test]
-async fn hidden_params_name_provider_headers() {
+async fn transport_error_ends_items() {
+    let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
+    let log = ChunkLog::default();
+    let mut upstream = sse(&[FIRST]);
+    upstream.push(Err(HttpError::Timeout));
+    upstream.extend(sse(&[LAST]));
+    let items: Vec<_> = items_over(&state, upstream, &log, &TaskTracker::new())
+        .collect()
+        .await;
+    let expected = failure(
+        FailureType::Null,
+        FailureParam::Null,
+        STREAM_FAILURE_MESSAGE,
+        500,
+    );
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert_eq!(items.last(), Some(&Err(expected)));
+}
+
+#[tokio::test]
+async fn slot_release_without_slot() {
+    let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
+    let release = ProxySlotRelease {
+        logging: Arc::clone(&state.shared.proxy_logging),
+        call_id: "call-without-slot".to_owned(),
+    };
+    release.release_on_disconnect(&caller()).await.unwrap();
+}
+
+#[tokio::test]
+async fn hidden_params_prefix_headers() {
     let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
     let deployment = state.executor.deployments.first().unwrap();
     let mut headers = HeaderMap::new();
@@ -396,7 +496,7 @@ async fn stream_caller_drops_flag(#[case] extra: &str, #[case] kept: bool) {
 }
 
 #[test]
-fn bare_route_has_no_stream_caller() {
+fn bare_route_has_no_caller() {
     let mut request = ChatRequest::parse(FLAGGED).unwrap();
     let captured = stream_caller(&intake_caller(None), None, FLAGGED, None, &mut request);
     assert!(captured.is_none());
@@ -407,7 +507,7 @@ fn bare_route_has_no_stream_caller() {
 #[case::listed(r#"{"metadata":{"applied_guardrails":["g1","g2"]}}"#, Some("g1,g2"))]
 #[case::none_applied(r#"{"metadata":{}}"#, None)]
 #[tokio::test]
-async fn guardrail_headers_follow_metadata(#[case] data: &str, #[case] expected: Option<&str>) {
+async fn guardrail_headers_from_data(#[case] data: &str, #[case] expected: Option<&str>) {
     let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
     let (parts, ()) = Request::new(()).into_parts();
     let caller = StreamCaller {
