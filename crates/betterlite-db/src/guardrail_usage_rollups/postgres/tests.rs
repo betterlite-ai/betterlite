@@ -199,28 +199,17 @@ async fn postgres_rollups_skip_a_duplicate_index_row() {
 #[tokio::test]
 async fn postgres_rollups_add_to_the_daily_counts() {
     let database = Database::open().await;
+    let sink = &database.sink;
     let key = metrics_key();
-    database
-        .sink
-        .upsert_metrics(&key, counts(2, 1, 1, 0))
-        .await
-        .unwrap();
     let unit = unit_key();
-    database
-        .sink
-        .upsert_units(&unit, &increment(2, Decimal::new(5, 1), 1))
+    sink.upsert_metrics(&key, counts(2, 1, 1, 0)).await.unwrap();
+    sink.upsert_units(&unit, &increment(2, Decimal::new(5, 1), 1))
         .await
         .unwrap();
     database.execute(STALE_METRICS_SQL).await;
     database.execute(STALE_UNITS_SQL).await;
-    database
-        .sink
-        .upsert_metrics(&key, counts(3, 1, 0, 2))
-        .await
-        .unwrap();
-    database
-        .sink
-        .upsert_units(&unit, &increment(3, Decimal::new(25, 2), 4))
+    sink.upsert_metrics(&key, counts(3, 1, 0, 2)).await.unwrap();
+    sink.upsert_units(&unit, &increment(3, Decimal::new(25, 2), 4))
         .await
         .unwrap();
     assert_eq!(
