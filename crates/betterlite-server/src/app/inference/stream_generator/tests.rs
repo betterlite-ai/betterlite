@@ -292,6 +292,20 @@ async fn stream_generator_responses_error_state_formats_the_failure(
 }
 
 #[tokio::test]
+async fn stream_generator_responses_error_state_keeps_the_streamed_response_id() {
+    let state = server_state("model_list: []\n");
+    let generator = built(&state).await;
+    let created = r#"{"type":"response.created","response":{"id":"resp_1","model":"m"}}"#;
+    let items = vec![
+        Ok(chunk(ChunkKind::Plain, created, "{}")),
+        Err(failure("down", None)),
+    ];
+    let written = frames(&generator, items, request("{}"), true).await;
+    assert!(written[0].contains("response.created"), "{}", written[0]);
+    assert!(written[1].contains(r#""id":"resp_1""#), "{}", written[1]);
+}
+
+#[tokio::test]
 async fn stream_generator_has_no_keepalive_router_without_one_installed() {
     let state = server_state(ROUTER_CONFIG);
     assert!(built(&state).await.router.is_none());
