@@ -9,7 +9,6 @@ use betterlite_provider::pricing::grounding::ProviderFormulas;
 use super::response;
 use super::{Call, CostService};
 
-pub(crate) mod pricing;
 mod tests;
 
 pub struct ServiceCost<'call> {

@@ -38,8 +38,6 @@ use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
-use self::calculation::pricing::NativePricing;
-
 pub mod calculation;
 pub mod response;
 mod tests;
@@ -67,7 +65,7 @@ impl Policies<ProviderFormulas> {
     #[must_use]
     pub fn native() -> Self {
         Self {
-            price: Box::new(NativePricing),
+            price: Box::new(ProviderPricing),
             special: Box::new(ProviderPricing),
             formulas: ProviderFormulas,
         }

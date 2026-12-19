@@ -30,9 +30,9 @@ use serde::Deserialize as _;
 use serde::de::value::{Error as ParseError, StrDeserializer};
 
 use super::ServiceCost;
-use super::pricing::NativePricing;
 use crate::cost_estimate_route::testing::service_from;
 use crate::cost_service::CostService;
+use betterlite_provider::pricing::ProviderPricing;
 
 const TOKEN_COUNT: usize = 7;
 
@@ -356,7 +356,7 @@ async fn service_cost_unmapped_model_returns_port_failure() {
 
 #[test]
 fn service_cost_native_policy_delegates_vertex_routes() {
-    let pricing = NativePricing;
+    let pricing = ProviderPricing;
     assert_eq!(
         pricing
             .vertex_route("gemini-2.0-flash", CallType::Completion)
@@ -379,7 +379,7 @@ fn service_cost_native_policy_delegates_vertex_routes() {
 
 #[test]
 fn service_cost_native_policy_delegates_token_and_character_cost() {
-    let pricing = NativePricing;
+    let pricing = ProviderPricing;
     let usage = CostUsage {
         prompt_tokens: 1000,
         completion_tokens: 500,
@@ -433,7 +433,7 @@ fn rerank_price(
         billed_units,
         model_info,
     };
-    NativePricing
+    ProviderPricing
         .rerank_cost(&request)
         .expect("the rerank cost prices")
 }
@@ -545,7 +545,7 @@ fn service_cost_native_policy_treats_false_and_unreadable_rerank_rates_as_unpric
         billed_units: Some(&units),
         model_info: Some(&unreadable),
     };
-    let error = NativePricing
+    let error = ProviderPricing
         .rerank_cost(&request)
         .expect_err("an unreadable rate fails the price");
     assert!(matches!(error, PolicyError::InvalidPrice(_)));
@@ -563,7 +563,7 @@ fn assert_overflowing_rerank(provider: &str, shape: &str) {
         billed_units: Some(&units),
         model_info: Some(&record),
     };
-    let error = NativePricing
+    let error = ProviderPricing
         .rerank_cost(&request)
         .expect_err("an overflowing rerank price fails");
     assert!(matches!(error, PolicyError::Overflow));
