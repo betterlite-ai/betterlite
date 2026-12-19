@@ -703,6 +703,15 @@ impl FixtureRequest {
     }
 
     #[must_use]
+    pub(super) fn request_timeout(mut self, seconds: f64) -> Self {
+        self.request_timeout = Some(RequestTimeout {
+            seconds,
+            explicitly_set: true,
+        });
+        self
+    }
+
+    #[must_use]
     pub(super) fn request(&self) -> InteractionCreateRequest<'_> {
         InteractionCreateRequest {
             model: self.model.as_deref(),
