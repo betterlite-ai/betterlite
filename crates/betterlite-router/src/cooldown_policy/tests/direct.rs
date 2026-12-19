@@ -83,8 +83,8 @@ async fn direct_shared_counters_show_the_callback_failure() {
         .unwrap();
     assert!(!cooled);
     assert_eq!(reader.failures_for_minute("a"), 1);
-    assert_eq!(harness.service.counters.failures_for_minute("a"), 1);
-    assert!(Arc::ptr_eq(&reader, &harness.service.counters));
+    assert_eq!(harness.service.counters().failures_for_minute("a"), 1);
+    assert!(Arc::ptr_eq(&reader, harness.service.counters()));
 }
 
 #[tokio::test]
