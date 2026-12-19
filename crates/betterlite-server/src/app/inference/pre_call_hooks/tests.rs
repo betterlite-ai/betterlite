@@ -30,6 +30,7 @@ use super::merge::{ModelGuardrailMerge, RouterDeployments};
 use super::pre_call_hook_ports;
 use super::retrieval::RetrievalAttach;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::pipeline_slots::model_guardrails::DeploymentGuardrails as _;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::ports::{
     GuardrailMerge as _, PreCallHooks as _, RetrievalPipelines as _, TagBudgets,
@@ -44,7 +45,7 @@ const GUARDED: &str = r#"{"model_name":"g","litellm_params":{"model":"openai/up"
 const PLAIN: &str = r#"{"model_name":"plain","litellm_params":{"model":"openai/plain"},"model_info":{"id":"dep-2"}}"#;
 
 #[tokio::test]
-async fn the_ports_over_a_fresh_server_pass_the_request_through() {
+async fn fresh_server_ports_pass_data() {
     let state = server_state();
     let ports = pre_call_hook_ports::<TestKey>(&state);
     let caller = key(r#"{"api_key":"key-1"}"#);
@@ -90,7 +91,7 @@ async fn the_ports_over_a_fresh_server_pass_the_request_through() {
 }
 
 #[tokio::test]
-async fn a_pre_call_guardrail_blocks_and_the_skip_flag_bypasses_it() {
+async fn guardrail_blocks_skip_bypasses() {
     let harness = testing::proxy_logging().expect("the test logging builds");
     let _hook = install_pre_call(&harness.logging);
     register(&harness.logging, Arc::new(BlockingGuardrail));
@@ -122,7 +123,7 @@ async fn a_pre_call_guardrail_blocks_and_the_skip_flag_bypasses_it() {
 #[case::completion(RouteType::Completion)]
 #[case::aget_responses(RouteType::GetResponses)]
 #[tokio::test]
-async fn a_local_rate_limit_comes_back_rate_limited(#[case] route_type: RouteType) {
+async fn local_rate_limit_is_limited(#[case] route_type: RouteType) {
     let harness = testing::proxy_logging_with_limiter().expect("the limiter harness builds");
     let (proxy_hook, endpoint_hook) = {
         let installed = harness
@@ -160,7 +161,7 @@ async fn a_local_rate_limit_comes_back_rate_limited(#[case] route_type: RouteTyp
 }
 
 #[test]
-fn route_types_name_their_hook_call_type() {
+fn route_type_call_types() {
     assert_eq!(
         hook_call_type(RouteType::Completion),
         HookCallType::Known(CallType::Acompletion)
@@ -191,7 +192,7 @@ fn exception(code: i64, headers: &[(&str, &str)]) -> ProxyException {
 }
 
 #[test]
-fn a_429_proxy_exception_becomes_a_rate_limit_error_with_its_headers() {
+fn proxy_429_is_rate_limited() {
     let limited = hook_failure(ProxyHookError::Proxy(Box::new(exception(
         429_i64,
         &[("retry-after", "7")],
@@ -209,7 +210,7 @@ fn a_429_proxy_exception_becomes_a_rate_limit_error_with_its_headers() {
 }
 
 #[test]
-fn a_429_with_a_header_http_cannot_carry_stays_a_proxy_exception() {
+fn bad_429_header_stays_proxy() {
     let raised = exception(429_i64, &[("bad header", "7")]);
     let kept = hook_failure(ProxyHookError::Proxy(Box::new(raised.clone())));
     assert_eq!(kept, PreCallFailure::Proxy(Box::new(raised)));
@@ -255,7 +256,7 @@ fn hook_errors_keep_their_status() {
     ProxyHookError::RejectedRequest { message: String::from("not today"), model: String::from("g") },
     "not today"
 )]
-fn a_plain_raise_from_a_hook_is_a_500(#[case] raised: ProxyHookError, #[case] message: &str) {
+fn plain_raise_is_500(#[case] raised: ProxyHookError, #[case] message: &str) {
     let PreCallFailure::Proxy(failure) = hook_failure(raised) else {
         panic!("a plain raise is a proxy exception");
     };
@@ -272,7 +273,7 @@ fn guarded_merge() -> ModelGuardrailMerge {
 }
 
 #[tokio::test]
-async fn the_model_level_guardrail_joins_the_data_with_and_without_an_alias() {
+async fn model_guardrail_joins_data() {
     let merge = guarded_merge();
     let requested = data(r#"{"model":"g","metadata":{"guardrails":["request-guard"]}}"#);
     assert_eq!(
@@ -290,7 +291,7 @@ async fn the_model_level_guardrail_joins_the_data_with_and_without_an_alias() {
 }
 
 #[tokio::test]
-async fn the_merge_never_trusts_the_clients_model_info_id() {
+async fn merge_ignores_client_model_id() {
     let spoofed = r#"{"model":"plain","metadata":{"model_info":{"id":"dep-1"}}}"#;
     assert_eq!(
         guarded_merge().merge(data(spoofed), None).await,
@@ -299,7 +300,7 @@ async fn the_merge_never_trusts_the_clients_model_info_id() {
 }
 
 #[tokio::test]
-async fn a_merge_without_a_router_or_over_bad_metadata_keeps_the_data() {
+async fn merge_keeps_data_unmerged() {
     let empty = ModelGuardrailMerge {
         router: Arc::new(RouterHandle::default()),
     };
@@ -312,7 +313,7 @@ async fn a_merge_without_a_router_or_over_bad_metadata_keeps_the_data() {
 }
 
 #[test]
-fn the_router_answers_each_deployments_guardrails() {
+fn router_answers_guardrails() {
     let deployments = RouterDeployments {
         router: Arc::new(router(&[GUARDED, PLAIN])),
     };
@@ -358,7 +359,7 @@ fn over() -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_tag_over_its_budget_fails_with_budget_exceeded() {
+async fn tag_over_budget_is_exceeded() {
     let checks = tag_checks(
         true,
         SpendAnswer::Spent(Decimal::from(20_i64)),
@@ -405,7 +406,7 @@ async fn a_tag_over_its_budget_fails_with_budget_exceeded() {
 }
 
 #[tokio::test]
-async fn tag_budget_failures_other_than_a_denial_keep_their_status() {
+async fn tag_failures_keep_status() {
     let caller = key(r#"{"api_key":"key-1"}"#);
     let unverifiable = tag_checks(true, SpendAnswer::Unverifiable, SettledCatalog::default())
         .check_tags(&over(), &caller)
@@ -446,7 +447,7 @@ async fn tag_budget_failures_other_than_a_denial_keep_their_status() {
 }
 
 #[tokio::test]
-async fn a_zero_cost_model_skips_the_tag_budget() {
+async fn zero_cost_skips_tag_budget() {
     let catalog = SettledCatalog::default();
     catalog.verdicts.record("free", true);
     let checks = tag_checks(true, SpendAnswer::Unverifiable, catalog);
@@ -518,7 +519,7 @@ fn applied_policies(retrieved: &JsonMap) -> BTreeSet<String> {
 }
 
 #[tokio::test]
-async fn aget_responses_data_gets_the_retrieval_pipelines() {
+async fn retrieval_gets_pipelines() {
     let attach = retrieval_attach();
     let caller = key(r#"{"api_key":"key-1","key_alias":"key-a","team_alias":"team-a"}"#);
     let response_id = build_response_id(Some("openai"), Some("dep-1"), "resp_x");
@@ -548,7 +549,7 @@ async fn aget_responses_data_gets_the_retrieval_pipelines() {
 }
 
 #[tokio::test]
-async fn a_retrieval_no_attachment_matches_gets_only_an_empty_bucket() {
+async fn unmatched_retrieval_is_bare() {
     let attach = retrieval_attach();
     let caller = key(r#"{"api_key":"key-2"}"#);
     let response_id = build_response_id(Some("openai"), Some("dep-1"), "resp_x");

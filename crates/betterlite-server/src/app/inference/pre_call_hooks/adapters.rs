@@ -27,7 +27,7 @@ use crate::proxy_logging::state::{ProxyLogging, callbacks};
 
 // the v3 and legacy limiters raise ProxyRateLimitError, which reaches the hook's caller as a 429 proxy exception
 const RATE_LIMIT_CODE: &str = "429";
-const RAISED_STATUS: u16 = 500;
+pub(super) const RAISED_STATUS: u16 = 500;
 
 // proxy_logging_obj.pre_call_hook with LiteLLM's default endpoint type and the step's one flag
 pub(super) struct ProxyPreCallHooks {
@@ -101,9 +101,11 @@ pub(super) fn hook_failure(error: ProxyHookError) -> PreCallFailure {
         raised @ (ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
-        | ProxyHookError::Other(_)) => {
-            PreCallFailure::Proxy(Box::new(raised_exception(raised.to_string())))
-        }
+        | ProxyHookError::Other(_)) => PreCallFailure::Proxy(Box::new(proxy_exception(
+            raised.to_string(),
+            openai_error_type_for(RAISED_STATUS),
+            RAISED_STATUS,
+        ))),
     }
 }
 
@@ -130,13 +132,13 @@ fn rate_limited(exception: ProxyException) -> PreCallFailure {
     }
 }
 
-// a plain exception from a hook reaches the route's handler, which answers it as a 500
-pub(super) fn raised_exception(message: String) -> ProxyException {
+// a ProxyException with no param; a plain exception from a hook reaches the route's handler, which answers it as a 500
+pub(super) fn proxy_exception(message: String, error_type: &str, status: u16) -> ProxyException {
     ProxyException::new(ProxyExceptionInit {
         message,
-        error_type: openai_error_type_for(RAISED_STATUS).to_owned(),
+        error_type: error_type.to_owned(),
         param: None,
-        code: ExceptionCode::Status(i64::from(RAISED_STATUS)),
+        code: ExceptionCode::Status(i64::from(status)),
         headers: BTreeMap::new(),
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),

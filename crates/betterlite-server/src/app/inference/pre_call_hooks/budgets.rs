@@ -1,8 +1,6 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_auth::auth_key_budgets::key_budget::Denial;
 use betterlite_auth::auth_key_budgets::spend::SpendReader;
 use betterlite_auth::auth_pricing::catalog::PricingCatalog;
 use betterlite_auth::auth_pricing::routes::request_skips_budget_checks;
@@ -17,10 +15,10 @@ use betterlite_auth::current_spend::{BUDGET_UNVERIFIABLE_DETAIL, CurrentSpendErr
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::managed_resource_rows::tag::TagTable;
 use betterlite_error::proxy_error_types::ProxyErrorTypes;
-use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
-use super::adapters::raised_exception;
+use super::adapters::{RAISED_STATUS, proxy_exception};
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey;
 use crate::pre_call::ports::TagBudgets;
@@ -58,8 +56,10 @@ impl<K: PreCallKey> TagBudgets<K> for TagBudgetChecks {
 
     async fn check_tags(&self, tags: &[String], _key: &K) -> Result<(), PreCallFailure> {
         let Some(reads) = &self.reads else {
-            return Err(PreCallFailure::Proxy(Box::new(raised_exception(
+            return Err(PreCallFailure::Proxy(Box::new(proxy_exception(
                 String::from("the tag budget checks have no auth collaborators"),
+                openai_error_type_for(RAISED_STATUS),
+                RAISED_STATUS,
             ))));
         };
         let sources = TenantSources {
@@ -82,9 +82,11 @@ impl<K: PreCallKey> TagBudgets<K> for TagBudgetChecks {
 // only BudgetExceededError becomes the budget_exceeded ProxyException; the 503 and other raises go out as they are
 pub(super) fn budget_failure(error: &TenantBudgetError) -> PreCallFailure {
     match error {
-        TenantBudgetError::Denied(denial) => {
-            PreCallFailure::Proxy(Box::new(budget_exceeded(denial)))
-        }
+        TenantBudgetError::Denied(denial) => PreCallFailure::Proxy(Box::new(proxy_exception(
+            denial.message.clone(),
+            &ProxyErrorTypes::BudgetExceeded.to_string(),
+            denial.status_code,
+        ))),
         TenantBudgetError::Spend(CurrentSpendError::Unverifiable { .. }) => {
             let detail = JsonMap::from_iter([(
                 String::from("error"),
@@ -101,20 +103,10 @@ pub(super) fn budget_failure(error: &TenantBudgetError) -> PreCallFailure {
             | CurrentSpendError::Batch(_)
             | CurrentSpendError::Reseed(_),
         )
-        | TenantBudgetError::Tag(_) => {
-            PreCallFailure::Proxy(Box::new(raised_exception(error.to_string())))
-        }
+        | TenantBudgetError::Tag(_) => PreCallFailure::Proxy(Box::new(proxy_exception(
+            error.to_string(),
+            openai_error_type_for(RAISED_STATUS),
+            RAISED_STATUS,
+        ))),
     }
-}
-
-fn budget_exceeded(denial: &Denial) -> ProxyException {
-    ProxyException::new(ProxyExceptionInit {
-        message: denial.message.clone(),
-        error_type: ProxyErrorTypes::BudgetExceeded.to_string(),
-        param: None,
-        code: ExceptionCode::Status(i64::from(denial.status_code)),
-        headers: BTreeMap::new(),
-        openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
-    })
 }

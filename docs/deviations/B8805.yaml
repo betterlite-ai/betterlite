@@ -15,4 +15,10 @@ deviations:
   - what: The production retrieval port reads an empty policy registry, so a background response retrieval gets no post_call pipelines attached yet.
     why: Shared holds no live PolicyRegistry or AttachmentRegistry handles; the port takes them as Mutex handles so the wiring only has to pass the live ones in.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/response_retrieval.py#L111
+  - what: Any ProxyException with code 429 that a pre-call hook raises comes back as RateLimited, rebuilt from its message and headers, so the rate limit category and type the limiter set are not carried.
+    why: The limiters hand their ProxyRateLimitError to the hook walk as a 429 ProxyException, and that form keeps only the message and headers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2368
+  - what: A deployment's litellm_params.guardrails from config.yaml never reaches the router, so the model-level merge adds guardrails only for deployments whose router entry carries them, such as database rows.
+    why: LiteLlmParams declares no guardrails key, so RouterParts::from_config builds each entry without it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L8081
 kept_bugs: []
