@@ -1,0 +1,13 @@
+id: B10539
+milestone: R2 bug fixes
+title: The proxy boots without a database while budget reservation is on, as LiteLLM does
+status: todo
+depends_on: [B8610, B8481, B10311, B8633]
+file: tasks/B10539-boot-without-database.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

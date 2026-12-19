@@ -10,7 +10,9 @@ use crate::cooldown_state::cooldown::{ActiveCooldown, CooldownCache};
 use crate::cooldown_state::health::{DeploymentHealthCache, HealthSnapshot, HealthState};
 use crate::cooldown_state::record::CooldownRecord;
 use crate::cooldown_state::settings::Settings;
-use crate::cooldown_state::shared::{HealthReadFuture, SharedCooldowns, SharedHealth};
+use crate::cooldown_state::shared::{
+    CooldownWriteFuture, HealthReadFuture, SharedCooldowns, SharedHealth,
+};
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::routing_read_batch::store::{BatchRead, BatchReadFuture, ReadWarning};
 use crate::routing_read_batch::{RequestReads, RoutingReadBatch};
@@ -121,19 +123,26 @@ impl SharedCooldowns for MemoryCooldowns {
         })
     }
 
-    fn write(&self, key: &RouteKey, record: &CooldownRecord, ttl_seconds: f64) {
-        self.writes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(Written {
-                key: key.clone(),
-                record: record.clone(),
-                ttl_seconds,
-            });
-        self.records
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), record.clone());
+    fn write<'store>(
+        &'store self,
+        key: &'store RouteKey,
+        record: &'store CooldownRecord,
+        ttl_seconds: f64,
+    ) -> CooldownWriteFuture<'store> {
+        Box::pin(async move {
+            self.writes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(Written {
+                    key: key.clone(),
+                    record: record.clone(),
+                    ttl_seconds,
+                });
+            self.records
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key.clone(), record.clone());
+        })
     }
 }
 

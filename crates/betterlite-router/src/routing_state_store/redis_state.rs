@@ -1,5 +1,6 @@
 pub(crate) mod cas;
 pub(crate) mod codec;
+pub(crate) mod json;
 pub(crate) mod typed;
 
 use std::collections::BTreeMap;

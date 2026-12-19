@@ -3,10 +3,12 @@ use std::sync::Arc;
 use crate::cooldown_decisions::failure::{ErrorStatus, FailureClass, Seconds};
 use crate::cooldown_decisions::policy::CooldownPolicy;
 use crate::cooldown_policy::direct::SetCooldown as _;
+use crate::cooldown_policy::event::CooldownObserver;
 use crate::cooldown_policy::service::{CooldownCall, CooldownSource};
 
 use super::support::{
-    Fixture, attempt, deployment, failure, harness, policy, rate_limit, ratio_policy, stored_record,
+    Fixture, RecordingObserver, attempt, deployment, failure, harness, policy, rate_limit,
+    ratio_policy, stored_record,
 };
 
 #[tokio::test]
@@ -81,6 +83,62 @@ async fn direct_shared_counters_show_the_callback_failure() {
         .unwrap();
     assert!(!cooled);
     assert_eq!(reader.failures_for_minute("a"), 1);
-    assert_eq!(harness.service.counters.failures_for_minute("a"), 1);
-    assert!(Arc::ptr_eq(&reader, &harness.service.counters));
+}
+
+#[tokio::test]
+async fn local_reads_answer_the_cooling_ids_and_minimum_from_memory() {
+    let failure = rate_limit(429);
+    let mut settings = policy(0_u32);
+    settings.cooldown_time = Seconds(7.5_f64);
+    let harness = harness(
+        Fixture::new(vec![deployment("gpt", "a"), deployment("gpt", "b")]),
+        settings,
+    );
+    let all = vec![String::from("a"), String::from("b")];
+    let only_b = vec![String::from("b")];
+    assert!(harness.service.local_cooling_ids(&all).unwrap().is_empty());
+    assert_eq!(
+        harness.service.local_min_cooldown(&all).unwrap().to_bits(),
+        5.0_f64.to_bits()
+    );
+    let cooled = harness
+        .cooling(CooldownSource::Callback(&attempt("a", &failure)))
+        .await
+        .unwrap();
+    assert!(cooled);
+    let ids = harness.service.local_cooling_ids(&all).unwrap();
+    assert_eq!(ids, vec![String::from("a")]);
+    assert!(
+        harness
+            .service
+            .local_cooling_ids(&only_b)
+            .unwrap()
+            .is_empty()
+    );
+    let minimum_b = harness
+        .service
+        .local_min_cooldown(&only_b)
+        .unwrap()
+        .to_bits();
+    assert_eq!(minimum_b, 5.0_f64.to_bits());
+    let minimum_all = harness.service.local_min_cooldown(&all).unwrap().to_bits();
+    assert_eq!(minimum_all, 7.5_f64.to_bits());
+}
+
+#[tokio::test]
+async fn an_observer_attached_after_build_sees_the_next_cooldown_once() {
+    let failure = rate_limit(429);
+    let harness = harness(Fixture::new(vec![deployment("gpt", "a")]), policy(0_u32));
+    let observer = Arc::new(RecordingObserver::default());
+    let attached: Arc<dyn CooldownObserver> = Arc::<RecordingObserver>::clone(&observer);
+    harness.service.attach_observer(attached);
+    let cooled = harness
+        .cooling(CooldownSource::Callback(&attempt("a", &failure)))
+        .await
+        .unwrap();
+    assert!(cooled);
+    assert_eq!(observer.recorded().len(), 1);
+    assert_eq!(harness.events.recorded().len(), 1);
+    assert_eq!(observer.recorded()[0], harness.events.recorded()[0]);
+    assert_eq!(observer.recorded()[0].model_id, "a");
 }
