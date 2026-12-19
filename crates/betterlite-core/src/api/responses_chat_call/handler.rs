@@ -13,9 +13,7 @@ use crate::api::chat_response_stream::driver::ChatResponseStream;
 use crate::api::chat_response_stream_items::snapshot::StreamAssembly;
 use crate::api::chat_response_stream_tools::state::StreamSetup;
 use crate::api::responses_chat_output::assemble_response;
-use crate::api::responses_chat_output::records::{
-    AssembledResponse, ChatCompletionResponse, RequestFields,
-};
+use crate::api::responses_chat_output::records::{ChatCompletionResponse, RequestFields};
 use crate::api::responses_session_history::{ColdStorageReader, SessionHistory, SpendLogQuery};
 use crate::api::responses_tool_results::tool_output::store_tool_calls;
 
@@ -122,7 +120,7 @@ where
     Context: StreamAssembly,
 {
     match output {
-        CompletionOutput::Response(chat) => response_outcome(delivery, &chat, cache),
+        CompletionOutput::Response(chat) => response_outcome(&delivery, &chat, cache),
         CompletionOutput::Stream(body) => delivery
             .into_stream(cache, body)
             .map(|stream| CallOutcome::Stream(Box::new(stream))),
@@ -134,7 +132,7 @@ where
 
 // The chat answer becomes the Responses object; request_input is only there because B914 keeps LiteLLM's signature
 fn response_outcome<Context>(
-    delivery: Delivery<Context>,
+    delivery: &Delivery<Context>,
     chat: &ChatCompletionResponse,
     cache: &DualLocalCache,
 ) -> Result<CallOutcome<Context>, ConversionError> {
