@@ -14,6 +14,7 @@ use self::assets::Paths;
 
 pub mod assets;
 mod files;
+pub mod ranges;
 mod tests;
 
 pub(super) fn mount(router: Router, env: &BTreeMap<String, String>, root: &str) -> Router {

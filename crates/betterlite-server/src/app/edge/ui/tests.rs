@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -20,7 +21,9 @@ use tower::ServiceExt as _;
 use tracing::subscriber::with_default;
 
 use super::assets::{Paths, UiAssetError, decode_ui_asset_path};
+use super::files::validators;
 use super::mount_at;
+use super::ranges::normalize;
 use crate::app::edge::mount_public;
 use crate::routes::tests::state_for;
 
@@ -682,5 +685,189 @@ async fn dashboard_static_symlink_loop() {
     assert_eq!(
         to_bytes(response.into_body(), 100).await.unwrap(),
         r#"{"detail":"Not Found"}"#
+    );
+}
+
+#[test]
+fn dashboard_static_mtime_bounds() {
+    let last = UNIX_EPOCH
+        .checked_add(Duration::from_secs(253_402_300_799))
+        .unwrap();
+    let future = last.checked_add(Duration::from_secs(1)).unwrap();
+    let past = UNIX_EPOCH.checked_sub(Duration::from_secs(1)).unwrap();
+    assert!(validators(past, 4).is_none());
+    assert_eq!(
+        validators(UNIX_EPOCH, 4).unwrap().1,
+        "Thu, 01 Jan 1970 00:00:00 GMT"
+    );
+    assert_eq!(
+        validators(last, 4).unwrap().1,
+        "Fri, 31 Dec 9999 23:59:59 GMT"
+    );
+    assert!(validators(future, 4).is_none());
+}
+
+#[rstest]
+#[case::missing_equals("bytes", "Malformed range header.")]
+#[case::units("items=0-1", "Only support bytes range")]
+#[case::no_numbers("bytes=abc", "Range header: range must be requested")]
+#[case::invalid_end("bytes=2-abc", "Range header: range must be requested")]
+#[case::dash("bytes=-", "Range header: range must be requested")]
+#[case::reversed("bytes=2-1", "Range header: start must be less than end")]
+#[tokio::test]
+async fn dashboard_static_bad_range(#[case] range: &str, #[case] message: &str) {
+    let directory = ready();
+    let request = Request::get("/ui/")
+        .header(header::RANGE, range)
+        .body(Body::empty())
+        .unwrap();
+    let response = dashboard(&directory, "").oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/plain; charset=utf-8"
+    );
+    assert!(!response.headers().contains_key(header::CONTENT_RANGE));
+    assert!(!response.headers().contains_key(header::ETAG));
+    assert_eq!(to_bytes(response.into_body(), 100).await.unwrap(), message);
+}
+
+#[rstest]
+#[case::oversized("bytes=-10", "bytes 0-3/4", "home")]
+#[case::suffix("bytes=-2", "bytes 2-3/4", "me")]
+#[case::last("bytes=3-3", "bytes 3-3/4", "e")]
+#[case::open("bytes=1-", "bytes 1-3/4", "ome")]
+#[case::clamped("bytes=2-90", "bytes 2-3/4", "me")]
+#[case::tolerant("Bytes = 01 - 2", "bytes 1-2/4", "om")]
+#[case::adjacent("bytes=2-3,0-1", "bytes 0-3/4", "home")]
+#[case::overlap("bytes=0-1,1-2", "bytes 0-2/4", "hom")]
+#[case::mixed("bytes=bad,0-0,-", "bytes 0-0/4", "h")]
+#[tokio::test]
+async fn dashboard_static_range_bounds(
+    #[case] range: &str,
+    #[case] expected: &str,
+    #[case] body: &str,
+) {
+    let directory = ready();
+    let request = Request::get("/ui/")
+        .header(header::RANGE, range)
+        .body(Body::empty())
+        .unwrap();
+    let response = dashboard(&directory, "").oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(response.headers()[header::CONTENT_RANGE], expected);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    assert!(response.headers().contains_key(header::ETAG));
+    assert_eq!(to_bytes(response.into_body(), 100).await.unwrap(), body);
+}
+
+#[rstest]
+#[case::at_end("bytes=4-")]
+#[case::past_end("bytes=6-5")]
+#[case::zero_suffix("bytes=-0")]
+#[case::disjoint("bytes=0-0,2-3")]
+#[case::priority("bytes=2-1,5-")]
+#[tokio::test]
+async fn dashboard_static_unsatisfied(#[case] range: &str) {
+    let directory = ready();
+    let request = Request::get("/ui/")
+        .header(header::RANGE, range)
+        .body(Body::empty())
+        .unwrap();
+    let response = dashboard(&directory, "").oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes */4");
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/plain; charset=utf-8"
+    );
+    assert!(!response.headers().contains_key(header::ETAG));
+    assert!(
+        to_bytes(response.into_body(), 100)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn dashboard_static_range_order() {
+    let directory = ready();
+    let router = dashboard(&directory, "");
+    let first = fetch(router.clone(), "/ui/").await;
+    let dated = Request::get("/ui/")
+        .header(
+            header::IF_MODIFIED_SINCE,
+            &first.headers()[header::LAST_MODIFIED],
+        )
+        .header(header::RANGE, "bytes=abc")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        router.clone().oneshot(dated).await.unwrap().status(),
+        StatusCode::NOT_MODIFIED
+    );
+    let stale = Request::get("/ui/")
+        .header(header::IF_RANGE, "stale")
+        .header(header::RANGE, "items=0-2")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        router.oneshot(stale).await.unwrap().status(),
+        StatusCode::OK
+    );
+}
+
+#[test]
+fn dashboard_static_range_limit() {
+    let limit = ["0-0"; 100].join(",");
+    let accepted = format!("bytes={limit}");
+    let ignored = format!("{accepted},1-2");
+    assert_eq!(
+        normalize(accepted.as_bytes(), 4).unwrap().unwrap(),
+        "bytes=0-0"
+    );
+    assert!(normalize(ignored.as_bytes(), 4).unwrap().is_none());
+    assert!(normalize(b"bytes=0-", 0).is_err());
+    assert!(normalize(b"\xff", 4).is_err());
+}
+
+#[rstest]
+fn replays_the_ui_asset_range_corpus(#[files("fuzz/corpus/ui_asset_range/*")] seed: PathBuf) {
+    let input = fs::read(&seed).unwrap();
+    let result = normalize(&input, 4);
+    if seed
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("valid-")
+    {
+        assert_eq!(result.unwrap().unwrap(), "bytes=0-3");
+    } else {
+        assert!(result.is_err());
+    }
+}
+
+#[test]
+fn dashboard_static_range_numbers() {
+    let overflow = b"bytes=-18446744073709551616";
+    assert_eq!(normalize(overflow, 4).unwrap().unwrap(), "bytes=0-3");
+    assert_eq!(
+        normalize(b"bytes=1-18446744073709551616", 4)
+            .unwrap()
+            .unwrap(),
+        "bytes=1-3"
+    );
+    assert_eq!(
+        normalize(b"bytes=0-3,1-2", 4).unwrap().unwrap(),
+        "bytes=0-3"
+    );
+    assert_eq!(
+        normalize(b"bytes=2-abc", 4).unwrap_err().to_string(),
+        "Range header: range must be requested"
     );
 }

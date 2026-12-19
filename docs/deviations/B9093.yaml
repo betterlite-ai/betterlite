@@ -9,8 +9,8 @@ deviations:
   - what: Static paths over 8192 bytes and paths with parent segments, backslashes or decoded absolute paths are rejected with 404.
     why: The dashboard uses the gateway's bounded path decoder and rejects ambiguous traversal before filesystem lookup.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2359-L2371
-  - what: File ETags encode modification time and size directly. ServeDir handles single byte ranges and returns 416 for unsupported multiple ranges.
-    why: The tag is an opaque cache validator. The gateway uses the existing streaming service and does not implement multipart framing.
+  - what: File ETags encode modification time and size directly. Disjoint ranges return 416 after adjacent and overlapping intervals have been merged.
+    why: The tag is opaque. The private onboarding image handler discards If-Modified-Since and requires a resolved image, so the dashboard checks validators with the same HTTP date bounds and delegates streaming to ServeDir. ServeDir has no multipart framing.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2359-L2371
   - what: Static lookup failures such as symlink loops and device I/O errors return a JSON 404. Permission denial still returns 401.
     why: A path that cannot be resolved to a readable asset should not trigger an unhandled server error or disclose filesystem details.

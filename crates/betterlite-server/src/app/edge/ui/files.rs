@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::path::PathBuf;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Json;
 use axum::body::Body;
@@ -13,6 +13,8 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Serialize;
 use tower::ServiceExt as _;
 use tower_http::services::ServeDir;
+
+use super::ranges;
 
 pub(super) struct File {
     pub(super) path: PathBuf,
@@ -52,27 +54,37 @@ pub(super) async fn stream(mut request: Request, file: File) -> Response {
     let Ok(modified) = file.metadata.modified() else {
         return detail(StatusCode::INTERNAL_SERVER_ERROR);
     };
-    let Ok(elapsed) = modified.duration_since(UNIX_EPOCH) else {
+    let Some((tag, date)) = validators(modified, file.metadata.len()) else {
         return detail(StatusCode::INTERNAL_SERVER_ERROR);
     };
-    let nanos = elapsed.as_nanos();
-    let tag = format!("\"{nanos:x}-{:x}\"", file.metadata.len());
     let Ok(value) = HeaderValue::from_str(&tag) else {
         return detail(StatusCode::INTERNAL_SERVER_ERROR);
     };
-    if cached(
-        request.headers_mut(),
-        &tag,
-        &fmt_http_date(modified),
-        file.missing,
-    ) {
+    if cached(request.headers_mut(), &tag, &date, file.missing) {
         return (StatusCode::NOT_MODIFIED, [(header::ETAG, value)]).into_response();
     }
+    let range = ranges::prepare(request.headers_mut(), file.metadata.len());
     let service = ServeDir::new(directory).append_index_html_on_directories(false);
     let Ok(served) = service.oneshot(request).await;
+    // If-Modified-Since takes precedence over errors from a Range the client no longer needs.
+    if let Err(error) = range
+        && served.status() != StatusCode::NOT_MODIFIED
+    {
+        return error.into_response();
+    }
     let mut response = served.map(Body::new);
     adapt(&mut response, value, file.missing);
     response
+}
+
+pub(super) fn validators(modified: SystemTime, size: u64) -> Option<(String, String)> {
+    let age = modified.duration_since(UNIX_EPOCH).ok()?;
+    // httpdate and ServeDir can only format years 1970 through 9999.
+    if age.as_secs() >= 253_402_300_800 {
+        return None;
+    }
+    let nanos = age.as_nanos();
+    Some((format!("\"{nanos:x}-{size:x}\""), fmt_http_date(modified)))
 }
 
 fn cached(headers: &mut HeaderMap, tag: &str, modified: &str, missing: bool) -> bool {
@@ -103,14 +115,6 @@ fn cached(headers: &mut HeaderMap, tag: &str, modified: &str, missing: bool) -> 
 }
 
 fn adapt(response: &mut Response, tag: HeaderValue, missing: bool) {
-    if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
-        let range = response.headers_mut().remove(header::CONTENT_RANGE);
-        *response = (StatusCode::RANGE_NOT_SATISFIABLE, "").into_response();
-        if let Some(value) = range {
-            response.headers_mut().insert(header::CONTENT_RANGE, value);
-        }
-        return;
-    }
     if missing {
         *response.status_mut() = StatusCode::NOT_FOUND;
     }
