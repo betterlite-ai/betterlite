@@ -191,7 +191,12 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
 
     pub async fn reload_beta_headers(&self) {
         let _guard = self.reloader.lock().await;
-        let rows = ConfigReloadRows {
+        let rows = self.beta_header_rows();
+        self.periodic_checks.check_beta_headers_reload(&rows).await;
+    }
+
+    fn beta_header_rows(&self) -> ConfigReloadRows<Memory> {
+        ConfigReloadRows {
             handle: self.handle.clone(),
             ports: ReloadPorts {
                 clock: Arc::clone(&self.ports.clock),
@@ -201,8 +206,7 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
             },
             config_cache: Arc::clone(&self.config_cache),
             config_ttl_seconds: self.config_ttl_seconds,
-        };
-        self.periodic_checks.check_beta_headers_reload(&rows).await;
+        }
     }
 
     async fn prepare_environment(&self, environment: &mut RuntimeEnvironment) {
