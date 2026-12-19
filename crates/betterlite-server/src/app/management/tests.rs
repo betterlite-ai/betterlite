@@ -496,11 +496,16 @@ async fn queued_text_stream_converts_provider_events() {
 #[case::xai("xai/grok-2", false)]
 #[case::mistral("mistral/mistral-large-latest", false)]
 #[case::codestral("codestral/codestral-latest", true)]
+#[case::cerebras("cerebras/llama-3.1-8b", true)]
+#[case::deepseek("deepseek/deepseek-chat", false)]
+#[case::registry("veniceai/llama-3.3-70b", true)]
 #[tokio::test]
 async fn queued_shared_adapter_resolves_provider_prefix(#[case] model: &str, #[case] sdk: bool) {
     let body = queued_provider(model, "/v1/chat/completions", CHAT_REPLY, false).await;
     assert!(body.contains(r#""function_call":null"#));
     assert_eq!(body.contains(r#""moderation":null"#), sdk);
+    assert_eq!(body.contains(r#""service_tier":null"#), sdk);
+    assert_eq!(body.contains(r#""provider_specific_fields":null"#), !sdk);
     assert_eq!(
         body.contains(r#""provider_specific_fields":{"refusal":null}"#),
         sdk

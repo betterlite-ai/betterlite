@@ -15,6 +15,7 @@ use betterlite_core::operation::chat::first_message::first_message_has_content;
 use betterlite_core::operation::chat::{ChatRequest as DispatchRequest, ChatResult};
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_openai::chat::{ChatRequest, RequestError};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::router_core::headers;
@@ -33,6 +34,7 @@ use crate::state::ServerState;
 
 pub(super) struct ScheduledChat {
     pub(super) state: Arc<ServerState>,
+    pub(super) registry: JSONProviderRegistry,
     pub(super) calls: Result<Arc<ChatCalls>, ChatCallsError>,
 }
 
@@ -79,7 +81,13 @@ impl ScheduledChat {
         let deployment = selection
             .pick(&calls.executor)
             .map_err(|error| self.failure(&error))?;
-        let shape = reply::shape(deployment, &calls.executor.mock);
+        let provider = &self.state.config.sections.openai_provider;
+        let shape = reply::shape(
+            deployment,
+            &calls.executor.mock,
+            &self.registry,
+            provider.experimental_handler,
+        );
         // Core dispatch selects the text bridge and qualifies shared provider models.
         let dispatch = Dispatch::new(
             vec![deployment.clone()],

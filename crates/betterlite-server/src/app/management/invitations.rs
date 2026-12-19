@@ -4,6 +4,8 @@ mod stream;
 
 use std::sync::Arc;
 
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
+
 use self::completion::ScheduledChat;
 use self::failure::FailureHook;
 use crate::invitation_routes::state::{
@@ -51,6 +53,7 @@ pub(super) fn queue(state: &Arc<ServerState>) -> QueueRouteState {
         scheduler,
         completion: Arc::new(ScheduledChat {
             state: Arc::clone(state),
+            registry: JSONProviderRegistry::load(),
             calls: ChatCalls::new(&state.config, Arc::clone(&state.executor), state).map(Arc::new),
         }),
     });

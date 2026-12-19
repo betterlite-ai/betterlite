@@ -1,10 +1,15 @@
+mod tests;
+
+use betterlite_context::non_default_params::names::is_openai_compatible_provider;
 use betterlite_models::decisions::Json;
+use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::MockSettings;
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::{ChatEndpoint, chat_endpoint};
+use betterlite_provider::provider::Provider;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shape {
     OpenAiSdk,
     Provider,
@@ -12,7 +17,12 @@ pub(super) enum Shape {
     Text,
 }
 
-pub(super) fn shape(deployment: &ChatDeployment, mocks: &MockSettings) -> Shape {
+pub(super) fn shape(
+    deployment: &ChatDeployment,
+    mocks: &MockSettings,
+    registry: &JSONProviderRegistry,
+    experimental_handler: bool,
+) -> Shape {
     match chat_endpoint(deployment) {
         ChatEndpoint::Text { convert: false } => return Shape::Text,
         ChatEndpoint::Text { convert: true } => return Shape::Generated,
@@ -22,10 +32,55 @@ pub(super) fn shape(deployment: &ChatDeployment, mocks: &MockSettings) -> Shape 
     if mocks.responses.contains_key(&deployment.model_id) {
         return Shape::Generated;
     }
-    match &deployment.provider {
-        Provider::OpenAi { .. } => Shape::OpenAiSdk,
-        Provider::Unsupported { model } if model.starts_with("codestral/") => Shape::OpenAiSdk,
-        Provider::Unsupported { .. } => Shape::Provider,
+    provider_shape(
+        Provider::slug(deployment),
+        &deployment.litellm_model,
+        registry,
+        experimental_handler,
+    )
+}
+
+// LiteLLM dispatches these handlers before consulting the OpenAI-compatible provider list.
+const DEDICATED: &[&str] = &[
+    "azure",
+    "azure_text",
+    "deepseek",
+    "azure_ai",
+    "fireworks_ai",
+    "together_ai",
+    "heroku",
+    "ragflow",
+    "xai",
+    "groq",
+    "bedrock_mantle",
+    "a2a",
+    "gigachat",
+    "sap",
+    "aiohttp_openai",
+    "cometapi",
+    "minimax",
+    "hosted_vllm",
+    "edenai",
+    "fal_ai",
+];
+
+fn provider_shape(
+    slug: &str,
+    model: &str,
+    registry: &JSONProviderRegistry,
+    experimental_handler: bool,
+) -> Shape {
+    if experimental_handler || DEDICATED.contains(&slug) {
+        return Shape::Provider;
+    }
+    if matches!(slug, "openai" | "custom_openai")
+        || is_openai_compatible_provider(slug)
+        || registry.exists(slug)
+        || model.contains("ft:gpt-3.5-turbo")
+    {
+        Shape::OpenAiSdk
+    } else {
+        Shape::Provider
     }
 }
 
@@ -81,11 +136,20 @@ fn restore_choice(choice: &mut JsonObject, shape: Shape) {
             // Mocks and text conversions construct Message directly, without OpenAI's refusal field.
             message.insert(PROVIDER_FIELDS.to_owned(), Json::Null);
         }
-        Shape::Provider => {
-            message
-                .entry(PROVIDER_FIELDS.to_owned())
-                .or_insert(Json::Null);
-        }
+        Shape::Provider => restore_provider_fields(message),
         Shape::Text => {}
+    }
+}
+
+fn restore_provider_fields(message: &mut JsonObject) {
+    // ChatResponse adds an empty refusal holder even when the raw HTTP provider sent no fields.
+    let value = message
+        .entry(PROVIDER_FIELDS.to_owned())
+        .or_insert(Json::Null);
+    let Json::Object(fields) = value else {
+        return;
+    };
+    if fields.len() == 1 && fields.get("refusal") == Some(&Json::Null) {
+        *value = Json::Null;
     }
 }
