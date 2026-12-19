@@ -1,10 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use crate::proxy_config_state::state::ProxyConfigState;
 use betterlite_auth::auth_pubsub::publish::evict_and_broadcast;
 use betterlite_auth::user_roles::UserRole;
-use betterlite_config::scim_role_settings::{ScimUserRole, Settings};
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_db::budget_permission_rows::Timestamp;
+use betterlite_config::scim_role_settings::{Settings, load_scim_role_settings};
+use betterlite_db::budget_permission_rows::{JsonData, Timestamp};
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::user_repository::projection::decode_user_record;
 use betterlite_server_management::scim_access_reconciliation::active::scim_active_value;
@@ -217,37 +217,43 @@ impl Session<'_> {
 
     fn roles(&self) -> Result<Settings, LifecycleError> {
         let state = &self.service.state;
-        let config = &state.shared.proxy_config;
-        let admin = config
-            .litellm_settings
-            .get("scim_admin_group")
-            .and_then(JsonValue::as_str)
-            .filter(|name| !name.is_empty());
-        let defaults = state
+        let configured = state
             .config
             .sections
             .auth_user_lookup
             .default_internal_user_params
-            .as_ref();
-        let fallback = defaults
-            .and_then(|params| params.values.get("user_role"))
-            .map(serde_json::to_value)
-            .transpose()?
-            .or_else(|| {
-                config
-                    .general_settings
-                    .get("default_internal_user_params")?
-                    .get("user_role")
-                    .cloned()
-            });
-        let default_user_role = fallback
-            .map(serde_json::from_value::<Option<ScimUserRole>>)
-            .transpose()?
-            .flatten();
-        Ok(Settings {
-            scim_upsert_user: true,
-            scim_admin_group: admin.map(str::to_owned),
-            default_user_role,
-        })
+            .as_ref()
+            .and_then(|params| params.values.get("user_role"));
+        role_settings(&state.shared.proxy_config, configured)
     }
+}
+
+// Forward only the three settings B1635 owns. The account defaults take precedence over the live fallback.
+pub(super) fn role_settings(
+    proxy: &ProxyConfigState,
+    configured: Option<&JsonData>,
+) -> Result<Settings, LifecycleError> {
+    let defaults = configured
+        .map(|role| serde_json::to_value(BTreeMap::from([("user_role", role)])))
+        .transpose()?;
+    let params = defaults
+        .as_ref()
+        .or_else(|| proxy.general_settings.get("default_internal_user_params"));
+    let litellm = &proxy.litellm_settings;
+    let source = BTreeMap::from([
+        (
+            "litellm_settings",
+            BTreeMap::from([
+                ("scim_admin_group", litellm.get("scim_admin_group")),
+                ("scim_upsert_user", litellm.get("scim_upsert_user")),
+            ]),
+        ),
+        (
+            "general_settings",
+            BTreeMap::from([("default_internal_user_params", params)]),
+        ),
+    ]);
+    let encoded = serde_json::to_string(&source)?;
+    load_scim_role_settings(&encoded, &BTreeMap::<String, String>::new())
+        .map_err(|error| LifecycleError::Settings(Box::new(error)))
 }

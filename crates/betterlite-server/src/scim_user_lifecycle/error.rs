@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::AuthError;
+use betterlite_config::loader::ConfigError;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::user_repository::projection::UserRecordError;
 use betterlite_server_base::key_fields::error::DecodeError;
@@ -58,6 +59,8 @@ pub(super) enum LifecycleError {
     Principal(#[from] AuthError),
     #[error(transparent)]
     Audit(#[from] UserAuditError),
+    #[error(transparent)]
+    Settings(Box<ConfigError>),
 }
 
 #[derive(Serialize)]

@@ -27,6 +27,7 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use super::members::Members;
+use super::profile::role_settings;
 use super::{COLLECTION, Service, routes};
 use crate::routes::tests::{empty_config, state_for};
 use crate::routes::{team_member_delete, team_member_writes};
@@ -36,6 +37,7 @@ use crate::state::audit_sink;
 use crate::state::{ServerState, auth_key_lookup};
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_auth::auth_user_lookup::cache::UserCache as _;
+use betterlite_config::scim_role_settings::ScimUserRole;
 use betterlite_server_management::organization_members::service::{
     MemberAccess as _, MemberAccessError, MemberCaller,
 };
@@ -777,4 +779,54 @@ async fn permission_survives_user_fault() {
             .await
     );
     db.close().await;
+}
+
+#[test]
+fn reads_live_role_settings() {
+    let mut proxy = ProxyConfigState::new(PathBuf::new(), false);
+    proxy
+        .litellm_settings
+        .insert("scim_upsert_user", JsonValue::Bool(false))
+        .unwrap();
+    proxy
+        .litellm_settings
+        .insert("scim_admin_group", JsonValue::String("owners".to_owned()))
+        .unwrap();
+    proxy
+        .general_settings
+        .insert(
+            "default_internal_user_params",
+            serde_json::from_str(r#"{"user_role":"internal_user"}"#).unwrap(),
+        )
+        .unwrap();
+    let live = role_settings(&proxy, None).unwrap();
+    assert!(!live.scim_upsert_user);
+    assert_eq!(live.scim_admin_group.as_deref(), Some("owners"));
+    assert_eq!(live.default_user_role, Some(ScimUserRole::InternalUser));
+    let configured = JsonData::String("proxy_admin_viewer".to_owned());
+    let overridden = role_settings(&proxy, Some(&configured)).unwrap();
+    assert_eq!(
+        overridden.default_user_role,
+        Some(ScimUserRole::ProxyAdminViewer)
+    );
+}
+
+#[test]
+fn invalid_role_settings_name_the_field() {
+    let mut proxy = ProxyConfigState::new(PathBuf::new(), false);
+    proxy
+        .litellm_settings
+        .insert("scim_admin_group", JsonValue::Bool(true))
+        .unwrap();
+    let invalid_group = role_settings(&proxy, None).unwrap_err();
+    assert_eq!(
+        invalid_group.to_string(),
+        "invalid scalar at litellm_settings.scim_admin_group"
+    );
+    let empty = ProxyConfigState::new(PathBuf::new(), false);
+    let invalid_role = role_settings(&empty, Some(&JsonData::Bool(true))).unwrap_err();
+    assert_eq!(
+        invalid_role.to_string(),
+        "invalid scalar at general_settings.default_internal_user_params.user_role"
+    );
 }
