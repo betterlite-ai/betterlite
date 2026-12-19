@@ -112,9 +112,13 @@ fn dispatched(state: &Mutex<LoggingState>) -> bool {
 }
 
 fn parked(state: &Mutex<LoggingState>) -> Option<(Json, Option<bool>)> {
-    let locked = state.lock().unwrap();
-    let assembled = locked.parked.assembled.as_ref()?;
-    Some((assembled.response.clone(), assembled.cache_hit))
+    state
+        .lock()
+        .unwrap()
+        .parked
+        .assembled
+        .as_ref()
+        .map(|assembled| (assembled.response.clone(), assembled.cache_hit))
 }
 
 #[tokio::test]

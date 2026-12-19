@@ -44,7 +44,7 @@ pub(crate) async fn render_stream(
                 executor: Arc::clone(executor),
                 call_id: call.id,
             };
-            match chat_stream(input).await {
+            match Box::pin(chat_stream(input)).await {
                 Ok(frames) => frames,
                 Err(error) => return internal_failure(&error.to_string(), call, Some(deployment)),
             }

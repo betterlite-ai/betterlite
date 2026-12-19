@@ -303,7 +303,11 @@ async fn dropped_body_cleans_up_once() {
         responses_stream_errors: false,
     });
     let first = body.next().await.unwrap().unwrap();
-    assert!(String::from_utf8_lossy(&first).contains(r#""content":"good""#));
+    assert!(
+        String::from_utf8(first.to_vec())
+            .unwrap()
+            .contains(r#""content":"good""#)
+    );
     drop(body);
     tracker.close();
     tracker.wait().await;

@@ -111,10 +111,10 @@ pub(crate) fn stream_caller(
     request: &mut ChatRequest,
 ) -> Option<StreamCaller> {
     // _read_request_body reads an empty body as {}, and the route already refused any other unreadable body
-    let mut data = match intake {
-        Some(result) => result.data.clone(),
-        None => serde_json::from_slice::<JsonObject>(body).unwrap_or_default(),
-    };
+    let mut data = intake.map_or_else(
+        || serde_json::from_slice::<JsonObject>(body).unwrap_or_default(),
+        |result| result.data.clone(),
+    );
     let unset = FallbackErrors::default();
     let section = caller
         .server

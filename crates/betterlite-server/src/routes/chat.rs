@@ -177,7 +177,7 @@ async fn chat_completion(
     if let Some(result) = &intake {
         deployment = apply_edge_overrides(deployment, result);
     }
-    execute_chat(&state, prepared, &deployment, &call).await
+    Box::pin(execute_chat(&state, prepared, &deployment, &call)).await
 }
 
 // the request as intake left it, and what its stream hands the SSE data generator
@@ -223,7 +223,14 @@ async fn execute_chat(
             (response_headers, json, answer.body).into_response()
         }
         Ok(CallResult::Chat(ChatResult::Stream(answer))) => {
-            render_stream(answer, deployment, call, &state.executor, prepared).await
+            Box::pin(render_stream(
+                answer,
+                deployment,
+                call,
+                &state.executor,
+                prepared,
+            ))
+            .await
         }
         Ok(_) => dispatch_failure(
             DispatchError::NotBuilt { entry: "chat" },
