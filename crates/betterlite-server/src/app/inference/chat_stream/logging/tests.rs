@@ -54,7 +54,7 @@ fn parked_logging(
         logged: Some(LoggedRequest {
             state: shared,
             parking: Some(Arc::clone(&parking)),
-            success: Slot::wiring(server).unwrap().success,
+            success: Arc::clone(&Slot::wiring(server).unwrap().success),
         }),
         tracker: TaskTracker::new(),
     };

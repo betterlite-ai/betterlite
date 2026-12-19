@@ -40,7 +40,6 @@ use crate::routes::completions::streaming::{StreamRoute, StreamUsage, provider_s
 use crate::server::chat_setup::provider_call::{Runtimes, answer_chat, control_options};
 use crate::server::error::{ChatCallsError, chat_failure};
 use crate::state::ServerState;
-use futures_util::StreamExt as _;
 
 use self::mock::mock_stream;
 use self::relay::{AnthropicAnswer, answered_result, anthropic_answer, relayed_stream};

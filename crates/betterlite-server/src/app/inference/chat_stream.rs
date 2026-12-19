@@ -158,7 +158,7 @@ pub(crate) async fn chat_stream(
         logged: None,
         tracker: tracker.clone(),
     });
-    let request_logging: Arc<dyn RequestLogging> = Arc::clone(&logging);
+    let request_logging: Arc<dyn RequestLogging> = Arc::<ChatRequestLogging>::clone(&logging);
     let cleanup = DisconnectCleanup {
         logging: request_logging,
         slots: Arc::new(ProxySlotRelease {

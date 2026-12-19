@@ -1,4 +1,4 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -29,7 +29,8 @@ pub(super) async fn assembled_chunks(
     let hooks = silent_hooks().map_err(|error| CleanupError::Port(error.to_string()))?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0_u64, Duration::as_secs);
+        .unwrap_or_default()
+        .as_secs();
     let request = Request {
         chunks: Some(&records),
         messages: typed.as_deref(),

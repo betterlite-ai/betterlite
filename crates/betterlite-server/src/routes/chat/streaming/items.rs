@@ -90,7 +90,8 @@ impl Reader {
             },
             Some(Err(error)) => return failed_read(&error),
             None => {
-                let last = self.decoded(self.parser.finish());
+                let rest = self.parser.finish();
+                let last = self.decoded(rest);
                 let ending = match last.ending {
                     Ending::Open | Ending::Finished => Ending::Finished,
                     Ending::Failed => Ending::Failed,

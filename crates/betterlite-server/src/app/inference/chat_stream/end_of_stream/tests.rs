@@ -206,7 +206,7 @@ async fn end_of_stream_drop_bills_once() {
     let tracker = TaskTracker::new();
     let released = Arc::new(AtomicUsize::new(0));
     let cleanup = DisconnectCleanup {
-        logging: Arc::clone(&run.end.logging),
+        logging: Arc::<ChatRequestLogging>::clone(&run.end.logging),
         slots: Arc::new(CountedRelease(Arc::clone(&released))),
         tracker: tracker.clone(),
         disable_streaming_logging: false,
