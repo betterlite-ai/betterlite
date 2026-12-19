@@ -158,8 +158,8 @@ impl<Memory: MemoryCacheOps> ConfigReloadRows<Memory> {
             store: Arc::clone(&self.handle.store),
             settings: self.ports.settings,
         };
-        let rows: &dyn RowsView = &bounded;
-        operation.run(rows).await
+        let rows_view: &dyn RowsView = &bounded;
+        operation.run(rows_view).await
     }
 }
 
