@@ -9,10 +9,13 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Method, Request};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request};
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::fallback_errors::FallbackErrors;
 use betterlite_core::api::request_intake::input::RequestIntakeResult;
+use betterlite_guardrails::guardrail_metadata::{
+    RequestData as GuardrailData, logging_caching_headers,
+};
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -205,6 +208,31 @@ fn stream_source(
         snapshot: Some(snapshot),
     };
     (source, input.caller.parts)
+}
+
+// get_custom_headers' get_logging_caching_headers(request_data): the guardrail and policy headers the request data carries
+pub(crate) fn guardrail_headers(headers: &mut HeaderMap, caller: Option<&StreamCaller>) {
+    let Some(stream) = caller else {
+        return;
+    };
+    let fields = serde_json::to_vec(&stream.data)
+        .and_then(|encoded| serde_json::from_slice::<GuardrailData>(&encoded));
+    let entries = match fields.map(|read| logging_caching_headers(&read)) {
+        Ok(Ok(entries)) => entries,
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "the guardrail headers cannot be built");
+            return;
+        }
+        Err(error) => {
+            tracing::warn!(%error, "the request data cannot be read as guardrail metadata");
+            return;
+        }
+    };
+    for (name, value) in entries {
+        if let (Ok(header), Ok(text)) = (HeaderName::try_from(name), HeaderValue::try_from(value)) {
+            headers.insert(header, text);
+        }
+    }
 }
 
 // CustomStreamWrapper keeps the messages when they are a list, and the model without its provider prefix

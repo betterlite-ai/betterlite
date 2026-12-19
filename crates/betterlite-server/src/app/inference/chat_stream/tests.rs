@@ -29,7 +29,7 @@ use super::end_of_stream::StreamEnd;
 use super::items::{UpstreamItems, upstream_items};
 use super::logging::ChatRequestLogging;
 use super::snapshot::ChunkLog;
-use super::{chunk_log, hidden_params, stream_caller};
+use super::{StreamCaller, chunk_log, guardrail_headers, hidden_params, stream_caller};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::stream_generator::stream_generator;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
@@ -401,4 +401,26 @@ fn bare_route_has_no_stream_caller() {
     let captured = stream_caller(&intake_caller(None), None, FLAGGED, None, &mut request);
     assert!(captured.is_none());
     assert!(!request.passthrough.contains_key("include_fallback_errors"));
+}
+
+#[rstest]
+#[case::listed(r#"{"metadata":{"applied_guardrails":["g1","g2"]}}"#, Some("g1,g2"))]
+#[case::none_applied(r#"{"metadata":{}}"#, None)]
+#[tokio::test]
+async fn guardrail_headers_follow_metadata(#[case] data: &str, #[case] expected: Option<&str>) {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let (parts, ()) = Request::new(()).into_parts();
+    let caller = StreamCaller {
+        server,
+        source_key: None,
+        data: serde_json::from_str(data).unwrap(),
+        parts,
+    };
+    let mut headers = HeaderMap::new();
+    guardrail_headers(&mut headers, Some(&caller));
+    let applied = headers.get("x-litellm-applied-guardrails");
+    assert_eq!(applied.map(|value| value.to_str().unwrap()), expected);
+    let mut untouched = HeaderMap::new();
+    guardrail_headers(&mut untouched, None);
+    assert!(untouched.is_empty());
 }

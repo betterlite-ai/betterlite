@@ -29,7 +29,7 @@ use std::time::{Instant, SystemTime};
 use uuid::Uuid;
 
 use crate::api::request_intake::{IntakeCaller, apply_edge_overrides};
-use crate::app::inference::chat_stream::StreamCaller;
+use crate::app::inference::chat_stream::{StreamCaller, guardrail_headers};
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::server::failure;
 use crate::server::render::{FailureShape, plain_failure};
@@ -211,13 +211,14 @@ async fn execute_chat(
     });
     match dispatch.execute(operation, &context).await {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
-            let response_headers = success_headers(
+            let mut response_headers = success_headers(
                 &answer.upstream_headers,
                 deployment,
                 call.id,
                 answer.upstream_time,
                 call.started.elapsed(),
             );
+            guardrail_headers(&mut response_headers, prepared.stream.as_ref());
             let json = [(CONTENT_TYPE, HeaderValue::from_static("application/json"))];
             (response_headers, json, answer.body).into_response()
         }
