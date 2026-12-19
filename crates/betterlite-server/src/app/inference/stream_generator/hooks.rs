@@ -1,9 +1,7 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
@@ -28,6 +26,8 @@ pub struct ProxyStreamHooks {
     pub capabilities: Arc<CallbackCapabilities>,
     // the request's parked stream logging, which the guardrail wrapper and the deferred fire share
     pub parking: Option<Arc<RequestParking>>,
+    // a chunk hook error ends the stream, so the failure hook gets that exception and not a rebuilt one
+    pub(super) raised: Mutex<Option<ProxyHookError>>,
 }
 
 #[async_trait]
@@ -71,7 +71,7 @@ impl StreamHooks<UserAPIKeyAuth> for ProxyStreamHooks {
         };
         post_call_streaming_hook(&self.logging, call)
             .await
-            .map_err(|error| hook_failure(&error))
+            .map_err(|error| self.raising(error))
     }
 
     // LiteLLM's generator awaits post_call_failure_hook and drops what it answers
@@ -83,7 +83,7 @@ impl StreamHooks<UserAPIKeyAuth> for ProxyStreamHooks {
     ) -> Result<(), StreamFailure> {
         // the hook pops litellm_logging_obj and standard_logging_object, so it gets a copy of the map
         let mut data: JsonMap = convert(request_data).map_err(|error| hook_failure(&error))?;
-        let raised = raised_error(failure);
+        let raised = self.raised_error(failure);
         let failure_call = FailureCall {
             request_data: &mut data,
             error: &raised,
@@ -111,30 +111,31 @@ impl StreamHooks<UserAPIKeyAuth> for ProxyStreamHooks {
     }
 }
 
-// What post_call_failure_hook gets as original_exception: the failure's message, type, param and status code
-fn raised_error(failure: &StreamFailure) -> ProxyHookError {
-    let code = match failure.status_code {
-        Some(status) => ExceptionCode::Status(i64::from(status)),
-        None => ExceptionCode::Absent,
-    };
-    let param = match &failure.param {
-        FailureParam::Text(text) => Some(text.clone()),
-        FailureParam::Missing | FailureParam::Null => None,
-    };
-    let error_type = match &failure.error_type {
-        FailureType::Text(text) => text.clone(),
-        FailureType::Missing | FailureType::Null => String::from("None"),
-    };
-    let init = ProxyExceptionInit {
-        message: failure.message.clone(),
-        error_type,
-        param,
-        code,
-        headers: BTreeMap::new(),
-        openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
-    };
-    ProxyHookError::from(ProxyException::new(init))
+impl ProxyStreamHooks {
+    fn raising(&self, error: ProxyHookError) -> StreamFailure {
+        let failure = hook_failure(&error);
+        *self.raised.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
+        failure
+    }
+
+    // post_call_failure_hook's original_exception: the chunk hook's own error, else the class the failure names
+    fn raised_error(&self, failure: &StreamFailure) -> ProxyHookError {
+        let stashed = self
+            .raised
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(error) = stashed {
+            return error;
+        }
+        match failure.kind {
+            FailureKind::Http => ProxyHookError::Http {
+                status: failure.status_code.unwrap_or(500),
+                detail: failure.message.clone(),
+            },
+            FailureKind::Other => ProxyHookError::Other(failure.message.clone()),
+        }
+    }
 }
 
 // The generator's except branch: an HTTPException is raised again, anything else keeps what getattr reads off it
@@ -155,7 +156,7 @@ pub(super) fn hook_failure(error: &ProxyHookError) -> StreamFailure {
         }
         ProxyHookError::GuardrailRaised { status, .. } => failure.status_code = Some(*status),
         ProxyHookError::Proxy(exception) => {
-            failure.status_code = exception.code.parse().ok();
+            // a ProxyException has no status_code, so getattr's 500 default stands
             failure.error_type = FailureType::Text(exception.error_type.clone());
             failure.param = exception
                 .param

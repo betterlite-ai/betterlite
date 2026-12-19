@@ -1,18 +1,19 @@
+mod error_state;
 pub mod hooks;
 mod tests;
 mod wrap;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_foundry::model_router::is_model_router_call;
 
-use crate::api::responses_routes::stream::StreamState;
 use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::proxy_logging::state::callbacks;
 use crate::sse_data_generator::types::{SseDataGenerator, StreamCleanup};
 use crate::state::ServerState;
 use crate::stream_keepalive::KeepaliveRouter;
+use error_state::ResponsesErrors;
 use hooks::ProxyStreamHooks;
 
 // LiteLLM reads litellm.callbacks and llm_router when the generator starts, so both are read once per stream here
@@ -35,9 +36,9 @@ pub async fn stream_generator(
             logging,
             capabilities,
             parking,
+            raised: Mutex::new(None),
         }),
-        // B937's state with the system clock and random response ids, as the Responses route builds it
-        error_state: Arc::new(StreamState),
+        error_state: Arc::new(ResponsesErrors),
         cleanup,
         router,
         global_keepalive: sections

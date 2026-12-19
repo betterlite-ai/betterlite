@@ -10,6 +10,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::StreamItem as GuardItem;
+use betterlite_error::facts::ErrorCode;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use bytes::Bytes;
@@ -18,7 +19,7 @@ use rstest::rstest;
 use super::hooks::hook_failure;
 use super::stream_generator;
 use super::wrap::Crossing;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::errors::{ProxyHookError, is_client_error};
 use crate::guardrails::callback_caps::traits::{HookOverrides, StreamingHooks};
 use crate::guardrails::proxy_stream_wrapper::error::{StreamWrapError, UpstreamError};
 use crate::keepalive_interval::PingSetting;
@@ -198,12 +199,13 @@ async fn stream_generator_failure_reaches_the_hook_on_a_copy_of_the_request() {
     let data = request(r#"{"litellm_logging_obj":"handle","model":"gpt-4o"}"#);
     let written = frames(&generator, items, data, false).await;
     let failures = hooks.failures.lock().unwrap();
-    let exception = failures[0].exception.clone().unwrap();
     assert_eq!(failures.len(), 1);
-    assert_eq!(exception.message, "rate limited");
-    assert_eq!(exception.error_type, "rate_limit_error");
-    assert_eq!(exception.param.as_deref(), Some("model"));
-    assert_eq!(exception.code, "429");
+    // a provider 429 is no HTTPException or ProxyException, so the llm_exceptions alert still goes out
+    assert_eq!(
+        failures[0].error,
+        ProxyHookError::Other("rate limited".to_owned())
+    );
+    assert!(!is_client_error(&failures[0].error));
     assert!(!failures[0].data.contains_key("litellm_logging_obj"));
     let kept = cleanup.request_data.lock().unwrap();
     assert!(kept[0].contains_key("litellm_logging_obj"));
@@ -219,35 +221,73 @@ async fn stream_generator_failure_reaches_the_hook_on_a_copy_of_the_request() {
 }
 
 #[tokio::test]
-async fn stream_generator_failure_without_type_param_or_status_reaches_the_hook() {
+async fn stream_generator_an_http_failure_reaches_the_hook_as_an_http_exception() {
     let state = server_state("model_list: []\n");
     let hooks = Arc::new(RecordingHooks::default());
     callbacks::install_hooks_service(&state.shared.proxy_logging, Arc::clone(&hooks));
     let generator = built(&state).await;
-    let bare = StreamFailure {
-        message: "broken".to_owned(),
-        error_type: FailureType::Missing,
-        param: FailureParam::Null,
-        status_code: None,
-        code: None,
-        body: None,
-        kind: FailureKind::Other,
-    };
-    let _written = frames(&generator, vec![Err(bare)], request("{}"), false).await;
-    let exception = hooks.failures.lock().unwrap()[0].exception.clone().unwrap();
-    assert_eq!(exception.error_type, "None");
-    assert_eq!(exception.param, None);
-    assert_eq!(exception.code, "None");
+    let mut bare = failure("broken", None);
+    bare.kind = FailureKind::Http;
+    // the Responses error state answers with a frame, where the plain generator raises the HTTPException again
+    let _written = frames(&generator, vec![Err(bare)], request("{}"), true).await;
+    let error = hooks.failures.lock().unwrap()[0].error.clone();
+    assert_eq!(
+        error,
+        ProxyHookError::Http {
+            status: 500,
+            detail: "broken".to_owned()
+        }
+    );
 }
 
 #[tokio::test]
-async fn stream_generator_responses_error_state_formats_the_failure() {
+async fn stream_generator_a_chunk_hook_error_reaches_the_failure_hook_as_raised() {
+    let state = server_state("model_list: []\n");
+    let _seen = list_callback(&state, streaming(true, false));
+    let raised = ProxyHookError::GuardrailRaised {
+        message: "blocked".to_owned(),
+        guardrail_name: None,
+        status: 400,
+        blocked_content: true,
+    };
+    let hooks = Arc::new(RecordingHooks {
+        chunks: Mutex::default(),
+        failures: Mutex::default(),
+        chunk_error: Some(raised.clone()),
+    });
+    callbacks::install_hooks_service(&state.shared.proxy_logging, Arc::clone(&hooks));
+    let generator = built(&state).await;
+    let items = vec![Ok(chunk(ChunkKind::ModelStream, CHAT_CHUNK, "{}"))];
+    let _written = frames(&generator, items, request("{}"), false).await;
+    let error = hooks.failures.lock().unwrap()[0].error.clone();
+    assert_eq!(error, raised);
+    assert!(!is_client_error(&error));
+}
+
+#[rstest]
+#[case::status("not_found", None, Some(404), "not_found_error")]
+#[case::custom_code("bad", Some(ErrorCode::Text("custom_code".to_owned())), Some(400), "custom_code")]
+#[case::quota_type("insufficient_quota", None, Some(400), "insufficient_quota")]
+#[tokio::test]
+async fn stream_generator_responses_error_state_formats_the_failure(
+    #[case] error_type: &str,
+    #[case] code: Option<ErrorCode>,
+    #[case] status: Option<u16>,
+    #[case] expected: &str,
+) {
     let state = server_state("model_list: []\n");
     let generator = built(&state).await;
-    let items = vec![Err(failure("rate limited", Some(429)))];
-    let written = frames(&generator, items, request("{}"), true).await;
+    let mut failed = failure("rate limited", status);
+    failed.error_type = FailureType::Text(error_type.to_owned());
+    failed.code = code.map(Box::new);
+    let written = frames(&generator, vec![Err(failed)], request("{}"), true).await;
     assert!(written[0].contains("response.failed"), "{}", written[0]);
     assert!(written[0].contains("rate limited"), "{}", written[0]);
+    assert!(
+        written[0].contains(&format!(r#""code":"{expected}""#)),
+        "{}",
+        written[0]
+    );
     assert_eq!(written.last().map(String::as_str), Some("data: [DONE]\n\n"));
 }
 
@@ -443,7 +483,7 @@ fn proxy_error(code: ExceptionCode, param: Option<&str>) -> ProxyHookError {
 )]
 #[case::proxy(
     proxy_error(ExceptionCode::Status(401), Some("key")),
-    ("denied", FailureKind::Other, Some(401), FailureType::Text("auth_error".to_owned()), FailureParam::Text("key".to_owned()))
+    ("denied", FailureKind::Other, None, FailureType::Text("auth_error".to_owned()), FailureParam::Text("key".to_owned()))
 )]
 #[case::proxy_without_param(
     proxy_error(ExceptionCode::Absent, None),

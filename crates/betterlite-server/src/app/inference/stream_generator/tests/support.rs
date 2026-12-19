@@ -9,7 +9,6 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::cost::recording::PortFailure;
 use betterlite_core::guardrails::streaming_rewrite::shapes::StreamItem as GuardItem;
-use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
@@ -202,15 +201,16 @@ pub(super) struct ChunkSeen {
 
 // What the failure hook got: the exception, and its map after it popped the logging object
 pub(super) struct FailureSeen {
-    pub(super) exception: Option<ProxyException>,
+    pub(super) error: ProxyHookError,
     pub(super) data: JsonMap,
 }
 
-// A hooks service whose per-chunk hook marks each chunk edited and whose failure hook answers a replacement
+// A hooks service whose per-chunk hook marks each chunk edited, or raises chunk_error, and whose failure hook answers a replacement
 #[derive(Default)]
 pub(super) struct RecordingHooks {
     pub(super) chunks: Mutex<Vec<ChunkSeen>>,
     pub(super) failures: Mutex<Vec<FailureSeen>>,
+    pub(super) chunk_error: Option<ProxyHookError>,
 }
 
 impl ProxyHooks for RecordingHooks {
@@ -245,13 +245,8 @@ impl ProxyHooks for RecordingHooks {
             ..
         } = input;
         request_data.remove("litellm_logging_obj");
-        let exception = if let ProxyHookError::Proxy(raised) = error {
-            Some(ProxyException::clone(raised))
-        } else {
-            None
-        };
         self.failures.lock().unwrap().push(FailureSeen {
-            exception,
+            error: error.clone(),
             data: request_data.clone(),
         });
         let replacement = HttpException {
@@ -277,6 +272,9 @@ impl ProxyHooks for RecordingHooks {
             per_chunk: call.capabilities.needs_per_chunk_hook,
             model: call.chunk.data.get("model").cloned(),
         });
+        if let Some(error) = &self.chunk_error {
+            return Box::pin(ready(Err(error.clone())));
+        }
         let mut response = call.chunk.response;
         if let StreamItem::Chunk(edited) = &mut response {
             edited.body.insert("edited".to_owned(), Json::Bool(true));
