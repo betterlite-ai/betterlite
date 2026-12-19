@@ -332,7 +332,7 @@ async fn dashboard_static_ranges(
 #[case::raw(b"/\xff")]
 #[case::non_utf8(b"/%ff")]
 fn dashboard_static_invalid(#[case] input: &[u8]) {
-    assert!(decode_ui_asset_path(input).is_err());
+    decode_ui_asset_path(input).unwrap_err();
 }
 
 #[test]
@@ -340,7 +340,7 @@ fn dashboard_static_decoder() {
     assert_eq!(decode_ui_asset_path(b"/a%2fb?x=..").unwrap(), "a/b");
     assert_eq!(decode_ui_asset_path(b"/a%252fb").unwrap(), "a%2fb");
     assert_eq!(decode_ui_asset_path(&vec![b'a'; 8192]).unwrap().len(), 8192);
-    assert!(decode_ui_asset_path(&vec![b'a'; 8193]).is_err());
+    decode_ui_asset_path(&vec![b'a'; 8193]).unwrap_err();
 }
 
 #[rstest]
@@ -356,7 +356,7 @@ fn replays_the_ui_asset_path_corpus(#[files("fuzz/corpus/ui_asset_path/*")] seed
     {
         assert_eq!(result.unwrap(), "dir/file.js");
     } else {
-        assert!(result.is_err());
+        result.unwrap_err();
     }
 }
 
@@ -372,7 +372,7 @@ async fn dashboard_static_symlinks(#[case] link: &str, #[case] path: &str) {
     let directory = ready();
     let outside = NamedTempFile::new().unwrap();
     fs::write(outside.path(), "outside").unwrap();
-    fs::create_dir(directory.path().join("login")).unwrap();
+    fs::create_dir_all(directory.path().join("login")).unwrap();
     fs::remove_file(directory.path().join("404.html")).unwrap();
     symlink(outside.path(), directory.path().join(link)).unwrap();
     let response = fetch(dashboard(&directory, ""), path).await;
@@ -415,7 +415,7 @@ async fn dashboard_static_selection(#[case] conflict: bool) {
     if conflict {
         fs::write(&runtime, "taken").unwrap();
     } else {
-        fs::create_dir(&runtime).unwrap();
+        fs::create_dir_all(&runtime).unwrap();
     }
     let settings = Settings {
         non_root: false,
@@ -475,7 +475,7 @@ async fn dashboard_static_read_only() {
 async fn dashboard_static_mounts_once() {
     let directory = assets();
     let folder = directory.path();
-    fs::create_dir(folder.join("connect")).unwrap();
+    fs::create_dir_all(folder.join("connect")).unwrap();
     fs::write(folder.join("connect/index.html"), "connect").unwrap();
     fs::write(folder.join("index.html"), "home").unwrap();
     let roots = RootPaths::from_settings(&Roots {
@@ -607,7 +607,7 @@ async fn dashboard_static_flat_export() {
     fs::write(folder.join("404.html"), "missing").unwrap();
     fs::write(folder.join("_next/index.html"), "ignored").unwrap();
     fs::write(folder.join("_next/flat.html"), "flat").unwrap();
-    fs::create_dir(folder.join("litellm-asset-prefix")).unwrap();
+    fs::create_dir_all(folder.join("litellm-asset-prefix")).unwrap();
     fs::write(folder.join("litellm-asset-prefix/other.html"), "other").unwrap();
     let router = dashboard(&directory, "");
     assert!(folder.join("_next/flat.html").exists());
@@ -659,7 +659,7 @@ async fn dashboard_static_rewrite_once() {
 async fn dashboard_static_encoded_slash() {
     let directory = ready();
     let route = directory.path().join("connect");
-    fs::create_dir(&route).unwrap();
+    fs::create_dir_all(&route).unwrap();
     fs::write(route.join("index.html"), "connect").unwrap();
     let response = fetch(dashboard(&directory, ""), "/ui/connect%2F").await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -832,8 +832,8 @@ fn dashboard_static_range_limit() {
         "bytes=0-0"
     );
     assert!(normalize(ignored.as_bytes(), 4).unwrap().is_none());
-    assert!(normalize(b"bytes=0-", 0).is_err());
-    assert!(normalize(b"\xff", 4).is_err());
+    normalize(b"bytes=0-", 0).unwrap_err();
+    normalize(b"\xff", 4).unwrap_err();
 }
 
 #[rstest]
@@ -849,7 +849,7 @@ fn replays_the_ui_asset_range_corpus(#[files("fuzz/corpus/ui_asset_range/*")] se
     {
         assert_eq!(result.unwrap().unwrap(), "bytes=0-3");
     } else {
-        assert!(result.is_err());
+        result.unwrap_err();
     }
 }
 

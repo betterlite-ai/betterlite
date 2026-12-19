@@ -2,12 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use rstest::rstest;
 use tempfile::TempDir;
 
 use super::{FLAT, READY, VARIABLE};
+use crate::OracleError;
 use crate::case::decode_case;
 use crate::cli::Options;
 use crate::gateway::{GatewayInput, spec};
@@ -95,7 +97,7 @@ fn replays_the_http_case_corpus(
 fn collision_keeps_unrelated_files() {
     let directory = TempDir::new().unwrap();
     let occupied = directory.path().join("litellm.log.ui");
-    fs::create_dir(&occupied).unwrap();
+    fs::create_dir_all(&occupied).unwrap();
     let existing = occupied.join("existing");
     fs::write(&existing, "original").unwrap();
     let input = GatewayInput {
@@ -107,7 +109,10 @@ fn collision_keeps_unrelated_files() {
         config_path: Path::new("config.yaml"),
         case_env: &BTreeMap::from([(VARIABLE.to_owned(), READY.to_owned())]),
     };
-    assert!(spec(&input, true, 1).is_err());
+    assert!(matches!(
+        spec(&input, true, 1),
+        Err(OracleError::Filesystem { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists
+    ));
     drop(input);
     assert_eq!(fs::read_to_string(existing).unwrap(), "original");
 }

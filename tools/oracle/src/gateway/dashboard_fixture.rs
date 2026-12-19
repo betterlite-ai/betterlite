@@ -28,7 +28,9 @@ pub(super) fn stage_dashboard(
         .join(value.as_str());
     let path = group.join(format!("{log}.ui"));
     let bundle = path.join("bundle");
-    let absolute = fs::create_dir(&path)
+    // A pre-existing directory belongs to another run and must never receive our cleanup marker.
+    let absolute = fs::DirBuilder::new()
+        .create(&path)
         .and_then(|()| fs::write(path.join(MARKER), ""))
         .and_then(|()| copy_export(&export, &bundle))
         .and_then(|()| bundle.canonicalize())
@@ -47,7 +49,7 @@ pub(super) fn stage_dashboard(
 }
 
 fn copy_export(source: &Path, destination: &Path) -> io::Result<()> {
-    fs::create_dir(destination)?;
+    fs::create_dir_all(destination)?;
     for item in fs::read_dir(source)? {
         let entry = item?;
         let target = destination.join(entry.file_name());

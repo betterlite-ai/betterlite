@@ -39,10 +39,10 @@ fn mount_at(router: Router, settings: &Settings, root: &str, executable: &Path) 
     let paths = Paths::resolve(settings, executable);
     let mut inputs = BTreeMap::new();
     // create_dir_all("") succeeds in Rust, but copying there would overwrite the working directory.
-    if paths.runtime_ui.as_os_str().is_empty() {
-        tracing::warn!("empty UI path cannot be populated, using the packaged UI");
-    } else if let Some(runtime) = paths.runtime_ui.to_str() {
+    if let Some(runtime) = paths.runtime_ui.to_str().filter(|path| !path.is_empty()) {
         inputs.insert(UI_PATH_ENV.to_owned(), runtime.to_owned());
+    } else {
+        tracing::warn!("empty or non-UTF-8 UI path, using the packaged UI");
     }
     let folder = select_ui_folder(&inputs, &paths.packaged_ui);
     if !validate_ui_folder(&folder) {
