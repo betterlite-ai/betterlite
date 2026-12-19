@@ -329,7 +329,7 @@ pub(crate) fn redis_params(port: u16, password: Option<&str>) -> ConfigValue {
 
 pub(crate) fn existing_router() -> ProxyRouter {
     let config = config_from("{}");
-    let parts = RouterParts::from_config(&config, false);
+    let parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
     ProxyRouter::build(parts).expect("the empty router builds")
 }
 

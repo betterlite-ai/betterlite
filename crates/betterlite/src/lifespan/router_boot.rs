@@ -138,7 +138,7 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
     let search_tools = search::entries(config, secrets, environment)?;
     plugins::refuse_router_settings(config)?;
     let cache_enabled = cache.runtime.slot.get().is_some();
-    let mut parts = RouterParts::from_config(config, cache_enabled);
+    let mut parts = RouterParts::from_config(config, cache_enabled, secrets);
     parts.entries = entries;
     parts.search_tools = search_tools;
     parts.timezones = timezones.clone();

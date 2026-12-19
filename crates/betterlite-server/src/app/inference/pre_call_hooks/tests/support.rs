@@ -27,6 +27,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rust_decimal::Decimal;
@@ -121,7 +122,7 @@ pub(super) fn router(entries: &[&str]) -> ProxyRouter {
     }
     .load(MODEL_LIST)
     .expect("the config loads");
-    let mut parts = RouterParts::from_config(&config, false);
+    let mut parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
     parts.entries = entries
         .iter()
         .map(|entry| serde_json::from_str::<ModelEntry>(entry).expect("the model entry parses"))

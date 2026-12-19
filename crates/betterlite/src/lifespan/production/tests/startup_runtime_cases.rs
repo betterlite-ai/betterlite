@@ -10,6 +10,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::health_shared::results::HealthResultsCache;
 use betterlite_server::health_status_routes::state::HealthResultsSource as _;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -57,7 +58,7 @@ fn live_router_startup(model_id: &str) -> (ProductionStartup, Arc<HealthResultsC
         "model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: {model_id}\n"
     );
     let config = load_config(&source, &[]);
-    let parts = RouterParts::from_config(&config, false);
+    let parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
     let router = ProxyRouter::build(parts).expect("the health router builds");
     let startup = detached_startup();
     let results = Arc::new(HealthResultsCache::default());

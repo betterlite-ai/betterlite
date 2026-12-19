@@ -148,7 +148,11 @@ async fn inputs_router_views_read_the_given_handle() {
     let shared = shared_over(outputs).await;
     assert!(Arc::ptr_eq(&shared.router_views.handle, &router));
     assert!(shared.router_views.current().is_none());
-    assert!(router.install_from_config(&empty_config(), false).unwrap());
+    assert!(
+        router
+            .install_from_config(&empty_config(), false, &shared.secrets)
+            .unwrap()
+    );
     assert!(shared.router_views.current().is_some());
 }
 
