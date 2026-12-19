@@ -304,7 +304,7 @@ enum UsageCheck {
     SelfHosted::Triton,
     "/generate",
     r#"{"text_output":"hi"}"#,
-    None,
+    Some("stop"),
     UsageCheck::Exact(0, 0)
 )]
 #[case::petals(
@@ -343,6 +343,48 @@ async fn native_replies(
             );
         }
         UsageCheck::Unchecked => {}
+    }
+}
+
+#[rstest]
+#[case::ollama_chat(
+    SelfHosted::OllamaChat,
+    "",
+    r#"{"message":{"role":"assistant","thinking":"check","content":"hi"},"done":true,"done_reason":"stop","prompt_eval_count":2,"eval_count":1}"#,
+    Some("check")
+)]
+#[case::ollama_generate(
+    SelfHosted::Ollama,
+    "",
+    r#"{"response":"hi","thinking":"plan","done":true,"prompt_eval_count":2,"eval_count":1}"#,
+    Some("plan")
+)]
+#[case::triton(SelfHosted::Triton, "/generate", r#"{"text_output":"hi"}"#, None)]
+#[case::petals(SelfHosted::Petals, "/", r#"{"outputs":"hi"}"#, None)]
+#[tokio::test(flavor = "multi_thread")]
+async fn native_reasoning_content(
+    #[case] member: SelfHosted,
+    #[case] path: &str,
+    #[case] reply: &str,
+    #[case] reasoning: Option<&str>,
+) {
+    let (result, _wire) =
+        exchange(member, chat(false, member), path, reply, "application/json").await;
+    let chat = chat_of(&result);
+    assert_eq!(
+        chat.choices[0].message.reasoning_content.as_deref(),
+        reasoning
+    );
+    if let Some(expected) = reasoning {
+        assert_eq!(chat.choices[0].message.content.as_deref(), Some("hi"));
+        let encoded = serde_json::to_string(chat).expect("the serialized reply");
+        assert!(
+            encoded.contains(&format!("\"reasoning_content\":\"{expected}\"")),
+            "{encoded}"
+        );
+    } else {
+        let encoded = serde_json::to_string(chat).expect("the serialized reply");
+        assert!(!encoded.contains("reasoning_content"), "{encoded}");
     }
 }
 

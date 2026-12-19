@@ -29,7 +29,6 @@ pub(super) enum ChatReply {
     Triton { model: String, text: Option<String> },
 }
 
-// LiteLLM's ModelResponse over the shared Ollama reply shape; the reply's reasoning_content has no field here (docs/deviations/B10234.yaml).
 pub(super) fn chat_response(reply: ChatReply, client_model: Option<&str>) -> ChatResponse {
     let (model, created, counts, choices) = match reply {
         ChatReply::Ollama(ollama) => {
@@ -78,11 +77,12 @@ enum Choice {
 }
 
 fn rendered(choice: Choice) -> ChatChoice {
-    let (index, role, content, tool_calls, finish_reason) = match choice {
+    let (index, role, content, reasoning_content, tool_calls, finish_reason) = match choice {
         Choice::Ollama(ollama) => (
             ollama.index,
             ollama.message.role,
             ollama.message.content,
+            ollama.message.reasoning_content,
             ollama.message.tool_calls.map(openai_tool_calls),
             ollama.finish_reason,
         ),
@@ -90,6 +90,7 @@ fn rendered(choice: Choice) -> ChatChoice {
             u32::try_from(petals.index).unwrap_or(u32::MAX),
             String::from(ASSISTANT_ROLE),
             Some(petals.content),
+            None,
             None,
             petals.finish_reason,
         ),
@@ -99,6 +100,7 @@ fn rendered(choice: Choice) -> ChatChoice {
             String::from(ASSISTANT_ROLE),
             text,
             None,
+            None,
             String::from(STOP_FINISH_REASON),
         ),
     };
@@ -107,6 +109,7 @@ fn rendered(choice: Choice) -> ChatChoice {
         message: AssistantMessage {
             role,
             content,
+            reasoning_content,
             tool_calls,
             annotations: None,
             audio: None,
