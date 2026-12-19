@@ -160,7 +160,7 @@ impl RouteServices for RouterServices {
         let Some(cooldowns) = &self.cooldowns else {
             return Box::pin(ready(Vec::<String>::new()));
         };
-        let service = Arc::clone(&cooldowns.service);
+        let service = &cooldowns.service;
         Box::pin(async move {
             let mut batch = RoutingReadBatch::default();
             let mut request = RequestReads::default();

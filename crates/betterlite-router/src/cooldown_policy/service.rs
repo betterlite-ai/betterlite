@@ -256,12 +256,6 @@ impl<S: DeltaStore + 'static> CooldownPolicyService<S> {
                     .map_err(CooldownPolicyError::from)
             })
     }
-
-    #[must_use]
-    // ast-grep-ignore: no-one-line-functions
-    pub const fn counters(&self) -> &Arc<RouterCounters<S>> {
-        &self.counters
-    }
 }
 
 fn prepare<S>(
