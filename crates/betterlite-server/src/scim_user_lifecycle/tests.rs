@@ -533,7 +533,7 @@ async fn no_database() {
         response.as_ref(),
         br#"{"detail":{"error":"No database connected"}}"#
     );
-    send(
+    let replaced = send(
         &authorized,
         "PUT",
         ACCOUNT,
@@ -541,7 +541,7 @@ async fn no_database() {
         StatusCode::INTERNAL_SERVER_ERROR,
     )
     .await;
-    send(
+    let deleted = send(
         &authorized,
         "DELETE",
         ACCOUNT,
@@ -549,6 +549,11 @@ async fn no_database() {
         StatusCode::INTERNAL_SERVER_ERROR,
     )
     .await;
+    assert_eq!(replaced, deleted);
+    let failure: JsonValue = serde_json::from_slice(&replaced).unwrap();
+    assert_eq!(failure["error"]["type"], "internal_server_error");
+    assert_eq!(failure["error"]["code"], "500");
+    assert!(failure["error"]["param"].is_null());
 }
 
 #[tokio::test]

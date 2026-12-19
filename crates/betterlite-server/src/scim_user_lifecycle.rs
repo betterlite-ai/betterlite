@@ -62,8 +62,8 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         remove: team_member_delete::engine::build(state),
     };
     Router::new()
-        .route(COLLECTION, post(post_user))
-        .route(RESOURCE, put(put_user).delete(delete_user))
+        .route(COLLECTION, post(write_user))
+        .route(RESOURCE, put(write_user).delete(delete_user))
         .route_layer(middleware::from_fn(require_auth))
         .with_state(Arc::new(Service {
             state: Arc::clone(state),
@@ -134,41 +134,39 @@ impl Service {
     }
 }
 
-async fn post_user(State(service): State<Arc<Service>>, body: Bytes) -> Response {
-    let user = match validation::decode(&body) {
-        Ok(user) => user,
-        Err(response) => return *response,
-    };
-    let result = async {
-        let session = service.session(None)?;
-        Box::pin(session.provision(&user)).await
-    }
-    .await;
-    service.respond(result, StatusCode::CREATED)
-}
-
-async fn put_user(
+async fn write_user(
     State(service): State<Arc<Service>>,
-    Path(user_id): Path<String>,
+    resource: Option<Path<String>>,
     body: Bytes,
 ) -> Response {
     let user = match validation::decode(&body) {
         Ok(user) => user,
         Err(response) => return *response,
     };
+    let id = resource.as_ref().map(|Path(id)| id.as_str());
+    let status = if id.is_some() {
+        StatusCode::OK
+    } else {
+        StatusCode::CREATED
+    };
     let result = async {
-        let session = service.session(Some(&user_id))?;
-        Box::pin(session.replace(&user_id, &user)).await
+        let session = service.session(id)?;
+        match id {
+            Some(user_id) => Box::pin(session.replace(user_id, &user)).await,
+            None => Box::pin(session.provision(&user)).await,
+        }
     }
     .await;
-    service.respond(result, StatusCode::OK)
+    service.respond(result, status)
 }
 
-async fn delete_user(State(service): State<Arc<Service>>, Path(user_id): Path<String>) -> Response {
-    let session = match service.session(Some(&user_id)) {
-        Ok(session) => session,
-        Err(error) => return error.response(&service.state, StatusCode::NO_CONTENT),
-    };
+async fn delete_user(
+    State(service): State<Arc<Service>>,
+    Path(user_id): Path<String>,
+) -> Result<StatusCode, Response> {
+    let session = service
+        .session(Some(&user_id))
+        .map_err(|error| error.response(&service.state, StatusCode::NO_CONTENT))?;
     let store = session.store;
     let deletion = ScimUserDeletion {
         lookups: ScimLookups { store },
@@ -182,8 +180,8 @@ async fn delete_user(State(service): State<Arc<Service>>, Path(user_id): Path<St
         tasks: &service.publish,
         endpoint: session.endpoint.as_ref(),
     };
-    match Box::pin(deletion.delete_user(&user_id)).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => error::deletion(&service.state, &error),
-    }
+    Box::pin(deletion.delete_user(&user_id))
+        .await
+        .map_err(|error| error::proxy_response(&service.state, error::deletion(&error.caught())))?;
+    Ok(StatusCode::NO_CONTENT)
 }

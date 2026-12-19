@@ -10,9 +10,7 @@ use betterlite_server_management::scim_access_reconciliation::key_blocks::error:
 use betterlite_server_management::scim_access_reconciliation::membership::error::ScimRosterSyncError;
 use betterlite_server_management::scim_projections::error::ProjectionError;
 use betterlite_server_management::scim_role_settings::metadata::MetadataError;
-use betterlite_server_management::scim_user_delete::error::{
-    ScimUserDeleteCaught, ScimUserDeleteError,
-};
+use betterlite_server_management::scim_user_delete::error::ScimUserDeleteCaught;
 use betterlite_server_management::user_delete::audit::UserAuditError;
 use betterlite_server_management::user_fields::duplicates::DuplicateError;
 use betterlite_server_management::user_management::error::CreateError;
@@ -119,12 +117,7 @@ impl LifecycleError {
                 location: Location::caller(),
             })
         };
-        denial_response(&handle_exception_on_proxy(
-            caught,
-            None,
-            &*state.proxy_diagnostics.notices,
-            None,
-        ))
+        proxy_response(state, caught)
     }
 }
 
@@ -149,9 +142,8 @@ fn creation_status(source: &CreateError<WriteError>) -> Option<u16> {
     }
 }
 
-pub(super) fn deletion(state: &ServerState, error: &ScimUserDeleteError) -> Response {
-    let failure = error.caught();
-    let caught = match &failure {
+pub(super) fn deletion(failure: &ScimUserDeleteCaught) -> CaughtException<'_> {
+    match failure {
         ScimUserDeleteCaught::Http {
             status_code,
             detail,
@@ -173,7 +165,10 @@ pub(super) fn deletion(state: &ServerState, error: &ScimUserDeleteError) -> Resp
             database_error: database_error.as_ref(),
             location,
         }),
-    };
+    }
+}
+
+pub(super) fn proxy_response(state: &ServerState, caught: CaughtException<'_>) -> Response {
     denial_response(&handle_exception_on_proxy(
         caught,
         None,
