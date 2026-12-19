@@ -11,9 +11,13 @@ use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
-use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
+use crate::guardrails::post_call_hooks::chunk::StreamingChunkCall;
+use crate::proxy_logging::ports::{
+    ChunkCall, DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall,
+};
 use crate::proxy_logging::state::callbacks;
 use crate::proxy_logging::state::{FailureCall, ProxyLogging};
+use crate::stream_chunks::StreamItem;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 
 async fn hook_sources(
@@ -113,6 +117,22 @@ pub async fn post_call_response_headers_hook(
             key,
             response,
             request_headers,
+            capabilities: &capabilities,
+        })
+        .await
+}
+
+// async_post_call_streaming_hook over the callbacks listed now; without a hooks service the chunk goes on as it came
+pub async fn post_call_streaming_hook(
+    logging: &ProxyLogging,
+    chunk: StreamingChunkCall<'_>,
+) -> Result<StreamItem, ProxyHookError> {
+    let Some((hooks, capabilities)) = hook_service(logging).await else {
+        return Ok(chunk.response);
+    };
+    hooks
+        .post_call_streaming_hook(ChunkCall {
+            chunk,
             capabilities: &capabilities,
         })
         .await

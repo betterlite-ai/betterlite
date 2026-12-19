@@ -31,6 +31,7 @@ use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHandle};
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
+use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
@@ -97,6 +98,7 @@ pub struct Started {
 
 // what only stop reads
 pub struct StopParts {
+    pub(crate) audit: Arc<AuditService>,
     pub(crate) running: Option<Running>,
     pub(crate) lifecycle: Option<DatabaseLifecycle>,
     pub(crate) scheduler: Option<ProxyScheduler>,

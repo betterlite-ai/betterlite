@@ -1,0 +1,154 @@
+use std::borrow::Borrow;
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError};
+
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_error::proxy_exception::{
+    ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
+};
+use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
+use betterlite_logging::passthrough_stream_logging::types::EndpointType;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use serde::Deserialize as _;
+use serde::de::IntoDeserializer as _;
+use serde::de::value::{Error as NameError, StrDeserializer};
+
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::pre_call_hook::walk::ports::{PreCallMode, PreCallRequest};
+use crate::pre_call::failure::PreCallFailure;
+use crate::pre_call::key::PreCallKey;
+use crate::pre_call::ports::{CompressionArming, PreCallHooks};
+use crate::pre_call::route_type::RouteType;
+use crate::proxy_logging::state::{ProxyLogging, callbacks};
+
+// the v3 and legacy limiters raise ProxyRateLimitError, which reaches the hook's caller as a 429 proxy exception
+const RATE_LIMIT_CODE: &str = "429";
+pub(super) const RAISED_STATUS: u16 = 500;
+
+// proxy_logging_obj.pre_call_hook with LiteLLM's default endpoint type and the step's one flag
+pub(super) struct ProxyPreCallHooks {
+    pub(super) logging: Arc<ProxyLogging>,
+}
+
+#[async_trait]
+impl<K> PreCallHooks<K> for ProxyPreCallHooks
+where
+    K: PreCallKey + Borrow<UserAPIKeyAuth>,
+{
+    async fn pre_call_hook(
+        &self,
+        key: &K,
+        data: JsonMap,
+        route_type: RouteType,
+        skip_guardrails: bool,
+    ) -> Result<JsonMap, PreCallFailure> {
+        let installed = self
+            .logging
+            .pre_call
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(hook) = installed else {
+            return Ok(data);
+        };
+        let listed = callbacks::callbacks(&self.logging).await;
+        let mode = if skip_guardrails {
+            PreCallMode::SkipGuardrails
+        } else {
+            PreCallMode::Full
+        };
+        let request = PreCallRequest {
+            call_type: hook_call_type(route_type),
+            mode,
+            endpoint_type: EndpointType::Generic,
+            logging: None,
+        };
+        let auth: &UserAPIKeyAuth = key.borrow();
+        hook.run(Some(auth), Some(data), &listed, request)
+            .await
+            .map(Option::unwrap_or_default)
+            .map_err(hook_failure)
+    }
+}
+
+// LiteLLM hands the hooks the route type as a string, which CallTypes may not name
+pub(super) fn hook_call_type(route_type: RouteType) -> HookCallType {
+    let name = <&'static str>::from(route_type);
+    let deserializer: StrDeserializer<'static, NameError> = name.into_deserializer();
+    CallType::deserialize(deserializer).map_or(HookCallType::Unlisted(name), HookCallType::Known)
+}
+
+pub(super) fn hook_failure(error: ProxyHookError) -> PreCallFailure {
+    match error {
+        ProxyHookError::Proxy(exception) if exception.code == RATE_LIMIT_CODE => {
+            rate_limited(*exception)
+        }
+        ProxyHookError::Proxy(exception) => PreCallFailure::Proxy(exception),
+        ProxyHookError::Http { status, detail } => PreCallFailure::Http {
+            status,
+            detail: JsonValue::String(detail),
+        },
+        ProxyHookError::GuardrailRaised {
+            message, status, ..
+        } => PreCallFailure::Http {
+            status,
+            detail: JsonValue::String(message),
+        },
+        raised @ (ProxyHookError::SensitiveDataRoute(_)
+        | ProxyHookError::ModifyResponse(_)
+        | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Other(_)) => PreCallFailure::Proxy(Box::new(proxy_exception(
+            raised.to_string(),
+            openai_error_type_for(RAISED_STATUS),
+            RAISED_STATUS,
+        ))),
+    }
+}
+
+fn rate_limited(exception: ProxyException) -> PreCallFailure {
+    let headers = exception
+        .headers
+        .iter()
+        .map(|(name, value)| (name.clone(), JsonValue::String(value.clone())))
+        .collect();
+    let init = ProxyRateLimitErrorInit {
+        detail: JsonValue::String(exception.message.clone()),
+        headers: Some(headers),
+        category: None,
+        rate_limit_type: None,
+        model: None,
+        llm_provider: None,
+    };
+    match ProxyRateLimitError::new(init) {
+        Ok(limited) => PreCallFailure::RateLimited(Box::new(limited)),
+        Err(error) => {
+            tracing::warn!(%error, "the rate limit rejection keeps its proxy exception form");
+            PreCallFailure::Proxy(Box::new(exception))
+        }
+    }
+}
+
+// a ProxyException with no param; a plain exception from a hook reaches the route's handler, which answers it as a 500
+pub(super) fn proxy_exception(message: String, error_type: &str, status: u16) -> ProxyException {
+    ProxyException::new(ProxyExceptionInit {
+        message,
+        error_type: error_type.to_owned(),
+        param: None,
+        code: ExceptionCode::Status(i64::from(status)),
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    })
+}
+
+// arm_pre_call when policy_for_model finds no auto router compression policy; B3546 replaces it
+pub(super) struct NoCompressionPolicy;
+
+#[async_trait]
+impl CompressionArming for NoCompressionPolicy {
+    async fn arm(&self, _data: &mut JsonMap) {}
+}

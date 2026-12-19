@@ -4,6 +4,7 @@ pub enum ShutdownStep {
     PauseScheduledJobs,
     StartShutdown,
     WaitForDrain,
+    StopAudit,
     StopTokenRefresh,
     StopHealthWatchdog,
     StopViewSetup,
@@ -37,6 +38,7 @@ impl ShutdownStep {
             | Self::PauseScheduledJobs
             | Self::StartShutdown
             | Self::WaitForDrain
+            | Self::StopAudit
             | Self::DrainSpendProducer
             | Self::StopConfigSync
             | Self::StopAuthInvalidation

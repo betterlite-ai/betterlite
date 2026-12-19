@@ -56,14 +56,16 @@ impl Booting<'_, '_> {
         let directory = prometheus_directory.as_deref();
         let shared = shared::shared(self.runner, first, &resolved, directory)?;
         boot::run(self.runner, config_path.as_deref()).await?;
-        let (loaded, read) =
-            loading::load(self.runner, first, &shared, config_path.as_deref()).await?;
-        let non_llm = non_llm::load(
-            &self.runner.inputs.config,
+        let (loaded, read) = loading::load(
+            self.runner,
+            first,
+            &shared,
             config_path.as_deref(),
-            &resolved,
+            &resolved.chat.client,
         )
         .await?;
+        let config = &self.runner.inputs.config;
+        let non_llm = non_llm::load(config, config_path.as_deref(), &resolved).await?;
         let agents = &non_llm.agents;
         database::open(self.runner, first, &shared, agents, &mut self.opened).await?;
         let built = self.build_model_sync(&resolved, &loaded)?;
@@ -159,9 +161,8 @@ impl Booting<'_, '_> {
         let mock = &config.sections.mock_testing_params;
         warnings::warn_mock_testing(mock, &GATED_MOCK_PARAM_NAMES);
         self.runner.semantic_filter().await?;
-        let jwt_agents = Arc::clone(agents);
         let jwt_handler = startup
-            .jwt_auth(&shared.auth_cache, config, jwt_agents)
+            .jwt_auth(&shared.auth_cache, config, Arc::clone(agents))
             .await?;
         startup.prompt_injection(config).await?;
         let max_budget = startup.max_budget(config);
@@ -176,6 +177,7 @@ impl Booting<'_, '_> {
         warnings::warn_fail_closed_without_redis(fail_closed, redis.usage_presence());
         let (model_info, scheduler) = runtime(self.runner, database).await?;
         let ending = Ending {
+            audit: Arc::clone(&loaded.audit),
             model_info,
             scheduler,
             tracing: self.runner.tracing().await?,

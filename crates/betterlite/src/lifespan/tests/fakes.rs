@@ -21,6 +21,7 @@ use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::runtime::SpendRuntime;
 use betterlite_server::spend::startup::SpendProducerHandle;
+use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
 use betterlite_server_ops::database_startup::native::Running;
@@ -33,6 +34,7 @@ use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::{BoxFuture, ProxyScheduler};
 use crate::lifespan::auth_cache::GatewayAuthCache;
+use crate::lifespan::config_load::audit::{self, AuditInputs};
 use crate::lifespan::initialize::CliModelConfig;
 use crate::startup_checks::database_steps::OpenDatabase;
 use crate::startup_checks::database_steps::lifecycle::DatabaseLifecycle;
@@ -137,6 +139,7 @@ pub(super) struct RecordingStartup {
     pub(super) grants: Mutex<VecDeque<GrantAnswer>>,
     pub(super) track_worker_task: bool,
     pub(super) opened_store: Mutex<Option<Arc<PostgresStore>>>,
+    pub(super) audit_token: Mutex<Option<CancellationToken>>,
     fixtures: Mutex<Vec<PostgresFixture>>,
 }
 
@@ -158,6 +161,7 @@ impl RecordingStartup {
             grants: Mutex::new(VecDeque::new()),
             track_worker_task: false,
             opened_store: Mutex::new(None),
+            audit_token: Mutex::new(None),
             fixtures: Mutex::new(Vec::new()),
         }
     }
@@ -243,6 +247,33 @@ impl StartupSteps for RecordingStartup {
             health_cancel.cancelled().await;
             log.push("tracked_task_stopped");
         });
+    }
+
+    fn start_audit<'run>(
+        &'run self,
+        inputs: AuditInputs<'run>,
+    ) -> StepFuture<'run, Arc<AuditService>> {
+        self.log.push("start_audit");
+        self.point("start_audit store_slot", address(&inputs.store_slot));
+        self.point("start_audit secrets", address(&inputs.secrets));
+        self.point("start_audit hooks", address_of(inputs.python_hooks));
+        let token = inputs.shutdown.clone();
+        *self
+            .audit_token
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(token.clone());
+        let log = self.log.clone();
+        let _handle = inputs.tasks.spawn(async move {
+            token.cancelled().await;
+            log.push("audit_token_cancelled");
+        });
+        Box::pin(async move {
+            let service = audit::start_audit(inputs)
+                .await
+                .map_err(|error| StepError::new("start_audit", error))?;
+            self.point("start_audit service", address(&service));
+            Ok(service)
+        })
     }
 
     fn startup_event<'run>(
@@ -542,6 +573,12 @@ impl ShutdownSteps for RecordingShutdown {
         _state: &'run ShutdownState,
     ) -> BoxFuture<'run, Result<(), StepError>> {
         self.trace_step(ShutdownStep::WaitForDrain, async {})
+    }
+
+    fn stop_audit<'run>(&'run self, audit: &'run AuditService) -> StepUnit<'run> {
+        self.trace_step(ShutdownStep::StopAudit, async move {
+            let _report = audit.shutdown().await;
+        })
     }
 
     fn stop_token_refresh<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
