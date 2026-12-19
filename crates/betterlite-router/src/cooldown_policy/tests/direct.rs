@@ -3,10 +3,12 @@ use std::sync::Arc;
 use crate::cooldown_decisions::failure::{ErrorStatus, FailureClass, Seconds};
 use crate::cooldown_decisions::policy::CooldownPolicy;
 use crate::cooldown_policy::direct::SetCooldown as _;
+use crate::cooldown_policy::event::CooldownObserver;
 use crate::cooldown_policy::service::{CooldownCall, CooldownSource};
 
 use super::support::{
-    Fixture, attempt, deployment, failure, harness, policy, rate_limit, ratio_policy, stored_record,
+    Fixture, RecordingObserver, attempt, deployment, failure, harness, policy, rate_limit,
+    ratio_policy, stored_record,
 };
 
 #[tokio::test]
@@ -83,4 +85,22 @@ async fn direct_shared_counters_show_the_callback_failure() {
     assert_eq!(reader.failures_for_minute("a"), 1);
     assert_eq!(harness.service.counters.failures_for_minute("a"), 1);
     assert!(Arc::ptr_eq(&reader, &harness.service.counters));
+}
+
+#[tokio::test]
+async fn an_observer_attached_after_build_sees_the_next_cooldown_once() {
+    let failure = rate_limit(429);
+    let harness = harness(Fixture::new(vec![deployment("gpt", "a")]), policy(0_u32));
+    let observer = Arc::new(RecordingObserver::default());
+    let attached: Arc<dyn CooldownObserver> = Arc::<RecordingObserver>::clone(&observer);
+    harness.service.attach_observer(attached);
+    let cooled = harness
+        .cooling(CooldownSource::Callback(&attempt("a", &failure)))
+        .await
+        .unwrap();
+    assert!(cooled);
+    assert_eq!(observer.recorded().len(), 1);
+    assert_eq!(harness.events.recorded().len(), 1);
+    assert_eq!(observer.recorded()[0], harness.events.recorded()[0]);
+    assert_eq!(observer.recorded()[0].model_id, "a");
 }

@@ -57,7 +57,7 @@ impl CooldownCache {
     }
 
     // both tiers take the TTL, and a running local TTL survives the way set_cache keeps it
-    pub fn add(
+    pub async fn add(
         &self,
         model_id: &str,
         exception: &str,
@@ -84,7 +84,7 @@ impl CooldownCache {
             },
         );
         drop(state);
-        self.shared.write(&key, &record, ttl);
+        self.shared.write(&key, &record, ttl).await;
         Ok(())
     }
 
@@ -141,6 +141,31 @@ impl CooldownCache {
         }
         drop(state);
         Ok(expiries)
+    }
+
+    // the memory tier's entries per model, pruned like a read, for a synchronous caller that reads no shared tier
+    pub fn local_records(
+        &self,
+        model_ids: &[String],
+    ) -> Result<Vec<Option<CooldownRecord>>, StoreError> {
+        let now = (self.clock)();
+        let tier = &self.tier;
+        let mut state = tier.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut records = Vec::with_capacity(model_ids.len());
+        for model_id in model_ids {
+            let key = RouteKey::parse(&format!("{KEY_PREFIX}{model_id}{KEY_SUFFIX}"))?;
+            let record = state
+                .entries
+                .get(&key)
+                .filter(|entry| now <= entry.expires_at)
+                .map(|entry| entry.value.clone());
+            if record.is_none() {
+                state.entries.remove(&key);
+            }
+            records.push(record);
+        }
+        drop(state);
+        Ok(records)
     }
 
     // active_cooldowns_from_results: correct every answered entry and keep the cooldowns that are still running
