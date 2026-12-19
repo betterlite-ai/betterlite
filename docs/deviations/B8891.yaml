@@ -1,0 +1,6 @@
+task: B8891
+deviations:
+  - what: The failure alerts slot reads a negative alerting_threshold as zero seconds and an infinite one as the longest Duration, where LiteLLM keeps the float as given.
+    why: A Duration cannot hold a negative or infinite number of seconds. A negative float already makes every LiteLLM comparison alert at once and an infinite one never alerts, so the alerts sent stay the same.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1308
+kept_bugs: []
