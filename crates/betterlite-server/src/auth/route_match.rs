@@ -33,6 +33,8 @@ use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
 use std::sync::Arc;
 
+#[path = "../routes/credentials/admission.rs"]
+mod credential_routes;
 mod tests;
 
 const MAX_ROUTE_PATH_BYTES: usize = 8_192;
@@ -159,6 +161,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || route == TEAM_FILTER_UI_PATH
         || check_route_access(route, &management_routes::admin_viewer_routes())
         || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
+        || credential_routes::matches(route, method)
         || BUDGET_ROUTES.contains(&route)
         || TAG_ROUTE_PATHS.contains(&route)
         || check_route_access(route, &TOOL_ROUTE_PATTERNS)

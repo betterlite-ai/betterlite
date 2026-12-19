@@ -108,6 +108,27 @@ fn credential_migration_routes_are_admitted(#[case] path: &str, #[case] method: 
     admit(path, method).unwrap();
 }
 
+#[tokio::test]
+async fn credential_list_requires_auth() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-credential-admin"));
+    let app = routes::router(state_for(&config), Router::new(), Router::new());
+    let denied = app
+        .clone()
+        .oneshot(request_to("/credentials"))
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    let request = Request::get("/credentials")
+        .header(header::AUTHORIZATION, "Bearer sk-credential-admin")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(&*body, br#"{"success":true,"credentials":[]}"#);
+}
+
 #[rstest]
 #[case::list("/auto_router/shadow_eval", "GET", true)]
 #[case::start("/auto_router/shadow_eval/start", "POST", true)]

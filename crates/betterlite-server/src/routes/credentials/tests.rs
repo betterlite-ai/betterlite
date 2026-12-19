@@ -276,6 +276,20 @@ fn auth_admits_registered_paths(#[case] path: &str, #[case] method: &str) {
 }
 
 #[rstest]
+#[case::wrong_method("PUT", "/credentials/team/key")]
+#[case::post_child("POST", "/credentials/item")]
+#[case::empty_lookup("GET", "/credentials/by_name/")]
+#[case::missing_name("PATCH", "/credentials/")]
+#[case::missing_model("GET", "/credentials/by_model/")]
+#[case::nested_model("GET", "/credentials/by_model/team/dep")]
+#[case::bare_name("GET", "/credentials/team")]
+#[case::versioned("GET", "/v1/credentials")]
+#[case::near_miss("DELETE", "/credentials-extra/key")]
+fn auth_rejects_unregistered_paths(#[case] method: &str, #[case] path: &str) {
+    admit(path, method).unwrap_err();
+}
+
+#[rstest]
 #[case::empty("", r#"{"type":"missing","loc":["body"],"msg":"Field required"}"#)]
 #[case::null("null", r#"{"type":"missing","loc":["body"],"msg":"Field required"}"#)]
 #[case::non_object("[]", r#"{"type":"model_attributes_type","loc":["body"],"msg":"Input should be a valid dictionary or object to extract fields from"}"#)]
