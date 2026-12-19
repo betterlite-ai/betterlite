@@ -78,8 +78,9 @@ impl PassThroughSecrets {
         &self,
         name: &str,
     ) -> Result<Option<SecretString>, PassThroughSecretError> {
-        let secret = self.raw_secret_str(name).await?;
-        Ok(secret.filter(|text| !text.expose_secret().is_empty()))
+        self.raw_secret_str(name)
+            .await
+            .map(|secret| secret.filter(|text| !text.expose_secret().is_empty()))
     }
 
     // get_secret_str keeping an empty text, for callers whose Python truthiness reads it as present

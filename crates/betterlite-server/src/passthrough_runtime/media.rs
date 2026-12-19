@@ -40,7 +40,6 @@ use betterlite_transcribe::live::{LiveDeps, price_transcription_job_live};
 use http::Method;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
-use std::future::Future;
 use std::sync::Arc;
 use std::time::SystemTime;
 use tokio::{sync::Semaphore, time::Instant};
@@ -88,19 +87,18 @@ impl LivePricing for AwsLivePricing {
 pub struct TinyfishCredentials {
     router: Arc<PassthroughEndpointRouter>,
 }
+#[async_trait]
 impl RunCredentials for TinyfishCredentials {
-    fn api_key(&self) -> impl Future<Output = Option<SecretString>> + Send {
-        let router = Arc::clone(&self.router);
-        async move {
-            match router
-                .get_credentials(branch_name(ProviderBranch::Tinyfish), None)
-                .await
-            {
-                Ok(secret) => secret,
-                Err(error) => {
-                    tracing::warn!(%error, "the TinyFish passthrough credential lookup failed");
-                    None
-                }
+    async fn api_key(&self) -> Option<SecretString> {
+        match self
+            .router
+            .get_credentials(branch_name(ProviderBranch::Tinyfish), None)
+            .await
+        {
+            Ok(secret) => secret,
+            Err(error) => {
+                tracing::warn!(%error, "the TinyFish passthrough credential lookup failed");
+                None
             }
         }
     }
