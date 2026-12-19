@@ -12,6 +12,7 @@ use rust_decimal::Decimal;
 use super::first::First;
 use super::handoff::{Booted, Ending, started, stop_parts};
 use super::loading::{self, Loaded};
+use super::model_sync::ModelSyncParts;
 use super::redis::{RedisSelection, Selecting, select_redis};
 use super::shared::{self, Shared};
 use super::{
@@ -39,7 +40,7 @@ struct Finalizing {
     agents: Arc<AgentRegistry>,
     redis: RedisSelection,
     ending: Ending,
-    model_sync: ModelSync,
+    model_sync: ModelSyncParts,
     config_sync: ConfigSync,
     chat: ChatExecutor,
 }
@@ -92,7 +93,11 @@ impl Booting<'_, '_> {
             agents,
             redis,
             ending,
-            model_sync,
+            model_sync:
+                ModelSyncParts {
+                    reload,
+                    config_params,
+                },
             config_sync,
             chat,
         } = finalizing;
@@ -101,6 +106,7 @@ impl Booting<'_, '_> {
         let opened = self.opened.take();
         let (database, stop) = stop_parts(first, opened, ending, prometheus_directory, environment);
         let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
+        let spend_leases = Arc::clone(&redis.leases);
         let booted = Booted {
             loaded,
             redis,
@@ -109,7 +115,13 @@ impl Booting<'_, '_> {
             reloads: Arc::new(reloads),
             agents,
             config_sync,
-            model_sync,
+            model_sync: ModelSync {
+                reload_sources: reload.sources,
+                cost_map: reload.cost_map,
+                beta_headers: reload.beta_headers,
+                config_params,
+                spend_leases,
+            },
         };
         Ok(Startup {
             started: started(first, shared, booted),
@@ -121,7 +133,7 @@ impl Booting<'_, '_> {
         &self,
         resolved: &shared::Resolved,
         loaded: &Loaded,
-    ) -> Result<ModelSync, StepError> {
+    ) -> Result<ModelSyncParts, StepError> {
         model_sync::build(
             &self.runner.inputs.config,
             &self.runner.inputs.environment,
