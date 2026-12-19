@@ -471,6 +471,13 @@ def _prepare(probe: Fields, list_mode: str) -> _Run:
     obj.model_call_details["standard_callback_dynamic_params"] = (
         obj.standard_callback_dynamic_params
     )
+    built = probe.get("built_payload")
+    if (
+        _boolean(probe.get("stream", False), "stream")
+        and built is not None
+        and probe.get("payload") is None
+    ):
+        obj.model_call_details["standard_logging_object"] = _object(built, "built_payload")
     return _Run(obj=obj, records=records, counters=counters)
 
 
