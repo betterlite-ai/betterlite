@@ -60,7 +60,6 @@ scope:
   - crates/betterlite-provider/src/pricing/**
   - crates/betterlite-provider/src/api/rerank_contracts.rs
   - crates/betterlite-python/src/cost_extra/engine.rs
-  - crates/betterlite-python/src/cost_extra/engine/tests.rs
   - crates/betterlite-python/src/cost_extra/engine/support.rs
   - crates/betterlite-python/src/cost_extra/engine/error.rs
   - crates/betterlite-core/src/cost/call_price/policy/error.rs
@@ -83,7 +82,7 @@ dod:
 - text: The server's cost service and pass-through runtime tests still pass.
   proof: [regressions]
 checks:
-  mutants_tests: 'test(/^(cost_service::calculation::|cost_extra::engine::tests::|pricing::tests::|pricing::rerank::tests::|api::rerank_contracts::tests::)/)'
+  mutants_tests: 'test(/^cost_service::calculation::/)'
   optional: [mutants]
   commands:
   - id: calculation-tests

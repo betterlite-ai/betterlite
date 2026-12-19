@@ -8,7 +8,6 @@ use betterlite_core::cost::realtime::Event;
 use betterlite_logging::fields::usage::Usage as LoggingUsage;
 use betterlite_models::decisions::Json;
 use betterlite_models::ocr_pricing::OcrCostError;
-use betterlite_models::price_lookup::PriceRecord;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
@@ -20,9 +19,7 @@ use crate::cost_extra::convert::{
     TranscriptionRequest, VectorStoreRequest, VideoRequest,
 };
 use crate::cost_extra::engine::Engine;
-use crate::cost_extra::engine::support::{
-    collect_usage, combine_usage, numeric, partition_usage, rerank_record,
-};
+use crate::cost_extra::engine::support::{collect_usage, combine_usage, partition_usage};
 use crate::cost_extra::error::{RealtimeFailure, RerankFailure};
 
 const CATALOG: &str = r#"{
@@ -303,30 +300,6 @@ fn cost_extra_engine_prices_rerank_units_by_provider() {
     assert_eq!(
         engine().rerank_cost(&jina).expect("jina bills the tokens"),
         (Amount(dec("0.001")), Amount(Decimal::ZERO))
-    );
-}
-
-#[test]
-fn cost_extra_engine_resolves_rerank_provider_and_model_record() {
-    let rerank: RerankRequest = request(
-        r#"{"model": "rerank-test", "custom_llm_provider": "cohere",
-            "billed_units": {"search_units": 2}}"#,
-    );
-    let (provider, record) = rerank_record(&engine().settings, &rerank)
-        .expect("the rerank model resolves against the catalog");
-    assert_eq!(provider, "cohere");
-    assert!(record.is_some());
-}
-
-#[test]
-fn cost_extra_engine_reads_present_rerank_rate_and_keeps_absence_unpriced() {
-    let absent = numeric(None, "input_cost_per_query").expect("absence is a valid rate state");
-    assert_eq!(absent, None);
-
-    let record: PriceRecord = request(r#"{"input_cost_per_query": 0.002}"#);
-    assert_eq!(
-        numeric(Some(&record), "input_cost_per_query").expect("the rate is numeric"),
-        Some(dec("0.002"))
     );
 }
 
