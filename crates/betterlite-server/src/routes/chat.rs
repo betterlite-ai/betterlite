@@ -16,7 +16,9 @@ use betterlite_context::call_context::{CallContext as DispatchContext, CallInput
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
-use betterlite_core::operation::chat::{ChatCall, ChatRequest as DispatchChatRequest, ChatResult};
+use betterlite_core::operation::chat::{
+    ChatCall, ChatCompletionAnswer, ChatRequest as DispatchChatRequest, ChatResult,
+};
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_error::envelope::EnvelopeError;
 use betterlite_error::normalize::{ErrorFacts, Normalizer, class::Class, provider::provider_facts};
@@ -211,26 +213,11 @@ async fn execute_chat(
     });
     match dispatch.execute(operation, &context).await {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
-            let mut response_headers = success_headers(
-                &answer.upstream_headers,
-                deployment,
-                call.id,
-                answer.upstream_time,
-                call.started.elapsed(),
-            );
-            guardrail_headers(&mut response_headers, prepared.stream.as_ref());
-            let json = [(CONTENT_TYPE, HeaderValue::from_static("application/json"))];
-            (response_headers, json, answer.body).into_response()
+            completion_response(answer, deployment, call, prepared.stream.as_ref())
         }
         Ok(CallResult::Chat(ChatResult::Stream(answer))) => {
-            Box::pin(render_stream(
-                answer,
-                deployment,
-                call,
-                &state.executor,
-                prepared,
-            ))
-            .await
+            let rendered = render_stream(answer, deployment, call, &state.executor, prepared);
+            Box::pin(rendered).await
         }
         Ok(_) => dispatch_failure(
             DispatchError::NotBuilt { entry: "chat" },
@@ -239,6 +226,25 @@ async fn execute_chat(
         ),
         Err(error) => dispatch_failure(error, call, Some(deployment)),
     }
+}
+
+// the JSON answer with the deployment's success headers and the guardrail headers from the request data
+fn completion_response(
+    answer: ChatCompletionAnswer,
+    deployment: &ChatDeployment,
+    call: &CallContext<'_>,
+    stream: Option<&StreamCaller>,
+) -> Response {
+    let mut response_headers = success_headers(
+        &answer.upstream_headers,
+        deployment,
+        call.id,
+        answer.upstream_time,
+        call.started.elapsed(),
+    );
+    guardrail_headers(&mut response_headers, stream);
+    let json = [(CONTENT_TYPE, HeaderValue::from_static("application/json"))];
+    (response_headers, json, answer.body).into_response()
 }
 
 fn dispatch_failure(
