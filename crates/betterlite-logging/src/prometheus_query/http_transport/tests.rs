@@ -7,7 +7,7 @@ use axum::Router;
 use axum::extract::{Query, State};
 use axum::http::header::LOCATION;
 use axum::http::{Method, StatusCode, Uri};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
@@ -93,10 +93,10 @@ async fn serve(fixture: Fixture) -> (String, JoinSet<()>) {
 }
 
 async fn redirect_with_query(uri: Uri) -> Response {
-    let location = match uri.query() {
-        Some(query) => format!("/redirected?{query}"),
-        None => "/redirected".to_owned(),
-    };
+    let location = uri.query().map_or_else(
+        || "/redirected".to_owned(),
+        |query| format!("/redirected?{query}"),
+    );
     (StatusCode::FOUND, [(LOCATION, location)]).into_response()
 }
 
