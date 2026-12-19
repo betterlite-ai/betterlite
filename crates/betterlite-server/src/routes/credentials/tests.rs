@@ -503,7 +503,7 @@ async fn malformed_create_detail() {
 async fn oversized_writes_are_bounded() {
     let app = routes(&state_for(&empty_config()));
     let request = Request::post("/credentials")
-        .body(Body::from(vec![b' '; 1_048_577]))
+        .body(Body::from(vec![b' '; 0x0010_0001]))
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
