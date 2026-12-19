@@ -78,13 +78,6 @@ pub(super) const fn team_record_failure(source: TeamRecordError) -> ProjectionEr
     }
 }
 
-// Prisma hands LiteLLM every stored time as UTC, whatever the column type
-pub fn as_utc(times: [&mut Option<Timestamp>; 2]) {
-    for time in times.into_iter().flatten() {
-        *time = Timestamp::Aware(time.utc().fixed_offset());
-    }
-}
-
 async fn page_texts(
     store: &PostgresStore,
     sql: &str,
