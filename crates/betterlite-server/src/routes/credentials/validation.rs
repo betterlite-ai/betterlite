@@ -7,14 +7,15 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::resource_rows::ResourceRowsError;
 use betterlite_db::resource_rows::credential::CreateCredentialItem;
 use betterlite_server_management::model_group_budget::errors::{ValidationBody, ValidationIssue};
+use betterlite_server_management::ui_settings_routes::decode::decode_ui_settings_patch;
 
 use crate::routes::customer_validation::validation_error;
 
 pub(super) fn invalid_body(method: &Method, bytes: &[u8]) -> Option<Response> {
     let Ok(Json(body)) = Json::<JsonData>::from_bytes(bytes) else {
-        return bytes
-            .is_empty()
-            .then(|| validation_error("missing", "Field required".to_owned()));
+        let issue = decode_ui_settings_patch(bytes).err()?.issue();
+        let detail = BTreeMap::from([("detail", [issue])]);
+        return Some((StatusCode::UNPROCESSABLE_ENTITY, Json(detail)).into_response());
     };
     let fields = match &body {
         JsonData::Object(fields) => fields,

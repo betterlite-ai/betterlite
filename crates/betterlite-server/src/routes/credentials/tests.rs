@@ -299,6 +299,10 @@ fn auth_rejects_unregistered_paths(#[case] method: &str, #[case] path: &str) {
 }
 
 #[rstest]
+#[case::malformed(
+    "{bad",
+    r#"{"type":"json_invalid","loc":["body",1],"msg":"JSON decode error"}"#
+)]
 #[case::empty("", r#"{"type":"missing","loc":["body"],"msg":"Field required"}"#)]
 #[case::null("null", r#"{"type":"missing","loc":["body"],"msg":"Field required"}"#)]
 #[case::non_object("[]", r#"{"type":"model_attributes_type","loc":["body"],"msg":"Input should be a valid dictionary or object to extract fields from"}"#)]
@@ -320,6 +324,17 @@ async fn invalid_patch_detail(#[case] body: &'static str, #[case] issue: &str) {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(response, format!(r#"{{"detail":[{issue}]}}"#));
     assert!(!response.contains("private"));
+}
+
+#[tokio::test]
+async fn malformed_create_detail() {
+    let app = routes(&state_for(&empty_config()));
+    let (status, response) = call(&app, Method::POST, "/credentials", "{\n  \"secret\":").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        response,
+        r#"{"detail":[{"type":"json_invalid","loc":["body",13],"msg":"JSON decode error"}]}"#
+    );
 }
 
 #[tokio::test]
