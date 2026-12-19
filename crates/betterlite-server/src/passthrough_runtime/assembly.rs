@@ -25,7 +25,7 @@ use betterlite_models::decisions::Json;
 use http::Method;
 use secrecy::SecretString;
 use std::collections::HashMap;
-use std::future::{Future, ready};
+use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -41,10 +41,18 @@ impl AssemblyCredentialSource for CredentialRouterSource {
         custom_llm_provider: &str,
         region_name: Option<&str>,
     ) -> impl Future<Output = Option<SecretString>> + Send {
-        ready(
-            self.router
-                .get_credentials(custom_llm_provider, region_name),
-        )
+        let router = Arc::clone(&self.router);
+        let provider = custom_llm_provider.to_owned();
+        let region = region_name.map(str::to_owned);
+        async move {
+            match router.get_credentials(&provider, region.as_deref()).await {
+                Ok(secret) => secret,
+                Err(error) => {
+                    tracing::warn!(%error, "the AssemblyAI passthrough credential lookup failed");
+                    None
+                }
+            }
+        }
     }
 }
 

@@ -71,10 +71,9 @@ use super::assembly::LITELLM_CALL_ID;
 use super::rates::SharedPrices;
 use super::streams::MessageProbe;
 use super::{PassThroughRuntime, RuntimeInputs};
-use crate::config_override_support::environment::EnvironmentSnapshot;
 use crate::cost_estimate_route::testing::service_from;
 use crate::cost_service::CostService;
-use crate::pass_through_credentials::PassthroughEndpointRouter;
+use crate::pass_through_credentials::{PassThroughSecrets, PassthroughEndpointRouter};
 use crate::pass_through_logging::provider_dispatch::branch::{ProviderBranch, branch_name};
 use crate::pass_through_logging::provider_dispatch::error::ProviderLogError;
 use crate::pass_through_logging::provider_dispatch::input::{
@@ -310,7 +309,10 @@ fn credential_router() -> PassthroughEndpointRouter {
         deployments: Vec::new(),
         resolve_provider: Arc::new(|_model: &str, _provider: Option<&str>| None),
         credentials: CredentialSnapshot::default(),
-        environment: Arc::new(EnvironmentSnapshot::default()),
+        secrets: PassThroughSecrets {
+            environment: Arc::new(tokio::sync::Mutex::new(BTreeMap::new())),
+            lookup: Arc::new(SecretLookup::environment_only()),
+        },
         vertex_by_deployment_key: BTreeMap::new(),
         default_vertex_config: None,
     }
