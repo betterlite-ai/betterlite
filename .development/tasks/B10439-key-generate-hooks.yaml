@@ -75,6 +75,8 @@ description: >-
   L216-L217) and the email goes to SMTP after the response, so neither shows in an answer.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/key_management/effects.rs"
+    - "crates/betterlite-server/src/routes/key_delete/tests.rs"
     - crates/betterlite-config/src/sections/key_policy_fields.rs
     - crates/betterlite-config/src/sections/key_policy_fields/tests.rs
     - "crates/betterlite-config/fuzz/corpus/config_yaml/key-generate-hook-*"
