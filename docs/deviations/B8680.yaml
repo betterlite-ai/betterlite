@@ -1,0 +1,21 @@
+task: B8680
+deviations:
+  - what: The SERVER span starts inside the root path, admission, size limit, gzip, security header and Redis batch layers. A rejection there has no edge span.
+    why: server.rs applies those layers outside router(). The outermost hook available to the edge is app::wrap.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1744-L1746
+  - what: The SERVER span name and http.route use the request path even outside the passthrough prefixes where FastAPI normally uses the route template.
+    why: The edge names the span before the inner handler runs. The passthrough hook still applies when the span is recording.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/otel/mount.py#L79-L98
+  - what: The packaged admin UI is the ui directory beside the executable. LITELLM_UI_PATH still selects the runtime directory.
+    why: The Rust images ship the export there. A source build can run without the export.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2125-L2133
+  - what: A missing index.html or a failed restructure leaves all three UI mounts absent, even if _next exists.
+    why: LiteLLM can install the asset mounts before restructuring fails. The edge validates and prepares the whole export before exposing any of it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2359-L2425
+  - what: The outer error handler catches panics. Ordinary route errors keep the response their handler built unless they carry an edge error extension or match the empty method rejection.
+    why: Rust handlers return responses. A panic reaches the outer handler without one.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2049-L2080
+  - what: An authorized GET /metrics serves the scrape directly. Starlette redirects the bare mount to /metrics/ first.
+    why: B3886 uses axum nest_service, which accepts both spellings. The scrape oracle requests /metrics/ to compare the actual payload.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/prometheus.py#L4591
+kept_bugs: []

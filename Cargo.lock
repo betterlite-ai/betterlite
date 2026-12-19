@@ -4924,6 +4924,7 @@ dependencies = [
  "betterlite-auth",
  "betterlite-azure",
  "betterlite-bedrock",
+ "betterlite-billing",
  "betterlite-cache",
  "betterlite-config",
  "betterlite-context",
@@ -5026,6 +5027,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "tower",
+ "tower-http",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -12523,6 +12525,7 @@ dependencies = [
  "tower",
  "tower-layer",
  "tower-service",
+ "tracing",
  "url",
 ]
 
