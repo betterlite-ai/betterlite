@@ -1,33 +1,52 @@
 #![cfg(test)]
 
+use std::convert::Infallible;
+use std::future::ready;
+
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::tool_spend::ToolUsageTransaction;
 use rust_decimal::Decimal;
 
+use crate::autorouter_turn_sql::transaction::AutoRouterTurnTransaction;
+use crate::baseline::flush::queue::BaselineQueue;
 use crate::key_user_writes::hash::hash_token;
 use crate::redis_spend::log_row::SpendLogValue;
 use crate::request_usage::queues::UsageQueue;
+use crate::request_usage::{AutorouterQueues, TurnEnvironment};
 use crate::spend_log_storage::batch_claim::{BatchChargeRow, SpendLogAttachment};
 use crate::spend_log_storage::rows::SpendLogQueue;
 use crate::spend_queues::entity::SpendAmount;
 use crate::spend_writer::claim::{InsertOutcome, ScriptedClaim};
 use crate::spend_writer::settings::SpendWriterSettings;
 use crate::spend_writer::support::{
-    NoPrices, PayloadScript, RecordedFailure, RecordingAdmission, RecordingFailures,
+    Case, NoPrices, PayloadScript, RecordedFailure, RecordingAdmission, RecordingFailures,
     ScriptedPayload,
 };
 use crate::spend_writer::{DbSpendUpdateWriter, SpendWriterOperation, SpendWriterQueues};
 use crate::tool_discovery::ToolDiscoveryQueue;
+use crate::{turn_metadata_fixture, turn_payload_fixture};
 
-use super::SpendUpdateRequest;
+use super::{PayloadFuture, SpendPayloadSource, SpendUpdateRequest};
 
 const PAYLOAD: &str = r#"{"user":"u1","api_key":"k1","model":"gpt-4o","custom_llm_provider":"openai","model_group":"gpt-4o","prompt_tokens":3,"completion_tokens":4,"request_id":"req-1","total_tokens":7,"startTime":"2025-01-02T03:04:05Z","endTime":"2025-01-02T03:04:06Z","request_tags":"[]","metadata":"{}","status":"success","spend":0.25}"#;
 const BATCH_PAYLOAD: &str = r#"{"user":"u1","api_key":"k1","model":"gpt-4o","custom_llm_provider":"openai","model_group":"gpt-4o","prompt_tokens":3,"completion_tokens":4,"request_id":"batch-1","total_tokens":7,"startTime":"2025-01-02T03:04:05Z","call_type":"aretrieve_batch","status":"success","spend":0.25}"#;
+
+struct OwnedPayload(String);
+
+impl SpendPayloadSource for OwnedPayload {
+    type Error = Infallible;
+
+    fn build(&self) -> PayloadFuture<'_, Infallible> {
+        Box::pin(ready(Ok(self.0.as_bytes().to_vec())))
+    }
+}
 
 struct Harness {
     claim: ScriptedClaim,
     log_queue: SpendLogQueue,
     tool_usage: UsageQueue<ToolUsageTransaction>,
+    turns: UsageQueue<AutoRouterTurnTransaction>,
+    baseline: BaselineQueue,
     discovery: ToolDiscoveryQueue,
     failures: RecordingFailures,
     admission: RecordingAdmission,
@@ -43,6 +62,8 @@ impl Harness {
             claim,
             log_queue: SpendLogQueue::new(usize::MAX),
             tool_usage: UsageQueue::new(10).expect("the usage queue"),
+            turns: UsageQueue::new(10).expect("the turn queue"),
+            baseline: BaselineQueue::new(10).expect("the baseline queue"),
             discovery: ToolDiscoveryQueue::new(10).expect("the discovery queue"),
             failures: RecordingFailures::new(),
             admission,
@@ -50,6 +71,26 @@ impl Harness {
     }
 
     fn writer(&self, settings: SpendWriterSettings) -> DbSpendUpdateWriter<'_, ScriptedClaim> {
+        self.writer_over(settings, None)
+    }
+
+    fn writer_with_turns(
+        &self,
+        settings: SpendWriterSettings,
+    ) -> DbSpendUpdateWriter<'_, ScriptedClaim> {
+        let turns = AutorouterQueues {
+            turns: &self.turns,
+            baseline: &self.baseline,
+            logs: &self.log_queue,
+        };
+        self.writer_over(settings, Some(turns))
+    }
+
+    fn writer_over<'work>(
+        &'work self,
+        settings: SpendWriterSettings,
+        turns: Option<AutorouterQueues<'work>>,
+    ) -> DbSpendUpdateWriter<'work, ScriptedClaim> {
         DbSpendUpdateWriter {
             settings,
             queues: SpendWriterQueues {
@@ -63,7 +104,7 @@ impl Harness {
                 tool_usage: Some(&self.tool_usage),
                 model_usage: None,
                 discovery: Some(&self.discovery),
-                turns: None,
+                turns,
             },
             attachment: Some(SpendLogAttachment {
                 table: &self.claim,
@@ -385,4 +426,85 @@ async fn a_closed_admission_still_acknowledges_what_was_written() {
     assert_eq!(harness.log_queue.dequeue(usize::MAX).len(), 1);
     assert_eq!(harness.tool_usage.len(), 1);
     assert!(harness.discovery.flush().is_empty());
+}
+
+#[tokio::test]
+async fn update_database_enqueues_the_auto_router_turn() {
+    let harness = Harness::new(ScriptedClaim::answering(InsertOutcome::Inserted));
+    let case = Case::new();
+    let pricing = case.pricing();
+    let environment = TurnEnvironment {
+        pricing: &pricing,
+        endpoints: &case.endpoints,
+    };
+    let mut request = sample_request();
+    request.turn_environment = Some(&environment);
+    let payload = OwnedPayload(turn_payload_fixture!(&turn_metadata_fixture!(None)));
+    assert!(
+        harness
+            .writer_with_turns(claim_settings(Some(false)))
+            .update_database(&payload, &request)
+            .await
+    );
+    let turns = harness.turns.drain(usize::MAX);
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].api_key, "sk-capture");
+    assert_eq!(turns[0].session_id, "sess-1");
+    assert_eq!(turns[0].router_name, "auto-router");
+    let lease = harness.baseline.lease(usize::MAX);
+    assert!(lease.records.is_empty());
+    drop(lease);
+}
+
+async fn turn_count_without_logs(disable_spend_logs: Option<bool>) -> (usize, usize) {
+    let harness = Harness::new(ScriptedClaim::answering(InsertOutcome::Inserted));
+    let case = Case::new();
+    let pricing = case.pricing();
+    let environment = TurnEnvironment {
+        pricing: &pricing,
+        endpoints: &case.endpoints,
+    };
+    let mut request = sample_request();
+    request.turn_environment = Some(&environment);
+    let payload = OwnedPayload(turn_payload_fixture!(&turn_metadata_fixture!(None)));
+    assert!(
+        harness
+            .writer_with_turns(claim_settings(disable_spend_logs))
+            .update_database(&payload, &request)
+            .await
+    );
+    let lease = harness.baseline.lease(usize::MAX);
+    let baseline = lease.records.len();
+    drop(lease);
+    (harness.turns.drain(usize::MAX).len(), baseline)
+}
+
+#[tokio::test]
+async fn update_database_skips_the_auto_router_turn_without_spend_logs() {
+    assert_eq!(turn_count_without_logs(Some(true)).await, (0, 0));
+    assert_eq!(turn_count_without_logs(None).await, (0, 0));
+}
+
+#[tokio::test]
+async fn update_database_skips_the_auto_router_turn_without_a_decision() {
+    let harness = Harness::new(ScriptedClaim::answering(InsertOutcome::Inserted));
+    let case = Case::new();
+    let pricing = case.pricing();
+    let environment = TurnEnvironment {
+        pricing: &pricing,
+        endpoints: &case.endpoints,
+    };
+    let mut request = sample_request();
+    request.turn_environment = Some(&environment);
+    let payload = OwnedPayload(turn_payload_fixture!("{}"));
+    assert!(
+        harness
+            .writer_with_turns(claim_settings(Some(false)))
+            .update_database(&payload, &request)
+            .await
+    );
+    assert!(harness.turns.is_empty());
+    let lease = harness.baseline.lease(usize::MAX);
+    assert!(lease.records.is_empty());
+    drop(lease);
 }
