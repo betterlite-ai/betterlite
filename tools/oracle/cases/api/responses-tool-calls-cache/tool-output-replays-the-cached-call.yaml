@@ -10,10 +10,8 @@ config: |-
         api_key: oracle-key
   general_settings:
     master_key: oracle-master
+    disable_budget_reservation: true
 env: {}
-setup:
-  users:
-    - user_id: user-1
 steps:
   - name: tool-call-answer-stores-the-call
     request:
