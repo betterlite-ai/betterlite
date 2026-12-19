@@ -77,6 +77,18 @@ fn kept(result: &CandidateSet) -> Vec<String> {
         .collect()
 }
 
+async fn apply_pool(cooling: Vec<String>, health: HealthInputs) -> CandidateSet {
+    let facts = RequestFacts::default();
+    let request = route_request("gpt-4o", &facts);
+    let services = CoolingServices { cooling, health };
+    let (limits, params) = (NoLimits, Providers::Unknown);
+    let route = route_context(&request, &services, &limits, &params);
+    let set = CandidateSet {
+        deployments: vec![deployment("gpt-4o", "a"), deployment("gpt-4o", "b")],
+    };
+    apply(set, &route).await.unwrap()
+}
+
 #[tokio::test]
 async fn no_cooling_deployment_keeps_the_pool() {
     let facts = RequestFacts::default();
@@ -192,4 +204,20 @@ async fn all_cooling_without_a_policy_empties_the_pool() {
     };
     let result = apply(set, &route).await.unwrap();
     assert!(result.deployments.is_empty());
+}
+
+#[tokio::test]
+async fn all_cooling_with_health_routing_off_empties_the_pool_even_with_a_policy() {
+    let mut health = health_routing(true, &[]);
+    health.enabled = false;
+    let cooling = vec![String::from("a"), String::from("b")];
+    let result = apply_pool(cooling, health).await;
+    assert!(result.deployments.is_empty());
+}
+
+#[tokio::test]
+async fn partial_cooling_with_health_routing_and_a_policy_keeps_the_other_deployment() {
+    let cooling = vec![String::from("a")];
+    let result = apply_pool(cooling, health_routing(true, &[])).await;
+    assert_eq!(kept(&result), vec![String::from("b")]);
 }
