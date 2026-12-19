@@ -138,8 +138,10 @@ impl Engine {
                 return Err(match error {
                     PolicyError::InvalidPrice(source) => RerankFailure::Rate(source),
                     PolicyError::Overflow => RerankFailure::Overflow,
-                    PolicyError::UnavailableAdapter(provider) => {
-                        RerankFailure::UnknownProvider { provider }
+                    PolicyError::UnavailableAdapter(unavailable_provider) => {
+                        RerankFailure::UnknownProvider {
+                            provider: unavailable_provider,
+                        }
                     }
                 });
             }
