@@ -16,6 +16,7 @@ use betterlite_server_spend::daily_activity_router::is_registered_path;
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 
+use crate::api::a2a_discover::DISCOVER_PATH;
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::auth::auth_errors::raised_exception;
@@ -166,6 +167,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == DEBUG_REPORT_PATH
+        || route == DISCOVER_PATH
         || vector_route(route, method)
         || route == CACHE_ACTIVITY_PATH
         || is_registered_path(route)
