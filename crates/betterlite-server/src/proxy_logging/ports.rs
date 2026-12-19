@@ -1,6 +1,7 @@
 pub mod batch;
 
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::mem::take;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -22,10 +23,17 @@ use crate::failure_hook::ports::RequestStatus;
 use crate::guardrails::callback_caps::caps::CallbackCapabilities;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::guardrails::callback_caps::traits::ProxyCallback;
+use crate::guardrails::post_call_hooks::chunk::StreamingChunkCall;
 use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::proxy_logging::state::route_hooks;
 use crate::proxy_logging::state::{FailureCall, ProxyLogging};
+use crate::stream_chunks::StreamItem;
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
+
+pub struct ChunkCall<'call> {
+    pub chunk: StreamingChunkCall<'call>,
+    pub capabilities: &'call CallbackCapabilities,
+}
 
 pub struct DuringCall<'call> {
     pub data: &'call mut JsonMap,
@@ -83,6 +91,14 @@ pub trait ProxyHooks: Send + Sync {
         &'call self,
         call: HeadersCall<'call>,
     ) -> BoxFuture<'call, BTreeMap<String, String>>;
+
+    // async_post_call_streaming_hook; only LiveProxyHooks runs the callbacks, a recording stand-in hands the chunk back
+    fn post_call_streaming_hook<'call>(
+        &'call self,
+        call: ChunkCall<'call>,
+    ) -> BoxFuture<'call, Result<StreamItem, ProxyHookError>> {
+        Box::pin(ready(Ok(call.chunk.response)))
+    }
 
     fn set_prompt_templates(&self, templates: Arc<dyn PromptTemplates>);
 }

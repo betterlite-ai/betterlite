@@ -4,7 +4,6 @@ use std::{collections::BTreeMap, sync::Arc};
 use crate::proxy_state::ProxyState;
 use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
-use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::sections::settings::{Section, SettingsStore};
 use betterlite_config::types::Config;
 use betterlite_db::database_replica::availability::Availability;
@@ -14,7 +13,6 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server::health_readiness::shutdown_state::ShutdownState;
 use betterlite_server::proxy_logging::startup::startup_event;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -24,10 +22,10 @@ use betterlite_server::server::error::ChatSetupError;
 use betterlite_server::server::filter::ComponentRoutes;
 use betterlite_server::server::inputs::StartupOutputs;
 use betterlite_server::server::{self, ServerError};
-use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime};
+use betterlite_server::shared_ports::cache::CacheAttachTargets;
 use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHandle};
+use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_ops::coord_redis_boot::settings::CoordinationGeneralSettings;
-use betterlite_server_ops::database_startup::native::Running;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use thiserror::Error;
@@ -37,10 +35,14 @@ use super::{auth_cache::GatewayAuthCache, error::StepError, initialize::CliModel
 use crate::background_jobs::{BackgroundJobInputs, ModelInfoRefresh, RegisteredJobs};
 use crate::deployment_sync::{DeploymentSync, ports::DatabaseHandle};
 use crate::job_scheduler::{BoxFuture, JobFn, ProxyScheduler};
-use crate::startup_checks::database_steps::{OpenDatabase, lifecycle::DatabaseLifecycle};
+use crate::lifespan::config_load::audit::{self, AuditInputs};
+use crate::startup_checks::database_steps::OpenDatabase;
 use crate::verbose_levels::LevelPlan;
 
 pub mod shutdown_step;
+pub mod shutdown_steps;
+
+pub(crate) use shutdown_steps::ShutdownSteps;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AgentGrantMigration {
@@ -167,6 +169,16 @@ pub trait StartupSteps: Send + Sync {
         TimeZoneDatabase::bundled()
     }
     fn configure_runtime(&self, _tasks: TaskTracker, _health_cancel: CancellationToken) {}
+    fn start_audit<'run>(
+        &'run self,
+        inputs: AuditInputs<'run>,
+    ) -> StepFuture<'run, Arc<AuditService>> {
+        Box::pin(async move {
+            audit::start_audit(inputs)
+                .await
+                .map_err(|error| StepError::new("start_audit", error))
+        })
+    }
     fn startup_event<'run>(
         &'run self,
         logging: &'run ProxyLogging,
@@ -253,42 +265,4 @@ pub trait StartupSteps: Send + Sync {
     ) -> StepFuture<'run, ModelInfoRefresh>;
     fn roi_scheduled_sync<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
     fn start_tracing(&self) -> StepFuture<'_, Option<Box<dyn TracingSession>>>;
-}
-
-pub trait ShutdownSteps: Send + Sync {
-    fn remove_info_job<'run>(&'run self, job: Job<'run>, sched: SchedRef<'run>) -> StepUnit<'run>;
-    fn pause_scheduled_jobs<'run>(&'run self, scheduler: SchedRef<'run>) -> StepUnit<'run>;
-    fn start_shutdown<'run>(&'run self, state: &'run ShutdownState) -> StepUnit<'run>;
-    fn wait_for_drain<'run>(&'run self, state: &'run ShutdownState) -> StepUnit<'run>;
-    fn stop_token_refresh<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run>;
-    fn stop_health_watchdog<'run>(&'run self, lifecycle: &'run DatabaseLifecycle)
-    -> StepUnit<'run>;
-    fn stop_view_setup(&self) -> StepUnit<'_>;
-    fn drain_spend_producer<'run>(&'run self, producer: ProducerRef<'run>) -> StepUnit<'run>;
-    fn stop_in_flight_jobs<'run>(
-        &'run self,
-        scheduler: SchedRef<'run>,
-        env: &'run Env,
-    ) -> StepUnit<'run>;
-    fn flush_spend_counters<'run>(&'run self, runtime: RuntimeRef<'run>) -> StepUnit<'run>;
-    fn drain_spend_logs<'run>(&'run self, runtime: RuntimeRef<'run>) -> StepUnit<'run>;
-    fn stop_config_sync<'run>(&'run self, sync: SyncRef<'run>) -> StepUnit<'run>;
-    fn stop_auth_invalidation<'run>(&'run self, sync: SyncRef<'run>) -> StepUnit<'run>;
-    fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run>;
-    fn flush_gateway_requests<'run>(
-        &'run self,
-        db: Db<'run>,
-        acc: GatewayRef<'run>,
-    ) -> StepUnit<'run>;
-    fn disconnect_database<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run>;
-    fn drain_post_call_redis_batches(&self) -> StepUnit<'_>;
-    fn disconnect_response_cache<'run>(
-        &'run self,
-        tracker: &'run CacheWriteTracker,
-        runtime: &'run CacheRuntime,
-    ) -> StepUnit<'run>;
-    fn close_jwt_handler(&self, handler: &JwtHandler) -> StepUnit<'_>;
-    fn close_writer_client(&self) -> StepUnit<'_>;
-    fn billing_metrics_shutdown<'run>(&'run self, registry: RegistryRef<'run>) -> StepUnit<'run>;
-    fn flush_langfuse(&self) -> StepFuture<'_, Option<bool>>;
 }
