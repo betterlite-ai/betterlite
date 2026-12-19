@@ -770,13 +770,13 @@ async fn runtime_usage_reaches_the_writer_only_with_spend_logs() {
         writer
             .queues
             .tool_usage
-            .is_some_and(|queue| ptr::eq(queue, logged.usage.tool_usage.as_ref()))
+            .is_some_and(|queue| ptr::eq(queue, Arc::as_ptr(&logged.usage.tool_usage)))
     );
     assert!(
         writer
             .queues
             .model_usage
-            .is_some_and(|queue| ptr::eq(queue, logged.usage.model_usage.as_ref()))
+            .is_some_and(|queue| ptr::eq(queue, Arc::as_ptr(&logged.usage.model_usage)))
     );
     assert!(writer.queues.turns.is_none());
 }
