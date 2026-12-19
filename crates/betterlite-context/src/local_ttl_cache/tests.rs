@@ -560,3 +560,11 @@ fn with_clock_holds_two_hundred_items() {
     assert_eq!(cache.get("call_200"), Some(CacheValue::Integer(200)));
     assert_eq!(cache.memory.lock().unwrap().ttl_entries().len(), 200);
 }
+
+#[test]
+fn with_clock_debug_shows_the_cache_and_its_entries() {
+    let cache = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    let rendered = format!("{cache:?}");
+    assert!(rendered.contains("DualLocalCache"), "{rendered}");
+    assert!(rendered.contains("entries"), "{rendered}");
+}
