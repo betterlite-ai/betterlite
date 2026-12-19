@@ -1,0 +1,12 @@
+task: B8632
+deviations:
+  - what: An error a stream guardrail raises inside the iterator wrapper reaches the generator with its message only, as a failure of kind Other with no status, type or param. A provider failure that passes through the wrapper keeps all of its fields.
+    why: B6370's wrapper carries an error as a StreamWrapError, which keeps only its text, and the task text asks for kind Other there. LiteLLM reads status_code, type and param off the raised exception.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10061-L10066
+  - what: The failure hook of a stream gets the key with no request route, no team id and empty logged key metadata.
+    why: No port hands the sanitized key to the generator yet, and with no route a provider error is not logged a second time as a proxy-only error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10031-L10036
+  - what: The failure hook of a stream runs on a copy of the request data, so the stream cleanup still sees litellm_logging_obj after the hook removed it from its copy.
+    why: The task text asks for the hook to run on a clone, and the cleanup that releases the request's slot reads the logging object. LiteLLM hands the hook the request data itself.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10031-L10036
+kept_bugs: []
