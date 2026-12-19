@@ -29,6 +29,8 @@ use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute};
 use betterlite_router::router_core::route::{RouteContext, RoutePolicy, RouteRequest};
 use betterlite_router::router_core::services::{DEFAULT_MIN_COOLDOWN, RouteServices};
 use betterlite_router::router_predicates::params::{ParamSupport, ResolvedProvider};
+use betterlite_router::routing_read_batch::{RequestReads, RoutingReadBatch};
+use betterlite_router::routing_state_store::test_support::FakeRedis;
 use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::static_eligibility::tokens::TokenLimits;
 use betterlite_router::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
@@ -447,11 +449,7 @@ fn cooldown_runtime(source: &str, install: bool) -> (Runtime, Arc<RouterHandle>,
     (runtime, handle, services)
 }
 
-#[tokio::test]
-async fn a_cooled_deployment_is_dropped_by_the_route_and_named_by_the_cooldown_list() {
-    let (runtime, handle, services) = cooldown_runtime(COOLDOWN_CONFIG, true);
-    assert!(services.cooldown_list().is_empty());
-    assert_eq!(services.min_cooldown(&[String::from("dep-1")]), 7.0_f64);
+async fn cool_rate_limited(runtime: &Runtime, handle: &RouterHandle) -> bool {
     let failure = FailureFacts {
         class: FailureClass::RateLimit,
         status: ErrorStatus::Code(429),
@@ -470,12 +468,19 @@ async fn a_cooled_deployment_is_dropped_by_the_route_and_named_by_the_cooldown_l
     let router = handle.get().unwrap();
     let snapshot = router.catalog_snapshot();
     let lookup = router.catalog_queries(&snapshot).lookup;
-    let cooled = runtime
+    runtime
         .cooldowns
         .cool_deployment(&lookup, CooldownSource::Callback(&attempt))
         .await
-        .unwrap();
-    assert!(cooled);
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_cooled_deployment_is_dropped_by_the_route_and_named_by_the_cooldown_list() {
+    let (runtime, handle, services) = cooldown_runtime(COOLDOWN_CONFIG, true);
+    assert!(services.cooldown_list().is_empty());
+    assert_eq!(services.min_cooldown(&[String::from("dep-1")]), 7.0_f64);
+    assert!(cool_rate_limited(&runtime, &handle).await);
     assert_eq!(services.cooldown_list(), vec![String::from("dep-1")]);
     let pool = [
         spec_with_id("gpt-4o", "dep-1"),
@@ -484,6 +489,28 @@ async fn a_cooled_deployment_is_dropped_by_the_route_and_named_by_the_cooldown_l
     let chosen = selected_from(&services, &pool).await.unwrap();
     assert_eq!(chosen.id(), Some("dep-2"));
     assert_eq!(services.min_cooldown(&[String::from("dep-1")]), 7.0_f64);
+}
+
+#[tokio::test]
+async fn a_cooldown_written_by_the_runtime_reaches_the_shared_store() {
+    let redis = FakeRedis::try_start().await.unwrap();
+    let mut loaded = config(COOLDOWN_CONFIG);
+    loaded.sections.routing_state_store.redis_host = Some("127.0.0.1".to_owned());
+    loaded.sections.routing_state_store.redis_port = Some(i64::from(redis.port()));
+    let runtime = Runtime::new(&loaded).unwrap();
+    let handle = Arc::new(RouterHandle::new(None));
+    assert!(handle.install_from_config(&loaded, false).unwrap());
+    assert!(cool_rate_limited(&runtime, &handle).await);
+    assert_eq!(runtime.counters.failures_for_minute("dep-1"), 1);
+    let replica = Runtime::new(&loaded).unwrap();
+    let mut batch = RoutingReadBatch::default();
+    let mut request = RequestReads::default();
+    let cooling = replica
+        .cooldowns
+        .cooling_deployment_ids(&mut batch, &mut request, &[String::from("dep-1")])
+        .await
+        .unwrap();
+    assert_eq!(cooling, vec![String::from("dep-1")]);
 }
 
 #[tokio::test]

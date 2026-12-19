@@ -17,13 +17,17 @@ use crate::routing_state_store::{
     BreakerClock, RedisSettings, RoutingStateStore, Settings as StoreSettings,
 };
 
-fn store(server: &FakeRedis, failure_threshold: u32) -> Arc<RoutingStateStore> {
+fn store(
+    server: &FakeRedis,
+    failure_threshold: u32,
+    namespace: Option<&str>,
+) -> Arc<RoutingStateStore> {
     let redis = RedisSettings {
         url: None,
         host: Some("127.0.0.1".to_owned()),
         port: Some(i64::from(server.port())),
         password: None,
-        namespace: None,
+        namespace: namespace.map(str::to_owned),
         connection: Connection::default(),
         socket_timeout: 1.0_f64,
         pool_timeout_seconds: 5,
@@ -44,7 +48,7 @@ fn store(server: &FakeRedis, failure_threshold: u32) -> Arc<RoutingStateStore> {
 async fn store_record_written_through_store_comes_back_from_batch_read() {
     let redis = FakeRedis::start().await;
     let shared = StoreCooldowns {
-        store: Some(store(&redis, 5)),
+        store: Some(store(&redis, 5, None)),
     };
     let written = CooldownRecord {
         exception_received: String::from("rate limited"),
@@ -66,9 +70,32 @@ async fn store_record_written_through_store_comes_back_from_batch_read() {
 }
 
 #[tokio::test]
+async fn store_namespace_prefixes_written_and_read_keys() {
+    let redis = FakeRedis::start().await;
+    let shared = StoreCooldowns {
+        store: Some(store(&redis, 5, Some("ns"))),
+    };
+    let written = record(10.0, 5.0);
+    let entry = key("a");
+    shared.write(&entry, &written, 5.0).await;
+    let (bytes, ttl) = redis.raw("ns:deployment:a:cooldown").unwrap();
+    assert_eq!(ttl, 5);
+    assert_eq!(
+        serde_json::from_slice::<CooldownRecord>(&bytes).unwrap(),
+        written
+    );
+    assert!(redis.raw("deployment:a:cooldown").is_none());
+    let encoded = serde_json::to_vec(&written).unwrap();
+    redis.seed("ns:deployment:b:cooldown", &encoded, 5);
+    let read = shared.batch_read(&[key("b")]).await;
+    assert_eq!(read.values, vec![Some(written)]);
+    assert_eq!(read.warning, None);
+}
+
+#[tokio::test]
 async fn store_set_json_rejects_a_non_positive_ttl() {
     let redis = FakeRedis::start().await;
-    let shared_store = store(&redis, 5);
+    let shared_store = store(&redis, 5, None);
     let entry = key("a");
     let error = shared_store
         .set_json(&entry, &record(0.0, 5.0), Some(0.0_f64))
@@ -82,7 +109,7 @@ async fn store_set_json_rejects_a_non_positive_ttl() {
 async fn store_non_record_text_reads_none() {
     let redis = FakeRedis::start().await;
     let shared = StoreCooldowns {
-        store: Some(store(&redis, 5)),
+        store: Some(store(&redis, 5, None)),
     };
     redis.seed("deployment:a:cooldown", b"not a record", 5);
     redis.seed("deployment:b:cooldown", br#""just a string""#, 5);
@@ -154,7 +181,7 @@ async fn store_local_expiries_answer_the_memory_entry_deadlines() {
 #[tokio::test]
 async fn store_cooldown_added_by_one_cache_is_seen_by_another_after_the_read_interval() {
     let redis = FakeRedis::start().await;
-    let shared_store = store(&redis, 5);
+    let shared_store = store(&redis, 5, None);
     let first_clock = TestClock::new();
     let second_clock = TestClock::new();
     let first = CooldownCache::new(
@@ -190,7 +217,7 @@ async fn store_cooldown_added_by_one_cache_is_seen_by_another_after_the_read_int
 #[tokio::test]
 async fn store_redis_failure_keeps_the_memory_entry_and_answers_unavailable() {
     let redis = FakeRedis::start().await;
-    let shared_store = store(&redis, 5);
+    let shared_store = store(&redis, 5, None);
     redis.set_down(true);
     let clock = TestClock::new();
     let shared: Arc<dyn SharedCooldowns> = Arc::new(StoreCooldowns {
@@ -211,7 +238,7 @@ async fn store_redis_failure_keeps_the_memory_entry_and_answers_unavailable() {
 #[tokio::test]
 async fn store_open_breaker_answers_circuit_open_with_empty_values() {
     let redis = FakeRedis::start().await;
-    let shared_store = store(&redis, 1);
+    let shared_store = store(&redis, 1, None);
     redis.set_down(true);
     let shared = StoreCooldowns {
         store: Some(shared_store),
