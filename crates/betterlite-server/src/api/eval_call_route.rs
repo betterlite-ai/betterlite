@@ -119,14 +119,15 @@ impl EvalCallRoute {
         if self.deployments.is_some() {
             return Err(missing_router_method(kind));
         }
-        if let Some(JsonValue::Object(override_settings)) = data.remove("router_settings_override")
-        {
-            for key in OVERRIDE_KEYS {
-                if !data.contains_key(key)
-                    && let Some(value) = override_settings.get(key)
-                {
-                    data.insert(key.to_owned(), value.clone());
-                }
+        let Some(JsonValue::Object(override_settings)) = data.remove("router_settings_override")
+        else {
+            return Ok(data);
+        };
+        for key in OVERRIDE_KEYS {
+            if !data.contains_key(key)
+                && let Some(value) = override_settings.get(key)
+            {
+                data.insert(key.to_owned(), value.clone());
             }
         }
         Ok(data)

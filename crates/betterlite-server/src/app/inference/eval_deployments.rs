@@ -92,6 +92,6 @@ pub fn eval_call_route(state: &ServerState) -> Arc<EvalCallRoute> {
     } else {
         None
     };
-    let blocked: Arc<dyn BlockedModels> = Arc::clone(views);
+    let blocked: Arc<dyn BlockedModels> = Arc::<RouterViews>::clone(views);
     Arc::new(EvalCallRoute::new(deployments, blocked, None))
 }

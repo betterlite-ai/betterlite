@@ -11,7 +11,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 
-use crate::api::eval_call_route::EvalCallKind;
+use crate::api::eval_call_route::{EvalCallKind, EvalDeployments as _};
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 

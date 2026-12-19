@@ -84,11 +84,11 @@ impl BlockedModels for FakeBlocked {
 }
 
 fn deployments_port(fake: &Arc<FakeDeployments>) -> Arc<dyn EvalDeployments> {
-    Arc::clone(fake)
+    Arc::<FakeDeployments>::clone(fake)
 }
 
 fn blocked_port(fake: &Arc<FakeBlocked>) -> Arc<dyn BlockedModels> {
-    Arc::clone(fake)
+    Arc::<FakeBlocked>::clone(fake)
 }
 
 fn text(value: &str) -> JsonValue {
@@ -252,8 +252,8 @@ fn router_settings_override_without_router_removes_key_and_copies_missing_settin
     let route = EvalCallRoute::new(None, blocked_port(&blocked), None);
     let prepared = route.prepare(EvalCallKind::ListRuns, data, None).unwrap();
     let mut expected = all_override_settings();
-    expected.shift_remove("timeout");
-    expected.shift_remove("unrelated");
+    expected.remove("timeout");
+    expected.remove("unrelated");
     expected.insert("model".to_owned(), text("missing-model"));
     expected.insert("timeout".to_owned(), text("caller-timeout"));
     assert_eq!(prepared, expected);
