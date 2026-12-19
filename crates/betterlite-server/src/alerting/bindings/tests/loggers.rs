@@ -181,6 +181,20 @@ async fn deliver_failures(registry: &CallbackRegistry, class: &str, code: &str) 
 #[case::timeout_without_a_numeric_code("Timeout", "timeout", 1_usize)]
 #[case::mid_stream_fallback_without_a_numeric_code("MidStreamFallbackError", "fallback", 1_usize)]
 #[case::bad_request_below_the_outage_statuses("BadRequestError", "500", 0_usize)]
+#[case::internal_server_error_keeps_its_status_over_a_numeric_code(
+    "InternalServerError",
+    "429",
+    1_usize
+)]
+#[case::service_unavailable_with_a_text_code("ServiceUnavailableError", "unavailable", 1_usize)]
+#[case::api_connection_error_with_a_text_code("APIConnectionError", "connection_error", 1_usize)]
+#[case::timeout_with_a_numeric_code_below_the_outage_statuses("Timeout", "404", 0_usize)]
+#[case::mid_stream_fallback_with_a_numeric_code_below_the_outage_statuses(
+    "MidStreamFallbackError",
+    "404",
+    0_usize
+)]
+#[case::mock_exception_with_a_numeric_code("MockException", "500", 1_usize)]
 #[tokio::test]
 async fn a_provider_failure_counts_toward_an_outage_and_a_proxy_failure_does_not(
     #[case] class: &str,
