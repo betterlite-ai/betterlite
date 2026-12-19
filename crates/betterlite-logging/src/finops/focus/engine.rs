@@ -10,6 +10,9 @@ use crate::focus_records::destinations::{FocusDestination, FocusTimeWindow};
 use crate::focus_records::serializers::{FocusFormat, SerializeError};
 use crate::focus_records::table::FocusTable;
 use crate::focus_records::transformer::{TransformError, UsageRow, transform};
+use crate::gcs_client::gcs_storage_auth::error::GcsClientError;
+use crate::gcs_logger::auth::GoogleCloudAuth;
+use crate::gcs_logger::transport::PooledGcsClient;
 
 pub mod filename;
 pub mod rows;
@@ -36,6 +39,8 @@ where
 {
     #[error("the FOCUS destination could not be created")]
     Destination(#[from] FactoryError),
+    #[error("the FOCUS destination could not be initialized")]
+    DestinationSetup(#[from] GcsClientError<GoogleCloudAuth, PooledGcsClient>),
     #[error("Export format '{format}' not supported. Use 'parquet' or 'csv'.")]
     UnsupportedFormat { format: String },
     #[error("the FOCUS usage data could not be read")]
@@ -109,11 +114,15 @@ where
             tracing::debug!("Focus export: no usage data available");
             return Ok(());
         }
-        let normalized = (self.transform)(&data)?;
-        if normalized.rows == 0 {
+        let Some(payload) = build_payload::<ExportError<Destination::Error, Source::Error>>(
+            self.format,
+            self.transform,
+            &data,
+        )?
+        else {
             tracing::debug!("Focus export: normalized data empty");
             return Ok(());
-        }
+        };
         let now = self.clock.now();
         let start_time = now.date_naive().and_time(NaiveTime::MIN).and_utc();
         let window = FocusTimeWindow {
@@ -121,7 +130,6 @@ where
             end_time: now,
             frequency: String::from("all"),
         };
-        let payload = self.format.encode(&normalized)?;
         self.upload_payload(&payload, &window).await
     }
 
@@ -139,12 +147,15 @@ where
             tracing::debug!("Focus export: no usage data for the window");
             return Ok(());
         }
-        let normalized = (self.transform)(&data)?;
-        if normalized.rows == 0 {
+        let Some(payload) = build_payload::<ExportError<Destination::Error, Source::Error>>(
+            self.format,
+            self.transform,
+            &data,
+        )?
+        else {
             tracing::debug!("Focus export: normalized data empty for the window");
             return Ok(());
-        }
-        let payload = self.format.encode(&normalized)?;
+        };
         self.upload_payload(&payload, window).await
     }
 
@@ -157,12 +168,37 @@ where
             tracing::debug!("Focus export: serializer returned empty payload");
             return Ok(());
         }
-        let name = filename::build(window, self.format.extension())?;
+        let name = build_filename(self.format, window)?;
         self.destination
             .deliver(payload, window, &name)
             .await
             .map_err(ExportError::Delivery)
     }
+}
+
+pub fn build_filename(
+    format: FocusFormat,
+    window: &FocusTimeWindow,
+) -> Result<String, FilenameError> {
+    match format {
+        FocusFormat::Csv => filename::build(window, FocusFormat::Csv.extension()),
+        FocusFormat::Parquet => filename::build(window, FocusFormat::Parquet.extension()),
+    }
+}
+
+pub fn build_payload<E>(
+    format: FocusFormat,
+    transform: fn(&[UsageRow]) -> Result<FocusTable, TransformError>,
+    rows: &[UsageRow],
+) -> Result<Option<Vec<u8>>, E>
+where
+    E: From<TransformError> + From<SerializeError>,
+{
+    let normalized = transform(rows)?;
+    if normalized.rows == 0 {
+        return Ok(None);
+    }
+    Ok(Some(format.encode(&normalized)?))
 }
 
 fn format_for(export_format: &str) -> Option<FocusFormat> {
