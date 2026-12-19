@@ -32,6 +32,7 @@ use chat_setup::vertex_embedding::VertexEmbeddingSetupError;
 use error::ChatCallsError;
 use inputs::ServerInputs;
 use logging_start::{SuccessInputsError, start_logging};
+use parallel_limiter::error::ParallelLimiterError;
 use shared_state::{SharedStateError, shared_from_startup};
 use std::io;
 use std::sync::Arc;
@@ -81,6 +82,8 @@ pub enum ServerError {
     Logging(#[from] PipelineError),
     #[error(transparent)]
     SuccessInputs(#[from] SuccessInputsError),
+    #[error(transparent)]
+    ParallelLimiter(#[from] ParallelLimiterError),
 }
 // what run builds before it binds: Shared from the lifespan's values and the tracker it drains at shutdown
 struct Prepared {
@@ -200,10 +203,11 @@ pub(crate) async fn application(
     tasks: &TaskTracker,
 ) -> Result<(Router, Arc<ServerState>), ServerError> {
     let (state, executor, vertex) = steps::build_state(config, chat, &shared, tasks).await?;
+    let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
+    parallel_limiter::install(&state, &calls.counter, tasks)?;
     let (events, intake_recorder) = steps::build_logging(config, &state, &shared)?;
     let shared_cache = Slot::install(&state).await.is_some();
     tracing::debug!(shared_cache, "the shared key cache is ready at startup");
-    let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
     let counter = Arc::clone(&calls.counter);
     let read_through = state.model_read_through.read_through.clone();
     let error_body = &config.sections.error_body_call_id;
@@ -298,6 +302,7 @@ pub mod filter;
 pub mod inputs;
 pub mod listener;
 pub mod logging_start;
+pub mod parallel_limiter;
 pub(crate) mod render;
 pub mod shared_state;
 mod steps;

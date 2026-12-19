@@ -25,7 +25,7 @@ mod handoff;
 mod limiter;
 mod loading;
 pub mod migrations;
-mod model_sync;
+pub mod model_sync;
 mod non_llm;
 pub mod redis;
 mod runner;
