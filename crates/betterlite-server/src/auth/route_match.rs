@@ -208,15 +208,16 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
         return response;
     }
     // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
-    if let Some(path) = request.extensions().get::<MatchedPath>() {
-        let pattern = path.as_str();
-        if matches!(pattern, LIST_PATH | GET_PATH)
-            && route_matches_pattern(&RouteValue::Text(&route), pattern)
-        {
-            return next.run(mark_admitted(request)).await;
-        }
-    } else if route.starts_with("/project/") {
+    let matched = request.extensions().get::<MatchedPath>();
+    if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
+    }
+    if matched.is_some_and(|path| {
+        let pattern = path.as_str();
+        matches!(pattern, LIST_PATH | GET_PATH)
+            && route_matches_pattern(&RouteValue::Text(&route), pattern)
+    }) {
+        return next.run(mark_admitted(request)).await;
     }
     let method = request.method().as_str().to_owned();
     if let Err(error) = admit(&route, &method) {

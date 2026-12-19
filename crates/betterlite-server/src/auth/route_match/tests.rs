@@ -122,6 +122,20 @@ async fn unmatched_dashboard_paths_answer_before_auth(#[case] method: &str, #[ca
 }
 
 #[tokio::test]
+async fn mounted_project_path_still_requires_auth() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-access-admin"));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mounted = Router::new()
+        .route("/project/list", get(downstream))
+        .with_state(Arc::clone(&calls));
+    let router = routes::router(state_for(&config), mounted, Router::new());
+    let response = router.oneshot(request_to("/project/list")).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
 async fn report_route_passes_the_stage_to_its_handler() {
     let calls = Arc::new(AtomicUsize::new(0));
     let response = production_router(Arc::clone(&calls))
