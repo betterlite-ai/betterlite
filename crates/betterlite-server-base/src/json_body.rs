@@ -1,3 +1,5 @@
+use std::str::from_utf8;
+
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -59,23 +61,32 @@ where
 }
 
 fn invalid_json(bytes: &[u8], error: &serde_json::Error) -> BodyError {
-    let end = if error.is_eof() {
-        bytes.len()
-    } else {
-        let line_start = bytes
-            .split_inclusive(|byte| *byte == b'\n')
-            .take(error.line().saturating_sub(1))
-            .map(<[u8]>::len)
-            .sum::<usize>();
-        line_start.saturating_add(error.column().saturating_sub(1))
-    };
-    let before = bytes.get(..end).unwrap_or(bytes);
     BodyError {
         issue_type: "json_invalid",
         loc: vec![Location::Field(BODY.to_owned())],
         msg: JSON_DECODE_ERROR.to_owned(),
-        offset: Some(String::from_utf8_lossy(before).chars().count()),
+        offset: Some(json_error_position(bytes, error)),
     }
+}
+
+// Python's JSONDecodeError.pos: an EOF points at the end of the input, an offending byte at itself.
+#[must_use]
+pub fn json_error_position(bytes: &[u8], error: &serde_json::Error) -> usize {
+    let offset = match error.classify() {
+        Category::Eof => error.column(),
+        Category::Syntax | Category::Data | Category::Io => error.column().saturating_sub(1),
+    };
+    let Ok(text) = from_utf8(bytes) else {
+        return offset;
+    };
+    let line_start = bytes
+        .split(|byte| *byte == b'\n')
+        .take(error.line().saturating_sub(1))
+        .map(|line| line.len().saturating_add(1))
+        .sum::<usize>();
+    let target = line_start.saturating_add(offset).min(bytes.len());
+    text.get(..target)
+        .map_or(offset, |prefix| prefix.chars().count())
 }
 
 fn issue(bytes: &[u8], error: &serde_path_to_error::Error<serde_json::Error>) -> BodyError {
