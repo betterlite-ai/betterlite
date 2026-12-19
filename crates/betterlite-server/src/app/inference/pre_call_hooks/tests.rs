@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod compression;
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,6 +28,7 @@ use self::support::{
 };
 use super::adapters::{ProxyPreCallHooks, hook_call_type, hook_failure};
 use super::budgets::{TagBudgetChecks, TagReads};
+use super::compression::RequestGuardrails;
 use super::merge::{ModelGuardrailMerge, RouterDeployments};
 use super::retrieval::RetrievalAttach;
 use super::{PreCallHookPorts, pre_call_hook_ports};
@@ -46,7 +48,7 @@ const GUARDED: &str = r#"{"model_name":"g","litellm_params":{"model":"openai/up"
 const PLAIN: &str = r#"{"model_name":"plain","litellm_params":{"model":"openai/plain"},"model_info":{"id":"dep-2"}}"#;
 
 fn fresh_ports(tasks: &TaskTracker) -> PreCallHookPorts<TestKey> {
-    pre_call_hook_ports::<TestKey>(&server_state(), tasks)
+    pre_call_hook_ports::<TestKey>(&server_state(), tasks, RequestGuardrails::default())
 }
 
 #[tokio::test]
@@ -115,6 +117,7 @@ async fn guardrail_blocks_skip_bypasses() {
     let _hook = install_pre_call(&harness.logging);
     register(&harness.logging, Arc::new(BlockingGuardrail));
     let hooks = ProxyPreCallHooks {
+        context: Arc::default(),
         logging: Arc::clone(&harness.logging),
     };
     let caller = key(r#"{"api_key":"key-1"}"#);
@@ -159,6 +162,7 @@ async fn local_rate_limit_is_limited(#[case] route_type: RouteType) {
     hook.set_endpoint_pre_call_hook(endpoint_hook);
     register(&harness.logging, proxy_hook);
     let hooks = ProxyPreCallHooks {
+        context: Arc::default(),
         logging: Arc::clone(&harness.logging),
     };
     let caller = key(r#"{"api_key":"key-1","rpm_limit":1,"tpm_limit":100}"#);
