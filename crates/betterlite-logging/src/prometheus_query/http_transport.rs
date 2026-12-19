@@ -75,7 +75,7 @@ impl HttpPrometheusTransport {
             .await
             .map_err(transport_failure)?;
         let response = sent
-            .buffered(max_response_bytes)
+            .buffered(tuned.limits.body_bytes)
             .await
             .map_err(transport_failure)?;
         Ok(response.body)
