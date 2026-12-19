@@ -18,24 +18,32 @@ use betterlite_server_management::key_events::audit::KeyEventAudit;
 use betterlite_server_management::key_events::effects::{
     KeyEmailError, KeyEventEffects, KeyEventEmail,
 };
-use betterlite_server_management::key_events::types::{KeyEvent, KeyEventCaller, UpdatedEvent};
+use betterlite_server_management::key_events::error::KeyEventError;
+use betterlite_server_management::key_events::types::{
+    DeletedEvent, KeyEvent, KeyEventCaller, RotatedEvent, UpdatedEvent,
+};
 use betterlite_server_management::key_patch_fields::Row;
+use betterlite_server_management::key_rotation_write::effects::RotatedDelivery;
 use betterlite_server_management::key_update_write::effects::UpdatedDelivery;
+use betterlite_server_management::ui_session_cleanup::error::HookError;
+use betterlite_server_management::ui_session_cleanup::ports::{DeletedKeyHook, DeletedKeyHookCall};
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::state::ServerState;
 use crate::state::audit_sink;
 
-pub(super) struct UpdatedEventDispatch {
-    audit: KeyEventAudit,
-    settings: Settings,
+pub(in crate::routes) struct KeyEventDispatch {
+    pub(in crate::routes) audit: KeyEventAudit,
+    pub(in crate::routes) settings: Settings,
 }
-pub(super) fn configured(state: &Arc<ServerState>) -> UpdatedEventDispatch {
-    UpdatedEventDispatch {
+
+pub(in crate::routes) fn configured(state: &Arc<ServerState>) -> KeyEventDispatch {
+    KeyEventDispatch {
         audit: audit_sink::Slot::parts(state).key_audit(),
         settings: state.config.sections.key_event_sinks.clone(),
     }
 }
+
 pub(super) fn updated(
     data: UpdateKeyRequest,
     row: LiteLLMVerificationToken,
@@ -63,14 +71,13 @@ pub(super) fn updated(
     }
 }
 
-#[async_trait]
-impl UpdatedDelivery for UpdatedEventDispatch {
-    async fn deliver(
-        self: Arc<Self>,
-        event: UpdatedEvent,
-        caller: KeyEventCaller,
-        changed_by: Option<String>,
-    ) {
+impl KeyEventDispatch {
+    async fn dispatch_event(
+        &self,
+        event: &KeyEvent,
+        caller: &KeyEventCaller,
+        changed_by: Option<&str>,
+    ) -> Result<(), KeyEventError<NoSecretManager>> {
         let email = NoEmail;
         let secrets: SecretSink<'_, NoSecretManager> = SecretSink {
             settings: &self.settings,
@@ -85,16 +92,79 @@ impl UpdatedDelivery for UpdatedEventDispatch {
             audit: &self.audit,
             effects,
         };
+        dispatch.dispatch(event, caller, changed_by).await
+    }
+}
+
+#[async_trait]
+impl UpdatedDelivery for KeyEventDispatch {
+    async fn deliver(
+        self: Arc<Self>,
+        event: UpdatedEvent,
+        caller: KeyEventCaller,
+        changed_by: Option<String>,
+    ) {
         let lifecycle_event = KeyEvent::Updated(Box::new(event));
-        if let Err(error) = dispatch
-            .dispatch(&lifecycle_event, &caller, changed_by.as_deref())
+        if let Err(error) = self
+            .dispatch_event(&lifecycle_event, &caller, changed_by.as_deref())
             .await
         {
             tracing::warn!(error = %error, "updated key event dispatch failed");
         }
     }
 }
-struct NoEmail;
+
+#[async_trait]
+impl RotatedDelivery for KeyEventDispatch {
+    async fn deliver(
+        self: Arc<Self>,
+        event: RotatedEvent,
+        caller: KeyEventCaller,
+        changed_by: Option<String>,
+    ) {
+        let lifecycle_event = KeyEvent::Rotated(Box::new(event));
+        let result = self
+            .dispatch_event(&lifecycle_event, &caller, changed_by.as_deref())
+            .await;
+        let Err(error) = result else {
+            return;
+        };
+        tracing::warn!(error = %error, "rotated key event dispatch failed");
+    }
+}
+
+#[async_trait]
+impl DeletedKeyHook for KeyEventDispatch {
+    async fn deleted(&self, call: DeletedKeyHookCall<'_>) -> Result<(), HookError> {
+        let request = serde_json::to_value(call.request)
+            .and_then(serde_json::from_value::<JsonData>)
+            .map_err(|error| HookError {
+                message: error.to_string(),
+            })?;
+        let rows = call
+            .rows
+            .iter()
+            .map(|row| serde_json::to_value(row).and_then(serde_json::from_value::<JsonData>))
+            .collect::<Result<Vec<JsonData>, _>>()
+            .map_err(|error| HookError {
+                message: error.to_string(),
+            })?;
+        let event = DeletedEvent {
+            request,
+            rows,
+            response: call.response.clone(),
+        };
+        let lifecycle_event = KeyEvent::Deleted(Box::new(event));
+        let caller = call.caller.key_event_caller();
+        self.dispatch_event(&lifecycle_event, &caller, call.litellm_changed_by)
+            .await
+            .map_err(|error| HookError {
+                message: error.to_string(),
+            })
+    }
+}
+
+pub(in crate::routes) struct NoEmail;
 
 #[async_trait]
 impl KeyEventEmail for NoEmail {
@@ -111,7 +181,7 @@ impl KeyEventEmail for NoEmail {
     }
 }
 
-struct NoSecretManager;
+pub(in crate::routes) struct NoSecretManager;
 
 impl BaseSecretManager for NoSecretManager {
     type Params = TeamSecretSettings;

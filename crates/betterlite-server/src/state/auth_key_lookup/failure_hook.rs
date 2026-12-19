@@ -4,6 +4,7 @@ use std::time::Duration;
 use betterlite_db::combined_key_read::ports::{FailureHook, HookFuture, KeyFailureHook};
 use betterlite_db::db_lifecycle::health::HealthFailure;
 use betterlite_db::db_lifecycle::{HealthFailureReporter, LifecycleFuture};
+use betterlite_db::spend_log_storage::rows::writer::{SpendLogFailureEvent, SpendLogFailureSink};
 
 use crate::failure_hook::alerts::ProxyAlerts;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
@@ -33,6 +34,27 @@ impl HealthFailureReporter for DbFailureAlerts {
             "health_check",
             failure.traceback,
         )
+    }
+}
+
+// _raise_failed_update_spend_exception only schedules the handler, and emit runs inside a commit's retry path, so it spawns and returns.
+impl SpendLogFailureSink for DbFailureAlerts {
+    fn emit(&self, event: SpendLogFailureEvent) {
+        let pending = self
+            .alerts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(alerts) = pending else {
+            return;
+        };
+        let handler = Arc::clone(&alerts);
+        let _task = alerts.tasks.spawn(async move {
+            let error = ProxyHookError::Other(event.diagnostic);
+            handler
+                .failure_handler(&error, event.duration, event.call_type, "")
+                .await;
+        });
     }
 }
 

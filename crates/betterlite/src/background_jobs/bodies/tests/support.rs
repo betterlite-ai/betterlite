@@ -50,12 +50,9 @@ use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
 use betterlite_server_base::key_fields::regenerate::RegenerateKeyRequest;
 use betterlite_server_management::key_create_caller::CreateCaller;
 use betterlite_server_management::key_delete::caller::DeleteCaller;
-use betterlite_server_management::key_events::types::RotatedEvent;
 use betterlite_server_management::key_management::error::CaughtFailure;
 use betterlite_server_management::key_regenerate::ports::Regenerated;
-use betterlite_server_management::key_rotation::ports::{
-    KeyRegenerator, RotatedHook, RotationClock,
-};
+use betterlite_server_management::key_rotation::ports::{KeyRegenerator, RotationClock};
 use betterlite_server_management::ui_session_cleanup::error::{HookError, SessionDeletionError};
 use betterlite_server_management::ui_session_cleanup::ports::{
     CleanupClock, DeletedKeyHook, DeletedKeyHookCall, SessionDeletion, VerificationTokenDeleter,
@@ -645,24 +642,6 @@ impl KeyRegenerator for RecordingRegenerator {
             class: "Test",
             message: String::from("unexpected regenerator call"),
         })
-    }
-}
-
-pub(super) struct RecordingRotatedHook;
-
-#[async_trait]
-impl RotatedHook for RecordingRotatedHook {
-    async fn rotated(
-        &self,
-        _event: RotatedEvent,
-        _caller: &CreateCaller,
-        _changed_by: &str,
-    ) -> Result<(), CaughtFailure> {
-        let failure = CaughtFailure::Failure {
-            class: "Test",
-            message: String::from("unexpected rotated hook call"),
-        };
-        Err(failure)
     }
 }
 
