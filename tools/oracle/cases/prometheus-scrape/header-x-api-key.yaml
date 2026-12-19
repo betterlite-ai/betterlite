@@ -1,0 +1,62 @@
+name: prometheus-scrape-header-x-api-key
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    callbacks: [prometheus]
+env: {}
+upstream: []
+scenario:
+  steps:
+    - http:
+        request:
+          method: GET
+          path: "/metrics/?name[]=litellm_in_flight_requests"
+          headers:
+            x-api-key: "oracle-master"
+            accept-encoding: "identity"
+          body: null
+        compare:
+          headers: [content-type, content-encoding, transfer-encoding]
+          headers_present: [transfer-encoding]
+          upstream_headers: []
+          ignore: []
+    - http:
+        request:
+          method: GET
+          path: "/metrics/?name[]=litellm_in_flight_requests"
+          headers:
+            x-goog-api-key: "oracle-master"
+            accept-encoding: "identity"
+          body: null
+        compare:
+          headers: [content-type, content-encoding, transfer-encoding]
+          headers_present: [transfer-encoding]
+          upstream_headers: []
+          ignore: []
+    - http:
+        request:
+          method: GET
+          path: "/metrics/?name[]=litellm_in_flight_requests"
+          headers:
+            ocp-apim-subscription-key: "oracle-master"
+            accept-encoding: "identity"
+          body: null
+        compare:
+          headers: [content-type, content-encoding, transfer-encoding]
+          headers_present: [transfer-encoding]
+          upstream_headers: []
+          ignore: []
+    - http:
+        request:
+          method: GET
+          path: "/metrics/?name[]=litellm_in_flight_requests"
+          headers:
+            x-litellm-api-key: "oracle-master"
+            accept-encoding: "identity"
+          body: null
+        compare:
+          headers: [content-type, content-encoding, transfer-encoding]
+          headers_present: [transfer-encoding]
+          upstream_headers: []
+          ignore: []

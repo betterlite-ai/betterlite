@@ -1,0 +1,37 @@
+name: prometheus-scrape-concurrent-identical-requests
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    callbacks: [prometheus]
+env: {}
+upstream: []
+scenario:
+  steps:
+    - concurrent:
+        requests:
+          - request:
+              method: GET
+              path: "/metrics/?name[]=not_registered"
+              headers:
+                authorization: "Bearer oracle-master"
+                accept-encoding: "identity"
+              body: null
+            compare:
+              headers: [content-type, content-encoding, transfer-encoding]
+              headers_present: [transfer-encoding]
+              upstream_headers: []
+              ignore: []
+          - request:
+              method: GET
+              path: "/metrics/?name[]=not_registered"
+              headers:
+                authorization: "Bearer oracle-master"
+                accept-encoding: "identity"
+              body: null
+            compare:
+              headers: [content-type, content-encoding, transfer-encoding]
+              headers_present: [transfer-encoding]
+              upstream_headers: []
+              ignore: []
+    - join: {deadline_ms: 10000}

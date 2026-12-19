@@ -1,0 +1,18 @@
+name: edge-cors-simple-request-headers
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+request:
+  method: GET
+  path: "/health/liveliness"
+  headers:
+    origin: "http://client.example"
+    accept-encoding: "identity"
+  body: null
+compare:
+  headers: [content-type, vary, access-control-allow-origin, access-control-allow-credentials, access-control-expose-headers]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

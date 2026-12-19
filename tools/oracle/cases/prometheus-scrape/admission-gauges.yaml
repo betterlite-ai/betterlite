@@ -1,0 +1,49 @@
+name: prometheus-scrape-admission-gauges
+config: |
+  general_settings:
+    master_key: oracle-master
+    max_in_flight_requests_per_worker: 4
+  litellm_settings:
+    callbacks: [prometheus]
+env: {}
+upstream: []
+scenario:
+  steps:
+    - http:
+        request:
+          method: GET
+          path: "/v1/models"
+          headers:
+            authorization: "Bearer oracle-master"
+          body: null
+        compare:
+          headers: [content-type, content-encoding]
+          headers_present: []
+          upstream_headers: []
+          ignore: []
+    - http:
+        request:
+          method: GET
+          path: "/metrics/?name[]=litellm_admission_admitted_requests"
+          headers:
+            authorization: "Bearer oracle-master"
+            accept-encoding: "identity"
+          body: null
+        compare:
+          headers: [content-type, content-encoding, transfer-encoding]
+          headers_present: [transfer-encoding]
+          upstream_headers: []
+          ignore: []
+    - http:
+        request:
+          method: GET
+          path: "/metrics/?name[]=litellm_admission_queued_requests"
+          headers:
+            authorization: "Bearer oracle-master"
+            accept-encoding: "identity"
+          body: null
+        compare:
+          headers: [content-type, content-encoding, transfer-encoding]
+          headers_present: [transfer-encoding]
+          upstream_headers: []
+          ignore: []

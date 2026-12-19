@@ -1,0 +1,20 @@
+name: edge-cors-preflight-listed-origin
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {LITELLM_CORS_ORIGINS: "http://client.example, http://other.example"}
+upstream: []
+request:
+  method: OPTIONS
+  path: "/v1/chat/completions"
+  headers:
+    accept-encoding: "identity"
+    origin: "http://client.example"
+    access-control-request-method: "POST"
+    access-control-request-headers: "authorization,content-type"
+  body: null
+compare:
+  headers: [content-type, vary, access-control-allow-origin, access-control-allow-credentials, access-control-allow-methods, access-control-allow-headers, access-control-max-age]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
