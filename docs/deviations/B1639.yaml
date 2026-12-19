@@ -1,0 +1,15 @@
+task: B1639
+deviations:
+  - what: The user row and SCIM response list the final team ids in sorted order.
+    why: LiteLLM converts a set to a list whose order varies by process. Sorting gives repeatable responses for the same membership set.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2365
+  - what: The handler omits the debug dump of the patch body.
+    why: A patch can contain personal details and arbitrary metadata that do not belong in logs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2338-L2342
+kept_bugs:
+  - what: The last groups replacement wins even when later operations add or remove groups.
+    why: Changing the final set can change the user's administrator role on an existing directory push.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2194
+  - what: Removing active restores the displayed default of true while leaving SCIM-blocked keys blocked.
+    why: Unblocking on removal would grant key access without the explicit transition LiteLLM requires.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2389-L2390
