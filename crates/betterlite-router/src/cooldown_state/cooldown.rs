@@ -70,23 +70,7 @@ impl CooldownCache {
         let key = RouteKey::parse(&format!("{KEY_PREFIX}{model_id}{KEY_SUFFIX}"))?;
         let now = (self.clock)();
         let record = CooldownRecord::new(exception, status_code, now, ttl, &self.masker);
-        let tier = &self.tier;
-        {
-            let mut state = tier.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let kept_expiry = state
-                .entries
-                .get(&key)
-                .map(|entry| entry.expires_at)
-                .filter(|expiry| *expiry > now);
-            let expires_at = kept_expiry.unwrap_or_else(|| ttl.mul_add(1.0_f64, now));
-            state.entries.insert(
-                key.clone(),
-                LocalEntry {
-                    value: record.clone(),
-                    expires_at,
-                },
-            );
-        }
+        local_reads::record(self, &key, &record, ttl, now);
         self.shared.write(&key, &record, ttl).await;
         Ok(())
     }
@@ -127,7 +111,7 @@ impl CooldownCache {
     // the local tier's absolute expiry per model, the way InMemoryCache.ttl_dict answers it, pruned like a read
     pub fn local_expiries(&self, model_ids: &[String]) -> Result<Vec<Option<f64>>, StoreError> {
         let mut expiries = Vec::with_capacity(model_ids.len());
-        for entry in self.local_entries(model_ids)? {
+        for entry in local_reads::entries(self, model_ids)? {
             expiries.push(entry.map(|snapshot| snapshot.expires_at));
         }
         Ok(expiries)
@@ -202,5 +186,17 @@ impl CooldownCache {
             }));
         }
         minimum.unwrap_or(self.default_cooldown_time)
+    }
+
+    // the memory tier's entries per model, pruned like a read, for a synchronous caller that reads no shared tier
+    pub fn local_records(
+        &self,
+        model_ids: &[String],
+    ) -> Result<Vec<Option<CooldownRecord>>, StoreError> {
+        let mut records = Vec::with_capacity(model_ids.len());
+        for entry in local_reads::entries(self, model_ids)? {
+            records.push(entry.map(|snapshot| snapshot.value));
+        }
+        Ok(records)
     }
 }

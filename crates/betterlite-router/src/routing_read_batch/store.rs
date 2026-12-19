@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::iter::repeat_with;
 use std::pin::Pin;
 
 use crate::routing_state_store::RoutingStateStore;
@@ -67,7 +68,7 @@ pub(crate) fn batch_read_outcome<V>(
             },
         },
         Err(error) => BatchRead {
-            values: (0..key_count).map(|_| None).collect(),
+            values: repeat_with(|| None).take(key_count).collect(),
             warning: Some(if matches!(error, StateStoreError::CircuitOpen { .. }) {
                 ReadWarning::CircuitOpen
             } else {

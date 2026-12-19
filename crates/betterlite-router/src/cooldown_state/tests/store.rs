@@ -71,10 +71,10 @@ async fn store_set_json_rejects_a_non_positive_ttl() {
     let shared_store = store(&redis, 5);
     let entry = key("a");
     let error = shared_store
-        .set_json(&entry, &record(0.0, 5.0), Some(0.0))
+        .set_json(&entry, &record(0.0, 5.0), Some(0.0_f64))
         .await
         .unwrap_err();
-    assert!(matches!(error, StateStoreError::InvalidTtl { seconds } if seconds == 0.0));
+    assert!(matches!(error, StateStoreError::InvalidTtl { seconds } if seconds == 0.0_f64));
     assert!(redis.raw("deployment:a:cooldown").is_none());
 }
 

@@ -31,7 +31,7 @@ pub(crate) async fn run(name: &str) {
         "a_promoted_entry_keeps_the_remaining_time" => a_promoted_entry_is_corrected().await,
         "an_unexpired_local_ttl_survives_a_second_add" => a_second_add_keeps_the_local_ttl().await,
         "a_re_add_after_the_local_ttl_expired_takes_the_new_ttl" => {
-            a_second_add_after_expiry().await
+            a_second_add_after_expiry().await;
         }
         "local_expiries_report_the_memory_tier_deadlines" => local_expiries_report().await,
         "set_states_keeps_an_unexpired_local_ttl" => set_states_keeps_the_local_ttl(),

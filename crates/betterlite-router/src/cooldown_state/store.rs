@@ -19,7 +19,7 @@ impl SharedCooldowns for StoreCooldowns {
         Box::pin(async move {
             match &self.store {
                 None => BatchRead::<CooldownRecord> {
-                    values: (0..keys.len()).map(|_| None).collect(),
+                    values: vec![None; keys.len()],
                     warning: None,
                 },
                 Some(store) => {
