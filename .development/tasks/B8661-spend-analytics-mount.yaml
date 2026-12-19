@@ -18,6 +18,9 @@ scope:
     - tools/oracle/cases/analytics/**
     - tools/oracle/cases/gateway_activity/**
     - tools/oracle/cases/agent-activity/**
+    - crates/betterlite-server-spend/src/user_agent_analytics/window.rs
+    - crates/betterlite-server-spend/src/user_agent_analytics/tests/weekly.rs
+    - crates/betterlite-server-spend/src/user_agent_analytics/tests/monthly_active_users.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19971-L20005
