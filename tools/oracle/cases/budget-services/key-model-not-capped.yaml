@@ -16,22 +16,9 @@ config: |
         api_base: "{{upstream}}"
         api_key: oracle-key
 env: {}
-request:
-  method: POST
-  path: /v1/chat/completions
-  headers:
-    content-type: application/json
-    authorization: Bearer sk-budget-zero-cap
-  body:
-    model: budget-uncapped-model
-    messages:
-      - {role: user, content: Say hello.}
-    stream: false
 database:
   seed:
     users: [{user_id: budget-owner}]
-    keys:
-      - {token: sk-budget-zero-cap, user_id: budget-owner, role: internal_user, model_max_budget: {budget-capped-model: {max_budget: 0, budget_duration: 1d}}}
 upstream:
   - status: 200
     headers: {content-type: application/json, x-request-id: upstream-request-budget-uncapped}
@@ -53,4 +40,36 @@ upstream:
         total_tokens: 7
         prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
         completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
-compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}
+steps:
+  # a seeded key row has no models column LiteLLM authenticates, so each proxy mints the capped key itself
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: budget-owner, model_max_budget: {budget-capped-model: {max_budget: 0, budget_duration: 1d}}}
+    captures:
+      - {name: capped-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:capped-key:raw}}
+      body:
+        model: budget-uncapped-model
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

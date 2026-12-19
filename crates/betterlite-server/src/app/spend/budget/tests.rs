@@ -24,6 +24,8 @@ use rust_decimal::Decimal;
 use tokio_util::task::TaskTracker;
 
 use super::shadow_spend;
+use crate::auth::auth_key_validation::adapters::Ports;
+use crate::auth::auth_key_validation::dependencies;
 use crate::budget_services::production::{ProductionBudget, build};
 use crate::budget_services::tests::support::{disabled_services, seed_spend};
 use crate::routes::tests::state_for;
@@ -179,9 +181,12 @@ async fn budget_auth_slots_see_the_callback_charge() {
     );
     assert_eq!(team.entity_id.as_deref(), Some(TEAM));
     assert_eq!(team.current_cost, Decimal::from(4_i32));
+    // the end-user port is read where auth composes its dependencies, so the charge must reach it there
+    let ports = Ports::new();
+    let deps = dependencies(&validation, &ports, None);
     let end_user = refusal(
-        validation
-            .end_user_limiter
+        deps.end_user_model_budget
+            .unwrap()
             .is_end_user_within_model_budget(END_USER, &caps(), MODEL)
             .await
             .unwrap_err(),
