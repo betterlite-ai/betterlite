@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::token_attempt;
+use super::{Runtime, token_attempt};
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::audit_sink::Slot;
 use betterlite_router::routing_state_store::test_support::FakeRedis;
@@ -59,4 +59,10 @@ async fn abandoned_startup_retires() {
     advance(Duration::from_secs(1)).await;
     yield_now().await;
     assert!(tasks.is_empty());
+}
+
+#[test]
+fn runtime_cooldowns_share_the_runtime_counters() {
+    let runtime = Runtime::new(&empty_config()).unwrap();
+    assert!(Arc::ptr_eq(&runtime.cooldowns.counters, &runtime.counters));
 }

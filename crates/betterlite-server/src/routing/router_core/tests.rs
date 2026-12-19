@@ -16,6 +16,8 @@ use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::cache_accounting::dialect::ModelFacts;
 use betterlite_prompts::cache_defaults::CacheFacts;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::cooldown_decisions::failure::{ErrorStatus, FailureClass, FailureFacts};
+use betterlite_router::cooldown_policy::service::{CooldownAttempt, CooldownSource};
 use betterlite_router::deployment_affinity::FilterRequest;
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
@@ -25,7 +27,7 @@ use betterlite_router::prompt_affinity::service::{InjectionDefaults, TokenGate};
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute};
 use betterlite_router::router_core::route::{RouteContext, RoutePolicy, RouteRequest};
-use betterlite_router::router_core::services::RouteServices;
+use betterlite_router::router_core::services::{DEFAULT_MIN_COOLDOWN, RouteServices};
 use betterlite_router::router_predicates::params::{ParamSupport, ResolvedProvider};
 use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::static_eligibility::tokens::TokenLimits;
@@ -37,8 +39,22 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
 use super::{RouteInputs, RouterServices, route};
+use crate::proxy_router::handle::RouterHandle;
+use crate::routing::io_token_limits::Runtime;
 use crate::routing::prompt_affinity::PromptAffinityInputs;
 use crate::routing::routing_state::RoutingState;
+
+const COOLDOWN_CONFIG: &str = "model_list:
+  - model_name: g
+    litellm_params: {model: openai/gpt-4o}
+    model_info: {id: dep-1}
+  - model_name: g
+    litellm_params: {model: openai/gpt-4o-mini}
+    model_info: {id: dep-2}
+router_settings:
+  allowed_fails: 0
+  cooldown_time: 7
+";
 
 const RULES: &str = "fallback_generalizations:\n  rules:\n    - pattern: \"^acme-\"\n      model_info:\n        litellm_provider: acme\n    - pattern: \"^acme-\"\n      model_info:\n        supports_vision: true\n";
 
@@ -380,4 +396,118 @@ async fn the_route_records_the_selected_deployment_for_the_caller() {
         .unwrap();
     assert_eq!(selected.len(), 1);
     assert_eq!(selected[0].id(), Some("dep-1"));
+}
+
+// one route over a catalog of the given deployments, returning the chosen deployment
+async fn selected_from(
+    services: &dyn RouteServices,
+    deployments: &[DeploymentSpec],
+) -> Result<DeploymentSpec, RoutingError> {
+    let facts = RequestFacts::default();
+    let request = request(&facts);
+    let (limits, params) = (NoLimits, NoParams);
+    let inputs = inputs(&request, &limits, &params);
+    let mut dispatch = StrategyDispatch::new(RoutingStrategy::SimpleShuffle, None).unwrap();
+    // the catalog view is not Sync, so its borrow ends before the route's await
+    let prepared = {
+        let mut index = DeploymentCatalog::default();
+        index.model_names.insert(String::from("g"));
+        for deployment in deployments {
+            index.index_patterns(deployment).unwrap();
+            index.push(deployment.clone());
+        }
+        let aliases = BTreeMap::new();
+        let view = OpenView;
+        let resolver = CatalogResolver {
+            catalog: &index,
+            model_group_alias: &aliases,
+            model_alias_map: &aliases,
+            view: &view,
+        };
+        let groups = RoutingGroups::default();
+        let shadowing = BTreeSet::new();
+        let mut routing = strategy_route(&mut dispatch, &groups, &shadowing);
+        prepare_route(services, inputs, &resolver, &mut routing)
+    };
+    let mut random = StdRng::seed_from_u64(7);
+    let chosen = route(services, inputs, &mut dispatch, prepared?, &mut random).await?;
+    Ok(chosen.deployment)
+}
+
+fn cooldown_runtime(source: &str, install: bool) -> (Runtime, Arc<RouterHandle>, RouterServices) {
+    let loaded = config(source);
+    let runtime = Runtime::new(&loaded).unwrap();
+    let handle = Arc::new(RouterHandle::new(None));
+    if install {
+        assert!(handle.install_from_config(&loaded, false).unwrap());
+    }
+    let services = RouterServices::from_config(&loaded, prompt_inputs())
+        .unwrap()
+        .with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&handle));
+    (runtime, handle, services)
+}
+
+#[tokio::test]
+async fn a_cooled_deployment_is_dropped_by_the_route_and_named_by_the_cooldown_list() {
+    let (runtime, handle, services) = cooldown_runtime(COOLDOWN_CONFIG, true);
+    assert!(services.cooldown_list().is_empty());
+    assert_eq!(services.min_cooldown(&[String::from("dep-1")]), 7.0_f64);
+    let failure = FailureFacts {
+        class: FailureClass::RateLimit,
+        status: ErrorStatus::Code(429),
+        advisor_orchestration: false,
+        background_response_cost_poll: false,
+        wrapped_exception: None,
+        caller_timeout: None,
+    };
+    let attempt = CooldownAttempt {
+        deployment_id: "dep-1",
+        failure: &failure,
+        exception: "rate limited",
+        header_retry_after: None,
+        requested_model_group: None,
+    };
+    let router = handle.get().unwrap();
+    let snapshot = router.catalog_snapshot();
+    let lookup = router.catalog_queries(&snapshot).lookup;
+    let cooled = runtime
+        .cooldowns
+        .cool_deployment(&lookup, CooldownSource::Callback(&attempt))
+        .await
+        .unwrap();
+    assert!(cooled);
+    assert_eq!(services.cooldown_list(), vec![String::from("dep-1")]);
+    let pool = [
+        spec_with_id("gpt-4o", "dep-1"),
+        spec_with_id("gpt-4o-mini", "dep-2"),
+    ];
+    let chosen = selected_from(&services, &pool).await.unwrap();
+    assert_eq!(chosen.id(), Some("dep-2"));
+    assert_eq!(services.min_cooldown(&[String::from("dep-1")]), 7.0_f64);
+}
+
+#[tokio::test]
+async fn cooldown_reads_without_a_service_answer_defaults() {
+    let services = router_services(&[]);
+    assert!(services.cooldown_list().is_empty());
+    assert_eq!(
+        services.min_cooldown(&[String::from("dep-1")]),
+        DEFAULT_MIN_COOLDOWN
+    );
+    let cooling = services.cooling_deployments(&[String::from("dep-1")]).await;
+    assert!(cooling.is_empty());
+}
+
+#[tokio::test]
+async fn cooldown_reads_over_an_uninstalled_router_answer_none() {
+    let (_, _, services) = cooldown_runtime(COOLDOWN_CONFIG, false);
+    assert!(services.cooldown_list().is_empty());
+}
+
+#[tokio::test]
+async fn a_cooldown_read_error_filters_nothing_and_answers_the_router_default() {
+    let (_, _, services) = cooldown_runtime(COOLDOWN_CONFIG, false);
+    let ids = vec!["a".repeat(2_000)];
+    assert!(services.cooling_deployments(&ids).await.is_empty());
+    assert_eq!(services.min_cooldown(&ids), DEFAULT_MIN_COOLDOWN);
 }

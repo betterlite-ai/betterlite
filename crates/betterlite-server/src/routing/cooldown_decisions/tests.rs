@@ -1,0 +1,107 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::cooldown_decisions::{
+    AllowedFailsPolicy as SectionPolicy, Settings,
+};
+use betterlite_router::cooldown_decisions::failure::Seconds;
+use betterlite_router::cooldown_decisions::policy::{
+    AllowedFailsPolicy, CooldownPolicy, FailureThresholds,
+};
+use rust_decimal::Decimal;
+
+use super::{CooldownDecisionError, cooldown_policy};
+
+const fn mapped_policy() -> SectionPolicy {
+    SectionPolicy {
+        content_policy_violation: Some(1),
+        bad_request: Some(2),
+        authentication: Some(3),
+        timeout: Some(4),
+        rate_limit: Some(5),
+        internal_server: Some(6),
+        service_unavailable: Some(7),
+        bad_gateway: Some(8),
+        not_found: Some(9),
+    }
+}
+
+#[test]
+fn cooldown_policy_maps_every_section_field() {
+    let section = Settings {
+        allowed_fails: 2,
+        default_allowed_fails: 4,
+        cooldown_time: 12.5,
+        disable_cooldowns: true,
+        allowed_fails_policy: Some(mapped_policy()),
+        deployments: Vec::new(),
+        failure_ratio_threshold: 0.25,
+        minimum_requests: 9,
+        single_deployment_traffic: 40,
+    };
+    let policy = cooldown_policy(&section).unwrap();
+    assert_eq!(
+        policy,
+        CooldownPolicy {
+            allowed_fails: 2,
+            default_allowed_fails: 4,
+            cooldown_time: Seconds(12.5),
+            disable_cooldowns: true,
+            allowed_fails_policy: Some(AllowedFailsPolicy {
+                content_policy_violation_error: Some(1),
+                bad_request_error: Some(2),
+                authentication_error: Some(3),
+                timeout_error: Some(4),
+                rate_limit_error: Some(5),
+                internal_server_error: Some(6),
+                service_unavailable_error: Some(7),
+                bad_gateway_error: Some(8),
+                not_found_error: Some(9),
+            }),
+            thresholds: FailureThresholds {
+                ratio: Decimal::new(25, 2),
+                minimum_requests: 9,
+                single_deployment_traffic: 40,
+            },
+        }
+    );
+}
+
+#[test]
+fn cooldown_policy_maps_the_loaded_defaults() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("router_settings: {}\nmodel_list: []\n")
+    .unwrap();
+    let policy = cooldown_policy(&config.sections.cooldown_decisions).unwrap();
+    assert_eq!(
+        policy,
+        CooldownPolicy {
+            allowed_fails: 3,
+            default_allowed_fails: 3,
+            cooldown_time: Seconds(5.0),
+            disable_cooldowns: false,
+            allowed_fails_policy: None,
+            thresholds: FailureThresholds {
+                ratio: Decimal::new(5, 1),
+                minimum_requests: 5,
+                single_deployment_traffic: 1000,
+            },
+        }
+    );
+}
+
+#[test]
+fn cooldown_policy_rejects_a_non_finite_failure_ratio() {
+    let section = Settings {
+        failure_ratio_threshold: f64::NAN,
+        ..Settings::default()
+    };
+    assert!(matches!(
+        cooldown_policy(&section),
+        Err(CooldownDecisionError::FailureRatio { value, .. }) if value.is_nan()
+    ));
+}
