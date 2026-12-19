@@ -30,11 +30,11 @@ async fn live_general_settings_answer_a_change_made_after_the_reader_was_built()
     let reader = live_general_settings(Arc::clone(&world.overlay.state));
     assert_eq!(reader().await.get(CHANGED_KEY), None);
     let live = world.overlay.state.lock().await.live_config();
-    let changed = BTreeMap::from([(CHANGED_KEY.to_owned(), JsonValue::from("7d"))]);
     live.lock()
         .await
         .general_settings
-        .apply_runtime_values(changed);
+        .insert(CHANGED_KEY, JsonValue::from("7d"))
+        .unwrap();
     let answered = reader().await;
     assert_eq!(answered.get(CHANGED_KEY), Some(&JsonValue::from("7d")));
     assert!(answered.get("pass_through_endpoints").is_some());
