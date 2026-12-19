@@ -26,13 +26,16 @@ use super::directory::{get_group, get_user, list_groups, list_users};
 use super::error::ScimDirectoryError;
 use super::filter::{parse_scim_eq_filter, team_where_conditions};
 use super::query::{SCIM_MAX_PAGE_SIZE, ScimListQuery, ScimListQueryError, decode_scim_list_query};
-use super::route::routes;
+use super::route::{Directory, ScimDirectoryState, directory_read};
 use super::rows::UserPredicate;
+use super::rows::{team_record_failure, user_record_failure};
 use crate::auth::auth_identity::AuthContext;
 use crate::scim_projections::error::ProjectionError;
 use crate::scim_records::group::Group;
 use crate::scim_records::list_response::ListResponse;
 use crate::scim_records::user::User;
+use betterlite_db::team_repository::decoder::TeamRecordError;
+use betterlite_db::user_repository::projection::UserRecordError;
 
 fn query(start_index: u64, count: u64, filter: Option<&str>) -> ScimListQuery {
     ScimListQuery {
@@ -40,6 +43,26 @@ fn query(start_index: u64, count: u64, filter: Option<&str>) -> ScimListQuery {
         count,
         filter: filter.map(str::to_owned),
     }
+}
+
+fn routes(store: Option<Arc<PostgresStore>>) -> Router {
+    use axum::routing::get;
+
+    let users = Router::new()
+        .route("/scim/v2/Users", get(directory_read))
+        .route("/scim/v2/Users/{user_id}", get(directory_read))
+        .with_state(ScimDirectoryState {
+            store: store.clone(),
+            directory: Directory::Users,
+        });
+    let groups = Router::new()
+        .route("/scim/v2/Groups", get(directory_read))
+        .route("/scim/v2/Groups/{group_id}", get(directory_read))
+        .with_state(ScimDirectoryState {
+            store,
+            directory: Directory::Groups,
+        });
+    users.merge(groups)
 }
 
 fn decode(raw: &str) -> Result<ScimListQuery, ScimListQueryError> {
@@ -959,4 +982,16 @@ fn replays_the_scim_list_query_corpus(#[files("fuzz/corpus/scim_list_query/*")] 
         i64::try_from(decoded.count.min(SCIM_MAX_PAGE_SIZE)).unwrap_or(i64::MAX)
     );
     assert!((0..=100).contains(&limit));
+}
+
+#[test]
+fn scim_directory_reads_user_row_errors_keep_the_user_decoder_context() {
+    let error = user_record_failure(UserRecordError::NotAnObject);
+    assert_eq!(error.to_string(), "the user lookup failed");
+}
+
+#[test]
+fn scim_directory_reads_team_row_errors_keep_the_team_decoder_context() {
+    let error = team_record_failure(TeamRecordError::NotAnObject);
+    assert_eq!(error.to_string(), "the team lookup failed");
 }

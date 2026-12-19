@@ -64,7 +64,7 @@ fn query_failure(driver: tokio_postgres::Error) -> ProjectionError {
     }
 }
 
-const fn user_record_failure(source: UserRecordError) -> ProjectionError {
+pub(super) const fn user_record_failure(source: UserRecordError) -> ProjectionError {
     ProjectionError::UserQuery {
         source: DbError::InvalidRecord {
             source: RowDecodeError::User { source },
@@ -72,7 +72,7 @@ const fn user_record_failure(source: UserRecordError) -> ProjectionError {
     }
 }
 
-const fn team_record_failure(source: TeamRecordError) -> ProjectionError {
+pub(super) const fn team_record_failure(source: TeamRecordError) -> ProjectionError {
     ProjectionError::TeamQuery {
         source: TeamQueryError::Record { source },
     }
@@ -181,6 +181,3 @@ pub async fn teams_count(
     }
     count_rows(store, TEAMS_COUNT_SQL, &[]).await
 }
-
-#[cfg(test)]
-mod tests;

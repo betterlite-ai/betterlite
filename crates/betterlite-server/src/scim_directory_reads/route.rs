@@ -15,33 +15,34 @@ use super::query::decode_scim_list_query;
 use crate::auth::auth_identity::AuthContext;
 use crate::scim_projections::content_type::set_scim_content_type;
 use crate::scim_projections::error::ProjectionError;
+use crate::state::ServerState;
 use crate::tracing_routes::router::unauthenticated;
 
 #[derive(Clone, Copy)]
-enum Directory {
+pub(super) enum Directory {
     Users,
     Groups,
 }
 
 #[derive(Clone)]
-struct ScimDirectoryState {
-    store: Option<Arc<PostgresStore>>,
-    directory: Directory,
+pub(super) struct ScimDirectoryState {
+    pub(super) store: Option<Arc<PostgresStore>>,
+    pub(super) directory: Directory,
 }
 
-pub fn routes(store: Option<Arc<PostgresStore>>) -> Router {
+pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let users = Router::new()
         .route("/scim/v2/Users", get(directory_read))
         .route("/scim/v2/Users/{user_id}", get(directory_read))
         .with_state(ScimDirectoryState {
-            store: store.clone(),
+            store: state.shared.db.clone(),
             directory: Directory::Users,
         });
     let groups = Router::new()
         .route("/scim/v2/Groups", get(directory_read))
         .route("/scim/v2/Groups/{group_id}", get(directory_read))
         .with_state(ScimDirectoryState {
-            store,
+            store: state.shared.db.clone(),
             directory: Directory::Groups,
         });
     users.merge(groups)
@@ -64,7 +65,7 @@ fn respond(result: Result<Response, ScimDirectoryError>) -> Response {
 }
 
 // one handler serves the collection and the resource URL, as axum's optional path allows and LiteLLM's router does
-async fn directory_read(
+pub(super) async fn directory_read(
     State(state): State<ScimDirectoryState>,
     caller: Option<Extension<AuthContext>>,
     resource: Option<Path<String>>,
