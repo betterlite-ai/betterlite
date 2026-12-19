@@ -125,7 +125,9 @@ where
 {
     match output {
         CompletionOutput::Response(chat) => response_outcome(delivery, &chat, cache),
-        CompletionOutput::Stream(body) => stream_outcome(delivery, cache, body),
+        CompletionOutput::Stream(body) => delivery
+            .into_stream(cache, body)
+            .map(|stream| CallOutcome::Stream(Box::new(stream))),
         CompletionOutput::Unexpected { python_type } => {
             Err(ConversionError::UnexpectedResponse { python_type })
         }
@@ -151,45 +153,47 @@ fn response_outcome<Context>(
 }
 
 // The provider's SSE bytes go through B004's wrapper into B924's iterator, which owns every Responses event
-fn stream_outcome<Context>(
-    delivery: Delivery<Context>,
-    cache: &Arc<DualLocalCache>,
-    body: CompletionBody,
-) -> Result<CallOutcome<Context>, ConversionError>
+impl<Context> Delivery<Context>
 where
     Context: StreamAssembly,
 {
-    let source = ResponsesChunkSource::new(
-        ChunkSourceConfig {
-            provider: delivery
-                .identity
-                .custom_llm_provider
-                .clone()
-                .unwrap_or_else(|| DEFAULT_PROVIDER.to_owned()),
-            model: delivery.identity.model.clone(),
-            stream_options: delivery.stream_options.map(|options| WrapperStreamOptions {
-                include_usage: options.include_usage,
-            }),
-            now: system_instant,
-            next_id: Uuid::new_v4,
-        },
-        body,
-    );
-    let stream = ChatResponseStream::new(
-        StreamSetup {
-            model: &delivery.identity.model,
-            logging_context: delivery.context,
-            request_input: &delivery.input,
-            responses_api_request: &delivery.request,
-            custom_llm_provider: delivery.identity.custom_llm_provider.as_deref(),
-            litellm_metadata: delivery.litellm_metadata,
-            limits: delivery.limits,
-            cache: Arc::clone(cache),
-        },
-        delivery.sources,
-        source,
-    )?;
-    Ok(CallOutcome::Stream(Box::new(stream)))
+    fn into_stream(
+        self,
+        cache: &Arc<DualLocalCache>,
+        body: CompletionBody,
+    ) -> Result<ChatResponseStream<ResponsesChunkSource, Context>, ConversionError> {
+        let source = ResponsesChunkSource::new(
+            ChunkSourceConfig {
+                provider: self
+                    .identity
+                    .custom_llm_provider
+                    .clone()
+                    .unwrap_or_else(|| DEFAULT_PROVIDER.to_owned()),
+                model: self.identity.model.clone(),
+                stream_options: self.stream_options.map(|options| WrapperStreamOptions {
+                    include_usage: options.include_usage,
+                }),
+                now: system_instant,
+                next_id: Uuid::new_v4,
+            },
+            body,
+        );
+        let stream = ChatResponseStream::new(
+            StreamSetup {
+                model: &self.identity.model,
+                logging_context: self.context,
+                request_input: &self.input,
+                responses_api_request: &self.request,
+                custom_llm_provider: self.identity.custom_llm_provider.as_deref(),
+                litellm_metadata: self.litellm_metadata,
+                limits: self.limits,
+                cache: Arc::clone(cache),
+            },
+            self.sources,
+            source,
+        )?;
+        Ok(stream)
+    }
 }
 
 fn previous_response_id(request: &Json) -> Option<&str> {
