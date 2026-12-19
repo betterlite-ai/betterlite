@@ -24,7 +24,9 @@ use betterlite_logging::newrelic_metrics::transport::{
     NewRelicPost, NewRelicSendError, NewRelicTransport,
 };
 use betterlite_models::decisions::Json;
-use betterlite_models::prompt_contracts::PromptIgnoreFlags;
+use betterlite_models::prompt_contracts::{
+    PromptAsyncCompileRequest, PromptIgnoreFlags, PromptManagementClient,
+};
 use betterlite_prompts::litellm_agent_resolver::LitellmAgentResolver;
 use betterlite_prompts::orchestration::prompt_orchestration::{
     ChatCompletionPromptRequest, PromptManagementBackend,
@@ -364,6 +366,29 @@ async fn agent_prompts_forward_to_the_resolver(#[case] ignore_model: bool, #[cas
     assert_eq!(resolved.non_default_params, non_default);
     assert_eq!(prompts.integration_name(), "litellm_agent");
     assert!(!prompts.should_run(Some("prompt-1"), None, &dynamic));
+}
+
+#[tokio::test]
+async fn agent_prompts_compile_keeps_only_the_prompt_id() {
+    let prompts = AgentPrompts::<fmt::Error> {
+        resolver: Arc::new(LitellmAgentResolver),
+        errors: PhantomData,
+    };
+    let dynamic = Json::Object(IndexMap::new());
+    let request = PromptAsyncCompileRequest {
+        prompt_id: Some("prompt-1"),
+        prompt_variables: None,
+        dynamic_callback_params: &dynamic,
+        prompt_spec: None,
+        prompt_label: None,
+        prompt_version: None,
+    };
+    let client = prompts.compile_template(&request).await.unwrap();
+    let expected = PromptManagementClient {
+        prompt_id: Some("prompt-1".to_owned()),
+        ..PromptManagementClient::default()
+    };
+    assert_eq!(client, expected);
 }
 
 #[tokio::test]
