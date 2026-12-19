@@ -9,7 +9,7 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use betterlite_auth::sso_types::records::DefaultTeamSsoParams;
 use betterlite_config::loader::{ConfigError, ConfigLoader};
-use betterlite_config::scim_role_settings::{ScimUserRole, Settings};
+use betterlite_config::scim_role_settings::{ScimUserRole, Settings, load_scim_role_settings};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::member::MemberRole;
@@ -47,6 +47,18 @@ fn scim_settings_are_registered() {
     assert!(
         matches!(error,ConfigError::Unsupported {paths} if paths == ["litellm_settings.scim_other"])
     );
+}
+
+#[test]
+fn standalone_role_settings() {
+    let settings = load_scim_role_settings(
+        "litellm_settings: {scim_upsert_user: false}
+general_settings: {default_internal_user_params: {user_role: internal_user}}",
+        &BTreeMap::<String, String>::new(),
+    )
+    .unwrap();
+    assert!(!settings.scim_upsert_user);
+    assert_eq!(settings.default_user_role, Some(ScimUserRole::InternalUser));
 }
 
 #[test]
