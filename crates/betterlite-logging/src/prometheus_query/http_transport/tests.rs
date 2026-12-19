@@ -24,6 +24,7 @@ use crate::prometheus_query::transport::{
 const PROMETHEUS_BODY: &str = r#"{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"primary_model":"gpt-4o"},"values":[[1724000000,"3.9"]]}]}}"#;
 const PROMETHEUS_ERROR: &str = r#"{"status":"error","errorType":"bad_data","error":"invalid parameter \"query\": parse error"}"#;
 const OVER_LIMIT_BODY: &str = "0123456789";
+const FALLBACK_QUERY: &str = "litellm_deployment_successful_fallbacks_total[24h]";
 
 #[derive(Clone, Debug)]
 struct RecordedRequest {
@@ -74,17 +75,21 @@ async fn answer(
     (fixture.status, fixture.body)
 }
 
-async fn serve(fixture: Fixture) -> (String, JoinSet<()>) {
+async fn serve_app(app: Router) -> (String, JoinSet<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let app = Router::new()
-        .route("/api/v1/query", get(answer))
-        .with_state(fixture);
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
     (format!("http://{address}/api/v1/query"), tasks)
+}
+
+async fn serve(fixture: Fixture) -> (String, JoinSet<()>) {
+    let app = Router::new()
+        .route("/api/v1/query", get(answer))
+        .with_state(fixture);
+    serve_app(app).await
 }
 
 async fn redirect_with_query(uri: Uri) -> Response {
@@ -96,17 +101,11 @@ async fn redirect_with_query(uri: Uri) -> Response {
 }
 
 async fn serve_redirecting(fixture: Fixture) -> (String, JoinSet<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
     let app = Router::new()
         .route("/api/v1/query", get(redirect_with_query))
         .route("/redirected", get(answer))
         .with_state(fixture);
-    let mut tasks = JoinSet::new();
-    tasks.spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    (format!("http://{address}/api/v1/query"), tasks)
+    serve_app(app).await
 }
 
 fn transport() -> HttpPrometheusTransport {
@@ -125,36 +124,37 @@ fn request(url: String, params: Vec<(&'static str, String)>) -> QueryRequest {
     }
 }
 
-#[tokio::test]
-async fn http_transport_sends_the_query_params() {
-    let fixture = Fixture::answering(StatusCode::OK, PROMETHEUS_BODY);
-    let (url, mut tasks) = serve(fixture.clone()).await;
-    let body = transport()
-        .get(request(
-            url,
-            vec![
-                (
-                    "query",
-                    "litellm_deployment_successful_fallbacks_total[24h]".to_owned(),
-                ),
-                ("time", "1724000000".to_owned()),
-            ],
-        ))
-        .await
-        .unwrap();
-    assert_eq!(body, PROMETHEUS_BODY.as_bytes());
-    let requests = fixture.requests();
+fn fallback_request(url: String) -> QueryRequest {
+    request(
+        url,
+        vec![
+            ("query", FALLBACK_QUERY.to_owned()),
+            ("time", "1724000000".to_owned()),
+        ],
+    )
+}
+
+fn assert_fallback_params(requests: &[RecordedRequest], path: &str) {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method, Method::GET);
-    assert_eq!(requests[0].path, "/api/v1/query");
+    assert_eq!(requests[0].path, path);
     assert_eq!(
         requests[0].params.get("query").map(String::as_str),
-        Some("litellm_deployment_successful_fallbacks_total[24h]")
+        Some(FALLBACK_QUERY)
     );
     assert_eq!(
         requests[0].params.get("time").map(String::as_str),
         Some("1724000000")
     );
+}
+
+#[tokio::test]
+async fn http_transport_sends_the_query_params() {
+    let fixture = Fixture::answering(StatusCode::OK, PROMETHEUS_BODY);
+    let (url, mut tasks) = serve(fixture.clone()).await;
+    let body = transport().get(fallback_request(url)).await.unwrap();
+    assert_eq!(body, PROMETHEUS_BODY.as_bytes());
+    assert_fallback_params(&fixture.requests(), "/api/v1/query");
     tasks.shutdown().await;
 }
 
@@ -162,32 +162,9 @@ async fn http_transport_sends_the_query_params() {
 async fn http_transport_follows_a_redirect_to_the_query_target() {
     let fixture = Fixture::answering(StatusCode::OK, PROMETHEUS_BODY);
     let (url, mut tasks) = serve_redirecting(fixture.clone()).await;
-    let body = transport()
-        .get(request(
-            url,
-            vec![
-                (
-                    "query",
-                    "litellm_deployment_successful_fallbacks_total[24h]".to_owned(),
-                ),
-                ("time", "1724000000".to_owned()),
-            ],
-        ))
-        .await
-        .unwrap();
+    let body = transport().get(fallback_request(url)).await.unwrap();
     assert_eq!(body, PROMETHEUS_BODY.as_bytes());
-    let requests = fixture.requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].method, Method::GET);
-    assert_eq!(requests[0].path, "/redirected");
-    assert_eq!(
-        requests[0].params.get("query").map(String::as_str),
-        Some("litellm_deployment_successful_fallbacks_total[24h]")
-    );
-    assert_eq!(
-        requests[0].params.get("time").map(String::as_str),
-        Some("1724000000")
-    );
+    assert_fallback_params(&fixture.requests(), "/redirected");
     tasks.shutdown().await;
 }
 
