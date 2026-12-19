@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::error::Error as StdError;
 use std::num::NonZeroUsize;
 use std::time::Duration;
@@ -100,8 +101,24 @@ impl SpendLogFailureSink for NoSpendLogFailureSink {
     fn emit(&self, _event: SpendLogFailureEvent) {}
 }
 
+// db_writer_client is declared None and never assigned, so a production flush has no value of this type and never posts
+#[derive(Debug)]
+pub enum NoExternalSpendWriter {}
+
+impl SpendUpdateClient for NoExternalSpendWriter {
+    type Error = Infallible;
+
+    #[cfg_attr(test, mutants::skip)]
+    fn post<'call>(
+        &'call self,
+        _request: SpendUpdateRequest<'call>,
+    ) -> SpendLogFuture<'call, Result<u16, Infallible>> {
+        match *self {}
+    }
+}
+
 // ProxyUpdateSpend.update_spend_logs over one pass: pop, write through the external writer or the database, retry, report.
-pub struct SpendLogFlush<'run, Writer, Client, Sink> {
+pub struct SpendLogFlush<'run, Writer, Client, Sink: ?Sized> {
     pub writer: &'run Writer,
     pub external: Option<&'run Client>,
     pub queue: &'run SpendLogQueue,
@@ -116,7 +133,7 @@ impl<Writer, Client, Sink> SpendLogFlush<'_, Writer, Client, Sink>
 where
     Writer: SpendLogsWriter,
     Client: SpendUpdateClient,
-    Sink: SpendLogFailureSink,
+    Sink: SpendLogFailureSink + ?Sized,
 {
     pub async fn run(
         &self,
