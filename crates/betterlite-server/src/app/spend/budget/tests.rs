@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_auth::current_spend::{SpendQuery, WindowDescriptors};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::spend_increments::error::SpendIncrementError;
 use betterlite_auth::spend_writes::error::{LayersError, SpendWriteError};
@@ -25,13 +26,17 @@ use tokio_util::task::TaskTracker;
 use super::shadow_spend;
 use crate::budget_services::production::{ProductionBudget, build};
 use crate::budget_services::tests::support::{disabled_services, seed_spend};
+use crate::routes::tests::state_for;
 use crate::server::shared_state::shared;
+use crate::state::auth_key_validation::Slot as ValidationSlot;
 use crate::state::auth_model_budgets::Slot as ModelBudgetSlot;
 use crate::state::shared::Shared;
+use crate::state::virtual_key_auth::Slot as VirtualKeySlot;
 
 const KEY_HASH: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 const USER: &str = "budget-user";
 const TEAM: &str = "budget-team";
+const END_USER: &str = "budget-end-user";
 const MODEL: &str = "gpt-4o";
 const CAP: &str = r#"{"gpt-4o": {"max_budget": 2, "budget_duration": "1d"}}"#;
 const SHADOW_KEY: &str = "spend:shadow_eval_job:job-1";
@@ -42,7 +47,9 @@ const CHARGED: &str = r#"{"id": "charge", "trace_id": "trace", "session_id": "se
     "startTime": 0, "endTime": 0, "completionStartTime": 0, "response_time": 0,
     "model_map_information": {}, "model": "gpt-4o", "model_group": "gpt-4o", "api_base": "",
     "metadata": {"user_api_key_hash": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
-        "user_api_key_team_id": "budget-team", "user_api_key_user_id": "budget-user"},
+        "user_api_key_team_id": "budget-team", "user_api_key_user_id": "budget-user",
+        "user_api_key_end_user_id": "budget-end-user"},
+    "end_user": "budget-end-user",
     "saved_cache_cost": 0, "request_tags": [], "model_parameters": {}, "hidden_params": {}}"#;
 
 fn runtime_shared() -> Shared {
@@ -117,7 +124,9 @@ fn settled_shared() -> Shared {
 #[tokio::test]
 async fn budget_auth_slots_see_the_callback_charge() {
     let resources = runtime_shared();
-    let slot = ModelBudgetSlot::new(&empty_config(), &resources);
+    let config = empty_config();
+    let slot = ModelBudgetSlot::new(&config, &resources);
+    let validation = ValidationSlot::new(&config, &resources);
     let token = capped_token();
     let key_port = slot.key_limiter.as_deref().unwrap();
     let user_port = slot.user_limiter.as_deref().unwrap();
@@ -133,6 +142,7 @@ async fn budget_auth_slots_see_the_callback_charge() {
     let key_and_user = [
         "user_api_key_model_max_budget",
         "user_api_key_user_model_max_budget",
+        "user_api_key_end_user_model_max_budget",
     ];
     callback
         .async_log_success_event(charge(&key_and_user, 3_i32))
@@ -169,6 +179,55 @@ async fn budget_auth_slots_see_the_callback_charge() {
     );
     assert_eq!(team.entity_id.as_deref(), Some(TEAM));
     assert_eq!(team.current_cost, Decimal::from(4_i32));
+    let end_user = refusal(
+        validation
+            .end_user_limiter
+            .is_end_user_within_model_budget(END_USER, &caps(), MODEL)
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(end_user.entity_id.as_deref(), Some(END_USER));
+    assert_eq!(end_user.current_cost, Decimal::from(3_i32));
+}
+
+#[test]
+fn budget_central_cells_hold_the_shared_instances() {
+    let resources = runtime_shared();
+    let slot = VirtualKeySlot::new(&empty_config(), &resources);
+    let router = slot.central_ports.router.lock().unwrap().clone().unwrap();
+    assert!(Arc::ptr_eq(&router, &resources.router_views));
+    let budget = slot.central_ports.budget.lock().unwrap().clone().unwrap();
+    assert!(Arc::ptr_eq(&budget, &resources.budget));
+}
+
+#[tokio::test]
+async fn budget_central_spend_read_answers_instead_of_refusing() {
+    let state = state_for(&empty_config());
+    seed_spend(
+        &state.shared.spend_counter_cache,
+        "spend:key:budget-key",
+        2.5_f64,
+    );
+    let tasks = TaskTracker::new();
+    let ports = state
+        .virtual_key_auth
+        .central_ports
+        .install(&state, || None, &tasks)
+        .unwrap();
+    let query = SpendQuery {
+        counter_key: "spend:key:budget-key",
+        fallback_spend: Decimal::ZERO,
+        max_budget: Some(Decimal::from(10_i32)),
+        window: WindowDescriptors {
+            entity_type: None,
+            entity_id: None,
+            duration: None,
+            start: None,
+        },
+        fallback_authoritative: false,
+    };
+    let spend = ports.collaborators.spend.read_spend(&query).await.unwrap();
+    assert_eq!(spend, Decimal::new(25_i64, 1_u32));
 }
 
 #[tokio::test]
