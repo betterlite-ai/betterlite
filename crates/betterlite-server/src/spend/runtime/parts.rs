@@ -1,16 +1,25 @@
 use std::sync::Arc;
 
+use betterlite_auth::auth_cache::AuthCache;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::spend_queue::SpendQueueSettings;
 use betterlite_db::model_usage::ModelUsageTransaction;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::queues::pod_lock::PodLockEventSink;
 use betterlite_db::queues::pod_lock::owner::PodId;
 use betterlite_db::redis_spend::events::RedisBufferEventSink;
 use betterlite_db::request_usage::queues::UsageQueue;
+use betterlite_db::spend_commit::daily::postgres::PostgresDailyChunks;
+use betterlite_db::spend_flush::daily::DailyCommitParts;
 use betterlite_db::spend_log_storage::postgres::PostgresSpendLogsWriter;
 use betterlite_db::spend_queues::SpendQueueError;
 use betterlite_db::spend_queues::daily::DailySpendUpdateQueue;
 use betterlite_db::spend_queues::events::SpendQueueEventSink;
 use betterlite_db::spend_writer::SpendWriterFailureSink;
+use betterlite_db::tool_policy_store::deadline::StatementCanceller;
+use betterlite_db::window_spend::sql::SqlWindowSpendLogs;
+use betterlite_db::window_spend::store::WindowSpendStore;
 use betterlite_models::tool_spend::ToolUsageTransaction;
 use betterlite_redis::redis_cache::RedisCache;
 
@@ -81,4 +90,15 @@ pub struct SpendRuntimeParts {
     pub queue_events: Arc<dyn SpendQueueEventSink>,
     pub redis_events: Arc<dyn RedisBufferEventSink>,
     pub usage: SpendUsageQueues,
+}
+
+// What every spend commit needs once a database is open; daily is the one retry recipe the entity, daily and tag commits share.
+pub struct SpendFlushParts {
+    pub store: Arc<PostgresStore>,
+    pub user_api_keys: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
+    pub spend_counters: Arc<DualCache<LocalMemoryOps>>,
+    pub daily: Arc<DailyCommitParts<PostgresDailyChunks>>,
+    pub canceller: Arc<dyn StatementCanceller>,
+    pub window_store: WindowSpendStore,
+    pub window_logs: SqlWindowSpendLogs,
 }
