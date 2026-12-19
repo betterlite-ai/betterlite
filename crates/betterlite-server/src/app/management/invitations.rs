@@ -51,7 +51,7 @@ pub(super) fn queue(state: &Arc<ServerState>) -> QueueRouteState {
         scheduler,
         completion: Arc::new(ScheduledChat {
             state: Arc::clone(state),
-            calls: ChatCalls::new(&state.config, Arc::clone(&state.executor), state),
+            calls: ChatCalls::new(&state.config, Arc::clone(&state.executor), state).map(Arc::new),
         }),
     });
     let timeouts = match routing_timeouts::resolve(&sections.routing_timeouts) {

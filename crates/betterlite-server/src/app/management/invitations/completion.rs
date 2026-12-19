@@ -2,16 +2,22 @@ mod tests;
 
 use std::fmt::Display;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use axum::http::{HeaderMap, Uri};
 use betterlite_auth::auth_identity::records::Principal;
-use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput};
+use betterlite_context::call_context::{CallContext, CallInputs};
+use betterlite_core::dispatch::log::TracingCallLog;
+use betterlite_core::dispatch::{Dispatch, NoRules, chat};
+use betterlite_core::operation::chat::first_message::first_message_has_content;
+use betterlite_core::operation::chat::{ChatRequest as DispatchRequest, ChatResult};
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_openai::chat::{ChatRequest, RequestError};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::router_core::headers;
+use uuid::Uuid;
 
 use super::super::QUEUE_CHAT;
 use super::stream::source;
@@ -25,18 +31,19 @@ use crate::state::ServerState;
 
 pub(super) struct ScheduledChat {
     pub(super) state: Arc<ServerState>,
-    pub(super) calls: Result<ChatCalls, ChatCallsError>,
+    pub(super) calls: Result<Arc<ChatCalls>, ChatCallsError>,
 }
 
-fn provider_request(data: &JsonMap) -> Result<ChatRequest, RequestError> {
+fn provider_request(data: &JsonMap) -> Result<(ChatRequest, bool), RequestError> {
     let mut body = data.clone();
     // B8599 keeps the original headers and key metadata for hooks only.
     body.remove("proxy_server_request");
     body.remove("metadata");
     body.remove("priority");
-    let mut request = ChatRequest::parse(&serde_json::to_vec(&body)?)?;
+    let bytes = serde_json::to_vec(&body)?;
+    let mut request = ChatRequest::parse(&bytes)?;
     strip_untrusted_root_controls(&mut request.passthrough);
-    Ok(request)
+    Ok((request, first_message_has_content(&bytes)))
 }
 
 impl ScheduledChat {
@@ -61,39 +68,37 @@ impl ScheduledChat {
         caller: &Principal,
         data: &JsonMap,
         stream: bool,
-    ) -> Result<QueueAnswer, Box<ErrorClass>> {
+    ) -> Result<ChatResult, Box<ErrorClass>> {
         let calls = self.calls.as_ref().map_err(|error| self.failure(error))?;
-        let request = provider_request(data).map_err(|error| self.failure(&error))?;
+        let (mut request, has_content) =
+            provider_request(data).map_err(|error| self.failure(&error))?;
+        request.stream = stream;
         let selection = self.selection(caller, request.model.as_deref()).await;
         let deployment = selection
             .pick(&calls.executor)
             .map_err(|error| self.failure(&error))?;
-        let input = ChatCallInput {
-            deployment: deployment.clone(),
-            request: &request,
+        // Core dispatch selects the text bridge and qualifies shared provider models.
+        let dispatch = Dispatch::new(
+            vec![deployment.clone()],
+            Arc::new(NoRules),
+            Arc::new(TracingCallLog),
+        );
+        let context = CallContext::start(CallInputs {
+            now: SystemTime::now,
+            id: Uuid::new_v4,
+            deadline: None,
+            privacy: false,
+        });
+        let operation = DispatchRequest {
+            call_id: context.view().state.id.to_string(),
+            model_id: deployment.model_id.clone(),
+            request: Box::new(request),
+            first_message_has_content: has_content,
+            calls: Arc::<ChatCalls>::clone(calls),
         };
-        let control = calls
-            .prepare(&request)
-            .map_err(|error| self.failure(&error))?;
-        if stream {
-            let answer = calls
-                .stream(input, control)
-                .await
-                .map_err(|error| self.failure(&error))?;
-            return Ok(QueueAnswer {
-                response: headers::Response::Stream,
-                stream: Some(source(answer)),
-            });
-        }
-        let answer = calls
-            .complete(input, control)
+        chat::execute(&dispatch, operation, &context)
             .await
-            .map_err(|error| self.failure(&error))?;
-        let body = serde_json::from_slice(&answer.body).map_err(|error| self.failure(&error))?;
-        Ok(QueueAnswer {
-            response: headers::Response::Object(body),
-            stream: None,
-        })
+            .map_err(|error| self.failure(&error))
     }
 
     fn failure<E: Display + ?Sized>(&self, error: &E) -> Box<ErrorClass> {
@@ -134,6 +139,19 @@ impl QueueCompletion for ScheduledChat {
         if self.state.shared.router.get().is_none() {
             return Err(self.failure(CommonProxyErrors::NoLlmRouter.as_str()));
         }
-        Box::pin(self.dispatch(caller, data, stream)).await
+        match Box::pin(self.dispatch(caller, data, stream)).await? {
+            ChatResult::Stream(answer) => Ok(QueueAnswer {
+                response: headers::Response::Stream,
+                stream: Some(source(answer)),
+            }),
+            ChatResult::Completion(answer) => {
+                let body =
+                    serde_json::from_slice(&answer.body).map_err(|error| self.failure(&error))?;
+                Ok(QueueAnswer {
+                    response: headers::Response::Object(body),
+                    stream: None,
+                })
+            }
+        }
     }
 }

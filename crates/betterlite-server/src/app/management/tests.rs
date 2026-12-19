@@ -8,6 +8,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{Method, Request, StatusCode};
 use axum::response::Response;
+use axum::routing::post;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -15,7 +16,10 @@ use betterlite_error::error::class_message;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_openai::text_completion_response::CompletionResponse;
 use rstest::rstest;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::discovery::discovery_inputs;
@@ -371,4 +375,117 @@ async fn installed_router_preserves_priority_errors() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert!(text(response).await.contains("priority"));
+}
+
+const TEXT_PATH: &str = "/v1/completions";
+const TEXT_REPLY: &str = r#"{
+    "id":"cmpl-text","object":"text_completion","created":1700000000,
+    "model":"gpt-3.5-turbo-instruct",
+    "choices":[{"index":0,"text":"bridged","finish_reason":"stop"}],
+    "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}
+}"#;
+const CHAT_REPLY: &str = r#"{
+    "id":"chatcmpl-qualified","object":"chat.completion","created":1700000000,
+    "model":"fixture",
+    "choices":[{"index":0,"message":{"role":"assistant","content":"qualified"},"finish_reason":"stop"}],
+    "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}
+}"#;
+
+async fn queued_provider(model: &str, path: &str, reply: &'static str, streaming: bool) -> String {
+    let (media, body) = if streaming {
+        (
+            "text/event-stream",
+            r#"{"model":"test","priority":0,"stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+        )
+    } else {
+        ("application/json", CHAT)
+    };
+    let provider = Router::new().route(
+        path,
+        post(move || async move { ([(CONTENT_TYPE, media)], reply) }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        axum::serve(listener, provider).await.unwrap();
+    });
+    let yaml = format!(
+        "{MASTER}\nmodel_list:\n  - model_name: test\n    litellm_params: {{model: '{model}', api_key: sk-test, api_base: 'http://{address}/v1'}}"
+    );
+    let state = state_for(&config_with(&yaml, &[]));
+    assert!(
+        state
+            .shared
+            .router
+            .install_from_config(&state.config, false)
+            .unwrap()
+    );
+    let response = router(state, Router::new(), Router::new())
+        .oneshot(request(Method::POST, QUEUE, body, true))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response_body = text(response).await;
+    tasks.shutdown().await;
+    response_body
+}
+
+#[rstest]
+#[case::tagged("text-completion-openai/gpt-3.5-turbo-instruct")]
+#[case::bare("gpt-3.5-turbo-instruct")]
+#[case::bare_fine_tune("ft:babbage-002")]
+#[tokio::test]
+async fn queued_text_deployments_return_chat_messages(#[case] model: &str) {
+    let body = queued_provider(model, TEXT_PATH, TEXT_REPLY, false).await;
+    let answer: ChatResponse = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer.object, "chat.completion");
+    assert_eq!(
+        answer.choices.first().unwrap().message.content.as_deref(),
+        Some("bridged")
+    );
+}
+
+#[tokio::test]
+async fn queued_fine_tune_retains_text_choices() {
+    let body = queued_provider("openai/ft:babbage-002", TEXT_PATH, TEXT_REPLY, false).await;
+    let answer: CompletionResponse = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        answer.choices.first().unwrap().text.as_deref(),
+        Some("bridged")
+    );
+}
+
+#[tokio::test]
+async fn queued_text_stream_converts_provider_events() {
+    let reply = concat!(
+        r#"data: {"id":"cmpl-1","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"text":"bridged","index":0,"logprobs":null,"finish_reason":null}]}"#,
+        "\n\n",
+        r#"data: {"id":"cmpl-1","object":"text_completion","created":1700000000,"model":"gpt-3.5-turbo-instruct","choices":[{"text":"","index":0,"logprobs":null,"finish_reason":"stop"}]}"#,
+        "\n\ndata: [DONE]\n\n",
+    );
+    let body = queued_provider(
+        "text-completion-openai/gpt-3.5-turbo-instruct",
+        TEXT_PATH,
+        reply,
+        true,
+    )
+    .await;
+    assert!(body.contains("chat.completion.chunk"));
+    assert!(body.contains(r#""content":"bridged""#));
+    assert_eq!(body.matches("data: [DONE]").count(), 1);
+}
+
+#[rstest]
+#[case::xai("xai/grok-2")]
+#[case::mistral("mistral/mistral-large-latest")]
+#[case::codestral("codestral/codestral-latest")]
+#[tokio::test]
+async fn queued_shared_adapter_resolves_provider_prefix(#[case] model: &str) {
+    let body = queued_provider(model, "/v1/chat/completions", CHAT_REPLY, false).await;
+    let answer: ChatResponse = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        answer.choices.first().unwrap().message.content.as_deref(),
+        Some("qualified")
+    );
 }
