@@ -40,6 +40,7 @@ scope:
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/scim_directory_reads.rs
     - crates/betterlite-server/src/scim_directory_reads/**
+    - crates/betterlite-server-management/src/scim_projections/lookups.rs
     - crates/betterlite-server/fuzz/Cargo.toml
     - crates/betterlite-server/fuzz/fuzz_targets/scim_list_query.rs
     - crates/betterlite-server/fuzz/corpus/scim_list_query/**
