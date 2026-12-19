@@ -578,17 +578,20 @@ fn store_tool_calls_converts_provider_attribute_fields() {
     ]);
     call.value.provider_specific_fields = Some(ProviderFields::Attributes(attributes));
     store_tool_calls(&cache, vec![call]);
-    assert_eq!(
-        cache.get("call_1"),
-        Some(
-            serde_json::from_str::<CacheValue>(
-                r#"{"id":"call_1","type":"function","function":{"name":"lookup","arguments":""},
-                    "provider_specific_fields":{"sig":"s","count":2,"score":1.5,"ok":true,"nil":null,
-                    "items":[1],"nested":{"k":"v"}}}"#
-            )
-            .unwrap()
-        )
-    );
+    let mut expected = serde_json::from_str::<CacheValue>(
+        r#"{"id":"call_1","type":"function","function":{"name":"lookup","arguments":""},
+            "provider_specific_fields":{"sig":"s","count":2,"ok":true,"nil":null,
+            "items":[1],"nested":{"k":"v"}}}"#,
+    )
+    .unwrap();
+    let CacheValue::Object(fields) = &mut expected else {
+        panic!("the expected call is an object");
+    };
+    let Some(CacheValue::Object(provider)) = fields.get_mut("provider_specific_fields") else {
+        panic!("the expected call carries provider fields");
+    };
+    provider.insert("score".to_owned(), CacheValue::Float(1.5));
+    assert_eq!(cache.get("call_1"), Some(expected));
 }
 
 #[test]

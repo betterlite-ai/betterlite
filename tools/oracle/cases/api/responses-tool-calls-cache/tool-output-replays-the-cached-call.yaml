@@ -11,6 +11,9 @@ config: |-
   general_settings:
     master_key: oracle-master
 env: {}
+setup:
+  users:
+    - user_id: user-1
 steps:
   - name: tool-call-answer-stores-the-call
     request:
