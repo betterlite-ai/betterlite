@@ -24,6 +24,11 @@ pub enum ConfigLoadError {
     },
     #[error("the config load environment was canceled")]
     EnvironmentCanceled,
+    #[error("the default Vertex config task failed: {source}")]
+    VertexConfigTask {
+        #[source]
+        source: tokio::task::JoinError,
+    },
     #[error(transparent)]
     AwsCredentials(#[from] Box<ChainError>),
     #[error(transparent)]

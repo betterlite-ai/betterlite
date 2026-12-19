@@ -87,7 +87,7 @@ pub async fn load_non_llm(inputs: NonLlmInputs<'_>) -> Result<LoadedNonLlm, Conf
     let record = Handle::current()
         .spawn_blocking(move || vertex_config_from(vertex, &environment, &lookup))
         .await
-        .map_err(|_canceled| ConfigLoadError::EnvironmentCanceled)?
+        .map_err(|source| ConfigLoadError::VertexConfigTask { source })?
         .map_err(|source| ConfigLoadError::VertexDefault(Box::new(source)))?;
     state
         .credentials
