@@ -21,7 +21,7 @@ async fn live_general_settings_answer_the_overlay_general_settings() {
     let reader = live_general_settings(Arc::clone(&world.overlay.state));
     let answered = reader().await;
     assert!(answered.get("pass_through_endpoints").is_some());
-    assert!(answered == bound_settings(&world.overlay.state).await);
+    assert_eq!(answered, bound_settings(&world.overlay.state).await);
 }
 
 #[tokio::test]
@@ -51,5 +51,5 @@ async fn live_general_settings_answer_the_store_a_reload_binds() {
     )]));
     let live = world.overlay.state.lock().await.live_config();
     live.lock().await.general_settings = replacement.clone();
-    assert!(reader().await == replacement);
+    assert_eq!(reader().await, replacement);
 }

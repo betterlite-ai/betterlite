@@ -648,16 +648,16 @@ impl ShutdownSteps for RecordingShutdown {
 
     fn stop_config_sync<'run>(
         &'run self,
-        deployment_sync: Option<&'run Arc<DeploymentSync>>,
+        sync: Option<&'run Arc<DeploymentSync>>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
-        self.subscriber_step(ShutdownStep::StopConfigSync, deployment_sync)
+        self.subscriber_step(ShutdownStep::StopConfigSync, sync)
     }
 
     fn stop_auth_invalidation<'run>(
         &'run self,
-        deployment_sync: Option<&'run Arc<DeploymentSync>>,
+        sync: Option<&'run Arc<DeploymentSync>>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
-        self.subscriber_step(ShutdownStep::StopAuthInvalidation, deployment_sync)
+        self.subscriber_step(ShutdownStep::StopAuthInvalidation, sync)
     }
 
     fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {
