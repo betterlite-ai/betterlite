@@ -37,14 +37,14 @@ async fn status_of(application: Router, uri: &str, authorization: Option<&str>) 
 }
 
 #[rstest]
-#[case::cache_activity(CACHE_ACTIVITY_PATH)]
-#[case::gateway_activity("/gateway/daily/activity")]
+#[case::cache_activity(CACHE_ACTIVITY_PATH, true)]
+#[case::gateway_activity("/gateway/daily/activity", false)]
+#[case::distinct("/tag/distinct", false)]
 #[tokio::test]
-async fn spend_mount_answers_its_route_gets(#[case] uri: &str) {
+async fn spend_mount_keeps_only_the_daily_activity_routes(#[case] uri: &str, #[case] routed: bool) {
     let mounted = mount(Router::new(), &state_for(&empty_config()));
     let status = status_of(mounted, uri, None).await;
-    assert_ne!(status, StatusCode::NOT_FOUND);
-    assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(status != StatusCode::NOT_FOUND, routed);
 }
 
 #[rstest]
@@ -54,8 +54,9 @@ async fn spend_mount_answers_its_route_gets(#[case] uri: &str) {
 #[case::monthly_active_users("/tag/mau")]
 #[case::summary("/tag/summary?start_date=2024-01-01&end_date=2024-01-02")]
 #[case::per_user("/tag/user-agent/per-user-analytics")]
+#[case::gateway_activity("/gateway/daily/activity")]
 #[tokio::test]
-async fn spend_mount_public_guards_every_analytics_get(#[case] uri: &str) {
+async fn spend_mount_public_guards_every_route_get(#[case] uri: &str) {
     let mounted = mount_public(Router::new(), &state_for(&master_key_config()));
     let refused = status_of(mounted.clone(), uri, None).await;
     assert_eq!(refused, StatusCode::UNAUTHORIZED);

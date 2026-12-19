@@ -34,22 +34,6 @@ use crate::state::ServerState;
 use crate::state::end_user_identity::{production_cache, user_lookup};
 
 pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
-    let gateway = GatewayActivityState {
-        store: state
-            .shared
-            .db
-            .as_deref()
-            .map(|store| -> Arc<dyn GatewayActivityStore> {
-                Arc::new(PostgresActivityStore {
-                    store: PostgresStore::clone(store),
-                })
-            }),
-        clock: Arc::clone(&state.shared.gateway_requests.clock),
-    };
-    daily_activity(router, state).merge(gateway_request_activity::router(gateway))
-}
-
-fn daily_activity(router: Router, state: &Arc<ServerState>) -> Router {
     let store = cli_writer_store(state);
     let cache = store.as_ref().map(|writer| -> Arc<dyn CacheActivityStore> {
         Arc::new(DatabaseCacheActivityStore {
@@ -75,27 +59,38 @@ fn daily_activity(router: Router, state: &Arc<ServerState>) -> Router {
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
-    let analytics = UserAgentAnalyticsState {
-        store: state
-            .shared
-            .db
-            .as_deref()
-            .map(|store| -> Arc<dyn UserAgentAnalyticsStore> {
-                Arc::new(PostgresAnalyticsStore {
-                    store: PostgresStore::clone(store),
-                })
-            }),
-        clock: Arc::clone(&state.shared.gateway_requests.clock),
-    };
-    // LiteLLM's route tables omit the six analytics paths, so they take the shared key check outside the route-match gate
+    // LiteLLM's route tables omit the six analytics paths, so both families take the shared key check outside the route-match gate
     let auth = AuthSettings {
         master_key: state.config.general_settings.master_key.clone(),
         routes: state.config.sections.auth_route_patterns.clone(),
     };
-    let guarded = user_agent_analytics::routes(analytics)
+    let guarded = analytics_and_gateway(state)
         .route_layer(from_fn_with_state(auth, auth_route_patterns::stage))
         .layer(Extension(Arc::clone(state)));
     router.merge(with_request_timeout(guarded))
+}
+
+// LiteLLM includes user_agent_analytics_router, then gateway_request_router
+fn analytics_and_gateway(state: &ServerState) -> Router {
+    let database = state.shared.db.as_deref();
+    let clock = &state.shared.gateway_requests.clock;
+    let analytics = UserAgentAnalyticsState {
+        store: database.map(|store| -> Arc<dyn UserAgentAnalyticsStore> {
+            Arc::new(PostgresAnalyticsStore {
+                store: PostgresStore::clone(store),
+            })
+        }),
+        clock: Arc::clone(clock),
+    };
+    let gateway = GatewayActivityState {
+        store: database.map(|store| -> Arc<dyn GatewayActivityStore> {
+            Arc::new(PostgresActivityStore {
+                store: PostgresStore::clone(store),
+            })
+        }),
+        clock: Arc::clone(clock),
+    };
+    user_agent_analytics::routes(analytics).merge(gateway_request_activity::router(gateway))
 }
 
 #[cfg_attr(test, mutants::skip)]
