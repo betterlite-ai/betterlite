@@ -63,12 +63,6 @@ fn uninstalled_search_and_vector_formulas_are_typed_unavailable_adapters() {
         number_of_queries: 1,
         hidden_params: None,
     };
-    let rerank = RerankPriceRequest {
-        provider: "cohere",
-        model: "rerank-v3",
-        billed_units: None,
-        model_info: None,
-    };
     let response =
         serde_json::from_str(r#"{"object": "o", "search_query": "q", "data": []}"#).unwrap();
     let vector = VectorStorePriceRequest {
@@ -81,6 +75,21 @@ fn uninstalled_search_and_vector_formulas_are_typed_unavailable_adapters() {
         unavailable(pricing.search_cost(&search).unwrap_err()),
         "tavily"
     );
+    assert_eq!(
+        unavailable(pricing.vector_store_cost(&vector).unwrap_err()),
+        "openai"
+    );
+}
+
+#[test]
+fn installed_rerank_pricing_is_free_without_units_and_bills_query_units() {
+    let pricing = ProviderPricing;
+    let rerank = RerankPriceRequest {
+        provider: "cohere",
+        model: "rerank-v3",
+        billed_units: None,
+        model_info: None,
+    };
     let rerank_cost = pricing.rerank_cost(&rerank).unwrap();
     assert_eq!(rerank_cost.prompt_cost, rust_decimal::Decimal::ZERO);
     assert_eq!(rerank_cost.completion_cost, rust_decimal::Decimal::ZERO);
@@ -100,10 +109,6 @@ fn uninstalled_search_and_vector_formulas_are_typed_unavailable_adapters() {
             .expect("installed rerank pricing is available")
             .prompt_cost,
         rust_decimal::Decimal::new(4, 3)
-    );
-    assert_eq!(
-        unavailable(pricing.vector_store_cost(&vector).unwrap_err()),
-        "openai"
     );
 }
 
