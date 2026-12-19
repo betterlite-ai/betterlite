@@ -4,9 +4,7 @@ use std::time::Duration;
 
 use betterlite_models::model_registration::JsonObject;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
-use betterlite_router::routing_plugins::{
-    ClassifierPlugin as _, RoutingContext, RoutingPlugin as _, Verdict, parse_plugin_context,
-};
+use betterlite_router::routing_plugins::{RoutingContext, Verdict, parse_plugin_context};
 use betterlite_server_inference::routing_plugins::PluginResolveError;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rstest::rstest;
