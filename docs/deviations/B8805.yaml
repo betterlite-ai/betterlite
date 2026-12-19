@@ -1,0 +1,18 @@
+task: B8805
+deviations:
+  - what: A request whose metadata, litellm_metadata or metadata.model_info is not an object keeps its data with no model-level guardrails merged and an error log line, where LiteLLM's _check_and_merge_model_level_guardrails raises AttributeError and the route answers 500.
+    why: The GuardrailMerge port returns the data and has no failure to carry, so the merge cannot refuse the request; the request preparer is expected to hand the step object-shaped metadata.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L8041
+  - what: A RejectedRequestError or ModifyResponseException raised by a pre-call hook reaches the shared step as a 500 proxy exception carrying its message, where LiteLLM's route handlers answer the rejection or the modified response.
+    why: PreCallFailure has only the Proxy, RateLimited and Http variants, so the hook port has no way to hand the step either answer.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2211
+  - what: The pre-call hook runs without the request's logging object, so a prompt_id in the request does not apply its prompt template in this hook call.
+    why: PreCallHooks hands the adapter the data and no LoggingState, while LiteLLM reads litellm_logging_obj out of the data dict.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2400
+  - what: Until a PreCallHook is installed into ProxyLogging, the hook port hands the data back unchanged, so no callback, guardrail or limiter runs in this step.
+    why: The proxy's startup builds no HookParts yet, and the port answers the request as LiteLLM's pre_call_hook does over an empty callback list.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L2368
+  - what: The production retrieval port reads an empty policy registry, so a background response retrieval gets no post_call pipelines attached yet.
+    why: Shared holds no live PolicyRegistry or AttachmentRegistry handles; the port takes them as Mutex handles so the wiring only has to pass the live ones in.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/response_retrieval.py#L111
+kept_bugs: []
