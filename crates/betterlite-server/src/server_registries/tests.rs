@@ -6,8 +6,8 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_vertex::credential_sources::sdk::{CredentialClock, SystemClock};
 use betterlite_vertex::token_cache::error::CredentialCacheError;
 use betterlite_vertex::token_cache::executor::{CredentialExecutor, LoadedCredential};
@@ -16,9 +16,11 @@ use betterlite_vertex::token_cache::record::{
     CacheRecord, CredentialSnapshot as VertexCredentialSnapshot,
 };
 use secrecy::SecretString;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::PassThroughState;
-use crate::pass_through_credentials::ProviderResolver;
+use crate::pass_through_credentials::vertex::vertex_config_from;
+use crate::pass_through_credentials::{PassThroughSecrets, ProviderResolver};
 use crate::passthrough::route_registration::{PassthroughParams, RouteSpec, add_exact_path_route};
 
 struct NoCredentials;
@@ -63,8 +65,10 @@ fn no_provider(_model: &str, _provider: Option<&str>) -> Option<String> {
 }
 
 fn empty_state() -> PassThroughState {
-    let environment: BTreeMap<String, String> = BTreeMap::new();
-    let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(environment);
+    let secrets = PassThroughSecrets {
+        environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+        lookup: Arc::new(SecretLookup::environment_only()),
+    };
     let clock: Arc<dyn CredentialClock> = Arc::new(SystemClock);
     let executor: Arc<dyn CredentialExecutor> = Arc::new(NoCredentials);
     let resolver: ProviderResolver = Arc::new(no_provider);
@@ -73,7 +77,7 @@ fn empty_state() -> PassThroughState {
         executor,
         resolver,
         CredentialSnapshot::default(),
-        lookup,
+        secrets,
     )
 }
 
@@ -139,11 +143,12 @@ fn pass_vertex_default_config_written_through_one_clone_is_seen_through_another(
     let state = empty_state();
     let writer = Arc::clone(&state.credentials);
     let reader = Arc::clone(&state.credentials);
+    let record = vertex_config_from(None, &BTreeMap::new(), &SecretLookup::environment_only())
+        .expect("the default vertex record builds");
     writer
         .write()
         .unwrap_or_else(PoisonError::into_inner)
-        .set_default_vertex_config(None)
-        .unwrap();
+        .set_default_vertex_config(record);
     let router = reader.read().unwrap_or_else(PoisonError::into_inner);
     assert!(router.get_vertex_credentials(None, None).is_some());
     drop(router);
