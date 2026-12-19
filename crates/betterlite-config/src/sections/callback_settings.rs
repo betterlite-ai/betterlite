@@ -194,6 +194,22 @@ fn unavailable_paths(lists: &RawLiteLlm, entries: &BTreeMap<String, CallbackEntr
     paths
 }
 
+// LiteLLM resolves every os.environ reference in the config before it reads callback_type
+fn declares_generic_api<L>(
+    name: &str,
+    values: &IndexMap<String, RawValue>,
+    lookup: &L,
+) -> Result<bool, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let Some(RawValue::Text(kind)) = values.get("callback_type") else {
+        return Ok(false);
+    };
+    let path = format!("callback_settings.{name}.callback_type");
+    Ok(resolve_string(kind.clone(), &path, lookup)? == CALLBACK_TYPE)
+}
+
 fn callback_entry<L>(
     name: &str,
     values: IndexMap<String, RawValue>,
@@ -203,8 +219,7 @@ fn callback_entry<L>(
 where
     L: EnvironmentLookup,
 {
-    let generic =
-        matches!(values.get("callback_type"), Some(RawValue::Text(kind)) if kind == CALLBACK_TYPE);
+    let generic = declares_generic_api(name, &values, lookup)?;
     let mut nested = Nested::default();
     let mut converted = IndexMap::new();
     for (key, value) in values {

@@ -559,3 +559,28 @@ fn entry_without_generic_api_type_has_no_generic_values() {
     assert!(settings.callback_settings.contains_key("langfuse"));
     assert!(settings.generic_api_entries().is_empty());
 }
+
+const ENV_TYPED_WEBHOOK: &str = "callback_settings:\n  my_webhook:\n    callback_type: os.environ/GENERIC_CB_TYPE\n    endpoint: https://hook\n    headers:\n      Authorization: Bearer sk-hook\nlitellm_settings:\n  callbacks: [my_webhook]\n";
+
+#[test]
+fn callback_type_from_the_environment_makes_a_generic_api_entry() {
+    let settings = load(ENV_TYPED_WEBHOOK, &[("GENERIC_CB_TYPE", "generic_api")]).unwrap();
+    assert_eq!(settings.callbacks, ["my_webhook"]);
+    assert!(settings.generic_api_entries().contains_key("my_webhook"));
+}
+
+#[test]
+fn callback_type_from_the_environment_naming_another_type_stays_plain() {
+    let error = load(ENV_TYPED_WEBHOOK, &[("GENERIC_CB_TYPE", "custom")]).unwrap_err();
+    assert!(matches!(error, ConfigError::Unsupported { paths }
+        if paths == ["litellm_settings.callbacks", "callback_settings.my_webhook.headers"]));
+}
+
+#[test]
+fn callback_type_from_a_missing_variable_names_its_path() {
+    let error = load(ENV_TYPED_WEBHOOK, &[]).unwrap_err();
+    assert!(
+        matches!(error, ConfigError::MissingEnvironment { variable, path }
+        if variable == "GENERIC_CB_TYPE" && path == "callback_settings.my_webhook.callback_type")
+    );
+}

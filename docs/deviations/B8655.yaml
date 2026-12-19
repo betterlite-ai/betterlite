@@ -12,4 +12,7 @@ deviations:
   - what: A generic_api logger that cannot be built (no endpoint after the GENERIC_LOGGER_ENDPOINT fallback, or a log_format other than json_array, ndjson or single) is logged at error level with its text and the name resolves to nothing.
     why: LiteLLM's _add_custom_callback_generic_api_str lets the ValueError out of the callback add, so the proxy fails to start; the task asks for the logged skip.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L216-L242
+  - what: The prometheus arm builds its hooks with emit_stream_label false, so litellm_proxy_total_requests_metric never carries the stream label, and a config that sets litellm_settings.prometheus_emit_stream_label fails to load as an unsupported key.
+    why: No config section reads prometheus_emit_stream_label. B8561 says to take it from the section B3875 or B3874 already owns and add no key, and that section (crates/betterlite-config/src/sections/prometheus_exporter.rs, B3875) has no such field and sits outside B8655's scope. The flag gets wired here once that section reads it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/prometheus.py#L1414
 kept_bugs: []

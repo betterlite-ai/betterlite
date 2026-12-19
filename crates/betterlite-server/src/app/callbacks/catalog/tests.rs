@@ -476,6 +476,42 @@ async fn prometheus_resolves_to_one_shared_hooks_value() {
     assert!(Arc::ptr_eq(&first, &again));
 }
 
+#[rstest]
+#[case::flag_on(
+    "litellm_settings:\n  prometheus_emit_input_sequence_length_label: true\n",
+    true
+)]
+#[case::flag_off(
+    "litellm_settings:\n  prometheus_emit_input_sequence_length_label: false\n",
+    false
+)]
+#[case::default("", false)]
+#[tokio::test]
+async fn prometheus_input_sequence_length_label_follows_the_config(
+    #[case] source: &str,
+    #[case] expected: bool,
+) {
+    let fixture = fixture(source, &[]);
+    assert!(
+        fixture
+            .catalog
+            .resolve("prometheus", &BTreeMap::new())
+            .is_some()
+    );
+    let latency = fixture
+        .catalog
+        .ports
+        .prometheus
+        .registry
+        .get("litellm_request_total_latency_metric")
+        .expect("the latency histogram is registered");
+    let labels = &latency.description.label_names;
+    assert_eq!(
+        labels.iter().any(|label| label == "input_sequence_length"),
+        expected
+    );
+}
+
 #[tokio::test]
 async fn prometheus_router_ports_read_the_router_installed_after_startup() {
     let (config, values) = lifespan("");
