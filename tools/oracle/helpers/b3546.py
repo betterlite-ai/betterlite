@@ -3,7 +3,9 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Literal, Protocol, TypeAlias, TypedDict
 
+import httpx
 import litellm
+from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 from litellm.proxy.guardrails import auto_router_compression as compression
 from litellm.proxy.guardrails.guardrail_hooks.headroom.headroom import HeadroomGuardrail
 from litellm.router import Router
@@ -32,11 +34,17 @@ class Arm(TypedDict):
     requested: list[str]
 
 
+class Message(TypedDict):
+    role: str
+    content: str
+
+
 class Route(TypedDict):
     function: Literal["route"]
     params: dict[str, str]
     active: str
-    content: str
+    messages: list[Message]
+    compressed: list[Message]
 
 
 class Decision(TypedDict):
@@ -51,13 +59,13 @@ class Armed(TypedDict):
     armed: bool
 
 
-class Message(TypedDict):
-    role: str
-    content: str
+class Routed(TypedDict):
+    paths: list[str]
+    messages: list[Message] | None
 
 
 Input: TypeAlias = Normalize | Resolve | Arm | Route
-Output: TypeAlias = list[Decision | None] | Decision | Armed | list[Message] | None
+Output: TypeAlias = list[Decision | None] | Decision | Armed | Routed | None
 
 
 class MarkerRouter(Router):
@@ -74,7 +82,7 @@ class Callbacks(Protocol):
 
 
 @contextmanager
-def registered(manager: Callbacks, names: list[str]) -> Generator[None]:
+def registered(manager: Callbacks, names: list[str]) -> Generator[list[HeadroomGuardrail]]:
     guards = [
         HeadroomGuardrail(api_base="https://example.invalid", guardrail_name=name)
         for name in names
@@ -82,7 +90,7 @@ def registered(manager: Callbacks, names: list[str]) -> Generator[None]:
     try:
         for guard in guards:
             manager.add_litellm_callback(guard)
-        yield
+        yield guards
     finally:
         for guard in guards:
             manager.remove_callback_from_all_lists(guard)
@@ -106,19 +114,29 @@ async def arm(call: Arm) -> Armed:
         }
 
 
-async def route(call: Route) -> list[Message] | None:
+async def route(call: Route) -> Routed:
+    paths: list[str] = []
+
+    def compress(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        return httpx.Response(200, json={"messages": call["compressed"]})
+
     policy = compression.policy_from_litellm_params(call["params"])
-    with registered(litellm.logging_callback_manager, [call["active"]]):
+    with registered(litellm.logging_callback_manager, [call["active"]]) as guards:
+        guards[0].async_handler = AsyncHTTPHandler(transport=httpx.MockTransport(compress))
         messages = await compression.messages_for_routing(
-            policy, [{"role": "user", "content": call["content"]}], {}
+            policy,
+            [{"role": row["role"], "content": row["content"]} for row in call["messages"]],
+            {},
         )
     if messages is None:
-        return None
+        return {"paths": paths, "messages": None}
     text = TypeAdapter(str)
-    return [
+    result: list[Message] = [
         {"role": text.validate_python(row["role"]), "content": text.validate_python(row["content"])}
         for row in messages
     ]
+    return {"paths": paths, "messages": result}
 
 
 def run(input_value: Input) -> Output:

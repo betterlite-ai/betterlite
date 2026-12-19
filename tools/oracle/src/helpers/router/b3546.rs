@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailMessage;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::settings::GuardrailSettings;
@@ -19,6 +18,9 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use betterlite_oracle_runner::case::UpstreamAnswer;
+use betterlite_oracle_runner::mock::MockProvider;
+use betterlite_oracle_runner::routing_mock_scripts::MockScript;
 use betterlite_router::auto_router_compression::routing::{
     Initialized, ReadThrough, messages_for_routing,
 };
@@ -61,7 +63,8 @@ pub(crate) enum Input {
     Route {
         params: JsonObject,
         active: String,
-        content: String,
+        messages: Vec<GuardrailMessage>,
+        compressed: Vec<GuardrailMessage>,
     },
 }
 
@@ -99,11 +102,9 @@ impl Helper for Op {
             Input::Route {
                 params,
                 active,
-                content,
-            } => Builder::new_current_thread()
-                .enable_all()
-                .build()?
-                .block_on(route(params, active, content)),
+                messages,
+                compressed,
+            } => route(params, active, messages, compressed),
         }
     }
 }
@@ -176,9 +177,9 @@ impl ReadThrough for Registry {
     }
 }
 
-async fn route(params: &JsonObject, active: &str, content: &str) -> HelperResult {
+fn registry(active: &str, api_base: String) -> Result<Registry, Box<HelperError>> {
     let settings = HeadroomSettings {
-        api_base: "https://example.invalid".to_owned(),
+        api_base,
         api_key: None,
         model: None,
         unreachable_fallback: UnreachableFallback::FailClosed,
@@ -197,21 +198,39 @@ async fn route(params: &JsonObject, active: &str, content: &str) -> HelperResult
         },
     )
     .or_config_error()?;
-    let lookup = Registry {
+    Ok(Registry {
         callback: Arc::new(callback(active)?),
         guard: Arc::new(guard),
-    };
-    let policy = policy_from_litellm_params(params);
-    // Headroom protects the last user turn, so this fixture never sends a compression request.
-    let live = [GuardrailMessage {
-        role: "user".to_owned(),
-        extra: BTreeMap::from([(
-            "content".to_owned(),
-            GuardrailValue::Text(content.to_owned()),
-        )]),
+    })
+}
+
+fn route(
+    params: &JsonObject,
+    active: &str,
+    messages: &[GuardrailMessage],
+    compressed: &[GuardrailMessage],
+) -> HelperResult {
+    let answers = [UpstreamAnswer {
+        status: 200,
+        headers: BTreeMap::new(),
+        body: Some(json!({"messages": compressed})),
+        events: None,
     }];
-    let routed = messages_for_routing(&lookup, policy.as_ref(), Some(&live), None)
-        .await
-        .or_value_error()?;
-    Ok(json!(routed))
+    let script = MockScript::try_from(answers.as_slice()).or_value_error()?;
+    let mock = MockProvider::start(script).or_config_error()?;
+    let lookup = registry(active, mock.base_url.clone())?;
+    let policy = policy_from_litellm_params(params);
+    let routed = Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(messages_for_routing(
+            &lookup,
+            policy.as_ref(),
+            Some(messages),
+            None,
+        ));
+    let calls = mock.finish().or_config_error()?;
+    let paths: Vec<_> = calls.iter().map(|call| &call.request.path).collect();
+    let result = routed.or_value_error()?;
+    Ok(json!({"paths": paths, "messages": result}))
 }
