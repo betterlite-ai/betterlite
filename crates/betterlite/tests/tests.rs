@@ -232,9 +232,9 @@ async fn dropping_server_guard_kills_server() {
     assert!(exited_within(pid, Duration::from_secs(60)).await);
 }
 #[rstest]
-#[case::cli_config(&["--config", "{config}", "--host", "127.0.0.1", "--port", "0"], false)]
+#[case::cli_config(&["--config", "CONFIG_PATH", "--host", "127.0.0.1", "--port", "0"], false)]
 #[case::config_file_path(&["--host", "127.0.0.1", "--port", "0"], true)]
-#[case::collector(&["--config", "{config}", "collector", "--address", "{address}"], false)]
+#[case::collector(&["--config", "CONFIG_PATH", "collector", "--address", "COLLECTOR_ADDRESS"], false)]
 #[tokio::test]
 async fn malformed_config_does_not_log_master_key(
     #[case] arguments: &[&str],
@@ -250,8 +250,8 @@ async fn malformed_config_does_not_log_master_key(
     let taken = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let address = format!("tcp://{}", taken.local_addr().unwrap());
     let filled = arguments.iter().map(|argument| match *argument {
-        "{config}" => config,
-        "{address}" => address.as_str(),
+        "CONFIG_PATH" => config,
+        "COLLECTOR_ADDRESS" => address.as_str(),
         other => other,
     });
     let mut command = Command::new("setpriv");
