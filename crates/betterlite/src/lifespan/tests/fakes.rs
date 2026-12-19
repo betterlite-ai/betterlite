@@ -546,6 +546,18 @@ impl RecordingShutdown {
             recorded_step(failed, "shutdown step")
         })
     }
+
+    // the subscriber stops log a marker only when start handed them no sync
+    fn subscriber_step(
+        &self,
+        step: ShutdownStep,
+        deployment_sync: Option<&Arc<DeploymentSync>>,
+    ) -> BoxFuture<'_, Result<(), StepError>> {
+        if deployment_sync.is_none() {
+            self.log.push(WITHOUT_DEPLOYMENT_SYNC);
+        }
+        self.trace_step(step, async {})
+    }
 }
 
 impl ShutdownSteps for RecordingShutdown {
@@ -638,20 +650,14 @@ impl ShutdownSteps for RecordingShutdown {
         &'run self,
         deployment_sync: Option<&'run Arc<DeploymentSync>>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
-        if deployment_sync.is_none() {
-            self.log.push(WITHOUT_DEPLOYMENT_SYNC);
-        }
-        self.trace_step(ShutdownStep::StopConfigSync, async {})
+        self.subscriber_step(ShutdownStep::StopConfigSync, deployment_sync)
     }
 
     fn stop_auth_invalidation<'run>(
         &'run self,
         deployment_sync: Option<&'run Arc<DeploymentSync>>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
-        if deployment_sync.is_none() {
-            self.log.push(WITHOUT_DEPLOYMENT_SYNC);
-        }
-        self.trace_step(ShutdownStep::StopAuthInvalidation, async {})
+        self.subscriber_step(ShutdownStep::StopAuthInvalidation, deployment_sync)
     }
 
     fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {

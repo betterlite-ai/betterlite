@@ -2,7 +2,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterlite_db::spend_partitions::calendar::{PartitionInterval, UtcPartitionClock};
 use betterlite_db::spend_partitions::manager::SpendPartitionManager;
-use betterlite_db::spend_retention::runner::partitions::PartitionMaintenance;
 use chrono::{DateTime, Utc};
 use tokio_postgres::Client;
 
@@ -22,43 +21,8 @@ struct Answers {
     budget_reads: usize,
 }
 
-fn manager() -> SpendPartitionManager<UtcPartitionClock> {
-    SpendPartitionManager {
-        interval: PartitionInterval::Day,
-        precreate_ahead: LOOK_AHEAD,
-        clock: UtcPartitionClock,
-    }
-}
-
 fn cutoff() -> DateTime<Utc> {
     DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap()
-}
-
-async fn manager_answers(
-    target: &SpendPartitionManager<UtcPartitionClock>,
-    client: &mut Client,
-) -> Answers {
-    let reads = AtomicUsize::new(0);
-    let mut budget = || {
-        reads.fetch_add(1, Ordering::SeqCst);
-        Some(BUDGET_MS)
-    };
-    let partitioned = PartitionMaintenance::is_partitioned(target, client, &mut budget).await;
-    let before_ensure = reads.load(Ordering::SeqCst);
-    PartitionMaintenance::ensure_upcoming(target, client, &mut budget).await;
-    let ensured = reads
-        .load(Ordering::SeqCst)
-        .checked_sub(before_ensure)
-        .unwrap();
-    let dropped = PartitionMaintenance::drop_expired(target, client, cutoff(), &mut budget)
-        .await
-        .unwrap();
-    Answers {
-        partitioned,
-        ensured,
-        dropped,
-        budget_reads: reads.load(Ordering::SeqCst),
-    }
 }
 
 async fn port_answers(port: &SpendPartitions, client: &mut Client) -> Answers {
@@ -92,17 +56,16 @@ async fn production_partitions_forward_to_the_manager() {
     let case = Case::new().await;
     let store = case.handle().store;
     let mut client = store.session().await.unwrap();
-    let expected = manager_answers(&manager(), &mut client).await;
-    let port = SpendPartitions { manager: manager() };
-    let answered = port_answers(&port, &mut client).await;
-    assert!(!expected.partitioned);
-    assert_eq!(answered.partitioned, expected.partitioned);
-    assert_eq!(expected.ensured, PLANNED);
-    assert_eq!(answered.ensured, expected.ensured);
-    assert!(expected.dropped.is_empty());
-    assert_eq!(answered.dropped, expected.dropped);
-    assert_eq!(expected.budget_reads, PLANNED.checked_add(2).unwrap());
-    assert_eq!(answered.budget_reads, expected.budget_reads);
+    let manager = SpendPartitionManager {
+        interval: PartitionInterval::Day,
+        precreate_ahead: LOOK_AHEAD,
+        clock: UtcPartitionClock,
+    };
+    let answered = port_answers(&SpendPartitions { manager }, &mut client).await;
+    assert!(!answered.partitioned);
+    assert_eq!(answered.ensured, PLANNED);
+    assert!(answered.dropped.is_empty());
+    assert_eq!(answered.budget_reads, PLANNED.checked_add(2).unwrap());
     drop(client);
     drop(store);
     case.close().await;
