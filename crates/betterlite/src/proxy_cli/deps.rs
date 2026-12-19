@@ -1,9 +1,10 @@
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use betterlite_config::loader::startup::{load_config, process_environment};
+use betterlite_config::loader::startup::process_environment;
 use betterlite_http::health_probe::HealthTransport;
 use betterlite_server::server::filter::ComponentRoutes;
 use betterlite_server_ops::collector::server::SpendEventHandler;
@@ -94,6 +95,8 @@ impl Write for OutputBuffer {
 pub struct CliIo {
     pub output: SharedWriter,
     pub stderr: SharedWriter,
+    // Component binaries preserve exit 1 for a reported config error and use 2 for startup failures.
+    pub(super) config_failed: AtomicBool,
 }
 
 impl CliIo {
@@ -102,6 +105,7 @@ impl CliIo {
         Self {
             output: SharedWriter::new(output),
             stderr: SharedWriter::new(stderr),
+            config_failed: AtomicBool::new(false),
         }
     }
 
@@ -181,10 +185,6 @@ pub fn production_parts(serve: Arc<dyn ProxyServe>) -> CliParts {
 pub fn run_component(config: &Path, host: &str, port: u16, routes: ComponentRoutes) -> ExitCode {
     let parts = production_parts(Arc::new(ComponentServe { routes }));
     let mut environment = process_environment();
-    // LiteLLM's proxy exits 1 on a config it cannot load; the loader logs the JSON line naming the category
-    if load_config(config, environment.clone()).is_none() {
-        return ExitCode::FAILURE;
-    }
     let Some(path) = config.to_str() else {
         tracing::error!("the config path is not valid UTF-8");
         return ExitCode::FAILURE;
@@ -199,6 +199,7 @@ pub fn run_component(config: &Path, host: &str, port: u16, routes: ComponentRout
     // a startup failure exits 2, as the component binaries did before they ran the lifespan
     match served {
         Ok(code) if code == ExitCode::SUCCESS => code,
+        Ok(_failed) if cli_io.config_failed.load(Ordering::Relaxed) => ExitCode::FAILURE,
         Ok(_failed) => ExitCode::from(2),
         Err(error) => {
             tracing::error!(%error, "the component runtime could not be built");
