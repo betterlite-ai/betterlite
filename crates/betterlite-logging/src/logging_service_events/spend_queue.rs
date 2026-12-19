@@ -13,31 +13,38 @@ use crate::logging_service_events::types::{ServiceEventMetadata, ServiceType};
 
 impl SpendQueueEventSink for ServicePipeline {
     fn emit(&self, event: SpendQueueEvent) {
-        let service = match event.service {
-            SpendQueueService::InMemorySpendUpdateQueue => ServiceType::InMemorySpendUpdateQueue,
-            SpendQueueService::InMemoryDailySpendUpdateQueue => {
-                ServiceType::InMemoryDailySpendUpdateQueue
-            }
-        };
         let size = u32::try_from(event.queue_size).unwrap_or(u32::MAX);
-        record_queue_size(self, service, f64::from(size));
+        record_queue_size(self, memory_service(event.service), f64::from(size));
     }
 }
 
 impl RedisBufferEventSink for ServicePipeline {
     fn emit(&self, event: RedisBufferEvent) {
-        let service = match event.queue {
-            SpendBufferQueue::Entity => ServiceType::RedisSpendUpdateQueue,
-            SpendBufferQueue::DailyUser => ServiceType::RedisDailySpendUpdateQueue,
-            SpendBufferQueue::DailyTeam => ServiceType::RedisDailyTeamSpendUpdateQueue,
-            SpendBufferQueue::DailyOrg => ServiceType::RedisDailyOrgSpendUpdateQueue,
-            SpendBufferQueue::DailyEndUser => ServiceType::RedisDailyEndUserQueue,
-            SpendBufferQueue::DailyAgent => ServiceType::RedisDailyAgentQueue,
-            SpendBufferQueue::Window => ServiceType::RedisWindowSpendUpdateQueue,
-            SpendBufferQueue::DailyTag => ServiceType::RedisDailyTagSpendUpdateQueue,
-        };
         let size = i32::try_from(event.queue_size).unwrap_or(i32::MAX);
-        record_queue_size(self, service, f64::from(size));
+        record_queue_size(self, buffer_service(event.queue), f64::from(size));
+    }
+}
+
+const fn memory_service(queue: SpendQueueService) -> ServiceType {
+    match queue {
+        SpendQueueService::InMemorySpendUpdateQueue => ServiceType::InMemorySpendUpdateQueue,
+        SpendQueueService::InMemoryDailySpendUpdateQueue => {
+            ServiceType::InMemoryDailySpendUpdateQueue
+        }
+    }
+}
+
+// redis_update_buffer's list to service map: each Redis list reports under its own service type.
+const fn buffer_service(queue: SpendBufferQueue) -> ServiceType {
+    match queue {
+        SpendBufferQueue::Entity => ServiceType::RedisSpendUpdateQueue,
+        SpendBufferQueue::DailyUser => ServiceType::RedisDailySpendUpdateQueue,
+        SpendBufferQueue::DailyTeam => ServiceType::RedisDailyTeamSpendUpdateQueue,
+        SpendBufferQueue::DailyOrg => ServiceType::RedisDailyOrgSpendUpdateQueue,
+        SpendBufferQueue::DailyEndUser => ServiceType::RedisDailyEndUserQueue,
+        SpendBufferQueue::DailyAgent => ServiceType::RedisDailyAgentQueue,
+        SpendBufferQueue::Window => ServiceType::RedisWindowSpendUpdateQueue,
+        SpendBufferQueue::DailyTag => ServiceType::RedisDailyTagSpendUpdateQueue,
     }
 }
 
