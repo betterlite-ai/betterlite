@@ -4765,6 +4765,7 @@ dependencies = [
  "betterlite-openai",
  "betterlite-redis",
  "betterlite-router",
+ "betterlite-secret-managers",
  "futures-util",
  "indexmap 2.14.2",
  "jiff",

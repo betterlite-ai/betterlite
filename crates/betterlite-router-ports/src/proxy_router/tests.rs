@@ -8,10 +8,13 @@ use std::error::Error as StdError;
 use std::io;
 use std::str::from_utf8;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
+use betterlite_config::sections::deployment_construction::{
+    LITELLM_ENVIRONMENT_ENV_VAR, RouterConstruction,
+};
 use betterlite_config::types::{Config, RouterSettings};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -31,8 +34,17 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router::routing_groups::error::RoutingGroupError;
 use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolParams};
+use betterlite_secret_managers::custom_interface::{
+    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
+};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
+use secrecy::SecretString;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
 use uuid::Uuid;
@@ -131,8 +143,50 @@ pub(crate) fn load_config() -> Config {
 }
 
 pub(crate) fn router_from_config(config: &Config, cache_enabled: bool) -> ProxyRouter {
-    let parts = RouterParts::from_config(config, cache_enabled);
+    let parts = RouterParts::from_config(config, cache_enabled, &SecretLookup::environment_only());
     ProxyRouter::build(parts).expect("the fixture router builds")
+}
+
+struct FlagManager(&'static str);
+
+impl CustomSecretManager for FlagManager {
+    fn secret_manager_name(&self) -> &'static str {
+        "test"
+    }
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        optional_params: Option<&'borrowed CustomParams>,
+    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
+        let result = self.sync_read_secret(secret_name, optional_params);
+        Box::pin(async move { result })
+    }
+
+    fn sync_read_secret(
+        &self,
+        secret_name: &str,
+        _optional_params: Option<&CustomParams>,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        if secret_name == PTU_COST_ATTRIBUTION_ENV_VAR {
+            Ok(Some(SecretString::from(self.0)))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+fn lookup_answering_flag(answer: &'static str) -> SecretLookup {
+    let handle: Arc<dyn CustomSecretManager> = Arc::new(FlagManager(answer));
+    let mut lookup = SecretLookup::environment_only();
+    lookup.manager = Arc::new(RwLock::new(Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Custom(handle),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::Custom),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+    }))));
+    lookup
 }
 
 // Team deployments as the database rows carry them: config.yaml cannot name team fields yet.
@@ -321,6 +375,49 @@ fn build_keeps_a_declared_model_info_id() {
 }
 
 #[test]
+fn from_config_reads_the_ptu_flag_through_the_lookup() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("{}")
+    .expect("the empty config loads");
+    let parts = RouterParts::from_config(&config, false, &lookup_answering_flag("true"));
+    assert!(parts.construction.ptu_cost_attribution);
+    let environment_only =
+        RouterParts::from_config(&config, false, &SecretLookup::environment_only());
+    assert!(!environment_only.construction.ptu_cost_attribution);
+}
+
+#[test]
+fn from_config_reads_the_environment_flag_and_prefers_the_manager() {
+    let lookup = BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "true".to_owned())]);
+    let config = ConfigLoader { lookup }
+        .load("{}")
+        .expect("the config loads");
+    let environment_only =
+        RouterParts::from_config(&config, false, &SecretLookup::environment_only());
+    assert!(environment_only.construction.ptu_cost_attribution);
+    let manager_false = RouterParts::from_config(&config, false, &lookup_answering_flag("false"));
+    assert!(!manager_false.construction.ptu_cost_attribution);
+}
+
+#[test]
+fn from_config_carries_the_configured_environment() {
+    let lookup = BTreeMap::from([(
+        LITELLM_ENVIRONMENT_ENV_VAR.to_owned(),
+        "production".to_owned(),
+    )]);
+    let config = ConfigLoader { lookup }
+        .load("{}")
+        .expect("the config loads");
+    let parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
+    assert_eq!(
+        parts.construction.environment.as_deref(),
+        Some("production")
+    );
+}
+
+#[test]
 fn build_keeps_every_numeric_litellm_param() {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
@@ -385,7 +482,7 @@ fn build_keeps_untyped_litellm_params() {
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
-        construction: ConstructionSettings::default(),
+        construction: RouterConstruction::default(),
         timezones: TimeZoneDatabase::from_env(),
     })
     .expect("the router builds");
@@ -415,7 +512,7 @@ fn build_describes_itself_with_the_settings_only() {
 #[test]
 fn parts_debug_never_prints_an_api_key() {
     let config = load_config();
-    let parts = RouterParts::from_config(&config, false);
+    let parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
     assert_eq!(
         parts.entries[0].litellm_params.get("api_key"),
         Some(&Json::Text("sk-test".to_owned()))
@@ -600,7 +697,11 @@ fn routing_group_refusal(config_text: &str) -> RoutingGroupError {
     }
     .load(config_text)
     .expect("the config loads");
-    match ProxyRouter::build(RouterParts::from_config(&config, false)) {
+    match ProxyRouter::build(RouterParts::from_config(
+        &config,
+        false,
+        &SecretLookup::environment_only(),
+    )) {
         Err(ProxyRouterError::RoutingGroups(error)) => error,
         Err(other) => panic!("the router failed for another reason: {other}"),
         Ok(_) => panic!("the router built despite the invalid routing groups"),
@@ -676,7 +777,7 @@ fn build_refuses_a_priority_group_named_after_a_deployment() {
 #[test]
 fn build_keeps_the_router_settings_and_the_shared_search_tool_list() {
     let config = load_config();
-    let mut parts = RouterParts::from_config(&config, true);
+    let mut parts = RouterParts::from_config(&config, true, &SecretLookup::environment_only());
     assert!(parts.cache_responses);
     assert_eq!(parts.entries.len(), 4);
     assert_eq!(parts.settings.num_retries, Some(2));

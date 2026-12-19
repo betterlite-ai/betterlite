@@ -2,11 +2,12 @@ use std::collections::BTreeMap;
 use std::fs::write;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::RouterSettings;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use serde_json::Number;
@@ -29,7 +30,7 @@ fn parts(
         routing_groups: None,
         search_tools: Vec::new(),
         cache_responses: false,
-        construction: ConstructionSettings {
+        construction: RouterConstruction {
             environment: environment.map(str::to_owned),
             ptu_cost_attribution: false,
         },
@@ -278,7 +279,7 @@ fn from_config_uses_the_host_zone_database() {
     }
     .load("{}")
     .expect("the config loads");
-    let mut parts = RouterParts::from_config(&config, false);
+    let mut parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
     parts.entries = vec![windowed_entry("UTC")];
     let router = ProxyRouter::build(parts).expect("the router builds");
     let snapshot = router.catalog_snapshot();

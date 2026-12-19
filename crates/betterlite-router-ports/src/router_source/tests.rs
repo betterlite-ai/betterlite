@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use betterlite_config::sections::deployment_construction::Settings as ConstructionSettings;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::RouterSettings;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
@@ -21,7 +21,7 @@ fn empty_router() -> Arc<ProxyRouter> {
             routing_groups: None,
             search_tools: Vec::new(),
             cache_responses: false,
-            construction: ConstructionSettings::default(),
+            construction: RouterConstruction::default(),
             timezones: TimeZoneDatabase::from_env(),
         })
         .expect("an empty router builds"),
