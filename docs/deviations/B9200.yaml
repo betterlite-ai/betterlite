@@ -1,0 +1,13 @@
+task: B9200
+deviations:
+  - what: >-
+      On streamed POST requests to /api/chat and /api/generate, betterlite sends
+      Content-Type: application/json. With DISABLE_AIOHTTP_TRANSPORT=True, LiteLLM
+      sends the serialized JSON without a Content-Type header.
+    why: >-
+      B10234 keeps these requests on the shared streaming transport, which follows
+      redirects and labels JSON bodies. The raw POST path buffers the response
+      and disables redirects. Both Ollama stream cases compare the header so the
+      difference remains visible.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L461-L464
+kept_bugs: []

@@ -23,7 +23,7 @@ upstream:
 compare:
   headers: [content-type, x-litellm-call-id]
   headers_present: [x-litellm-call-id]
-  upstream_headers: [authorization]
+  upstream_headers: [authorization, content-type]
   ignore:
     - {pointer: /0/id, why: &id Each proxy assigns stream IDs.}
     - {pointer: /0/created, why: &time Each proxy timestamps its chunks.}
