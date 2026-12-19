@@ -1,0 +1,11 @@
+# Valid dates pass the format check, then the missing LiteLLM_DailyTagSpend table fails the query with a 500.
+name: analytics-user-agent-summary-query-error
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: user-agent-analytics-missing-table}
+request: {method: GET, path: "/tag/summary?start_date=2024-07-01&end_date=2024-07-31", headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+database:
+  seed: {users: [{user_id: agent-user-a}], keys: [{token: sk-agent-a, user_id: agent-user-a, role: internal_user}]}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail, why: "Prisma and tokio-postgres word the missing-table error differently after the shared 'Failed to fetch tag summary analytics: ' prefix, which the B3101 handler tests pin"}]}
