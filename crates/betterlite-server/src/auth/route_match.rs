@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
+use crate::app::management::KEYED_PATHS;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::auto_router_read_api::READ_PATHS;
@@ -167,9 +168,9 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == DEBUG_REPORT_PATH
         || vector_route(route, method)
-        || route == CACHE_ACTIVITY_PATH
+        || KEYED_PATHS.contains(&route)
         || is_registered_path(route)
-        || route == EVENT_LOGGING_PATH
+        || [CACHE_ACTIVITY_PATH, EVENT_LOGGING_PATH].contains(&route)
         || route == MAKE_PUBLIC_PATH
         || route == USEFUL_LINKS_PATH
         || MODEL_BLOCK_ROUTES.contains(&route)
