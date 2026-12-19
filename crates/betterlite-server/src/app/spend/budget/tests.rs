@@ -328,7 +328,7 @@ async fn installed_budget_stage(state: &Arc<ServerState>, data: &'static [u8]) -
 #[tokio::test]
 async fn budget_stage_enforces_the_key_resolved_for_model_access(#[case] data: &'static [u8]) {
     let state = state_for(&empty_config());
-    let stage = installed_budget_stage(&state, data).await;
+    let stage = Box::pin(installed_budget_stage(&state, data)).await;
     prefetch_stage(stage.clone()).await.unwrap();
     state
         .shared
