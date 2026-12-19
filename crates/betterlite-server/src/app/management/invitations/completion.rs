@@ -139,8 +139,7 @@ impl ScheduledChat {
     }
 }
 
-// The shared executor starts with empty capability sets. Extend its parameter policy
-// for catalog models so explicit additional_drop_params still take precedence.
+// Extend the executor's empty catalog policy so explicit parameter drops still win.
 fn allow_catalog_user(
     request: &mut ChatRequest,
     provider: &Provider,

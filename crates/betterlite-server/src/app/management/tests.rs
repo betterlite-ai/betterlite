@@ -464,7 +464,7 @@ async fn queue_against(model: &str, provider: Router, body: &'static str) -> Str
     r#"{"model":"test","priority":0,"user":"caller","additional_drop_params":["user"],"messages":[{"role":"user","content":"hi"}]}"#,
     None
 )]
-#[case::uncatalogued(
+#[case::uncataloged(
     "openai/custom-model",
     r#"{"model":"test","priority":0,"user":"caller","messages":[{"role":"user","content":"hi"}]}"#,
     None
