@@ -49,6 +49,7 @@ use crate::guardrails::proxy_stream_wrapper::error::StreamWrapError;
 use crate::guardrails::unified_chat::stamps::StampSource as _;
 use crate::guardrails::unified_guardrail::translation::UnifiedTranslation;
 use crate::guardrails::unified_stream::StreamOutput;
+use crate::guardrails::unified_stream::error::StreamLoopError;
 use crate::guardrails::unified_stream_hook::error::StreamHookError;
 use crate::proxy_logging::stream_guardrails::{CallbackContract, StreamTranslations as _};
 use crate::proxy_logging::testing::{TestProxyLogging, proxy_logging};
@@ -95,11 +96,15 @@ fn bare_state() -> Arc<ServerState> {
     Arc::new(ServerState::new(&config, Arc::new(chat), shared))
 }
 
-fn installed_translations(bases: Option<Arc<GuardrailBase>>) -> RegistryTranslations {
+// the state stays with the translations, so the registry's Weak<ProxyLogging> still upgrades
+fn installed_translations(
+    bases: Option<Arc<GuardrailBase>>,
+) -> (Arc<ServerState>, RegistryTranslations) {
     let state = bare_state();
     let registry = translation_registry(&state).unwrap();
     install_translations(&state.shared.proxy_logging, registry).unwrap();
-    stream_translations(&state, Arc::new(FixedBases(bases))).unwrap()
+    let translations = stream_translations(&state, Arc::new(FixedBases(bases))).unwrap();
+    (state, translations)
 }
 
 fn fixed_now() -> SystemTime {
@@ -245,11 +250,22 @@ async fn hooked(
         kind: IteratorKind::ApplyGuardrail,
         buffer_until_moderated_default: false,
     };
-    let callback: Arc<dyn ProxyCallback> = Arc::clone(guard);
+    let callback = Arc::clone(guard);
     translations
         .iterator_hook(CallbackContract(callback), source, call, route)
         .collect()
         .await
+}
+
+fn stop_reason(outputs: &[HookOutput]) -> &str {
+    match outputs {
+        [
+            Err(StreamHookError::Loop(StreamLoopError::Guardrail {
+                source: GuardrailFailure::Other(reason),
+            })),
+        ] => reason,
+        [..] => panic!("the stream did not stop with one guardrail error"),
+    }
 }
 
 fn passed_items(outputs: &[HookOutput]) -> Vec<StreamItem> {
@@ -267,11 +283,15 @@ fn passed_items(outputs: &[HookOutput]) -> Vec<StreamItem> {
 async fn translations_application_installs_one_registry_with_a_chat_completions_entry() {
     let (state, tasks) = started().await;
     let logging = &state.shared.proxy_logging;
+    let holders = Arc::strong_count(logging);
     let registry = translations(logging).unwrap();
     let chat = registry.get(CallType::Acompletion).unwrap();
     assert!(chat.chat_completions);
     assert!(matches!(chat.translation, UnifiedTranslation::Chat(_)));
     assert!(Arc::ptr_eq(&registry, &translations(logging).unwrap()));
+    let extra = translation_registry(&state).unwrap();
+    assert_eq!(Arc::strong_count(logging), holders);
+    drop(extra);
     stop(&state, &tasks).await;
 }
 
@@ -307,7 +327,7 @@ async fn translations_stream_translation_follows_the_request_route(
     #[case] route: Option<&str>,
     #[case] expected: StreamTranslation,
 ) {
-    let translations = installed_translations(None);
+    let (_state, translations) = installed_translations(None);
     assert_eq!(translations.route_translation(route), expected);
     assert_eq!(translations.translation(&key_on(route)), expected);
 }
@@ -382,36 +402,33 @@ async fn translations_assembler_joins_the_streamed_text() {
 
 #[tokio::test]
 async fn translations_iterator_hook_stops_without_guardrail_settings() {
-    let translations = installed_translations(None);
+    let (_state, translations) = installed_translations(None);
     let guard = Arc::new(CountingGuard::default());
     let route = Some("/v1/chat/completions");
     let outputs = hooked(&translations, &guard, chat_items(), route, &user_key()).await;
-    assert_eq!(outputs.len(), 1_usize);
-    assert!(matches!(
-        outputs.first(),
-        Some(Err(StreamHookError::Loop(_)))
-    ));
+    assert_eq!(
+        stop_reason(&outputs),
+        "guardrail None has no guardrail settings to scan the streamed response with, so the stream stops"
+    );
     assert_eq!(guard.scans(), 0_usize);
 }
 
 #[tokio::test]
 async fn translations_iterator_hook_stops_on_an_unreadable_key() {
-    let translations = installed_translations(Some(scan_base()));
+    let (_state, translations) = installed_translations(Some(scan_base()));
     let guard = Arc::new(CountingGuard::default());
     let key = UserApiKey::from([("api_key".to_owned(), GuardrailValue::SignedInteger(7_i64))]);
     let route = Some("/v1/chat/completions");
     let outputs = hooked(&translations, &guard, chat_items(), route, &key).await;
-    assert_eq!(outputs.len(), 1_usize);
-    assert!(matches!(
-        outputs.first(),
-        Some(Err(StreamHookError::Loop(_)))
-    ));
+    let reason = stop_reason(&outputs);
+    assert!(reason.starts_with("guardrail scan "), "{reason}");
+    assert!(reason.ends_with(", so the stream stops"), "{reason}");
     assert_eq!(guard.scans(), 0_usize);
 }
 
 #[tokio::test]
 async fn translations_iterator_hook_scans_a_chat_stream_through_the_registry() {
-    let translations = installed_translations(Some(scan_base()));
+    let (_state, translations) = installed_translations(Some(scan_base()));
     let guard = Arc::new(CountingGuard::default());
     let route = Some("/v1/chat/completions");
     let outputs = hooked(&translations, &guard, chat_items(), route, &user_key()).await;
@@ -421,7 +438,7 @@ async fn translations_iterator_hook_scans_a_chat_stream_through_the_registry() {
 
 #[tokio::test]
 async fn translations_iterator_hook_passes_a_stream_with_no_translation() {
-    let translations = installed_translations(Some(scan_base()));
+    let (_state, translations) = installed_translations(Some(scan_base()));
     let guard = Arc::new(CountingGuard::default());
     let items = vec![StreamItem::Json(text("plain"))];
     let outputs = hooked(&translations, &guard, items.clone(), None, &user_key()).await;
