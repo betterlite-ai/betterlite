@@ -289,11 +289,9 @@ async fn spend_logs_port_guarded_pass_waits_for_the_runtime_write_lock() {
     let case = Case::attached().await;
     case.enqueue("req-1");
     let held = case.runtime.write_lock.lock().await;
-    assert!(
-        timeout(BLOCKED, case.port.update_spend_logs())
-            .await
-            .is_err()
-    );
+    timeout(BLOCKED, case.port.update_spend_logs())
+        .await
+        .unwrap_err();
     assert_eq!(case.runtime.logs.len(), 1);
     timeout(SETTLED, case.port.run_spend_logs())
         .await
