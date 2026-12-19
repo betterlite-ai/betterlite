@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::future::ready;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -35,38 +36,38 @@ struct Registry {
 
 impl ReadThrough for Registry {
     type Guard = Reply;
-    async fn initialized(&self, name: &str) -> Option<Initialized<Reply>> {
+    fn initialized(&self, name: &str) -> impl Future<Output = Option<Initialized<Reply>>> + Send {
         assert_eq!(name, "route");
         self.lookups.fetch_add(1, Ordering::Relaxed);
         if self.reply == Reply::Missing {
-            return None;
+            return ready(None);
         }
         let provider = if self.reply == Reply::Other {
             "lakera"
         } else {
             "compresr"
         };
-        Some(Initialized {
+        ready(Some(Initialized {
             callback: Arc::new(callback(Some(name), provider)),
             guard: Arc::new(self.reply),
-        })
+        }))
     }
 }
 
 impl GuardrailContract for Reply {
-    async fn apply_guardrail(
+    fn apply_guardrail(
         &self,
         mut inputs: GuardrailApiInputs,
-        data: &mut Object,
-        kind: GuardrailInputType,
-        log: Option<&mut GuardrailLogTarget>,
-    ) -> Result<GuardrailApiInputs, GuardrailFailure> {
-        assert_eq!(kind, GuardrailInputType::Request);
-        assert!(log.is_none());
+        request_data: &mut Object,
+        input_type: GuardrailInputType,
+        logging_obj: Option<&mut GuardrailLogTarget>,
+    ) -> impl Future<Output = Result<GuardrailApiInputs, GuardrailFailure>> + Send {
+        assert_eq!(input_type, GuardrailInputType::Request);
+        assert!(logging_obj.is_none());
         let expected: Object =
             serde_json::from_str(&format!(r#"{{"messages":{LIVE},"model":"alias"}}"#)).unwrap();
-        assert_eq!(*data, expected);
-        data.insert(
+        assert_eq!(*request_data, expected);
+        request_data.insert(
             "compression_stats".to_owned(),
             GuardrailValue::SignedInteger(10),
         );
@@ -82,10 +83,10 @@ impl GuardrailContract for Reply {
             }
             Self::Empty => Some(Vec::new()),
             Self::Absent => None,
-            Self::Failure => return Err(GuardrailFailure::Other("failed".to_owned())),
+            Self::Failure => return ready(Err(GuardrailFailure::Other("failed".to_owned()))),
             Self::Missing | Self::Other => panic!("must never receive messages"),
         };
-        Ok(inputs)
+        ready(Ok(inputs))
     }
 }
 

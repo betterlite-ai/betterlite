@@ -84,7 +84,10 @@ impl CompressionArming for Arming {
 
 type Resolve<'runtime, Guard> = dyn Fn(&GuardrailCallback) -> Option<Arc<Guard>> + Sync + 'runtime;
 
-pub struct RoutingLookup<'runtime, Lookup, Syncer: Resync, Guard> {
+pub struct RoutingLookup<'runtime, Lookup, Syncer, Guard>
+where
+    Syncer: Resync,
+{
     pub lookup: &'runtime Lookup,
     pub read_through: &'runtime RegistryReadThrough<Syncer>,
     pub resolve: &'runtime Resolve<'runtime, Guard>,

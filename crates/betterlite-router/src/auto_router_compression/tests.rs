@@ -22,18 +22,20 @@ mod auto_router_compression_policy;
 pub(super) fn callback(name: Option<&str>, provider: &str) -> GuardrailCallback {
     let mut base = GuardrailBase::new(GuardrailSettings::default(), true).unwrap();
     base.settings.guardrail_name = name.map(str::to_owned);
-    let spec = match compression_kind(provider) {
-        Some(kind) => CallbackSpec::Compression(kind),
-        None => CallbackSpec::Lakera(LakeraArgs {
-            name: name.unwrap_or_default().to_owned(),
-            api_base: None,
-            api_key: None,
-            category_thresholds: None,
-            default_on: false,
-            timeout: None,
-            event_hook: LitellmParamsMode::One("pre_call".to_owned()),
-        }),
-    };
+    let spec = compression_kind(provider).map_or_else(
+        || {
+            CallbackSpec::Lakera(LakeraArgs {
+                name: name.unwrap_or_default().to_owned(),
+                api_base: None,
+                api_key: None,
+                category_thresholds: None,
+                default_on: false,
+                timeout: None,
+                event_hook: LitellmParamsMode::One("pre_call".to_owned()),
+            })
+        },
+        CallbackSpec::Compression,
+    );
     GuardrailCallback {
         base,
         spec,

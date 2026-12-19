@@ -46,12 +46,15 @@ fn stats_sink(messages: &[GuardrailMessage], model: Option<&str>) -> Object {
     ])
 }
 
-pub async fn messages_for_routing<Lookup: ReadThrough>(
+pub async fn messages_for_routing<Lookup>(
     registry: &Lookup,
     policy: Option<&Policy>,
     messages: Option<&[GuardrailMessage]>,
     model: Option<&str>,
-) -> Result<Option<Vec<GuardrailMessage>>, GuardrailFailure> {
+) -> Result<Option<Vec<GuardrailMessage>>, GuardrailFailure>
+where
+    Lookup: ReadThrough,
+{
     let Some(name) = policy.and_then(|choice| choice.routing.as_deref()) else {
         return Ok(None);
     };

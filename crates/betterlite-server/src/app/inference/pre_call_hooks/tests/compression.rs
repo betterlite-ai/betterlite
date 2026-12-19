@@ -14,6 +14,7 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use betterlite_server_base::registry_read_through::lookup::GuardrailLookup;
 use betterlite_server_base::registry_read_through::{RegistryReadThrough, Resync, ResyncError};
+use std::future::ready;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio_util::task::TaskTracker;
@@ -149,19 +150,19 @@ struct Guard;
 impl GuardrailContract for Guard {}
 
 impl Resync for Source {
-    async fn resync(&self, key: &str) -> Result<bool, ResyncError> {
+    fn resync(&self, key: &str) -> impl Future<Output = Result<bool, ResyncError>> + Send {
         assert_eq!(key, "route");
         self.0.store(true, Ordering::Relaxed);
-        Ok(true)
+        ready(Ok(true))
     }
 }
 
 #[async_trait]
 impl GuardrailLookup for Source {
-    async fn initialized(&self, name: &str) -> Option<Arc<GuardrailCallback>> {
+    async fn initialized(&self, guardrail_name: &str) -> Option<Arc<GuardrailCallback>> {
         self.0
             .load(Ordering::Relaxed)
-            .then(|| Arc::new(guardrail(name)))
+            .then(|| Arc::new(guardrail(guardrail_name)))
     }
 }
 

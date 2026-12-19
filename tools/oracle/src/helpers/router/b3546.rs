@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -169,11 +170,18 @@ struct Registry {
 
 impl ReadThrough for Registry {
     type Guard = HeadroomGuardrail;
-    async fn initialized(&self, name: &str) -> Option<Initialized<Self::Guard>> {
-        (self.callback.base.settings.guardrail_name.as_deref() == Some(name)).then(|| Initialized {
-            callback: Arc::clone(&self.callback),
-            guard: Arc::clone(&self.guard),
-        })
+    fn initialized(
+        &self,
+        name: &str,
+    ) -> impl Future<Output = Option<Initialized<Self::Guard>>> + Send {
+        let found =
+            (self.callback.base.settings.guardrail_name.as_deref() == Some(name)).then(|| {
+                Initialized {
+                    callback: Arc::clone(&self.callback),
+                    guard: Arc::clone(&self.guard),
+                }
+            });
+        ready(found)
     }
 }
 
