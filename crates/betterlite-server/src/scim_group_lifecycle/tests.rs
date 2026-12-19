@@ -86,6 +86,28 @@ fn defaults_resolve_at_load() {
 }
 
 #[test]
+fn gateway_role_validation() {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let loaded = loader
+        .load("litellm_settings: {default_internal_user_params: {user_role: null}}")
+        .unwrap();
+    assert_eq!(
+        loaded.sections.scim_role_settings.roles.default_user_role,
+        None
+    );
+    let error = loader
+        .load("litellm_settings: {default_internal_user_params: {user_role: true}}")
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ConfigError::InvalidScalar { path, value: true }
+            if path == "litellm_settings.default_internal_user_params.user_role"
+    ));
+}
+
+#[test]
 fn typed_and_mapping_nulls() {
     let params = DefaultTeamSsoParams::default();
     let request = team_request(TeamDefaults::Typed(&params), "id", "alias", &[]).unwrap();

@@ -50,7 +50,7 @@ impl Default for Settings {
 
 // The gateway keeps B1635's standalone role settings usable without a team configuration.
 pub mod gateway {
-    use super::{LitellmSettings, Settings as Roles, invalid_scalar};
+    use super::{LitellmSettings, ScimUserRole, Settings as Roles, invalid_scalar};
     use crate::loader::{ConfigError, EnvironmentLookup};
     use crate::microsoft_group_sync::{GraphSettingsError, TEAM_PARAMS_PATH, load_graph_settings};
     use crate::resolve::resolve_string;
@@ -73,6 +73,18 @@ pub mod gateway {
         pub default_team_params: BTreeMap<String, JsonData>,
     }
 
+    fn resolve_role(
+        role: &JsonValue,
+        lookup: &dyn EnvironmentLookup,
+    ) -> Result<ScimUserRole, ConfigError> {
+        let JsonValue::String(text) = role else {
+            return Err(invalid_scalar(ROLE, role));
+        };
+        let value = resolve_string(text.clone(), ROLE, lookup)?;
+        serde_json::from_value(JsonValue::String(value))
+            .map_err(|_error| invalid_scalar(ROLE, role))
+    }
+
     impl Section for Raw {
         type Settings = Settings;
         fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
@@ -85,14 +97,7 @@ pub mod gateway {
                 .as_ref()
                 .and_then(|params| params.get("user_role"))
                 .filter(|role| !role.is_null())
-                .map(|role| {
-                    let JsonValue::String(text) = role else {
-                        return Err(invalid_scalar(ROLE, role));
-                    };
-                    let value = resolve_string(text.clone(), ROLE, lookup)?;
-                    serde_json::from_value(JsonValue::String(value))
-                        .map_err(|_error| invalid_scalar(ROLE, role))
-                })
+                .map(|role| resolve_role(role, lookup))
                 .transpose()?;
             let roles = input.roles(default_user_role)?;
             let Some(params) = input.default_team_params else {
