@@ -82,7 +82,7 @@ async fn prometheus_resolves_to_the_same_logger_twice() {
     let slot = slot_with("", &[]);
     let first = resolve(&slot, "prometheus").unwrap().unwrap();
     let again = resolve(&slot, "prometheus").unwrap().unwrap();
-    assert_eq!(first.callback_name(), "prometheus");
+    assert_eq!(first.callback_name(), "PrometheusLogger");
     assert!(first.failure_counter().is_some());
     assert!(addr_eq(Arc::as_ptr(&first), Arc::as_ptr(&again)));
 }
