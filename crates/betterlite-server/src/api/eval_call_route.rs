@@ -57,8 +57,8 @@ impl EvalCallKind {
 
     #[must_use]
     pub fn endpoint(self) -> &'static str {
-        route_endpoint(<&'static str>::from(self.route_type()))
-            .unwrap_or(<&'static str>::from(self.route_type()))
+        let route_type = <&'static str>::from(self.route_type());
+        route_endpoint(route_type).unwrap_or(route_type)
     }
 }
 
@@ -139,11 +139,11 @@ impl EvalCallRoute {
         mut data: JsonMap,
         team_id: Option<&str>,
     ) -> Result<JsonMap, EvalRouteError> {
-        let model = data
+        let candidate = data
             .get("model")
             .and_then(JsonValue::as_str)
             .filter(|model| !model.is_empty());
-        let Some(model) = model else {
+        let Some(model) = candidate else {
             return Ok(data);
         };
         if self.blocked.all_blocked(model, team_id) {
@@ -190,7 +190,7 @@ pub enum EvalRouteError {
 
 impl EvalRouteError {
     #[must_use]
-    pub fn status(&self) -> u16 {
+    pub const fn status(&self) -> u16 {
         match self {
             Self::Blocked(_) => ModelBlockedError::STATUS.as_u16(),
             Self::NotFound(_) => ProxyModelNotFoundError::STATUS.as_u16(),
@@ -214,7 +214,7 @@ impl EvalRouteError {
     }
 
     #[must_use]
-    pub fn error_type(&self) -> Option<&'static str> {
+    pub const fn error_type(&self) -> Option<&'static str> {
         match self {
             Self::Blocked(_) | Self::NotFound(_) => None,
             Self::RouterMethodMissing { .. } => Some("invalid_request_error"),
@@ -222,7 +222,7 @@ impl EvalRouteError {
     }
 
     #[must_use]
-    pub fn code(&self) -> Option<&'static str> {
+    pub const fn code(&self) -> Option<&'static str> {
         match self {
             Self::Blocked(_) | Self::NotFound(_) => None,
             Self::RouterMethodMissing { .. } => Some("400"),

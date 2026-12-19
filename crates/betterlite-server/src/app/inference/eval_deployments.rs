@@ -84,14 +84,17 @@ impl BlockedModels for RouterViews {
 #[must_use]
 pub fn eval_call_route(state: &ServerState) -> Arc<EvalCallRoute> {
     let views = &state.shared.router_views;
-    let deployments: Option<Arc<dyn EvalDeployments>> = if state.shared.router.get().is_some() {
-        let adapter: Arc<dyn EvalDeployments> = Arc::new(RouterEvalDeployments {
-            views: Arc::clone(views),
-        });
-        Some(adapter)
-    } else {
-        None
-    };
+    let deployments: Option<Arc<dyn EvalDeployments>> =
+        state
+            .shared
+            .router
+            .get()
+            .is_some()
+            .then(|| -> Arc<dyn EvalDeployments> {
+                Arc::new(RouterEvalDeployments {
+                    views: Arc::clone(views),
+                })
+            });
     let blocked: Arc<dyn BlockedModels> = Arc::<RouterViews>::clone(views);
     Arc::new(EvalCallRoute::new(deployments, blocked, None))
 }
