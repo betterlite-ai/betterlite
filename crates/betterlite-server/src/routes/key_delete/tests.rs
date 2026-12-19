@@ -2,15 +2,18 @@
 
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use betterlite_config::sections::audit_events::Settings as AuditConfig;
 use betterlite_config::sections::key_event_sinks::Settings;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
+use betterlite_logging::budget_email::event::WebhookEvent;
 use betterlite_server_base::audit_events::enums::AuditAction;
 use betterlite_server_base::audit_events::record::AuditLogRecord;
 use betterlite_server_base::audit_events::settings::ConfiguredAuditSettings;
 use betterlite_server_base::audit_events::sink::SystemAuditClock;
 use betterlite_server_management::key_delete::caller::DeleteCaller;
 use betterlite_server_management::key_delete::response::{DeleteResponse, DeletedKeys};
+use betterlite_server_management::key_event_sinks::ports::KeyCreatedMailer;
 use betterlite_server_management::key_events::audit::{KeyAuditScheduler, KeyEventAudit};
 use tokio_util::task::TaskTracker;
 
@@ -47,6 +50,7 @@ impl KeyAuditScheduler for Records {
 }
 
 fn recording_dispatch(records: &Arc<Records>) -> Arc<KeyEventDispatch> {
+    let mailer: Arc<dyn KeyCreatedMailer> = Arc::new(SilentMailer);
     Arc::new(KeyEventDispatch {
         audit: KeyEventAudit {
             settings: Arc::new(ConfiguredAuditSettings {
@@ -64,7 +68,19 @@ fn recording_dispatch(records: &Arc<Records>) -> Arc<KeyEventDispatch> {
             litellm_proxy_admin_name: Some(String::from("admin")),
         },
         settings: Settings::default(),
+        alerting: Vec::new(),
+        mailer,
+        tasks: Arc::new(Mutex::new(TaskTracker::new())),
     })
+}
+
+struct SilentMailer;
+
+#[async_trait]
+impl KeyCreatedMailer for SilentMailer {
+    async fn send(&self, _event: WebhookEvent) {
+        drop(_event);
+    }
 }
 
 fn token_row(text: &str) -> LiteLLMVerificationToken {

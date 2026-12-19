@@ -48,6 +48,7 @@ mod error;
 mod generation;
 mod hook;
 mod input;
+pub(in crate::routes) mod mailer;
 mod organizations;
 mod tests;
 

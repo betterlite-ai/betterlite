@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use betterlite_auth::resolved_key::factories::{SystemPrincipal, system_principal};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::audit_events::Settings as AuditConfig;
@@ -11,6 +12,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::key_user_writes::hash::hash_token;
+use betterlite_logging::budget_email::event::{WebhookEvent, WebhookEventType};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redact::structured::SensitiveDataMasker;
 use betterlite_server_base::audit_events::enums::AuditAction;
@@ -19,13 +21,17 @@ use betterlite_server_base::audit_events::record::AuditLogRecord;
 use betterlite_server_base::audit_events::settings::ConfiguredAuditSettings;
 use betterlite_server_base::audit_events::sink::SystemAuditClock;
 use betterlite_server_base::key_fields::decode::{TypedValue, decode_key_request};
+use betterlite_server_base::key_fields::request::GenerateKeyRequest;
 use betterlite_server_base::key_fields::response::GenerateKeyResponse;
 use betterlite_server_base::key_fields::update::UpdateKeyRequest;
 use betterlite_server_management::key_create_caller::CreateCaller;
 use betterlite_server_management::key_delete::caller::DeleteCaller;
+use betterlite_server_management::key_event_sinks::ports::KeyCreatedMailer;
 use betterlite_server_management::key_events::audit::{KeyAuditScheduler, KeyEventAudit};
 use betterlite_server_management::key_events::encode::{response_dump, row_dump};
-use betterlite_server_management::key_events::types::{KeyEventCaller, RotatedEvent, UpdatedEvent};
+use betterlite_server_management::key_events::types::{
+    GeneratedEvent, KeyEventCaller, RotatedEvent, UpdatedEvent,
+};
 use betterlite_server_management::key_patch_fields::Row;
 use betterlite_server_management::key_rotation::INTERNAL_JOBS_SERVICE_ACCOUNT;
 use betterlite_server_management::key_rotation_write::effects::RotatedDelivery;
@@ -38,6 +44,7 @@ use betterlite_server_management::ui_session_cleanup::ports::{
 use tokio_util::task::TaskTracker;
 
 use super::{KeyEventDispatch, NoSecretManager, configured, updated};
+use crate::key_create::effects::GeneratedDelivery;
 use crate::proxy_request_contracts::key::KeyRequest;
 use crate::routes::tests::state_for;
 use crate::state::audit_sink::Slot as AuditSinkSlot;
@@ -152,6 +159,23 @@ fn configured_event_settings() {
 }
 
 fn dispatcher(records: &Arc<Records>, store_audit_logs: bool) -> Arc<KeyEventDispatch> {
+    let mailer: Arc<dyn KeyCreatedMailer> = Arc::new(SilentMailer);
+    dispatcher_with(
+        records,
+        store_audit_logs,
+        Vec::new(),
+        mailer,
+        Arc::new(Mutex::new(TaskTracker::new())),
+    )
+}
+
+fn dispatcher_with(
+    records: &Arc<Records>,
+    store_audit_logs: bool,
+    alerting: Vec<String>,
+    mailer: Arc<dyn KeyCreatedMailer>,
+    tasks: Arc<Mutex<TaskTracker>>,
+) -> Arc<KeyEventDispatch> {
     Arc::new(KeyEventDispatch {
         audit: KeyEventAudit {
             settings: Arc::new(ConfiguredAuditSettings {
@@ -169,7 +193,67 @@ fn dispatcher(records: &Arc<Records>, store_audit_logs: bool) -> Arc<KeyEventDis
             litellm_proxy_admin_name: Some(String::from("admin")),
         },
         settings: Settings::default(),
+        alerting,
+        mailer,
+        tasks,
     })
+}
+
+struct SilentMailer;
+
+#[async_trait]
+impl KeyCreatedMailer for SilentMailer {
+    async fn send(&self, _event: WebhookEvent) {
+        drop(_event);
+    }
+}
+
+#[derive(Default)]
+struct RecordingMailer(Mutex<Vec<WebhookEvent>>);
+
+impl RecordingMailer {
+    fn events(&self) -> Vec<WebhookEvent> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl KeyCreatedMailer for RecordingMailer {
+    async fn send(&self, event: WebhookEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+fn generated_event() -> GeneratedEvent {
+    let value: TypedValue = serde_json::from_str(r#"{"send_invite_email":true}"#).unwrap();
+    GeneratedEvent {
+        data: GenerateKeyRequest::read(&value).unwrap(),
+        response: rotated_response(r#"{"key":"sk-new","token_id":"tok-new","key_alias":"new"}"#),
+    }
+}
+
+async fn generated_events(alerting: Vec<String>) -> Vec<WebhookEvent> {
+    let records = Arc::new(Records::default());
+    let tasks = Arc::new(Mutex::new(TaskTracker::new()));
+    let recording = Arc::new(RecordingMailer::default());
+    let mailer: Arc<dyn KeyCreatedMailer> = Arc::clone(&recording);
+    let dispatch: Arc<dyn GeneratedDelivery> =
+        dispatcher_with(&records, true, alerting, mailer, Arc::clone(&tasks));
+    dispatch
+        .deliver(generated_event(), KeyEventCaller::default(), None)
+        .await;
+    let tracker = tasks.lock().unwrap().clone();
+    tracker.close();
+    tracker.wait().await;
+    recording.events()
+}
+
+#[tokio::test]
+async fn dispatch_generated_sends_the_created_email() {
+    let sent = generated_events(vec![String::from("email")]).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].event, WebhookEventType::KeyCreated);
+    assert!(generated_events(Vec::new()).await.is_empty());
 }
 
 fn token_row(text: &str) -> LiteLLMVerificationToken {
