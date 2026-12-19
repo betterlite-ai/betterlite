@@ -6,18 +6,15 @@ use betterlite_auth::auth_context_sources::budgets::model_names_for_budget_check
 use betterlite_auth::auth_request_models::catalog::RequestModelResolver;
 use betterlite_auth::central_auth_checks::exemptions::Exemption;
 pub(crate) use betterlite_server_base::auth_context::AuthContext;
+use futures_util::future::BoxFuture;
 use secrecy::SecretString;
 
 use self::AuthBackend::MasterKey;
 use self::credential_stages::{CredentialInput, CredentialStage};
 pub(crate) use self::stage_dispatch::dispatch;
-use crate::auth::auth_admission;
 use crate::auth::auth_admission::rule::AuthAdmissionStageInput;
-use crate::auth::auth_common_checks;
 use crate::auth::auth_common_checks::rule::CommonChecksStageInput;
-use crate::auth::auth_context_sources;
 use crate::auth::auth_end_users::EndUserStageInput;
-use crate::auth::auth_headers;
 use crate::auth::auth_key_budgets::{self, KeyBudgetStageInput};
 use crate::auth::auth_key_lookup::KeyLookupStageInput;
 use crate::auth::auth_model_budgets::{self, ModelBudgetStageInput};
@@ -35,7 +32,6 @@ use crate::auth::auth_route_policy::RoutePolicyStageInput;
 use crate::auth::auth_route_policy::stage_input as route_policy_stage_input;
 use crate::auth::auth_tag_budgets::{self, TagBudgetStageInput};
 use crate::auth::auth_tenant_budgets::{self, TenantBudgetStageInput};
-use crate::auth::central_auth_checks;
 use crate::auth::central_auth_checks::rule::CentralAuthChecksStageInput;
 use crate::auth::end_user_identity::stage_input as end_user_identity_stage;
 use crate::auth::end_user_identity::{self, EndUserIdentityStageInput};
@@ -44,7 +40,6 @@ pub(crate) use crate::auth::failures::StageFailure;
 use crate::auth::identity_store::IdentityStageInput;
 use crate::auth::jwt_db_teams::{self, JwtDbTeamsStageInput};
 use crate::auth::jwt_keys::{self, JwtKeyStageInput};
-use crate::auth::jwt_permissions;
 use crate::auth::jwt_team_selection::{self, JwtTeamSelectionStageInput};
 use crate::auth::jwt_verification::{self, JwtVerificationStageInput};
 use crate::auth::key_context::{self, KeyContextStageInput};
@@ -53,11 +48,14 @@ use crate::auth::organization_route_policy::OrganizationPolicyStageInput;
 use crate::auth::organization_route_policy::stage_input as org_route_stage_input;
 use crate::auth::request_body_safety::RequestBodySafetyStageInput;
 use crate::auth::request_body_safety::stage_input as body_safety_stage_input;
-use crate::auth::resolver_stage_input;
 use crate::auth::team_budget_admission::{self, TeamBudgetStageInput};
 use crate::auth::trusted_network::{self, TrustedNetworkStageInput};
 use crate::auth::virtual_key_routes::VirtualKeyRouteStageInput;
 use crate::auth::virtual_key_routes::stage_input as virtual_key_route_stage_input;
+use crate::auth::{
+    auth_admission, auth_common_checks, auth_context_sources, auth_headers, central_auth_checks,
+    jwt_permissions, resolver_stage_input,
+};
 use crate::error_body::AuthenticationFailure;
 use crate::key_headers::extract_key;
 #[derive(Clone)]
@@ -270,23 +268,30 @@ fn model_budget_stage(
 }
 
 // B753 checks the user and team against the whole list, but its key check takes one name per call.
-pub(crate) async fn prefetch_stage(input: StageInput) -> Result<StageInput, StageFailure> {
-    let checked = stage_dispatch::prefetch_stage(input).await?;
-    if let StageInput::AuthModelBudgets(stage) = &checked
-        && let [_, _, ..] = stage.rule.models.as_slice()
-    {
-        let mut additional = stage.as_ref().clone();
-        Arc::make_mut(&mut additional.rule).models.clear();
-        // A nested model cannot replace the top-level fallback's body snapshots.
-        additional.views = auth_model_budgets::SharedViews::default();
-        for model in stage.rule.models.iter().skip(1) {
-            Arc::make_mut(&mut additional.rule).model_name = Some(model.clone());
-            auth_model_budgets::prefetch(&additional)
-                .await
-                .map_err(StageFailure::ModelBudgets)?;
+pub(crate) fn prefetch_stage(
+    input: StageInput,
+) -> BoxFuture<'static, Result<StageInput, StageFailure>> {
+    let StageInput::AuthModelBudgets(stage) = input else {
+        return stage_dispatch::prefetch_stage(input);
+    };
+    Box::pin(async move {
+        auth_model_budgets::prefetch(&stage)
+            .await
+            .map_err(StageFailure::ModelBudgets)?;
+        if let [_, _, ..] = stage.rule.models.as_slice() {
+            let mut additional = stage.as_ref().clone();
+            Arc::make_mut(&mut additional.rule).models.clear();
+            // A nested model cannot replace the top-level fallback's body snapshots.
+            additional.views = auth_model_budgets::SharedViews::default();
+            for model in stage.rule.models.iter().skip(1) {
+                Arc::make_mut(&mut additional.rule).model_name = Some(model.clone());
+                auth_model_budgets::prefetch(&additional)
+                    .await
+                    .map_err(StageFailure::ModelBudgets)?;
+            }
         }
-    }
-    Ok(checked)
+        Ok(StageInput::AuthModelBudgets(stage))
+    })
 }
 
 pub mod credential_stages;
