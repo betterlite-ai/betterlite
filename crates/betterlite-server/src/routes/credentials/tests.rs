@@ -8,10 +8,13 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use betterlite_config::credentials::CredentialItem;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::resource_repository::credential::CredentialError;
 use betterlite_models::decisions::Json;
 use betterlite_postgres_fixture::connection::{PostgresFixture, RandomDatabaseName};
 use betterlite_postgres_fixture::seed::FixtureSeed;
+use betterlite_server_management::credential_store::CredentialStoreError;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rand::SeedableRng as _;
@@ -168,10 +171,16 @@ async fn rejects_lost_update() {
     let handlers = state.credentials.handlers();
     let store = handlers.store.unwrap();
     let item = serde_json::from_str(CREATE).unwrap();
-    store
+    let error = store
         .update("absent", &item, Some("editor"))
         .await
         .unwrap_err();
+    assert!(matches!(
+        error,
+        CredentialStoreError::Repository {
+            source: CredentialError::Table(TableError::MissingRow)
+        }
+    ));
     store.create(&item, None).await.unwrap_err();
     drop(store);
     drop(state);

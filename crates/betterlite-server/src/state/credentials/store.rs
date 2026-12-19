@@ -90,13 +90,19 @@ impl CredentialStore for Store {
         credential: &CredentialItem,
         actor: Option<&str>,
     ) -> Result<(), CredentialStoreError> {
-        // A concurrent delete must not leave the registry with a successful-looking patch.
-        self.repository()
-            .update_by_name(credential_name, write(credential, actor))
+        let changes = write(credential, actor);
+        let saved = self
+            .repository()
+            .update_by_name(credential_name, changes)
             .await
-            .and_then(|row| row.ok_or(CredentialError::Table(TableError::MissingRow)))
-            .map(|_| ())
-            .map_err(|source| CredentialStoreError::Repository { source })
+            .map_err(|source| CredentialStoreError::Repository { source })?;
+        // A concurrent delete must not leave the registry with a successful-looking patch.
+        if saved.is_none() {
+            return Err(CredentialStoreError::Repository {
+                source: CredentialError::Table(TableError::MissingRow),
+            });
+        }
+        Ok(())
     }
 
     async fn delete(&self, credential_name: &str) -> Result<bool, CredentialStoreError> {
