@@ -1,0 +1,16 @@
+name: dashboard-static-three-next-asset-paths-and-mime
+config: |
+  model_list: []
+  general_settings: {master_key: oracle-master}
+env:
+  LITELLM_UI_PATH: tools/oracle/fixtures/dashboard-static/ready
+upstream: []
+steps:
+  - request: {method: GET, path: '/ui/_next/app.js', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/_next/app.js', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/litellm-asset-prefix/_next/app.js', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/_next/app.js', headers: {Host: dashboard.test, range: bytes=0-2}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}

@@ -1,0 +1,20 @@
+name: dashboard-static-flat-export-is-restructured
+config: |
+  model_list: []
+  general_settings: {master_key: oracle-master}
+env:
+  LITELLM_UI_PATH: tools/oracle/fixtures/dashboard-static/flat
+upstream: []
+steps:
+  - request: {method: GET, path: '/ui/connect/', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/ui/connect.html', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/ui/missing', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/ui/404/', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/ui/_next/demo.html', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: '/ui/litellm-asset-prefix/demo.html', headers: {Host: dashboard.test}, body: null}
+    compare: {headers: [content-type, location, allow], headers_present: [etag], upstream_headers: [], ignore: []}
