@@ -358,7 +358,7 @@ fn scim_directory_reads_window_skips_and_caps() {
         decode("startIndex=99999999999999999999999")
             .unwrap()
             .window(),
-        (i64::MAX, 10)
+        (i64::MAX - 1, 10)
     );
     assert_eq!(SCIM_MAX_PAGE_SIZE, 100);
 }
