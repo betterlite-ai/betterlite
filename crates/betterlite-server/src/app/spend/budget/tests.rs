@@ -5,8 +5,10 @@ use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::http::Request;
+use betterlite_auth::auth_key_validation::constructed_identity;
 use betterlite_auth::current_spend::{SpendQuery, WindowDescriptors};
-use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_auth::resolved_key::auth::{AuthInput, ParentOtelSpan, UserAPIKeyAuth};
+use betterlite_auth::session_auth::with_parent_span_of;
 use betterlite_auth::spend_increments::error::SpendIncrementError;
 use betterlite_auth::spend_writes::error::{LayersError, SpendWriteError};
 use betterlite_config::proxy::ProxyPolicy;
@@ -290,13 +292,18 @@ fn completion_request(data: &[u8]) -> Request<Body> {
     request
 }
 
-async fn installed_budget_stage(state: &Arc<ServerState>, data: &'static [u8]) -> StageInput {
+async fn installed_budget_stage(
+    state: &Arc<ServerState>,
+    data: &'static [u8],
+    span: Option<ParentOtelSpan>,
+) -> StageInput {
     let master = SecretString::from(MASTER_TEXT);
     let context = master_caller();
     let bytes = Bytes::from_static(data);
     let mut request = completion_request(data);
     request.extensions_mut().insert(Arc::clone(state));
-    let token = capped_token();
+    let session = constructed_identity(None, None, span).unwrap();
+    let token = with_parent_span_of(&capped_token(), &session);
     install_rule(
         &mut request,
         AdmissionFacts {
@@ -323,12 +330,16 @@ async fn installed_budget_stage(state: &Arc<ServerState>, data: &'static [u8]) -
 }
 
 #[rstest]
-#[case::single(br#"{"model":"gpt-4o"}"#)]
-#[case::second(br#"{"model":["other","gpt-4o"]}"#)]
+#[case::single(br#"{"model":"gpt-4o"}"#, None)]
+#[case::second(br#"{"model":["other","gpt-4o"]}"#, None)]
+#[case::traced(br#"{"model":"gpt-4o"}"#, Some(ParentOtelSpan::Opaque))]
 #[tokio::test]
-async fn budget_stage_enforces_the_key_resolved_for_model_access(#[case] data: &'static [u8]) {
+async fn budget_stage_enforces_the_key_resolved_for_model_access(
+    #[case] data: &'static [u8],
+    #[case] span: Option<ParentOtelSpan>,
+) {
     let state = state_for(&empty_config());
-    let stage = Box::pin(installed_budget_stage(&state, data)).await;
+    let stage = Box::pin(installed_budget_stage(&state, data, span)).await;
     prefetch_stage(stage.clone()).await.unwrap();
     state
         .shared

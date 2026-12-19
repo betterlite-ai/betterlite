@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::http::Request;
+use betterlite_auth::auth_cache::copy::copy_for_cache;
 use betterlite_auth::auth_context_sources::budgets::model_names_for_budget_checks;
 use betterlite_auth::auth_request_models::catalog::RequestModelResolver;
 use betterlite_auth::central_auth_checks::exemptions::Exemption;
@@ -245,7 +246,6 @@ pub(crate) fn stage_input(
     }
 }
 
-// Admission already resolved the key and requested models for access checks before this stage.
 fn model_budget_stage(
     request: &Request<Body>,
     authenticated: Option<&AuthContext>,
@@ -257,7 +257,8 @@ fn model_budget_stage(
         && let Some(access) = request.extensions().get::<Arc<EntityModelRule>>()
     {
         let rule = Arc::make_mut(&mut stage.rule);
-        rule.auth.clone_from(&access.key);
+        // The limiter serializes the resolved key, so keep the opaque span on the request identity.
+        rule.auth = access.key.as_ref().map(copy_for_cache);
         rule.models = model_names_for_budget_checks(&access.model);
         rule.model_name = rule.models.first().cloned();
         rule.global_model_aliases
