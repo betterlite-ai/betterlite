@@ -166,7 +166,9 @@ fn api_key_or_base_with_router_is_router_method_missing(
     let mut data = data_for("gpt-4o");
     data.insert(key.to_owned(), text("caller"));
     let error = route.prepare(kind, data, None).unwrap_err();
-    assert_eq!(error.status(), 500);
+    assert_eq!(error.status(), 400);
+    assert_eq!(error.error_type(), Some("invalid_request_error"));
+    assert_eq!(error.code(), Some("400"));
     assert_eq!(
         error.to_string(),
         format!("'Router' object has no attribute '{expected_method}'")
@@ -194,7 +196,9 @@ fn user_config_without_router_is_router_method_missing() {
     let error = route
         .prepare(EvalCallKind::GetEval, data, None)
         .unwrap_err();
-    assert_eq!(error.status(), 500);
+    assert_eq!(error.status(), 400);
+    assert_eq!(error.error_type(), Some("invalid_request_error"));
+    assert_eq!(error.code(), Some("400"));
     assert_eq!(
         error.to_string(),
         "'Router' object has no attribute 'aget_eval'"
@@ -221,7 +225,9 @@ fn user_config_with_router_is_router_method_missing() {
     let error = route
         .prepare(EvalCallKind::UpdateEval, data, None)
         .unwrap_err();
-    assert_eq!(error.status(), 500);
+    assert_eq!(error.status(), 400);
+    assert_eq!(error.error_type(), Some("invalid_request_error"));
+    assert_eq!(error.code(), Some("400"));
     assert_eq!(
         error.to_string(),
         "'Router' object has no attribute 'aupdate_eval'"
@@ -274,7 +280,9 @@ fn router_settings_override_with_router_is_router_method_missing() {
     let error = route
         .prepare(EvalCallKind::CreateRun, data, None)
         .unwrap_err();
-    assert_eq!(error.status(), 500);
+    assert_eq!(error.status(), 400);
+    assert_eq!(error.error_type(), Some("invalid_request_error"));
+    assert_eq!(error.code(), Some("400"));
     assert_eq!(
         error.to_string(),
         "'Router' object has no attribute 'acreate_run'"
@@ -304,6 +312,8 @@ fn blocked_model_with_router_is_permission_denied(#[case] team_id: Option<&str>)
         .unwrap_err();
     assert_eq!(error.status(), 403);
     assert_eq!(error.to_string(), "Model is blocked");
+    assert_eq!(error.error_type(), None);
+    assert_eq!(error.code(), None);
     assert_eq!(error.http_detail(), None);
     assert!(error.model_not_found().is_none());
     match &error {
@@ -492,6 +502,8 @@ fn without_router_and_without_user_model_is_not_found() {
         .unwrap_err();
     let expected = ProxyModelNotFoundError::new("/evals/{eval_id}", "missing-model", true);
     assert_eq!(error.status(), 400);
+    assert_eq!(error.error_type(), None);
+    assert_eq!(error.code(), None);
     assert_eq!(error.to_string(), expected.detail.error);
     assert_eq!(
         error.http_detail(),
@@ -651,7 +663,9 @@ fn router_method_missing_names_the_route_type(
     let mut data = data_for("gpt-4o");
     data.insert("user_config".to_owned(), JsonValue::Object(JsonMap::new()));
     let error = route.prepare(kind, data, None).unwrap_err();
-    assert_eq!(error.status(), 500);
+    assert_eq!(error.status(), 400);
+    assert_eq!(error.error_type(), Some("invalid_request_error"));
+    assert_eq!(error.code(), Some("400"));
     assert_eq!(
         error.to_string(),
         format!("'Router' object has no attribute '{route_name}'")

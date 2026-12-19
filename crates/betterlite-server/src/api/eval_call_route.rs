@@ -193,7 +193,7 @@ impl EvalRouteError {
         match self {
             Self::Blocked(_) => ModelBlockedError::STATUS.as_u16(),
             Self::NotFound(_) => ProxyModelNotFoundError::STATUS.as_u16(),
-            Self::RouterMethodMissing { .. } => 500_u16,
+            Self::RouterMethodMissing { .. } => 400_u16,
         }
     }
 
@@ -209,6 +209,22 @@ impl EvalRouteError {
                 Some(JsonValue::Object(detail))
             }
             Self::Blocked(_) | Self::RouterMethodMissing { .. } => None,
+        }
+    }
+
+    #[must_use]
+    pub fn error_type(&self) -> Option<&'static str> {
+        match self {
+            Self::Blocked(_) | Self::NotFound(_) => None,
+            Self::RouterMethodMissing { .. } => Some("invalid_request_error"),
+        }
+    }
+
+    #[must_use]
+    pub fn code(&self) -> Option<&'static str> {
+        match self {
+            Self::Blocked(_) | Self::NotFound(_) => None,
+            Self::RouterMethodMissing { .. } => Some("400"),
         }
     }
 }

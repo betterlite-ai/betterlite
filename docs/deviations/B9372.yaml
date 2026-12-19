@@ -1,11 +1,8 @@
 task: B9372
 deviations:
-  - what: A request whose data carries `user_config` fails with the 500 "'Router' object has no attribute '<route type>'" without building a router from that config, so no Redis server the config names is ever contacted, and a user_config the Router constructor would reject still gets this error instead of the constructor's.
-    why: LiteLLM builds a throwaway Router from the request's user_config before it calls an eval method the Router doesn't have, and when the config names a redis_url, or a redis_host with a redis_port, that constructor opens a Redis connection to it. betterlite builds no router for an eval route, so a request's user_config never opens a connection to a host the request names; a valid config still gets the same 500.
+  - what: A request whose data carries `user_config` fails with the error "'Router' object has no attribute '<route type>'" without building a router from that config, so no Redis server the config names is ever contacted, and a user_config the Router constructor would reject still gets this error instead of the constructor's.
+    why: LiteLLM builds a throwaway Router from the request's user_config before it calls an eval method the Router doesn't have, and when the config names a redis_url, or a redis_host with a redis_port, that constructor opens a Redis connection to it. betterlite builds no router for an eval route, so a request's user_config never opens a connection to a host the request names; a valid config still gets the same error.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L947-L970
-  - what: A missing Router method fails with status 500 and the message "'Router' object has no attribute '<route type>'". LiteLLM's shared exception handler turns the AttributeError into a 400 ProxyException whose message is prefixed with "Invalid request format:".
-    why: B9372 specifies `RouterMethodMissing` as an internal error with status 500 and that exact message, for api_key or api_base with a router, user_config, and router_settings_override with a router.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3723-L3735
 kept_bugs:
   - what: A credential lookup error is swallowed and the eval call proceeds without deployment credentials instead of failing.
     why: "LiteLLM wraps the whole id and group credential lookup in `except Exception: pass`, and B9372 keeps that best-effort behavior, with failed adapter reads answering None."
