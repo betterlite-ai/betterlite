@@ -6,6 +6,7 @@ use betterlite_config::sections::local_ttl_cache::Settings;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use std::collections::{BTreeMap, BinaryHeap};
+use std::fmt;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug)]
@@ -37,6 +38,15 @@ pub struct DualLocalCache {
     pub memory: Arc<Mutex<LocalTtlCache>>,
     pub default_in_memory_ttl: Option<f64>,
     pub diagnostics: Diagnostics,
+}
+
+impl fmt::Debug for DualLocalCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DualLocalCache")
+            .field("memory", &self.memory)
+            .field("default_in_memory_ttl", &self.default_in_memory_ttl)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DualLocalCache {

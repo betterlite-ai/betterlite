@@ -1,15 +1,11 @@
 use std::convert::Infallible;
 use std::future::{Future, ready};
-use std::sync::Arc;
-
-use betterlite_context::local_ttl_cache::dual::DualLocalCache;
-use betterlite_models::decisions::Json;
-use betterlite_models::full_model_metadata::parameters::SupportedParameterSource;
-use betterlite_models::model_capability_predicates::{CapabilityPredicates, CapabilityRequest};
-use betterlite_redact::error::RedactionError;
 
 use crate::api::responses_chat_options::capabilities::CompletionBridgeProbe;
 use crate::responses_bridge::{BridgeRequest, ModelInfoError};
+use betterlite_models::decisions::Json;
+use betterlite_models::full_model_metadata::parameters::SupportedParameterSource;
+use betterlite_models::model_capability_predicates::{CapabilityPredicates, CapabilityRequest};
 
 // The shadow call names no provider, so LiteLLM's adapter resolves no declared params for it
 pub struct NoParameters;
@@ -76,12 +72,4 @@ impl CompletionBridgeProbe for NoBridge {
     fn bridges_back(&self, _request: &BridgeRequest<'_>) -> Result<bool, ModelInfoError> {
         Ok(false)
     }
-}
-
-// B908's message conversion reads and writes a cache; the shadow call never asks it to store anything
-pub fn empty_cache() -> Result<DualLocalCache, RedactionError> {
-    DualLocalCache::with_clock(Arc::new(|| {
-        // A zero clock means any entry stored here never ages out; shadow calls never store tool calls.
-        0.0_f64
-    }))
 }

@@ -66,9 +66,7 @@ fn completed_event<Context>(
         assemble_response(&state.request_input, &request, &chat, state.limits, || {
             (sources.ids)()
         })?;
-    if let Some(cache) = state.cache.as_deref() {
-        store_tool_calls(cache, take(&mut assembled.cache_writes));
-    }
+    store_tool_calls(state.cache.as_ref(), take(&mut assembled.cache_writes));
     let mut response = assembled.response;
     if let Some(raw_id) = state.progress.cached_response_id.clone() {
         response.id = raw_id;

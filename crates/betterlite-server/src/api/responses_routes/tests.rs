@@ -425,7 +425,10 @@ async fn estimate_exchange(
         .unwrap(),
     );
     let app = router(state, Router::new(), Router::new()).layer(Extension(Arc::clone(&counter)));
-    let events = estimate_request(app, instructions).await;
+    let instructions_field =
+        instructions.map_or_else(String::new, |text| format!(r#","instructions":"{text}""#));
+    let body = format!(r#"{{"model":"gpt-4o","input":"hello","stream":true{instructions_field}}}"#);
+    let events = post_events(app, &body).await;
     upstream.finish().unwrap();
     (events, counter)
 }
@@ -438,26 +441,6 @@ fn estimate_stream(terminal_type: &str, delta: Option<&str>, terminal_response: 
         r#"{{"type":"{terminal_type}","sequence_number":2,"response":{terminal_response}}}"#
     );
     format!("data: {created}\n\n{delta_frame}data: {terminal}\n\ndata: [DONE]\n\n")
-}
-
-async fn estimate_request(app: Router, instructions: Option<&str>) -> Vec<Json> {
-    let instructions_field =
-        instructions.map_or_else(String::new, |text| format!(r#","instructions":"{text}""#));
-    let response = app
-        .oneshot(
-            Request::post("/v1/responses")
-                .header("authorization", "Bearer sk-test-master")
-                .header("content-type", "application/json")
-                .body(Body::from(format!(
-                    r#"{{"model":"gpt-4o","input":"hello","stream":true{instructions_field}}}"#
-                )))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
-    parse_events(from_utf8(&bytes).unwrap())
 }
 
 fn terminal_usage(events: &[Json]) -> &IndexMap<String, Json> {
@@ -553,7 +536,7 @@ fn cached_call_write() -> CacheWrite {
     }
 }
 
-async fn events_for_body(app: Router, body: &str) -> Vec<Json> {
+async fn post_events(app: Router, body: &str) -> Vec<Json> {
     let response = app
         .oneshot(
             Request::post("/v1/responses")
@@ -622,7 +605,7 @@ async fn stream_estimate_reads_the_shared_tool_calls_cache() {
     );
     let app = router(Arc::clone(&state), Router::new(), Router::new())
         .layer(Extension(Arc::clone(&counter)));
-    let events = events_for_body(
+    let events = post_events(
         app,
         r#"{"model":"gpt-4o","input":[{"type":"function_call_output","call_id":"call_1","output":"x"}],"stream":true}"#,
     )

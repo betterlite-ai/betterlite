@@ -67,12 +67,6 @@ pub struct SharedRedis {
     pub buffer: Option<Arc<RedisCache>>,
 }
 
-pub struct SharedCacheAdmin {
-    pub reinit: Arc<ResponseCacheReinit>,
-    pub settings: Arc<CacheSettingsManager>,
-    pub writes: Arc<CacheWriteTracker>,
-}
-
 pub struct Shared {
     pub bundled_catalog: Arc<ModelCatalog>,
     pub client: ProxiedClient,
@@ -89,8 +83,10 @@ pub struct Shared {
     pub auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
     pub cache: Arc<DualCache<LocalMemoryOps>>,
     pub tool_calls: Arc<DualLocalCache>,
-    pub cache_admin: SharedCacheAdmin,
     pub response_cache: Arc<ResponseCacheSlot>,
+    pub cache_reinit: Arc<ResponseCacheReinit>,
+    pub cache_settings: Arc<CacheSettingsManager>,
+    pub cache_writes: Arc<CacheWriteTracker>,
     pub secrets: Arc<SecretLookup>,
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,

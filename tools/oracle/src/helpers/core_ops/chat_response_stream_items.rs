@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::chat_response_stream_items::done::{
     MessageDone, ReasoningDone, message_done_event, reasoning_done_event,
@@ -94,6 +95,9 @@ impl Helper for Op {
             custom_llm_provider: input.custom_llm_provider.as_deref(),
             litellm_metadata: input.litellm_metadata.clone(),
             limits: ApiLimits::default(),
+            cache: Arc::new(
+                DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).expect("the cache builds"),
+            ),
         })
         .or_value_error()?;
         let sources = event_sources(input);

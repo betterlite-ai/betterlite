@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -41,7 +43,7 @@ impl ChatBridge<()> for Provider {
         let deps = ResponseChatCall {
             completions: self,
             limits: ApiLimits::default(),
-            cache: self.server.shared.tool_calls.as_ref(),
+            cache: Arc::clone(&self.server.shared.tool_calls),
             parameters: &NoParameters,
             probe: &NoBridge,
             route_all_openai_to_responses: false,

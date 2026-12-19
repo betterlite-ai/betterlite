@@ -95,6 +95,7 @@ where
         .await
         .map_err(CallError::Completion)?;
     finish(
+        &deps.cache,
         Delivery {
             input: prepared.input,
             request: prepared.request,
@@ -104,7 +105,6 @@ where
             sources: call.sources,
             context: call.context,
             limits: deps.limits,
-            cache: Arc::new(DualLocalCache::clone(deps.cache)),
         },
         output,
     )
@@ -112,6 +112,7 @@ where
 }
 
 fn finish<Context>(
+    cache: &Arc<DualLocalCache>,
     delivery: Delivery<Context>,
     output: CompletionOutput,
 ) -> Result<CallOutcome<Context>, ConversionError>
@@ -119,8 +120,8 @@ where
     Context: StreamAssembly,
 {
     match output {
-        CompletionOutput::Response(chat) => response_outcome(&delivery, &chat),
-        CompletionOutput::Stream(body) => stream_outcome(delivery, body),
+        CompletionOutput::Response(chat) => response_outcome(&delivery, cache, &chat),
+        CompletionOutput::Stream(body) => stream_outcome(delivery, cache, body),
         CompletionOutput::Unexpected { python_type } => {
             Err(ConversionError::UnexpectedResponse { python_type })
         }
@@ -130,6 +131,7 @@ where
 // The chat answer becomes the Responses object; request_input is only there because B914 keeps LiteLLM's signature
 fn response_outcome<Context>(
     delivery: &Delivery<Context>,
+    cache: &Arc<DualLocalCache>,
     chat: &ChatCompletionResponse,
 ) -> Result<CallOutcome<Context>, ConversionError> {
     let encoded = serde_json::to_value(&delivery.request)
@@ -140,13 +142,14 @@ fn response_outcome<Context>(
         assemble_response(&delivery.input, &request, chat, delivery.limits, || {
             (delivery.sources.ids)()
         })?;
-    store_tool_calls(delivery.cache.as_ref(), take(&mut assembled.cache_writes));
+    store_tool_calls(cache.as_ref(), take(&mut assembled.cache_writes));
     Ok(CallOutcome::Response(Box::new(assembled)))
 }
 
 // The provider's SSE bytes go through B004's wrapper into B924's iterator, which owns every Responses event
 fn stream_outcome<Context>(
     delivery: Delivery<Context>,
+    cache: &Arc<DualLocalCache>,
     body: CompletionBody,
 ) -> Result<CallOutcome<Context>, ConversionError>
 where
@@ -168,7 +171,7 @@ where
         },
         body,
     );
-    let mut stream = ChatResponseStream::new(
+    let stream = ChatResponseStream::new(
         StreamSetup {
             model: &delivery.identity.model,
             logging_context: delivery.context,
@@ -177,11 +180,11 @@ where
             custom_llm_provider: delivery.identity.custom_llm_provider.as_deref(),
             litellm_metadata: delivery.litellm_metadata,
             limits: delivery.limits,
+            cache: Arc::clone(cache),
         },
         delivery.sources,
         source,
     )?;
-    stream.state.cache = Some(delivery.cache);
     Ok(CallOutcome::Stream(Box::new(stream)))
 }
 

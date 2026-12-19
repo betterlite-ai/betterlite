@@ -44,7 +44,7 @@ use crate::api::responses_session_history::{
     ColdStorageReader, SessionHistory, SessionLog, SpendLogQuery,
 };
 use crate::api::responses_tool_repair::value::Value as RepairValue;
-use crate::shadow_requests::surfaces::environment::{NoBridge, NoParameters, empty_cache};
+use crate::shadow_requests::surfaces::environment::{NoBridge, NoParameters};
 
 use super::completions::{CompletionBody, CompletionClient, CompletionOutput};
 use super::error::{AsyncCallError, CallError};
@@ -58,7 +58,7 @@ const FINISH: &str = "data: {\"id\":\"chat_a\",\"object\":\"chat.completion.chun
 const DONE: &str = "data: [DONE]\n\n";
 
 struct World {
-    cache: DualLocalCache,
+    cache: Arc<DualLocalCache>,
     parameters: NoParameters,
     probe: NoBridge,
 }
@@ -66,7 +66,9 @@ struct World {
 impl World {
     fn new() -> Self {
         Self {
-            cache: empty_cache().unwrap(),
+            cache: Arc::new(
+                DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).expect("the cache builds"),
+            ),
             parameters: NoParameters,
             probe: NoBridge,
         }
@@ -79,7 +81,7 @@ impl World {
         ResponseChatCall {
             completions,
             limits: ApiLimits::default(),
-            cache: &self.cache,
+            cache: Arc::clone(&self.cache),
             parameters: &self.parameters,
             probe: &self.probe,
             route_all_openai_to_responses: false,

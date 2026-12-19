@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
 use betterlite_streaming::stream_chunk_shaping::records::JsonValue;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
@@ -35,6 +36,9 @@ pub(super) fn state_with_details(
         custom_llm_provider: provider,
         litellm_metadata,
         limits: ApiLimits::default(),
+        cache: Arc::new(
+            DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).expect("the cache builds"),
+        ),
     })
     .expect("the state builds")
 }
@@ -161,6 +165,9 @@ pub(super) fn state_with_assembly(
         custom_llm_provider: None,
         litellm_metadata: None,
         limits: ApiLimits::default(),
+        cache: Arc::new(
+            DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).expect("the cache builds"),
+        ),
     })
     .expect("the state builds")
 }

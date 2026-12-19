@@ -41,7 +41,7 @@ use crate::server::inputs::StartupOutputs;
 #[cfg(any(test, feature = "testing"))]
 use crate::server::inputs::memory::InMemoryError;
 use crate::shared_ports::agents::SharedAgents;
-use crate::state::shared::{Shared, SharedCacheAdmin};
+use crate::state::shared::Shared;
 
 // LiteLLM's InMemoryCache max_size_per_item, in KiB
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
@@ -76,7 +76,6 @@ struct Derived {
     aws_credentials: AwsCredentialChain,
     cache: Arc<DualCache<LocalMemoryOps>>,
     tool_calls: Arc<DualLocalCache>,
-    cache_admin: SharedCacheAdmin,
     router_views: Arc<RouterViews>,
     agents: Arc<SharedAgents>,
     budget: Arc<BudgetServices>,
@@ -116,21 +115,13 @@ fn derive(values: &SharedValues) -> Result<Derived, SharedStateError> {
         aws_credentials,
         cache: Arc::new(cache),
         tool_calls: Arc::new(tool_calls),
-        cache_admin: cache_admin(startup),
         router_views: Arc::new(RouterViews { handle }),
         agents: Arc::new(agents),
         budget: budget.services,
     })
 }
 
-fn cache_admin(startup: &StartupOutputs) -> SharedCacheAdmin {
-    SharedCacheAdmin {
-        reinit: Arc::clone(&startup.cache_reinit),
-        settings: Arc::clone(&startup.cache_settings),
-        writes: Arc::clone(&startup.cache_writes),
-    }
-}
-
+#[expect(clippy::too_many_lines, reason = "one line per Shared field")]
 fn assemble(values: SharedValues, derived: Derived) -> Shared {
     Shared {
         bundled_catalog: values.catalog,
@@ -148,8 +139,10 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         auth_cache: values.startup.auth_cache,
         cache: derived.cache,
         tool_calls: derived.tool_calls,
-        cache_admin: derived.cache_admin,
         response_cache: values.startup.response_cache,
+        cache_reinit: values.startup.cache_reinit,
+        cache_settings: values.startup.cache_settings,
+        cache_writes: values.startup.cache_writes,
         secrets: values.startup.secrets,
         plugins: values.startup.plugins,
         jwt_signer: values.startup.jwt_signer,

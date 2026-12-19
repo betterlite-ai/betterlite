@@ -72,6 +72,7 @@ pub struct StreamProgress {
     pub queued_web_search_call_ids: BTreeSet<String>,
 }
 
+#[derive(Debug)]
 pub struct ChatStreamState<Context = LoggingState> {
     pub model: String,
     pub logging_context: Context,
@@ -83,7 +84,7 @@ pub struct ChatStreamState<Context = LoggingState> {
     pub namespace_tool_names: BTreeMap<String, NamespacedName>,
     pub limits: ApiLimits,
     pub progress: StreamProgress,
-    pub cache: Option<Arc<DualLocalCache>>,
+    pub cache: Arc<DualLocalCache>,
 }
 
 pub struct StreamSetup<'setup, Context> {
@@ -94,6 +95,7 @@ pub struct StreamSetup<'setup, Context> {
     pub custom_llm_provider: Option<&'setup str>,
     pub litellm_metadata: Option<IndexMap<String, Json>>,
     pub limits: ApiLimits,
+    pub cache: Arc<DualLocalCache>,
 }
 
 impl<Context> ChatStreamState<Context> {
@@ -110,7 +112,7 @@ impl<Context> ChatStreamState<Context> {
             namespace_tool_names: name_map(tools)?,
             limits: setup.limits,
             progress: StreamProgress::default(),
-            cache: None,
+            cache: setup.cache,
         };
         // output index 0 is reserved for the message item, so the first tool call takes 1
         state.progress.next_tool_output_index = FIRST_TOOL_OUTPUT_INDEX;
