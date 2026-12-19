@@ -105,7 +105,7 @@ impl ReservationRelease for InteractionRelease {
         Box::pin(async move {
             let handle = reservation_handle(reservation)?;
             self.settlement.release(&handle).await?;
-            Ok(())
+            Ok::<(), InteractionReleaseError>(())
         })
     }
 }
@@ -134,7 +134,7 @@ fn reservation_handle(fields: &MetadataMap) -> PayloadResult<ReservationHandle> 
 
 fn entries_field(fields: &MetadataMap) -> PayloadResult<Vec<ReservationEntry>> {
     let value = required(fields, "entries", "entries".to_owned())?;
-    let Json::Array(items) = value else {
+    let Json::List(items) = value else {
         return Err(ReservationPayloadError::FieldType(
             "entries".to_owned(),
             "a list",

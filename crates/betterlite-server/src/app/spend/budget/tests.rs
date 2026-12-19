@@ -6,7 +6,11 @@ use std::sync::Arc;
 use axum::body::{Body, Bytes};
 use axum::http::Request;
 use betterlite_auth::auth_key_validation::constructed_identity;
+use betterlite_auth::budget_counter::CounterEntityType;
 use betterlite_auth::current_spend::{SpendQuery, WindowDescriptors};
+use betterlite_auth::reservation_settlement::entry::ReservationEntry;
+use betterlite_auth::reservation_settlement::error::SettlementError;
+use betterlite_auth::reservation_settlement::handle::ReservationState;
 use betterlite_auth::resolved_key::auth::{AuthInput, ParentOtelSpan, UserAPIKeyAuth};
 use betterlite_auth::session_auth::with_parent_span_of;
 use betterlite_auth::spend_increments::error::SpendIncrementError;
@@ -21,6 +25,8 @@ use betterlite_error::error::details::BudgetExceededDetails;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
+use betterlite_logging::logging_interactions::reservation::ReservationRelease as _;
+use betterlite_models::call_helpers::metadata::MetadataMap;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
@@ -29,7 +35,10 @@ use rust_decimal::Decimal;
 use secrecy::SecretString;
 use tokio_util::task::TaskTracker;
 
-use super::shadow_spend;
+use super::{
+    InteractionReleaseError, ReservationPayloadError, entity_type, interaction_release,
+    reservation_handle, shadow_spend,
+};
 use crate::auth::auth_admission::install::{AdmissionFacts, install_rule};
 use crate::auth::auth_identity::{
     AuthBackend, StageFailure, StageInput, prefetch_stage, stage_input,
@@ -54,6 +63,10 @@ const END_USER: &str = "budget-end-user";
 const MODEL: &str = "gpt-4o";
 const CAP: &str = r#"{"gpt-4o": {"max_budget": 2, "budget_duration": "1d"}}"#;
 const SHADOW_KEY: &str = "spend:shadow_eval:job-1";
+const COUNTER: &str = "spend:user:u1";
+const RESERVATION: &str = r#"{"reserved_cost": 5, "input_cost": 1.5, "finalized": false, "callback_bound": false,
+    "entries": [{"counter_key": "spend:user:u1", "entity_type": "User", "entity_id": "u1",
+        "reserved_cost": 5, "applied_adjustment": 0}]}"#;
 const CHARGED: &str = r#"{"id": "charge", "trace_id": "trace", "session_id": "session", "call_type": "completion",
     "response_cost": 3, "status": "success",
     "status_fields": {"llm_api_status": "success", "guardrail_status": "not_run"},
@@ -418,4 +431,279 @@ async fn budget_shadow_write_returns_the_counter_error_unchanged() {
         .await
         .unwrap();
     assert_eq!(read, Decimal::ONE);
+}
+
+fn reservation() -> MetadataMap {
+    serde_json::from_str(RESERVATION).unwrap()
+}
+
+// the reservation with one top-level field replaced by the given JSON text, or removed
+fn patched(key: &str, value: Option<&str>) -> MetadataMap {
+    let mut map = reservation();
+    match value {
+        Some(text) => {
+            map.insert(key.to_owned(), serde_json::from_str(text).unwrap());
+        }
+        None => {
+            map.shift_remove(key);
+        }
+    }
+    map
+}
+
+async fn stored_spend(resources: &Shared) -> Decimal {
+    disabled_services(&resources.spend_counter_cache)
+        .spend_counters()
+        .unwrap()
+        .reader
+        .read_spend(COUNTER, Decimal::ZERO, Decimal::MAX)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn budget_interaction_release_settles_the_reserved_counter() {
+    let resources = settled_shared();
+    seed_spend(&resources.spend_counter_cache, COUNTER, 5.0_f64);
+    assert_eq!(stored_spend(&resources).await, Decimal::from(5_i32));
+    interaction_release(&resources)
+        .release(&reservation())
+        .await
+        .unwrap();
+    assert_eq!(stored_spend(&resources).await, Decimal::ZERO);
+}
+
+#[tokio::test]
+async fn budget_interaction_release_leaves_a_finalized_reservation_alone() {
+    let resources = settled_shared();
+    seed_spend(&resources.spend_counter_cache, COUNTER, 5.0_f64);
+    interaction_release(&resources)
+        .release(&patched("finalized", Some("true")))
+        .await
+        .unwrap();
+    assert_eq!(stored_spend(&resources).await, Decimal::from(5_i32));
+}
+
+#[tokio::test]
+async fn budget_interaction_release_returns_the_settlement_error_unchanged() {
+    let resources = runtime_shared();
+    let error = interaction_release(&resources)
+        .release(&reservation())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        InteractionReleaseError::Settlement(SettlementError::Write(SpendWriteError::Layers(
+            LayersError::Unavailable
+        )))
+    ));
+}
+
+#[tokio::test]
+async fn budget_interaction_release_names_the_reservation_field_it_cannot_read() {
+    let resources = settled_shared();
+    seed_spend(&resources.spend_counter_cache, COUNTER, 5.0_f64);
+    let error = interaction_release(&resources)
+        .release(&patched("entries", None))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        &error,
+        InteractionReleaseError::Reservation(ReservationPayloadError::Missing(field))
+            if field == "entries"
+    ));
+    assert_eq!(
+        error.to_string(),
+        "the budget reservation field entries is missing"
+    );
+    assert_eq!(stored_spend(&resources).await, Decimal::from(5_i32));
+}
+
+#[test]
+fn budget_reservation_handle_carries_every_field_of_the_record() {
+    let mut map = patched("finalized", Some("true"));
+    map.insert("callback_bound".to_owned(), Json::Bool(true));
+    let handle = reservation_handle(&map).unwrap();
+    let state = handle.0.lock().unwrap().clone();
+    assert_eq!(
+        state,
+        ReservationState {
+            reserved_cost: Decimal::from(5_i32),
+            entries: vec![ReservationEntry {
+                counter_key: Some(COUNTER.to_owned()),
+                entity_type: CounterEntityType::User,
+                entity_id: "u1".to_owned(),
+                reserved_cost: Some(Decimal::from(5_i32)),
+                applied_adjustment: Decimal::ZERO,
+            }],
+            finalized: true,
+            callback_bound: true,
+            input_cost: Decimal::new(15_i64, 1_u32),
+        }
+    );
+}
+
+#[rstest]
+#[case::absent(
+    r#"[{"entity_type": "team_member", "entity_id": "t1", "applied_adjustment": -2.5}]"#
+)]
+#[case::null(
+    r#"[{"counter_key": null, "entity_type": "team_member", "entity_id": "t1", "reserved_cost": null, "applied_adjustment": -2.5}]"#
+)]
+fn budget_reservation_entry_without_optional_fields_keeps_them_unset(#[case] entries: &str) {
+    let handle = reservation_handle(&patched("entries", Some(entries))).unwrap();
+    let state = handle.0.lock().unwrap().clone();
+    assert_eq!(
+        state.entries,
+        vec![ReservationEntry {
+            counter_key: None,
+            entity_type: CounterEntityType::TeamMember,
+            entity_id: "t1".to_owned(),
+            reserved_cost: None,
+            applied_adjustment: Decimal::new(-25_i64, 1_u32),
+        }]
+    );
+    assert!(!state.finalized);
+    assert!(!state.callback_bound);
+}
+
+#[test]
+fn budget_reservation_handle_reads_an_empty_entry_list() {
+    let handle = reservation_handle(&patched("entries", Some("[]"))).unwrap();
+    assert!(handle.0.lock().unwrap().entries.is_empty());
+}
+
+#[rstest]
+#[case::reserved_cost_missing("reserved_cost", None, "reserved_cost is missing")]
+#[case::input_cost_missing("input_cost", None, "input_cost is missing")]
+#[case::finalized_missing("finalized", None, "finalized is missing")]
+#[case::callback_bound_missing("callback_bound", None, "callback_bound is missing")]
+#[case::entries_missing("entries", None, "entries is missing")]
+#[case::reserved_cost_text("reserved_cost", Some(r#""5""#), "reserved_cost must be a number")]
+#[case::input_cost_null("input_cost", Some("null"), "input_cost must be a number")]
+#[case::finalized_number("finalized", Some("1"), "finalized must be a boolean")]
+#[case::callback_bound_text(
+    "callback_bound",
+    Some(r#""false""#),
+    "callback_bound must be a boolean"
+)]
+#[case::entries_object("entries", Some("{}"), "entries must be a list")]
+#[case::entry_number("entries", Some("[1]"), "entries[0] must be an object")]
+#[case::entity_type_missing(
+    "entries",
+    Some(r#"[{"entity_id": "u1", "applied_adjustment": 0}]"#),
+    "entries[0].entity_type is missing"
+)]
+#[case::entity_type_number(
+    "entries",
+    Some(r#"[{"entity_type": 1, "entity_id": "u1", "applied_adjustment": 0}]"#),
+    "entries[0].entity_type must be a string"
+)]
+#[case::entity_type_unknown(
+    "entries",
+    Some(r#"[{"entity_type": "Bogus", "entity_id": "u1", "applied_adjustment": 0}]"#),
+    "entries[0].entity_type has unknown entity type Bogus"
+)]
+#[case::entity_id_missing(
+    "entries",
+    Some(r#"[{"entity_type": "User", "applied_adjustment": 0}]"#),
+    "entries[0].entity_id is missing"
+)]
+#[case::entity_id_number(
+    "entries",
+    Some(r#"[{"entity_type": "User", "entity_id": 7, "applied_adjustment": 0}]"#),
+    "entries[0].entity_id must be a string"
+)]
+#[case::counter_key_number(
+    "entries",
+    Some(
+        r#"[{"counter_key": 7, "entity_type": "User", "entity_id": "u1", "applied_adjustment": 0}]"#
+    ),
+    "entries[0].counter_key must be a string"
+)]
+#[case::entry_reserved_cost_text(
+    "entries",
+    Some(
+        r#"[{"entity_type": "User", "entity_id": "u1", "reserved_cost": "5", "applied_adjustment": 0}]"#
+    ),
+    "entries[0].reserved_cost must be a number"
+)]
+#[case::applied_adjustment_missing(
+    "entries",
+    Some(r#"[{"entity_type": "User", "entity_id": "u1"}]"#),
+    "entries[0].applied_adjustment is missing"
+)]
+#[case::applied_adjustment_text(
+    "entries",
+    Some(r#"[{"entity_type": "User", "entity_id": "u1", "applied_adjustment": "0"}]"#),
+    "entries[0].applied_adjustment must be a number"
+)]
+#[case::second_entry_is_indexed(
+    "entries",
+    Some(r#"[{"entity_type": "User", "entity_id": "u1", "applied_adjustment": 0}, 3]"#),
+    "entries[1] must be an object"
+)]
+fn budget_reservation_handle_names_the_field_it_refuses(
+    #[case] key: &str,
+    #[case] value: Option<&str>,
+    #[case] detail: &str,
+) {
+    let error = reservation_handle(&patched(key, value)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!("the budget reservation field {detail}")
+    );
+}
+
+#[rstest]
+#[case::reserved_cost("reserved_cost", "1e100", "reserved_cost")]
+#[case::input_cost("input_cost", "1e100", "input_cost")]
+#[case::entry_reserved_cost(
+    "entries",
+    r#"[{"entity_type": "User", "entity_id": "u1", "reserved_cost": 1e100, "applied_adjustment": 0}]"#,
+    "entries[0].reserved_cost"
+)]
+#[case::applied_adjustment(
+    "entries",
+    r#"[{"entity_type": "User", "entity_id": "u1", "applied_adjustment": 1e100}]"#,
+    "entries[0].applied_adjustment"
+)]
+fn budget_reservation_handle_refuses_a_number_that_is_not_a_decimal(
+    #[case] key: &str,
+    #[case] value: &str,
+    #[case] field: &str,
+) {
+    let error = reservation_handle(&patched(key, Some(value))).unwrap_err();
+    assert!(matches!(error, ReservationPayloadError::Decimal(..)));
+    assert!(error.to_string().starts_with(&format!(
+        "the budget reservation field {field} is not a decimal: "
+    )));
+}
+
+#[rstest]
+#[case::litellm_key("Key", Some(CounterEntityType::Key))]
+#[case::litellm_team("Team", Some(CounterEntityType::Team))]
+#[case::litellm_team_member("TeamMember", Some(CounterEntityType::TeamMember))]
+#[case::litellm_user("User", Some(CounterEntityType::User))]
+#[case::litellm_end_user("EndUser", Some(CounterEntityType::EndUser))]
+#[case::litellm_tag("Tag", Some(CounterEntityType::Tag))]
+#[case::litellm_access_group("Model access group", Some(CounterEntityType::ModelAccessGroup))]
+#[case::litellm_organization("Organization", Some(CounterEntityType::Organization))]
+#[case::litellm_project("Project", Some(CounterEntityType::Project))]
+#[case::wire_key("key", Some(CounterEntityType::Key))]
+#[case::wire_team("team", Some(CounterEntityType::Team))]
+#[case::wire_team_member("team_member", Some(CounterEntityType::TeamMember))]
+#[case::wire_user("user", Some(CounterEntityType::User))]
+#[case::wire_end_user("end_user", Some(CounterEntityType::EndUser))]
+#[case::wire_tag("tag", Some(CounterEntityType::Tag))]
+#[case::wire_access_group("model_access_group", Some(CounterEntityType::ModelAccessGroup))]
+#[case::wire_organization("organization", Some(CounterEntityType::Organization))]
+#[case::wire_project("project", Some(CounterEntityType::Project))]
+#[case::unknown("budget", None)]
+#[case::empty("", None)]
+fn budget_entity_type_reads_litellm_and_wire_names(
+    #[case] name: &str,
+    #[case] expected: Option<CounterEntityType>,
+) {
+    assert_eq!(entity_type(name), expected);
 }
