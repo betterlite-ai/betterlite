@@ -9,13 +9,14 @@ use crate::guardrails::unified_chat::stamps::StampSource;
 #[derive(Clone, Copy)]
 pub struct ClockStamps {
     pub now: fn() -> SystemTime,
+    pub next_id: fn() -> Uuid,
 }
 
 impl StampSource for ClockStamps {
     fn stamp(&self) -> BlockStamp {
         BlockStamp {
-            response_id: format!("resp_{}", Uuid::new_v4()),
-            message_id: format!("msg_{}", Uuid::new_v4()),
+            response_id: format!("resp_{}", (self.next_id)()),
+            message_id: format!("msg_{}", (self.next_id)()),
             created_at: epoch_seconds((self.now)()),
         }
     }

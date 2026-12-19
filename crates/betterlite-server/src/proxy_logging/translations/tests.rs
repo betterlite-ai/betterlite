@@ -111,6 +111,10 @@ fn fixed_now() -> SystemTime {
     UNIX_EPOCH.checked_add(Duration::from_secs(1_234)).unwrap()
 }
 
+fn fixed_id() -> Uuid {
+    Uuid::from_u128(7_u128)
+}
+
 fn before_epoch() -> SystemTime {
     UNIX_EPOCH.checked_sub(Duration::from_secs(1)).unwrap()
 }
@@ -152,6 +156,18 @@ fn chat_items() -> Vec<StreamItem> {
     ]
 }
 
+// open chat chunks with no object marker, so only the request route can resolve their translation
+fn unmarked_items() -> Vec<StreamItem> {
+    ["hello ", "world"]
+        .into_iter()
+        .map(|content| {
+            let mut fields = chunk(content, None);
+            fields.remove("object");
+            StreamItem::Json(GuardrailValue::Object(fields))
+        })
+        .collect()
+}
+
 fn user_key() -> UserApiKey {
     UserApiKey::from([("user_id".to_owned(), text("user-1"))])
 }
@@ -185,10 +201,11 @@ impl GuardrailBases for FixedBases {
     }
 }
 
-// A guardrail whose apply_guardrail counts its scans and answers the inputs unchanged
+// A guardrail whose apply_guardrail counts its scans and answers the inputs unchanged, or blocks when told to
 #[derive(Default)]
 struct CountingGuard {
     scans: Mutex<usize>,
+    blocks: bool,
 }
 
 impl CountingGuard {
@@ -231,28 +248,46 @@ impl ProxyCallback for CountingGuard {
         let mut scans = self.scans.lock().unwrap_or_else(PoisonError::into_inner);
         *scans = scans.saturating_add(1);
         drop(scans);
+        if self.blocks {
+            return Box::pin(ready(Err(GuardrailFailure::Other("blocked".to_owned()))));
+        }
         Box::pin(ready(Ok(inputs)))
+    }
+}
+
+// What one streamed call hands the iterator hook
+struct Feed<'feed> {
+    items: Vec<StreamItem>,
+    route: Option<&'feed str>,
+    key: UserApiKey,
+    buffered: bool,
+}
+
+fn chat_feed(items: Vec<StreamItem>) -> Feed<'static> {
+    Feed {
+        items,
+        route: Some("/v1/chat/completions"),
+        key: user_key(),
+        buffered: false,
     }
 }
 
 async fn hooked(
     translations: &RegistryTranslations,
     guard: &Arc<CountingGuard>,
-    items: Vec<StreamItem>,
-    route: Option<&str>,
-    key: &UserApiKey,
+    feed: Feed<'_>,
 ) -> Vec<HookOutput> {
     let mut data = RequestData::new();
-    let source: ItemStream<'_> = Box::pin(stream::iter(items.into_iter().map(Ok)));
+    let source: ItemStream<'_> = Box::pin(stream::iter(feed.items.into_iter().map(Ok)));
     let call = IteratorCall {
-        user_api_key_dict: key,
+        user_api_key_dict: &feed.key,
         request_data: &mut data,
         kind: IteratorKind::ApplyGuardrail,
-        buffer_until_moderated_default: false,
+        buffer_until_moderated_default: feed.buffered,
     };
     let callback = Arc::clone(guard);
     translations
-        .iterator_hook(CallbackContract(callback), source, call, route)
+        .iterator_hook(CallbackContract(callback), source, call, feed.route)
         .collect()
         .await
 }
@@ -356,7 +391,10 @@ async fn translations_post_call_runs_the_live_logging_and_errors_once_it_is_drop
 
 #[test]
 fn translations_two_stamps_differ() {
-    let stamps = ClockStamps { now: fixed_now };
+    let stamps = ClockStamps {
+        now: fixed_now,
+        next_id: Uuid::new_v4,
+    };
     let first = stamps.stamp();
     let second = stamps.stamp();
     assert_ne!(first.response_id, second.response_id);
@@ -377,8 +415,25 @@ fn translations_two_stamps_differ() {
 
 #[test]
 fn translations_stamps_before_the_epoch_read_zero() {
-    let stamps = ClockStamps { now: before_epoch };
+    let stamps = ClockStamps {
+        now: before_epoch,
+        next_id: fixed_id,
+    };
     assert_eq!(stamps.stamp().created_at, 0_i64);
+}
+
+#[test]
+fn translations_stamps_draw_both_ids_from_the_given_generator() {
+    let stamps = ClockStamps {
+        now: fixed_now,
+        next_id: fixed_id,
+    };
+    let stamp = stamps.stamp();
+    assert_eq!(
+        stamp.response_id,
+        "resp_00000000-0000-0000-0000-000000000007"
+    );
+    assert_eq!(stamp.message_id, "msg_00000000-0000-0000-0000-000000000007");
 }
 
 #[tokio::test]
@@ -404,8 +459,7 @@ async fn translations_assembler_joins_the_streamed_text() {
 async fn translations_iterator_hook_stops_without_guardrail_settings() {
     let (_state, translations) = installed_translations(None);
     let guard = Arc::new(CountingGuard::default());
-    let route = Some("/v1/chat/completions");
-    let outputs = hooked(&translations, &guard, chat_items(), route, &user_key()).await;
+    let outputs = hooked(&translations, &guard, chat_feed(chat_items())).await;
     assert_eq!(
         stop_reason(&outputs),
         "guardrail None has no guardrail settings to scan the streamed response with, so the stream stops"
@@ -418,8 +472,11 @@ async fn translations_iterator_hook_stops_on_an_unreadable_key() {
     let (_state, translations) = installed_translations(Some(scan_base()));
     let guard = Arc::new(CountingGuard::default());
     let key = UserApiKey::from([("api_key".to_owned(), GuardrailValue::SignedInteger(7_i64))]);
-    let route = Some("/v1/chat/completions");
-    let outputs = hooked(&translations, &guard, chat_items(), route, &key).await;
+    let feed = Feed {
+        key,
+        ..chat_feed(chat_items())
+    };
+    let outputs = hooked(&translations, &guard, feed).await;
     let reason = stop_reason(&outputs);
     assert!(reason.starts_with("guardrail scan "), "{reason}");
     assert!(reason.ends_with(", so the stream stops"), "{reason}");
@@ -430,9 +487,34 @@ async fn translations_iterator_hook_stops_on_an_unreadable_key() {
 async fn translations_iterator_hook_scans_a_chat_stream_through_the_registry() {
     let (_state, translations) = installed_translations(Some(scan_base()));
     let guard = Arc::new(CountingGuard::default());
-    let route = Some("/v1/chat/completions");
-    let outputs = hooked(&translations, &guard, chat_items(), route, &user_key()).await;
-    assert_eq!(passed_items(&outputs), chat_items());
+    let outputs = hooked(&translations, &guard, chat_feed(unmarked_items())).await;
+    assert_eq!(passed_items(&outputs), unmarked_items());
+    assert!(guard.scans() >= 1_usize);
+}
+
+#[rstest]
+#[case::buffered(true, 0_usize)]
+#[case::streamed(false, 2_usize)]
+#[tokio::test]
+async fn translations_iterator_hook_forwards_the_buffer_default(
+    #[case] buffered: bool,
+    #[case] sent_before_block: usize,
+) {
+    let (_state, translations) = installed_translations(Some(scan_base()));
+    let guard = Arc::new(CountingGuard {
+        blocks: true,
+        ..CountingGuard::default()
+    });
+    let feed = Feed {
+        buffered,
+        ..chat_feed(unmarked_items())
+    };
+    let outputs = hooked(&translations, &guard, feed).await;
+    let (last, sent) = outputs.split_last().unwrap();
+    assert!(last.is_err(), "the end scan did not block");
+    let mut expected = unmarked_items();
+    expected.truncate(sent_before_block);
+    assert_eq!(passed_items(sent), expected);
     assert!(guard.scans() >= 1_usize);
 }
 
@@ -441,7 +523,11 @@ async fn translations_iterator_hook_passes_a_stream_with_no_translation() {
     let (_state, translations) = installed_translations(Some(scan_base()));
     let guard = Arc::new(CountingGuard::default());
     let items = vec![StreamItem::Json(text("plain"))];
-    let outputs = hooked(&translations, &guard, items.clone(), None, &user_key()).await;
+    let feed = Feed {
+        route: None,
+        ..chat_feed(items.clone())
+    };
+    let outputs = hooked(&translations, &guard, feed).await;
     assert_eq!(passed_items(&outputs), items);
     assert_eq!(guard.scans(), 0_usize);
 }

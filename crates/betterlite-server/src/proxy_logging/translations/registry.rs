@@ -7,6 +7,7 @@ use betterlite_guardrails::unified_dispatch::registry::TranslationRegistry;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::collected_assembly::silent::silent_hooks;
+use uuid::Uuid;
 
 use super::assembler::CollectedAssembler;
 use super::error::TranslationsError;
@@ -41,6 +42,7 @@ pub fn translation_registry(
     let config = RegistryConfig {
         stamps: ClockStamps {
             now: SystemTime::now,
+            next_id: Uuid::new_v4,
         },
         assembler,
         limits: ApiLimits::default(),
