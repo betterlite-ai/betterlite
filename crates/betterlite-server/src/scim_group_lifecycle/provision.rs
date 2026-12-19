@@ -1,9 +1,12 @@
+mod input;
 mod tests;
+use self::input::Placeholder;
 use super::Engine;
+use crate::alerting::runtime::AlertRuntime;
 use crate::key_persistence::{
     error::KeyPersistenceError,
     generation::generate_key_helper_fn,
-    input::{ArgsMap, GenerateKeyInput, RequestType, TableName},
+    input::GenerateKeyInput,
     settings::{KeyPersistenceSettings, KeyPersistenceState},
 };
 use crate::routes::team_create::engine::fresh_cipher;
@@ -12,7 +15,6 @@ use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::budget_reset::ResetClocks;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::key_user_writes::{
     WritePorts,
     retry::{FailureEvent, FailureFuture, FailureSink, SystemWriteClock},
@@ -20,12 +22,12 @@ use betterlite_db::key_user_writes::{
 use betterlite_db::migration_ledger::lock::{LockError, SystemJitter};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::tool_spend::TokioPause;
+use betterlite_logging::budget_email::event::WebhookEvent;
 use betterlite_secrets::secret_codec::OsNonces;
-use betterlite_server_base::key_fields::{
-    decode::decode_group, error::DecodeError, values::Amount,
-};
+use betterlite_server_base::key_fields::{decode::decode_group, error::DecodeError};
 use betterlite_server_management::access_group_sync::key::postgres::PostgresKeyMembership;
 use betterlite_server_management::key_create_caller::CreateCaller;
+use betterlite_server_management::key_event_sinks::ports::KeyCreatedMailer;
 use betterlite_server_management::key_policy_fields::KeyClock;
 use betterlite_server_management::object_permissions::{
     error::ObjectPermissionError, update::set_object_permission,
@@ -38,10 +40,11 @@ use betterlite_server_management::organization_members::{
 };
 use betterlite_server_management::proxy_request_contracts::user::NewUserRequest;
 use betterlite_server_management::scim_member_provision::{ProvisionError, Provisioner};
-use betterlite_server_management::scim_projections::lookups::ScimLookups;
 use betterlite_server_management::scim_records::group::Group;
-use betterlite_server_management::user_delete::audit::{
-    SinkUserAudit, UserAudit as _, UserAuditSubject,
+use betterlite_server_management::user_delete::{
+    audit::SinkUserAudit,
+    hook::{CreatedUser, UserCreatedHook},
+    postgres::PostgresCreatedUserDirectory,
 };
 use betterlite_server_management::user_fields::membership::{
     OrganizationAddCall, OrganizationAddError, OrganizationMemberAdder,
@@ -50,7 +53,6 @@ use betterlite_server_management::user_management::{
     CreateEffects, CreateSettings, fields::Fields,
 };
 use chrono::Utc;
-use serde::Deserialize;
 use std::future::ready;
 use std::sync::Arc;
 use thiserror::Error;
@@ -110,49 +112,6 @@ enum UserError {
     Cache,
 }
 
-#[derive(Deserialize)]
-struct Placeholder {
-    user_id: String,
-    user_email: String,
-    user_alias: Option<String>,
-    user_role: Option<String>,
-    metadata: Option<Fields>,
-    models: Option<Vec<String>>,
-    max_budget: Option<Amount>,
-    budget_duration: Option<String>,
-    team_id: Option<String>,
-    object_permission_id: Option<String>,
-    tpm_limit: Option<i64>,
-    rpm_limit: Option<i64>,
-    max_parallel_requests: Option<i64>,
-    model_max_budget: Option<Fields>,
-}
-
-impl From<Placeholder> for GenerateKeyInput {
-    fn from(user: Placeholder) -> Self {
-        let defaults = Self::default();
-        Self {
-            request_type: RequestType::User,
-            table_name: Some(TableName::User),
-            user_id: Some(user.user_id),
-            user_email: Some(user.user_email),
-            user_alias: user.user_alias,
-            user_role: user.user_role,
-            metadata: ArgsMap(user.metadata),
-            models: user.models.unwrap_or_default(),
-            max_budget: user.max_budget.map(|amount| amount.0),
-            budget_duration: user.budget_duration,
-            team_id: user.team_id,
-            object_permission_id: user.object_permission_id,
-            tpm_limit: user.tpm_limit,
-            rpm_limit: user.rpm_limit,
-            max_parallel_requests: user.max_parallel_requests,
-            model_max_budget: ArgsMap(user.model_max_budget),
-            ..defaults
-        }
-    }
-}
-
 #[async_trait]
 impl CreateEffects for Effects<'_> {
     type Error = UserError;
@@ -205,34 +164,57 @@ impl CreateEffects for Effects<'_> {
         .await?)
     }
 
-    fn schedule_hook(&self, _request: &NewUserRequest, response: &Fields, auth: &UserAPIKeyAuth) {
-        let Some(JsonData::String(id)) = response.get("user_id") else {
-            return;
-        };
-        let Ok(caller) = CreateCaller::from_auth(auth) else {
-            return;
-        };
-        let parts = Slot::parts(&self.engine.server);
+    fn schedule_hook(&self, request: &NewUserRequest, response: &Fields, auth: &UserAPIKeyAuth) {
+        let server = Arc::clone(&self.engine.server);
+        let parts = Slot::parts(&server);
+        let store = self.store.clone();
+        let send_invite = request.send_invite_email;
+        let caller = auth.clone();
+        let result = decode_group::<NewUserRequest>(response);
         let audit = SinkUserAudit {
             sink: Arc::clone(&parts.sink),
             spawner: Arc::clone(&parts.spawner),
             litellm_proxy_admin_name: Some(self.engine.create.proxy_admin_name.to_owned()),
         };
-        let store = self.store.clone();
-        let user_id = id.clone();
         let _task = self.engine.server.auth_key_lookup.tasks.spawn(async move {
-            let directory = ScimLookups { store: &store };
-            if let Ok(user) = directory.check_user_exists(&user_id).await {
-                let subject = UserAuditSubject {
-                    user: &user,
-                    caller: &caller.identity(),
-                    changed_by: caller.user_id.as_deref(),
-                };
-                if let Err(error) = audit.schedule_created(&subject) {
-                    tracing::warn!(%error,"SCIM user audit failed");
+            let user = match result {
+                Ok(user) => user,
+                Err(error) => {
+                    tracing::error!(%error, "SCIM creation hook response failed");
+                    return;
                 }
+            };
+            let created = CreatedUser {
+                token: None,
+                spend: user.base.spend.flatten().map(|amount| amount.0),
+                max_budget: user.max_budget.map(|amount| amount.0),
+                user_id: user.base.user_id.flatten(),
+                user_email: user.user_email,
+                team_id: user.base.team_id.flatten(),
+                key_alias: user.base.key_alias.flatten(),
+            };
+            let hook = UserCreatedHook {
+                alerting: &server.config.sections.user_delete.alerting,
+                mailer: Arc::new(Invitations(server.shared.proxy_logging.slack_alerting())),
+                directory: Some(&PostgresCreatedUserDirectory { store: &store }),
+                audit: &audit,
+                tasks: &server.auth_key_lookup.tasks,
+            };
+            if let Err(error) = hook.run(send_invite, &created, &caller).await {
+                tracing::error!(%error, "SCIM user creation hook failed");
             }
         });
+    }
+}
+
+struct Invitations(Arc<AlertRuntime>);
+
+#[async_trait]
+impl KeyCreatedMailer for Invitations {
+    async fn send(&self, event: WebhookEvent) {
+        if let Err(error) = self.0.send_key_invitation_email(&event).await {
+            tracing::warn!(%error, "SCIM invitation delivery failed");
+        }
     }
 }
 
