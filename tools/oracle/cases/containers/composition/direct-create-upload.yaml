@@ -1,0 +1,64 @@
+name: containers-direct-create-upload
+config: |
+  general_settings:
+    master_key: sk-direct-create
+env:
+  OPENAI_API_KEY: sk-global-openai
+  OPENAI_BASE_URL: "{{upstream}}/global/v1"
+upstream:
+  - status: 200
+    headers: &json {content-type: application/json}
+    body:
+      id: cntr_d1ec7
+      object: container
+      name: direct
+      created_at: 1700000400
+      status: running
+      last_active_at: 1700000410
+      expires_after: {anchor: last_active_at, minutes: 30}
+  - status: 200
+    headers: *json
+    body:
+      id: cfile_direct
+      object: container.file
+      container_id: cntr_d1ec7
+      bytes: 25
+      created_at: 1700000420
+      path: /mnt/data/cities.csv
+      source: user
+steps:
+  - request:
+      method: POST
+      path: /containers
+      headers: {authorization: Bearer sk-direct-create, content-type: application/json}
+      body: &create {name: direct, api_key: sk-explicit-provider}
+    captures:
+      - {name: native, source: {body: {pointer: /id}}}
+    compare: &object
+      headers: &stable [content-type, x-litellm-model-id, x-litellm-model-name, x-litellm-model-group,
+                x-litellm-model-api-base, x-litellm-cache-key, x-litellm-key-spend, x-litellm-response-cost,
+                x-litellm-attempted-retries, x-litellm-max-retries, x-litellm-attempted-fallbacks]
+      headers_present: [x-litellm-version, x-litellm-call-id, x-litellm-response-duration-ms, x-litellm-callback-duration-ms]
+      upstream_headers: &provider [authorization, api-key, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: "/v1/containers/{{capture:native:query}}/files"
+      headers: {authorization: Bearer sk-direct-create}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: api_key, text: sk-explicit-provider}
+          - {name: file, filename: cities.csv, content_type: text/csv, fixture: container-composition.csv}
+    compare: *object
+  - request:
+      method: POST
+      path: /containers
+      headers: *json
+      body: *create
+    compare:
+      headers: *stable
+      headers_present: []
+      upstream_headers: *provider
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own authentication message}

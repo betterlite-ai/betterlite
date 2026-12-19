@@ -1,0 +1,36 @@
+name: containers-managed-model-missing
+config: |
+  general_settings:
+    master_key: sk-managed-missing
+  router_settings:
+    num_retries: 0
+    fallbacks: []
+    default_fallbacks: []
+    context_window_fallbacks: []
+    content_policy_fallbacks: []
+    max_fallbacks: 0
+  model_list:
+    - model_name: unrelated
+      model_info: {id: available-deployment}
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/unrelated/v1"
+        api_key: sk-unrelated
+env:
+  OPENAI_API_KEY: sk-global-openai
+  OPENAI_BASE_URL: "{{upstream}}/global/v1"
+request:
+  method: GET
+  # The same missing-deployment as in requested-model-fallback is now bound to cntr_absent.
+  path: /v1/containers/cntr_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDptaXNzaW5nLWRlcGxveW1lbnQ7Y29udGFpbmVyX2lkOmNudHJfYWJzZW50
+  headers: {authorization: Bearer sk-managed-missing}
+  body: null
+upstream: []
+compare:
+  headers: [content-type, x-litellm-model-id, x-litellm-model-name, x-litellm-model-group,
+                x-litellm-model-api-base, x-litellm-cache-key, x-litellm-key-spend, x-litellm-response-cost,
+                x-litellm-attempted-retries, x-litellm-max-retries, x-litellm-attempted-fallbacks]
+  headers_present: [x-litellm-version, x-litellm-call-id]
+  upstream_headers: [authorization, api-key, content-type]
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

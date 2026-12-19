@@ -1,0 +1,21 @@
+name: containers-no-router-list
+config: |
+  general_settings:
+    master_key: sk-no-router-list
+env:
+  OPENAI_API_KEY: sk-global-openai
+  OPENAI_BASE_URL: "{{upstream}}/global/v1"
+request:
+  method: GET
+  path: /containers
+  headers: {authorization: Bearer sk-no-router-list}
+  body: null
+upstream: []
+compare:
+  headers: [content-type, x-litellm-model-id, x-litellm-model-name, x-litellm-model-group,
+                x-litellm-model-api-base, x-litellm-cache-key, x-litellm-key-spend, x-litellm-response-cost,
+                x-litellm-attempted-retries, x-litellm-max-retries, x-litellm-attempted-fallbacks]
+  headers_present: [x-litellm-version, x-litellm-call-id]
+  upstream_headers: [authorization, api-key, content-type]
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}
