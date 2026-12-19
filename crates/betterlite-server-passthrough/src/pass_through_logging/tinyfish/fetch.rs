@@ -3,6 +3,7 @@ use std::pin::Pin;
 use std::str;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::decisions::Json;
 use http::HeaderMap;
@@ -43,8 +44,9 @@ pub type RunFetchFuture<'call> =
     Pin<Box<dyn Future<Output = Result<RunReply, TransportError>> + Send + 'call>>;
 
 // LiteLLM reads the key from passthrough_endpoint_router.get_credentials for every poll, since a rotated key must be picked up.
+#[async_trait]
 pub trait RunCredentials: Send + Sync {
-    fn api_key(&self) -> Option<SecretString>;
+    async fn api_key(&self) -> Option<SecretString>;
 }
 
 pub trait RunTransport: Send + Sync {
@@ -58,7 +60,7 @@ pub async fn fetch_run(
     api_base: &str,
     run_id: &str,
 ) -> Option<TinyfishRun> {
-    let Some(api_key) = credentials.api_key() else {
+    let Some(api_key) = credentials.api_key().await else {
         tracing::warn!("TinyFish passthrough: no API key available to poll run {run_id}");
         return None;
     };
