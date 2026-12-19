@@ -777,7 +777,14 @@ async fn runtime_usage_reaches_the_writer_only_with_spend_logs() {
             .model_usage
             .is_some_and(|queue| ptr::eq(queue, Arc::as_ptr(&logged.usage.model_usage)))
     );
-    assert!(writer.queues.turns.is_none());
+    let turns = writer
+        .queues
+        .turns
+        .as_ref()
+        .expect("the logged runtime wires the turn queues");
+    assert!(ptr::eq(turns.turns, Arc::as_ptr(&logged.usage.turns)));
+    assert!(ptr::eq(turns.baseline, Arc::as_ptr(&logged.usage.baseline)));
+    assert!(ptr::eq(turns.logs, Arc::as_ptr(&logged.logs)));
 }
 
 #[tokio::test]
@@ -794,6 +801,73 @@ async fn runtime_usage_reaches_the_accounting_worker_only_with_spend_logs() {
     assert!(logged.writer().update_database(&payload, &request).await);
     logged.shutdown(&service()).await.expect("the shutdown");
     assert_eq!(logged.usage.model_usage.len(), 1);
+}
+
+fn callback_write(runtime: &Arc<SpendRuntime>, session_uuid: &str) -> RuntimeCallbackSpendWrite {
+    let (_sender, tracebacks) = watch::channel(TracebackPolicy::default());
+    RuntimeCallbackSpendWrite {
+        runtime: Arc::clone(runtime),
+        settings: callback_payload_settings(),
+        cache: None,
+        clock: Arc::new(SystemPayloadClock),
+        session_uuid: session_uuid.to_owned(),
+        tracebacks,
+    }
+}
+
+#[tokio::test]
+async fn runtime_turns_reach_the_runtime_queue() {
+    let runtime =
+        SpendRuntime::new(settings(), logged_parts(support::pricing())).expect("the runtime");
+    let kwargs = support::routed_kwargs();
+    let spend = callback_spend(&kwargs);
+    let write = callback_write(&runtime, "sess-1");
+    assert!(write.write(&spend).await);
+    let turns = runtime.usage.turns.drain(10);
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].api_key, support::ROUTED_API_KEY);
+    assert_eq!(turns[0].session_id, "sess-1");
+    assert_eq!(turns[0].router_name, "auto-router");
+    assert_eq!(turns[0].user_id, "u1");
+    let lease = runtime.usage.baseline.lease(usize::MAX);
+    assert!(lease.records.is_empty());
+    drop(lease);
+    runtime.shutdown(&service()).await.expect("the shutdown");
+}
+
+#[tokio::test]
+async fn runtime_turns_need_spend_logs() {
+    let runtime = SpendRuntime::new(settings(), support::parts_with(support::pricing()))
+        .expect("the runtime");
+    assert!(runtime.writer().queues.turns.is_none());
+    let kwargs = support::routed_kwargs();
+    let spend = callback_spend(&kwargs);
+    let write = callback_write(&runtime, "sess-1");
+    assert!(write.write(&spend).await);
+    assert!(runtime.usage.turns.is_empty());
+    let lease = runtime.usage.baseline.lease(usize::MAX);
+    assert!(lease.records.is_empty());
+    drop(lease);
+    runtime.shutdown(&service()).await.expect("the shutdown");
+}
+
+#[tokio::test]
+async fn runtime_turns_capture_the_baseline() {
+    let runtime =
+        SpendRuntime::new(settings(), logged_parts(support::pricing())).expect("the runtime");
+    let captured = support::captured_observation("sess-1");
+    let kwargs = support::captured_kwargs(&captured);
+    let spend = callback_spend(&kwargs);
+    let write = callback_write(&runtime, "sess-1");
+    assert!(write.write(&spend).await);
+    assert!(runtime.usage.turns.is_empty());
+    let lease = runtime.usage.baseline.lease(usize::MAX);
+    assert_eq!(lease.records.len(), 1);
+    assert_eq!(lease.records[0].record.api_key, support::ROUTED_API_KEY);
+    assert_eq!(lease.records[0].record.session_id, "sess-1");
+    assert_eq!(lease.records[0].record.router_name, "auto-router");
+    drop(lease);
+    runtime.shutdown(&service()).await.expect("the shutdown");
 }
 
 #[rstest]
