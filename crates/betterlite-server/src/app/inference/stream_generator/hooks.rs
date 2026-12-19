@@ -22,10 +22,10 @@ use crate::stream_chunks::StreamItem;
 
 // ProxyLogging's streaming hooks for one stream, over the callbacks listed when the stream started
 pub struct ProxyStreamHooks {
-    pub logging: Arc<ProxyLogging>,
-    pub capabilities: Arc<CallbackCapabilities>,
+    pub(super) logging: Arc<ProxyLogging>,
+    pub(super) capabilities: Arc<CallbackCapabilities>,
     // the request's parked stream logging, which the guardrail wrapper and the deferred fire share
-    pub parking: Option<Arc<RequestParking>>,
+    pub(super) parking: Option<Arc<RequestParking>>,
     // a chunk hook error ends the stream, so the failure hook gets that exception and not a rebuilt one
     pub(super) raised: Mutex<Option<ProxyHookError>>,
 }

@@ -92,7 +92,10 @@ async fn stream_generator_per_chunk_hook_edits_the_chunk() {
     let state = server_state("model_list: []\n");
     let _seen = list_callback(&state, streaming(true, false));
     let hooks = Arc::new(RecordingHooks::default());
-    callbacks::install_hooks_service(&state.shared.proxy_logging, Arc::clone(&hooks));
+    callbacks::install_hooks_service(
+        &state.shared.proxy_logging,
+        Arc::<RecordingHooks>::clone(&hooks),
+    );
     let generator = built(&state).await;
     let items = vec![
         Ok(chunk(ChunkKind::ModelStream, CHAT_CHUNK, "{}")),
@@ -208,9 +211,12 @@ async fn stream_generator_without_a_wrapping_callback_skips_the_guardrails() {
 async fn stream_generator_failure_reaches_the_hook_on_a_copy_of_the_request() {
     let state = server_state("model_list: []\n");
     let hooks = Arc::new(RecordingHooks::default());
-    callbacks::install_hooks_service(&state.shared.proxy_logging, Arc::clone(&hooks));
+    callbacks::install_hooks_service(
+        &state.shared.proxy_logging,
+        Arc::<RecordingHooks>::clone(&hooks),
+    );
     let cleanup = Arc::new(RecordedCleanup::default());
-    let generator = stream_generator(&state, Arc::clone(&cleanup), None).await;
+    let generator = stream_generator(&state, Arc::<RecordedCleanup>::clone(&cleanup), None).await;
     let items = vec![Err(failure("rate limited", Some(429)))];
     let data = request(r#"{"litellm_logging_obj":"handle","model":"gpt-4o"}"#);
     let written = frames(&generator, items, data, false).await;
@@ -240,7 +246,10 @@ async fn stream_generator_failure_reaches_the_hook_on_a_copy_of_the_request() {
 async fn stream_generator_an_http_failure_reaches_the_hook_as_an_http_exception() {
     let state = server_state("model_list: []\n");
     let hooks = Arc::new(RecordingHooks::default());
-    callbacks::install_hooks_service(&state.shared.proxy_logging, Arc::clone(&hooks));
+    callbacks::install_hooks_service(
+        &state.shared.proxy_logging,
+        Arc::<RecordingHooks>::clone(&hooks),
+    );
     let generator = built(&state).await;
     let mut bare = failure("broken", None);
     bare.kind = FailureKind::Http;
@@ -271,7 +280,10 @@ async fn stream_generator_a_chunk_hook_error_reaches_the_failure_hook_as_raised(
         failures: Mutex::default(),
         chunk_error: Some(raised.clone()),
     });
-    callbacks::install_hooks_service(&state.shared.proxy_logging, Arc::clone(&hooks));
+    callbacks::install_hooks_service(
+        &state.shared.proxy_logging,
+        Arc::<RecordingHooks>::clone(&hooks),
+    );
     let generator = built(&state).await;
     let items = vec![Ok(chunk(ChunkKind::ModelStream, CHAT_CHUNK, "{}"))];
     let _written = frames(&generator, items, request("{}"), false).await;

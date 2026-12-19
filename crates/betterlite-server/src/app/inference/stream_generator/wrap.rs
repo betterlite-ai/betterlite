@@ -75,8 +75,8 @@ pub(super) fn guarded_items(input: WrapInput, items: ItemStream) -> ItemStream {
             request_route: parts.route.as_deref(),
             logging: input.parking.as_deref().map(|parking| -> &dyn ParkedStreamLogging { parking }),
         };
-        let mut wrapped = pin!(wrapper.wrap(upstream, &parts.key_fields, &mut parts.data));
-        while let Some(item) = wrapped.next().await {
+        let mut guarded = pin!(wrapper.wrap(upstream, &parts.key_fields, &mut parts.data));
+        while let Some(item) = guarded.next().await {
             yield crossing.outbound(item);
         }
     }
@@ -157,14 +157,14 @@ impl Crossing {
 
     fn entered(&self, item: StreamItem) -> Result<GuardItem, StreamFailure> {
         match item {
-            StreamItem::Chunk(chunk) => self.chunk_in(chunk).map_err(|error| hook_failure(&error)),
+            StreamItem::Chunk(chunk) => self.chunk_in(&chunk).map_err(|error| hook_failure(&error)),
             StreamItem::Bytes(bytes) => Ok(GuardItem::Bytes(bytes.to_vec())),
             StreamItem::Text(text) => Ok(GuardItem::Json(GuardrailValue::Text(text))),
         }
     }
 
     // A chunk goes in as the dict LiteLLM's guardrails read, its hidden params under _hidden_params
-    fn chunk_in(&self, chunk: StreamChunk) -> Result<GuardItem, ProxyHookError> {
+    fn chunk_in(&self, chunk: &StreamChunk) -> Result<GuardItem, ProxyHookError> {
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = chunk.kind;
         let mut body: BTreeMap<String, GuardrailValue> = convert(&chunk.body)?;
         body.insert(HIDDEN_PARAMS.to_owned(), convert(&chunk.hidden)?);
