@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -17,9 +19,7 @@ use betterlite_core::api::responses_create::{
 use betterlite_core::api::responses_create_http::service::{CreateLive, StreamSetup};
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatFailure};
-use betterlite_core::shadow_requests::surfaces::environment::{
-    NoBridge, NoParameters, empty_cache,
-};
+use betterlite_core::shadow_requests::surfaces::environment::{NoBridge, NoParameters};
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::request_params::ResponsesApiRequestParams;
 use betterlite_openai::chat::{ChatRequest, execution::ChatError};
@@ -39,14 +39,11 @@ impl ChatBridge<()> for Provider {
         call: &BridgeCall<'_>,
         _context: (),
     ) -> Result<Created<()>, BridgeError> {
-        let cache = empty_cache().map_err(|error| BridgeError {
-            message: error.to_string(),
-        })?;
         let prepared = bridge_request(call)?;
         let deps = ResponseChatCall {
             completions: self,
             limits: ApiLimits::default(),
-            cache: &cache,
+            cache: Arc::clone(&self.server.shared.tool_calls),
             parameters: &NoParameters,
             probe: &NoBridge,
             route_all_openai_to_responses: false,

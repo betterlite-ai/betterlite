@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::sync::Arc;
 
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
@@ -21,7 +22,7 @@ use super::source::ResponsesChunkSource;
 pub struct ResponseChatCall<'deps, Completions> {
     pub completions: &'deps Completions,
     pub limits: ApiLimits,
-    pub cache: &'deps DualLocalCache,
+    pub cache: Arc<DualLocalCache>,
     pub parameters: &'deps dyn SupportedParameterSource<Error = Infallible>,
     pub probe: &'deps (dyn CompletionBridgeProbe + Sync),
     pub route_all_openai_to_responses: bool,

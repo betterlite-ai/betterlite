@@ -3,8 +3,10 @@ use super::{
     MAX_VALUE_BYTES,
 };
 use betterlite_config::sections::local_ttl_cache::Settings;
-use betterlite_redact::secret::Redactor;
+use betterlite_redact::error::RedactionError;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use std::collections::{BTreeMap, BinaryHeap};
+use std::fmt;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug)]
@@ -25,18 +27,43 @@ pub struct CacheEvent {
     pub message: String,
 }
 
+#[derive(Clone)]
 pub struct Diagnostics {
     pub redactor: Arc<Redactor>,
     pub emit: Arc<dyn Fn(CacheEvent) + Send + Sync>,
 }
 
+#[derive(Clone)]
 pub struct DualLocalCache {
     pub memory: Arc<Mutex<LocalTtlCache>>,
     pub default_in_memory_ttl: Option<f64>,
     pub diagnostics: Diagnostics,
 }
 
+impl fmt::Debug for DualLocalCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DualLocalCache")
+            .field("memory", &self.memory)
+            .field("default_in_memory_ttl", &self.default_in_memory_ttl)
+            .finish_non_exhaustive()
+    }
+}
+
 impl DualLocalCache {
+    pub fn with_clock(clock: Arc<dyn Fn() -> f64 + Send + Sync>) -> Result<Self, RedactionError> {
+        let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
+        Ok(Self::new(
+            None,
+            None,
+            &Settings::default(),
+            clock,
+            Diagnostics {
+                redactor: Arc::new(redactor),
+                emit: Arc::new(|_event| {}),
+            },
+        ))
+    }
+
     pub fn new(
         supplied: Option<Arc<Mutex<LocalTtlCache>>>,
         constructor_ttl: Option<f64>,
