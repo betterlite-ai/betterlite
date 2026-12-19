@@ -78,5 +78,5 @@ async fn aggregator_stubs_pass_router_through() {
 
 #[tokio::test]
 async fn aggregator_start_completes() {
-    start(&state_for(&empty_config())).await;
+    start(&state_for(&empty_config())).await.unwrap();
 }

@@ -1,7 +1,10 @@
 use std::sync::Mutex;
 
 use betterlite_config::collector::TracebackPolicy;
+use betterlite_db::baseline::flush::queue::BaselineQueue;
 use betterlite_db::redis_spend::log_row::{SpendLogRow, SpendLogValue};
+use betterlite_db::request_usage::AutorouterQueues;
+use betterlite_db::request_usage::queues::UsageQueue;
 use betterlite_db::spend_log_storage::batch_claim::{
     BatchChargeRow, BatchClaimTable, SpendLogAttachment,
 };
@@ -28,10 +31,14 @@ use super::super::write::FailureSpendWrite as _;
 use super::super::write::{DatabaseFailureSpendWrite, FailureSpend};
 use super::support::object;
 use crate::spend::payload::SpendPayloadSettings;
+use crate::spend::runtime::pricing::SpendPricingSource;
+use crate::spend::runtime::tests::support as runtime_support;
 
 #[derive(Debug, thiserror::Error)]
 #[error("a failure spend row is never a batch cost row")]
 struct NotABatchRow;
+
+const ROUTED_FAILURE_REQUEST: &str = r#"{"model": "gpt-4o", "custom_llm_provider": "openai", "litellm_params": {"metadata": {"routing_decision": {"router_model_name": "auto-router", "savings_baseline_model": "anthropic/claude-opus-5"}, "user_api_key": "0000000000000000000000000000000000000000000000000000000000000000", "user_api_key_hash": "0000000000000000000000000000000000000000000000000000000000000000", "user_api_key_user_id": "user-1"}}}"#;
 
 impl SpendLogWriteError for NotABatchRow {
     fn is_transient(&self) -> bool {
@@ -125,10 +132,23 @@ fn failure_writer<'work>(
     table: &'work NotABatchRow,
     queue: &'work SpendLogQueue,
     admission: &'work RecordingAdmission,
+    turns: Option<AutorouterQueues<'work>>,
 ) -> DbSpendUpdateWriter<'work, NotABatchRow> {
     DbSpendUpdateWriter {
         settings: SpendWriterSettings::default(),
-        queues: SpendWriterQueues::default(),
+        queues: SpendWriterQueues {
+            entity: None,
+            daily_user: None,
+            daily_end_user: None,
+            daily_agent: None,
+            daily_team: None,
+            daily_org: None,
+            daily_tag: None,
+            tool_usage: None,
+            model_usage: None,
+            discovery: None,
+            turns,
+        },
         attachment: Some(SpendLogAttachment { table, queue }),
         failures: &NoSpendWriterFailureSink,
         admission,
@@ -172,30 +192,75 @@ fn assert_failure_attribution(queue: &SpendLogQueue, admission: &RecordingAdmiss
     assert_eq!(charged_work[0].org_id.as_deref(), Some("org-1"));
 }
 
+async fn record_failure(
+    writer: &DbSpendUpdateWriter<'_, NotABatchRow>,
+    pricing: &dyn SpendPricingSource,
+    session_uuid: &str,
+    request_data: &JsonObject,
+) -> bool {
+    let (_sender, tracebacks) = watch::channel(TracebackPolicy::default());
+    let spend = failure_spend(request_data);
+    DatabaseFailureSpendWrite {
+        writer,
+        settings: payload_settings(),
+        cache: None,
+        clock: &SystemPayloadClock,
+        session_uuid,
+        tracebacks: &tracebacks,
+        pricing,
+    }
+    .record(&spend)
+    .await
+}
+
 #[tokio::test]
 async fn a_failure_row_joins_the_log_queue_and_keeps_its_project_and_org() {
     let table = NotABatchRow;
     let queue = SpendLogQueue::new(usize::MAX);
     let admission = RecordingAdmission::default();
-    let writer = failure_writer(&table, &queue, &admission);
-    let (_sender, tracebacks) = watch::channel(TracebackPolicy::default());
+    let writer = failure_writer(&table, &queue, &admission, None);
+    let pricing = runtime_support::pricing();
     let request_data = object(
         r#"{"model": "gpt-4o",
             "litellm_params": {"metadata": {"status": "failure"}}}"#,
     );
-    let spend = failure_spend(&request_data);
     assert!(
-        DatabaseFailureSpendWrite {
-            writer: &writer,
-            settings: payload_settings(),
-            cache: None,
-            clock: &SystemPayloadClock,
-            session_uuid: "00000000-0000-0000-0000-000000000001",
-            tracebacks: &tracebacks,
-        }
-        .record(&spend)
+        record_failure(
+            &writer,
+            pricing.as_ref(),
+            "00000000-0000-0000-0000-000000000001",
+            &request_data,
+        )
         .await,
         "the failure row owns its charge"
     );
     assert_failure_attribution(&queue, &admission);
+}
+
+#[tokio::test]
+async fn failure_write_enqueues_the_auto_router_turn() {
+    let table = NotABatchRow;
+    let queue = SpendLogQueue::new(usize::MAX);
+    let turns = UsageQueue::new(10).expect("the turn queue");
+    let baseline = BaselineQueue::new(10).expect("the baseline queue");
+    let admission = RecordingAdmission::default();
+    let writer = failure_writer(
+        &table,
+        &queue,
+        &admission,
+        Some(AutorouterQueues {
+            turns: &turns,
+            baseline: &baseline,
+            logs: &queue,
+        }),
+    );
+    let pricing = runtime_support::pricing();
+    let request_data = object(ROUTED_FAILURE_REQUEST);
+    assert!(record_failure(&writer, pricing.as_ref(), "sess-failure", &request_data).await);
+    let queued = turns.drain(10);
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].router_name, "auto-router");
+    assert_eq!(queued[0].session_id, "sess-failure");
+    assert_eq!(queued[0].user_id, "user-1");
+    assert!(baseline.lease(usize::MAX).records.is_empty());
 }
