@@ -66,6 +66,16 @@ async fn fresh_server_ports_pass_data() {
     let mut armed = data(body);
     ports.compression.arm(&mut armed).await;
     assert_eq!(armed, data(body));
+    tasks.close();
+    tasks.wait().await;
+}
+
+#[tokio::test]
+async fn fresh_server_ports_check_none() {
+    let state = server_state();
+    let tasks = TaskTracker::new();
+    let ports = pre_call_hook_ports::<TestKey>(&state, &tasks);
+    let caller = key(r#"{"api_key":"key-1"}"#);
     assert!(
         ports
             .tag_budgets
@@ -389,6 +399,11 @@ async fn tag_over_budget_is_exceeded() {
         .check_tags(&[String::from("unbudgeted")], &caller)
         .await
         .expect("a tag without a budget row passes");
+}
+
+#[tokio::test]
+async fn tag_at_budget_or_offline_ok() {
+    let caller = key(r#"{"api_key":"key-1"}"#);
     let within = tag_checks(
         true,
         SpendAnswer::Spent(Decimal::TEN),
