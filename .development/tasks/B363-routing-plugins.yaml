@@ -57,6 +57,10 @@ scope:
   - crates/betterlite-router-ports/src/proxy_router/parts.rs
   - crates/betterlite-router-ports/src/proxy_router/router.rs
   - crates/betterlite-router/src/router_core/services.rs
+  - crates/betterlite-config/src/sections/complexity_placement/tests.rs
+  - crates/betterlite-config/src/sections/complexity_sessions/tests.rs
+  - crates/betterlite-router/src/router_core/tests/boundaries.rs
+  - crates/betterlite-server/src/routing/deployment_affinity/tests.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/router_plugins.json#L1-L28
