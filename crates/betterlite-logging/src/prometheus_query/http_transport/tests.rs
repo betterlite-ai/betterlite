@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Router;
 use axum::extract::{Query, State};
+use axum::http::header::LOCATION;
 use axum::http::{Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
@@ -85,6 +87,28 @@ async fn serve(fixture: Fixture) -> (String, JoinSet<()>) {
     (format!("http://{address}/api/v1/query"), tasks)
 }
 
+async fn redirect_with_query(uri: Uri) -> Response {
+    let location = match uri.query() {
+        Some(query) => format!("/redirected?{query}"),
+        None => "/redirected".to_owned(),
+    };
+    (StatusCode::FOUND, [(LOCATION, location)]).into_response()
+}
+
+async fn serve_redirecting(fixture: Fixture) -> (String, JoinSet<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route("/api/v1/query", get(redirect_with_query))
+        .route("/redirected", get(answer))
+        .with_state(fixture);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{address}/api/v1/query"), tasks)
+}
+
 fn transport() -> HttpPrometheusTransport {
     let policy = Arc::new(ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap());
     HttpPrometheusTransport {
@@ -123,6 +147,39 @@ async fn http_transport_sends_the_query_params() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method, Method::GET);
     assert_eq!(requests[0].path, "/api/v1/query");
+    assert_eq!(
+        requests[0].params.get("query").map(String::as_str),
+        Some("litellm_deployment_successful_fallbacks_total[24h]")
+    );
+    assert_eq!(
+        requests[0].params.get("time").map(String::as_str),
+        Some("1724000000")
+    );
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn http_transport_follows_a_redirect_to_the_query_target() {
+    let fixture = Fixture::answering(StatusCode::OK, PROMETHEUS_BODY);
+    let (url, mut tasks) = serve_redirecting(fixture.clone()).await;
+    let body = transport()
+        .get(request(
+            url,
+            vec![
+                (
+                    "query",
+                    "litellm_deployment_successful_fallbacks_total[24h]".to_owned(),
+                ),
+                ("time", "1724000000".to_owned()),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(body, PROMETHEUS_BODY.as_bytes());
+    let requests = fixture.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, Method::GET);
+    assert_eq!(requests[0].path, "/redirected");
     assert_eq!(
         requests[0].params.get("query").map(String::as_str),
         Some("litellm_deployment_successful_fallbacks_total[24h]")

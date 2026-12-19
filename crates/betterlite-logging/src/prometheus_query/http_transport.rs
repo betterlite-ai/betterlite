@@ -24,6 +24,17 @@ pub enum HttpPrometheusError {
     },
 }
 
+fn transport_failure(error: TransportError) -> HttpPrometheusError {
+    if let TransportError::BodyTooLarge { limit } = &error {
+        let limit = *limit;
+        return HttpPrometheusError::BodyLimit {
+            limit,
+            source: error,
+        };
+    }
+    HttpPrometheusError::Transport(error)
+}
+
 #[derive(Debug)]
 pub struct HttpPrometheusTransport {
     pub client: ProxiedClient,
@@ -59,16 +70,15 @@ impl HttpPrometheusTransport {
             limits,
             ..self.client.clone()
         };
-        match tuned.send_buffered(outbound).await {
-            Ok(response) => Ok(response.body),
-            Err(error @ TransportError::BodyTooLarge { limit }) => {
-                Err(HttpPrometheusError::BodyLimit {
-                    limit,
-                    source: error,
-                })
-            }
-            Err(error) => Err(HttpPrometheusError::Transport(error)),
-        }
+        let sent = tuned
+            .send_following(outbound)
+            .await
+            .map_err(transport_failure)?;
+        let response = sent
+            .buffered(max_response_bytes)
+            .await
+            .map_err(transport_failure)?;
+        Ok(response.body)
     }
 }
 

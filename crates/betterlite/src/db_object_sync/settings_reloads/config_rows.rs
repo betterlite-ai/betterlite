@@ -64,70 +64,18 @@ where
     }
 }
 
-trait RowOperation: Send {
-    type Output: Send + 'static;
-
-    fn run(self, rows: &dyn RowsView) -> BoxFuture<'_, Result<Self::Output, BetaRowError>>;
-}
-
-struct ReadSchedule;
-
-impl RowOperation for ReadSchedule {
-    type Output = Option<ReloadSchedule>;
-
-    fn run(self, rows: &dyn RowsView) -> BoxFuture<'_, Result<Self::Output, BetaRowError>> {
-        rows.read_schedule()
-    }
-}
-
-struct RecordRun(DateTime<Utc>);
-
-impl RowOperation for RecordRun {
-    type Output = ();
-
-    fn run(self, rows: &dyn RowsView) -> BoxFuture<'_, Result<Self::Output, BetaRowError>> {
-        rows.record_run(self.0)
-    }
-}
-
-struct ReadBetaHeaders;
-
-impl RowOperation for ReadBetaHeaders {
-    type Output = Option<ConfigParamRow>;
-
-    fn run(self, rows: &dyn RowsView) -> BoxFuture<'_, Result<Self::Output, BetaRowError>> {
-        rows.read_beta_headers()
-    }
-}
-
-struct WriteBetaHeaders(JsonData);
-
-impl RowOperation for WriteBetaHeaders {
-    type Output = ();
-
-    fn run(self, rows: &dyn RowsView) -> BoxFuture<'_, Result<Self::Output, BetaRowError>> {
-        rows.write_beta_headers(self.0)
-    }
-}
-
-struct EvictBetaHeaders;
-
-impl RowOperation for EvictBetaHeaders {
-    type Output = ();
-
-    fn run(self, rows: &dyn RowsView) -> BoxFuture<'_, Result<Self::Output, BetaRowError>> {
-        rows.evict_beta_headers()
-    }
-}
-
 impl<Memory: MemoryCacheOps> ConfigReloadRows<Memory> {
     // The rows borrow the table client, operations, cache view and evictor built for one call.
-    async fn with_rows<Operation>(
+    async fn with_rows<ResultValue, Operation>(
         &self,
         operation: Operation,
-    ) -> Result<Operation::Output, BetaRowError>
+    ) -> Result<ResultValue, BetaRowError>
     where
-        Operation: RowOperation,
+        ResultValue: Send + 'static,
+        Operation: Send
+            + for<'rows> FnOnce(
+                &'rows dyn RowsView,
+            ) -> BoxFuture<'rows, Result<ResultValue, BetaRowError>>,
     {
         let table_client = config_client(&self.handle);
         let operations = self
@@ -154,7 +102,7 @@ impl<Memory: MemoryCacheOps> ConfigReloadRows<Memory> {
             settings: self.ports.settings,
         };
         let rows_view: &dyn RowsView = &bounded;
-        operation.run(rows_view).await
+        operation(rows_view).await
     }
 }
 
@@ -162,23 +110,23 @@ impl<Memory: MemoryCacheOps> ReloadConfigRows for ConfigReloadRows<Memory> {
     type Error = BetaRowError;
 
     async fn read_schedule(&self) -> Result<Option<ReloadSchedule>, BetaRowError> {
-        self.with_rows(ReadSchedule).await
+        self.with_rows(|rows| rows.read_schedule()).await
     }
 
     async fn record_run(&self, ran_at: DateTime<Utc>) -> Result<(), BetaRowError> {
-        self.with_rows(RecordRun(ran_at)).await
+        self.with_rows(|rows| rows.record_run(ran_at)).await
     }
 
     async fn read_beta_headers(&self) -> Result<Option<ConfigParamRow>, BetaRowError> {
-        self.with_rows(ReadBetaHeaders).await
+        self.with_rows(|rows| rows.read_beta_headers()).await
     }
 
     async fn write_beta_headers(&self, value: JsonData) -> Result<(), BetaRowError> {
-        self.with_rows(WriteBetaHeaders(value)).await
+        self.with_rows(|rows| rows.write_beta_headers(value)).await
     }
 
     async fn evict_beta_headers(&self) -> Result<(), BetaRowError> {
-        self.with_rows(EvictBetaHeaders).await
+        self.with_rows(|rows| rows.evict_beta_headers()).await
     }
 }
 

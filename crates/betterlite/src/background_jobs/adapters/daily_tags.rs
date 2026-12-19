@@ -34,33 +34,6 @@ enum TagCommitTarget {
     Memory,
 }
 
-#[derive(Clone, Copy)]
-struct TagCommitSource<'adapter> {
-    runtime: &'adapter Arc<OnceLock<Arc<SpendRuntime>>>,
-    parts: &'adapter Arc<DailyCommitParts<PostgresDailyChunks>>,
-    target: TagCommitTarget,
-}
-
-impl RedisDailyTags {
-    const fn source(&self) -> TagCommitSource<'_> {
-        TagCommitSource {
-            runtime: &self.runtime,
-            parts: &self.parts,
-            target: TagCommitTarget::Redis,
-        }
-    }
-}
-
-impl MemoryDailyTags {
-    const fn source(&self) -> TagCommitSource<'_> {
-        TagCommitSource {
-            runtime: &self.runtime,
-            parts: &self.parts,
-            target: TagCommitTarget::Memory,
-        }
-    }
-}
-
 fn tag_commit_error<Failure>(error: &Failure) -> JobBodyError
 where
     Failure: TagCommitFailure,
@@ -86,14 +59,19 @@ where
         .copied()
 }
 
-async fn commit_tags(source: TagCommitSource<'_>, retries: u32) -> Result<(), JobBodyError> {
-    let Some(runtime) = source.runtime.get() else {
+async fn commit_tags(
+    runtime_slot: &Arc<OnceLock<Arc<SpendRuntime>>>,
+    parts: &Arc<DailyCommitParts<PostgresDailyChunks>>,
+    target: TagCommitTarget,
+    retries: u32,
+) -> Result<(), JobBodyError> {
+    let Some(runtime) = runtime_slot.get() else {
         tracing::debug!("no spend runtime is installed");
         return Ok(());
     };
     // Both shutdown paths cancel runtime.shutdown_signal before the last flush, so each call commits under its own token.
     let shutdown = CancellationToken::new();
-    match source.target {
+    match target {
         TagCommitTarget::Redis => {
             let lease: &dyn SpendPodLease = runtime.leases.as_ref();
             let flush = RedisTagFlush {
@@ -101,7 +79,7 @@ async fn commit_tags(source: TagCommitSource<'_>, retries: u32) -> Result<(), Jo
                 buffer: &runtime.redis_buffer,
                 lease,
                 queue: &runtime.daily.tag,
-                parts: source.parts,
+                parts,
                 commits: &runtime.tasks,
                 shutdown: &shutdown,
             };
@@ -110,7 +88,7 @@ async fn commit_tags(source: TagCommitSource<'_>, retries: u32) -> Result<(), Jo
         TagCommitTarget::Memory => {
             let flush = MemoryTagFlush {
                 queue: &runtime.daily.tag,
-                parts: source.parts,
+                parts,
                 commits: &runtime.tasks,
                 shutdown: &shutdown,
             };
@@ -121,13 +99,23 @@ async fn commit_tags(source: TagCommitSource<'_>, retries: u32) -> Result<(), Jo
 
 impl DailyTagCommitPort for RedisDailyTags {
     fn commit_daily_tag_spend(&self, retries: u32) -> BoxFuture<'_, Result<(), JobBodyError>> {
-        Box::pin(commit_tags(self.source(), retries))
+        Box::pin(commit_tags(
+            &self.runtime,
+            &self.parts,
+            TagCommitTarget::Redis,
+            retries,
+        ))
     }
 }
 
 impl DailyTagCommitPort for MemoryDailyTags {
     fn commit_daily_tag_spend(&self, retries: u32) -> BoxFuture<'_, Result<(), JobBodyError>> {
-        Box::pin(commit_tags(self.source(), retries))
+        Box::pin(commit_tags(
+            &self.runtime,
+            &self.parts,
+            TagCommitTarget::Memory,
+            retries,
+        ))
     }
 }
 
