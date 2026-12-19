@@ -1,0 +1,42 @@
+name: auth-required
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  litellm_settings: {check_provider_endpoint: true}
+  model_list:
+    - model_name: generator
+      litellm_params: {model: triton/test, api_base: "{{upstream}}/v2/models/test/generate"}
+      model_info: {id: native-auth-chat}
+    - model_name: vectors
+      litellm_params: {model: triton/test-embed, api_base: "{{upstream}}/v2/models/test-embed/infer"}
+      model_info: {id: native-auth-embed}
+    - model_name: ollama/*
+      litellm_params: {model: ollama/*, api_base: "{{upstream}}"}
+      # Register the wildcard itself to suppress startup metadata traffic.
+      model_info: {id: "*"}
+env: {OLLAMA_API_BASE: "{{upstream}}"}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, x-litellm-call-id: missing-chat-key}
+      body: {model: generator, messages: [{role: user, content: Add 1 + 1}]}
+    compare: &unauthorized
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [content-type]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message.}
+  - request:
+      method: POST
+      path: /v1/embeddings
+      headers: {content-type: application/json, x-litellm-call-id: missing-embedding-key}
+      body: {model: vectors, input: [hello]}
+    compare: *unauthorized
+  - request:
+      method: GET
+      path: /v1/models
+      headers: {x-litellm-call-id: missing-list-key}
+      body: null
+    compare: *unauthorized

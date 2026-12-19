@@ -1,0 +1,35 @@
+name: ollama-token-input
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: ollama/test-embed
+      litellm_params: {model: ollama/test-embed, api_base: "{{upstream}}", api_key: ollama-embed-key}
+      model_info: {id: test-embed}
+env: {OLLAMA_API_BASE: "{{upstream}}"}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /embeddings
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: token-array}
+      # Nested arrays would be decoded into text by the proxy before dispatch.
+      body: {model: ollama/test-embed, input: [42, 7]}
+    compare: &rejected
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message.}
+  - request:
+      method: POST
+      path: /engines/ollama/test-embed/embeddings
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: engine-tokens}
+      body: {input: [42, 7]}
+    compare: *rejected
+  - request:
+      method: POST
+      path: /openai/deployments/ollama/test-embed/embeddings
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: deployment-tokens}
+      body: {input: [42, 7]}
+    compare: *rejected
