@@ -7,6 +7,7 @@ use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_server::app::callbacks::audit_startup::AuditStartupError;
 use betterlite_server_passthrough::pass_through_credentials::CredentialError;
 use thiserror::Error;
+use tokio::task::JoinError;
 
 use crate::config_boot::error::ConfigBootError;
 use crate::config_boot::raw_secret_manager::RawSecretManagerError;
@@ -24,6 +25,11 @@ pub enum ConfigLoadError {
     },
     #[error("the config load environment was canceled")]
     EnvironmentCanceled,
+    #[error("the default Vertex config task failed: {source}")]
+    VertexConfigTask {
+        #[source]
+        source: JoinError,
+    },
     #[error(transparent)]
     AwsCredentials(#[from] Box<ChainError>),
     #[error(transparent)]

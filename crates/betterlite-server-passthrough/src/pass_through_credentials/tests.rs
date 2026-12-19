@@ -6,8 +6,14 @@ use std::sync::Arc;
 use betterlite_auth::auth_model_lists::credential::{CredentialEntry, CredentialSnapshot};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use tokio::sync::Mutex as AsyncMutex;
 
-use super::{DeploymentParameters, PassThroughDeployment, PassthroughEndpointRouter};
+use super::vertex::vertex_config_from;
+use super::{
+    CredentialError, DeploymentParameters, PassThroughDeployment, PassThroughSecrets,
+    PassthroughEndpointRouter,
+};
 
 fn resolve_provider(model: &str, custom_provider: Option<&str>) -> Option<String> {
     custom_provider.map(str::to_owned).or_else(|| {
@@ -70,24 +76,49 @@ fn snapshot(pairs: &[(&str, JsonObject)]) -> CredentialSnapshot {
     )
 }
 
-fn router(
+fn secrets(env: &[(&str, &str)]) -> PassThroughSecrets {
+    PassThroughSecrets {
+        environment: Arc::new(AsyncMutex::new(environment(env))),
+        lookup: Arc::new(SecretLookup::environment_only()),
+    }
+}
+
+fn router_with_secrets(
     deployments: Vec<PassThroughDeployment>,
-    env: &[(&str, &str)],
+    secrets: PassThroughSecrets,
 ) -> PassthroughEndpointRouter {
     PassthroughEndpointRouter {
         deployments,
         resolve_provider: Arc::new(resolve_provider),
         credentials: CredentialSnapshot::default(),
-        environment: Arc::new(environment(env)),
+        secrets,
         vertex_by_deployment_key: BTreeMap::new(),
         default_vertex_config: None,
     }
+}
+
+fn router(
+    deployments: Vec<PassThroughDeployment>,
+    env: &[(&str, &str)],
+) -> PassthroughEndpointRouter {
+    router_with_secrets(deployments, secrets(env))
+}
+
+fn set_vertex_default(
+    resolver: &mut PassthroughEndpointRouter,
+    config: Option<JsonObject>,
+    env: &[(&str, &str)],
+) -> Result<(), CredentialError> {
+    let record = vertex_config_from(config, &environment(env), &SecretLookup::environment_only())?;
+    resolver.set_default_vertex_config(record);
+    Ok(())
 }
 
 mod credential_accessor;
 mod credential_identity;
 mod credential_resolution;
 mod deployment_matching;
+mod live_secrets;
 mod provider_resolver;
 mod vertex_credentials;
 mod vertex_credentials_by_project_location;

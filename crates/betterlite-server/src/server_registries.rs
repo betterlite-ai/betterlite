@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
 
-use crate::pass_through_credentials::{PassthroughEndpointRouter, ProviderResolver};
+use crate::pass_through_credentials::{
+    PassThroughSecrets, PassthroughEndpointRouter, ProviderResolver,
+};
 use crate::passthrough::route_registration::{PassThroughRoutes, SharedPassThroughRoutes};
 
 pub mod mcp;
@@ -28,14 +29,14 @@ impl PassThroughState {
         executor: Arc<dyn CredentialExecutor>,
         resolve_provider: ProviderResolver,
         credentials: CredentialSnapshot,
-        environment: Arc<dyn EnvironmentLookup + Send + Sync>,
+        secrets: PassThroughSecrets,
     ) -> Self {
         Self {
             credentials: Arc::new(RwLock::new(PassthroughEndpointRouter {
                 deployments: Vec::new(),
                 resolve_provider,
                 credentials,
-                environment,
+                secrets,
                 vertex_by_deployment_key: BTreeMap::new(),
                 default_vertex_config: None,
             })),
