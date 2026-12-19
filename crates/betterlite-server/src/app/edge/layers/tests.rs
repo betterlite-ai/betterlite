@@ -729,7 +729,7 @@ async fn layers_server_span() {
     let request = Request::get(TRACE_PATH)
         .header(
             "traceparent",
-            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-0012345678901234-01",
         )
         .header("tracestate", "vendor=value");
     let response = send(&router, request).await;
@@ -744,7 +744,7 @@ async fn layers_server_span() {
     assert_eq!(span.name, "GET /openai/v1/models");
     assert_eq!(span.status, Status::Unset);
     assert!(span.parent_span_is_remote);
-    assert_eq!(span.parent_span_id.to_string(), "00f067aa0ba902b7");
+    assert_eq!(span.parent_span_id.to_string(), "0012345678901234");
     assert_eq!(span.span_context.trace_state().get("vendor"), Some("value"));
     let attributes = span
         .attributes
