@@ -9,6 +9,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::rate_limiter_settings;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::rate_limit::{ProxyRateLimitError, ProxyRateLimitErrorInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionError, ResolvedModel};
@@ -386,7 +387,7 @@ impl Fixture {
             .pre_call_hook(PreCallHookRequest {
                 auth,
                 data,
-                call_type,
+                call_type: HookCallType::Known(call_type),
                 endpoint: CapEndpoint::Generic,
                 stash,
             })
@@ -642,7 +643,7 @@ enum BatchFailure {
 }
 
 pub(crate) struct BatchLimiter {
-    seen: Mutex<Vec<CallType>>,
+    seen: Mutex<Vec<HookCallType>>,
     failure: Option<BatchFailure>,
 }
 
@@ -668,7 +669,7 @@ impl BatchLimiter {
         })
     }
 
-    pub(crate) fn seen(&self) -> Vec<CallType> {
+    pub(crate) fn seen(&self) -> Vec<HookCallType> {
         self.seen
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -682,7 +683,7 @@ impl CallTypeRateLimiter for BatchLimiter {
         &self,
         _user_api_key_dict: &UserAPIKeyAuth,
         _data: &RequestData,
-        call_type: CallType,
+        call_type: HookCallType,
         _stash: &RequestStashSlot,
     ) -> Result<(), CallTypeRateLimitError> {
         self.seen

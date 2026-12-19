@@ -18,6 +18,7 @@ use betterlite_core::api::messages_reasoning_route::seams::{
     ProviderLookup, ProviderResolution, ResolvedTarget,
 };
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_models::decisions::Json as DecisionJson;
 use betterlite_openai::openai_base_config::Object as RequestObject;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -131,7 +132,11 @@ async fn index_tools(harness: &Harness) {
     )
     .unwrap();
     listed[0]
-        .pre_call(&principal, &mut request, CallType::Aresponses)
+        .pre_call(
+            &principal,
+            &mut request,
+            HookCallType::Known(CallType::Aresponses),
+        )
         .await
         .unwrap();
 }
@@ -149,7 +154,11 @@ async fn intercepts_native_bedrock_web_search() {
         r#"{"model":"bedrock/anthropic.claude-v2","tools":[{"type":"web_search_20250305","name":"web_search"}],"stream":true}"#,
     ).unwrap();
     let result = listed[0]
-        .pre_call(&principal, &mut request, CallType::Completion)
+        .pre_call(
+            &principal,
+            &mut request,
+            HookCallType::Known(CallType::Completion),
+        )
         .await
         .unwrap();
     let PreCallReturn::Data(changed) = result else {
@@ -177,7 +186,11 @@ async fn messages_proxy_callback_defers_rewriting_to_deployment_selection() {
     )
     .unwrap();
     let skipped = listed[0]
-        .pre_call(&principal, &mut request, CallType::AnthropicMessages)
+        .pre_call(
+            &principal,
+            &mut request,
+            HookCallType::Known(CallType::AnthropicMessages),
+        )
         .await
         .unwrap();
     assert_eq!(skipped, PreCallReturn::Unchanged);

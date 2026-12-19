@@ -6,6 +6,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_core::guardrails::streaming_rewrite::traits::UserApiKey;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::parked_stream::ParkedAssembled;
 use betterlite_models::decisions::Json;
@@ -226,7 +227,7 @@ async fn recorded_hook(
         hook: GuardrailHook::PostCall(response),
         context: CallContext {
             user_api_key_dict: Some(key),
-            call_type: CallType::Acompletion,
+            call_type: HookCallType::Known(CallType::Acompletion),
         },
     };
     match run_own_hook(execution, call, guardrail_data).await? {

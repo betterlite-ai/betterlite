@@ -5,6 +5,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -34,13 +35,17 @@ impl VendorHook for Moderator {
         &'call self,
         key: Option<&'call UserAPIKeyAuth>,
         data: &'call mut Object,
-        _call_type: &'call str,
+        call_type: &'call str,
     ) -> HookFuture<'call, ()> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(("moderation", key.and_then(caller_id)));
         data.insert("masked".to_owned(), GuardrailValue::Boolean(true));
+        data.insert(
+            "call_type".to_owned(),
+            GuardrailValue::Text(call_type.to_owned()),
+        );
         Box::pin(async {
             Err(GuardrailFailure::Http {
                 status: 400,
@@ -83,7 +88,11 @@ async fn seam_callback_moderation_writes_back_and_maps_the_failure() {
     let mut data = JsonMap::new();
     let key = identified_caller();
     let error = callback
-        .moderation(&mut data, Some(&key), CallType::Acompletion)
+        .moderation(
+            &mut data,
+            Some(&key),
+            HookCallType::Known(CallType::Acompletion),
+        )
         .await
         .unwrap_err();
     assert_eq!(
@@ -94,6 +103,37 @@ async fn seam_callback_moderation_writes_back_and_maps_the_failure() {
         }
     );
     assert_eq!(data.get("masked"), Some(&JsonValue::Bool(true)));
+    assert_eq!(
+        recorded(&calls),
+        vec![("moderation", Some("caller-7".to_owned()))]
+    );
+}
+
+#[tokio::test]
+async fn unmapped_callback_moderation_hands_the_live_guardrail_the_route_type_name() {
+    let (calls, hook) = moderator();
+    let callback = vendor_callback(hook);
+    let mut data = JsonMap::new();
+    let key = identified_caller();
+    let error = callback
+        .moderation(
+            &mut data,
+            Some(&key),
+            HookCallType::Unlisted("aget_responses"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        ProxyHookError::Http {
+            status: 400,
+            detail: "blocked".to_owned(),
+        }
+    );
+    assert_eq!(
+        data.get("call_type"),
+        Some(&JsonValue::String("aget_responses".to_owned()))
+    );
     assert_eq!(
         recorded(&calls),
         vec![("moderation", Some("caller-7".to_owned()))]

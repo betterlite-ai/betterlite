@@ -3,6 +3,7 @@ use std::sync::Arc;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_deployment::hook_target::PreCallOutcome;
@@ -62,7 +63,7 @@ where
     let input = InputCall {
         guardrail: Some(&run),
         request,
-        call_type,
+        call_type: HookCallType::Known(call_type),
     };
     setup.unified.run_pre_call(input).await?;
     Ok(PreCallOutcome::Data(data.clone()))

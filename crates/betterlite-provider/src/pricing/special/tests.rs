@@ -27,6 +27,8 @@ impl PriceLookup for EmptyCatalog {
 fn unavailable(error: PolicyError) -> String {
     match error {
         PolicyError::UnavailableAdapter(adapter) => adapter,
+        PolicyError::InvalidPrice(_) => "invalid price".to_owned(),
+        PolicyError::Overflow => "overflow".to_owned(),
     }
 }
 

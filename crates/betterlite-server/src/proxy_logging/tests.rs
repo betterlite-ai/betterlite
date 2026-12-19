@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod unmapped_call_types;
 mod wiring;
 
 use std::collections::BTreeMap;

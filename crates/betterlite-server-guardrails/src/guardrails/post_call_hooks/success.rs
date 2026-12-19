@@ -4,6 +4,7 @@ use std::sync::Arc;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_policy::pipeline::PipelineMode;
@@ -86,7 +87,7 @@ async fn run_pipelines(
         .maybe_execute_pipelines(PipelineCall {
             data,
             key: user_api_key_dict,
-            call_type,
+            call_type: HookCallType::Known(call_type),
             event_hook: PipelineMode::PostCall,
             raw_snapshot: None,
             response: Some(&response),
@@ -148,7 +149,7 @@ async fn run_sequential(
             hook: GuardrailHook::PostCall(response.clone()),
             context: CallContext {
                 user_api_key_dict: Some(run.user_api_key_dict),
-                call_type: run.call_type,
+                call_type: HookCallType::Known(run.call_type),
             },
         };
         if let HookAnswer::PostCall(Some(replaced)) =
@@ -226,7 +227,7 @@ async fn run_parallel_guardrail(
         hook: GuardrailHook::PostCall(response.clone()),
         context: CallContext {
             user_api_key_dict: Some(run.user_api_key_dict),
-            call_type: run.call_type,
+            call_type: HookCallType::Known(run.call_type),
         },
     };
     run_guardrail_with_metrics(&run.services.pipelines.hooks, call, data).await?;

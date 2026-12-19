@@ -1,0 +1,22 @@
+kind: helper
+name: answer-cost-moderation-omni-seed
+call:
+  b10468:
+    model_cost:
+      omni-moderation-latest: {input_cost_per_token: 0.0, litellm_provider: openai, mode: moderation, output_cost_per_token: 0.0}
+    model: omni-moderation-latest
+    call_type: moderation
+    answer: {id: modr-1, model: omni-moderation-latest, results: [], _hidden_params: {}}
+    cache_hit: null
+    custom_llm_provider: openai
+    base_model: null
+    optional_params: {}
+    custom_pricing: false
+    prompt: ""
+    standard_built_in_tools_params: null
+    router_model_id: null
+    data_residency: null
+    vertex_location: null
+    region_name: null
+env: {}
+compare: {ignore: []}

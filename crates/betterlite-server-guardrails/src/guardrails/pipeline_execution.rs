@@ -7,12 +7,11 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::RequestData;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_policy::pipeline::json_value::JsonValue as PolicyJsonValue;
 use betterlite_policy::pipeline::{GuardrailPipeline, PipelineMode};
 
-use crate::failure_hook::lift::call_type_name;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::callback_caps::traits::ProxyCallback;
 use crate::guardrails::hook_execution::execute::HookExecution;
@@ -31,7 +30,7 @@ mod tests;
 pub struct PipelineCall<'call> {
     pub data: &'call mut JsonMap,
     pub key: &'call UserAPIKeyAuth,
-    pub call_type: CallType,
+    pub call_type: HookCallType,
     pub event_hook: PipelineMode,
     pub raw_snapshot: Option<&'call JsonMap>,
     pub response: Option<&'call JsonValue>,
@@ -67,8 +66,7 @@ impl PipelineExecution {
         if pipelines.is_empty() {
             return Ok(None);
         }
-        let call_type_text = call_type_name(call.call_type)
-            .ok_or_else(|| ProxyHookError::Other("the call type has no LiteLLM name".to_owned()))?;
+        let call_type_text = call.call_type.name();
         let principal = request_principal(call.key);
         let snapshot = call.raw_snapshot.map(to_request_data).transpose()?;
         let original = call.response;
@@ -83,7 +81,7 @@ impl PipelineExecution {
                 data: &mut *call.data,
                 current: current.as_ref(),
                 principal: &principal,
-                call_type: &call_type_text,
+                call_type: call_type_text,
                 snapshot: snapshot.as_ref(),
                 hooks: self.hooks.as_ref(),
                 callbacks: call.callbacks,

@@ -1,5 +1,6 @@
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use rstest::rstest;
 
 use super::CLEAN;
@@ -24,7 +25,7 @@ async fn armor_callback_keeps_the_native_lifecycle_hooks_on_its_own_path(
     let user = caller();
     let scope = CallContext {
         user_api_key_dict: Some(&user),
-        call_type: CallType::Acompletion,
+        call_type: HookCallType::Known(CallType::Acompletion),
     };
     assert_eq!(hook_path(callback, &hook, scope), HookPath::Own);
 }

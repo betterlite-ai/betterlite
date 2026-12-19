@@ -3,6 +3,7 @@ use std::time::SystemTime;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_logging::prometheus_latency::guardrail_series::{
     GuardrailObservation, GuardrailStatus,
 };
@@ -75,7 +76,12 @@ async fn apply_replacement(setup: &Harness, returned: JsonMap, data: &mut JsonMa
     let HookAnswer::PreCall(replacement) = answer else {
         panic!("expected pre-call data");
     };
-    process_pre_call_response(replacement, data, CallType::Acompletion).unwrap();
+    process_pre_call_response(
+        replacement,
+        data,
+        HookCallType::Known(CallType::Acompletion),
+    )
+    .unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -520,7 +526,7 @@ fn pre_call_replacement_preserves_single_record_in_other_bucket() {
     process_pre_call_response(
         PreCallReturn::Data(returned),
         &mut data,
-        CallType::Acompletion,
+        HookCallType::Known(CallType::Acompletion),
     )
     .unwrap();
     assert_eq!(
