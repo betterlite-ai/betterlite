@@ -324,7 +324,7 @@ async fn audit_token_is_a_child_of_health_cancel() {
 
 #[tokio::test]
 async fn audit_drains_after_a_failed_start_step() {
-    let mut harness = base_harness();
+    let harness = base_harness();
     *harness.shutdown.failure.lock().unwrap() = Some(ShutdownStep::StartShutdown);
     let outcome = harness.run().await;
     assert_eq!(count(&outcome.entries, "step StopAudit"), 1);
@@ -341,7 +341,7 @@ async fn audit_drains_after_a_failed_start_step() {
 
 #[tokio::test]
 async fn audit_failure_still_stops_worker_tasks() {
-    let mut harness = base_harness();
+    let harness = base_harness();
     *harness.shutdown.failure.lock().unwrap() = Some(ShutdownStep::StopAudit);
     let outcome = harness.run().await;
     assert_eq!(count(&outcome.entries, "step StopAudit"), 1);

@@ -161,9 +161,8 @@ impl Booting<'_, '_> {
         let mock = &config.sections.mock_testing_params;
         warnings::warn_mock_testing(mock, &GATED_MOCK_PARAM_NAMES);
         self.runner.semantic_filter().await?;
-        let jwt_agents = Arc::clone(agents);
         let jwt_handler = startup
-            .jwt_auth(&shared.auth_cache, config, jwt_agents)
+            .jwt_auth(&shared.auth_cache, config, Arc::clone(agents))
             .await?;
         startup.prompt_injection(config).await?;
         let max_budget = startup.max_budget(config);
