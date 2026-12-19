@@ -3,7 +3,7 @@ pub mod failures;
 mod handles;
 pub mod parts;
 pub mod pricing;
-mod tests;
+pub(crate) mod tests;
 mod worker;
 
 use std::collections::BTreeMap;
@@ -20,6 +20,7 @@ use betterlite_db::queues::pod_lock::PodLockManager;
 use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_db::redis_spend::buffer::RedisUpdateBuffer;
 use betterlite_db::redis_spend::publication::RedisSpendPublisher;
+use betterlite_db::request_usage::AutorouterQueues;
 use betterlite_db::request_usage::queues::UsageQueueError;
 use betterlite_db::spend_batches::StatementLimits;
 use betterlite_db::spend_flush::monitor::SpendMonitorSettings;
@@ -211,7 +212,11 @@ impl SpendRuntime {
                 tool_usage: usage.map(|queues| queues.tool_usage.as_ref()),
                 model_usage: usage.map(|queues| queues.model_usage.as_ref()),
                 discovery: Some(self.discovery.as_ref()),
-                turns: None,
+                turns: usage.map(|queues| AutorouterQueues {
+                    turns: queues.turns.as_ref(),
+                    baseline: queues.baseline.as_ref(),
+                    logs: self.logs.as_ref(),
+                }),
             },
             attachment: self.spend_logs.as_deref().map(|table| SpendLogAttachment {
                 table,

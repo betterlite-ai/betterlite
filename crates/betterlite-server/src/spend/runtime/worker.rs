@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use betterlite_db::daily_records::projection::{CallTypeEndpoints, DailyPricing};
+use betterlite_db::daily_records::projection::DailyPricing;
 use betterlite_db::spend_log_storage::postgres::PostgresSpendLogsWriter;
 use betterlite_db::spend_queues::entity::SpendUpdateQueue;
 use betterlite_db::spend_writer::accounting::{
@@ -8,7 +8,6 @@ use betterlite_db::spend_writer::accounting::{
 };
 use betterlite_db::spend_writer::settings::SpendWriterSettings;
 use betterlite_db::spend_writer::{DbSpendUpdateWriter, SpendWriterFailureSink, SpendWriterQueues};
-use betterlite_error::proxy_model_not_found::route_endpoint;
 use chrono::Utc;
 use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio_util::sync::CancellationToken;
@@ -17,7 +16,7 @@ use tokio_util::task::TaskTracker;
 use super::SpendRuntimeSettings;
 use super::handles::RuntimeQueues;
 use super::parts::{DailyQueues, SpendRuntimeParts, SpendUsageQueues};
-use super::pricing::{PricingView, SpendPricingSource};
+use super::pricing::{PricingView, RouteEndpoints, SpendPricingSource};
 
 // The single owner of admitted accounting work: it writes every sibling in source order and drains what a shutdown leaves behind.
 pub(super) struct AccountingWorker {
@@ -104,13 +103,4 @@ pub(super) fn spawn_accounting(
     let tasks = TaskTracker::new();
     tasks.spawn(worker.run(receiver));
     (sender, tasks)
-}
-
-// ROUTE_ENDPOINT_MAPPING: the endpoint a call type belongs to, which the daily builders record with a row.
-struct RouteEndpoints;
-
-impl CallTypeEndpoints for RouteEndpoints {
-    fn endpoint(&self, call_type: &str) -> Option<&str> {
-        route_endpoint(call_type)
-    }
 }

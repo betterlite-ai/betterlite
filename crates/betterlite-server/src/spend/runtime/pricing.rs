@@ -1,6 +1,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use betterlite_db::daily_records::projection::CallTypeEndpoints;
+use betterlite_error::proxy_model_not_found::route_endpoint;
 use betterlite_models::price_lookup::{PriceLookup, PricedModel};
 use betterlite_models::savings_pricing::context::{ModelIdentity, SavingsPricingContext};
 use betterlite_provider::pricing::grounding::ProviderFormulas;
@@ -88,5 +90,14 @@ impl SavingsPricingContext for PricingView<'_> {
 
     fn public_lookup(&self) -> &dyn PriceLookup {
         self.0.public_lookup()
+    }
+}
+
+// ROUTE_ENDPOINT_MAPPING: the endpoint a call type belongs to, which the daily builders record with a row.
+pub struct RouteEndpoints;
+
+impl CallTypeEndpoints for RouteEndpoints {
+    fn endpoint(&self, call_type: &str) -> Option<&str> {
+        route_endpoint(call_type)
     }
 }
