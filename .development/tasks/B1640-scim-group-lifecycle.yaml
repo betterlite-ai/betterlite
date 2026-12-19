@@ -46,6 +46,10 @@ scope:
     - tools/oracle/src/helpers/server/b1640/**
     - crates/betterlite-config/src/sections.rs
     - crates/betterlite-config/src/scim_role_settings.rs
+    - crates/betterlite-config/src/scim_role_settings/gateway.rs
+    - crates/betterlite-server/src/routes.rs
+    - crates/betterlite-server/src/routes/user_management.rs
+    - crates/betterlite-server/src/routes/user_management/error.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2511-L2708
