@@ -84,16 +84,23 @@ fn rendered(choice: Choice) -> ChatChoice {
             ollama.message.role,
             ollama.message.content,
             ollama.message.tool_calls.map(openai_tool_calls),
-            Some(ollama.finish_reason),
+            ollama.finish_reason,
         ),
         Choice::Petals(petals) => (
             u32::try_from(petals.index).unwrap_or(u32::MAX),
             String::from(ASSISTANT_ROLE),
             Some(petals.content),
             None,
-            Some(petals.finish_reason),
+            petals.finish_reason,
         ),
-        Choice::Triton(text) => (0, String::from(ASSISTANT_ROLE), text, None, None),
+        // Buffered generate and infer both use LiteLLM's default Choices finish reason.
+        Choice::Triton(text) => (
+            0,
+            String::from(ASSISTANT_ROLE),
+            text,
+            None,
+            String::from(STOP_FINISH_REASON),
+        ),
     };
     ChatChoice {
         index,
@@ -106,7 +113,7 @@ fn rendered(choice: Choice) -> ChatChoice {
             refusal: None,
             provider_specific_fields: MessageProviderFields::default(),
         },
-        finish_reason,
+        finish_reason: Some(finish_reason),
         logprobs: None,
         provider_specific_fields: BTreeMap::new(),
     }
