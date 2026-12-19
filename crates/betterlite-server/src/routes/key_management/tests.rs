@@ -192,27 +192,21 @@ fn admin_context() -> AuthContext {
     AuthContext { principal }
 }
 
-fn error_message(body: &JsonData) -> &str {
-    let JsonData::Object(fields) = body else {
-        panic!("proxy error body is not an object");
+fn response_text<'body>(body: &'body JsonData, path: &[&str]) -> &'body str {
+    let mut value = body;
+    for key in path {
+        let JsonData::Object(object) = value else {
+            panic!("response path does not point to an object");
+        };
+        let Some(found) = object.get(*key) else {
+            panic!("response path is missing a field");
+        };
+        value = found;
+    }
+    let JsonData::String(text) = value else {
+        panic!("response path does not point to text");
     };
-    let Some(JsonData::Object(error)) = fields.get("error") else {
-        panic!("proxy error body has no error object");
-    };
-    let Some(JsonData::String(message)) = error.get("message") else {
-        panic!("proxy error body has no message");
-    };
-    message
-}
-
-fn detail_text(body: &JsonData) -> &str {
-    let JsonData::Object(fields) = body else {
-        panic!("detail body is not an object");
-    };
-    let Some(JsonData::String(detail)) = fields.get("detail") else {
-        panic!("detail body has no detail");
-    };
-    detail
+    text
 }
 
 fn response_token_id(body: &JsonData) -> String {
@@ -225,6 +219,23 @@ fn response_token_id(body: &JsonData) -> String {
     token_id.clone()
 }
 
+async fn assert_generation_denial(
+    db: &Database,
+    path: &str,
+    request: &str,
+    expected: &str,
+    service: bool,
+) {
+    let (status, body) = db.post(path, request).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let path = if service {
+        &["detail"][..]
+    } else {
+        &["error", "message"][..]
+    };
+    assert_eq!(response_text(&body, path), expected);
+}
+
 #[tokio::test]
 async fn generate_runs_the_generate_hook() {
     let db = Database::open(
@@ -234,17 +245,22 @@ async fn generate_runs_the_generate_hook() {
     )
     .await;
     db.seed_team().await;
-    let (normal_status, normal_body) = db.post(GENERATE_PATH, "{}").await;
-    assert_eq!(normal_status, StatusCode::FORBIDDEN);
-    assert_eq!(
-        error_message(&normal_body),
-        "blocked by custom_key_generate"
-    );
-    let (service_status, service_body) = db
-        .post(SERVICE_ACCOUNT_PATH, r#"{"team_id":"team-1"}"#)
-        .await;
-    assert_eq!(service_status, StatusCode::FORBIDDEN);
-    assert_eq!(detail_text(&service_body), "blocked by custom_key_generate");
+    assert_generation_denial(
+        &db,
+        GENERATE_PATH,
+        "{}",
+        "blocked by custom_key_generate",
+        false,
+    )
+    .await;
+    assert_generation_denial(
+        &db,
+        SERVICE_ACCOUNT_PATH,
+        r#"{"team_id":"team-1"}"#,
+        "blocked by custom_key_generate",
+        true,
+    )
+    .await;
     assert_eq!(db.token_count().await, 0);
     db.close().await;
 }
@@ -258,19 +274,16 @@ async fn generate_runs_the_policy_hook() {
     )
     .await;
     db.seed_team().await;
-    let (normal_status, normal_body) = db
-        .post(GENERATE_PATH, r#"{"key_alias":"policy-normal"}"#)
-        .await;
-    assert_eq!(normal_status, StatusCode::FORBIDDEN);
-    assert_eq!(error_message(&normal_body), "blocked by custom_key_policy");
-    let (service_status, service_body) = db
-        .post(
+    for (path, request, service) in [
+        (GENERATE_PATH, r#"{"key_alias":"policy-normal"}"#, false),
+        (
             SERVICE_ACCOUNT_PATH,
             r#"{"team_id":"team-1","key_alias":"policy-service"}"#,
-        )
-        .await;
-    assert_eq!(service_status, StatusCode::FORBIDDEN);
-    assert_eq!(detail_text(&service_body), "blocked by custom_key_policy");
+            true,
+        ),
+    ] {
+        assert_generation_denial(&db, path, request, "blocked by custom_key_policy", service).await;
+    }
     assert_eq!(db.token_count().await, 0);
     db.close().await;
 }
@@ -285,12 +298,15 @@ async fn generate_answers_hook_load_failure() {
     .await;
     let (normal_status, normal_body) = db.post(GENERATE_PATH, "{}").await;
     assert_eq!(normal_status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(error_message(&normal_body).contains("b10439_hooks.missing"));
+    assert!(response_text(&normal_body, &["error", "message"]).contains("b10439_hooks.missing"));
     let (service_status, service_body) = db
         .post(SERVICE_ACCOUNT_PATH, r#"{"team_id":"team-1"}"#)
         .await;
     assert_eq!(service_status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(error_message(&service_body), "Internal server error");
+    assert_eq!(
+        response_text(&service_body, &["error", "message"]),
+        "Internal server error"
+    );
     assert_eq!(db.token_count().await, 0);
     db.close().await;
 }
