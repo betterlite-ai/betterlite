@@ -16,7 +16,7 @@ pub struct ScimLookups<'database> {
 }
 
 // Prisma hands LiteLLM every stored time as UTC, whatever the column type
-pub fn as_utc(times: [&mut Option<Timestamp>; 2]) {
+fn as_utc(times: [&mut Option<Timestamp>; 2]) {
     for time in times.into_iter().flatten() {
         *time = Timestamp::Aware(time.utc().fixed_offset());
     }

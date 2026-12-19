@@ -1,3 +1,4 @@
+use betterlite_db::budget_permission_rows::Timestamp;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -9,7 +10,6 @@ use betterlite_db::user_repository::projection::{UserRecordError, decode_user_re
 use tokio_postgres::types::ToSql;
 
 use betterlite_server_management::scim_projections::error::ProjectionError;
-use betterlite_server_management::scim_projections::lookups::as_utc;
 
 // Prisma orders by the stored column and Postgres puts nulls first on DESC; skip/take become OFFSET/LIMIT
 const USERS_SQL: &str = r#"SELECT row_to_json(entry)::text FROM "LiteLLM_UserTable" AS entry ORDER BY entry."created_at" DESC LIMIT $1 OFFSET $2"#;
@@ -75,6 +75,13 @@ pub(super) const fn user_record_failure(source: UserRecordError) -> ProjectionEr
 pub(super) const fn team_record_failure(source: TeamRecordError) -> ProjectionError {
     ProjectionError::TeamQuery {
         source: TeamQueryError::Record { source },
+    }
+}
+
+// Prisma hands LiteLLM every stored time as UTC, whatever the column type
+pub fn as_utc(times: [&mut Option<Timestamp>; 2]) {
+    for time in times.into_iter().flatten() {
+        *time = Timestamp::Aware(time.utc().fixed_offset());
     }
 }
 
