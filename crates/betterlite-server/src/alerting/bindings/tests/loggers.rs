@@ -42,17 +42,20 @@ fn identity(name: &str) -> CallbackIdentity {
 fn registry_for(logging: &ProxyLogging) -> CallbackRegistry {
     let active = registered(logging);
     let mut registry = CallbackRegistry::new(30_usize);
-    let metrics = registry.register(
-        identity(METRICS_CALLBACK_NAME),
-        CallbackSink::Logger(active.metrics.unwrap()),
-        CallbackList::Callbacks,
-    );
+    // the metrics logger is only installed with a digest alert type
+    if let Some(metrics) = active.metrics {
+        let registration = registry.register(
+            identity(METRICS_CALLBACK_NAME),
+            CallbackSink::Logger(metrics),
+            CallbackList::Callbacks,
+        );
+        assert_eq!(registration, Registration::Registered);
+    }
     let latency = registry.register(
         identity(LATENCY_CALLBACK_NAME),
         CallbackSink::Logger(active.latency.unwrap()),
         CallbackList::Success,
     );
-    assert_eq!(metrics, Registration::Registered);
     assert_eq!(latency, Registration::Registered);
     registry
 }
