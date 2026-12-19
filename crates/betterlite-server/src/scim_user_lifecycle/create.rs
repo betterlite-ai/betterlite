@@ -5,6 +5,7 @@ use axum::body::{Bytes, to_bytes};
 use axum::extract::State;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::user_roles::UserRole;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 use betterlite_server_management::scim_projections::directory::Metadata;
@@ -75,7 +76,7 @@ impl Session<'_> {
         if !response.status().is_success() {
             return Err(LifecycleError::Create(Box::new(response)));
         }
-        let body = to_bytes(response.into_body(), usize::MAX).await?;
+        let body = to_bytes(response.into_body(), ApiLimits::default().max_json_bytes).await?;
         let created: Created = serde_json::from_slice(&body)?;
         let source = ScimUserSource {
             user_id: &created.user_id,

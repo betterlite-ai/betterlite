@@ -127,8 +127,7 @@ impl BodyError {
         }
     }
 
-    // pydantic's own issue for routes whose clients read it: the syntax offset after "body" and
-    // the expected type of a mistyped field. `booleans` names lax boolean fields with custom errors
+    // pydantic's syntax offset and type names; `booleans` names lax boolean fields with custom errors
     #[must_use]
     pub fn typed(mut self, booleans: &[&str]) -> Self {
         if let Some(offset) = self.offset.take() {
