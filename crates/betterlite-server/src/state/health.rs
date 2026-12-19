@@ -21,6 +21,7 @@ use crate::state::shared::Shared;
 
 mod connection;
 mod readiness;
+mod services;
 mod shared_status;
 #[cfg(test)]
 mod tests;
@@ -50,6 +51,7 @@ impl HealthSlot {
         });
         let connection_test = connection::router(config, &shared, health_router.clone());
         let shared_status = shared_status::router(config);
+        let services = services::router(config, shared);
         let status = HealthStatusState {
             deployments,
             router: health_router,
@@ -100,7 +102,8 @@ impl HealthSlot {
             routes: health_status_routes::health_status_routes(status)
                 .merge(readiness)
                 .merge(connection_test)
-                .merge(shared_status),
+                .merge(shared_status)
+                .merge(services),
             settings: config.sections.health_check_settings.clone(),
             results,
         }

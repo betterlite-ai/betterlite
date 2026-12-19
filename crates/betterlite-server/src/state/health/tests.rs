@@ -1,4 +1,4 @@
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use std::collections::BTreeMap;
@@ -117,6 +117,54 @@ async fn readiness_observes_the_server_shutdown_state() {
         .await
         .unwrap();
     assert_eq!(shutting_down.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn mock_callback_service_uses_the_mounted_health_service_adapter() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(
+        "general_settings:\n  master_key: sk-health-master\nlitellm_settings:\n  success_callback: [openmeter]\n",
+    )
+    .unwrap();
+    let application = router(state_for(&config), axum::Router::new(), axum::Router::new());
+    let response = application
+        .oneshot(
+            Request::get("/health/services?service=openmeter")
+                .header("authorization", "Bearer sk-health-master")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(
+        std::str::from_utf8(&body)
+            .unwrap()
+            .contains("Mock LLM request made - check openmeter.")
+    );
+}
+
+#[tokio::test]
+async fn teams_without_webhook_is_rejected_by_the_mounted_service_adapter() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: sk-health-master\n  alerting: [ms_teams]\n")
+    .unwrap();
+    let application = router(state_for(&config), axum::Router::new(), axum::Router::new());
+    let response = application
+        .oneshot(
+            Request::get("/health/services?service=ms_teams")
+                .header("authorization", "Bearer sk-health-master")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[test]
