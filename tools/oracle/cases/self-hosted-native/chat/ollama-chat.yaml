@@ -32,7 +32,7 @@ upstream:
       model: llama3.1
       message:
         role: assistant
-        thinking: Check the second city.
+        thinking: &thinking Check the second city.
         content: '{"next":"Oslo"}'
         tool_calls:
           - id: call-oslo
@@ -50,6 +50,16 @@ compare:
     - {pointer: /id, why: Each proxy generates its own completion ID.}
     - {pointer: /created, why: Each proxy timestamps its reply.}
   expected_difference:
+    - pointer: /choices/0/message/reasoning_content
+      reference: *thinking
+      rust: *thinking
+      why: The proxy must retain thinking even when a tool call ends the turn.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/chat/transformation.py#L347
+    - pointer: /choices/0/finish_reason
+      reference: tool_calls
+      rust: tool_calls
+      why: A complete call overrides the stop reason from Ollama.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/chat/transformation.py#L387
     - pointer: /choices/0/message/tool_calls/0/function/arguments
       reference: '{"city": "Oslo"}'
       rust: '{"city":"Oslo"}'

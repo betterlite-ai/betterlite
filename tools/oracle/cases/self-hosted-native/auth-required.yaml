@@ -28,6 +28,14 @@ steps:
       upstream_headers: [authorization]
       ignore:
         - {pointer: /error/message, why: betterlite writes its own error message.}
+      expected_difference:
+        - pointer: /error/code
+          reference: "401"
+          rust: "401"
+          why: &denied Authentication must fail before any inference or listing call.
+          link: &source https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L77-L79
+        - {pointer: /error/type, reference: auth_error, rust: auth_error, why: *denied, link: *source}
+        - {pointer: /error/param, reference: "None", rust: "None", why: *denied, link: *source}
   - request:
       method: POST
       path: /v1/embeddings

@@ -20,7 +20,7 @@ upstream:
     headers: {content-type: application/json}
     body:
       model: llama3.1
-      thinking: Add the two numbers.
+      thinking: &thinking Add the two numbers.
       response: Two
       done: true
       done_reason: stop
@@ -30,6 +30,12 @@ compare:
   headers: [content-type, x-litellm-call-id]
   headers_present: [x-litellm-call-id]
   upstream_headers: [authorization, content-type]
+  expected_difference:
+    - pointer: /choices/0/message/reasoning_content
+      reference: *thinking
+      rust: *thinking
+      why: A successful answer must retain the separate generate reasoning.
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/completion/transformation.py#L348
   ignore:
     - {pointer: /id, why: Each proxy generates its own completion ID.}
     - {pointer: /created, why: Each proxy timestamps its reply.}

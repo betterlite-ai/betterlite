@@ -21,6 +21,14 @@ steps:
       upstream_headers: [authorization]
       ignore:
         - {pointer: /error/message, why: betterlite writes its own error message.}
+      expected_difference:
+        - pointer: /error/code
+          reference: "400"
+          rust: "400"
+          why: &invalid The provider rejects token IDs before sending the embedding request.
+          link: &source https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6946-L6951
+        - {pointer: /error/type, reference: invalid_request_error, rust: invalid_request_error, why: *invalid, link: *source}
+        - {pointer: /error/param, reference: null, rust: null, why: *invalid, link: *source}
   - request:
       method: POST
       path: /engines/ollama/test-embed/embeddings
