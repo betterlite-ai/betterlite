@@ -22,7 +22,10 @@ pub struct Settings {
 impl Section for Raw {
     type Settings = Settings;
 
-    fn convert<L: EnvironmentLookup>(self, lookup: &L) -> Result<Settings, ConfigError> {
+    fn convert<L>(self, lookup: &L) -> Result<Settings, ConfigError>
+    where
+        L: EnvironmentLookup,
+    {
         let non_root = lookup.lookup("LITELLM_NON_ROOT").unwrap_or_default();
         Ok(Settings {
             non_root: flag("LITELLM_NON_ROOT", &non_root)?.unwrap_or(false),
