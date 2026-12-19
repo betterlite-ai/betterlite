@@ -2,6 +2,7 @@ name: containers-requested-model-fallback
 config: |
   general_settings:
     master_key: sk-requested-model
+    disable_budget_reservation: true
   router_settings:
     num_retries: 0
     fallbacks: []

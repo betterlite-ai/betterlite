@@ -2,6 +2,7 @@ name: containers-azure-default-version
 config: |
   general_settings:
     master_key: sk-default-version
+    disable_budget_reservation: true
   router_settings:
     num_retries: 0
   model_list:

@@ -2,6 +2,7 @@ name: containers-direct-create-upload
 config: |
   general_settings:
     master_key: sk-direct-create
+    disable_budget_reservation: true
 env:
   # A directory takes precedence over WORKER_CONFIG without loading YAML and creating an empty router.
   CONFIG_FILE_PATH: "."
