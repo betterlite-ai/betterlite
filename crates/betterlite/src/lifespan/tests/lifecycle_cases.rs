@@ -1,17 +1,24 @@
+use std::time::Duration;
+
 use rust_decimal::Decimal;
+use tokio::time::timeout;
 
 use super::fakes::StartupStep;
+use super::handoff_support::{PLAIN, address, count, start_handoff};
 use crate::lifespan::LifespanError;
 use crate::lifespan::ports::ServeError;
 use crate::lifespan::ports::shutdown_step::ShutdownStep;
+use crate::lifespan::shutdown::{self, ShutdownInputs};
+use crate::lifespan::startup;
 
 use super::{
     Answer, Harness, Langfuse, TRACING_CONFIG, assert_entries, base_harness, called, capture_logs,
-    database_harness, no_database_harness, position,
+    database_harness, finish_run, no_database_harness, position,
 };
 
 const DATABASE_SEQUENCE: &[&str] = &[
     "apply_verbose_levels None",
+    "start_audit",
     "database_setup",
     "step Migrations",
     "password_migration",
@@ -32,6 +39,8 @@ const DATABASE_SEQUENCE: &[&str] = &[
     "step PauseScheduledJobs",
     "step StartShutdown",
     "step WaitForDrain",
+    "step StopAudit",
+    "audit_token_cancelled",
     "step StopTokenRefresh",
     "step StopHealthWatchdog",
     "step StopViewSetup",
@@ -54,6 +63,7 @@ const DATABASE_SEQUENCE: &[&str] = &[
 
 const NO_DATABASE_SEQUENCE: &[&str] = &[
     "apply_verbose_levels None",
+    "start_audit",
     "select_usage_redis",
     "startup_event",
     "jwt_auth memory=60.0 redis=None",
@@ -65,6 +75,8 @@ const NO_DATABASE_SEQUENCE: &[&str] = &[
     "step PauseScheduledJobs",
     "step StartShutdown",
     "step WaitForDrain",
+    "step StopAudit",
+    "audit_token_cancelled",
     "step DrainSpendProducer",
     "step StopConfigSync",
     "step StopAuthInvalidation",
@@ -254,4 +266,87 @@ async fn langfuse_flush_outcomes_are_logged() {
     assert!(contents.contains(
         "Error flushing Langfuse export channels on shutdown: langfuse failed: export channel closed"
     ));
+}
+
+#[tokio::test]
+async fn audit_takes_the_started_values() {
+    let handoff = start_handoff(PLAIN).await;
+    let started = handoff.started();
+    assert_eq!(
+        handoff.pointer("start_audit store_slot"),
+        address(&started.store_slot)
+    );
+    assert_eq!(
+        handoff.pointer("start_audit secrets"),
+        address(&started.secrets)
+    );
+    assert_eq!(handoff.pointer("start_audit hooks"), handoff.input_hooks());
+    assert_eq!(
+        handoff.pointer("start_audit service"),
+        address(&started.stop.audit)
+    );
+    handoff.stop().await;
+}
+
+#[tokio::test]
+async fn audit_token_ends_with_health_cancel() {
+    let outcome = timeout(Duration::from_secs(60), base_harness().run())
+        .await
+        .expect("the audit token ends with health_cancel");
+    assert_eq!(count(&outcome.entries, "audit_token_cancelled"), 1);
+    assert!(
+        position(&outcome.entries, "audit_token_cancelled")
+            > position(&outcome.entries, "step StopAudit")
+    );
+    outcome.result.unwrap();
+}
+
+#[tokio::test]
+async fn audit_token_is_a_child_of_health_cancel() {
+    let mut prepared = base_harness().prepare();
+    let started = startup::start(&mut prepared.inputs).await.unwrap().started;
+    let token = prepared
+        .recording
+        .audit_token
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap();
+    token.cancel();
+    assert!(!started.stop.health_cancel.is_cancelled());
+    let inputs = ShutdownInputs {
+        steps: prepared.inputs.shutdown.as_ref(),
+        python_hooks: prepared.inputs.python_hooks.as_ref(),
+    };
+    let result = shutdown::stop(inputs, started).await;
+    finish_run(&prepared.recording, result).await.unwrap();
+}
+
+#[tokio::test]
+async fn audit_drains_after_a_failed_start_step() {
+    let harness = base_harness();
+    *harness.shutdown.failure.lock().unwrap() = Some(ShutdownStep::StartShutdown);
+    let outcome = harness.run().await;
+    assert_eq!(count(&outcome.entries, "step StopAudit"), 1);
+    assert_eq!(count(&outcome.entries, "audit_token_cancelled"), 1);
+    assert!(
+        position(&outcome.entries, "step StopAudit")
+            < position(&outcome.entries, "audit_token_cancelled")
+    );
+    assert!(!called(&outcome, "step WaitForDrain"));
+    let error = outcome.result.unwrap_err();
+    assert!(matches!(&error, LifespanError::Step(_)));
+    assert!(error.to_string().contains("shutdown step failed"));
+}
+
+#[tokio::test]
+async fn audit_failure_still_stops_worker_tasks() {
+    let harness = base_harness();
+    *harness.shutdown.failure.lock().unwrap() = Some(ShutdownStep::StopAudit);
+    let outcome = harness.run().await;
+    assert_eq!(count(&outcome.entries, "step StopAudit"), 1);
+    assert_eq!(count(&outcome.entries, "audit_token_cancelled"), 1);
+    let error = outcome.result.unwrap_err();
+    assert!(matches!(&error, LifespanError::Step(_)));
+    assert!(error.to_string().contains("shutdown step failed"));
 }

@@ -14,6 +14,8 @@ description: >-
   Module layout: `crates/betterlite-server-spend/src/daily_activity_router.rs` and `daily_activity_router/tests.rs`. Tests build `routes()` with fake handler state and assert that every expected method and path answers (not 404 or 405), that cache leakage exists only under `/user`, and that building the router does not panic.
 scope:
   paths:
+    - "crates/betterlite-server/src/auth/route_match/tests.rs"
+    - "crates/betterlite-server/src/auth/route_match.rs"
     - crates/betterlite-server-spend/src/daily_activity_router.rs
     - crates/betterlite-server-spend/src/daily_activity_router/**
     - crates/betterlite-server/src/app/spend.rs
