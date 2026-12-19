@@ -146,7 +146,7 @@ async fn send(app: &Router, path: &str, status: StatusCode) -> Bytes {
         "application/json"
     );
     let actual = response.status();
-    let body = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let body = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     assert_eq!(actual, status, "{body:?}");
     body
 }
