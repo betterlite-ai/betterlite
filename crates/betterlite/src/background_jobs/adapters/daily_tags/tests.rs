@@ -18,6 +18,7 @@ use super::{MemoryDailyTags, RedisDailyTags};
 use crate::background_jobs::adapters::spend_flush::tests::support::{
     Database, flush_parts, redis_cache, spend_runtime,
 };
+use crate::background_jobs::bodies::error::JobBodyError;
 use crate::background_jobs::bodies::ports::DailyTagCommitPort as _;
 
 const TAG_SPEND: &str = r#"SELECT spend::text FROM "LiteLLM_DailyTagSpend" WHERE tag = 'tag-1'"#;
@@ -143,6 +144,22 @@ async fn daily_tags_read_the_runtime_slot_on_every_call() {
     tags.commit_daily_tag_spend(3).await.unwrap();
     assert_eq!(database.text(TAG_SPEND).await.as_deref(), Some("1"));
     assert_tag_queue_drained(&runtime).await;
+    database.close().await;
+}
+
+#[tokio::test]
+async fn memory_daily_tags_report_a_failed_tag_commit() {
+    let database = Database::open().await;
+    let runtime = spend_runtime(None);
+    let flush = flush_parts(&database.store, Arc::new(NoSpendLogFailureSink));
+    let tags = MemoryDailyTags {
+        runtime: installed(&runtime),
+        parts: Arc::clone(&flush.daily),
+    };
+    runtime.daily.tag.add_update(daily_tag_row()).await.unwrap();
+    runtime.daily.tag.add_update(daily_tag_row()).await.unwrap();
+    let error = tags.commit_daily_tag_spend(3).await.unwrap_err();
+    assert!(matches!(error, JobBodyError::Message { .. }));
     database.close().await;
 }
 

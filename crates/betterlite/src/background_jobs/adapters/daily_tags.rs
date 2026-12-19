@@ -49,10 +49,15 @@ impl DailyTagCommitPort for RedisDailyTags {
             };
             match flush.commit_daily_tag_spend(retries).await {
                 Ok(()) => Ok(()),
-                Err(error) if error.is_cancelled() => Err(JobBodyError::Cancelled),
-                Err(error) => Err(JobBodyError::Message {
-                    message: error.to_string(),
-                }),
+                Err(error) => {
+                    if error.is_cancelled() {
+                        Err(JobBodyError::Cancelled)
+                    } else {
+                        Err(JobBodyError::Message {
+                            message: error.to_string(),
+                        })
+                    }
+                }
             }
         })
     }
@@ -74,10 +79,15 @@ impl DailyTagCommitPort for MemoryDailyTags {
             };
             match flush.commit_daily_tag_spend(retries).await {
                 Ok(()) => Ok(()),
-                Err(error) if error.is_cancelled() => Err(JobBodyError::Cancelled),
-                Err(error) => Err(JobBodyError::Message {
-                    message: error.to_string(),
-                }),
+                Err(error) => {
+                    if error.is_cancelled() {
+                        Err(JobBodyError::Cancelled)
+                    } else {
+                        Err(JobBodyError::Message {
+                            message: error.to_string(),
+                        })
+                    }
+                }
             }
         })
     }
