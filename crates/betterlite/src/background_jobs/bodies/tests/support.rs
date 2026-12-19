@@ -771,6 +771,11 @@ impl SpendPricingSource for TestPricing {
     }
 }
 
+const STATEMENT_LIMITS: StatementLimits = StatementLimits {
+    max_bytes: 2_000_000,
+    max_rows: 100,
+};
+
 pub(super) fn runtime(use_redis: bool, disable_spend_logs: Option<bool>) -> Arc<SpendRuntime> {
     let settings = SpendRuntimeSettings {
         writer: SpendWriterSettings {
@@ -790,10 +795,7 @@ pub(super) fn runtime(use_redis: bool, disable_spend_logs: Option<bool>) -> Arc<
         accounting_capacity: 4,
         use_redis_transaction_buffer: use_redis,
         dequeue_count: 1,
-        statement_limits: StatementLimits {
-            max_bytes: 2_000_000,
-            max_rows: 100,
-        },
+        statement_limits: STATEMENT_LIMITS,
         spend_logs_url: None,
     };
     let parts = SpendRuntimeParts {

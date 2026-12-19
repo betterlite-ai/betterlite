@@ -747,10 +747,9 @@ async fn runtime_usage_queues_are_built_once() {
         funnel: &runtime.usage.funnel,
     });
     assert_eq!(queued, 0);
-    let pending = runtime.usage.guardrail_rollups.lock().unwrap();
-    assert!(pending.metrics.is_empty());
-    assert!(pending.units.is_empty());
-    drop(pending);
+    let rollups = &runtime.usage.guardrail_rollups;
+    assert!(rollups.lock().unwrap().metrics.is_empty());
+    assert!(rollups.lock().unwrap().units.is_empty());
     assert!(Arc::ptr_eq(&runtime.pricing, &given));
     runtime.shutdown(&service()).await.expect("the shutdown");
 }

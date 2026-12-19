@@ -176,6 +176,11 @@ impl SpendPricingSource for TestPricing {
     }
 }
 
+const STATEMENT_LIMITS: StatementLimits = StatementLimits {
+    max_bytes: 2_000_000,
+    max_rows: 100,
+};
+
 // The runtime every spend flush test commits from, built through SpendRuntime::new; a cache turns the Redis transaction buffer on.
 pub(crate) fn spend_runtime(redis: Option<Arc<RedisCache>>) -> Arc<SpendRuntime> {
     let settings = SpendRuntimeSettings {
@@ -191,10 +196,7 @@ pub(crate) fn spend_runtime(redis: Option<Arc<RedisCache>>) -> Arc<SpendRuntime>
         accounting_capacity: 4,
         use_redis_transaction_buffer: redis.is_some(),
         dequeue_count: 100,
-        statement_limits: StatementLimits {
-            max_bytes: 2_000_000,
-            max_rows: 100,
-        },
+        statement_limits: STATEMENT_LIMITS,
         spend_logs_url: None,
     };
     let leases = Arc::new(PodLockManager::new(
