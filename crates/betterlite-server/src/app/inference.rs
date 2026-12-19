@@ -39,10 +39,11 @@ pub mod video_runtime;
 use std::future::{Ready, ready};
 use std::sync::Arc;
 
-use axum::Router;
+use axum::{Extension, Router};
 
 use crate::api::vector_file_routes::processing::ProcessorSettings;
 use crate::api::vector_search_routes;
+use crate::routes::with_request_timeout;
 use crate::state::ServerState;
 
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
@@ -57,10 +58,11 @@ pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     router.merge(vector_search_routes::routes(state, options))
 }
 
-#[cfg_attr(test, mutants::skip)]
-pub fn mount_public(router: Router, _state: &Arc<ServerState>) -> Router {
-    // the area owner adds its public routes
-    router.merge(Router::new())
+pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
+    let utilities = utility::mount(state)
+        .with_state(Arc::clone(state))
+        .layer(Extension(Arc::clone(state)));
+    router.merge(with_request_timeout(utilities))
 }
 
 #[cfg_attr(test, mutants::skip)]

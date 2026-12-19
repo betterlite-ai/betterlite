@@ -21,6 +21,7 @@ use crate::proxy_logging::ports::{
 };
 use crate::proxy_logging::startup::StartedFlags;
 use crate::proxy_logging::stream_guardrails::StreamParts;
+use crate::proxy_logging::translations::registry::ProductionRegistry;
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_cache::backend::BackendError;
@@ -122,6 +123,8 @@ pub(crate) struct Core {
     internal_usage_cache: Arc<DualCache<LocalMemoryOps>>,
     slack_alerting: Arc<AlertRuntime>,
     pub(crate) capability_cache: Arc<CallbackCache>,
+    // ProxyLogging::new's literal sits in getters.rs, so the registry ProxyLogging keeps lives on its core
+    pub(crate) translations: OnceCell<Arc<ProductionRegistry>>,
 }
 
 impl Core {
@@ -138,6 +141,7 @@ impl Core {
             internal_usage_cache,
             slack_alerting: Arc::new(AlertRuntime::new(runtime)?),
             capability_cache: Arc::new(CallbackCache::default()),
+            translations: OnceCell::new(),
         })
     }
 }
