@@ -43,13 +43,6 @@ pub struct RouterEvalDeployments {
     views: Arc<RouterViews>,
 }
 
-impl RouterEvalDeployments {
-    #[must_use]
-    pub fn new(views: Arc<RouterViews>) -> Self {
-        Self { views }
-    }
-}
-
 impl EvalDeployments for RouterEvalDeployments {
     fn credentials_for_id(&self, model_id: &str) -> Option<JsonMap> {
         let view = self.views.current()?;
@@ -92,8 +85,9 @@ impl BlockedModels for RouterViews {
 pub fn eval_call_route(state: &ServerState) -> Arc<EvalCallRoute> {
     let views = &state.shared.router_views;
     let deployments: Option<Arc<dyn EvalDeployments>> = if state.shared.router.get().is_some() {
-        let adapter: Arc<dyn EvalDeployments> =
-            Arc::new(RouterEvalDeployments::new(Arc::clone(views)));
+        let adapter: Arc<dyn EvalDeployments> = Arc::new(RouterEvalDeployments {
+            views: Arc::clone(views),
+        });
         Some(adapter)
     } else {
         None

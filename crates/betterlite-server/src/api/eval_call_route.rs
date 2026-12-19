@@ -57,8 +57,8 @@ impl EvalCallKind {
 
     #[must_use]
     pub fn endpoint(self) -> &'static str {
-        let name = <&'static str>::from(self.route_type());
-        route_endpoint(name).unwrap_or(name)
+        route_endpoint(<&'static str>::from(self.route_type()))
+            .unwrap_or(<&'static str>::from(self.route_type()))
     }
 }
 

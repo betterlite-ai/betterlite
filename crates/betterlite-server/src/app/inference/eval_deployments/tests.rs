@@ -127,7 +127,9 @@ fn group_params_expected() -> JsonMap {
 #[test]
 fn credentials_for_id_reads_the_exact_deployment() {
     let state = state_with_deployments();
-    let adapter = RouterEvalDeployments::new(Arc::clone(&state.shared.router_views));
+    let adapter = RouterEvalDeployments {
+        views: Arc::clone(&state.shared.router_views),
+    };
     assert_eq!(
         adapter.credentials_for_id("eval-deployment-id"),
         Some(id_credentials())
@@ -140,14 +142,18 @@ fn credentials_for_id_reads_the_exact_deployment() {
 fn credentials_for_id_returns_none_for_a_blocked_deployment() {
     let state = state_with_deployments();
     let blocked_id = blocked_deployment_id(&state);
-    let adapter = RouterEvalDeployments::new(Arc::clone(&state.shared.router_views));
+    let adapter = RouterEvalDeployments {
+        views: Arc::clone(&state.shared.router_views),
+    };
     assert_eq!(adapter.credentials_for_id(&blocked_id), None);
 }
 
 #[test]
 fn group_params_reads_the_whole_deployment_without_nulls() {
     let state = state_with_deployments();
-    let adapter = RouterEvalDeployments::new(Arc::clone(&state.shared.router_views));
+    let adapter = RouterEvalDeployments {
+        views: Arc::clone(&state.shared.router_views),
+    };
     assert_eq!(
         adapter.group_params("eval-group"),
         Some(group_params_expected())
@@ -159,7 +165,9 @@ fn group_params_reads_the_whole_deployment_without_nulls() {
 #[test]
 fn reads_return_none_without_an_installed_router() {
     let state = state_for(&empty_config());
-    let adapter = RouterEvalDeployments::new(Arc::clone(&state.shared.router_views));
+    let adapter = RouterEvalDeployments {
+        views: Arc::clone(&state.shared.router_views),
+    };
     assert_eq!(adapter.credentials_for_id("eval-deployment-id"), None);
     assert_eq!(adapter.group_params("eval-group"), None);
 }

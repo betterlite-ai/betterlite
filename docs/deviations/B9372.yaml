@@ -8,5 +8,5 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3723-L3735
 kept_bugs:
   - what: A credential lookup error is swallowed and the eval call proceeds without deployment credentials instead of failing.
-    why: LiteLLM wraps the whole id and group credential lookup in `except Exception: pass`, and B9372 keeps that best-effort behavior, with failed adapter reads answering None.
+    why: "LiteLLM wraps the whole id and group credential lookup in `except Exception: pass`, and B9372 keeps that best-effort behavior, with failed adapter reads answering None."
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L565-L580
