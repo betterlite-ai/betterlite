@@ -45,7 +45,8 @@ impl PodLockEventSink for PipelineSlot {
 
 impl PodLockEventSink for ServicePipeline {
     fn emit(&self, event: PodLockEvent) {
-        self.record_gauge(
+        record_gauge(
+            self,
             ServiceType::PodLockManager,
             event.call_type.as_str(),
             event.duration_seconds,
@@ -57,29 +58,27 @@ impl PodLockEventSink for ServicePipeline {
     }
 }
 
-impl ServicePipeline {
-    // async_service_success_hook with gauge metadata: the pod lock and spend queue sinks record their events this one way.
-    pub(super) fn record_gauge(
-        &self,
-        service: ServiceType,
-        call_type: &str,
-        duration: f64,
-        metadata: ServiceEventMetadata,
-    ) {
-        let now = self.clock.now();
-        self.record(ServiceEvent {
-            call_id: String::new(),
-            payload: ServiceLoggerPayload {
-                is_error: false,
-                error: None,
-                service,
-                duration,
-                call_type: call_type.to_owned(),
-                caller: None,
-                event_metadata: Some(metadata),
-            },
-            start_time: now,
-            end_time: now,
-        });
-    }
+// async_service_success_hook with gauge metadata: the pod lock and spend queue sinks record their events this one way.
+pub(super) fn record_gauge(
+    pipeline: &ServicePipeline,
+    service: ServiceType,
+    call_type: &str,
+    duration: f64,
+    metadata: ServiceEventMetadata,
+) {
+    let now = pipeline.clock.now();
+    pipeline.record(ServiceEvent {
+        call_id: String::new(),
+        payload: ServiceLoggerPayload {
+            is_error: false,
+            error: None,
+            service,
+            duration,
+            call_type: call_type.to_owned(),
+            caller: None,
+            event_metadata: Some(metadata),
+        },
+        start_time: now,
+        end_time: now,
+    });
 }

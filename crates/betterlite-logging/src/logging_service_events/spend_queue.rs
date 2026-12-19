@@ -7,7 +7,7 @@ use betterlite_db::spend_queues::events::{
 };
 
 use crate::logging_service_events::pipeline::ServicePipeline;
-use crate::logging_service_events::pod_lock::PipelineSlot;
+use crate::logging_service_events::pod_lock::{PipelineSlot, record_gauge};
 use crate::logging_service_events::types::wire_names;
 use crate::logging_service_events::types::{ServiceEventMetadata, ServiceType};
 
@@ -66,7 +66,8 @@ impl RedisBufferEventSink for PipelineSlot {
 
 // _emit_new_item_added_to_queue_event: duration zero, the queue's service as the gauge label and its size as the gauge value.
 fn record_queue_size(pipeline: &ServicePipeline, service: ServiceType, size: f64) {
-    pipeline.record_gauge(
+    record_gauge(
+        pipeline,
         service,
         REDIS_BUFFER_EVENT_CALL_TYPE,
         0.0_f64,
