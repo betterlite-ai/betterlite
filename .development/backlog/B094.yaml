@@ -1,7 +1,7 @@
 id: B094
 milestone: M5 api families
 title: Containers API
-status: todo
+status: done
 depends_on: [B8635, B9740, B9942]
 file: tasks/B094-container-composition-http.yaml
 covers:
@@ -10,7 +10,7 @@ covers:
   - "litellm/containers/README.md"
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4256

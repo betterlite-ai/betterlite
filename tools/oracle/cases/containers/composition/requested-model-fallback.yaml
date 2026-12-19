@@ -1,0 +1,45 @@
+name: containers-requested-model-fallback
+config: |
+  general_settings:
+    master_key: sk-requested-model
+    disable_budget_reservation: true
+  router_settings:
+    num_retries: 0
+    fallbacks: []
+    default_fallbacks: []
+    context_window_fallbacks: []
+    content_policy_fallbacks: []
+    max_fallbacks: 0
+  model_list:
+    - model_name: unrelated
+      model_info: {id: available-deployment}
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/unrelated/v1"
+        api_key: sk-unrelated
+env:
+  OPENAI_API_KEY: sk-global-openai
+  OPENAI_BASE_URL: "{{upstream}}/global/v1"
+request:
+  method: POST
+  path: /containers
+  headers: {authorization: Bearer sk-requested-model, content-type: application/json}
+  body: {model: missing-deployment, name: passthrough}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: cntr_fa11
+      object: container
+      name: passthrough
+      created_at: 1700000300
+      status: running
+      last_active_at: 1700000310
+      expires_after: {anchor: last_active_at, minutes: 30}
+compare:
+  headers: [content-type, x-litellm-model-id, x-litellm-model-name, x-litellm-model-group,
+                x-litellm-model-api-base, x-litellm-cache-key, x-litellm-key-spend, x-litellm-response-cost,
+                x-litellm-attempted-retries, x-litellm-max-retries, x-litellm-attempted-fallbacks]
+  headers_present: [x-litellm-version, x-litellm-call-id, x-litellm-response-duration-ms, x-litellm-callback-duration-ms]
+  upstream_headers: [authorization, api-key, content-type]
+  ignore: []
