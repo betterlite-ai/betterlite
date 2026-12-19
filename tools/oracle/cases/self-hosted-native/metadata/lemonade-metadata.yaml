@@ -1,0 +1,36 @@
+name: lemonade-metadata
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: citrus
+      litellm_params: {model: lemonade/team/test-runtime, api_base: "{{upstream}}", api_key: lemonade}
+      model_info: {id: runtime-lemonade}
+env: {LEMONADE_API_BASE: "{{upstream}}/api/v1"}
+upstream:
+  # Registration and the first info request each fetch /api/v1/models/team%2Ftest-runtime.
+  - &details
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      recipe_options: {ctx_size: 8192}
+      max_input_tokens: 4096
+      max_output_tokens: 512
+  - *details
+steps:
+  - request:
+      method: GET
+      path: /model/info
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: lemonade-info}
+      body: null
+    compare: &info
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [content-type]
+      upstream_headers: [authorization]
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/model/info
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: lemonade-info-v1}
+      body: null
+    compare: *info

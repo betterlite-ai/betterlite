@@ -1,0 +1,43 @@
+name: ollama-listing
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  litellm_settings: {check_provider_endpoint: true}
+  model_list:
+    - model_name: ollama/*
+      litellm_params: {model: ollama/*, api_base: "{{upstream}}"}
+      # Register the bare wildcard to keep /api/show out of the tags transcript.
+      model_info: {id: "*"}
+    - model_name: ollama/*
+      litellm_params: {model: ollama/*, api_base: "{{upstream}}/private", api_key: sk-explicit}
+      model_info: {id: private-tags}
+env: {OLLAMA_API_KEY: sk-ambient, OLLAMA_API_BASE: "{{upstream}}"}
+upstream:
+  # Catalog names avoid incidental /api/show requests for individual tag limits.
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      models:
+        - {name: mistral}
+        - {name: ollama/llama3.1}
+        - {name: mistral}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {models: [{name: vicuna}]}
+steps:
+  - request:
+      method: GET
+      path: /models
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: ollama-tags}
+      body: null
+    compare: &listing
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [content-type]
+      upstream_headers: [authorization]
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/models
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: ollama-tags-v1}
+      body: null
+    compare: *listing

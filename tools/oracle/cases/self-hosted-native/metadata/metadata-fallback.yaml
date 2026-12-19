@@ -1,0 +1,41 @@
+name: metadata-fallback
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: runtime
+      litellm_params: {model: ollama/test-runtime, api_base: "{{upstream}}"}
+      model_info: {id: fallback-ollama}
+    - model_name: citrus
+      litellm_params: {model: lemonade/team/test-runtime, api_base: "{{upstream}}", api_key: lemonade}
+      model_info: {id: fallback-lemonade}
+env:
+  OLLAMA_API_BASE: "{{upstream}}"
+  LEMONADE_API_BASE: "{{upstream}}/api/v1"
+upstream:
+  # Registration queries each backend. Only Lemonade is fetched again during enrichment.
+  - status: 404
+    headers: {content-type: application/json}
+    body: {error: Unknown Ollama model}
+  - &missing
+    status: 404
+    headers: {content-type: application/json}
+    body: {error: Unknown Lemonade model}
+  - *missing
+steps:
+  - request:
+      method: GET
+      path: /model/info
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: unpriced-info}
+      body: null
+    compare: &info
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/model/info
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: unpriced-info-v1}
+      body: null
+    compare: *info

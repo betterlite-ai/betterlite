@@ -1,0 +1,33 @@
+name: ollama-metadata
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: runtime
+      litellm_params: {model: ollama/test-runtime, api_base: "{{upstream}}"}
+      model_info: {id: runtime-ollama}
+env: {OLLAMA_API_BASE: "{{upstream}}"}
+upstream:
+  # Registration reads /api/show once. Both aliases inherit those limits.
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      model_info: {llama.context_length: 8192}
+      template: '{{ if .Tools }}Use the supplied functions.{{ end }}'
+steps:
+  - request:
+      method: GET
+      path: /model/info
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: ollama-info}
+      body: null
+    compare: &info
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [content-type]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/model/info
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: ollama-info-v1}
+      body: null
+    compare: *info

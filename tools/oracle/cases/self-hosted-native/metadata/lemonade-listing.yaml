@@ -1,0 +1,38 @@
+name: lemonade-listing
+config: |
+  general_settings: {master_key: sk-test, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  litellm_settings: {check_provider_endpoint: true}
+  model_list:
+    - model_name: lemonade/*
+      litellm_params: {model: lemonade/*, api_base: "{{upstream}}", api_key: lemonade}
+      model_info: {id: lemonade-wildcard}
+env: {LEMONADE_API_BASE: "{{upstream}}/api/v1"}
+upstream:
+  # Startup looks up the literal wildcard before the configured /models request.
+  - &unmapped
+    status: 404
+    headers: {content-type: application/json}
+    body: {error: No model details}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {data: [{id: test-model}]}
+  # The first listing also looks up the expanded name through the environment base.
+  - *unmapped
+steps:
+  - request:
+      method: GET
+      path: /models
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: lemonade-models}
+      body: null
+    compare: &listing
+      headers: [content-type, x-litellm-call-id]
+      headers_present: [content-type]
+      upstream_headers: [authorization]
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/models
+      headers: {authorization: Bearer sk-test, x-litellm-call-id: lemonade-models-v1}
+      body: null
+    compare: *listing
