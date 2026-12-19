@@ -301,6 +301,7 @@ async fn defaults_and_admission() {
     let text = str::from_utf8(&body).unwrap();
     assert!(text.contains(r#""type":"internal_server_error""#));
     assert!(text.contains(r#""code":"409""#));
+    assert!(text.contains("Group already exists with ID: staff"));
     assert!(text.contains(r#""param":null"#));
     db.verify(r#"SELECT NOT EXISTS(SELECT FROM "LiteLLM_UserTable" WHERE user_id='extra')"#)
         .await;

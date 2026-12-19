@@ -15,7 +15,7 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub(super) enum GroupError {
-    #[error("Group {0} already exists")]
+    #[error("Group already exists with ID: {0}")]
     Duplicate(String),
     #[error(transparent)]
     Lookup(#[from] ProjectionError),
