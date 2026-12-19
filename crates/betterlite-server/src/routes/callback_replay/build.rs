@@ -68,6 +68,7 @@ pub(super) fn replayer(config: &Config) -> Result<CallbackReplayer, StateError> 
         emitter: Arc::new(StdoutEmitter {
             settings: EmitSettings::default(),
         }),
+        cost: None,
     }));
     Ok(CallbackReplayer::new(lifecycle, registry, redactor))
 }
