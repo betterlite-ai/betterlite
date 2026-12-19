@@ -47,11 +47,12 @@ pub fn install_failure_refill(
         .write()
         .unwrap_or_else(PoisonError::into_inner);
     let handles = stored.get_or_insert_with(AlertLoggers::default);
-    if handles.refill.is_some() {
-        return false;
+    let first = handles.refill.is_none();
+    if first {
+        handles.refill = Some(refill);
     }
-    handles.refill = Some(refill);
-    true
+    drop(stored);
+    first
 }
 
 pub fn refill_failure_alerts(logging: &ProxyLogging) {
