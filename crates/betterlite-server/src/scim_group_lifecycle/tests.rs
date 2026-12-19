@@ -102,11 +102,11 @@ fn gateway_role_validation() {
     let loader = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     };
-    let loaded = loader
+    let config = loader
         .load("litellm_settings: {default_internal_user_params: {user_role: null}}")
         .unwrap();
     assert_eq!(
-        loaded.sections.scim_role_settings.roles.default_user_role,
+        config.sections.scim_role_settings.roles.default_user_role,
         None
     );
     let error = loader
@@ -286,7 +286,7 @@ async fn group(response: Response) -> Group {
         response.headers()[header::CONTENT_TYPE],
         "application/scim+json"
     );
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
 
