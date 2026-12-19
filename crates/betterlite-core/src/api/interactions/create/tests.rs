@@ -48,7 +48,7 @@ fn sync_create_dispatches_unsupported_provider_to_responses() {
     let mut harness = SyncHarness::new();
     let lookup = Lookup::new(None);
     let operation = Operation::new();
-    let mut request = FixtureRequest::new()
+    let mut request = FixtureRequest::default()
         .model("openai/gpt-4o")
         .provider("openai");
     request.stream = Some(false);
@@ -81,7 +81,7 @@ fn sync_create_returns_a_responses_stream() {
     let mut harness = SyncHarness::new();
     let lookup = Lookup::new(None);
     let operation = Operation::new().with_sync(Plan::Stream);
-    let mut request = FixtureRequest::new()
+    let mut request = FixtureRequest::default()
         .model("openai/gpt-4o")
         .provider("openai");
     request.stream = Some(true);
@@ -108,7 +108,7 @@ fn matching_agent_model_is_cleared_before_native_config_lookup() {
     .expect("the redactor builds");
     let config = Arc::new(Config::new());
     let lookup = Lookup::new(Some(config));
-    let mut request = FixtureRequest::new()
+    let mut request = FixtureRequest::default()
         .model("agent-name")
         .agent("agent-name");
     request.background = Some(false);
@@ -138,7 +138,7 @@ fn sync_create_calls_native_config_and_returns_response() {
     let config = Arc::new(Config::new());
     let lookup = Lookup::new(Some(Arc::clone(&config)));
     let (api_base, server) = native_server(INTERACTION_BODY);
-    let mut request = FixtureRequest::new()
+    let mut request = FixtureRequest::default()
         .model("gemini-2.5-flash")
         .provider("gemini")
         .kwarg("api_base", text(&api_base));
@@ -184,7 +184,7 @@ async fn async_create_calls_native_config_and_returns_response() {
     let config = Arc::new(Config::new());
     let lookup = Lookup::new(Some(Arc::clone(&config)));
     let (api_base, server) = native_server(INTERACTION_BODY);
-    let request = FixtureRequest::new()
+    let request = FixtureRequest::default()
         .model("gemini-2.5-flash")
         .provider("gemini")
         .kwarg("api_base", text(&api_base));
@@ -242,7 +242,7 @@ async fn async_create_schedules_polling_for_a_pollable_response() {
             Json::Object(reservation_kwargs()),
         );
     }
-    let mut request = FixtureRequest::new()
+    let mut request = FixtureRequest::default()
         .model("openai/gpt-4o")
         .provider("openai");
     request.stream = Some(false);
@@ -292,7 +292,7 @@ fn sync_create_wraps_responses_operation_failures() {
     let mut harness = SyncHarness::new();
     let lookup = Lookup::new(None);
     let operation = Operation::new().with_sync(Plan::Fail("refused"));
-    let mut request = FixtureRequest::new()
+    let mut request = FixtureRequest::default()
         .model("openai/gpt-4o")
         .provider("openai");
     request.input = Some(InteractionInput::Text(String::from("hello")));
@@ -360,7 +360,7 @@ fn create_rejects_wrongly_typed_routing_credentials() {
     let mut harness = SyncHarness::new();
     let lookup = Lookup::new(None);
     let operation = Operation::new();
-    let request = FixtureRequest::new()
+    let request = FixtureRequest::default()
         .model("openai/gpt-4o")
         .provider("openai")
         .kwarg("api_base", Json::Bool(true));
