@@ -14,6 +14,7 @@ use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_db::queues::pod_lock::owner::PodId;
 use betterlite_db::queues::pod_lock::{NoPodLockEventSink, PodLockManager};
 use betterlite_db::redis_spend::events::NoRedisBufferEventSink;
+use betterlite_db::spend_batches::StatementLimits;
 use betterlite_db::spend_commit::daily::postgres::PostgresDailyChunks;
 use betterlite_db::spend_flush::daily::DailyCommitParts;
 use betterlite_db::spend_flush::monitor::SpendMonitorSettings;
@@ -40,9 +41,7 @@ use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_redis_fixture::server::RedisFixture;
-use betterlite_server::spend::runtime::parts::{
-    SpendFlushParts, SpendRuntimeParts, SpendUsageQueues,
-};
+use betterlite_server::spend::runtime::parts::{SpendFlushParts, SpendRuntimeParts};
 use betterlite_server::spend::runtime::pricing::{PriceFuture, SpendPricingSource};
 use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
 use clap::Parser;
@@ -177,6 +176,11 @@ impl SpendPricingSource for TestPricing {
     }
 }
 
+const STATEMENT_LIMITS: StatementLimits = StatementLimits {
+    max_bytes: 2_000_000,
+    max_rows: 100,
+};
+
 // The runtime every spend flush test commits from, built through SpendRuntime::new; a cache turns the Redis transaction buffer on.
 pub(crate) fn spend_runtime(redis: Option<Arc<RedisCache>>) -> Arc<SpendRuntime> {
     let settings = SpendRuntimeSettings {
@@ -192,6 +196,8 @@ pub(crate) fn spend_runtime(redis: Option<Arc<RedisCache>>) -> Arc<SpendRuntime>
         accounting_capacity: 4,
         use_redis_transaction_buffer: redis.is_some(),
         dequeue_count: 100,
+        statement_limits: STATEMENT_LIMITS,
+        spend_logs_url: None,
     };
     let leases = Arc::new(PodLockManager::new(
         redis.as_ref().map(|cache| {
@@ -214,7 +220,6 @@ pub(crate) fn spend_runtime(redis: Option<Arc<RedisCache>>) -> Arc<SpendRuntime>
         failures: Arc::new(NoSpendWriterFailureSink),
         queue_events: Arc::new(NoSpendQueueEventSink),
         redis_events: Arc::new(NoRedisBufferEventSink),
-        usage: SpendUsageQueues::default(),
     };
     SpendRuntime::new(settings, parts).unwrap()
 }
