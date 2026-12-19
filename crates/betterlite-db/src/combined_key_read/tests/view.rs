@@ -6,6 +6,7 @@ use rust_decimal::Decimal;
 
 use crate::budget_permission_rows::JsonData;
 use crate::identity_rows::key::Expiry;
+use crate::team_rows::decoder::{MAX_ROW_BYTES, TeamRowError};
 use crate::team_rows::member::MemberRole;
 
 use super::super::view::{CombinedKeyView, ViewError, epoch_decimal};
@@ -101,8 +102,44 @@ fn malformed_team_model_budget_refuses_the_key(#[case] stored: JsonData) {
     let fields = view_fields(vec![("team_model_max_budget", stored)]);
     assert!(matches!(
         CombinedKeyView::construct(fields, epoch_decimal(fixed_now())),
-        Err(ViewError::Json(_))
+        Err(ViewError::TeamBudget(_))
     ));
+}
+
+#[test]
+fn team_budget_text_respects_the_row_size_limit() {
+    let padding = " ".repeat(MAX_ROW_BYTES.saturating_sub(TEAM_CAP.len()));
+    let mut encoded = format!("{TEAM_CAP}{padding}");
+    let fields = view_fields(vec![("team_model_max_budget", text(&encoded))]);
+    let view = CombinedKeyView::construct(fields, epoch_decimal(fixed_now())).unwrap();
+    assert!(view.team_model_max_budget.is_some());
+
+    encoded.push(' ');
+    let oversized = view_fields(vec![("team_model_max_budget", JsonData::String(encoded))]);
+    assert!(matches!(
+        CombinedKeyView::construct(oversized, epoch_decimal(fixed_now())),
+        Err(ViewError::TeamBudget(source)) if matches!(source.as_ref(), TeamRowError::TooLarge { .. })
+    ));
+}
+
+#[rstest]
+#[case::at_limit(64, true)]
+#[case::over_limit(65, false)]
+fn team_budget_text_respects_the_depth_limit(#[case] depth: usize, #[case] accepted: bool) {
+    let arrays = depth.saturating_sub(2);
+    let open = "[".repeat(arrays);
+    let close = "]".repeat(arrays);
+    let encoded = format!(r#"{{"gpt-4o":{{"max_budget":0,"extra":{open}0{close}}}}}"#);
+    let fields = view_fields(vec![("team_model_max_budget", JsonData::String(encoded))]);
+    let result = CombinedKeyView::construct(fields, epoch_decimal(fixed_now()));
+    if accepted {
+        assert!(result.unwrap().team_model_max_budget.is_some());
+    } else {
+        assert!(matches!(
+            result,
+            Err(ViewError::TeamBudget(source)) if matches!(source.as_ref(), TeamRowError::TooDeep)
+        ));
+    }
 }
 
 #[test]
