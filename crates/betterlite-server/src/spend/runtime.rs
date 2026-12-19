@@ -38,7 +38,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use self::handles::{build_leases, build_queues, build_redis};
+use self::handles::{build_queues, build_redis};
 use self::parts::{DailyQueues, SpendFlushParts, SpendRuntimeParts, SpendUsageQueues};
 use self::worker::spawn_accounting;
 
@@ -134,12 +134,6 @@ impl SpendRuntime {
         );
         let shutdown_signal = CancellationToken::new();
         let (sender, tasks) = spawn_accounting(&settings, &parts, &queues, &shutdown_signal);
-        let leases = build_leases(
-            &settings,
-            parts.redis.as_ref(),
-            parts.pod_lock_events,
-            parts.pod_id,
-        );
         Ok(Arc::new(Self {
             entity: queues.entity,
             daily: queues.daily,
@@ -148,7 +142,7 @@ impl SpendRuntime {
             logs: queues.logs,
             redis_buffer,
             publisher: Arc::new(publisher),
-            leases,
+            leases: parts.leases,
             monitor: SpendLogsMonitorSlot::new(),
             write_lock: WriteLock::new(()),
             settings,

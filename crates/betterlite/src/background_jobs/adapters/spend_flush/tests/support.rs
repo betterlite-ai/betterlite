@@ -10,8 +10,9 @@ use betterlite_db::key_user_writes::retry::SystemWriteClock;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::migration_ledger::lock::SystemJitter;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::queues::pod_lock::NoPodLockEventSink;
+use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_db::queues::pod_lock::owner::PodId;
+use betterlite_db::queues::pod_lock::{NoPodLockEventSink, PodLockManager};
 use betterlite_db::redis_spend::events::NoRedisBufferEventSink;
 use betterlite_db::spend_commit::daily::postgres::PostgresDailyChunks;
 use betterlite_db::spend_flush::daily::DailyCommitParts;
@@ -192,6 +193,16 @@ pub(crate) fn spend_runtime(redis: Option<Arc<RedisCache>>) -> Arc<SpendRuntime>
         use_redis_transaction_buffer: redis.is_some(),
         dequeue_count: 100,
     };
+    let leases = Arc::new(PodLockManager::new(
+        redis.as_ref().map(|cache| {
+            Arc::new(RedisLockCache {
+                cache: Arc::clone(cache),
+            })
+        }),
+        60,
+        Arc::new(NoPodLockEventSink),
+        PodId::try_from(Uuid::new_v4()).unwrap(),
+    ));
     let parts = SpendRuntimeParts {
         spend_logs: None,
         redis,
@@ -199,9 +210,8 @@ pub(crate) fn spend_runtime(redis: Option<Arc<RedisCache>>) -> Arc<SpendRuntime>
             lookup: NoPrices,
             zone: TimeZoneDatabase::none(),
         }),
-        pod_id: PodId::try_from(Uuid::new_v4()).unwrap(),
+        leases,
         failures: Arc::new(NoSpendWriterFailureSink),
-        pod_lock_events: Arc::new(NoPodLockEventSink),
         queue_events: Arc::new(NoSpendQueueEventSink),
         redis_events: Arc::new(NoRedisBufferEventSink),
         usage: SpendUsageQueues::default(),
