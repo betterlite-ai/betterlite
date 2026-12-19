@@ -196,11 +196,15 @@ async fn dropping_a_slot_also_stops_flush_tasks() {
 }
 
 #[rstest]
-#[case::datadog("datadog", "dd_api_key")]
-#[case::newrelic("newrelic", "newrelic_api_key")]
+#[case::datadog("datadog", "dd_api_key", &[("DD_SITE", "datadoghq.com")])]
+#[case::newrelic("newrelic", "newrelic_api_key", &[])]
 #[tokio::test]
-async fn team_credentials_choose_separate_cached_loggers(#[case] name: &str, #[case] key: &str) {
-    let slot = slot_with("", &[]);
+async fn team_credentials_choose_separate_cached_loggers(
+    #[case] name: &str,
+    #[case] key: &str,
+    #[case] environment: &[(&str, &str)],
+) {
+    let slot = slot_with("", environment);
     let team = BTreeMap::from([(key.to_owned(), "team-key".to_owned())]);
     let other = BTreeMap::from([(key.to_owned(), "another-key".to_owned())]);
     let first = slot.resolve(name, &team).unwrap().unwrap();
