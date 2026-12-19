@@ -86,6 +86,25 @@ pub(super) fn updated(
 }
 
 impl KeyEventDispatch {
+    async fn dispatch_rotated(
+        &self,
+        event: RotatedEvent,
+        caller: KeyEventCaller,
+        changed_by: Option<String>,
+    ) {
+        let result = self
+            .dispatch_event(
+                &KeyEvent::Rotated(Box::new(event)),
+                &caller,
+                changed_by.as_deref(),
+            )
+            .await;
+        match result {
+            Ok(()) => (),
+            Err(error) => tracing::warn!(error = %error, "rotated key event dispatch failed"),
+        }
+    }
+
     async fn dispatch_and_warn(
         &self,
         event: KeyEvent,
@@ -173,11 +192,13 @@ impl UpdatedDelivery for KeyEventDispatch {
 
 #[async_trait]
 impl RotatedDelivery for KeyEventDispatch {
-    #[rustfmt::skip]
-    async fn deliver(self: Arc<Self>, event: RotatedEvent,
-        caller: KeyEventCaller, changed_by: Option<String>) {
-        self.dispatch_and_warn(KeyEvent::Rotated(Box::new(event)), caller,
-            changed_by, "rotated").await;
+    async fn deliver(
+        self: Arc<Self>,
+        event: RotatedEvent,
+        caller: KeyEventCaller,
+        changed_by: Option<String>,
+    ) {
+        self.dispatch_rotated(event, caller, changed_by).await;
     }
 }
 

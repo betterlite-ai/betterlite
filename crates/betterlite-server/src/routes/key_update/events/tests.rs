@@ -234,7 +234,7 @@ async fn generated_events(alerting: Vec<String>) -> Vec<WebhookEvent> {
     let records = Arc::new(Records::default());
     let tasks = Arc::new(Mutex::new(TaskTracker::new()));
     let recording = Arc::new(RecordingMailer::default());
-    let mailer: Arc<dyn KeyCreatedMailer> = Arc::clone(&recording);
+    let mailer: Arc<dyn KeyCreatedMailer> = Arc::<RecordingMailer>::clone(&recording);
     let dispatch: Arc<dyn GeneratedDelivery> =
         dispatcher_with(&records, true, alerting, mailer, Arc::clone(&tasks));
     dispatch

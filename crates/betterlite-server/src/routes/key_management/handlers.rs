@@ -89,13 +89,23 @@ pub(super) async fn generate(
         .get("litellm-changed-by")
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
+    respond_generation(&call, &hooks, data, changed_by, service).await
+}
+
+async fn respond_generation(
+    call: &Call<'_>,
+    hooks: &LoadedHooks,
+    data: GenerateKeyRequest,
+    changed_by: Option<String>,
+    service: bool,
+) -> Response {
     let function_name = service
         .then_some(SERVICE_FUNCTION)
         .unwrap_or(NORMAL_FUNCTION);
     wrap(
-        &call,
+        call,
         function_name,
-        run_flow(&call, &hooks, data, changed_by.as_deref(), service),
+        run_flow(call, hooks, data, changed_by.as_deref(), service),
     )
     .await
     .map_or_else(|error| render(*error), |json| Json(json).into_response())
