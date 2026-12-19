@@ -16,12 +16,10 @@ pub(super) fn decode(body: &[u8]) -> Result<Patch, Box<Response>> {
     let mut decoder = Deserializer::from_slice(body);
     let mut loc = vec![LocationPart::Field("body".to_owned())];
     let (kind, msg) = match serde_path_to_error::deserialize(&mut decoder) {
-        Ok(patch) => {
-            if decoder.end().is_ok() {
-                return Ok(patch);
-            }
-            ("json_invalid", "JSON decode error")
-        }
+        Ok(patch) => match decoder.end() {
+            Ok(()) => return Ok(patch),
+            Err(error) => issue(&error, &mut loc),
+        },
         Err(error) => {
             for part in error.path() {
                 match part {
@@ -49,6 +47,7 @@ pub(super) fn decode(body: &[u8]) -> Result<Patch, Box<Response>> {
 
 fn issue(error: &serde_json::Error, loc: &mut Vec<LocationPart>) -> (&'static str, &'static str) {
     if !error.is_data() {
+        loc.truncate(1);
         loc.push(LocationPart::Index(error.column().saturating_sub(1)));
         return ("json_invalid", "JSON decode error");
     }

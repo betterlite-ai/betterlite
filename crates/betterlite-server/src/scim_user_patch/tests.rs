@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{MemberPath, decode_scim_member_path, parse_member_entries};
+use super::{MemberPath, decode_scim_member_path, parse_member_entries, routes};
 use rstest::rstest;
 use std::{fs, path::PathBuf};
 
@@ -28,10 +28,10 @@ fn filters_keep_case_and_unescape() {
         decode_scim_member_path(path, MemberPath::Groups),
         ["My\"Id\\a!"]
     );
-    let member = "\u{1c}MEMBERS[VALUE\teq\n'ü\\'ser']";
+    let member = "\u{1c}MEMBER\u{17f}[VALUE\teq\n'\u{fc}\\'ser']";
     assert_eq!(
         decode_scim_member_path(member.as_bytes(), MemberPath::Members),
-        ["ü'ser"]
+        ["\u{fc}'ser"]
     );
     assert!(decode_scim_member_path(path, MemberPath::Members).is_empty());
     assert!(decode_scim_member_path(b"\xff", MemberPath::Groups).is_empty());
@@ -67,6 +67,7 @@ fn parses_members_and_preserves_group_types() {
 }
 
 use super::projection::{Changes, PatchError, apply_patch};
+use super::validation::decode;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 use betterlite_server_management::scim_records::patch::Patch;
@@ -115,6 +116,24 @@ fn removes_names_and_columns() {
         )
         .unwrap()
     );
+}
+
+#[test]
+fn active_and_directory_defaults() {
+    let changes = project(
+        r#"[
+        {"op":"add","path":"active","value":2},
+        {"op":"add","path":"roles","value":"after"},
+        {"op":"add","path":"entitlements","value":"read"},
+        {"op":"remove","path":"entitlements"},
+        {"op":"replace","path":"scim_metadata","value":null}
+    ]"#,
+    )
+    .unwrap();
+    let expected: Payload = serde_json::from_str(r#"{"scim_metadata":{"familyName":"Old","other":1},"custom":4,"scim_roles":[{"value":"old"},{"value":"after"}],"scim_active":true}"#).unwrap();
+    assert_eq!(changes.metadata, expected);
+    assert!(changes.sso_user_id.is_none());
+    assert!(changes.user_alias.is_none());
 }
 
 #[test]
@@ -194,7 +213,7 @@ use crate::state::auth_key_lookup::Slot;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use axum::{Extension, Router};
-use betterlite_auth::auth_user_lookup::cache::UserCache;
+use betterlite_auth::auth_user_lookup::cache::UserCache as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -217,7 +236,7 @@ struct Environment {
 
 fn authenticated(state: &Arc<ServerState>) -> Router {
     let caller = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
-    super::routes(state).layer(Extension(caller))
+    routes(state).layer(Extension(caller))
 }
 
 async fn send(router: &Router, ops: &str, status: StatusCode) -> Payload {
@@ -245,7 +264,7 @@ async fn send(router: &Router, ops: &str, status: StatusCode) -> Payload {
 async fn validation_precedes_user_lookup() {
     let state = state_for(&empty_config());
     let router = authenticated(&state);
-    send(&super::routes(&state), "", StatusCode::UNAUTHORIZED).await;
+    send(&routes(&state), "", StatusCode::UNAUTHORIZED).await;
     let invalid = send(
         &router,
         r#"{"op":"move"}"#,
@@ -265,6 +284,52 @@ async fn validation_precedes_user_lookup() {
     assert_eq!(fields["code"], JsonData::String("500".to_owned()));
 }
 
+#[rstest]
+#[case::required(
+    "{}",
+    r#"{"type":"missing","loc":["body","Operations",0,"op"],"msg":"Field required"}"#
+)]
+#[case::string(r#"{"op":"add","path":4}"#, r#"{"type":"string_type","loc":["body","Operations",0,"path"],"msg":"Input should be a valid string"}"#)]
+#[case::object("null", r#"{"type":"model_attributes_type","loc":["body","Operations",0],"msg":"Input should be a valid dictionary or object to extract fields from"}"#)]
+#[tokio::test]
+async fn operation_errors_name_the_field(#[case] op: &str, #[case] detail: &str) {
+    let router = authenticated(&state_for(&empty_config()));
+    let response = send(&router, op, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert_eq!(
+        response.0["detail"],
+        JsonData::Array(vec![serde_json::from_str(detail).unwrap()])
+    );
+}
+
+#[rstest]
+#[case::missing(
+    "{}",
+    r#"{"type":"missing","loc":["body","Operations"],"msg":"Field required"}"#
+)]
+#[case::wrong_list(
+    r#"{"Operations":{}}"#,
+    r#"{"type":"list_type","loc":["body","Operations"],"msg":"Input should be a valid list"}"#
+)]
+#[case::syntax(
+    "{?",
+    r#"{"type":"json_invalid","loc":["body",1],"msg":"JSON decode error"}"#
+)]
+#[case::trailing(
+    r#"{"Operations":[]}x"#,
+    r#"{"type":"json_invalid","loc":["body",17],"msg":"JSON decode error"}"#
+)]
+#[tokio::test]
+async fn malformed_patch_body(#[case] input: &str, #[case] detail: &str) {
+    let response = decode(input.as_bytes()).unwrap_err();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let body: Payload = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        body.0["detail"],
+        JsonData::Array(vec![serde_json::from_str(detail).unwrap()])
+    );
+}
+
 struct Database {
     fixture: PostgresFixture,
     state: Arc<ServerState>,
@@ -273,15 +338,19 @@ struct Database {
 }
 
 impl Database {
-    async fn open(admin: Option<&str>) -> Self {
+    async fn provision() -> PostgresFixture {
         let url = Environment::parse_from(["scim-patch"])
             .url
             .map(SecretString::from);
         let schema = pinned_schema::statements().await.unwrap();
-        let fixture = PostgresFixture::provision_with_statements(url.as_ref(), schema)
+        PostgresFixture::provision_with_statements(url.as_ref(), schema)
             .resolve()
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    async fn open(admin: Option<&str>) -> Self {
+        let fixture = Self::provision().await;
         let config = ConfigLoader {
             lookup: BTreeMap::<String, String>::new(),
         }
@@ -322,6 +391,18 @@ impl Database {
         }
     }
 
+    async fn cache_user(&self) {
+        let lookup = ScimLookups { store: &self.store };
+        let before = lookup.check_user_exists("subject").await.unwrap();
+        let ports = Slot::composed(&self.state.auth_key_lookup).unwrap();
+        let cache = ports.cache.as_ref();
+        cache
+            .write("subject", &before, cache.management_ttl())
+            .await
+            .unwrap();
+        assert!(cache.read("subject").await.unwrap().is_some());
+    }
+
     async fn sql(&self, statements: &str) {
         let client = self.store.session().await.unwrap();
         client.batch_execute(statements).await.unwrap();
@@ -340,10 +421,8 @@ impl Database {
     }
 }
 
-const USER: &str =
-    r#"INSERT INTO "LiteLLM_UserTable" (user_id,user_role) VALUES ('subject','internal_user')"#;
-const KEY: &str =
-    r#"INSERT INTO "LiteLLM_VerificationToken" (user_id, token) VALUES ('subject','hash')"#;
+const USER: &str = r#"INSERT INTO "LiteLLM_UserTable" (user_id,user_role,teams,models) VALUES ('subject','internal_user','{}','{}')"#;
+const KEY: &str = r#"INSERT INTO "LiteLLM_VerificationToken" (user_id,token,models) VALUES ('subject','hash','{}')"#;
 const BLOCKED: &str = r#"SELECT blocked AND metadata @> '{"scim_blocked":true}' FROM "LiteLLM_VerificationToken" WHERE user_id='subject'"#;
 const DISABLE: &str = r#"{"op":"replace","path":"Active","value":false}"#;
 const ENABLE: &str = r#"{"op":"replace","path":"Active","value":true}"#;
@@ -354,15 +433,9 @@ async fn active_changes_after_user_write() {
     send(&db.router, DISABLE, StatusCode::NOT_FOUND).await;
     db.sql(USER).await;
     db.sql(KEY).await;
-    let lookup = ScimLookups { store: &db.store };
-    let before = lookup.check_user_exists("subject").await.unwrap();
+    db.cache_user().await;
     let ports = Slot::composed(&db.state.auth_key_lookup).unwrap();
     let cache = ports.cache.as_ref();
-    cache
-        .write("subject", &before, cache.management_ttl())
-        .await
-        .unwrap();
-    assert!(cache.read("subject").await.unwrap().is_some());
     let disabled = send(&db.router, DISABLE, StatusCode::OK).await;
     assert_eq!(disabled.0["active"], JsonData::Bool(false));
     assert!(db.flag(BLOCKED).await);
@@ -392,7 +465,7 @@ async fn active_changes_after_user_write() {
 async fn role_follows_final_roster() {
     let db = Database::open(Some("Admins")).await;
     db.sql(USER).await;
-    db.sql(r#"INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias,members_with_roles) VALUES ('a','Admins','[]')"#).await;
+    db.sql(r#"INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias,members_with_roles,members,admins,models) VALUES ('a','Admins','[]','{}','{}','{}')"#).await;
     send(&db.router, r#"{"op":"add","path":"groups","value":"a"},{"op":"add","value":{"displayName":"Alias","externalId":"id"}}"#, StatusCode::OK).await;
     assert!(db.flag(r#"SELECT user_role='proxy_admin' AND teams=ARRAY['a'] AND user_alias='Alias' AND sso_user_id='id' FROM "LiteLLM_UserTable""#).await);
     assert!(
@@ -424,6 +497,8 @@ async fn failures_respect_write_order() {
         StatusCode::BAD_REQUEST,
     )
     .await;
+    db.cache_user().await;
+    let ports = Slot::composed(&db.state.auth_key_lookup).unwrap();
     db.sql(r#"ALTER TABLE "LiteLLM_UserTable" ADD CONSTRAINT refuse CHECK (metadata='{}')"#)
         .await;
     send(&db.router, DISABLE, StatusCode::INTERNAL_SERVER_ERROR).await;
@@ -431,10 +506,27 @@ async fn failures_respect_write_order() {
         db.flag(r#"SELECT blocked IS NULL FROM "LiteLLM_VerificationToken""#)
             .await
     );
+    assert!(ports.cache.read("subject").await.unwrap().is_some());
     db.sql(r#"ALTER TABLE "LiteLLM_UserTable" DROP CONSTRAINT refuse; ALTER TABLE "LiteLLM_VerificationToken" ADD CONSTRAINT refuse CHECK (blocked IS NULL)"#).await;
     send(&db.router, DISABLE, StatusCode::INTERNAL_SERVER_ERROR).await;
     assert!(
         db.flag(r#"SELECT metadata @> '{"scim_active":false}' FROM "LiteLLM_UserTable""#)
+            .await
+    );
+    assert!(ports.cache.read("subject").await.unwrap().is_none());
+    drop(ports);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn roster_failure_prevents_user_write() {
+    let db = Database::open(None).await;
+    db.sql(USER).await;
+    db.sql(r#"UPDATE "LiteLLM_UserTable" SET teams=ARRAY['missing']"#)
+        .await;
+    send(&db.router, r#"{"op":"remove","path":"groups","value":"missing"},{"op":"add","path":"displayName","value":"changed"}"#, StatusCode::BAD_REQUEST).await;
+    assert!(
+        db.flag(r#"SELECT teams=ARRAY['missing'] AND user_alias IS NULL FROM "LiteLLM_UserTable""#)
             .await
     );
     db.close().await;

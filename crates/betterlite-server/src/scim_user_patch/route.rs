@@ -11,6 +11,7 @@ use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::scim_role_settings::Settings;
 use betterlite_db::budget_permission_rows::Timestamp;
@@ -134,7 +135,22 @@ async fn apply(services: &Services, user_id: &str, patch: &Patch) -> Result<Resp
         .map_err(RouteError::Roster)?;
     let role = role_for(state, store, &changes.teams).await?;
     let updated = persist(store, user_id, &changes, role.as_deref()).await?;
-    let invalidation = ports.invalidation.as_ref();
+    reconcile_access(store, &ports.invalidation, &updated, previous, active).await?;
+    let result = lookup
+        .project_stored_user(&ScimUserSource::from(&updated))
+        .await?;
+    let mut response = Json(result.user).into_response();
+    set_scim_content_type(&mut response);
+    Ok(response)
+}
+
+async fn reconcile_access(
+    store: &PostgresStore,
+    invalidation: &AuthInvalidation,
+    updated: &LiteLLMUserTable,
+    previous: bool,
+    active: Option<bool>,
+) -> Result<(), RouteError> {
     invalidation
         .transport
         .evict_and_broadcast(slice::from_ref(&updated.user_id), invalidation)
@@ -144,14 +160,9 @@ async fn apply(services: &Services, user_id: &str, patch: &Patch) -> Result<Resp
     {
         let rows = PostgresScimKeyRows { store };
         let eviction = AuthStoreKeyEviction { invalidation };
-        set_user_keys_blocked(&rows, &eviction, user_id, !next).await?;
+        set_user_keys_blocked(&rows, &eviction, &updated.user_id, !next).await?;
     }
-    let result = lookup
-        .project_stored_user(&ScimUserSource::from(&updated))
-        .await?;
-    let mut response = Json(result.user).into_response();
-    set_scim_content_type(&mut response);
-    Ok(response)
+    Ok(())
 }
 
 pub(super) struct Services {

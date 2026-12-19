@@ -33,7 +33,7 @@ pub fn decode_scim_member_path(bytes: &[u8], attribute: MemberPath) -> Vec<Strin
         MemberPath::Groups => "groups",
         MemberPath::Members => "members",
     };
-    let normalized = name.trim_matches(space).replace('ſ', "s");
+    let normalized = name.trim_matches(space).replace('\u{17f}', "s");
     if !normalized.eq_ignore_ascii_case(expected) {
         return Vec::new();
     }
@@ -98,8 +98,8 @@ pub fn parse_member_entries(value: &JsonData) -> Result<Vec<Member>, serde_json:
                 None
             };
             members.push(Member {
-                value: python_text(id)?,
-                display: display.map(python_text).transpose()?,
+                value: attribute_text(id)?,
+                display: display.map(attribute_text).transpose()?,
                 kind: MemberKind(kind),
             });
         }
@@ -107,7 +107,7 @@ pub fn parse_member_entries(value: &JsonData) -> Result<Vec<Member>, serde_json:
     Ok(members)
 }
 
-fn python_text(value: &JsonData) -> Result<String, serde_json::Error> {
+fn attribute_text(value: &JsonData) -> Result<String, serde_json::Error> {
     if let JsonData::String(text) = value {
         return Ok(text.clone());
     }

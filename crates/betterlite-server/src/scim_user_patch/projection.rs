@@ -1,4 +1,4 @@
-use super::{MemberPath, decode_scim_member_path, parse_member_entries, python_text};
+use super::{MemberPath, attribute_text, decode_scim_member_path, parse_member_entries};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::identity_rows::Payload;
 use betterlite_server_management::scim_access_reconciliation::active::SCIM_ACTIVE_METADATA_KEY;
@@ -84,6 +84,14 @@ pub fn apply_patch(
     })
 }
 
+fn active_value(value: &JsonData) -> bool {
+    if let JsonData::String(text) = value {
+        text.to_lowercase().parse::<bool>().unwrap_or_default()
+    } else {
+        is_set(value)
+    }
+}
+
 impl Working {
     fn apply(&mut self, operation: &PatchOperation) -> Result<(), PatchError> {
         let path = operation.path.as_deref().unwrap_or_default();
@@ -139,7 +147,7 @@ impl Working {
                 let text = if remove {
                     None
                 } else {
-                    Some(python_text(&value)?)
+                    Some(attribute_text(&value)?)
                 };
                 let column = if path == "displayname" {
                     &mut self.alias
@@ -156,11 +164,7 @@ impl Working {
                 fields.remove(SCIM_ACTIVE_METADATA_KEY);
             }
             "active" => {
-                let active = if let JsonData::String(text) = &value {
-                    text.eq_ignore_ascii_case("true")
-                } else {
-                    is_set(&value)
-                };
+                let active = active_value(&value);
                 fields.insert(SCIM_ACTIVE_METADATA_KEY.to_owned(), JsonData::Bool(active));
             }
             _ if remove => {
@@ -185,7 +189,7 @@ impl Working {
         if remove {
             names.remove(key);
         } else {
-            names.insert(key.to_owned(), JsonData::String(python_text(value)?));
+            names.insert(key.to_owned(), JsonData::String(attribute_text(value)?));
         }
         Ok(())
     }
