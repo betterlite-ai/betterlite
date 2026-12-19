@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
+
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use secrecy::ExposeSecret as _;
 
 use super::{
     CredentialError, PassThroughDeployment, ProviderResolver, VertexPassThroughCredentials,
@@ -63,11 +66,24 @@ fn vertex_deployment(
     })
 }
 
-pub(super) fn vertex_config_from(
-    mut config: JsonObject,
-    environment: &dyn EnvironmentLookup,
+pub fn vertex_config_from(
+    config: Option<JsonObject>,
+    environment: &BTreeMap<String, String>,
+    lookup: &SecretLookup,
 ) -> Result<VertexPassThroughCredentials, CredentialError> {
-    for (field, value) in &mut config {
+    let Some(mut document) = config else {
+        return Ok(VertexPassThroughCredentials {
+            vertex_project: nonempty_secret(lookup, environment, "DEFAULT_VERTEXAI_PROJECT")?,
+            vertex_location: nonempty_secret(lookup, environment, "DEFAULT_VERTEXAI_LOCATION")?,
+            vertex_credentials: nonempty_secret(
+                lookup,
+                environment,
+                "DEFAULT_GOOGLE_APPLICATION_CREDENTIALS",
+            )?
+            .map(Json::Text),
+        });
+    };
+    for (field, value) in &mut document {
         let valid = match field.as_str() {
             "vertex_project" | "vertex_location" => matches!(value, Json::Text(_) | Json::Null),
             "vertex_credentials" => matches!(value, Json::Text(_) | Json::Object(_) | Json::Null),
@@ -81,20 +97,28 @@ pub(super) fn vertex_config_from(
         let Json::Text(reference) = value else {
             continue;
         };
-        let Some(name) = reference.strip_prefix("os.environ/") else {
+        if !reference.starts_with("os.environ/") {
             continue;
-        };
-        *value = environment
-            .lookup(name)
-            .filter(|text| !text.is_empty())
-            .map_or(Json::Null, Json::Text);
+        }
+        *value = nonempty_secret(lookup, environment, reference)?.map_or(Json::Null, Json::Text);
     }
     Ok(VertexPassThroughCredentials {
-        vertex_project: json_text(config.get("vertex_project")).map(str::to_owned),
-        vertex_location: json_text(config.get("vertex_location")).map(str::to_owned),
-        vertex_credentials: match config.get("vertex_credentials") {
+        vertex_project: json_text(document.get("vertex_project")).map(str::to_owned),
+        vertex_location: json_text(document.get("vertex_location")).map(str::to_owned),
+        vertex_credentials: match document.get("vertex_credentials") {
             Some(value @ (Json::Text(_) | Json::Object(_))) => Some(value.clone()),
             _ => None,
         },
     })
+}
+
+fn nonempty_secret(
+    lookup: &SecretLookup,
+    environment: &BTreeMap<String, String>,
+    name: &str,
+) -> Result<Option<String>, CredentialError> {
+    let secret = lookup.get_secret_str(environment, name, None)?;
+    Ok(secret
+        .filter(|text| !text.expose_secret().is_empty())
+        .map(|text| text.expose_secret().to_owned()))
 }

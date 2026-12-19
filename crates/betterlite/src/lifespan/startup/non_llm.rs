@@ -4,7 +4,9 @@ use std::sync::Arc;
 use betterlite_config::types::Config;
 use betterlite_models::resolution::CatalogTables;
 use betterlite_server::server::chat_setup::vertex_embedding::credential_parts;
-use betterlite_server_passthrough::pass_through_credentials::catalog_provider_resolver;
+use betterlite_server_passthrough::pass_through_credentials::{
+    PassThroughSecrets, catalog_provider_resolver,
+};
 
 use super::shared::Resolved;
 use crate::lifespan::config_load::non_llm::{LoadedNonLlm, NonLlmInputs, load_non_llm};
@@ -18,14 +20,17 @@ pub(super) async fn load(
 ) -> Result<LoadedNonLlm, LifespanError> {
     let (clock, executor) = credential_parts(config, &resolved.chat.client, &resolved.aws);
     let tables = CatalogTables::new(Arc::clone(&resolved.chat.bundled_catalog));
-    let environment = resolved.environment.lock().await.clone();
+    let secrets = PassThroughSecrets {
+        environment: Arc::clone(&resolved.environment),
+        lookup: Arc::clone(&resolved.secrets),
+    };
     let inputs = NonLlmInputs {
         config,
         config_file_path: config_path.map(Path::new),
         clock,
         executor,
         resolve_provider: catalog_provider_resolver(tables),
-        environment: Arc::new(environment),
+        secrets,
     };
     load_non_llm(inputs).await.map_err(LifespanError::from)
 }

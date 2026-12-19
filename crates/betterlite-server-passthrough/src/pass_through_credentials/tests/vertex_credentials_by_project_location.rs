@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{obj, router, text};
+use super::{obj, router, set_vertex_default, text};
 
 #[test]
 fn a_stored_project_and_location_return_their_credentials() {
@@ -21,12 +21,15 @@ fn a_stored_project_and_location_return_their_credentials() {
 fn a_missing_project_location_or_key_returns_the_default() {
     let mut resolver = router(vec![], &[]);
     resolver.add_vertex_credentials("project-one", "us-central1", Some(text("stored")));
-    resolver
-        .set_default_vertex_config(Some(obj(&[
+    set_vertex_default(
+        &mut resolver,
+        Some(obj(&[
             ("vertex_project", text("default-project")),
             ("vertex_location", text("default-location")),
-        ])))
-        .unwrap();
+        ])),
+        &[],
+    )
+    .unwrap();
     let missing_key = resolver
         .get_vertex_credentials(Some("unknown"), Some("us-central1"))
         .expect("default on key miss");

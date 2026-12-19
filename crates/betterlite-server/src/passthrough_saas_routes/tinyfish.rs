@@ -64,8 +64,13 @@ pub async fn tinyfish_route(
 
 // the key, the agent base and the stamped headers the relay gets
 async fn forward_target(deps: &SaasRouteDeps, request: Request, endpoint: String) -> Response {
-    let Some(key) = deps.credentials.provider_key(TINYFISH_PROVIDER, None) else {
-        return detail(StatusCode::UNAUTHORIZED, MISSING_KEY_DETAIL);
+    let key = match deps.credentials.provider_key(TINYFISH_PROVIDER, None).await {
+        Ok(Some(key)) => key,
+        Ok(None) => return detail(StatusCode::UNAUTHORIZED, MISSING_KEY_DETAIL),
+        Err(error) => {
+            tracing::error!(%error, "the TinyFish pass-through credential lookup failed");
+            return internal_error();
+        }
     };
     let base = resolve_tinyfish_api_base();
     let target = match provider_target_url(&base, &endpoint) {

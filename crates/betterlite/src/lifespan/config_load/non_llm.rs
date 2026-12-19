@@ -3,15 +3,18 @@ use std::sync::{Arc, PoisonError};
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
-use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_server::server_registries::PassThroughState;
-use betterlite_server_passthrough::pass_through_credentials::ProviderResolver;
+use betterlite_server_passthrough::pass_through_credentials::vertex::vertex_config_from;
+use betterlite_server_passthrough::pass_through_credentials::{
+    PassThroughSecrets, ProviderResolver,
+};
 use betterlite_vertex::credential_sources::sdk::CredentialClock;
 use betterlite_vertex::token_cache::executor::CredentialExecutor;
+use tokio::runtime::Handle;
 
 use super::error::ConfigLoadError;
 use super::values::{credential_entries, json_object, json_value};
@@ -26,7 +29,7 @@ pub struct NonLlmInputs<'config> {
     pub clock: Arc<dyn CredentialClock>,
     pub executor: Arc<dyn CredentialExecutor>,
     pub resolve_provider: ProviderResolver,
-    pub environment: Arc<dyn EnvironmentLookup + Send + Sync>,
+    pub secrets: PassThroughSecrets,
 }
 
 pub struct LoadedNonLlm {
@@ -71,20 +74,26 @@ pub async fn load_non_llm(inputs: NonLlmInputs<'_>) -> Result<LoadedNonLlm, Conf
         credential_list(&raw).map_err(|source| ConfigLoadError::ConfigBoot(Box::new(source)))?;
     let snapshot = CredentialSnapshot::new(credential_entries(items));
     let agents = Arc::new(AgentRegistry::default());
+    let vertex = vertex_config(inputs.config)?;
+    let environment = inputs.secrets.environment.lock().await.clone();
+    let lookup = Arc::clone(&inputs.secrets.lookup);
     let state = Arc::new(PassThroughState::new(
         inputs.clock,
         inputs.executor,
         inputs.resolve_provider,
         snapshot,
-        inputs.environment,
+        inputs.secrets,
     ));
-    let vertex = vertex_config(inputs.config)?;
+    let record = Handle::current()
+        .spawn_blocking(move || vertex_config_from(vertex, &environment, &lookup))
+        .await
+        .map_err(|source| ConfigLoadError::VertexConfigTask { source })?
+        .map_err(|source| ConfigLoadError::VertexDefault(Box::new(source)))?;
     state
         .credentials
         .write()
         .unwrap_or_else(PoisonError::into_inner)
-        .set_default_vertex_config(vertex)
-        .map_err(|source| ConfigLoadError::VertexDefault(Box::new(source)))?;
+        .set_default_vertex_config(record);
     let registries = BootRegistries::new(Arc::clone(&agents));
     load_non_llm_configs(&raw, inputs.config_file_path, &registries)
         .await
