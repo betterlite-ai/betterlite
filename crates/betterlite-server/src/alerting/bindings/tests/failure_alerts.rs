@@ -128,6 +128,19 @@ async fn adding_email_to_alerting_builds_a_new_proxy_alerts() {
     );
 }
 
+// register_alert_loggers returns early without slack or ms_teams, and the refill must still run
+#[tokio::test]
+async fn a_webhook_only_change_refills_the_slot() {
+    let state = state_with("");
+    install(&state).unwrap();
+    let update = alert_update(Some(vec![AlertDestination::Webhook]), None);
+    update_values(&state.shared.proxy_logging, update).unwrap();
+    assert_eq!(
+        slot(&state).unwrap().alerting,
+        Some(vec![AlertingClient::Webhook])
+    );
+}
+
 #[tokio::test]
 async fn alert_types_without_db_exceptions_stop_the_next_health_failure() {
     let state = state_with("");

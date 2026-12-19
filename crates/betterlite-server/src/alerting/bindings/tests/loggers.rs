@@ -186,6 +186,7 @@ async fn a_provider_failure_counts_toward_an_outage_and_a_proxy_failure_does_not
 fn slow_event() -> Arc<LoggerEvent> {
     let mut slow = payload();
     slow.messages = Some(Json::Text("the private prompt".to_owned()));
+    slow.api_base = "https://slow.example/v1".to_owned();
     let metadata = IndexMap::from([
         (
             "user_api_key_alias".to_owned(),
@@ -226,7 +227,7 @@ async fn a_slow_success_alerts_with_redacted_messages_after_a_threshold_reload()
         &[
             "Responses are slow - 10.0s response time > Alerting threshold: 5.0s",
             "Request Model: `gpt-4o`",
-            "API Base: `https://outage.example/v1`",
+            "API Base: `https://slow.example/v1`",
             "Messages: `Message not logged. litellm.redact_messages_in_exceptions=True`",
             "Key Name: `key-a`",
             "Team: `team-a`",
