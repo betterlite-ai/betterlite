@@ -1,4 +1,5 @@
 pub mod canceller;
+pub mod failures;
 mod handles;
 pub mod parts;
 pub mod pricing;
@@ -6,16 +7,21 @@ mod tests;
 mod worker;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{self, Arc, Mutex, PoisonError};
 
+use betterlite_config::loader::ConfigError;
+use betterlite_config::spend::statement_limits as load_statement_limits;
 use betterlite_config::spend_queue::{
     SpendQueueError as QueueSettingsError, SpendQueueSettings, load_spend_queue_settings,
 };
 use betterlite_config::spend_storage::{Settings as SpendStorageSettings, SpendUpdates};
+use betterlite_db::baseline::flush::queue::QueueError as BaselineQueueError;
 use betterlite_db::queues::pod_lock::PodLockManager;
 use betterlite_db::queues::pod_lock::cache::RedisLockCache;
 use betterlite_db::redis_spend::buffer::RedisUpdateBuffer;
 use betterlite_db::redis_spend::publication::RedisSpendPublisher;
+use betterlite_db::request_usage::queues::UsageQueueError;
+use betterlite_db::spend_batches::StatementLimits;
 use betterlite_db::spend_flush::monitor::SpendMonitorSettings;
 use betterlite_db::spend_flush::service::SpendLogsService;
 use betterlite_db::spend_flush::shutdown::{SpendLogsMonitorSlot, drain_spend_logs_queue};
@@ -40,7 +46,15 @@ use tokio_util::task::TaskTracker;
 
 use self::handles::{build_queues, build_redis};
 use self::parts::{DailyQueues, SpendFlushParts, SpendRuntimeParts, SpendUsageQueues};
+use self::pricing::SpendPricingSource;
 use self::worker::spawn_accounting;
+
+// Started.spend_runtime: empty until the lifespan installs the one runtime of this server run.
+#[expect(
+    clippy::disallowed_types,
+    reason = "the lifespan fills this slot once after start returns, and the spend logs job and the startup wiring name it through this alias"
+)]
+pub type SpendRuntimeSlot = Arc<sync::OnceLock<Arc<SpendRuntime>>>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpendRuntimeError {
@@ -58,6 +72,12 @@ pub enum SpendRuntimeError {
     Discovery(#[from] ToolDiscoveryError),
     #[error(transparent)]
     Window(#[from] WindowQueueError),
+    #[error("the spend log statement limits could not be read")]
+    StatementLimits(#[source] ConfigError),
+    #[error("a request usage queue could not be built")]
+    Usage(#[from] UsageQueueError),
+    #[error("the baseline accounting queue could not be built")]
+    Baseline(#[from] BaselineQueueError),
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +89,8 @@ pub struct SpendRuntimeSettings {
     pub accounting_capacity: usize,
     pub use_redis_transaction_buffer: bool,
     pub dequeue_count: i64,
+    pub statement_limits: StatementLimits,
+    pub spend_logs_url: Option<String>,
 }
 
 impl SpendRuntimeSettings {
@@ -91,6 +113,9 @@ impl SpendRuntimeSettings {
                 .map_err(|_out_of_range| SpendRuntimeError::AccountingCapacity)?,
             use_redis_transaction_buffer: policy.use_redis_transaction_buffer,
             dequeue_count: policy.max_redis_buffer_dequeue_count,
+            statement_limits: load_statement_limits(environment)
+                .map_err(SpendRuntimeError::StatementLimits)?,
+            spend_logs_url: policy.spend_logs_url.clone(),
         })
     }
 }
@@ -110,6 +135,7 @@ pub struct SpendRuntime {
     pub settings: SpendRuntimeSettings,
     pub spend_logs: Option<Arc<PostgresSpendLogsWriter>>,
     pub usage: SpendUsageQueues,
+    pub pricing: Arc<dyn SpendPricingSource>,
     pub failures: Arc<dyn SpendWriterFailureSink>,
     pub sender: Mutex<Option<mpsc::Sender<SpendAccounting>>>,
     pub tasks: TaskTracker,
@@ -147,7 +173,8 @@ impl SpendRuntime {
             write_lock: WriteLock::new(()),
             settings,
             spend_logs: parts.spend_logs,
-            usage: parts.usage,
+            usage: queues.usage,
+            pricing: parts.pricing,
             failures: parts.failures,
             sender: Mutex::new(Some(sender)),
             tasks,
@@ -170,6 +197,7 @@ impl SpendRuntime {
     // update_database's request-time writer: the same queues the accounting worker charges, the log claim and the tool discovery.
     #[must_use]
     pub fn writer(&self) -> DbSpendUpdateWriter<'_, PostgresSpendLogsWriter> {
+        let usage = self.spend_logs.is_some().then_some(&self.usage);
         DbSpendUpdateWriter {
             settings: self.settings.writer.clone(),
             queues: SpendWriterQueues {
@@ -180,8 +208,8 @@ impl SpendRuntime {
                 daily_team: Some(self.daily.team.as_ref()),
                 daily_org: Some(self.daily.org.as_ref()),
                 daily_tag: Some(self.daily.tag.as_ref()),
-                tool_usage: self.usage.tool_usage.as_deref(),
-                model_usage: self.usage.model_usage.as_deref(),
+                tool_usage: usage.map(|queues| queues.tool_usage.as_ref()),
+                model_usage: usage.map(|queues| queues.model_usage.as_ref()),
                 discovery: Some(self.discovery.as_ref()),
                 turns: None,
             },

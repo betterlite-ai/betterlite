@@ -21,6 +21,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::queues::pod_lock::owner::PodId;
 use betterlite_db::queues::pod_lock::{NoPodLockEventSink, PodLockManager};
 use betterlite_db::redis_spend::events::NoRedisBufferEventSink;
+use betterlite_db::spend_batches::StatementLimits;
 use betterlite_db::spend_flush::monitor::SpendMonitorSettings;
 use betterlite_db::spend_queues::events::NoSpendQueueEventSink;
 use betterlite_db::spend_writer::NoSpendWriterFailureSink;
@@ -41,7 +42,7 @@ use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::{
     CacheAttachTargets, CacheRuntime, CacheRuntimeEnv, ConfigCacheSlot,
 };
-use betterlite_server::spend::runtime::parts::{SpendRuntimeParts, SpendUsageQueues};
+use betterlite_server::spend::runtime::parts::SpendRuntimeParts;
 use betterlite_server::spend::runtime::pricing::{PriceFuture, SpendPricingSource};
 use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSettings};
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
@@ -540,6 +541,11 @@ pub(super) fn spend_runtime(
         accounting_capacity: 4,
         use_redis_transaction_buffer: use_redis,
         dequeue_count: 1,
+        statement_limits: StatementLimits {
+            max_bytes: 2_000_000,
+            max_rows: 100,
+        },
+        spend_logs_url: None,
     };
     let parts = SpendRuntimeParts {
         spend_logs: None,
@@ -557,7 +563,6 @@ pub(super) fn spend_runtime(
         failures: Arc::new(NoSpendWriterFailureSink),
         queue_events: Arc::new(NoSpendQueueEventSink),
         redis_events: Arc::new(NoRedisBufferEventSink),
-        usage: SpendUsageQueues::default(),
     };
     SpendRuntime::new(settings, parts).unwrap()
 }

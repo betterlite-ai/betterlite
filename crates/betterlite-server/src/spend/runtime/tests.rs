@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::ptr::addr_eq;
+use std::ptr::{self, addr_eq};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
@@ -23,7 +23,9 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::redis_spend::codec::decode_log_record;
 use betterlite_db::redis_spend::events::NoRedisBufferEventSink;
 use betterlite_db::redis_spend::log_row::SpendLogRow;
+use betterlite_db::request_usage::flush::{RequestUsageQueues, queued_spend_transactions};
 use betterlite_db::request_usage::queues::UsageQueue;
+use betterlite_db::spend_batches::StatementLimits;
 use betterlite_db::spend_commit::daily::postgres::PostgresDailyChunks;
 use betterlite_db::spend_flush::daily::DailyCommitParts;
 use betterlite_db::spend_flush::monitor::SpendMonitorSettings;
@@ -57,12 +59,14 @@ use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{NaiveDateTime, Utc};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
+use jiff::tz::TimeZoneDatabase;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::watch;
 use tokio_postgres::NoTls;
 
-use super::parts::{SpendFlushParts, SpendUsageQueues};
+use super::parts::{SpendFlushParts, SpendRuntimeParts};
 use super::pricing::{PricingView, SpendPricingSource};
 use super::{SpendRuntime, SpendRuntimeError, SpendRuntimeSettings};
 use crate::cost_estimate_route::testing::service_from;
@@ -72,6 +76,7 @@ use crate::spend::callbacks::response::classify;
 use crate::spend::callbacks::settle::invoked_realtime_names;
 use crate::spend::callbacks::write::RuntimeCallbackSpendWrite;
 use crate::spend::payload::SpendPayloadSettings;
+use crate::state::cost_service::{CostInputs, build_cost_service};
 use crate::state::spend_runtime::Slot;
 
 mod support;
@@ -143,7 +148,21 @@ fn settings() -> SpendRuntimeSettings {
         accounting_capacity: 8,
         use_redis_transaction_buffer: false,
         dequeue_count: 100,
+        statement_limits: StatementLimits {
+            max_bytes: 2_000_000,
+            max_rows: 100,
+        },
+        spend_logs_url: None,
     }
+}
+
+// Parts with a spend logs table over no pool: the usage queues reach the writers, and nothing opens a connection.
+fn logged_parts(pricing: Arc<dyn SpendPricingSource>) -> SpendRuntimeParts {
+    let mut parts = support::parts_with(pricing);
+    parts.spend_logs = Some(Arc::new(PostgresSpendLogsWriter {
+        store: PostgresStore { pool: None },
+    }));
+    parts
 }
 
 fn service() -> FakeSpendLogs {
@@ -205,14 +224,8 @@ fn accounting_work() -> SpendAccounting {
 
 #[tokio::test]
 async fn drains_the_admitted_accounting_before_the_shutdown_returns() {
-    let model_usage = Arc::new(UsageQueue::new(100).expect("the model usage queue"));
-    let pricing = support::pricing();
     let (failures, sink) = support::recording_failures();
-    let mut parts = support::parts_with(Arc::clone(&pricing));
-    parts.usage = SpendUsageQueues {
-        tool_usage: None,
-        model_usage: Some(Arc::clone(&model_usage)),
-    };
+    let mut parts = logged_parts(support::pricing());
     parts.failures = sink;
     let runtime = SpendRuntime::new(settings(), parts).expect("the runtime");
     let request = support::request();
@@ -227,7 +240,7 @@ async fn drains_the_admitted_accounting_before_the_shutdown_returns() {
         .await
         .expect("the shutdown drains the accounting worker");
 
-    assert_eq!(model_usage.len(), 3);
+    assert_eq!(runtime.usage.model_usage.len(), 3);
     assert_eq!(logging.runs.load(Ordering::SeqCst), 0);
     let charged = runtime
         .entity
@@ -368,14 +381,9 @@ async fn installs_the_runtime_once_and_maps_the_spend_policy() {
 
 #[tokio::test]
 async fn charges_every_accounting_queue_the_runtime_writer_was_built_with() {
-    let model_usage = Arc::new(UsageQueue::new(100).expect("the model usage queue"));
     let source = support::pricing();
-    let mut parts = support::parts_with(Arc::clone(&source));
-    parts.usage = SpendUsageQueues {
-        tool_usage: None,
-        model_usage: Some(Arc::clone(&model_usage)),
-    };
-    let runtime = SpendRuntime::new(settings(), parts).expect("the runtime");
+    let runtime =
+        SpendRuntime::new(settings(), logged_parts(Arc::clone(&source))).expect("the runtime");
     let view = PricingView(source.as_ref());
     let pricing = DailyPricing {
         context: &view,
@@ -405,7 +413,7 @@ async fn charges_every_accounting_queue_the_runtime_writer_was_built_with() {
     assert_eq!(daily_len(&runtime.daily.team).await, 1);
     assert_eq!(daily_len(&runtime.daily.org).await, 1);
     assert_eq!(daily_len(&runtime.daily.tag).await, 2);
-    assert_eq!(model_usage.len(), 1);
+    assert_eq!(runtime.usage.model_usage.len(), 1);
     runtime.shutdown(&service()).await.expect("the shutdown");
 }
 
@@ -563,16 +571,10 @@ fn moment() -> SpendTimestamp {
 }
 
 fn runtime_with_tool_usage() -> (Arc<SpendRuntime>, Arc<UsageQueue<ToolUsageTransaction>>) {
-    let tool_usage = Arc::new(UsageQueue::new(10).expect("the tool usage queue"));
-    let mut parts = support::parts_with(support::pricing());
-    parts.usage = SpendUsageQueues {
-        tool_usage: Some(Arc::clone(&tool_usage)),
-        model_usage: None,
-    };
-    (
-        SpendRuntime::new(settings(), parts).expect("the runtime"),
-        tool_usage,
-    )
+    let runtime =
+        SpendRuntime::new(settings(), logged_parts(support::pricing())).expect("the runtime");
+    let tool_usage = Arc::clone(&runtime.usage.tool_usage);
+    (runtime, tool_usage)
 }
 
 fn callback_spend(kwargs: &JsonObject) -> CallbackSpend<'_> {
@@ -729,4 +731,151 @@ async fn runtime_keeps_the_given_leases() {
     let runtime = SpendRuntime::new(settings(), parts).expect("the runtime");
     assert!(Arc::ptr_eq(&runtime.leases, &given));
     assert_eq!(Arc::strong_count(&given), 2);
+}
+
+#[tokio::test]
+async fn runtime_usage_queues_are_built_once() {
+    let parts = support::parts_with(support::pricing());
+    let given = Arc::clone(&parts.pricing);
+    let runtime = SpendRuntime::new(settings(), parts).expect("the runtime");
+    let queues = RequestUsageQueues {
+        logs: &runtime.logs,
+        tool_usage: &runtime.usage.tool_usage,
+        model_usage: &runtime.usage.model_usage,
+        turns: &runtime.usage.turns,
+        baseline: &runtime.usage.baseline,
+        funnel: &runtime.usage.funnel,
+    };
+    assert_eq!(queued_spend_transactions(&queues), 0);
+    let pending = runtime.usage.guardrail_rollups.lock().unwrap();
+    assert!(pending.metrics.is_empty());
+    assert!(pending.units.is_empty());
+    drop(pending);
+    assert!(Arc::ptr_eq(&runtime.pricing, &given));
+    runtime.shutdown(&service()).await.expect("the shutdown");
+}
+
+#[tokio::test]
+async fn runtime_usage_reaches_the_writer_only_with_spend_logs() {
+    let bare = SpendRuntime::new(settings(), support::parts_with(support::pricing()))
+        .expect("the runtime");
+    let bare_writer = bare.writer();
+    assert!(bare_writer.queues.tool_usage.is_none());
+    assert!(bare_writer.queues.model_usage.is_none());
+    assert!(bare_writer.queues.turns.is_none());
+    let logged =
+        SpendRuntime::new(settings(), logged_parts(support::pricing())).expect("the runtime");
+    let writer = logged.writer();
+    assert!(
+        writer
+            .queues
+            .tool_usage
+            .is_some_and(|queue| ptr::eq(queue, logged.usage.tool_usage.as_ref()))
+    );
+    assert!(
+        writer
+            .queues
+            .model_usage
+            .is_some_and(|queue| ptr::eq(queue, logged.usage.model_usage.as_ref()))
+    );
+    assert!(writer.queues.turns.is_none());
+}
+
+#[tokio::test]
+async fn runtime_usage_reaches_the_accounting_worker_only_with_spend_logs() {
+    let request = support::request();
+    let payload = StaticPayload(PAYLOAD);
+    let bare = SpendRuntime::new(settings(), support::parts_with(support::pricing()))
+        .expect("the runtime");
+    assert!(bare.writer().update_database(&payload, &request).await);
+    bare.shutdown(&service()).await.expect("the shutdown");
+    assert_eq!(bare.usage.model_usage.len(), 0);
+    let logged =
+        SpendRuntime::new(settings(), logged_parts(support::pricing())).expect("the runtime");
+    assert!(logged.writer().update_database(&payload, &request).await);
+    logged.shutdown(&service()).await.expect("the shutdown");
+    assert_eq!(logged.usage.model_usage.len(), 1);
+}
+
+#[rstest]
+#[case::unset(
+    None,
+    Some(StatementLimits {
+        max_bytes: 2_000_000,
+        max_rows: 100,
+    })
+)]
+#[case::five_rows(
+    Some("5"),
+    Some(StatementLimits {
+        max_bytes: 2_000_000,
+        max_rows: 5,
+    })
+)]
+#[case::not_a_number(Some("x"), None)]
+fn runtime_settings_read_the_statement_limits(
+    #[case] rows: Option<&str>,
+    #[case] expected: Option<StatementLimits>,
+) {
+    let environment: BTreeMap<String, String> = rows
+        .map(|value| {
+            (
+                "SPEND_LOG_WRITE_BATCH_MAX_ROWS".to_owned(),
+                value.to_owned(),
+            )
+        })
+        .into_iter()
+        .collect();
+    let policy = load_spend_storage_policy(POLICY, &environment).expect("the spend policy");
+    let settings = SpendRuntimeSettings::from_policy(&policy, &environment);
+    match expected {
+        Some(limits) => assert_eq!(settings.unwrap().statement_limits, limits),
+        None => assert!(matches!(
+            settings,
+            Err(SpendRuntimeError::StatementLimits(_))
+        )),
+    }
+}
+
+#[rstest]
+#[case::unset(None)]
+#[case::set(Some("http://spend-logs.internal"))]
+fn runtime_settings_read_the_spend_logs_url(#[case] url: Option<&str>) {
+    let environment: BTreeMap<String, String> = url
+        .map(|value| ("SPEND_LOGS_URL".to_owned(), value.to_owned()))
+        .into_iter()
+        .collect();
+    let policy = load_spend_storage_policy(POLICY, &environment).expect("the spend policy");
+    let settings =
+        SpendRuntimeSettings::from_policy(&policy, &environment).expect("the runtime settings");
+    assert_eq!(settings.spend_logs_url.as_deref(), url);
+}
+
+#[tokio::test]
+async fn runtime_pricing_builds_from_the_cost_recipe() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(CONFIG)
+    .expect("the config");
+    let proxy_policy =
+        ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("the proxy policy");
+    let http = ProxiedClient::outbound(&Arc::new(proxy_policy)).expect("the client");
+    let environment = BTreeMap::new();
+    let catalog = BundledCatalog::default().get();
+    let inputs = CostInputs {
+        environment: &environment,
+        bundled_catalog: &catalog,
+        http: &http,
+    };
+    let service = build_cost_service(&config, inputs, TimeZoneDatabase::none())
+        .expect("the cost service builds");
+    let view = PricingView(&service);
+    assert_eq!(
+        view.resolve_model("gpt-4o", Some("openai")),
+        Some(ModelIdentity {
+            model: "gpt-4o".to_owned(),
+            provider: "openai".to_owned(),
+        })
+    );
 }
