@@ -65,6 +65,15 @@ class RouterView(Protocol):
     ) -> list[dict[str, JsonValue]] | dict[str, JsonValue]: ...
 
 
+async def _filtered_output(router: RouterView, kwargs: dict[str, object], output: Output) -> Output:
+    try:
+        healthy = await router.async_get_healthy_deployments("g", kwargs)
+    except ValueError:
+        return output.model_copy(update={"error": "no_deployments"})
+    kept = [deployment["litellm_params"]["model"] for deployment in HEALTHY.validate_python(healthy)]
+    return output.model_copy(update={"kept": kept})
+
+
 # the case's scripted plugin: keep the listed models (all when none are listed) and count what is left
 class Keep:
     def __init__(self, spec: KeepSpec, seen: list[list[str]]) -> None:
@@ -141,13 +150,7 @@ class RoutingPlugins(Operation):
         await router.async_pre_routing_hook(model="g", request_kwargs=kwargs, messages=self.messages)
         stamped = Stamped.model_validate(metadata)
         output = Output(seen=seen, signals=stamped.routing_plugin_signals, candidates=stamped.candidates)
-        view: RouterView = router
-        try:
-            healthy = await view.async_get_healthy_deployments("g", kwargs)
-        except ValueError:
-            return output.model_copy(update={"error": "no_deployments"})
-        kept = [deployment["litellm_params"]["model"] for deployment in HEALTHY.validate_python(healthy)]
-        return output.model_copy(update={"kept": kept})
+        return await _filtered_output(router, kwargs, output)
 
     async def _complexity(self, seen: list[list[str]]) -> Output:
         deployments: list[dict[str, JsonValue]] = [
