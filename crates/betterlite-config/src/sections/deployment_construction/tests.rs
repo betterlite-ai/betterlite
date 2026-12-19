@@ -19,44 +19,71 @@ fn load(environment: &[(&str, &str)]) -> Settings {
         .deployment_construction
 }
 
+fn environment_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
 #[rstest]
-#[case::production(&[("LITELLM_ENVIRONMENT", "production")], Some("production"), false)]
-#[case::development(&[("LITELLM_ENVIRONMENT", "development")], Some("development"), false)]
-#[case::attribution_on(&[("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "true")], None, true)]
-#[case::attribution_on_padded(&[("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", " TRUE ")], None, true)]
-#[case::attribution_off(&[("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "false")], None, false)]
+#[case::production(
+    &[("LITELLM_ENVIRONMENT", "production")],
+    Some("production"),
+    &[("LITELLM_ENVIRONMENT", "production")]
+)]
+#[case::development(
+    &[("LITELLM_ENVIRONMENT", "development")],
+    Some("development"),
+    &[("LITELLM_ENVIRONMENT", "development")]
+)]
+#[case::attribution_on(
+    &[("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "true")],
+    None,
+    &[("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "true")]
+)]
+#[case::attribution_on_padded(
+    &[("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", " TRUE ")],
+    None,
+    &[("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", " TRUE ")]
+)]
+#[case::attribution_off(
+    &[("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "false")],
+    None,
+    &[("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "false")]
+)]
 #[case::both_set(
     &[
         ("LITELLM_ENVIRONMENT", "staging"),
         ("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "True"),
     ],
     Some("staging"),
-    true
+    &[
+        ("LITELLM_ENVIRONMENT", "staging"),
+        ("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "True"),
+    ]
 )]
-#[case::neither_set(&[], None, false)]
-fn construction_settings_load_from_the_environment(
+#[case::neither_set(&[], None, &[])]
+#[case::unrelated_variable(&[("PATH", "/usr/bin")], None, &[])]
+fn construction_settings_load_the_flag_environment(
     #[case] environment: &[(&str, &str)],
     #[case] expected_environment: Option<&str>,
-    #[case] expected_attribution: bool,
+    #[case] expected_flag_environment: &[(&str, &str)],
 ) {
     let settings = load(environment);
     assert_eq!(settings.environment.as_deref(), expected_environment);
-    assert_eq!(settings.ptu_cost_attribution, expected_attribution);
-}
-
-#[rstest]
-#[case::unknown_text(&[("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "yes")], false)]
-#[case::empty_value(&[("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "")], false)]
-fn a_flag_value_the_secret_read_cannot_parse_is_off(
-    #[case] environment: &[(&str, &str)],
-    #[case] expected_attribution: bool,
-) {
-    let settings = load(environment);
-    assert_eq!(settings.ptu_cost_attribution, expected_attribution);
+    assert_eq!(
+        settings.flag_environment,
+        environment_map(expected_flag_environment)
+    );
 }
 
 #[test]
 fn the_environment_name_is_kept_as_given() {
     let settings = load(&[("LITELLM_ENVIRONMENT", "")]);
     assert_eq!(settings.environment.as_deref(), Some(""));
+    assert_eq!(
+        settings.flag_environment,
+        environment_map(&[("LITELLM_ENVIRONMENT", "")])
+    );
 }

@@ -1,10 +1,9 @@
 use std::collections::BTreeMap;
 
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use serde::{Deserialize, de::IgnoredAny};
 
 use crate::loader::{ConfigError, EnvironmentLookup};
-use crate::ptu_pricing::{PTU_COST_ATTRIBUTION_ENV_VAR, load_ptu_cost_flag};
+use crate::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use crate::sections::Section;
 
 pub const LITELLM_ENVIRONMENT_ENV_VAR: &str = "LITELLM_ENVIRONMENT";
@@ -19,6 +18,12 @@ pub struct Raw(pub BTreeMap<String, Box<IgnoredAny>>);
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub environment: Option<String>,
+    pub flag_environment: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RouterConstruction {
+    pub environment: Option<String>,
     pub ptu_cost_attribution: bool,
 }
 
@@ -30,18 +35,16 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         // Only the names the flag reads go into its map, since the loader's lookup answers one name at a time.
-        let mut environment = BTreeMap::new();
+        let mut flag_environment = BTreeMap::new();
         for name in [LITELLM_ENVIRONMENT_ENV_VAR, PTU_COST_ATTRIBUTION_ENV_VAR] {
             if let Some(value) = lookup.lookup(name) {
-                environment.insert(name.to_owned(), value);
+                flag_environment.insert(name.to_owned(), value);
             }
         }
+        let environment = flag_environment.get(LITELLM_ENVIRONMENT_ENV_VAR).cloned();
         Ok(Settings {
-            environment: lookup.lookup(LITELLM_ENVIRONMENT_ENV_VAR),
-            ptu_cost_attribution: load_ptu_cost_flag(
-                &SecretLookup::environment_only(),
-                &environment,
-            ),
+            environment,
+            flag_environment,
         })
     }
 }
