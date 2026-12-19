@@ -87,6 +87,12 @@ scope:
     - crates/betterlite-server/src/app/callbacks/hooks.rs
     - crates/betterlite-server/src/app/callbacks/hooks/**
     - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/server/steps.rs
+    - crates/betterlite-server/src/server/startup_error.rs
+    - crates/betterlite-server/src/alerting/bindings/tests/support.rs
+    - crates/betterlite-server/src/alerting/bindings/tests/install.rs
+    - crates/betterlite-server/src/server/logging_start.rs
+    - crates/betterlite-server/src/server/logging_start/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/callback_utils.py#L176-L181
