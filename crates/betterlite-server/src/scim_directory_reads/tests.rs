@@ -325,7 +325,7 @@ fn scim_directory_reads_filter_decodes_form_escapes() {
 #[case::text("startIndex=abc", Err(vec![ScimListQueryError::StartIndexType]))]
 #[case::zero("startIndex=0", Err(vec![ScimListQueryError::StartIndexRange]))]
 #[case::negative("startIndex=-1", Err(vec![ScimListQueryError::StartIndexRange]))]
-#[case::huge("startIndex=99999999999999999999999", Ok(i64::MAX as u64))]
+#[case::huge("startIndex=99999999999999999999999", Ok(9_223_372_036_854_775_807))]
 fn scim_directory_reads_start_index_is_a_query_integer(
     #[case] raw: &str,
     #[case] expected: Result<u64, Vec<ScimListQueryError>>,

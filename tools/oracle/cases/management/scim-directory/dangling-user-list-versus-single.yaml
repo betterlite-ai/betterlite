@@ -138,6 +138,7 @@ steps:
       upstream_headers: []
       ignore:
         - pointer: /Resources/0/meta/lastModified
+          why: each gateway seeds its own database at a different wall-clock instant
   - request:
       method: GET
       path: /scim/v2/Groups/t-alpha
@@ -149,3 +150,4 @@ steps:
       upstream_headers: []
       ignore:
         - pointer: /meta/lastModified
+          why: each gateway seeds its own database at a different wall-clock instant
