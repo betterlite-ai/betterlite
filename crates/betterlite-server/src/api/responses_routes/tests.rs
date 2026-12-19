@@ -20,6 +20,10 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_core::api::responses_tool_namespaces::records::{
+    CacheWrite, FunctionRecord, ToolCallRecord,
+};
+use betterlite_core::api::responses_tool_results::tool_output::store_tool_calls;
 use betterlite_core::cost::prepare::BillingTokenCounter as _;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as CapturedRequest;
@@ -530,4 +534,99 @@ fn assert_no_terminal_usage(events: &[Json]) {
         panic!("expected a response body")
     };
     assert!(!response.contains_key("usage"));
+}
+
+fn cached_call_write() -> CacheWrite {
+    CacheWrite {
+        key: String::from("call_1"),
+        value: ToolCallRecord {
+            id: String::from("call_1"),
+            kind: String::from("function"),
+            function: FunctionRecord {
+                name: String::from("lookup"),
+                arguments: Json::Text(String::from("{}")),
+                status: None,
+                provider_specific_fields: None,
+            },
+            provider_specific_fields: None,
+        },
+    }
+}
+
+async fn events_for_body(app: Router, body: &str) -> Vec<Json> {
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", "Bearer sk-test-master")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_owned()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    parse_events(from_utf8(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn input_tokens_route_reads_the_shared_tool_calls_cache() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("general_settings:\n  master_key: sk-test-master\n")
+    .unwrap();
+    let state = state_for(&config);
+    store_tool_calls(state.shared.tool_calls.as_ref(), vec![cached_call_write()]);
+    let app = router(state, Router::new(), Router::new());
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses/input_tokens")
+                .header("authorization", "Bearer sk-test-master")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"model":"gpt-4o","input":[{"type":"function_call_output","call_id":"call_1","output":"x"}]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let actual: Json = serde_json::from_slice(&bytes).unwrap();
+    let expected: Json =
+        serde_json::from_str(r#"{"object":"response.input_tokens","input_tokens":16}"#).unwrap();
+    assert_eq!(actual, expected);
+}
+
+#[tokio::test]
+async fn stream_estimate_reads_the_shared_tool_calls_cache() {
+    let stream = estimate_stream("response.completed", Some(TEXT_DELTA), BARE_RESPONSE);
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], &stream),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
+    )).unwrap();
+    let state = state_for(&config);
+    store_tool_calls(state.shared.tool_calls.as_ref(), vec![cached_call_write()]);
+    let counter = Arc::new(
+        runtime_counter(
+            &config,
+            &Arc::new(state.executor.client.clone()),
+            &BundledCatalog::default().get(),
+        )
+        .unwrap(),
+    );
+    let app = router(Arc::clone(&state), Router::new(), Router::new())
+        .layer(Extension(Arc::clone(&counter)));
+    let events = events_for_body(
+        app,
+        r#"{"model":"gpt-4o","input":[{"type":"function_call_output","call_id":"call_1","output":"x"}],"stream":true}"#,
+    )
+    .await;
+    upstream.finish().unwrap();
+    assert_terminal_usage(&events, 16, 1, "0.00005");
 }
