@@ -33,7 +33,8 @@ use crate::job_scheduler::SchedulerState;
 use crate::lifespan::ports::{Env, ModelInfoRefreshRequest, ShutdownSteps as _, StartupSteps as _};
 use crate::lifespan::production::ProductionStartup;
 use crate::lifespan::router_boot::tests::support::{
-    BootEnv, config_with_lookup, environment, run_without_cache,
+    BootEnv, config_from, environment, inject_models, model_with_info, number, object,
+    run_without_cache, text,
 };
 
 async fn stop_health(startup: &ProductionStartup) {
@@ -520,10 +521,15 @@ fn live_settings_exclude_coordination_redis_credentials() {
 
 #[test]
 fn ptu_deployments_read_the_flag_through_shared_secrets_on_boot() {
-    let source = "model_list:\n  - model_name: ptu-invalid\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: 10\n";
     let env = BootEnv::new(environment(&[]))
         .with_secrets(secret_lookup(Some(managed_state(Some("true")))));
-    let mut config = config_with_lookup(source, &[]);
+    let mut config = config_from("{}");
+    let params = object(vec![("model", text("openai/gpt-4o"))]);
+    let info = object(vec![("ptu_count", number(10))]);
+    inject_models(
+        &mut config,
+        vec![model_with_info("ptu-invalid", params, info)],
+    );
     run_without_cache(&env, &mut config).expect("the router installs");
     let router = env.router().expect("the router is installed");
     assert!(router.catalog_snapshot().models.is_empty());
