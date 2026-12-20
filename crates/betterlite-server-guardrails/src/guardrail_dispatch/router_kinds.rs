@@ -4,5 +4,4 @@ mod content_stream;
 pub mod error;
 pub(super) mod judge;
 mod judge_apply;
-#[cfg(test)]
 mod tests;
