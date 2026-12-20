@@ -132,11 +132,20 @@ impl Section for Raw {
         let mut references = BTreeMap::new();
         for info in &deployments {
             for (_, declared) in info.fields() {
-                if let Some(Json::Text(text)) = declared
-                    && let Some(name) = text.strip_prefix(REFERENCE_PREFIX)
-                    && let Some(value) = lookup.lookup(name)
-                {
-                    references.insert(name.to_owned(), value);
+                let Some(Json::Text(text)) = declared else {
+                    continue;
+                };
+                let Some(name) = text.strip_prefix(REFERENCE_PREFIX) else {
+                    continue;
+                };
+                // oidc/env/NAME and oidc/env_path/NAME read NAME itself
+                let audience = name
+                    .strip_prefix("oidc/env/")
+                    .or_else(|| name.strip_prefix("oidc/env_path/"));
+                for read in [Some(name), audience].into_iter().flatten() {
+                    if let Some(value) = lookup.lookup(read) {
+                        references.insert(read.to_owned(), value);
+                    }
                 }
             }
         }

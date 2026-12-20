@@ -524,7 +524,7 @@ fn a_resolved_reservation_serves_only_its_team(
 #[test]
 fn an_unresolved_reference_lays_null_over_the_entry_value() {
     let config = ConfigLoader {
-        lookup: BTreeMap::new(),
+        lookup: BTreeMap::from([("TEAM".to_owned(), "team-a".to_owned())]),
     }
     .load(RESERVED)
     .expect("the reserved config loads");
@@ -535,7 +535,7 @@ fn an_unresolved_reference_lays_null_over_the_entry_value() {
     )];
     lay_deferred_info(&config, &SecretLookup::environment_only(), &mut entries);
     let info = &entries[0].model_info;
-    assert_eq!(info.get("team_id"), Some(&Json::Null));
+    assert_eq!(info.get("team_id"), Some(&Json::Text("team-a".to_owned())));
     assert_eq!(info.get("ptu_count"), Some(&Json::Null));
     assert_eq!(
         info.get("team_public_model_name"),
@@ -543,27 +543,49 @@ fn an_unresolved_reference_lays_null_over_the_entry_value() {
     );
 }
 
+fn reservation() -> Vec<(&'static str, Json)> {
+    vec![
+        ("ptu_count", Json::Number(Number::from(5_u32))),
+        ("cost_per_ptu_per_hour", Json::Number(Number::from(2_u32))),
+        (
+            "ptu_effective_from",
+            Json::Text("2026-01-01T00:00:00Z".to_owned()),
+        ),
+        ("team_id", Json::Text("team-a".to_owned())),
+    ]
+}
+
 #[rstest]
-#[case::generated_count("{}", vec![("ptu_count", Json::Number(Number::from(5_u32)))], "true", false)]
-#[case::rate_only("{}", vec![("cost_per_ptu_per_hour", Json::Number(Number::from(2_u32)))], "true", false)]
-#[case::start_only("{}", vec![("ptu_effective_from", Json::Text("2026-01-01".to_owned()))], "true", false)]
-#[case::end_only("{}", vec![("ptu_effective_to", Json::Text("2027-01-01".to_owned()))], "true", false)]
-#[case::attribution_off("{}", vec![("ptu_count", Json::Number(Number::from(5_u32)))], "false", true)]
-#[case::declared_id("{id: own-id}", vec![("ptu_count", Json::Number(Number::from(5_u32)))], "true", true)]
+#[case::complete_reservation("{}", reservation(), "true", false)]
+#[case::attribution_off("{}", reservation(), "false", true)]
+#[case::declared_id("{id: own-id}", reservation(), "true", true)]
 #[case::database_row(
     "{}",
-    vec![("ptu_count", Json::Number(Number::from(5_u32))), ("db_model", Json::Bool(true))],
+    [reservation(), vec![("db_model", Json::Bool(true))]].concat(),
     "true",
     true
 )]
 #[case::config_row(
     "{}",
-    vec![("ptu_count", Json::Number(Number::from(5_u32))), ("db_model", Json::Bool(false))],
+    [reservation(), vec![("db_model", Json::Bool(false))]].concat(),
     "true",
     false
 )]
+#[case::null_count("{}", [reservation(), vec![("ptu_count", Json::Null)]].concat(), "true", true)]
+#[case::list_count(
+    "{}",
+    [reservation(), vec![("ptu_count", Json::List(Vec::new()))]].concat(),
+    "true",
+    true
+)]
+#[case::without_a_team("{}", reservation()[..3].to_vec(), "true", true)]
+#[case::date_only(
+    "{}",
+    vec![("ptu_effective_from", Json::Text("2026-01-01T00:00:00Z".to_owned()))],
+    "true",
+    true
+)]
 #[case::no_ptu_fields("{}", vec![("team_id", Json::Text("team-a".to_owned()))], "true", true)]
-#[case::null_ptu_field("{}", vec![("ptu_count", Json::Null)], "true", true)]
 fn only_a_generated_id_on_an_attributed_reservation_is_dropped(
     #[case] declared: &str,
     #[case] fields: Vec<(&str, Json)>,

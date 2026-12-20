@@ -6,6 +6,8 @@ use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant as _};
 use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
@@ -277,8 +279,8 @@ model_list:
     model_info: {ptu_count: 2, cost_per_ptu_per_hour: 3, ptu_effective_from: '2026-01-01T00:00:00Z', team_id: team-a}
 ";
 
-fn catalog_of(source: &str, environment: &[(&str, &str)]) -> ConfigCatalog {
-    let environment: BTreeMap<String, String> = environment
+fn catalog_of(source: &str, pairs: &[(&str, &str)]) -> ConfigCatalog {
+    let environment: BTreeMap<String, String> = pairs
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
@@ -331,6 +333,26 @@ fn another_team_gets_no_team_credentials(#[case] model: &str, #[case] team: Opti
         None
     );
     assert!(catalog.provider_secret(model, team).is_none());
+}
+
+// A start date alone parses no reservation, so the id generated from the full params, api_key included, stays.
+#[test]
+fn a_date_only_deployment_keeps_its_stable_id() {
+    let catalog = catalog_of(
+        "model_list:\n  - model_name: dated\n    litellm_params: {model: openai/gpt-4o, api_key: sk-dated}\n    model_info: {ptu_effective_from: '2026-01-01T00:00:00Z'}\n",
+        &[("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "true")],
+    );
+    let params = JsonObject::from_iter([
+        ("model".to_owned(), Json::Text("openai/gpt-4o".to_owned())),
+        ("api_key".to_owned(), Json::Text("sk-dated".to_owned())),
+    ]);
+    let stable = generate_model_id("dated", &params);
+    let deployments = catalog.deployments().unwrap();
+    assert_eq!(deployments.len(), 1);
+    assert_eq!(
+        deployments[0].model_info.get("id"),
+        Some(&Json::Text(stable))
+    );
 }
 
 #[rstest]

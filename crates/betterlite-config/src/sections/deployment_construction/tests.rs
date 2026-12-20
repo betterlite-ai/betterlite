@@ -129,7 +129,10 @@ model_list:
   - model_name: referenced
     model_info:
       ptu_count: os.environ/PTU_COUNT
-      team_id: os.environ/MISSING_TEAM
+      team_id: os.environ/TEAM
+  - model_name: oidc-dated
+    model_info:
+      ptu_effective_to: os.environ/oidc/env/PTU_TO
 ";
 
 // Answers only the names it holds, as a configured custom secret manager does.
@@ -181,7 +184,7 @@ fn ptu_and_team_keys_load_through_the_config_loader_with_a_signed_count() {
         PTU_YAML,
         &[("TEAM", "team-a"), ("PTU_TO", "2026-02-01T00:00:00Z")],
     );
-    assert_eq!(settings.deployments.len(), 3_usize);
+    assert_eq!(settings.deployments.len(), 4_usize);
     let resolved = settings.deployments[0].resolve(
         &SecretLookup::environment_only(),
         &settings.reference_environment,
@@ -239,20 +242,43 @@ fn the_reference_environment_keeps_only_the_referenced_process_values() {
     );
 }
 
+// An oidc/env reference reads the variable it names, so the process value of PTU_TO is kept for it.
+#[rstest]
+#[case::process_value(&[("TEAM", "team-a"), ("PTU_TO", "2027-01-01T00:00:00Z")], Json::Text("2027-01-01T00:00:00Z".to_owned()))]
+#[case::process_unset(&[("TEAM", "team-a")], Json::Null)]
+fn an_oidc_env_reference_reads_the_named_process_value(
+    #[case] environment: &[(&str, &str)],
+    #[case] expected: Json,
+) {
+    let settings = load(PTU_YAML, environment);
+    let resolved = settings.deployments[3].resolve(
+        &SecretLookup::environment_only(),
+        &settings.reference_environment,
+    );
+    assert_eq!(resolved, vec![("ptu_effective_to", expected)]);
+}
+
 #[rstest]
 #[case::manager_over_invalid_process(
-    Some(&[("PTU_COUNT", "7"), ("MISSING_TEAM", "team-m")][..]),
+    Some(&[("PTU_COUNT", "7"), ("TEAM", "team-m")][..]),
     Json::Text("7".to_owned()),
     Json::Text("team-m".to_owned())
 )]
 #[case::manager_boolean(Some(&[("PTU_COUNT", "True")][..]), Json::Bool(true), Json::Null)]
-#[case::process_without_a_manager(None, Json::Text("not-a-number".to_owned()), Json::Null)]
+#[case::process_without_a_manager(
+    None,
+    Json::Text("not-a-number".to_owned()),
+    Json::Text("team-p".to_owned())
+)]
 fn a_manager_value_replaces_the_process_value_of_a_reference(
     #[case] answers: Option<&[(&'static str, &'static str)]>,
     #[case] expected_count: Json,
     #[case] expected_team: Json,
 ) {
-    let settings = load(PTU_YAML, &[("PTU_COUNT", "not-a-number")]);
+    let settings = load(
+        PTU_YAML,
+        &[("PTU_COUNT", "not-a-number"), ("TEAM", "team-p")],
+    );
     let secrets = answers.map_or_else(SecretLookup::environment_only, lookup_with);
     let resolved = settings.deployments[2].resolve(&secrets, &settings.reference_environment);
     assert_eq!(

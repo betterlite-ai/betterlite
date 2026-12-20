@@ -7,6 +7,8 @@ use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo, RouterSettings};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::ptu_pricing::{PtuModelInfo, ptu_terms};
+use betterlite_models::tiered_pricing::Scalar;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::search_tool_routing::entry::SearchToolEntry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -15,11 +17,12 @@ use jiff::tz::TimeZoneDatabase;
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
-const PTU_FIELDS: [&str; 4] = [
+const PTU_FIELDS: [&str; 5] = [
     "ptu_count",
     "cost_per_ptu_per_hour",
     "ptu_effective_from",
     "ptu_effective_to",
+    "team_id",
 ];
 
 // Everything the proxy hands Router(...): the model list entries, the router settings, the alias map, the routing groups, the search tools and the cache flag.
@@ -66,7 +69,7 @@ impl RouterParts {
             return;
         }
         for (entry, deployment) in self.entries.iter_mut().zip(&config.model_list) {
-            if deployment.model_info.id.is_none() && declares_ptu(entry) {
+            if deployment.model_info.id.is_none() && reserves(entry) {
                 entry.model_info.shift_remove("id");
             }
         }
@@ -103,14 +106,26 @@ pub fn lay_deferred_info(config: &Config, secrets: &SecretLookup, entries: &mut 
     }
 }
 
-// set_model_list's ptu_declared: a non-null PTU field on a deployment that is not a database model.
-fn declares_ptu(entry: &ModelEntry) -> bool {
+// _create_deployment checks a declared id only for a config row whose ptu_terms parse.
+fn reserves(entry: &ModelEntry) -> bool {
     let info = &entry.model_info;
-    !matches!(info.get("db_model"), Some(Json::Bool(true)))
-        && PTU_FIELDS.iter().any(|key| {
-            info.get(*key)
-                .is_some_and(|value| !matches!(value, Json::Null))
+    if matches!(info.get("db_model"), Some(Json::Bool(true))) {
+        return false;
+    }
+    let scalars: BTreeMap<String, Scalar> = PTU_FIELDS
+        .iter()
+        .filter_map(|key| {
+            let scalar = match info.get(*key)? {
+                Json::Null => Scalar::Null,
+                Json::Bool(flag) => Scalar::Bool(*flag),
+                Json::Number(number) => Scalar::Number(number.clone()),
+                Json::Text(text) => Scalar::Text(text.clone()),
+                Json::List(_) | Json::Object(_) => return None,
+            };
+            Some(((*key).to_owned(), scalar))
         })
+        .collect();
+    ptu_terms(&PtuModelInfo::from(&scalars)).is_some()
 }
 
 // One config deployment as the model_list entry Router.set_model_list reads.
