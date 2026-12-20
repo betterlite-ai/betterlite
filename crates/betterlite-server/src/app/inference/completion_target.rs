@@ -134,9 +134,14 @@ impl Client {
     }
 
     pub(crate) fn deployment_error(&self, model: &str, error: CompletionError) -> CallError {
-        let source = error.into_resolution().map_err(CallError::from)?;
-        let failure = CompletionCallError::Request(CompletionRequestError::Resolution(source));
-        into_call_error(&failure, model, "", &self.redactor)
+        match error.into_resolution() {
+            Ok(source) => {
+                let failure =
+                    CompletionCallError::Request(CompletionRequestError::Resolution(source));
+                into_call_error(&failure, model, "", &self.redactor)
+            }
+            Err(other) => CallError::from(other),
+        }
     }
 
     pub(crate) fn deployment(&self, model: &str) -> Result<ChatDeployment, CompletionError> {
