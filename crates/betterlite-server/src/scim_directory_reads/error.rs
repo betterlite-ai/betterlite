@@ -43,7 +43,7 @@ pub fn directory_failure(error: &ScimDirectoryError) -> Response {
 // FastAPI rejects a query value before the handler, so its validation detail replaces the proxy envelope
 #[must_use]
 pub fn query_failure(errors: &[ScimListQueryError]) -> Response {
-    let detail = errors
+    let detail: Vec<QueryIssue> = errors
         .iter()
         .map(|error| QueryIssue {
             kind: error.issue_type(),
