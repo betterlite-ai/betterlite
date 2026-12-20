@@ -322,15 +322,14 @@ fn limits_reject_a_declared_window_that_is_not_an_integer() {
     let limits = RouterTokenLimits {
         source: source_of(&router),
     };
-    for name in [
-        "float-window",
-        "text-window",
-        "bool-window",
-        "negative-window",
-    ] {
-        let deployment = spec_named(&router, name);
-        assert_eq!(limits.max_input_tokens(&deployment, "gpt-4o"), None);
-    }
+    let float = spec_named(&router, "float-window");
+    assert_eq!(limits.max_input_tokens(&float, "gpt-4o"), None);
+    let text = spec_named(&router, "text-window");
+    assert_eq!(limits.max_input_tokens(&text, "gpt-4o"), None);
+    let boolean = spec_named(&router, "bool-window");
+    assert_eq!(limits.max_input_tokens(&boolean, "gpt-4o"), None);
+    let negative = spec_named(&router, "negative-window");
+    assert_eq!(limits.max_input_tokens(&negative, "gpt-4o"), None);
 }
 
 #[test]
