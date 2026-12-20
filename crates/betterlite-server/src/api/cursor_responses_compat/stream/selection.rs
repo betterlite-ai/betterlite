@@ -51,10 +51,11 @@ impl Selection {
         let mut context = tables.context();
         context.environment = &server.shared.environment;
         context.globals = GlobalCredentials::from(&server.config);
-        let provider = |deployment: &ChatDeployment| {
+        let declared = &server.config.sections.provider_resolution.deployments;
+        let provider = |(index, deployment): (usize, &ChatDeployment)| {
             let request = ResolutionRequest {
                 model: &deployment.litellm_model,
-                custom_llm_provider: None,
+                custom_llm_provider: declared.get(index).and_then(Option::as_deref),
                 api_base: Some(&deployment.api_base),
                 api_key: deployment.api_key.as_ref(),
             };
@@ -62,14 +63,13 @@ impl Selection {
                 .ok()
                 .map(|resolved| resolved.provider)
         };
-        let deployments = &server.executor.deployments;
+        let mut deployments = server.executor.deployments.iter().enumerate();
         if let Self::Deployment(id) = self {
             return deployments
-                .iter()
-                .find(|row| row.model_id == *id)
+                .find(|(_, row)| row.model_id == *id)
                 .and_then(provider);
         }
-        let mut group = deployments.iter().filter(|row| row.model_group == model);
+        let mut group = deployments.filter(|(_, row)| row.model_group == model);
         let first = provider(group.next()?)?;
         group
             .all(|row| provider(row).as_ref() == Some(&first))

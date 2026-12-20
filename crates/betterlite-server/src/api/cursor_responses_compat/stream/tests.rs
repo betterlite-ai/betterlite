@@ -109,9 +109,11 @@ async fn frame(state: Arc<ServerState>, item: Result<StreamItem, StreamFailure>)
 
 const INVALID_PROMPT: &str = r#"{"type":"response.failed","response":{"error":{"type":"invalid_request_error","code":"invalid_prompt","message":"bad prompt"}}}"#;
 
-fn openrouter(with_openai: bool) -> Arc<ServerState> {
-    let mut source = String::from(
-        "general_settings:\n  master_key: sk-test-master\nmodel_list:\n  - model_name: gpt-4o\n    model_info: {id: routed}\n    litellm_params: {model: openrouter/openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\n",
+const ROUTED: &str = "model: openrouter/openai/gpt-4o";
+
+fn openrouter(params: &str, with_openai: bool) -> Arc<ServerState> {
+    let mut source = format!(
+        "general_settings:\n  master_key: sk-test-master\nmodel_list:\n  - model_name: gpt-4o\n    model_info: {{id: routed}}\n    litellm_params: {{{params}, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}}\n",
     );
     if with_openai {
         source.push_str("  - model_name: gpt-4o\n    model_info: {id: direct}\n    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\n");
@@ -122,9 +124,12 @@ fn openrouter(with_openai: bool) -> Arc<ServerState> {
     state_for(&loader.load(&source).unwrap())
 }
 
+#[rstest]
+#[case::prefix(ROUTED)]
+#[case::declared("model: gpt-4o, custom_llm_provider: openrouter")]
 #[tokio::test]
-async fn openrouter_failure() {
-    let data = frame(openrouter(false), Ok(event(INVALID_PROMPT))).await;
+async fn openrouter_failure(#[case] params: &str) {
+    let data = frame(openrouter(params, false), Ok(event(INVALID_PROMPT))).await;
     assert_eq!(data.pointer("/error/code").unwrap(), "400");
     assert_eq!(data.pointer("/error/type").unwrap(), &JsonValue::Null);
     assert_eq!(data.pointer("/error/param").unwrap(), &JsonValue::Null);
@@ -142,7 +147,7 @@ async fn openrouter_failure() {
 #[case::direct("direct", JsonValue::String("invalid_request_error".to_owned()))]
 #[tokio::test]
 async fn selected_deployment(#[case] id: &'static str, #[case] expected: JsonValue) {
-    let state = openrouter(true);
+    let state = openrouter(ROUTED, true);
     let items = iter([Ok(event(INVALID_PROMPT))]).boxed();
     let (capture, mut frames) = generated_frames(Arc::clone(&state), items).await;
     let mut answer = Response::new(Body::empty());
@@ -167,7 +172,7 @@ async fn selected_deployment(#[case] id: &'static str, #[case] expected: JsonVal
 
 #[tokio::test]
 async fn first_error_in_mixed_group() {
-    let state = openrouter(true);
+    let state = openrouter(ROUTED, true);
     let items = iter([Ok(event(INVALID_PROMPT))]).boxed();
     let (capture, mut frames) = generated_frames(Arc::clone(&state), items).await;
     let bytes = frames.next().await.unwrap().unwrap();
