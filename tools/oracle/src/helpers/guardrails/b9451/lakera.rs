@@ -61,6 +61,7 @@ fn legacy_hooks(case: &Case, api_base: String) -> LegacyLakeraHooks {
     LegacyLakeraHooks::new(
         moderation,
         &LegacySettings {
+            add_function_to_prompt: case.add_function_to_prompt,
             items: Vec::new(),
             by_name,
         },
