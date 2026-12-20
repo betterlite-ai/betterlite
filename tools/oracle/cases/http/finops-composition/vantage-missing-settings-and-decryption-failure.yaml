@@ -1,0 +1,35 @@
+name: finops-vantage-missing-settings-and-decryption-failure
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  model_list:
+    - model_name: finops-chat
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+env: {}
+upstream: []
+database:
+  seed:
+    finops:
+      config_rows:
+        - {name: vantage_settings, serialized_value: '{"api_key": "not-ciphertext", "base_url": "http://127.0.0.1:1"}'}
+steps:
+  - request:
+      method: POST
+      path: /vantage/export
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail/error, why: betterlite writes its own message}]}
+  - request:
+      method: DELETE
+      path: /vantage/delete
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /vantage/export
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail/error, why: betterlite writes its own message}]}

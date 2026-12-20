@@ -1,0 +1,36 @@
+name: finops-vantage-preview-null-groups-and-key-organization-joins
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  model_list:
+    - model_name: finops-chat
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: finance, user_email: finance@example.org}
+      - {user_id: viewer}
+    teams: [{team_id: blue, team_alias: Blue}]
+    keys:
+      - {token: sk-finance, user_id: finance, team_id: blue}
+      - {token: sk-read-finops, user_id: viewer, role: proxy_admin_viewer}
+    budgets: [{budget_id: cost, user_id: finance}]
+    finops:
+      organizations:
+        - {organization_id: org-1, organization_alias: Accounting, budget_id: cost, created_by: finance, updated_by: finance}
+      key_metadata:
+        - {token: sk-finance, key_alias: finance-key, organization_id: org-1}
+      daily_usage:
+        - {id: usage-0, date: '2025-01-01', user_id: finance, api_key: {orphan_hash: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}, model: null, model_group: finops-chat, custom_llm_provider: openai, spend: '9.75', api_requests: 2, successful_requests: 2, prompt_tokens: 17, completion_tokens: 5, created_at: '2025-01-01T00:00:00', updated_at: '2025-01-01T00:00:00'}
+        - {id: usage-1, date: '2025-01-02', user_id: finance, api_key: {key: sk-finance}, model: gpt-4o, model_group: finops-chat, custom_llm_provider: openai, spend: '0.125', api_requests: 2, successful_requests: 2, prompt_tokens: 17, completion_tokens: 5, created_at: '2025-01-02T00:00:00', updated_at: '2025-01-02T00:00:00'}
+steps:
+  - request:
+      method: POST
+      path: /vantage/dry-run
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

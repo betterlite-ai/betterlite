@@ -1,0 +1,63 @@
+name: ui-cost-cloudzero-modal-and-settings
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  model_list:
+    - model_name: finops-chat
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+env: {}
+upstream: []
+database:
+  seed:
+    finops: {}
+steps:
+  - request:
+      method: GET
+      path: /cloudzero/settings
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /cloudzero/init
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {api_key: sk-stored-finops, connection_id: invoice-001, timezone: UTC}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /cloudzero/settings
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: PUT
+      path: /cloudzero/settings
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {connection_id: invoice-002, timezone: America/New_York}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /cloudzero/settings
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /cloudzero/export
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {operation: replace_hourly}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /cloudzero/export
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {limit: 100000, operation: replace_hourly}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: DELETE
+      path: /cloudzero/delete
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

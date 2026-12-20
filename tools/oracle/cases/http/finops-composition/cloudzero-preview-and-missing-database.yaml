@@ -1,0 +1,48 @@
+name: finops-cloudzero-preview-and-missing-database
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  model_list:
+    - model_name: finops-chat
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /cloudzero/settings
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail/error, why: betterlite writes its own message}]}
+  - request:
+      method: POST
+      path: /cloudzero/dry-run
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail/error, why: betterlite writes its own message}]}
+  - request:
+      method: POST
+      path: /cloudzero/export
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail/error, why: betterlite writes its own message}]}
+  - request:
+      method: POST
+      path: /cloudzero/init
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {api_key: sk-stored-finops, connection_id: invoice-001, timezone: UTC}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail/error, why: betterlite writes its own message}]}
+  - request:
+      method: PUT
+      path: /cloudzero/settings
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {timezone: UTC}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail/error, why: betterlite writes its own message}]}
+  - request:
+      method: DELETE
+      path: /cloudzero/delete
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /detail/error, why: betterlite writes its own message}]}

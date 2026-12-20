@@ -1,0 +1,36 @@
+name: finops-finops-aliases-remain-absent
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  model_list:
+    - model_name: finops-chat
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: oracle-key}
+  router_settings: {num_retries: 0}
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/vantage/export
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /openai/v1/cloudzero/export
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: POST
+      path: /custom/v1/vantage/dry-run
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v1/cloudzero/settings
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
