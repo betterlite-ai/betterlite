@@ -1,8 +1,3 @@
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "B8672 mounts the prompt write routes")
-)]
-
 use std::sync::Arc;
 
 use axum::body::Bytes;
