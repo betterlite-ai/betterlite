@@ -5,11 +5,15 @@ description: >-
   function and currently compares pure helpers; B8271 tests its route with local fake ports;
   B10025 supplies the production factory and mount but lists only auth-required, invalid-role and
   missing-messages HTTP cases. Add the missing successful, tool, scope and late-error cases in
-  tools/oracle/cases/http/usage-chat/. No production function remains unassigned, and this task
-  registers no route, builds no adapter and edits no shared mount. Allow roughly 700-800 lines of
-  compact fixture YAML. B9270 supplies independent daily-spend data, and B9942 makes the pinned
-  LiteLLM Prisma client usable. A mismatch belongs to the named implementation owner below;
-  keep its failing case rather than replacing a real collaborator with a test hook.
+  tools/oracle/cases/http/usage-chat/. Allow roughly 700-800 lines of compact fixture YAML. B9270
+  supplies independent daily-spend data, and B9942 makes the pinned LiteLLM Prisma client usable.
+  This task registers no route, builds no adapter and edits no shared mount; its one production
+  change is the route's answer to a request with no projected caller, described below. Two other
+  differences the first CI run showed belong to the tasks this one waits on: B10557 stops the
+  OpenAI chat body from adding stream_options.include_usage on a direct SDK stream to a custom
+  base, which every second model request in the tool cases shows, and B10558 gives the paginated
+  team and tag pages their entity ids, which admin-tools' team and tag summaries show. This task
+  runs after both merge, so no case ignores either difference.
 
   Every call uses the real POST /usage/ai/chat, with no /v1, /openai/v1 or provider-prefixed alias.
   Use the existing ordinary HTTP-case format, including steps where useful: the current decoder
@@ -29,10 +33,11 @@ description: >-
   and tool-call ids. The normal oracle also compares every upstream method, path and complete
   body: retain that comparison, plus authorization, because the second request's tool messages
   are where an incorrect scope or summary becomes visible even when the mock's final answer is
-  fixed. Do not ignore tools, messages, arguments, the system prompt, totals, chunks or events.
-  Compare SSE as JSON, not Python json.dumps whitespace or key order. Error HTTP cases ignore
-  /error/message with the project reason, retaining status/type/param/code; if the actual handler
-  exposes detail.error instead, ignore only that prose leaf and preserve its envelope.
+  fixed. Do not ignore tools, messages, arguments, the system prompt, totals, chunks, events or
+  stream_options. Compare SSE as JSON, not Python json.dumps whitespace or key order. Error HTTP
+  cases ignore /error/message with the project reason, retaining status/type/param/code; if the
+  actual handler exposes detail.error instead, ignore only that prose leaf and preserve its
+  envelope.
 
   plain-defaults.yaml uses three steps, with model absent, null and whitespace-only respectively;
   one step has messages: []. Each provider answers a normal assistant message and the client gets
@@ -62,20 +67,27 @@ description: >-
   The second request has no tools and temperature 0.2; the first assistant's tool calls appear
   once, followed by one tool message per call with the matching tool_call_id. Compare the
   global sum of both users and the team/tag summaries, including their pinned behavior when
-  entity_metadata_field=None; do not invent aliases or a richer breakdown. The first reply
-  also contains assistant text alongside its tool calls, which must not become a client chunk.
+  entity_metadata_field=None: each team and tag line carries its own id, read from the row's
+  team_id or tag column (common_daily_activity.py L428-L436); do not invent aliases or a richer
+  breakdown. The first reply also contains assistant text alongside its tool calls, which must
+  not become a client chunk.
 
   internal-user-scope.yaml sends a get_usage_data call whose arguments request usage-other
   while authenticating as sk-usage-owner. The client tool event keeps those original arguments,
   but the second model request's summary contains only usage-owner's spend 4.0000, 35 tokens
   and 3 requests. This is the cross-tenant assertion; comparing an empty database would not
   detect the missing guard. admin-user-filter.yaml makes the same model request as the master
-  and gets usage-other's data instead. viewer-tools.yaml authenticates as sk-usage-viewer,
-  advertises all three tools and successfully fetches global data, proving admin-view rather
-  than write-admin permission selects the role. internal-forbidden-tools.yaml returns team,
-  tag and unknown function calls to an internal user: none emits tool_call events, each becomes
-  a Tool not available tool message, and the final streaming request still runs. The initial
-  tool schema contains only get_usage_data.
+  and gets usage-other's data instead. viewer-tools.yaml authenticates as sk-usage-viewer and
+  shows the pinned proxy refusing the POST before the handler runs: RouteChecks'
+  _check_proxy_admin_viewer_access (route_checks.py L835-L951) lets a proxy_admin_viewer use
+  only safe methods and the listed POST routes, and /usage/ai/chat is in neither
+  admin_viewer_routes nor global_spend_tracking_routes, so the answer is 403 "user not allowed
+  to access this route, role= proxy_admin_viewer. Trying to access: /usage/ai/chat" with no
+  provider request. The case compares status and the error envelope and ignores only
+  /error/message. internal-forbidden-tools.yaml returns team, tag and unknown function calls to
+  an internal user: none emits tool_call events, each becomes a Tool not available tool message,
+  and the final streaming request still runs. The initial tool schema contains only
+  get_usage_data.
 
   tools-without-database.yaml omits database, requests all three tools with valid dates as the
   master, and observes running/error for each followed by the final answer and done; a tool
@@ -87,22 +99,51 @@ description: >-
   for the first completion; final-model-error.yaml first returns an unknown tool and then a
   provider 400 for the streamed completion. Both finish with the generic error event and no
   done, and the latter retains Analyzing results... before the error. These are typed upstream
-  failure cases, not wrong-type request inputs. Finally, unbound-caller.yaml uses no master key
-  and no database; the resulting non-admin caller has no user_id, receives B861's 403 before
-  streaming, and sends no provider request.
+  failure cases, not wrong-type request inputs.
 
-  This task writes only cases. It adds no parser or fuzz target: B9270 extends the existing
-  HTTP-case decoder's corpus, B3103 owns decode_tool_arguments and its fuzzing, and B8271 owns
-  request validation. The idle-ping implementation and timing tests remain with B005/B8271;
-  the ordinary oracle intentionally drops SSE comments, so a JSON-event comparison must not
-  claim to prove that ': ping' was delivered.
+  unbound-caller.yaml uses no master key and no database. LiteLLM's user_api_key_auth returns
+  UserAPIKeyAuth(user_role=INTERNAL_USER) with no user_id when master_key is None
+  (user_api_key_auth.py L1871-L1882), so usage_ai_chat finds no admin view and
+  require_caller_user_id_for_non_admin answers 403 with detail.error "Service-account keys cannot
+  query user analytics. Use a user-bound key, or call as a proxy admin." before any stream or
+  provider request (endpoints.py L56-L60, common_utils.py L126-L150). betterlite's dev mode
+  (B052, virtual_key_auth/builder/master.rs internal_user_identity and pipeline.rs
+  finalize_stages) deliberately projects no caller, so the handler in
+  crates/betterlite-server/src/usage_ai_chat_route.rs gets no AuthContext and answers its own 401
+  "the API key is not valid". Fix it in the route, not in the auth pipeline: decode the body
+  first, as FastAPI validates UsageAIChatRequest before the handler body runs, and then answer
+  UsageAiChatError::Caller(ManagementGuardError::ServiceAccountAnalytics) when the request has no
+  AuthContext, since every request that reaches the handler without one is LiteLLM's keyless
+  internal user with no user id. Remove UsageAiChatError::Unauthenticated and its
+  tracing_routes::router::unauthenticated import from usage_ai_chat_route/error.rs once nothing
+  builds it. A missing caller with a malformed body then answers the body's 422, and with a valid
+  body the guard's 403 with {"detail": {"error": ...}}; the model is never called. Both proxies
+  then send the same detail.error text, so drop unbound-caller.yaml's /detail/error ignore and compare the whole
+  body. In
+  usage_ai_chat_route/tests, replace route_rejects_a_missing_key with
+  route_answers_403_for_a_missing_caller (valid body, 403, the guard's detail.error, no model
+  call) and oneshot_returns_401_before_a_malformed_body with
+  oneshot_answers_422_before_a_missing_caller (body "{", 422 JSON-invalid issue).
+  app::admin::usage_chat::tests::oneshot_auth_before_body keeps its 401, since a configured
+  master key refuses a keyless request in the auth stage before the handler. betterlite then
+  matches LiteLLM here, so no deviations row is needed.
+
+  This task adds no parser or fuzz target: B9270 extends the existing HTTP-case decoder's corpus,
+  B3103 owns decode_tool_arguments and its fuzzing, and B8271 owns request validation. The
+  idle-ping implementation and timing tests remain with B005/B8271; the ordinary oracle
+  intentionally drops SSE comments, so a JSON-event comparison must not claim to prove that
+  ': ping' was delivered.
 scope:
   paths:
     - tools/oracle/cases/http/usage-chat/**
+    - crates/betterlite-server/src/usage_ai_chat_route.rs
+    - crates/betterlite-server/src/usage_ai_chat_route/error.rs
+    - crates/betterlite-server/src/usage_ai_chat_route/tests/route.rs
+    - crates/betterlite-server/src/usage_ai_chat_route/tests/oneshot.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/usage_endpoints/endpoints.py#L24-L76
-    why: Request types, POST decorator at L34, caller guard and SSE response headers; implementation is B8271, HTTP composition proof is here.
+    why: Request types, POST decorator at L34, caller guard at L56-L60 and SSE response headers; implementation is B8271, HTTP composition proof is here.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/usage_endpoints/ai_usage_chat.py#L125-L240
     why: Role-specific tool schemas and date-bearing system prompt compared in captured model requests; B3103 owns implementation.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/usage_endpoints/ai_usage_chat.py#L247-L448
@@ -110,20 +151,33 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/usage_endpoints/ai_usage_chat.py#L456-L610
     why: Argument scoping, allowed-tool dispatch, event order, message truncation and terminal versus recoverable errors; B3103 owns implementation.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_utils.py#L126-L150
-    why: B861's missing-user guard reached by the no-master-key HTTP case, before an SSE response exists.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1790-L1803
-    why: The OpenAI completion transport resolves OPENAI_BASE_URL, OPENAI_API_BASE and OPENAI_API_KEY, so the direct SDK call can use the local mock.
+    why: The missing-user guard reached by the no-master-key HTTP case, before an SSE response exists.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1871-L1882
+    why: With no master key the dependency returns an INTERNAL_USER auth object without user_id, so the handler's guard answers 403 rather than an auth 401.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/route_checks.py#L835-L951
+    why: The admin-viewer route check that refuses the viewer's POST /usage/ai/chat before the handler.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L428-L436
+    why: Team and tag pages key each entity by the row's own entity column, which admin-tools' summaries show once B10558 lands.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1069-L1080
+    why: The direct chat completion resolves OPENAI_BASE_URL, OPENAI_API_BASE and the default base, so the direct SDK call can use the local mock.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L1189-L1197
+    why: The streamed second completion carries no stream_options for the mock base; B10557 makes betterlite match.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/sse_keepalive.py#L12-L60
     why: Default disabled keep-alive and comment framing, retained by the route rather than reimplemented by this case task.
 dod:
   - text: Booted usage chat accepts the declared model defaults and empty history, truncates long history to 20 messages, and returns the pinned event order and SSE headers.
     proof: [new-http-cases, oracle]
-  - text: All three admin data tools use real independent database rows, carry their summaries into the second model request and emit running/complete before the final streamed answer.
+  - text: All three admin data tools use real independent database rows, carry their summaries into the second model request, with each team and tag under its own id, and emit running/complete before the final streamed answer.
     proof: [new-http-cases, oracle]
-  - text: An internal user's model-supplied foreign user_id cannot widen its usage query, an admin can apply that filter, a viewer gets admin tools, and internal callers cannot execute team or tag tools.
+  - text: An internal user's model-supplied foreign user_id cannot widen its usage query, an admin can apply that filter, a proxy_admin_viewer's POST is refused with the pinned 403 before any model call, and internal callers cannot execute team or tag tools.
     proof: [new-http-cases, oracle]
   - text: Tool data failures remain recoverable stream events, malformed tool JSON and model failures terminate with error and no done, and an unbound non-admin fails before contacting the model.
     proof: [new-http-cases, oracle]
+  - text: >-
+      A request that reaches the usage chat handler with no projected caller answers the body's 422 when the body
+      is invalid and otherwise ManagementGuardError::ServiceAccountAnalytics's 403 with detail.error, never the
+      route's own 401, and the model is not called.
+    proof: [route-tests, oracle]
 checks:
   optional: []
   commands:
@@ -136,6 +190,12 @@ checks:
           grep -q '/usage/ai/chat' "tools/oracle/cases/http/usage-chat/$name.yaml" &&
           ! grep -qE '^kind:.*helper' "tools/oracle/cases/http/usage-chat/$name.yaml" || exit 1;
         done
+    - id: route-tests
+      why: The handler still answers 401 for a missing caller, checks the caller before the body, or a usage chat route test broke.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^usage_ai_chat_route::tests::route_answers_403_for_a_missing_caller$/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^usage_ai_chat_route::tests::oneshot_answers_422_before_a_missing_caller$/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^usage_ai_chat_route::tests::/) | test(/^app::admin::usage_chat::tests::/)'
 oracle_cases:
   - tools/oracle/cases/http/usage-chat/plain-defaults.yaml
   - tools/oracle/cases/http/usage-chat/trimmed-model-history.yaml
@@ -155,7 +215,10 @@ deviations: []
 out_of_scope:
   - "B3103 owns all ai_usage_chat.py functions: get_tools_for_role, _build_system_prompt, _parse_csv_ids, _query_activity, the three _fetch_* functions, _accumulate_breakdown, _ranked_lines, both _summarise_* functions, _sse, _resolve_fetch_kwargs, _execute_tool_call, _process_tool_call, _stream_final_response and stream_usage_ai_chat, plus constants, event types and TOOL_HANDLERS."
   - "TOP_N_KEYS has no caller at the pin; _UsageDump overloads are typing-only, as B3103 already records."
-  - "B8271 owns ChatMessage, UsageAIChatRequest, usage_ai_chat and usage_endpoints/__init__.py's router re-export; B10025 owns UsageChatFactory's production implementation and the sole route mount."
+  - "B8271 owns ChatMessage, UsageAIChatRequest, usage_ai_chat and usage_endpoints/__init__.py's router re-export; B10025 owns UsageChatFactory's production implementation and the sole route mount. This task changes only the handler's missing-caller answer."
+  - "The stream_options default on the OpenAI chat body (crates/betterlite-provider/src/prepared/body.rs append_stream_options): B10557, after B8803 moves the proxy's stream usage rule into the chat route's pre-call."
+  - "The entity column on paginated daily activity rows (crates/betterlite-server-spend/src/daily_activity/pages/record.rs and betterlite-db's DailyActivityRow): B10558."
+  - "Dev mode's unprojected caller in the virtual key pipeline (B052, docs/deviations/B052.yaml) stays; only this route maps the missing caller to LiteLLM's guard answer."
   - "B3096, B3097, B3098 and B10138 own every daily_activity_routes.py helper and handler; B8482 owns register_daily_activity_routes and the six-resolver loop, its mount and deferred key/search/aggregate HTTP cases."
   - "B3098 and B3099 already own export and cache-activity HTTP cases; B8661 owns the analytics and gateway-activity mounts and their deferred HTTP cases."
   - "B9270 owns daily usage fixture schema/seeding; B860 owns fixture lifecycle and B9942 owns Prisma generation."
@@ -165,10 +228,12 @@ pitfalls:
   - A model_list api_base does not redirect this route's direct SDK call, so the mock address belongs in OPENAI_API_BASE.
   - The client tool event echoes a forged user_id even when the database query correctly substitutes the caller's id, so inspect the follow-up model request's summary to detect a leak.
   - Invalid JSON in tool arguments escapes the per-tool handler, whereas missing dates in valid arguments produces running/error and permits the final answer.
-  - A proxy_admin_viewer receives the admin tool list even though it cannot perform management writes.
+  - A proxy_admin_viewer key gets the pinned route check's 403 before the handler, even with allowed_routes listing /usage/ai/chat, so the viewer's admin tool list is never observable over HTTP.
   - The team and tag fetchers request entity_metadata_field=None, so their summaries must follow the pinned read result rather than fabricated team aliases.
   - Both proxies must read their own seeded database and send their own follow-up model request, never a shared helper result or a captured credential from the other proxy.
   - The generic SSE error event still follows HTTP 200 and must not be compared as a conventional HTTP error envelope.
+  - The missing-caller check goes after decode_body, since LiteLLM validates the body before its handler's guard; checking the caller first turns the malformed-body 422 into a 403.
+  - The CI oracle log cuts each body to about 300 characters, so a /upstream/1/body failure there does not show which field differs; compare the full bodies locally before blaming a case.
 review_level: security
 budget:
   max_changed_lines: 1500
