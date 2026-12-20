@@ -110,7 +110,8 @@ where
                 client_class(client, &error.to_string(), context, redactor)
             }
             CreateInteractionError::Provider(provider) => {
-                provider_class(provider, context, redactor)
+                let raw = raw_exception(provider.message(), Some(provider.status_code()), context);
+                dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
             }
             CreateInteractionError::Input(_) | CreateInteractionError::Transport(_) => {
                 value_class(error.to_string(), context, redactor)
@@ -137,14 +138,6 @@ fn optional_class(error: &InteractionsUtilsError, provider: &str) -> ErrorClass 
         NotText { field } | NotAnObject { field } | NotList { field } => *field,
     };
     field_class(error.to_string(), field, provider)
-}
-fn provider_class<Provider: ProviderFailure>(
-    provider: &Provider,
-    context: &FailureContext,
-    redactor: &Redactor,
-) -> ErrorClass {
-    let raw = raw_exception(provider.message(), Some(provider.status_code()), context);
-    dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
 }
 fn bridge_class<Call>(
     error: &InteractionsHandlerError<Call>,
