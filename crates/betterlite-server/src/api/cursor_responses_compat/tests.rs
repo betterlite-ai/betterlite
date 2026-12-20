@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{CHAT_PATH, before_auth, prepare};
+use super::{CHAT_PATH, before_auth, keepalive::Dispatch, prepare};
 use crate::auth_context::master_key_context;
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::tests::{
@@ -52,7 +52,7 @@ use futures_util::{
 };
 use std::time::SystemTime;
 use std::{io, str};
-use tokio::sync::OnceCell;
+use tokio::sync::{Notify, OnceCell};
 use tokio::time::timeout;
 
 use betterlite_core::api::cursor_responses_compat::{
@@ -563,6 +563,7 @@ async fn captured(state: &Arc<ServerState>, body: &str) -> Arc<Capture> {
     let capture = Arc::new(Capture {
         step: pre_call_step(state),
         call: OnceCell::new(),
+        admitted: Notify::new(),
     });
     let (parts, _body) = post(body).into_parts();
     let auth = default_management_auth(None).unwrap();
@@ -616,6 +617,7 @@ async fn keepalive() {
         "http://127.0.0.1:1",
         "litellm_settings:\n  sse_keepalive_ping_interval_seconds: 5\n",
     );
+    assert!(Dispatch::new(&state).interval.is_none());
     let (_capture, mut frames) = generated_frames(state, pending().boxed()).await;
     let frame = timeout(Duration::from_secs(6), frames.next())
         .await
@@ -639,6 +641,7 @@ async fn passthrough(
     let capture = Capture {
         step: pre_call_step(&state),
         call: OnceCell::new(),
+        admitted: Notify::new(),
     };
     let mut answer = Response::new(Body::from(payload));
     *answer.status_mut() = status;
@@ -740,5 +743,53 @@ async fn no_router() {
     assert_eq!(
         to_bytes(untouched.into_body(), 4096).await.unwrap(),
         VARIANT
+    );
+}
+
+fn delayed_provider() -> (Router, Serving) {
+    let events = concat!(
+        "data: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"msg_a\",\"output_index\":0,\"content_index\":0,\"delta\":\"hi\"}\n\n",
+        "data: {\"type\":\"response.failed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"status\":\"failed\",\"model\":\"gpt-4o\",\"output\":[],\"error\":{\"type\":\"invalid_request_error\",\"code\":\"invalid_prompt\",\"message\":\"bad prompt\"}}}\n\n",
+    );
+    let provider = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], events),
+        Duration::from_millis(150),
+    )
+    .unwrap();
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let config = loader.load(&format!(
+        "general_settings:\n  master_key: sk-test-master\nlitellm_settings:\n  sse_keepalive_ping_interval_seconds: 0.01\nmodel_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openrouter/openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider, weight: 0}}\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider, weight: 1}}\n",
+        provider.address
+    )).unwrap();
+    (application(state_for(&config)), provider)
+}
+
+#[tokio::test]
+async fn delayed_mixed_group() {
+    let (app, provider) = delayed_provider();
+    let response = app
+        .oneshot(post(r#"{"model":"gpt-4o","input":"hello","stream":true}"#))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!response.headers().contains_key("x-litellm-model-id"));
+    assert!(response.headers().contains_key("x-litellm-call-id"));
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
+    let text = str::from_utf8(&bytes).unwrap();
+    assert!(text.starts_with(": ping\n\n"));
+    let mut frames = text.lines().filter_map(|line| line.strip_prefix("data: "));
+    assert!(frames.next().unwrap().contains("chat.completion.chunk"));
+    let error: JsonValue = serde_json::from_str(frames.next().unwrap()).unwrap();
+    assert_eq!(error.pointer("/error/code").unwrap(), "400");
+    assert_eq!(
+        error.pointer("/error/type").unwrap(),
+        "invalid_request_error"
+    );
+    assert!(frames.next().is_none());
+    assert_eq!(
+        provider.finish().unwrap().line,
+        "POST /v1/responses HTTP/1.1"
     );
 }

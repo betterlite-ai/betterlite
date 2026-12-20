@@ -8,10 +8,10 @@ use betterlite_core::api::cursor_responses_compat::Dialect;
 use betterlite_core::api::response_chat_dispatch::input::StreamStamps;
 use std::sync::Arc;
 use std::time::SystemTime;
-use tokio::sync::OnceCell;
+use tokio::sync::{Notify, OnceCell};
 use tower::ServiceExt as _;
 
-use crate::api::cursor_responses_compat::{CHAT_PATH, prepare, responses, stream};
+use crate::api::cursor_responses_compat::{CHAT_PATH, keepalive, prepare, responses, stream};
 use crate::api::responses_read_routes::error::internal;
 use crate::api::responses_read_routes::state::ResponsesReadState;
 use crate::api::responses_routes::handler::{CreateState, create};
@@ -25,6 +25,7 @@ use crate::server::ServerError;
 use crate::state::ServerState;
 
 struct Services {
+    dispatch: keepalive::Dispatch,
     server: Arc<ServerState>,
     models: Router,
     chat: Result<(Router, Arc<ChatCalls>), ServerError>,
@@ -47,6 +48,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             Ok((router, port))
         });
     let services = Services {
+        dispatch: keepalive::Dispatch::new(state),
         server: Arc::clone(state),
         models: model_routes(&state.config.model_list),
         chat,
@@ -95,6 +97,7 @@ async fn agent(services: &Services, request: Request, calls: &Arc<ChatCalls>) ->
     let capture = Arc::new(responses::Capture {
         step: Arc::clone(&services.pre_call),
         call: OnceCell::new(),
+        admitted: Notify::new(),
     });
     let generator = stream::CursorGenerator {
         server: Arc::clone(server),
@@ -105,7 +108,7 @@ async fn agent(services: &Services, request: Request, calls: &Arc<ChatCalls>) ->
         now: services.now,
     };
     let state = Arc::new(CreateState {
-        server: Arc::clone(server),
+        server: Arc::clone(&services.dispatch.server),
         read,
         pre_call: Arc::<responses::Capture>::clone(&capture),
         chat: Ok(Arc::clone(calls)),
@@ -118,6 +121,9 @@ async fn agent(services: &Services, request: Request, calls: &Arc<ChatCalls>) ->
         .get::<AuthContext>()
         .cloned()
         .map(Extension);
-    let answer = Box::pin(create(State(state), caller, request)).await;
-    responses::convert(answer, &capture, server, services.stamps, limits).await
+    let execution = Box::pin(create(State(state), caller, request));
+    services
+        .dispatch
+        .respond(execution, &capture, services.stamps, limits)
+        .await
 }

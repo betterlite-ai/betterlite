@@ -1,7 +1,7 @@
 use std::future::ready;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use tokio::sync::OnceCell;
+use tokio::sync::{Notify, OnceCell};
 
 use async_trait::async_trait;
 use axum::Json;
@@ -33,6 +33,7 @@ use crate::state::ServerState;
 pub(crate) struct Capture {
     pub(crate) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
     pub(crate) call: OnceCell<Call>,
+    pub(crate) admitted: Notify,
 }
 
 pub(crate) struct Call {
@@ -61,6 +62,7 @@ impl PreCall<UserAPIKeyAuth> for Capture {
             details: output.logging.model_call_details.clone(),
         };
         self.call.get_or_init(|| ready(call)).await;
+        self.admitted.notify_one();
         Ok(output)
     }
 }
