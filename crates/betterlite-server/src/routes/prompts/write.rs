@@ -134,7 +134,7 @@ where
         .map_err(|source| PromptWriteError::Table { source })?;
     let spec = create_versioned_prompt_spec(&row)?;
     // the database row stays when the registry cannot initialize it, and the caller sees a 500
-    let mut registry = state.registry.lock().await;
+    let mut registry = state.registry.write().await;
     let mut callbacks = state.callbacks.lock().await;
     registry
         .initialize_prompt(&spec, None, &mut *callbacks)
@@ -150,7 +150,7 @@ where
     Table: PromptTableActions,
 {
     let is_config = {
-        let registry = state.registry.lock().await;
+        let registry = state.registry.write().await;
         registry.has_config_prompt(base_prompt_id)
     };
     if is_config {
@@ -192,7 +192,7 @@ where
     let updated_row = patch_row(&writer, &target_row, request).await?;
     let updated_spec = create_versioned_prompt_spec(&updated_row)?;
     let reloaded = {
-        let mut registry = state.registry.lock().await;
+        let mut registry = state.registry.write().await;
         let mut callbacks = state.callbacks.lock().await;
         registry.reload_prompt(&updated_spec, &mut *callbacks)?
     };
@@ -212,7 +212,7 @@ where
     let base_prompt_id = get_base_prompt_id(&prompt_id);
     let environment = query.environment;
     let resolved = {
-        let registry = state.registry.lock().await;
+        let registry = state.registry.write().await;
         registry
             .resolve_prompt_spec(&prompt_id, None, environment.as_deref())
             .is_some()
@@ -234,7 +234,7 @@ where
         .delete_many(filter)
         .await
         .map_err(|source| PromptWriteError::Table { source })?;
-    let mut registry = state.registry.lock().await;
+    let mut registry = state.registry.write().await;
     let mut callbacks = state.callbacks.lock().await;
     registry.delete_prompts_by_base_id(&base_prompt_id, environment.as_deref(), &mut *callbacks);
     drop(callbacks);

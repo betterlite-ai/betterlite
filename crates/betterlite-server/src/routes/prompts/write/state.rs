@@ -4,14 +4,14 @@ use betterlite_auth::auth_identity::roles::Role;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks::PromptCallbackManager;
 use betterlite_prompts::registry::prompt_endpoint_contracts::table::PromptTableActions;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock};
 
 use super::error::PromptWriteError;
 use crate::auth::auth_identity::AuthContext;
 
 pub(crate) struct PromptWriteState<Table> {
     pub(crate) table: Option<Table>,
-    pub(crate) registry: Arc<Mutex<InMemoryPromptRegistry>>,
+    pub(crate) registry: Arc<RwLock<InMemoryPromptRegistry>>,
     pub(crate) callbacks: Arc<Mutex<dyn PromptCallbackManager + Send>>,
 }
 
