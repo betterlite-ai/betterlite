@@ -1,15 +1,25 @@
 use std::collections::BTreeMap;
 use std::fs::write;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
-use betterlite_config::types::RouterSettings;
+use betterlite_config::types::{Config, RouterSettings};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_secret_managers::custom_interface::{
+    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
+};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
+use secrecy::SecretString;
 use serde_json::Number;
 
 use super::capture_logs;
@@ -363,4 +373,195 @@ fn the_skip_log_line() {
             .iter()
             .any(|input| input.model_name == "mystery")
     );
+}
+
+struct CountingManager {
+    reads: Arc<Mutex<Vec<String>>>,
+    answer: &'static str,
+}
+
+impl CustomSecretManager for CountingManager {
+    fn secret_manager_name(&self) -> &'static str {
+        "counting"
+    }
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        optional_params: Option<&'borrowed CustomParams>,
+    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
+        let result = self.sync_read_secret(secret_name, optional_params);
+        Box::pin(async move { result })
+    }
+
+    fn sync_read_secret(
+        &self,
+        secret_name: &str,
+        _optional_params: Option<&CustomParams>,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(secret_name.to_owned());
+        if secret_name == PTU_COST_ATTRIBUTION_ENV_VAR {
+            Ok(Some(SecretString::from(self.answer)))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+fn counting_lookup(answer: &'static str) -> (SecretLookup, Arc<Mutex<Vec<String>>>) {
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let handle: Arc<dyn CustomSecretManager> = Arc::new(CountingManager {
+        reads: Arc::clone(&reads),
+        answer,
+    });
+    let mut lookup = SecretLookup::environment_only();
+    lookup.manager = Arc::new(RwLock::new(Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Custom(handle),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::Custom),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+    }))));
+    (lookup, reads)
+}
+
+fn config_from(source: &str) -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .expect("the config loads")
+}
+
+fn recorded_reads(reads: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    reads.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+const PTU_DEPLOYMENT: &str = "model_list:\n  - model_name: ptu-deployment\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: 10\n";
+
+#[test]
+fn from_config_skips_the_ptu_flag_read_without_ptu_deployments() {
+    let config = config_from(
+        "model_list:\n  - model_name: plain\n    litellm_params:\n      model: openai/gpt-4o\n",
+    );
+    let (lookup, reads) = counting_lookup("true");
+    let parts = RouterParts::from_config(&config, false, &lookup);
+    assert!(!parts.construction.ptu_cost_attribution);
+    assert!(recorded_reads(&reads).is_empty());
+}
+
+#[test]
+fn from_config_reads_the_ptu_flag_once_for_a_ptu_deployment() {
+    let config = config_from(PTU_DEPLOYMENT);
+    let (lookup, reads) = counting_lookup("true");
+    let parts = RouterParts::from_config(&config, false, &lookup);
+    assert!(parts.construction.ptu_cost_attribution);
+    assert_eq!(
+        recorded_reads(&reads),
+        vec![PTU_COST_ATTRIBUTION_ENV_VAR.to_owned()]
+    );
+}
+
+#[test]
+fn from_config_applies_environment_variables_to_the_ptu_flag() {
+    let source = format!(
+        "environment_variables:\n  {PTU_COST_ATTRIBUTION_ENV_VAR}: \"true\"\n{PTU_DEPLOYMENT}"
+    );
+    let config = config_from(&source);
+    let parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
+    assert!(parts.construction.ptu_cost_attribution);
+}
+
+#[test]
+fn from_config_overlays_the_yaml_flag_over_the_process_value() {
+    let enabled = format!(
+        "environment_variables:\n  {PTU_COST_ATTRIBUTION_ENV_VAR}: \"true\"\n{PTU_DEPLOYMENT}"
+    );
+    let process_false =
+        BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "false".to_owned())]);
+    let enabled_config = ConfigLoader {
+        lookup: process_false,
+    }
+    .load(&enabled)
+    .expect("the config loads");
+    let enabled_parts =
+        RouterParts::from_config(&enabled_config, false, &SecretLookup::environment_only());
+    assert!(enabled_parts.construction.ptu_cost_attribution);
+    let disabled = format!(
+        "environment_variables:\n  {PTU_COST_ATTRIBUTION_ENV_VAR}: \"false\"\n{PTU_DEPLOYMENT}"
+    );
+    let process_true =
+        BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "true".to_owned())]);
+    let disabled_config = ConfigLoader {
+        lookup: process_true,
+    }
+    .load(&disabled)
+    .expect("the config loads");
+    let disabled_parts =
+        RouterParts::from_config(&disabled_config, false, &SecretLookup::environment_only());
+    assert!(!disabled_parts.construction.ptu_cost_attribution);
+}
+
+#[test]
+fn from_config_prefers_the_manager_over_the_yaml_environment_flag() {
+    let source = format!(
+        "environment_variables:\n  {PTU_COST_ATTRIBUTION_ENV_VAR}: \"true\"\n{PTU_DEPLOYMENT}"
+    );
+    let config = config_from(&source);
+    let (lookup, reads) = counting_lookup("false");
+    let parts = RouterParts::from_config(&config, false, &lookup);
+    assert!(!parts.construction.ptu_cost_attribution);
+    assert_eq!(
+        recorded_reads(&reads),
+        vec![PTU_COST_ATTRIBUTION_ENV_VAR.to_owned()]
+    );
+}
+
+#[test]
+fn from_config_entries_carry_the_ptu_fields_and_db_model() {
+    let source = "model_list:\n  - model_name: ptu-deployment\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: 10\n      cost_per_ptu_per_hour: 2.5\n      ptu_effective_from: \"2026-01-01T00:00:00Z\"\n      db_model: false\n";
+    let config = config_from(source);
+    let parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
+    let info = &parts.entries[0].model_info;
+    assert_eq!(number(info, "ptu_count"), Some(10.0_f64));
+    assert_eq!(number(info, "cost_per_ptu_per_hour"), Some(2.5_f64));
+    assert_eq!(
+        info.get("ptu_effective_from"),
+        Some(&Json::Text("2026-01-01T00:00:00Z".to_owned()))
+    );
+    assert_eq!(info.get("db_model"), Some(&Json::Bool(false)));
+}
+
+#[test]
+fn from_config_skips_an_incomplete_ptu_deployment_with_attribution_enabled() {
+    let source = format!(
+        "environment_variables:\n  {PTU_COST_ATTRIBUTION_ENV_VAR}: \"true\"\n{PTU_DEPLOYMENT}"
+    );
+    let config = config_from(&source);
+    let parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
+    assert!(parts.construction.ptu_cost_attribution);
+    let router =
+        ProxyRouter::build(parts).expect("the router builds while skipping the deployment");
+    assert!(router.catalog_snapshot().models.is_empty());
+}
+
+#[test]
+fn from_config_skips_the_ptu_flag_read_for_database_models_and_null_fields() {
+    let database = config_from(
+        "model_list:\n  - model_name: db\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      db_model: true\n      ptu_count: 10\n",
+    );
+    let (lookup, reads) = counting_lookup("true");
+    let parts = RouterParts::from_config(&database, false, &lookup);
+    assert!(!parts.construction.ptu_cost_attribution);
+    assert!(recorded_reads(&reads).is_empty());
+    let nulls = config_from(
+        "model_list:\n  - model_name: nulls\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: null\n      ptu_effective_to: null\n",
+    );
+    let (null_lookup, null_reads) = counting_lookup("true");
+    let null_parts = RouterParts::from_config(&nulls, false, &null_lookup);
+    assert!(!null_parts.construction.ptu_cost_attribution);
+    assert!(recorded_reads(&null_reads).is_empty());
 }

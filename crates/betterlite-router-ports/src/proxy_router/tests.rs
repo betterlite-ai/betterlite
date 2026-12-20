@@ -50,7 +50,7 @@ use tracing_subscriber::fmt::{MakeWriter, fmt};
 use uuid::Uuid;
 
 use super::error::ProxyRouterError;
-use super::parts::{PtuFlagRead, RouterParts, model_entry};
+use super::parts::{RouterParts, model_entry};
 use super::router::ProxyRouter;
 
 const OPENAI_KEY: &str = "OPENAI_KEY";
@@ -130,6 +130,16 @@ model_list:
       rpm: 600
       tpm: 9000
       weight: 2
+";
+
+// A deployment that declares PTU fields, so router construction asks the shared lookup for the attribution flag.
+const PTU_CONFIG: &str = "
+model_list:
+  - model_name: ptu-deployment
+    litellm_params:
+      model: openai/gpt-4o
+    model_info:
+      ptu_count: 10
 ";
 
 // The fixture config as the production loader reads it, with the one environment entry its api_key names.
@@ -379,8 +389,8 @@ fn from_config_reads_the_ptu_flag_through_the_lookup() {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
-    .load("{}")
-    .expect("the empty config loads");
+    .load(PTU_CONFIG)
+    .expect("the PTU config loads");
     let parts = RouterParts::from_config(&config, false, &lookup_answering_flag("true"));
     assert!(parts.construction.ptu_cost_attribution);
     let environment_only =
@@ -389,34 +399,11 @@ fn from_config_reads_the_ptu_flag_through_the_lookup() {
 }
 
 #[test]
-fn from_config_can_skip_the_ptu_flag_read() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load("{}")
-    .expect("the empty config loads");
-    let skipped = RouterParts::from_config_with_ptu_flag(
-        &config,
-        false,
-        &lookup_answering_flag("true"),
-        PtuFlagRead::Skip,
-    );
-    assert!(!skipped.construction.ptu_cost_attribution);
-    let resolved = RouterParts::from_config_with_ptu_flag(
-        &config,
-        false,
-        &lookup_answering_flag("true"),
-        PtuFlagRead::Resolve,
-    );
-    assert!(resolved.construction.ptu_cost_attribution);
-}
-
-#[test]
 fn from_config_reads_the_environment_flag_and_prefers_the_manager() {
     let lookup = BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "true".to_owned())]);
     let config = ConfigLoader { lookup }
-        .load("{}")
-        .expect("the config loads");
+        .load(PTU_CONFIG)
+        .expect("the PTU config loads");
     let environment_only =
         RouterParts::from_config(&config, false, &SecretLookup::environment_only());
     assert!(environment_only.construction.ptu_cost_attribution);
