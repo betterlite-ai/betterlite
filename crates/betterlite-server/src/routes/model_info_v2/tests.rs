@@ -683,7 +683,7 @@ fn model_info_and_tool_policy_read_the_installed_manager() {
     config.sections.database_urls.config_url = Some(SecretString::from("os.environ/WRITER"));
     let state = state_for(&config);
     let recorder = Arc::new(RouteManager::default());
-    let manager: Arc<dyn CustomSecretManager> = Arc::clone(&recorder);
+    let manager = Arc::clone(&recorder);
     *state.shared.secrets.manager.write().unwrap() = Some(Arc::new(ManagerState {
         client: SecretManagerClient::Custom(manager),
         settings: Some(SecretManagerSettings::default()),
