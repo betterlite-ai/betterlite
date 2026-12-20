@@ -187,10 +187,8 @@ fn assert_bridge_endpoint(operation: &Operation, asynchronous: bool) {
             "http://127.0.0.1:9/configured"
         )))
     );
-    assert_eq!(
-        calls[0].request.passthrough.get("api_key"),
-        Some(&JsonValue::Text(String::from("configured-key")))
-    );
+    assert_eq!(calls[0].request.api_key.as_deref(), Some("configured-key"));
+    assert!(!calls[0].request.passthrough.contains_key("api_key"));
 }
 
 #[test]
