@@ -32,7 +32,11 @@ steps:
         - &rowCreated {pointer: /results/0/updated_user/created_at, why: *clock}
         - &rowUpdated {pointer: /results/0/updated_user/updated_at, why: *clock}
         - {pointer: /updated_team/updated_team_memberships/0/budget_id, why: &id Each database creates a budget id}
+        - {pointer: /updated_team/updated_team_memberships/0/litellm_budget_table/budget_id, why: *id}
+        - {pointer: /updated_team/updated_team_memberships/0/litellm_budget_table/created_at, why: *clock}
         - {pointer: /results/0/updated_team_membership/budget_id, why: *id}
+        - {pointer: /results/0/updated_team_membership/litellm_budget_table/budget_id, why: *id}
+        - {pointer: /results/0/updated_team_membership/litellm_budget_table/created_at, why: *clock}
       expected_difference: &additions
         - {pointer: /total_requested, reference: 1, rust: 1, why: One selected user and one user in the database,
             link: &totals "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L4282"}

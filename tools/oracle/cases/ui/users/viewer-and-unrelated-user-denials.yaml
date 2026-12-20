@@ -28,10 +28,19 @@ steps:
     compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
   - request: {method: GET, path: &detail "/v2/user/info?user_id={{capture:listed:query}}", headers: *viewer, body: null}
     captures: [{name: visible, source: {body: {pointer: /user_email}}}]
-    compare: *json
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [],
+      expected_difference: [
+        &annCreated {pointer: /created_at, reference: "2025-01-02T00:00:00Z", rust: "2025-01-02T00:00:00",
+          why: &zone Prisma adds a UTC suffix to the timezone-free database timestamp,
+          link: &created "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1155"},
+        &unchanged {pointer: /updated_at, reference: "2025-01-04T00:00:00Z", rust: "2025-01-04T00:00:00",
+          why: *zone, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1156"}]}
   - request: {method: GET, path: /v2/user/info, headers: &other {authorization: Bearer sk-unrelated, content-type: application/json}, body: null}
     captures: [{name: self, source: {body: {pointer: /user_id}}}]
-    compare: *json
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [],
+      expected_difference: [
+        {pointer: /created_at, reference: "2025-01-03T00:00:00Z", rust: "2025-01-03T00:00:00", why: *zone, link: *created},
+        *unchanged]}
   - request: {method: GET, path: *list, headers: *other, body: null}
     compare: *json
   - request: {method: GET, path: *detail, headers: *other, body: null}
@@ -69,6 +78,7 @@ steps:
   - request: {method: GET, path: *detail, headers: &admin {authorization: Bearer sk-operator, content-type: application/json}, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [],
       expected_difference: [
+        *annCreated, *unchanged,
         {pointer: /user_alias, reference: Annie, rust: Annie, why: The target still exists and retains its alias,
           link: &read "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1148"},
         {pointer: /max_budget, reference: null, rust: null, why: The bulk update did not persist, link: *read},
