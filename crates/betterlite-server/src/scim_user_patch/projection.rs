@@ -161,20 +161,40 @@ impl Working {
     }
 }
 
+enum PathlessField {
+    Attribute { path: String, value: JsonData },
+    Name(String),
+}
+
 fn pathless(working: &mut Working, op: PatchOp, raw: &str) -> Result<(), PatchError> {
-    let fields: IndexMap<String, Box<RawValue>> = serde_json::from_str(raw)?;
-    for (key, entry) in fields {
-        let lower = key.to_lowercase();
-        if matches!(
-            lower.as_str(),
-            "active" | "displayname" | "externalid" | "roles" | "entitlements"
-        ) {
-            working.field(&lower, op, serde_json::from_str(entry.get())?)?;
-        } else if lower == "name" && entry.get().trim_start().starts_with('{') {
-            working.nested_names(op, entry.get())?;
+    for field in pathless_fields(raw)? {
+        match field {
+            PathlessField::Attribute { path, value } => working.field(&path, op, value)?,
+            PathlessField::Name(raw) => working.nested_names(op, &raw)?,
         }
     }
     Ok(())
+}
+
+fn pathless_fields(raw: &str) -> Result<Vec<PathlessField>, serde_json::Error> {
+    let fields: IndexMap<String, Box<RawValue>> = serde_json::from_str(raw)?;
+    let mut selected = Vec::new();
+    for (key, entry) in fields {
+        let lower = key.to_lowercase();
+        match lower.as_str() {
+            "active" | "displayname" | "externalid" | "roles" | "entitlements" => {
+                selected.push(PathlessField::Attribute {
+                    path: lower,
+                    value: serde_json::from_str(entry.get())?,
+                });
+            }
+            "name" if entry.get().trim_start().starts_with('{') => {
+                selected.push(PathlessField::Name(entry.get().to_owned()));
+            }
+            _ => {}
+        }
+    }
+    Ok(selected)
 }
 
 fn update_name(
