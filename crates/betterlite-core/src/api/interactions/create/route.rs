@@ -1,23 +1,14 @@
 use super::params::DEFAULT_PROVIDER;
-use super::request::InteractionCreateRequest;
+use super::request::{InteractionCreateRequest, InteractionEndpoint};
 use betterlite_http::interactions::base::ClientError;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{
     ResolutionContext, ResolutionError, ResolutionRequest, resolve,
 };
 use indexmap::IndexMap;
-use secrecy::SecretString;
 pub(crate) struct Routed {
     pub(crate) model: Option<String>,
     pub(crate) provider: String,
-}
-pub(crate) enum RouteError {
-    Resolution(ResolutionError),
-    Client(ClientError),
-}
-struct Credentials {
-    api_base: Option<String>,
-    api_key: Option<SecretString>,
 }
 pub(crate) fn requested_provider(
     named: Option<&str>,
@@ -28,13 +19,35 @@ pub(crate) fn requested_provider(
     }
     optional_text(kwargs, "custom_llm_provider")
 }
+pub(crate) fn pre_resolve_provider(
+    request: &InteractionCreateRequest<'_>,
+    requested: Option<&str>,
+    endpoint: &InteractionEndpoint,
+    resolution: &ResolutionContext<'_>,
+) -> Result<Option<String>, ResolutionError> {
+    if requested.is_some() {
+        return Ok(requested.map(str::to_owned));
+    }
+    let Some(model) = request.model else {
+        return Ok(Some(DEFAULT_PROVIDER.to_owned()));
+    };
+    let resolved = resolve(
+        &ResolutionRequest {
+            model,
+            custom_llm_provider: None,
+            api_base: endpoint.api_base.as_deref(),
+            api_key: endpoint.api_key.as_ref(),
+        },
+        resolution,
+    )?;
+    Ok(Some(resolved.provider.slug().to_owned()))
+}
 pub(crate) fn route(
     request: &InteractionCreateRequest<'_>,
-    stripped_kwargs: &IndexMap<String, Json>,
     requested: Option<&str>,
+    endpoint: &InteractionEndpoint,
     resolution: &ResolutionContext<'_>,
-) -> Result<Routed, RouteError> {
-    let credentials = routing_credentials(stripped_kwargs).map_err(RouteError::Client)?;
+) -> Result<Routed, ResolutionError> {
     let named = requested
         .filter(|provider| !provider.is_empty())
         .map(str::to_owned);
@@ -52,21 +65,15 @@ pub(crate) fn route(
         &ResolutionRequest {
             model: &name,
             custom_llm_provider: named.as_deref(),
-            api_base: credentials.api_base.as_deref(),
-            api_key: credentials.api_key.as_ref(),
+            api_base: endpoint.api_base.as_deref(),
+            api_key: endpoint.api_key.as_ref(),
         },
         resolution,
-    )
-    .map_err(RouteError::Resolution)?;
+    )?;
     Ok(Routed {
         model: Some(resolved.model),
         provider: resolved.provider.slug().to_owned(),
     })
-}
-fn routing_credentials(kwargs: &IndexMap<String, Json>) -> Result<Credentials, ClientError> {
-    let api_base = optional_text(kwargs, "api_base")?;
-    let api_key = optional_text(kwargs, "api_key")?.map(SecretString::from);
-    Ok(Credentials { api_base, api_key })
 }
 fn optional_text(
     kwargs: &IndexMap<String, Json>,

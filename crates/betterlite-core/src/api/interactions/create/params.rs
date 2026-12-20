@@ -1,36 +1,79 @@
 use super::request::InteractionCreateRequest;
 use betterlite_http::interactions::base::Params;
-use betterlite_interactions::types::interaction::InteractionInput;
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_models::decisions::Json;
-use indexmap::IndexMap;
-use secrecy::SecretString;
+use serde::Serialize;
 use serde_json::Number;
 use std::collections::BTreeMap;
 use std::time::Duration;
 pub(crate) const ASYNC_FLAG: &str = "acreate_interaction";
 pub(crate) const DEFAULT_PROVIDER: &str = "gemini";
-pub(crate) fn json_to_value(value: &Json) -> JsonValue {
-    match value {
-        Json::Null => JsonValue::Null,
-        Json::Bool(flag) => JsonValue::Bool(*flag),
-        Json::Number(number) => JsonValue::Number(number.clone()),
-        Json::Text(text) => JsonValue::Text(text.clone()),
-        Json::List(items) => JsonValue::Array(items.iter().map(json_to_value).collect()),
-        Json::Object(fields) => JsonValue::Object(
-            fields
-                .iter()
-                .map(|(name, field)| (name.clone(), json_to_value(field)))
-                .collect(),
-        ),
-    }
+#[derive(Default)]
+pub(crate) struct EncodedRequest {
+    pub(crate) input: Option<JsonValue>,
+    pub(crate) tools: Option<JsonValue>,
+    pub(crate) generation_config: Option<JsonValue>,
+    pub(crate) environment: Option<JsonValue>,
+    pub(crate) response_modalities: Option<JsonValue>,
+    pub(crate) response_format: Option<JsonValue>,
 }
-pub(crate) fn kwargs_pairs(
-    source: &IndexMap<String, Json>,
-) -> impl Iterator<Item = (String, JsonValue)> {
-    source
-        .iter()
-        .map(|(name, value)| (name.clone(), json_to_value(value)))
+pub(crate) fn encode_request(
+    request: &InteractionCreateRequest<'_>,
+) -> Result<EncodedRequest, serde_json::Error> {
+    Ok(EncodedRequest {
+        input: encoded_typed(request.input)?,
+        tools: encoded_typed(request.tools)?,
+        generation_config: encoded_typed(request.generation_config)?,
+        environment: match request.environment {
+            Some(environment) => Some(encode_json(environment)?),
+            None => None,
+        },
+        response_modalities: request.response_modalities.map(|items| {
+            JsonValue::Array(
+                items
+                    .iter()
+                    .map(|item| JsonValue::Text(item.clone()))
+                    .collect(),
+            )
+        }),
+        response_format: match request.response_format {
+            Some(format) => Some(encode_json(format)?),
+            None => None,
+        },
+    })
+}
+fn encoded_typed<T>(value: Option<&T>) -> Result<Option<JsonValue>, serde_json::Error>
+where
+    T: Serialize + ?Sized,
+{
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let mut encoded = encode_json(value)?;
+    prune_nulls(&mut encoded);
+    Ok(Some(encoded))
+}
+fn encode_json<T>(value: &T) -> Result<JsonValue, serde_json::Error>
+where
+    T: Serialize + ?Sized,
+{
+    let encoded = serde_json::to_string(value)?;
+    serde_json::from_str::<JsonValue>(&encoded)
+}
+fn prune_nulls(value: &mut JsonValue) {
+    match value {
+        JsonValue::Array(items) => {
+            for item in items {
+                prune_nulls(item);
+            }
+        }
+        JsonValue::Object(fields) => {
+            fields.retain(|_, item| !matches!(item, JsonValue::Null));
+            for item in fields.values_mut() {
+                prune_nulls(item);
+            }
+        }
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Text(_) => {}
+    }
 }
 pub(crate) fn params_value(params: &Params) -> JsonValue {
     JsonValue::Object(
@@ -40,7 +83,7 @@ pub(crate) fn params_value(params: &Params) -> JsonValue {
             .collect(),
     )
 }
-pub(crate) fn extra_headers_value(headers: &BTreeMap<String, String>) -> JsonValue {
+fn extra_headers_value(headers: &BTreeMap<String, String>) -> JsonValue {
     JsonValue::Object(
         headers
             .iter()
@@ -48,19 +91,10 @@ pub(crate) fn extra_headers_value(headers: &BTreeMap<String, String>) -> JsonVal
             .collect(),
     )
 }
-pub(crate) fn timeout_value(timeout: Option<Duration>) -> JsonValue {
+fn timeout_value(timeout: Option<Duration>) -> JsonValue {
     timeout
         .and_then(|duration| Number::from_f64(duration.as_secs_f64()))
         .map_or(JsonValue::Null, JsonValue::Number)
-}
-pub(crate) fn input_json(
-    input: Option<&InteractionInput>,
-) -> Result<Option<JsonValue>, serde_json::Error> {
-    let converted: Option<Result<JsonValue, serde_json::Error>> = input.map(|value| {
-        let encoded = serde_json::to_string(value)?;
-        serde_json::from_str::<JsonValue>(&encoded)
-    });
-    converted.transpose()
 }
 fn optional_text(value: Option<&str>) -> JsonValue {
     match value {
@@ -68,42 +102,54 @@ fn optional_text(value: Option<&str>) -> JsonValue {
         None => JsonValue::Null,
     }
 }
-fn request_params(request: &InteractionCreateRequest<'_>, input: Option<&JsonValue>) -> Params {
-    let model = optional_text(request.model);
-    let agent = optional_text(request.agent);
-    let input_value = input.cloned().unwrap_or(JsonValue::Null);
-    let tools = request.tools.cloned().unwrap_or(JsonValue::Null);
-    let system_instruction = optional_text(request.system_instruction);
-    let generation_config = request
-        .generation_config
-        .cloned()
-        .unwrap_or(JsonValue::Null);
-    let stream = request.stream.map_or(JsonValue::Null, JsonValue::Bool);
-    let store = request.store.map_or(JsonValue::Null, JsonValue::Bool);
-    let background = request.background.map_or(JsonValue::Null, JsonValue::Bool);
-    let environment = request.environment.cloned().unwrap_or(JsonValue::Null);
-    let response_modalities = request
+fn request_params(request: &InteractionCreateRequest<'_>, encoded: &EncodedRequest) -> Params {
+    let mut params = Params::new();
+    params.insert(String::from("model"), optional_text(request.model));
+    params.insert(String::from("agent"), optional_text(request.agent));
+    params.extend(encoded_params(encoded));
+    params.insert(
+        String::from("system_instruction"),
+        optional_text(request.system_instruction),
+    );
+    params.insert(
+        String::from("stream"),
+        request.stream.map_or(JsonValue::Null, JsonValue::Bool),
+    );
+    params.insert(
+        String::from("store"),
+        request.store.map_or(JsonValue::Null, JsonValue::Bool),
+    );
+    params.insert(
+        String::from("background"),
+        request.background.map_or(JsonValue::Null, JsonValue::Bool),
+    );
+    params.insert(
+        String::from("response_mime_type"),
+        optional_text(request.response_mime_type),
+    );
+    params.insert(
+        String::from("previous_interaction_id"),
+        optional_text(request.previous_interaction_id),
+    );
+    params
+}
+fn encoded_params(encoded: &EncodedRequest) -> Params {
+    let input = encoded.input.clone().unwrap_or(JsonValue::Null);
+    let tools = encoded.tools.clone().unwrap_or(JsonValue::Null);
+    let generation_config = encoded.generation_config.clone().unwrap_or(JsonValue::Null);
+    let environment = encoded.environment.clone().unwrap_or(JsonValue::Null);
+    let response_modalities = encoded
         .response_modalities
-        .cloned()
+        .clone()
         .unwrap_or(JsonValue::Null);
-    let response_format = request.response_format.cloned().unwrap_or(JsonValue::Null);
-    let response_mime_type = optional_text(request.response_mime_type);
-    let previous = optional_text(request.previous_interaction_id);
+    let response_format = encoded.response_format.clone().unwrap_or(JsonValue::Null);
     Params::from([
-        (String::from("model"), model),
-        (String::from("agent"), agent),
-        (String::from("input"), input_value),
+        (String::from("input"), input),
         (String::from("tools"), tools),
-        (String::from("system_instruction"), system_instruction),
         (String::from("generation_config"), generation_config),
-        (String::from("stream"), stream),
-        (String::from("store"), store),
-        (String::from("background"), background),
         (String::from("environment"), environment),
         (String::from("response_modalities"), response_modalities),
         (String::from("response_format"), response_format),
-        (String::from("response_mime_type"), response_mime_type),
-        (String::from("previous_interaction_id"), previous),
     ])
 }
 fn transport_params(request: &InteractionCreateRequest<'_>) -> Params {
@@ -125,44 +171,47 @@ fn transport_params(request: &InteractionCreateRequest<'_>) -> Params {
 }
 pub(crate) fn completion_kwargs(
     request: &InteractionCreateRequest<'_>,
-    stripped_kwargs: &IndexMap<String, Json>,
-    input: Option<&JsonValue>,
+    encoded: &EncodedRequest,
+    converted: &Params,
 ) -> Params {
-    let mut params = request_params(request, input);
+    let mut params = request_params(request, encoded);
     params.extend(transport_params(request));
     params.insert(
         "kwargs".to_owned(),
-        JsonValue::Object(kwargs_pairs(stripped_kwargs).collect()),
+        JsonValue::Object(
+            converted
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+        ),
     );
     params
 }
-pub(crate) fn overlay_kwargs(params: &mut Params, stripped_kwargs: &IndexMap<String, Json>) {
-    for (name, value) in stripped_kwargs {
-        params.insert(name.clone(), json_to_value(value));
+pub(crate) fn overlay_kwargs(params: &mut Params, converted: &Params) {
+    for (name, value) in converted {
+        params.insert(name.clone(), value.clone());
     }
 }
-pub(crate) fn litellm_metadata(kwargs: &IndexMap<String, Json>) -> Params {
-    match kwargs.get("litellm_metadata") {
-        Some(Json::Object(fields)) => kwargs_pairs(fields).collect(),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            Params::new()
-        }
-    }
+pub(crate) fn filter_extras(converted: &Params) -> Params {
+    converted
+        .iter()
+        .filter(|(name, _)| !matches!(name.as_str(), "api_base" | "api_key"))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
 }
-pub(crate) fn poll_credentials(
-    kwargs: &IndexMap<String, Json>,
-) -> (Option<SecretString>, Option<String>) {
-    let api_key = kwarg_text(kwargs, "api_key").map(SecretString::from);
-    let api_base = kwarg_text(kwargs, "api_base");
-    (api_key, api_base)
-}
-fn kwarg_text(kwargs: &IndexMap<String, Json>, name: &str) -> Option<String> {
-    match kwargs.get(name) {
-        Some(Json::Text(text)) => Some(text.clone()),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            None
-        }
+pub(crate) fn litellm_metadata(extras: &Params) -> Params {
+    match extras.get("litellm_metadata") {
+        Some(JsonValue::Object(fields)) => fields
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect(),
+        Some(
+            JsonValue::Null
+            | JsonValue::Bool(_)
+            | JsonValue::Number(_)
+            | JsonValue::Text(_)
+            | JsonValue::Array(_),
+        )
+        | None => Params::new(),
     }
 }
