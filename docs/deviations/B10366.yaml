@@ -1,6 +1,6 @@
 task: B10366
 deviations:
-  - what: Router construction reads LITELLM_ENABLE_PTU_COST_ATTRIBUTION once per router build, through the startup secret lookup, even when no config deployment declares PTU fields. LiteLLM asks for the flag only when a config deployment declares one.
-    why: betterlite carries the flag into the router as one construction value, the way the database router already does. The value only changes the PTU checks, the zeroed pricing and the warning, and all three apply only to deployments with PTU fields, so the extra read changes no routing or pricing. It adds one secret manager read per build.
+  - what: Router construction reads LITELLM_ENABLE_PTU_COST_ATTRIBUTION once per router build through the startup secret lookup, even when no config deployment declares PTU fields. LiteLLM asks for the flag only for a deployment that declares PTU fields (the set_model_list warning, the PTU checks in _create_deployment, zeroed_ptu_pricing and the service tier inheritance).
+    why: betterlite carries the flag into the router as one construction value, the way the database router already does. The value only matters for deployments with PTU fields, so the extra read changes no routing or pricing. It costs one secret manager read per router build, and the model info, model management and file content routes build a router per request, so those routes make one manager read per request. The read is synchronous like every other SecretLookup read, so inside the Tokio runtime a manager that needs HTTP (Vault, CyberArk) refuses the blocking send, logs the error and the flag falls back to the environment value.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9545-L9559
 kept_bugs: []
