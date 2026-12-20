@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
 
 use betterlite_logging::logging_interactions::completion::InteractionLoggingState;
 use betterlite_logging::logging_success::dispatch::dispatch_success_handlers;
@@ -50,38 +51,6 @@ impl CallStreamLogging {
         };
         Self { logging, handles }
     }
-
-    fn spawn_async_handler(&self, mode: HandlerMode, request: SuccessRequest) {
-        let state = Arc::clone(&self.handles.state);
-        let callbacks = Arc::clone(&self.handles.callbacks);
-        self.handles.tasks.spawn(async move {
-            let Some(mut held) = take_state(&state) else {
-                return;
-            };
-            let handler = SuccessHandler::from(callbacks.as_ref());
-            match mode {
-                HandlerMode::Dispatch => {
-                    dispatch_success_handlers(
-                        &handler,
-                        &mut held.logging,
-                        &mut held.correlation,
-                        &request,
-                    )
-                    .await;
-                }
-                HandlerMode::AsyncOnly => {
-                    async_success_handler(
-                        &handler,
-                        &mut held.logging,
-                        &mut held.correlation,
-                        &request,
-                    )
-                    .await;
-                }
-            }
-            *state.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
-        });
-    }
 }
 
 impl InteractionsStreamLogging for CallStreamLogging {
@@ -97,7 +66,17 @@ impl InteractionsStreamLogging for CallStreamLogging {
         let Some(request) = success_request(&call) else {
             return;
         };
-        self.spawn_async_handler(HandlerMode::Dispatch, request);
+        let state = Arc::clone(&self.handles.state);
+        let callbacks = Arc::clone(&self.handles.callbacks);
+        self.handles.tasks.spawn(async move {
+            let Some(mut held) = take_state(&state) else {
+                return;
+            };
+            let handler = SuccessHandler::from(callbacks.as_ref());
+            dispatch_success_handlers(&handler, &mut held.logging, &mut held.correlation, &request)
+                .await;
+            put_state(&state, held);
+        });
     }
 
     fn run_async_success_handler(&self, call: InteractionsSuccessCall) {
@@ -105,28 +84,22 @@ impl InteractionsStreamLogging for CallStreamLogging {
             return;
         };
         if Handle::try_current().is_ok() {
-            self.spawn_async_handler(HandlerMode::AsyncOnly, request);
+            let state = Arc::clone(&self.handles.state);
+            let callbacks = Arc::clone(&self.handles.callbacks);
+            thread::scope(move |scope| {
+                let helper =
+                    scope.spawn(move || run_async_handler(&state, callbacks.as_ref(), &request));
+                if helper.join().is_err() {
+                    tracing::warn!("the interaction async success handler thread panicked");
+                }
+            });
             return;
         }
-        let Ok(runtime) = Builder::new_current_thread().enable_all().build() else {
-            tracing::warn!("the interaction logging runtime could not be built");
-            return;
-        };
-        let Some(mut held) = take_state(&self.handles.state) else {
-            return;
-        };
-        let handler = SuccessHandler::from(self.handles.callbacks.as_ref());
-        runtime.block_on(async_success_handler(
-            &handler,
-            &mut held.logging,
-            &mut held.correlation,
+        run_async_handler(
+            &self.handles.state,
+            self.handles.callbacks.as_ref(),
             &request,
-        ));
-        *self
-            .handles
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(held);
+        );
     }
 
     fn submit_success_handler(&self, call: InteractionsSuccessCall) {
@@ -138,27 +111,42 @@ impl InteractionsStreamLogging for CallStreamLogging {
         };
         let handler = SuccessHandler::from(self.handles.callbacks.as_ref());
         success_handler(&handler, &mut held.logging, &mut held.correlation, &request);
-        *self
-            .handles
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(held);
+        put_state(&self.handles.state, held);
     }
 }
 
-enum HandlerMode {
-    Dispatch,
-    AsyncOnly,
+fn run_async_handler(
+    state: &Mutex<Option<InteractionLoggingState>>,
+    callbacks: &OwnedSuccessHandler,
+    request: &SuccessRequest,
+) {
+    let Ok(runtime) = Builder::new_current_thread().enable_all().build() else {
+        tracing::warn!("the interaction logging runtime could not be built");
+        return;
+    };
+    let Some(mut held) = take_state(state) else {
+        return;
+    };
+    let handler = SuccessHandler::from(callbacks);
+    runtime.block_on(async_success_handler(
+        &handler,
+        &mut held.logging,
+        &mut held.correlation,
+        request,
+    ));
+    put_state(state, held);
 }
 
-fn take_state(
-    state: &Arc<Mutex<Option<InteractionLoggingState>>>,
-) -> Option<InteractionLoggingState> {
+fn take_state(state: &Mutex<Option<InteractionLoggingState>>) -> Option<InteractionLoggingState> {
     let taken = state.lock().unwrap_or_else(PoisonError::into_inner).take();
     if taken.is_none() {
         tracing::warn!("the interaction stream logging state is held by another call");
     }
     taken
+}
+
+fn put_state(state: &Mutex<Option<InteractionLoggingState>>, held: InteractionLoggingState) {
+    *state.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
 }
 
 fn copied_params(params: &Json) -> Params {

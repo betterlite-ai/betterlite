@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -138,11 +140,12 @@ struct RecordedEvent {
     event: Arc<LoggerEvent>,
 }
 
-#[derive(Default)]
 struct Recording {
     outputs: Mutex<Vec<BuilderCall>>,
     results: Mutex<Vec<SuccessResult>>,
     events: Mutex<Vec<RecordedEvent>>,
+    async_signal: SyncSender<()>,
+    async_wait: Mutex<Receiver<()>>,
 }
 
 impl Recording {
@@ -249,6 +252,12 @@ impl CallbackLogger for RecordingLogger {
     }
 
     fn log_stream_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
+        let wait = self
+            .0
+            .async_wait
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let _waited = wait.recv_timeout(Duration::from_secs(1));
         self.record("log_stream_event", Arc::new(event.clone()));
         Ok(())
     }
@@ -259,7 +268,9 @@ impl CallbackLogger for RecordingLogger {
     }
 
     async fn async_log_stream_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        thread::yield_now();
         self.record("async_log_stream_event", event);
+        let _signaled = self.0.async_signal.try_send(());
         Ok(())
     }
 }
@@ -304,7 +315,14 @@ fn owned_handler(
 }
 
 fn call_harness(state: LoggingState) -> Harness {
-    let recording = Arc::new(Recording::default());
+    let (async_signal, async_wait) = sync_channel(1);
+    let recording = Arc::new(Recording {
+        outputs: Mutex::new(Vec::new()),
+        results: Mutex::new(Vec::new()),
+        events: Mutex::new(Vec::new()),
+        async_signal,
+        async_wait: Mutex::new(async_wait),
+    });
     let state = Arc::new(Mutex::new(Some(InteractionLoggingState {
         logging: state,
         correlation: CorrelationContext::default(),
@@ -556,8 +574,8 @@ fn sync_completion_runs_both_handlers() {
     assert_eq!(outputs[1].end_time, ticked(3));
 }
 
-#[tokio::test]
-async fn sync_completion_in_runtime_spawns_async_handler() {
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_completion_in_runtime_runs_both_handlers() {
     let harness = call_harness(logging_state(IndexMap::new(), Some(true)));
     let state = Arc::clone(&harness.handles.state);
     let tasks = harness.handles.tasks.clone();
@@ -566,16 +584,20 @@ async fn sync_completion_in_runtime_spawns_async_handler() {
         headers: IndexMap::new(),
         body: format!("{COMPLETED}\n\n").into_bytes(),
     };
-    let mut iterator =
-        SyncInteractionsStreamIterator::new(response, setup(logging, &ParamsApiBase))
-            .expect("the iterator builds");
-    let events = drain_sync(&mut iterator);
+    let runner = TaskTracker::new();
+    let joined = runner.spawn_blocking(move || {
+        let mut iterator =
+            SyncInteractionsStreamIterator::new(response, setup(logging, &ParamsApiBase))
+                .expect("the iterator builds");
+        assert_eq!(drain_sync(&mut iterator).len(), 1);
+        assert!(iterator.base.finished);
+    });
+    joined.await.expect("the sync driver finishes");
     tasks.close();
     tasks.wait().await;
-    assert_eq!(events.len(), 1);
     assert_eq!(
         handlers(&harness.recording),
-        vec!["log_stream_event", "async_log_stream_event"]
+        vec!["async_log_stream_event", "log_stream_event"]
     );
     let held = state.lock().unwrap_or_else(PoisonError::into_inner);
     assert!(held.is_some());

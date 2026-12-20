@@ -9,14 +9,14 @@ deviations:
       guard cannot be held across the await; the caller drains the tracker on shutdown.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/streaming_iterator.py#L169-L183
   - what: >-
-      When the sync iterator runs inside a tokio runtime, its async success handler is spawned on the tracker
-      and the sync handler runs immediately on the iterator thread instead of waiting for the async handler;
-      from a plain thread the async handler runs to completion on a fresh current-thread runtime before the
-      sync handler.
+      When the sync iterator runs inside a tokio runtime, its async success handler runs to completion on a thread from
+      std::thread::scope with a fresh current-thread runtime, and the caller joins it before the sync handler runs;
+      from a plain thread the async handler runs to completion on a fresh current-thread runtime before the sync
+      handler.
     why: >-
-      LiteLLM's run_async_function blocks a new event-loop thread until the handler completes when a loop is
-      already running; a tokio worker cannot block on a nested runtime, and the sync iterator's shipped path is
-      a blocking transport outside a runtime.
+      LiteLLM's run_async_function runs a fresh event loop in a helper thread and waits for it when a loop is already
+      running; a scoped helper thread replaces the single-worker ThreadPoolExecutor and is joined before the sync
+      handler so both handlers run over the call's held state on every terminal chunk.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/asyncify.py#L104-L115
   - what: >-
       The sync handler runs in place on the iterator's thread instead of being submitted to LiteLLM's logging
