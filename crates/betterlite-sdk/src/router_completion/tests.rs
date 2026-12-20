@@ -21,8 +21,8 @@ use super::ports::ApiBaseLookup;
 pub(crate) struct TestLookup;
 
 impl ApiBaseLookup for TestLookup {
-    fn api_base(&self, _model: &str, params: &JsonObject) -> Option<String> {
-        match params.get("api_base") {
+    fn api_base(&self, _model: &str, litellm_params: &JsonObject) -> Option<String> {
+        match litellm_params.get("api_base") {
             Some(Json::Text(base)) => Some(base.clone()),
             _ => None,
         }

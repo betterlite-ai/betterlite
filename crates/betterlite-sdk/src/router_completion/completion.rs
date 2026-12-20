@@ -92,7 +92,9 @@ async fn run_sync_attempt(
             {
                 return Err(content_policy_error(&context.group));
             }
-            Ok(SyncAnswer::Response(with_identity(response, hidden)))
+            Ok(SyncAnswer::Response(Box::new(with_identity(
+                response, hidden,
+            ))))
         }
         CallOutcome::ChatStream(stream) => {
             let provider = provider_name(&context.deployment.litellm_params, &model_name);
@@ -104,7 +106,9 @@ async fn run_sync_attempt(
             );
             Ok(SyncAnswer::Stream(Box::new(fallback)))
         }
-        CallOutcome::ResponsesStream(body) => Ok(SyncAnswer::Response(with_identity(body, hidden))),
+        CallOutcome::ResponsesStream(body) => {
+            Ok(SyncAnswer::Response(Box::new(with_identity(body, hidden))))
+        }
     }
 }
 

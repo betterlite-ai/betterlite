@@ -126,7 +126,9 @@ pub(super) fn finish_outcome(
                 return Err(content_policy_error(&context.group));
             }
             router.record_count(&model_name, CountKind::Success);
-            Ok(AsyncAnswer::Response(with_identity(response, hidden)))
+            Ok(AsyncAnswer::Response(Box::new(with_identity(
+                response, hidden,
+            ))))
         }
         CallOutcome::ChatStream(stream) => {
             router.record_count(&model_name, CountKind::Success);
@@ -146,7 +148,7 @@ pub(super) fn finish_outcome(
         CallOutcome::ResponsesStream(body) => {
             release_slot(slot);
             router.record_count(&model_name, CountKind::Success);
-            Ok(AsyncAnswer::Response(with_identity(body, hidden)))
+            Ok(AsyncAnswer::Response(Box::new(with_identity(body, hidden))))
         }
     }
 }

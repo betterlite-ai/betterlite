@@ -216,13 +216,13 @@ pub(crate) fn initial_hidden_params(
     hidden
 }
 
-pub(super) fn with_identity(mut body: Json, mut hidden: JsonObject) -> Box<Json> {
+pub(super) fn with_identity(mut body: Json, mut hidden: JsonObject) -> Json {
     // The stream seed's empty headers must never replace a provider's response headers.
     hidden.shift_remove("additional_headers");
     for (name, value) in hidden {
         set_hidden_param(&mut body, &name, value);
     }
-    Box::new(body)
+    body
 }
 
 // kwargs.setdefault(name, {}).update(metadata_defaults): the defaults win over the request's own metadata keys.

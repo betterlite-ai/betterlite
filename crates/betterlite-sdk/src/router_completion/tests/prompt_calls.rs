@@ -29,13 +29,11 @@ impl FallbackRuns for BackupWalk {
         attempt: Arc<dyn AsyncAttempt>,
     ) -> Result<AsyncAnswer, RouterError> {
         let mut backup = run.request.clone();
-        match attempt.call(run.request).await {
-            Ok(answer) => Ok(answer),
-            Err(_) => {
-                backup.insert(String::from("model"), text("backup"));
-                attempt.call(backup).await
-            }
+        if let Ok(answer) = attempt.call(run.request).await {
+            return Ok(answer);
         }
+        backup.insert(String::from("model"), text("backup"));
+        attempt.call(backup).await
     }
 
     async fn run_sync(

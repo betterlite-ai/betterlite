@@ -13,8 +13,8 @@ use crate::router_completion::types::{AsyncAnswer, SyncAnswer};
 struct Lookup(Mutex<Vec<(String, JsonObject)>>);
 
 impl ApiBaseLookup for Lookup {
-    fn api_base(&self, model: &str, params: &JsonObject) -> Option<String> {
-        lock(&self.0).push((model.to_owned(), params.clone()));
+    fn api_base(&self, model: &str, litellm_params: &JsonObject) -> Option<String> {
+        lock(&self.0).push((model.to_owned(), litellm_params.clone()));
         Some(String::from("https://resolved.test"))
     }
 }
