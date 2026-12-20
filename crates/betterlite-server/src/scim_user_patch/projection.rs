@@ -113,8 +113,12 @@ impl Working {
     }
 
     fn nested_names(&mut self, op: PatchOp, raw: &str) -> Result<(), PatchError> {
-        for (path, value) in name_fields(raw)? {
-            self.field(&path, op, value)?;
+        let names: IndexMap<String, JsonData> = serde_json::from_str(raw)?;
+        for (name, value) in names {
+            let sub = name.to_lowercase();
+            if matches!(sub.as_str(), "givenname" | "familyname") {
+                self.field(&format!("name.{sub}"), op, value)?;
+            }
         }
         Ok(())
     }
@@ -286,16 +290,4 @@ fn update_groups(
         }
     }
     Ok(())
-}
-
-fn name_fields(raw: &str) -> Result<Vec<(String, JsonData)>, serde_json::Error> {
-    let names: IndexMap<String, JsonData> = serde_json::from_str(raw)?;
-    Ok(names
-        .into_iter()
-        .filter_map(|(name, value)| {
-            let sub = name.to_lowercase();
-            matches!(sub.as_str(), "givenname" | "familyname")
-                .then(|| (format!("name.{sub}"), value))
-        })
-        .collect())
 }

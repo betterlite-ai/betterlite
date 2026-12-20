@@ -1,5 +1,4 @@
 import json
-from typing_extensions import Final, NotRequired, TypedDict
 
 from litellm.proxy._types import LiteLLM_UserTable
 from litellm.proxy.management_endpoints.scim.scim_v2 import (
@@ -7,8 +6,8 @@ from litellm.proxy.management_endpoints.scim.scim_v2 import (
 )
 from litellm.types.proxy.management_endpoints.scim_v2 import SCIMPatchOp
 from pydantic import JsonValue, TypeAdapter
+from typing_extensions import Final, NotRequired, TypedDict
 
-USER: Final[TypeAdapter[LiteLLM_UserTable]] = TypeAdapter(LiteLLM_UserTable)
 JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 
 
@@ -24,32 +23,25 @@ class UserInput(TypedDict):
     metadata: dict[str, JsonValue]
 
 
-class Updates(TypedDict):
+class Output(TypedDict):
     user_alias: NotRequired[str | None]
     sso_user_id: NotRequired[str | None]
     metadata: dict[str, JsonValue]
+    teams: list[str]
 
 
-UPDATES: Final[TypeAdapter[Updates]] = TypeAdapter(Updates)
-USER_INPUT: Final[TypeAdapter[UserInput]] = TypeAdapter(UserInput)
-TEAM_IDS: Final[TypeAdapter[set[str]]] = TypeAdapter(set[str])
-TEAM_OUTPUT: Final[TypeAdapter[list[JsonValue]]] = TypeAdapter(list[JsonValue])
+OUTPUT: Final[TypeAdapter[Output]] = TypeAdapter(Output)
 
 
 def run(input_value: Input) -> JsonValue:
-    user_fields: UserInput = USER_INPUT.validate_python(
-        {
-            "user_id": "subject",
-            "teams": input_value["teams"],
-            "metadata": input_value["metadata"],
-        }
+    user_fields = UserInput(
+        user_id="subject",
+        teams=input_value["teams"],
+        metadata=input_value["metadata"],
     )
-    user = USER.validate_json(json.dumps(user_fields))
+    user = LiteLLM_UserTable.model_validate_json(json.dumps(user_fields))
     patch = SCIMPatchOp.model_validate(input_value["patch"])
     updates, teams = _apply_patch_ops(user, patch)
-    typed_updates: Updates = UPDATES.validate_json(json.dumps(updates))
-    team_set: set[str] = TEAM_IDS.validate_python(teams)
-    ordered_teams: list[str] = sorted(team_set)
-    typed_teams = TEAM_OUTPUT.validate_python(ordered_teams)
-    result: dict[str, JsonValue] = {**typed_updates, "teams": typed_teams}
+    updates["teams"] = sorted(teams)
+    result = OUTPUT.validate_json(json.dumps(updates))
     return JSON.validate_python(result)
