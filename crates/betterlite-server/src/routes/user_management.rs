@@ -51,11 +51,11 @@ mod input;
 mod organizations;
 mod tests;
 
-struct Engine {
-    server: Arc<ServerState>,
-    store: Option<Arc<PostgresStore>>,
-    teams: Arc<NativeEnrollment>,
-    audit: Option<Arc<AuditEventSink>>,
+pub(crate) struct Engine {
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) store: Option<Arc<PostgresStore>>,
+    pub(crate) teams: Arc<NativeEnrollment>,
+    pub(crate) audit: Option<Arc<AuditEventSink>>,
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
@@ -180,10 +180,10 @@ impl Engine {
     }
 }
 
-struct Effects<'call> {
-    engine: &'call Arc<Engine>,
-    store: &'call PostgresStore,
-    tasks: &'call TaskTracker,
+pub(crate) struct Effects<'call> {
+    pub(crate) engine: &'call Arc<Engine>,
+    pub(crate) store: &'call PostgresStore,
+    pub(crate) tasks: &'call TaskTracker,
 }
 impl Effects<'_> {
     async fn run(

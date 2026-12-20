@@ -1,0 +1,9 @@
+task: B3426
+deviations:
+  - what: An invalid JSON body or a non-object body on eval creation, listing or retrieval gets HTTP 400 with a parse location.
+    why: LiteLLM lets the decoding or object access error escape as a 500. The caller can correct this input before any provider work starts.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L76-L81
+  - what: Eval requests with an api_base or a Host override in extra_headers get HTTP 400 before admission.
+    why: A caller-controlled destination could receive the proxy's provider credentials. Only the server can set the outbound destination.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/evals/main.py#L176-L190
+kept_bugs: []

@@ -4148,6 +4148,7 @@ dependencies = [
 name = "betterlite-postgres-fixture"
 version = "0.1.0"
 dependencies = [
+ "betterlite-secrets",
  "chrono",
  "clap",
  "hex",
@@ -4704,6 +4705,7 @@ dependencies = [
  "betterlite-context",
  "betterlite-core",
  "betterlite-error",
+ "betterlite-guardrails",
  "betterlite-http",
  "betterlite-logging",
  "betterlite-models",
