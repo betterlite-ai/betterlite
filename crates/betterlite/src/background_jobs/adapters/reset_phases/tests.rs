@@ -270,19 +270,20 @@ async fn reset_phases_report_to_the_pipeline() {
     let report = pipeline.stop().await;
     assert_eq!(report.accepted, 1);
     assert_eq!(report.completed, 1);
-    let events = sink.events.lock().unwrap_or_else(PoisonError::into_inner);
-    assert_eq!(events.len(), 1);
-    let event = &events[0];
-    assert_eq!(event.payload.service, ServiceType::ResetBudgetJob);
-    assert_eq!(event.payload.call_type, "reset_budget_keys");
-    assert!(!event.payload.is_error);
-    assert_eq!(event.payload.error, None);
-    let metadata = event.payload.event_metadata.as_ref().unwrap();
-    assert_eq!(count_field(metadata, "num_keys_found"), Some(1));
-    assert_eq!(count_field(metadata, "num_keys_updated"), Some(1));
-    assert_eq!(count_field(metadata, "num_keys_failed"), Some(0));
+    {
+        let events = sink.events.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(events.len(), 1);
+        let event = &events[0];
+        assert_eq!(event.payload.service, ServiceType::ResetBudgetJob);
+        assert_eq!(event.payload.call_type, "reset_budget_keys");
+        assert!(!event.payload.is_error);
+        assert_eq!(event.payload.error, None);
+        let metadata = event.payload.event_metadata.as_ref().unwrap();
+        assert_eq!(count_field(metadata, "num_keys_found"), Some(1));
+        assert_eq!(count_field(metadata, "num_keys_updated"), Some(1));
+        assert_eq!(count_field(metadata, "num_keys_failed"), Some(0));
+    }
     drop(build);
-    drop(events);
     harness.close().await;
 }
 
