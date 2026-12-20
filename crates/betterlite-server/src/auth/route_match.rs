@@ -31,6 +31,7 @@ use crate::router_settings::ROUTE_PATHS;
 use crate::routes::model_public_settings::{MAKE_PUBLIC_PATH, USEFUL_LINKS_PATH};
 use crate::routes::organization_activity::ORGANIZATION_ACTIVITY_PATH;
 use crate::routes::team_models::{ADD_PATH, DELETE_PATH};
+use crate::scim_placeholder_repair::{SCIM_PLACEHOLDER_MERGE_PATH, SCIM_PLACEHOLDERS_PATH};
 use crate::shadow_eval_results::SHADOW_EVAL_ROUTES;
 use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
@@ -75,6 +76,8 @@ const SCIM_ROUTES: [&str; 11] = [
     "/scim/v2/Groups",
     "/scim/v2/Groups/{group_id}",
 ];
+// LiteLLM registers placeholder repair separately from its shared management route table.
+const SCIM_PLACEHOLDER_ROUTES: [&str; 2] = [SCIM_PLACEHOLDERS_PATH, SCIM_PLACEHOLDER_MERGE_PATH];
 
 // Probes and the kubelet preStop hook reach these without a key, in LiteLLM and in betterlite
 pub const PUBLIC_HEALTH_PATHS: [&str; 4] = [
@@ -126,6 +129,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || TAG_ROUTE_PATHS.contains(&route)
         || check_route_access(route, &TOOL_ROUTE_PATTERNS)
         || check_route_access(route, &SCIM_ROUTES)
+        || check_route_access(route, &SCIM_PLACEHOLDER_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == DEBUG_REPORT_PATH
