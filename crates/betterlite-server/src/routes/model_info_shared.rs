@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::model_info_v1::Deployment as ModelInfoDeployment;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
@@ -38,11 +39,9 @@ pub(crate) fn build_router(
     prepare: fn(&Config, &mut [ModelEntry]),
     shared: &Shared,
 ) -> Option<Arc<ProxyRouter>> {
-    let mut parts = RouterParts::from_shared(config, false, &shared.secrets, &shared.environment)
-        .inspect_err(|error| tracing::error!(%error, "could not resolve model_info"))
-        .ok()?;
+    let construction = RouterConstruction::read(&shared.secrets, &shared.environment);
+    let mut parts = RouterParts::from_config(config, false, construction);
     prepare(config, &mut parts.entries);
-    parts.drop_generated_ptu_ids(config);
     match ProxyRouter::build(parts) {
         Ok(router) => Some(Arc::new(router)),
         Err(error) => {
@@ -93,9 +92,7 @@ fn lay_info(info: &mut JsonObject, deployment: &ModelInfoDeployment) {
         ("base_model", &deployment.base_model),
     ] {
         if let Some(text) = value {
-            // The manager's answer, including a missing value, takes precedence over the earlier process lookup.
-            info.entry(key.to_owned())
-                .or_insert_with(|| Json::Text(text.clone()));
+            info.insert(key.to_owned(), Json::Text(text.clone()));
         }
     }
     if let Some(discoverable) = deployment.discoverable {

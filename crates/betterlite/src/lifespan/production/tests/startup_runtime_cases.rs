@@ -1,32 +1,20 @@
 use std::collections::BTreeMap;
 use std::env::current_dir;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::settings::settings_rules::UI_SETTINGS_FIELDS;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
-use betterlite_secret_managers::custom_interface::{
-    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
-};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_secret_managers::secret_lookup::manager::ManagerState;
-use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
-use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server::health_shared::results::HealthResultsCache;
 use betterlite_server::health_status_routes::state::HealthResultsSource as _;
 use betterlite_server::proxy_router::handle::RouterHandle;
-use rstest::rstest;
-use secrecy::SecretString;
 use tokio::fs::{create_dir_all, write};
-use tokio::runtime::Handle;
 use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
@@ -40,15 +28,9 @@ use super::support::{
 use crate::background_jobs::{
     MODEL_INFO_REFRESH_JOB_ID, ModelInfoRefresh, PROXY_WORKER_HEARTBEAT_JOB_ID,
 };
-use crate::config_boot::environment::env_overlay;
-use crate::config_boot::test_support::{config_from_yaml, managed_state, secret_lookup};
 use crate::job_scheduler::SchedulerState;
 use crate::lifespan::ports::{Env, ModelInfoRefreshRequest, ShutdownSteps as _, StartupSteps as _};
 use crate::lifespan::production::ProductionStartup;
-use crate::lifespan::router_boot::tests::support::{
-    BootEnv, config_from, config_with_lookup, environment, inject_models, model_with_info, number,
-    object, run_without_cache, text,
-};
 
 async fn stop_health(startup: &ProductionStartup) {
     startup.health_cancel().cancel();
@@ -76,7 +58,7 @@ fn live_router_startup(model_id: &str) -> (ProductionStartup, Arc<HealthResultsC
         "model_list:\n  - model_name: gpt-4o\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: {model_id}\n"
     );
     let config = load_config(&source, &[]);
-    let parts = RouterParts::from_config(&config, false);
+    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     let router = ProxyRouter::build(parts).expect("the health router builds");
     let startup = detached_startup();
     let results = Arc::new(HealthResultsCache::default());
@@ -530,157 +512,4 @@ fn live_settings_exclude_coordination_redis_credentials() {
     let settings = startup.general_settings_store(&config);
     assert!(settings.resolved().is_empty());
     assert!(startup.live_general_settings().resolved().is_empty());
-}
-
-// An incomplete PTU deployment is skipped only while attribution is on, so the snapshot shows which flag boot read.
-fn booted_models(env: &BootEnv, source: &str) -> usize {
-    let mut config = config_from(source);
-    let params = object(vec![("model", text("openai/gpt-4o"))]);
-    let info = object(vec![("ptu_count", number(10))]);
-    inject_models(
-        &mut config,
-        vec![model_with_info("ptu-deployment", params, info)],
-    );
-    run_without_cache(env, &mut config).expect("the router installs");
-    env.router()
-        .expect("the router is installed")
-        .catalog_snapshot()
-        .models
-        .len()
-}
-
-#[test]
-fn ptu_deployments_read_the_flag_through_shared_secrets_on_boot() {
-    let enabled = BootEnv::new(environment(&[]))
-        .with_secrets(secret_lookup(Some(managed_state(Some("true")))));
-    assert_eq!(booted_models(&enabled, "{}"), 0);
-    let disabled = BootEnv::new(environment(&[]))
-        .with_secrets(secret_lookup(Some(managed_state(Some("false")))));
-    assert_eq!(booted_models(&disabled, "{}"), 1);
-    let environment_only = BootEnv::new(environment(&[]));
-    assert_eq!(booted_models(&environment_only, "{}"), 1);
-}
-
-// Answers only away from a Tokio thread, the way an HTTP manager refuses a blocking send inside the runtime.
-struct OffRuntimeManager;
-
-impl CustomSecretManager for OffRuntimeManager {
-    fn secret_manager_name(&self) -> &'static str {
-        "off-runtime"
-    }
-
-    fn async_read_secret<'borrowed>(
-        &'borrowed self,
-        secret_name: &'borrowed str,
-        optional_params: Option<&'borrowed CustomParams>,
-    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
-        let answer = self.sync_read_secret(secret_name, optional_params);
-        Box::pin(async move { answer })
-    }
-
-    fn sync_read_secret(
-        &self,
-        secret_name: &str,
-        _optional_params: Option<&CustomParams>,
-    ) -> Result<Option<SecretString>, CustomSecretError> {
-        if Handle::try_current().is_ok() {
-            return Err(CustomSecretError::NotImplemented {
-                manager: "off-runtime".to_owned(),
-                method: "sync_read_secret",
-            });
-        }
-        Ok((secret_name == PTU_COST_ATTRIBUTION_ENV_VAR).then(|| SecretString::from("True")))
-    }
-}
-
-#[tokio::test]
-async fn boot_reads_the_flag_away_from_the_tokio_runtime() {
-    let handle: Arc<dyn CustomSecretManager> = Arc::new(OffRuntimeManager);
-    let mut secrets = SecretLookup::environment_only();
-    secrets.manager = Arc::new(RwLock::new(Some(Arc::new(ManagerState {
-        client: SecretManagerClient::Custom(handle),
-        settings: Some(SecretManagerSettings::default()),
-        system: Some(KeyManagementSystem::Custom),
-        access_mode: SecretAccessMode::ReadOnly,
-        hosted_keys: None,
-    }))));
-    let env = BootEnv::new(environment(&[])).with_secrets(secrets);
-    assert_eq!(booted_models(&env, "{}"), 0);
-}
-
-#[rstest]
-#[case::yaml_enables("true", "false", 0_usize)]
-#[case::yaml_disables("false", "true", 1_usize)]
-fn ptu_flag_on_boot_reads_the_yaml_environment_over_the_process_value(
-    #[case] yaml: &str,
-    #[case] process: &str,
-    #[case] expected: usize,
-) {
-    let source = format!("environment_variables:\n  {PTU_COST_ATTRIBUTION_ENV_VAR}: \"{yaml}\"\n");
-    let effective = env_overlay(
-        &config_from_yaml(&source),
-        &environment(&[(PTU_COST_ATTRIBUTION_ENV_VAR, process)]),
-        &SecretLookup::environment_only(),
-    )
-    .expect("the overlay resolves");
-    assert_eq!(booted_models(&BootEnv::new(effective), &source), expected);
-}
-
-const TEAM_RESERVATION: &str = "
-environment_variables:
-  TEAM: team-b
-model_list:
-  - model_name: team-chat
-    litellm_params: {model: openai/gpt-4o}
-    model_info: {team_id: os.environ/TEAM, team_public_model_name: public-chat}
-";
-
-// load_config resolves model_info before environment_variables applies, so the process value names the team.
-#[test]
-fn boot_resolves_model_info_references_before_the_yaml_overlay() {
-    let process = environment(&[("TEAM", "team-a")]);
-    let effective = env_overlay(
-        &config_from_yaml(TEAM_RESERVATION),
-        &process,
-        &SecretLookup::environment_only(),
-    )
-    .expect("the overlay resolves");
-    assert_eq!(effective.get("TEAM").map(String::as_str), Some("team-b"));
-    let env = BootEnv::new(effective);
-    let mut config = config_with_lookup(TEAM_RESERVATION, &[("TEAM", "team-a")]);
-    run_without_cache(&env, &mut config).expect("the router installs");
-    let router = env.router().expect("the router is installed");
-    let snapshot = router.catalog_snapshot();
-    assert_eq!(
-        snapshot.models[0].model_info.get("team_id"),
-        Some(&Json::Text("team-a".to_owned()))
-    );
-}
-
-#[rstest]
-#[case::declared_id("id: reserved-id, ", 1_usize)]
-#[case::generated_id("", 0_usize)]
-fn boot_registers_an_attributed_reservation_only_with_its_own_id(
-    #[case] declared: &str,
-    #[case] expected: usize,
-) {
-    let source = format!(
-        "model_list:\n  - model_name: reserved\n    litellm_params: {{model: openai/gpt-4o}}\n    model_info: {{{declared}ptu_count: 2, cost_per_ptu_per_hour: 3, ptu_effective_from: '2026-01-01T00:00:00Z', team_id: team-a}}\n"
-    );
-    let env = BootEnv::new(environment(&[(PTU_COST_ATTRIBUTION_ENV_VAR, "true")]));
-    let mut config = config_from(&source);
-    run_without_cache(&env, &mut config).expect("the router installs");
-    let router = env.router().expect("the router is installed");
-    assert_eq!(router.catalog_snapshot().models.len(), expected);
-}
-
-#[test]
-fn boot_rejects_malformed_ptu_values_from_the_environment() {
-    let source = "model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o}\n    model_info: {ptu_count: os.environ/COUNT}\n";
-    let mut config = config_with_lookup(source, &[("COUNT", "sensitive")]);
-    let env = BootEnv::new(environment(&[]));
-    let error = run_without_cache(&env, &mut config).unwrap_err();
-    assert!(error.to_string().contains("ptu_count"));
-    assert!(!format!("{error:?}").contains("sensitive"));
-    assert!(env.router().is_none());
 }

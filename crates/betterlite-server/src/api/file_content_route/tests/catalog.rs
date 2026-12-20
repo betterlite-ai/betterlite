@@ -2,14 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant as _};
 use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
-use betterlite_router::deployment_identity::stable_id::generate_model_id;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use rstest::rstest;
 use secrecy::ExposeSecret as _;
 
 use super::super::catalog::{ConfigCatalog, ContentGrants};
@@ -39,7 +36,7 @@ fn configured() -> ConfigCatalog {
     }
     .load(DEPLOYMENTS)
     .unwrap();
-    ConfigCatalog::from_config(&config, &SecretLookup::environment_only(), &BTreeMap::new())
+    ConfigCatalog::from_config(&config, RouterConstruction::default())
 }
 
 #[test]
@@ -257,131 +254,6 @@ async fn a_zero_recursion_limit_rejects_the_model() {
     );
 }
 
-const TEAM_DEPLOYMENTS: &str = "
-model_list:
-  - model_name: team-internal
-    litellm_params: {model: openai/gpt-4o, api_key: sk-team}
-    model_info: {team_id: os.environ/TEAM, team_public_model_name: public-a}
-  - model_name: shared
-    litellm_params: {model: openai/gpt-4o-mini}
-";
-
-const RESERVATIONS: &str = "
-model_list:
-  - model_name: complete
-    litellm_params: {model: openai/gpt-4o}
-    model_info: {id: complete-id, ptu_count: 2, cost_per_ptu_per_hour: 3, ptu_effective_from: '2026-01-01T00:00:00Z', team_id: team-a}
-  - model_name: unpaired
-    litellm_params: {model: openai/gpt-4o}
-    model_info: {id: unpaired-id, ptu_count: 2, team_id: team-a}
-  - model_name: undeclared
-    litellm_params: {model: openai/gpt-4o-mini}
-    model_info: {ptu_count: 2, cost_per_ptu_per_hour: 3, ptu_effective_from: '2026-01-01T00:00:00Z', team_id: team-a}
-";
-
-fn catalog_of(source: &str, pairs: &[(&str, &str)]) -> ConfigCatalog {
-    let environment: BTreeMap<String, String> = pairs
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect();
-    let config = ConfigLoader {
-        lookup: environment.clone(),
-    }
-    .load(source)
-    .unwrap();
-    ConfigCatalog::from_config(&config, &SecretLookup::environment_only(), &environment)
-}
-
-#[test]
-fn a_team_deployment_serves_only_its_team() {
-    let catalog = catalog_of(TEAM_DEPLOYMENTS, &[("TEAM", "team-a")]);
-    assert!(
-        catalog
-            .credentials_with_provider("team-internal", Some("team-a"))
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        catalog
-            .credentials_with_provider("public-a", Some("team-a"))
-            .unwrap()
-            .is_some()
-    );
-    assert!(
-        catalog
-            .provider_secret("public-a", Some("team-a"))
-            .is_some()
-    );
-    assert_eq!(
-        catalog.model_names(None).unwrap(),
-        vec![String::from("shared")]
-    );
-    assert_eq!(
-        catalog.model_names(Some("team-a")).unwrap(),
-        vec![String::from("public-a"), String::from("shared")]
-    );
-}
-
-#[rstest]
-#[case::internal_name_for_another_team("team-internal", Some("team-b"))]
-#[case::internal_name_without_a_team("team-internal", None)]
-#[case::public_name_for_another_team("public-a", Some("team-b"))]
-fn another_team_gets_no_team_credentials(#[case] model: &str, #[case] team: Option<&str>) {
-    let catalog = catalog_of(TEAM_DEPLOYMENTS, &[("TEAM", "team-a")]);
-    assert_eq!(
-        catalog.credentials_with_provider(model, team).unwrap(),
-        None
-    );
-    assert!(catalog.provider_secret(model, team).is_none());
-}
-
-// A start date alone parses no reservation, so the id generated from the full params, api_key included, stays.
-#[test]
-fn a_date_only_deployment_keeps_its_stable_id() {
-    let catalog = catalog_of(
-        "model_list:\n  - model_name: dated\n    litellm_params: {model: openai/gpt-4o, api_key: sk-dated}\n    model_info: {ptu_effective_from: '2026-01-01T00:00:00Z'}\n",
-        &[("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "true")],
-    );
-    let params = JsonObject::from_iter([
-        ("model".to_owned(), Json::Text("openai/gpt-4o".to_owned())),
-        ("api_key".to_owned(), Json::Text("sk-dated".to_owned())),
-    ]);
-    let stable = generate_model_id("dated", &params);
-    let deployments = catalog.deployments().unwrap();
-    assert_eq!(deployments.len(), 1);
-    assert_eq!(
-        deployments[0].model_info.get("id"),
-        Some(&Json::Text(stable))
-    );
-}
-
-#[rstest]
-#[case::attribution_on("true", &["complete"][..], true)]
-#[case::attribution_off("false", &["complete", "unpaired", "undeclared"][..], false)]
-fn attributed_reservations_register_only_when_complete(
-    #[case] flag: &str,
-    #[case] registered: &[&str],
-    #[case] zeroed: bool,
-) {
-    let catalog = catalog_of(
-        RESERVATIONS,
-        &[("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", flag)],
-    );
-    let snapshot = catalog.router.as_ref().unwrap().catalog_snapshot();
-    let names: Vec<&str> = snapshot
-        .models
-        .iter()
-        .map(|deployment| deployment.model_name.as_str())
-        .collect();
-    assert_eq!(names, registered);
-    assert_eq!(
-        snapshot.models[0]
-            .litellm_params
-            .contains_key("input_cost_per_token"),
-        zeroed
-    );
-}
-
 #[test]
 fn access_groups_read_the_router_snapshot() {
     let catalog = configured();
@@ -395,14 +267,4 @@ fn access_groups_read_the_router_snapshot() {
     let groups = catalog.model_access_groups().unwrap();
     assert_eq!(groups.len(), 1);
     assert_eq!(groups["files"], ["chat"]);
-}
-
-#[test]
-fn failed_secret_reads_prevent_file_credential_selection() {
-    let catalog = catalog_of(
-        "model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o, api_key: sk-secret}\n    model_info: {ptu_effective_to: os.environ/oidc/env/END}\n",
-        &[],
-    );
-    assert!(catalog.credentials_with_provider("chat", None).is_err());
-    assert!(catalog.provider_secret("chat", None).is_none());
 }

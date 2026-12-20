@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::guardrails::streaming_rewrite::shapes::StreamItem as GuardItem;
 use betterlite_error::facts::ErrorCode;
@@ -357,7 +358,7 @@ async fn stream_generator_passes_the_router_view_as_the_keepalive_router() {
         state
             .shared
             .router
-            .install_from_config(&config, false)
+            .install_from_config(&config, false, RouterConstruction::default())
             .unwrap()
     );
     let generator = built(&state).await;

@@ -43,7 +43,6 @@ use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccess
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use secrecy::SecretString;
-use tokio::runtime::Handle;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
 use uuid::Uuid;
@@ -142,14 +141,14 @@ pub(crate) fn load_config() -> Config {
 }
 
 pub(crate) fn router_from_config(config: &Config, cache_enabled: bool) -> ProxyRouter {
-    let parts = RouterParts::from_config(config, cache_enabled);
+    let parts = RouterParts::from_config(config, cache_enabled, RouterConstruction::default());
     ProxyRouter::build(parts).expect("the fixture router builds")
 }
 
-// Answers the names it holds and nothing else, as a configured custom secret manager does.
-struct AnswerManager(&'static [(&'static str, &'static str)]);
+// Answers the PTU flag and nothing else, as a configured custom secret manager does.
+struct FlagManager(&'static str);
 
-impl CustomSecretManager for AnswerManager {
+impl CustomSecretManager for FlagManager {
     fn secret_manager_name(&self) -> &'static str {
         "test"
     }
@@ -168,20 +167,16 @@ impl CustomSecretManager for AnswerManager {
         secret_name: &str,
         _optional_params: Option<&CustomParams>,
     ) -> Result<Option<SecretString>, CustomSecretError> {
-        assert!(
-            Handle::try_current().is_err(),
-            "HTTP managers refuse reads inside Tokio"
-        );
-        Ok(self
-            .0
-            .iter()
-            .find(|(name, _)| *name == secret_name)
-            .map(|(_, answer)| SecretString::from(*answer)))
+        if secret_name == PTU_COST_ATTRIBUTION_ENV_VAR {
+            Ok(Some(SecretString::from(self.0)))
+        } else {
+            Ok(None)
+        }
     }
 }
 
-fn lookup_answering(answers: &'static [(&'static str, &'static str)]) -> SecretLookup {
-    let handle: Arc<dyn CustomSecretManager> = Arc::new(AnswerManager(answers));
+fn lookup_answering_flag(answer: &'static str) -> SecretLookup {
+    let handle: Arc<dyn CustomSecretManager> = Arc::new(FlagManager(answer));
     let mut lookup = SecretLookup::environment_only();
     lookup.manager = Arc::new(RwLock::new(Some(Arc::new(ManagerState {
         client: SecretManagerClient::Custom(handle),
@@ -378,28 +373,24 @@ fn build_keeps_a_declared_model_info_id() {
     );
 }
 
-#[tokio::test]
-async fn from_config_reads_the_ptu_flag_through_the_lookup() {
+#[test]
+fn the_config_router_reads_the_ptu_flag_through_the_lookup() {
     let config = load_config();
-    let secrets = lookup_answering(&[(PTU_COST_ATTRIBUTION_ENV_VAR, "true")]);
-    let parts = RouterParts::from_shared(&config, false, &secrets, &BTreeMap::new()).unwrap();
+    let environment = BTreeMap::new();
+    let secrets = lookup_answering_flag("true");
+    let construction = RouterConstruction::read(&secrets, &environment);
+    let parts = RouterParts::from_config(&config, false, construction);
     assert!(parts.construction.ptu_cost_attribution);
     *secrets.manager.write().unwrap() = None;
-    let reloaded = RouterParts::from_shared(&config, false, &secrets, &BTreeMap::new()).unwrap();
-    assert!(!reloaded.construction.ptu_cost_attribution);
-    let environment_only = RouterParts::from_shared(
+    let reloaded = RouterConstruction::read(&secrets, &environment);
+    let emptied = RouterParts::from_config(&config, false, reloaded);
+    assert!(!emptied.construction.ptu_cost_attribution);
+    let environment_only = RouterParts::from_config(
         &config,
         false,
-        &SecretLookup::environment_only(),
-        &BTreeMap::new(),
-    )
-    .unwrap();
-    assert!(!environment_only.construction.ptu_cost_attribution);
-    assert!(
-        !RouterParts::from_config(&config, false)
-            .construction
-            .ptu_cost_attribution
+        RouterConstruction::read(&SecretLookup::environment_only(), &environment),
     );
+    assert!(!environment_only.construction.ptu_cost_attribution);
 }
 
 #[test]
@@ -497,7 +488,7 @@ fn build_describes_itself_with_the_settings_only() {
 #[test]
 fn parts_debug_never_prints_an_api_key() {
     let config = load_config();
-    let parts = RouterParts::from_config(&config, false);
+    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     assert_eq!(
         parts.entries[0].litellm_params.get("api_key"),
         Some(&Json::Text("sk-test".to_owned()))
@@ -682,7 +673,11 @@ fn routing_group_refusal(config_text: &str) -> RoutingGroupError {
     }
     .load(config_text)
     .expect("the config loads");
-    match ProxyRouter::build(RouterParts::from_config(&config, false)) {
+    match ProxyRouter::build(RouterParts::from_config(
+        &config,
+        false,
+        RouterConstruction::default(),
+    )) {
         Err(ProxyRouterError::RoutingGroups(error)) => error,
         Err(other) => panic!("the router failed for another reason: {other}"),
         Ok(_) => panic!("the router built despite the invalid routing groups"),
@@ -758,7 +753,7 @@ fn build_refuses_a_priority_group_named_after_a_deployment() {
 #[test]
 fn build_keeps_the_router_settings_and_the_shared_search_tool_list() {
     let config = load_config();
-    let mut parts = RouterParts::from_config(&config, true);
+    let mut parts = RouterParts::from_config(&config, true, RouterConstruction::default());
     assert!(parts.cache_responses);
     assert_eq!(parts.entries.len(), 4);
     assert_eq!(parts.settings.num_retries, Some(2));

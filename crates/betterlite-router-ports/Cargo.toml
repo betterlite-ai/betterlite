@@ -15,7 +15,6 @@ betterlite-models = { path = "../betterlite-models" }
 betterlite-openai = { path = "../betterlite-openai" }
 betterlite-redis = { path = "../betterlite-redis" }
 betterlite-router = { path = "../betterlite-router" }
-betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
@@ -28,6 +27,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 betterlite-http = { path = "../betterlite-http" }
+betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 jiff-tzdb = "0.1.9"
 mutants = "0.0.4"
 rstest = "=0.27.0"

@@ -86,7 +86,6 @@ struct Runtime<'deps> {
     events: SupervisedRotationEvents<'deps>,
     reads: PostgresKeyLimitReads,
 }
-
 // One regeneration as regenerate_key_fn runs it, with every production collaborator behind the flow's ports.
 #[cfg_attr(test, mutants::skip)]
 pub(super) async fn regenerate(
@@ -170,6 +169,7 @@ async fn with_database(
     };
     regenerate_key(early, Some(&database), call.key, call.data).await
 }
+
 #[cfg_attr(test, mutants::skip)]
 const fn prisma_client<'deps>(
     store: &'deps PostgresStore,

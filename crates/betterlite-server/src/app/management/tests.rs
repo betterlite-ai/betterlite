@@ -11,6 +11,7 @@ use axum::response::Response;
 use axum::routing::{any, post};
 use axum::{Json, Router};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -239,7 +240,7 @@ async fn queue_requires_a_key_and_observes_router_installation() {
         state
             .shared
             .router
-            .install_from_config(&state.config, false)
+            .install_from_config(&state.config, false, RouterConstruction::default())
             .unwrap()
     );
     let response = app
@@ -272,7 +273,7 @@ async fn queued_stream_uses_configured_completion_model() {
         state
             .shared
             .router
-            .install_from_config(&state.config, false)
+            .install_from_config(&state.config, false, RouterConstruction::default())
             .unwrap()
     );
     let app = router(state, Router::new(), Router::new());
@@ -380,7 +381,7 @@ async fn queue_polls_the_live_model_catalog() {
     state
         .shared
         .router
-        .install_from_config(&state.config, false)
+        .install_from_config(&state.config, false, RouterConstruction::default())
         .unwrap();
     assert_eq!(completion.healthy_deployments("test"), 1);
     assert_eq!(completion.healthy_deployments("unknown"), 0);
@@ -402,7 +403,7 @@ async fn installed_router_preserves_priority_errors() {
     state
         .shared
         .router
-        .install_from_config(&state.config, false)
+        .install_from_config(&state.config, false, RouterConstruction::default())
         .unwrap();
     let app = router(state, Router::new(), Router::new());
     let body = r#"{"model":"test","messages":[{"role":"user","content":"hi"}]}"#;
@@ -459,7 +460,7 @@ async fn queue_against(model: &str, provider: Router, body: &'static str) -> Str
         state
             .shared
             .router
-            .install_from_config(&state.config, false)
+            .install_from_config(&state.config, false, RouterConstruction::default())
             .unwrap()
     );
     let response = router(state, Router::new(), Router::new())

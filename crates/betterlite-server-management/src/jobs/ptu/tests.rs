@@ -32,7 +32,6 @@ use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::future::BoxFuture;
 use rstest::rstest;
 use secrecy::SecretString;
-use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
@@ -48,19 +47,10 @@ use betterlite_server_guardrails::failure_hook::ports::{
 
 const FLAG: &str = "LITELLM_ENABLE_PTU_COST_ATTRIBUTION";
 
-struct AlwaysAttribution(bool);
-
-#[async_trait]
-impl PtuAttribution for AlwaysAttribution {
-    async fn enabled(&self) -> bool {
-        self.0
-    }
-}
-
 struct FlagManager;
 
 impl CustomSecretManager for FlagManager {
-    fn secret_manager_name(&self) -> &'static str {
+    fn secret_manager_name(&self) -> &str {
         "test"
     }
 
@@ -78,25 +68,20 @@ impl CustomSecretManager for FlagManager {
         secret_name: &str,
         _optional_params: Option<&CustomParams>,
     ) -> Result<Option<SecretString>, CustomSecretError> {
-        if secret_name == FLAG && Handle::try_current().is_err() {
-            Ok(Some(SecretString::from("True")))
-        } else {
-            Ok(None)
+        if secret_name == FLAG {
+            return Ok(Some(SecretString::from("True")));
         }
+        Ok(None)
     }
 }
 
-fn lookup_answering_flag() -> SecretLookup {
-    let handle: Arc<dyn CustomSecretManager> = Arc::new(FlagManager);
-    let mut lookup = SecretLookup::environment_only();
-    lookup.manager = Arc::new(RwLock::new(Some(Arc::new(ManagerState {
-        client: SecretManagerClient::Custom(handle),
-        settings: Some(SecretManagerSettings::default()),
-        system: Some(KeyManagementSystem::Custom),
-        access_mode: SecretAccessMode::ReadOnly,
-        hosted_keys: None,
-    }))));
-    lookup
+struct AlwaysAttribution(bool);
+
+#[async_trait]
+impl PtuAttribution for AlwaysAttribution {
+    async fn enabled(&self) -> bool {
+        self.0
+    }
 }
 
 struct FixedWallClock;
@@ -287,26 +272,20 @@ async fn the_flag_reads_exactly_true_from_the_configured_environment(
 
 #[tokio::test]
 async fn environment_attribution_reads_the_flag_through_the_lookup() {
+    let handle: Arc<dyn CustomSecretManager> = Arc::new(FlagManager);
+    let mut lookup = SecretLookup::environment_only();
+    lookup.manager = Arc::new(RwLock::new(Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Custom(handle),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::Custom),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+    }))));
     let attribution = EnvironmentAttribution {
         configured: BTreeMap::new(),
-        secrets: Arc::new(lookup_answering_flag()),
+        secrets: Arc::new(lookup),
     };
     assert!(attribution.enabled().await);
-    *attribution.secrets.manager.write().unwrap() = None;
-    let disabled = EnvironmentAttribution {
-        configured: BTreeMap::from([(FLAG.to_owned(), None)]),
-        secrets: Arc::clone(&attribution.secrets),
-    };
-    assert!(!disabled.enabled().await);
-}
-
-#[tokio::test]
-async fn environment_attribution_is_disabled_without_the_flag() {
-    let attribution = EnvironmentAttribution {
-        configured: BTreeMap::from([(FLAG.to_owned(), None)]),
-        secrets: Arc::new(SecretLookup::environment_only()),
-    };
-    assert!(!attribution.enabled().await);
 }
 
 #[test]

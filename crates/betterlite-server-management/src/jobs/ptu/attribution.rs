@@ -4,7 +4,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
-use betterlite_config::sections::deployment_construction::off_runtime;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::task::JoinSet;
@@ -33,7 +32,7 @@ impl PtuAttribution for EnvironmentAttribution {
         }
         let secrets = Arc::clone(&self.secrets);
         let mut readers = JoinSet::new();
-        readers.spawn_blocking(move || off_runtime(|| load_ptu_cost_flag(&secrets, &environment)));
-        matches!(readers.join_next().await, Some(Ok(Ok(true))))
+        readers.spawn_blocking(move || load_ptu_cost_flag(&secrets, &environment));
+        matches!(readers.join_next().await, Some(Ok(true)))
     }
 }

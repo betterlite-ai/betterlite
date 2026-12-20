@@ -12,14 +12,12 @@ use std::sync::Arc;
 
 use betterlite_cache::disk::Clock;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
-use betterlite_config::sections::deployment_construction::{
-    ResolveError, RouterConstruction, off_runtime,
-};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_env::EnvError;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
-use betterlite_router_ports::proxy_router::parts::{RouterParts, lay_deferred_info};
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
@@ -77,8 +75,6 @@ pub enum RouterBootError {
     SearchTools(#[from] SearchToolsError),
     #[error(transparent)]
     Secret(#[from] SecretLookupError),
-    #[error(transparent)]
-    ModelInfo(#[from] ResolveError),
     #[error(transparent)]
     Router(#[from] ProxyRouterError),
     #[error("litellm_settings must be an object")]
@@ -143,16 +139,12 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
         handle,
         plugins: resolved,
     } = inputs;
-    let (entries, search_tools, construction) = off_runtime(|| {
-        let mut entries = models::run(config, secrets, environment, timezones)?;
-        lay_deferred_info(config, secrets, &mut entries)?;
-        let search_tools = search::entries(config, secrets, environment)?;
-        let construction = RouterConstruction::read(secrets, environment);
-        Ok::<_, RouterBootError>((entries, search_tools, construction))
-    })??;
+    let entries = models::run(config, secrets, environment, timezones)?;
+    let search_tools = search::entries(config, secrets, environment)?;
     let cache_enabled = cache.runtime.slot.get().is_some();
-    let mut parts = RouterParts::with_entries(config, cache_enabled, entries, construction);
-    parts.drop_generated_ptu_ids(config);
+    let construction = RouterConstruction::read(secrets, environment);
+    let mut parts = RouterParts::from_config(config, cache_enabled, construction);
+    parts.entries = entries;
     parts.search_tools = search_tools;
     parts.timezones = timezones.clone();
     let mut router = ProxyRouter::build(parts)?;

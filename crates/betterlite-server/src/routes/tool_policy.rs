@@ -2,7 +2,6 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use betterlite_config::loader::startup::process_environment;
-use betterlite_config::sections::deployment_construction::off_runtime;
 use betterlite_db::database_tls::options::native_connection_options;
 use betterlite_db::tool_policy_store::deadline::{StatementCanceller, TlsCanceller};
 use betterlite_db::tool_policy_store::registry::ToolPolicyRegistry;
@@ -29,10 +28,12 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
 
 // A timed-out statement is cancelled over the connection's own TLS mode, so the canceller carries the same connector the pool uses.
 fn statement_canceller(state: &Arc<ServerState>) -> Box<dyn StatementCanceller> {
-    let urls = &state.config.sections.database_urls;
-    let resolved =
-        off_runtime(|| urls.cli_writer_url(&process_environment(), &state.shared.secrets));
-    let Ok(Ok(Some(url))) = resolved else {
+    let resolved = state
+        .config
+        .sections
+        .database_urls
+        .cli_writer_url(&process_environment(), &state.shared.secrets);
+    let Ok(Some(url)) = resolved else {
         return Box::new(TlsCanceller { tls: NoTls });
     };
     match native_connection_options(url.expose_secret()) {

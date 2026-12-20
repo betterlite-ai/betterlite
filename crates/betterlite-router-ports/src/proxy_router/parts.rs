@@ -1,20 +1,13 @@
-use std::collections::BTreeMap;
 use std::fmt;
 
-use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::deployment_catalog::GroupAlias;
-use betterlite_config::sections::deployment_construction::{
-    ResolveError, RouterConstruction, off_runtime,
-};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo, RouterSettings};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::ptu_pricing::{PtuModelInfo, ptu_terms};
-use betterlite_models::tiered_pricing::Scalar;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::search_tool_routing::entry::SearchToolEntry;
-use betterlite_secret_managers::secret_lookup::{SecretLookup, text_to_bool};
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use secrecy::ExposeSecret as _;
@@ -33,60 +26,15 @@ pub struct RouterParts {
 }
 
 impl RouterParts {
-    // Callers without a startup dependency can build the base entries from the loaded environment.
+    // load_config's own values: cache_responses comes from whether a response cache exists, not from router_settings.
     #[must_use]
-    pub fn from_config(config: &Config, cache_enabled: bool) -> Self {
-        let section = &config.sections.deployment_construction;
-        let construction = RouterConstruction {
-            environment: section.environment.clone(),
-            ptu_cost_attribution: section
-                .flag_environment
-                .get(PTU_COST_ATTRIBUTION_ENV_VAR)
-                .and_then(|value| text_to_bool(value))
-                .unwrap_or(false),
-        };
-        let entries = config.model_list.iter().map(model_entry).collect();
-        Self::with_entries(config, cache_enabled, entries, construction)
-    }
-
-    // The PTU flag reads the startup lookup and the environment after get_config's YAML overlay.
-    pub fn from_shared(
+    pub fn from_config(
         config: &Config,
         cache_enabled: bool,
-        secrets: &SecretLookup,
-        environment: &BTreeMap<String, String>,
-    ) -> Result<Self, ResolveError> {
-        let mut entries: Vec<ModelEntry> = config.model_list.iter().map(model_entry).collect();
-        let construction = off_runtime(|| {
-            lay_deferred_info(config, secrets, &mut entries)?;
-            Ok::<_, ResolveError>(RouterConstruction::read(secrets, environment))
-        })??;
-        let parts = Self::with_entries(config, cache_enabled, entries, construction);
-        Ok(parts)
-    }
-
-    // set_model_list checks a PTU row's own id, so an id route preparation generated must not stand in for one.
-    pub fn drop_generated_ptu_ids(&mut self, config: &Config) {
-        if !self.construction.ptu_cost_attribution {
-            return;
-        }
-        for (entry, deployment) in self.entries.iter_mut().zip(&config.model_list) {
-            if deployment.model_info.id.is_none() && reserves(entry) {
-                entry.model_info.shift_remove("id");
-            }
-        }
-    }
-
-    // load_config's own values: cache_responses follows the response cache, not router_settings.
-    #[must_use]
-    pub fn with_entries(
-        config: &Config,
-        cache_enabled: bool,
-        entries: Vec<ModelEntry>,
         construction: RouterConstruction,
     ) -> Self {
         Self {
-            entries,
+            entries: config.model_list.iter().map(model_entry).collect(),
             settings: config.router_settings.as_ref().clone(),
             model_group_alias: config.sections.deployment_catalog.model_group_alias.clone(),
             routing_groups: config.sections.routing_groups.clone(),
@@ -96,32 +44,6 @@ impl RouterParts {
             timezones: TimeZoneDatabase::from_env(),
         }
     }
-}
-
-// load_config resolves model_info references through the manager and the process environment, before environment_variables applies.
-pub fn lay_deferred_info(
-    config: &Config,
-    secrets: &SecretLookup,
-    entries: &mut [ModelEntry],
-) -> Result<(), ResolveError> {
-    let section = &config.sections.deployment_construction;
-    for (entry, info) in entries.iter_mut().zip(&section.deployments) {
-        for (name, value) in info.resolve(secrets, &section.reference_environment)? {
-            entry.model_info.insert(name.to_owned(), value);
-        }
-    }
-    Ok(())
-}
-
-// _create_deployment checks a declared id only for a config row whose ptu_terms parse.
-fn reserves(entry: &ModelEntry) -> bool {
-    let info = &entry.model_info;
-    if matches!(info.get("db_model"), Some(Json::Bool(true))) {
-        return false;
-    }
-    let scalars =
-        serde_json::to_value(info).and_then(serde_json::from_value::<BTreeMap<String, Scalar>>);
-    scalars.is_ok_and(|fields| ptu_terms(&PtuModelInfo::from(&fields)).is_some())
 }
 
 // One config deployment as the model_list entry Router.set_model_list reads.

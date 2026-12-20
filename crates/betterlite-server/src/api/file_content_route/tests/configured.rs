@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::get;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::file_routing_ids::RoutingIdType;
 use betterlite_core::api::file_routing_ids::routing::encode_file_id_with_model;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
@@ -75,7 +76,7 @@ fn configured_request(
     }
     .load(source)
     .unwrap();
-    let parts = RouterParts::from_config(&config, false);
+    let parts = RouterParts::from_config(&config, false, RouterConstruction::default());
     let original = &parts.entries[0];
     let model = match reference {
         ModelReference::Name => original.model_name.clone(),
