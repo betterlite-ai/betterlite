@@ -183,7 +183,7 @@ async fn handle(
         version: Some(VERSION),
         skip_guardrails: false,
     };
-    services.process(operation, input).await
+    process(&services, operation, input).await
 }
 
 fn select(data: &mut Object, request: &Parts) -> Option<String> {
@@ -220,62 +220,64 @@ fn select(data: &mut Object, request: &Parts) -> Option<String> {
     body.map(str::to_owned)
 }
 
-impl Services {
-    async fn process(
-        &self,
-        operation: Mutation,
-        input: PreCallInput<'_, UserAPIKeyAuth>,
-    ) -> Response {
-        let key = input.key;
-        let request = input.request;
-        let (failure, mut data, mut logging) = match self.pre_call.pre_call(input).await {
-            Err(error) => (Failure::PreCall(error.failure), error.data, None),
-            Ok(mut admitted) => match Box::pin(self.execute(operation, key, &mut admitted)).await {
+async fn process(
+    services: &Services,
+    operation: Mutation,
+    input: PreCallInput<'_, UserAPIKeyAuth>,
+) -> Response {
+    let key = input.key;
+    let request = input.request;
+    let (failure, mut data, mut logging) = match services.pre_call.pre_call(input).await {
+        Err(error) => (Failure::PreCall(error.failure), error.data, None),
+        Ok(mut admitted) => {
+            match Box::pin(execute(services, operation, key, &mut admitted)).await {
                 Ok(response) => return response,
                 Err(error) => (error, admitted.data, Some(admitted.logging)),
+            }
+        }
+    };
+    services
+        .exceptions
+        .handle_llm_api_exception(
+            failure,
+            FailureCall {
+                key,
+                request,
+                data: &mut data,
+                version: VERSION,
+                logging: logging.as_mut(),
+                proxy_logging: &services.server.shared.proxy_logging,
             },
-        };
-        self.exceptions
-            .handle_llm_api_exception(
-                failure,
-                FailureCall {
-                    key,
-                    request,
-                    data: &mut data,
-                    version: VERSION,
-                    logging: logging.as_mut(),
-                    proxy_logging: &self.server.shared.proxy_logging,
-                },
-            )
-            .await
-    }
+        )
+        .await
+}
 
-    async fn execute(
-        &self,
-        operation: Mutation,
-        key: &UserAPIKeyAuth,
-        admitted: &mut PreCallOutput,
-    ) -> Result<Response, Failure> {
-        let view = MessagesKey::new(key)?;
-        // Keep the processor's copy for hooks, separate from the SDK's deployment credentials.
-        let prepared =
-            self.routing
-                .prepare(operation.kind(), admitted.data.clone(), view.team_id())?;
-        let body = self
-            .invoke(operation, prepared, &mut admitted.logging)
-            .await?;
-        let (log, request) = logging_view(admitted)?;
-        let hidden = Object::new();
-        let mut input = header_input(
-            view.headers,
-            Some(&admitted.logging.litellm_call_id),
-            &hidden,
-            &request,
-            header_cost(&hidden, &admitted.data),
-        );
-        input.logging = Some(log);
-        input.version = Some(VERSION.to_owned());
-        let headers = custom_headers(&input, self.server.config.sections.detailed_timing);
-        Ok((headers, Json(body)).into_response())
-    }
+async fn execute(
+    services: &Services,
+    operation: Mutation,
+    key: &UserAPIKeyAuth,
+    admitted: &mut PreCallOutput,
+) -> Result<Response, Failure> {
+    let view = MessagesKey::new(key)?;
+    // Keep the processor's copy for hooks, separate from the SDK's deployment credentials.
+    let prepared =
+        services
+            .routing
+            .prepare(operation.kind(), admitted.data.clone(), view.team_id())?;
+    let body = services
+        .invoke(operation, prepared, &mut admitted.logging)
+        .await?;
+    let (log, request) = logging_view(admitted)?;
+    let hidden = Object::new();
+    let mut input = header_input(
+        view.headers,
+        Some(&admitted.logging.litellm_call_id),
+        &hidden,
+        &request,
+        header_cost(&hidden, &admitted.data),
+    );
+    input.logging = Some(log);
+    input.version = Some(VERSION.to_owned());
+    let headers = custom_headers(&input, services.server.config.sections.detailed_timing);
+    Ok((headers, Json(body)).into_response())
 }

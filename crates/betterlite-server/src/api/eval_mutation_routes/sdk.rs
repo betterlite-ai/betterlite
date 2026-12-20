@@ -183,13 +183,12 @@ impl Services {
                 Ok(Reply::Updated(Box::new(eval)))
             }
             Call::Lifecycle(action, call) => {
+                let seconds = self.core.request_timeout_seconds;
                 let deps = EvalLifecycleDeps {
                     configs: self,
                     client,
                     redactor,
-                    request_timeout: Duration::try_from_secs_f64(
-                        self.core.request_timeout_seconds,
-                    )?,
+                    request_timeout: Duration::try_from_secs_f64(seconds)?,
                 };
                 let mut service = EvalLifecycles {
                     deps: &deps,
