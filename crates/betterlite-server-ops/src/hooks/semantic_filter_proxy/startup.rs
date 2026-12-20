@@ -98,6 +98,72 @@ pub async fn initialize_from_block(
     start_semantic_filter(settings.as_ref(), router, slot).await;
 }
 
+const ENABLED: FieldRule<bool> = FieldRule {
+    name: "enabled",
+    expected: "a boolean",
+    from_environment: |name, text| {
+        let flag = betterlite_env::flag(name, text)?;
+        Ok(flag.map(ConfigValue::Bool))
+    },
+    read: |value| {
+        let ConfigValue::Bool(flag) = value else {
+            return None;
+        };
+        Some(*flag)
+    },
+};
+
+const EMBEDDING_MODEL: FieldRule<String> = FieldRule {
+    name: "embedding_model",
+    expected: "a string",
+    // an empty variable counts as unset, as the shared parser treats it for every other field
+    from_environment: |_name, text| {
+        let given = !text.trim().is_empty();
+        Ok(given.then(|| ConfigValue::Text(text.to_owned())))
+    },
+    read: |value| {
+        let ConfigValue::Text(text) = value else {
+            return None;
+        };
+        Some(text.clone())
+    },
+};
+
+const TOP_K: FieldRule<i64> = FieldRule {
+    name: "top_k",
+    expected: "an integer",
+    from_environment: |name, text| {
+        let count = betterlite_env::number::<i64>(name, text)?;
+        Ok(count.map(|value| ConfigValue::Number(Number::from(value))))
+    },
+    read: |value| {
+        let ConfigValue::Number(number) = value else {
+            return None;
+        };
+        number.as_i64()
+    },
+};
+
+const SIMILARITY_THRESHOLD: FieldRule<f64> = FieldRule {
+    name: "similarity_threshold",
+    expected: "a number",
+    from_environment: |name, text| {
+        let Some(value) = betterlite_env::number::<f64>(name, text)? else {
+            return Ok(None);
+        };
+        let number = Number::from_f64(value).ok_or_else(|| EnvError::Number {
+            name: name.to_owned(),
+        })?;
+        Ok(Some(ConfigValue::Number(number)))
+    },
+    read: |value| {
+        let ConfigValue::Number(number) = value else {
+            return None;
+        };
+        number.as_f64()
+    },
+};
+
 pub(super) fn filter_config(
     block: &ConfigValue,
     sources: &BlockSources,
@@ -105,73 +171,11 @@ pub(super) fn filter_config(
     let ConfigValue::Object(fields) = block else {
         return Err(FilterBlockError::NotMapping);
     };
-    let enabled = FieldRule {
-        name: "enabled",
-        expected: "a boolean",
-        from_environment: |name, text| {
-            let flag = betterlite_env::flag(name, text)?;
-            Ok(flag.map(ConfigValue::Bool))
-        },
-        read: |value| {
-            let ConfigValue::Bool(flag) = value else {
-                return None;
-            };
-            Some(*flag)
-        },
-    };
-    let embedding_model = FieldRule {
-        name: "embedding_model",
-        expected: "a string",
-        // an empty variable counts as unset, as the shared parser treats it for every other field
-        from_environment: |_name, text| {
-            let given = !text.trim().is_empty();
-            Ok(given.then(|| ConfigValue::Text(text.to_owned())))
-        },
-        read: |value| {
-            let ConfigValue::Text(text) = value else {
-                return None;
-            };
-            Some(text.clone())
-        },
-    };
-    let top_k = FieldRule {
-        name: "top_k",
-        expected: "an integer",
-        from_environment: |name, text| {
-            let count = betterlite_env::number::<i64>(name, text)?;
-            Ok(count.map(|value| ConfigValue::Number(Number::from(value))))
-        },
-        read: |value| {
-            let ConfigValue::Number(number) = value else {
-                return None;
-            };
-            number.as_i64()
-        },
-    };
-    let similarity_threshold = FieldRule {
-        name: "similarity_threshold",
-        expected: "a number",
-        from_environment: |name, text| {
-            let Some(value) = betterlite_env::number::<f64>(name, text)? else {
-                return Ok(None);
-            };
-            let number = Number::from_f64(value).ok_or_else(|| EnvError::Number {
-                name: name.to_owned(),
-            })?;
-            Ok(Some(ConfigValue::Number(number)))
-        },
-        read: |value| {
-            let ConfigValue::Number(number) = value else {
-                return None;
-            };
-            number.as_f64()
-        },
-    };
     Ok(SemanticToolFilterConfig {
-        enabled: field(fields, sources, &enabled)?,
-        embedding_model: field(fields, sources, &embedding_model)?,
-        top_k: field(fields, sources, &top_k)?,
-        similarity_threshold: field(fields, sources, &similarity_threshold)?,
+        enabled: field(fields, sources, &ENABLED)?,
+        embedding_model: field(fields, sources, &EMBEDDING_MODEL)?,
+        top_k: field(fields, sources, &TOP_K)?,
+        similarity_threshold: field(fields, sources, &SIMILARITY_THRESHOLD)?,
     })
 }
 
