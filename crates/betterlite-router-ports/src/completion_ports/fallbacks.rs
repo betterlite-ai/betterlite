@@ -102,7 +102,7 @@ impl FallbacksAdapter {
     ) -> Result<Answer, RouterError> {
         let router = self.source.current()?;
         let snapshot = router.catalog_snapshot();
-        let chains = ParsedChains::new(&run)?;
+        let chains = Arc::new(ParsedChains::new(&run)?);
         let settings = self.settings_for(&chains);
         let plan = self.timeout_plan()?;
         let tables = NameTables::new(&snapshot);
@@ -110,16 +110,16 @@ impl FallbacksAdapter {
         let engine_run = self.engine_run(&settings, &names, &plan);
         let mut source = Source {
             kind: kind.clone(),
-            snapshot: &snapshot,
+            snapshot: Arc::clone(&snapshot),
             stash: Mutex::new(None),
-            router: &router,
-            services: self.config.services.as_ref(),
-            chains: &chains,
+            router: Arc::clone(&router),
+            services: Arc::clone(&self.config.services),
+            chains: Arc::clone(&chains),
         };
         let mut successors = Successors {
-            chains: &chains,
-            router: &router,
-            snapshot: &snapshot,
+            chains,
+            router,
+            snapshot,
         };
         let response =
             walk_hops(&mut source, &mut successors, &mut run.request, &engine_run).await?;
@@ -129,8 +129,8 @@ impl FallbacksAdapter {
 
 // a mid-stream fallback re-enters with its hop's request, so the walk keeps the stamped targets and the first hop's metadata
 async fn walk_hops(
-    source: &mut Source<'_>,
-    successors: &mut Successors<'_>,
+    source: &mut Source,
+    successors: &mut Successors,
     request: &mut RequestMap,
     engine_run: &EngineRun<'_>,
 ) -> Result<Response, RouterError> {

@@ -36,25 +36,25 @@ pub(super) enum Answer {
     Sync(SyncAnswer),
 }
 
-pub(super) struct Source<'run> {
+// A walk and its successors share the snapshot taken before the first attempt.
+// Owning these handles leaves Dispatch borrowing only for the current hop,
+// so the engine's future is Send for every hop lifetime.
+pub(super) struct Source {
     pub(super) kind: AttemptKind,
-    pub(super) snapshot: &'run DeploymentCatalog,
+    pub(super) snapshot: Arc<DeploymentCatalog>,
     pub(super) stash: Mutex<Option<Answer>>,
-    pub(super) router: &'run ProxyRouter,
-    pub(super) services: &'run dyn RouteServices,
-    pub(super) chains: &'run ParsedChains,
+    pub(super) router: Arc<ProxyRouter>,
+    pub(super) services: Arc<dyn RouteServices>,
+    pub(super) chains: Arc<ParsedChains>,
 }
 
 pub(super) struct Dispatch<'hop> {
-    source: &'hop Source<'hop>,
+    source: &'hop Source,
     hop: &'hop HopRequest,
 }
 
-impl HopSource for Source<'_> {
-    type Dispatch<'hop>
-        = Dispatch<'hop>
-    where
-        Self: 'hop;
+impl HopSource for Source {
+    type Dispatch<'hop> = Dispatch<'hop>;
 
     fn dispatch<'hop>(&'hop mut self, hop: &'hop HopRequest) -> Self::Dispatch<'hop> {
         Dispatch { source: self, hop }
@@ -139,7 +139,7 @@ impl AttemptDispatch for Dispatch<'_> {
         let group = Some(self.hop.model_group.as_str());
         let all = source
             .router
-            .catalog_queries(source.snapshot)
+            .catalog_queries(&source.snapshot)
             .lookup
             .get_model_list(group, None)
             .unwrap_or_default();
@@ -151,7 +151,7 @@ impl AttemptDispatch for Dispatch<'_> {
             .collect();
         let cooling = source.services.cooling_deployments(&ids).await;
         let healthy = ids.iter().filter(|id| !cooling.contains(*id)).count();
-        let chains = source.chains;
+        let chains = &source.chains;
         Ok(Availability {
             healthy_deployments: healthy,
             all_deployments,

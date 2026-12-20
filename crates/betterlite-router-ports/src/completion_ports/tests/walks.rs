@@ -8,6 +8,7 @@ use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::fallback_attempts::hops::HopSource as _;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
@@ -20,8 +21,10 @@ use serde_json::Number;
 
 use super::support::{
     Cooling, Services, chat_request, cooled_walk, entry, lock, parts, server_error, text,
-    with_backup,
+    two_deployments, with_backup,
 };
+use crate::completion_ports::chains::ParsedChains;
+use crate::completion_ports::fallback_helpers::{AttemptKind, Source};
 use crate::proxy_router::router::ProxyRouter;
 
 fn json(source: &str) -> Json {
@@ -149,6 +152,27 @@ fn first_order_fails(request: &RequestMap) -> Option<ErrorClass> {
 }
 
 const CHAT_TO_BACKUP: &str = r#"[{"chat":["backup"]}]"#;
+
+#[test]
+fn hop_counts_keep_the_snapshot() {
+    let router = with_backup();
+    let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
+    let source = Source {
+        kind: AttemptKind::Async(Arc::new(Scripted {
+            seen: Mutex::new(Vec::new()),
+            failure: chat_fails_down,
+        })),
+        snapshot: router.catalog_snapshot(),
+        stash: Mutex::new(None),
+        router,
+        services: Arc::new(Services),
+        chains: Arc::new(ParsedChains::new(&run).unwrap()),
+    };
+    *source.router.catalog.write().unwrap() = two_deployments().catalog_snapshot();
+    assert_eq!(source.model_group_size("chat"), 2);
+    assert_eq!(source.model_group_size("backup"), 1);
+    assert_eq!(source.model_group_size("missing"), 0);
+}
 
 fn paused(id: &str, model: &str, blocked: bool) -> ModelEntry {
     let mut deployment = entry("chat", id, model);

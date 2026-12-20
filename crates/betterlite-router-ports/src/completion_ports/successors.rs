@@ -1,9 +1,10 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::deployment_filters::OrderedDeployment;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::fallback_attempts::engine::attempts::run_async_fallback;
 use betterlite_router::fallback_attempts::engine::{ChainHop, FailedHop, FallbackSuccessors, Walk};
@@ -30,11 +31,10 @@ use super::chains::{ChainState, ParsedChains, resolve};
 use super::errors::{integer, object, text};
 use crate::proxy_router::router::ProxyRouter;
 
-// Router.async_function_with_fallbacks_common_utils over B310's walk: the decision is B399's, the walk the engine's.
-pub(super) struct Successors<'run> {
-    pub(super) chains: &'run ParsedChains,
-    pub(super) router: &'run ProxyRouter,
-    pub(super) snapshot: &'run DeploymentCatalog,
+pub(super) struct Successors {
+    pub(super) chains: Arc<ParsedChains>,
+    pub(super) router: Arc<ProxyRouter>,
+    pub(super) snapshot: Arc<DeploymentCatalog>,
 }
 
 // the targets common_utils hands run_async_fallback, owned so the walk can borrow the request again
@@ -84,7 +84,7 @@ impl Resolved<'_> {
     }
 }
 
-impl Successors<'_> {
+impl Successors {
     fn resolved(&self, lookup: &[&str], walk: &Walk<'_, '_>) -> Resolved<'_> {
         let names = walk.run.names;
         let attempted = &walk.state.attempted;
@@ -119,7 +119,7 @@ impl Successors<'_> {
     ) -> Result<Vec<Option<i64>>, FallbackError> {
         let metadata = object(request, "metadata");
         let team_id = text(&metadata, "user_api_key_team_id");
-        let queries = self.router.catalog_queries(self.snapshot);
+        let queries = self.router.catalog_queries(&self.snapshot);
         let deployments = queries
             .lookup
             .get_model_list(Some(group), team_id)
@@ -221,7 +221,7 @@ fn order_targets(targets: &[PolicyTarget]) -> Result<Vec<FallbackTarget>, Fallba
         let Some(level) = target.target_order else {
             continue;
         };
-        let mut fields = JsonObject::new();
+        let mut fields = JsonMap::new();
         fields.insert(String::from("model"), Json::Text(target.model.clone()));
         let order = Json::Number(serde_json::Number::from(level));
         fields.insert(String::from("_target_order"), order);
@@ -245,7 +245,7 @@ fn stamp_attempted(request: &mut JsonMap, walk: &Walk<'_, '_>, group: Option<&st
 }
 
 #[async_trait]
-impl FallbackSuccessors for Successors<'_> {
+impl FallbackSuccessors for Successors {
     async fn fallback_after_failure<S, R>(
         &mut self,
         source: &mut S,
