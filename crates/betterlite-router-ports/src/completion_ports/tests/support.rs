@@ -329,11 +329,10 @@ impl FallbackRuns for Walks {
 
     async fn run_sync(
         &self,
-        run: Box<FallbackRun>,
+        _run: Box<FallbackRun>,
         _attempt: Arc<dyn SyncAttempt>,
     ) -> Result<SyncAnswer, RouterError> {
-        lock(&self.0).push(run.request);
-        Ok(SyncAnswer::Response(Box::new(text("walked"))))
+        Err(RouterError::from("the prompt factory has no blocking leg"))
     }
 }
 

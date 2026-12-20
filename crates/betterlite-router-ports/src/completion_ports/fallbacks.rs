@@ -125,8 +125,7 @@ impl FallbackRuns for FallbacksAdapter {
         run: Box<FallbackRun>,
         attempt: Arc<dyn AsyncAttempt>,
     ) -> Result<AsyncAnswer, RouterError> {
-        let answer = self.execute(*run, AttemptKind::Async(attempt)).await?;
-        into_async(answer)
+        into_async(self.execute(*run, AttemptKind::Async(attempt)).await?)
     }
 
     async fn run_sync(
@@ -134,8 +133,6 @@ impl FallbackRuns for FallbacksAdapter {
         run: Box<FallbackRun>,
         attempt: Arc<dyn SyncAttempt>,
     ) -> Result<SyncAnswer, RouterError> {
-        self.execute(*run, AttemptKind::Sync(attempt))
-            .await
-            .and_then(into_sync)
+        into_sync(self.execute(*run, AttemptKind::Sync(attempt)).await?)
     }
 }
