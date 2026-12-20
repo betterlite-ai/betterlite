@@ -87,7 +87,10 @@ impl<Inner: Subscriber> Layer<Inner> for Events {
     }
 }
 
-fn captured_log<T, F: FnOnce() -> T>(run: F) -> (T, Vec<CapturedEvent>) {
+fn captured_log<T, F>(run: F) -> (T, Vec<CapturedEvent>)
+where
+    F: FnOnce() -> T,
+{
     let events = Events::default();
     let subscriber = tracing_subscriber::registry().with(events.clone());
     let output = with_default(subscriber, run);
