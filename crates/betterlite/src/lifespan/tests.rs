@@ -558,8 +558,10 @@ impl SemanticFilterRuntime for RecordingRuntime {
         &self,
         settings: &SemanticToolFilterSettings,
     ) -> Result<Arc<dyn SemanticToolIndex>, SemanticFilterError> {
-        let mut built = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        built.push(settings.embedding_model.clone());
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(settings.embedding_model.clone());
         Err(SemanticFilterError::Failed(
             "no index in this test".to_owned(),
         ))
