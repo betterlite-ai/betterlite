@@ -73,6 +73,7 @@ dod:
   proof: [rate-limited-tests, no-stage]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^routing::router_core::model_rate_limit_check::tests::/) | test(/^app::inference::router_completion::tests::/) | test(/^router_core::/)'
   commands:
   - id: pre-call-tests
     why: the check misses a refusal, maps it to the wrong error or ignores the runtime toggle

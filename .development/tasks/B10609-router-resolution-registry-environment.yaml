@@ -111,6 +111,7 @@ dod:
   proof: [regressions, oracle]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^cost::/) | test(/^api::passthrough_call::/) | test(/^proxy_router::/) | test(/^router_source::/) | test(/^cost_service::/) | test(/^cost_estimate_route::/) | test(/^state::/) | test(/^shared_ports::/) | test(/^media_relay_logging::/) | test(/^container_calls::/) | test(/^lifespan::router_boot::/) | test(/^deployment_sync::/)'
   commands:
   - id: registry-tests
     why: a lookup still resolves over an empty registry

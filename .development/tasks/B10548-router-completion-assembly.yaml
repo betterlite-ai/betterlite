@@ -137,6 +137,7 @@ dod:
   proof: [assembly-home]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^app::inference::router_completion::/) | test(/^sections::fallback_plans::tests::/) | test(/^sections::routing_timeouts::tests::/)'
   commands:
   - id: assembly-tests
     why: RouterCompletion cannot be assembled from the startup router, or the handle source, the queue or the Runtime check does not reach the parts

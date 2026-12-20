@@ -76,6 +76,7 @@ scope:
     - crates/betterlite-server/src/spend/log_payload/cold_storage.rs
     - crates/betterlite-server/src/spend/log_payload/content.rs
     - crates/betterlite-server/src/spend/log_payload/tests/resolve.rs
+    - crates/betterlite-config/src/sections.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/session_handler.py#L265-L320
@@ -105,6 +106,7 @@ dod:
     proof: [handler-trait, regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^responses_session_store::/) | test(/^sections::responses_session_lookup::tests::/) | test(/^spend::log_payload::/) | test(/^api::responses_session_history::/) | test(/^api::responses_chat_call::/) | test(/^api::responses_tool_repair::/)'
   commands:
     - id: store-tests
       why: the spend log reader is missing, loses the session order or decodes a JSON column wrong
@@ -134,7 +136,7 @@ out_of_scope:
   - "The active loggers ColdStorageHandler reads through: B10591."
   - "The other LiteLLM_SpendLogs columns in SessionLog.columns: they only reach LiteLLM's debug record."
 pitfalls:
-  - "If crates/betterlite-config/src/sections.rs on your base has no responses_session_lookup entry, answer blocked naming the architect's stub and two lines; never add them yourself."
+  - "Architect ruling (12-20): sections.rs is a shared registry, but this task both defines responses_session_lookup's Settings and reads config.sections.responses_session_lookup, so it adds that one entry to the sections! list in crates/betterlite-config/src/sections.rs itself (the pub mod line is already there). No other edit to sections.rs."
   - "SESSION_SQL is SELECT * ending in a semicolon; run it as handed and read the four columns by name, never wrap it in row_to_json, since a subquery's ORDER BY is not kept by the outer select."
   - "betterlite-server-spend builds serde_json with arbitrary_precision: turn each serde_json::Value into Json with from_value, never through from_str into an untagged type, or every float fails."
   - "cold_storage.rs already imports the server port named ColdStorageReader; import B915's trait under another name there."
