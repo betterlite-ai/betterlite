@@ -3,7 +3,7 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use self::schema::{EasyMsg, InputItem, ItemRef};
+use self::schema::{InputItem, InputMessage, ItemRef};
 use crate::compaction_history::error::RequestValidationError;
 
 pub mod schema;
@@ -62,13 +62,13 @@ fn encode<T: Serialize>(position: usize, kind: &str, value: &T) -> Verdict<Json>
 }
 
 fn validate_untyped(position: usize, item: &Json) -> Verdict<Json> {
-    match convert::<EasyMsg, _>(position, "message", item) {
-        Ok(message) => encode(position, "message", &message),
-        Err(error) => match convert::<ItemRef, _>(position, "item_reference", item) {
-            Ok(reference) => Ok(reference_item(reference)),
-            Err(_) => Err(error),
+    convert::<InputMessage, _>(position, "message", item).map_or_else(
+        |error| {
+            convert::<ItemRef, _>(position, "item_reference", item)
+                .map_or_else(|_| Err(error), |reference| Ok(reference_item(reference)))
         },
-    }
+        |message| encode(position, "message", &message),
+    )
 }
 
 fn validate_item(position: usize, item: &Json) -> Verdict<Json> {

@@ -117,6 +117,21 @@ detail_enums! {
     }
 }
 
+detail_enums! {
+    Phase {
+        Commentary => "commentary",
+        FinalAnswer => "final_answer",
+    }
+}
+
+detail_enums! {
+    MessageRole {
+        User => "user",
+        System => "system",
+        Developer => "developer",
+    }
+}
+
 #[derive(Default, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BreakpointMode {
@@ -140,46 +155,24 @@ impl TryFrom<Object> for Breakpoint {
 }
 
 #[derive(Deserialize, Serialize)]
-pub struct ImageBlock {
-    pub detail: Detail,
-    pub file_id: Option<String>,
-    pub image_url: Option<String>,
-    #[serde(default)]
-    pub prompt_cache_breakpoint: Breakpoint,
+#[serde(untagged)]
+pub enum Present<T> {
+    #[serde(skip_deserializing)]
+    Absent,
+    Value(Box<T>),
 }
 
-#[derive(Deserialize, Serialize)]
-pub struct FileBlock {
-    #[serde(default)]
-    pub detail: FileDetail,
-    #[serde(default)]
-    pub file_data: String,
-    pub file_id: Option<String>,
-    #[serde(default)]
-    pub file_url: String,
-    #[serde(default)]
-    pub filename: String,
-    #[serde(default)]
-    pub prompt_cache_breakpoint: Breakpoint,
+impl<T> Default for Present<T> {
+    fn default() -> Self {
+        Self::Absent
+    }
 }
 
-#[derive(Deserialize, Serialize)]
-pub struct OutputFileBlock {
-    #[serde(default)]
-    pub detail: FileDetail,
-    pub file_data: Option<String>,
-    pub file_id: Option<String>,
-    pub file_url: Option<String>,
-    pub filename: Option<String>,
-    pub prompt_cache_breakpoint: Option<Breakpoint>,
-}
-
-#[derive(Deserialize, Serialize)]
-pub struct ImageContent {
-    pub detail: Option<Detail>,
-    pub file_id: Option<String>,
-    pub image_url: Option<String>,
-    pub prompt_cache_breakpoint: Option<Breakpoint>,
+impl<T> Present<T> {
+    #[must_use]
+    pub const fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
 }
 
 fn parse_breakpoint_mode(object: &Object) -> Result<BreakpointMode, serde_json::Error> {

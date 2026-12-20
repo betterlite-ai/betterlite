@@ -1,10 +1,11 @@
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use serde_with::rust::double_option;
 
 use self::shapes::{
-    ActionField, ActionListField, Breakpoint, Caller, ClickButton, FileBlock, ImageBlock,
-    ImageContent, MessageStatus, OutputFileBlock,
+    ActionField, ActionListField, Breakpoint, Caller, ClickButton, Detail, FileDetail, MessageRole,
+    MessageStatus, Phase, Present,
 };
 
 pub mod shapes;
@@ -62,6 +63,8 @@ macro_rules! input_item {
 
 records! {
     EasyMsg { content: MessageContent, role: EasyRole, #[serde(skip_serializing_if = "Option::is_none")] phase: Option<Phase> }
+    PhasedMsg { content: MessageContent, role: EasyRole, phase: Nullable<Phase> }
+    MessageMsg { content: Vec<InputBlock>, role: MessageRole, #[serde(default, skip_serializing_if = "Option::is_none")] status: Option<MessageStatus> }
     OutputMsg { id: String, content: Vec<OutputBlock>, role: OutputRole, status: MessageStatus, #[serde(skip_serializing_if = "Option::is_none")] phase: Option<Phase> }
     FnCall { arguments: String, call_id: String, name: String, caller: Option<Caller>, #[serde(default)] status: MessageStatus, #[serde(default, skip_serializing_if = "String::is_empty")] namespace: String }
     CustomCall { call_id: String, input: String, name: String, caller: Option<Caller> }
@@ -70,8 +73,12 @@ records! {
     ComputerCall { call_id: String, id: String, pending_safety_checks: Vec<SafetyCheck>, status: MessageStatus, #[serde(default)] action: ActionField, #[serde(default)] actions: ActionListField }
     SafetyCheck { id: String }
     ComputerOutput { call_id: String, output: Screenshot }
+    ScreenshotContent { #[serde(default, skip_serializing_if = "Present::is_absent")] file_id: Present<String>, #[serde(default, skip_serializing_if = "Present::is_absent")] image_url: Present<String> }
     FileSearch { id: String, queries: Vec<String>, status: FileSearchStatus }
     WebSearch { id: String, action: WebAction, status: WebStatus }
+    SearchAction { #[serde(default, skip_serializing_if = "Present::is_absent")] queries: Present<Vec<String>>, #[serde(default, skip_serializing_if = "Present::is_absent")] query: Present<String>, #[serde(default, skip_serializing_if = "Present::is_absent")] sources: Present<Vec<WebSource>> }
+    OpenPageAction { #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")] url: Option<Option<String>> }
+    SourceUrl { url: String }
     ToolSearchCall { arguments: Json }
     ToolSearchOutput { tools: Vec<ToolParam> }
     AdditionalTools { role: DeveloperRole, tools: Vec<ToolParam> }
@@ -95,17 +102,21 @@ records! {
     ItemRef { id: String }
     ProgramItem { call_id: String, code: String, fingerprint: String, id: String }
     ProgramOutputItem { call_id: String, id: String, result: String, status: ProgramStatus }
-    TextBlock { text: String, #[serde(default)] prompt_cache_breakpoint: Breakpoint }
-    ToolTextBlock { text: String, prompt_cache_breakpoint: Option<Breakpoint> }
+    TextBlock { text: String, #[serde(default, skip_serializing_if = "Present::is_absent")] prompt_cache_breakpoint: Present<Breakpoint> }
+    ToolTextBlock { text: String, #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")] prompt_cache_breakpoint: Option<Option<Breakpoint>> }
+    ImageBlock { detail: Detail, #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")] file_id: Option<Option<String>>, #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")] image_url: Option<Option<String>>, #[serde(default, skip_serializing_if = "Present::is_absent")] prompt_cache_breakpoint: Present<Breakpoint> }
+    FileBlock { #[serde(default, skip_serializing_if = "Present::is_absent")] detail: Present<FileDetail>, #[serde(default, skip_serializing_if = "Present::is_absent")] file_data: Present<String>, #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")] file_id: Option<Option<String>>, #[serde(default, skip_serializing_if = "Present::is_absent")] file_url: Present<String>, #[serde(default, skip_serializing_if = "Present::is_absent")] filename: Present<String>, #[serde(default, skip_serializing_if = "Present::is_absent")] prompt_cache_breakpoint: Present<Breakpoint> }
+    OutputFileBlock { #[serde(default, skip_serializing_if = "Present::is_absent")] detail: Present<FileDetail>, #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")] file_data: Option<Option<String>>, #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")] file_id: Option<Option<String>>, #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")] file_url: Option<Option<String>>, #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")] filename: Option<Option<String>>, #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")] prompt_cache_breakpoint: Option<Option<Breakpoint>> }
+    ImageContent { #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")] detail: Option<Option<Detail>>, #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")] file_id: Option<Option<String>>, #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")] image_url: Option<Option<String>>, #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")] prompt_cache_breakpoint: Option<Option<Breakpoint>> }
     SummaryTextBlock { text: String }
     ReasoningTextBlock { text: String }
-    ClickAction { button: ClickButton, keys: Option<Vec<String>>, x: i64, y: i64 }
-    DoubleClickAction { keys: Nullable<Vec<String>>, x: i64, y: i64 }
+    ClickAction { button: ClickButton, keys: Option<Vec<String>>, #[serde(rename = "x")] horizontal: i64, #[serde(rename = "y")] vertical: i64 }
+    DoubleClickAction { keys: Nullable<Vec<String>>, #[serde(rename = "x")] horizontal: i64, #[serde(rename = "y")] vertical: i64 }
     DragAction { keys: Option<Vec<String>>, path: Vec<DragPath> }
-    DragPath { x: i64, y: i64 }
+    DragPath { #[serde(rename = "x")] horizontal: i64, #[serde(rename = "y")] vertical: i64 }
     KeypressAction { keys: Vec<String> }
-    MoveAction { keys: Option<Vec<String>>, x: i64, y: i64 }
-    ScrollAction { keys: Option<Vec<String>>, scroll_x: i64, scroll_y: i64, x: i64, y: i64 }
+    MoveAction { keys: Option<Vec<String>>, #[serde(rename = "x")] horizontal: i64, #[serde(rename = "y")] vertical: i64 }
+    ScrollAction { keys: Option<Vec<String>>, scroll_x: i64, scroll_y: i64, #[serde(rename = "x")] horizontal: i64, #[serde(rename = "y")] vertical: i64 }
     TypeAction { text: String }
     OutputText { annotations: Vec<Annotation>, text: String }
     RefusalText { refusal: String }
@@ -127,11 +138,11 @@ records! {
     NameTool { name: String }
     NamespaceDef { description: String, name: String, tools: Vec<NamespaceMember> }
     CodeInterpreterDef { container: Container }
+    EmptyRecord {}
 }
 
 unit_enums! {
     EasyRole { User, Assistant, System, Developer }
-    Phase { Commentary, FinalAnswer }
     OutputRole { Assistant }
     DeveloperRole { Developer }
     FileSearchStatus { InProgress, Searching, Completed, Incomplete, Failed }
@@ -151,11 +162,12 @@ tags! {
     enum CustomBlock { "input_text" => Text(TextBlock), "input_image" => Image(ImageBlock), "input_file" => File(FileBlock) }
     enum OutputBlock { "output_text" => Text(OutputText), "refusal" => Refusal(RefusalText) }
     enum Annotation { "file_citation" => FileCitation(FileCitation), "url_citation" => UrlCitation(UrlCitation), "container_file_citation" => ContainerCitation(ContainerCitation), "file_path" => FilePath(FilePath) }
-    enum Screenshot { "computer_screenshot" => Computer(Object) }
-    enum WebAction { "search" => Search(Object), "open_page" => OpenPage(Object), "find_in_page" => Find(FindPage) }
+    enum Screenshot { "computer_screenshot" => Computer(ScreenshotContent) }
+    enum WebSource { "url" => Url(SourceUrl) }
+    enum WebAction { "search" => Search(SearchAction), "open_page" => OpenPage(OpenPageAction), "find_in_page" => Find(FindPage) }
     enum SummaryBlock { "summary_text" => SummaryText(SummaryTextBlock) }
     enum ReasoningBlock { "reasoning_text" => Text(ReasoningTextBlock) }
-    enum ComputerAction { "click" => Click(ClickAction), "double_click" => DoubleClick(DoubleClickAction), "drag" => Drag(DragAction), "keypress" => Keypress(KeypressAction), "move" => Move(MoveAction), "screenshot" => Screenshot(Object), "scroll" => Scroll(ScrollAction), "type" => Type(TypeAction), "wait" => Wait(Object) }
+    enum ComputerAction { "click" => Click(ClickAction), "double_click" => DoubleClick(DoubleClickAction), "drag" => Drag(DragAction), "keypress" => Keypress(KeypressAction), "move" => Move(MoveAction), "screenshot" => Screenshot(EmptyRecord), "scroll" => Scroll(ScrollAction), "type" => Type(TypeAction), "wait" => Wait(EmptyRecord) }
     enum CodeOutput { "logs" => Logs(LogsBlock), "image" => Image(ImageUrl) }
     enum PatchOp { "create_file" => Create(DiffPath), "delete_file" => Delete(PathOnly), "update_file" => Update(DiffPath) }
     enum ShellOutcome { "timeout" => Timeout(Object), "exit" => Exit(ExitCode) }
@@ -177,6 +189,14 @@ pub enum Nullable<T> {
 pub enum MessageContent {
     Text(String),
     Blocks(Vec<InputBlock>),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum InputMessage {
+    Phased(Box<PhasedMsg>),
+    Message(Box<MessageMsg>),
+    Easy(Box<EasyMsg>),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -203,7 +223,7 @@ pub enum Container {
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum MessageItem {
-    Easy(Box<EasyMsg>),
+    Input(Box<InputMessage>),
     Output(Box<OutputMsg>),
 }
 
@@ -234,7 +254,7 @@ input_item! {
     "mcp_approval_request" => McpApprovalRequest(McpRequest),
     "mcp_approval_response" => McpApprovalResponse(McpResponse),
     "mcp_call" => McpCall(McpCallItem),
-    "compaction_trigger" => CompactionTrigger(Object),
+    "compaction_trigger" => CompactionTrigger(EmptyRecord),
     "item_reference" => ItemReference(ItemRef),
     "program" => Program(ProgramItem),
     "program_output" => ProgramOutput(ProgramOutputItem),

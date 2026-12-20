@@ -43,11 +43,12 @@ fn tool_count(tools: &[Json]) -> usize {
     count
 }
 
-const MAP_FIELDS: [&str; 7] = [
+const MAP_FIELDS: [&str; 8] = [
     "arguments",
     "attributes",
     "env",
     "headers",
+    "input_examples",
     "input_schema",
     "output_schema",
     "parameters",
@@ -71,7 +72,8 @@ fn check_nested_limits(value: &Json, limits: ApiLimits, in_map: bool) -> Result<
                 }))?;
             }
             for (name, item) in fields {
-                let mapped = in_map || MAP_FIELDS.contains(&name.as_str());
+                let annotations = name == "annotations" && matches!(item, Json::Object(_));
+                let mapped = in_map || annotations || MAP_FIELDS.contains(&name.as_str());
                 check_nested_limits(item, limits, mapped)?;
             }
             Ok(())
