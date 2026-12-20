@@ -66,10 +66,8 @@ fn access_sync_delete_hands_the_minted_access_to_the_environment_and_request() {
         "{}",
         received.head
     );
-    assert_eq!(
-        fixture.seen_accesses(),
-        vec![observed("environment"), observed("delete")]
-    );
+    let seen = fixture.seen_accesses();
+    assert_eq!(seen, vec![observed("environment"), observed("delete")]);
     let calls = fixture.calls();
     assert_eq!(calls.first().map(String::as_str), Some("access_blocking|1"));
     assert_eq!(calls.get(1).map(String::as_str), Some("environment||0|1"));
@@ -113,10 +111,8 @@ async fn access_async_delete_hands_the_minted_access_to_the_environment_and_requ
         "{}",
         received.head
     );
-    assert_eq!(
-        fixture.seen_accesses(),
-        vec![observed("environment"), observed("delete")]
-    );
+    let seen = fixture.seen_accesses();
+    assert_eq!(seen, vec![observed("environment"), observed("delete")]);
     let calls = fixture.calls();
     assert_eq!(calls.first().map(String::as_str), Some("access|1"));
     assert_eq!(calls.get(1).map(String::as_str), Some("environment||0|1"));
@@ -159,10 +155,8 @@ fn access_sync_cancel_hands_the_minted_access_to_the_environment_and_request() {
         "{}",
         received.head
     );
-    assert_eq!(
-        fixture.seen_accesses(),
-        vec![observed("environment"), observed("cancel")]
-    );
+    let seen = fixture.seen_accesses();
+    assert_eq!(seen, vec![observed("environment"), observed("cancel")]);
     let calls = fixture.calls();
     assert_eq!(calls.first().map(String::as_str), Some("access_blocking|1"));
     assert_eq!(calls.get(1).map(String::as_str), Some("environment||0|1"));
@@ -206,10 +200,8 @@ async fn access_async_cancel_hands_the_minted_access_to_the_environment_and_requ
         "{}",
         received.head
     );
-    assert_eq!(
-        fixture.seen_accesses(),
-        vec![observed("environment"), observed("cancel")]
-    );
+    let seen = fixture.seen_accesses();
+    assert_eq!(seen, vec![observed("environment"), observed("cancel")]);
     let calls = fixture.calls();
     assert_eq!(calls.first().map(String::as_str), Some("access|1"));
     assert_eq!(calls.get(1).map(String::as_str), Some("environment||0|1"));

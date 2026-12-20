@@ -78,10 +78,8 @@ fn access_sync_get_hands_the_minted_access_to_the_environment_and_request() {
         "{}",
         received.head
     );
-    assert_eq!(
-        fixture.seen_accesses(),
-        vec![observed("environment"), observed("request")]
-    );
+    let seen = fixture.seen_accesses();
+    assert_eq!(seen, vec![observed("environment"), observed("request")]);
     let recorded = logging.pre_call.as_ref().unwrap();
     assert_eq!(recorded.api_key.expose_secret(), "");
     assert!(
@@ -125,10 +123,8 @@ async fn access_async_get_hands_the_minted_access_to_the_environment_and_request
         "{}",
         received.head
     );
-    assert_eq!(
-        fixture.seen_accesses(),
-        vec![observed("environment"), observed("request")]
-    );
+    let seen = fixture.seen_accesses();
+    assert_eq!(seen, vec![observed("environment"), observed("request")]);
     let recorded = logging.pre_call.as_ref().unwrap();
     assert_eq!(recorded.api_key.expose_secret(), "");
     assert!(

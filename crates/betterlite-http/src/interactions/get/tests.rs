@@ -76,8 +76,8 @@ impl Fixture {
         if let Ok(mut seen) = self.seen_accesses.lock() {
             seen.push(SeenAccess {
                 target,
-                token: access.map(|access| access.token.expose_secret().to_owned()),
-                project: access.map(|access| access.project.clone()),
+                token: access.map(|found| found.token.expose_secret().to_owned()),
+                project: access.map(|found| found.project.clone()),
             });
         }
     }
@@ -217,16 +217,20 @@ impl GetInteractionConfig for Fixture {
             Some(request.litellm_params),
         );
         self.note_access("request", request.access);
-        let url = match request.access {
-            Some(access) => format!(
-                "{}/projects/{}/interactions/{}",
-                request.api_base, access.project, request.interaction_id
-            ),
-            None => format!(
-                "{}/v1beta/interactions/{}",
-                request.api_base, request.interaction_id
-            ),
-        };
+        let url = request.access.map_or_else(
+            || {
+                format!(
+                    "{}/v1beta/interactions/{}",
+                    request.api_base, request.interaction_id
+                )
+            },
+            |found| {
+                format!(
+                    "{}/projects/{}/interactions/{}",
+                    request.api_base, found.project, request.interaction_id
+                )
+            },
+        );
         Ok(PreparedRequest {
             url,
             params: self.params.clone(),
@@ -487,7 +491,7 @@ fn get_interaction_sends_the_caller_headers_to_validate_environment(
     get_interaction(&fixture, &mut clients, &mut logging, None, &call.request()).unwrap();
 
     let calls = fixture.calls();
-    let environment = calls.iter().find(|call| call.starts_with("environment|"));
+    let environment = calls.iter().find(|entry| entry.starts_with("environment|"));
     assert_eq!(environment.map(String::as_str), Some(expected));
     serving.finish().unwrap();
 }

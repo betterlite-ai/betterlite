@@ -99,8 +99,8 @@ impl Fixture {
         if let Ok(mut seen) = self.seen_accesses.lock() {
             seen.push(SeenAccess {
                 target,
-                token: access.map(|access| access.token.expose_secret().to_owned()),
-                project: access.map(|access| access.project.clone()),
+                token: access.map(|found| found.token.expose_secret().to_owned()),
+                project: access.map(|found| found.project.clone()),
             });
         }
     }
@@ -272,13 +272,16 @@ impl CreateInteractionConfig for Fixture {
         self.note_params(request.litellm_params);
         self.note_key(request.api_key);
         self.note_access("url", request.access);
-        match request.access {
-            Some(access) => Ok(format!(
-                "{}/projects/{}/interactions",
-                request.api_base, access.project
-            )),
-            None => Ok(format!("{}/v1beta/interactions", request.api_base)),
-        }
+        let url = request.access.map_or_else(
+            || format!("{}/v1beta/interactions", request.api_base),
+            |found| {
+                format!(
+                    "{}/projects/{}/interactions",
+                    request.api_base, found.project
+                )
+            },
+        );
+        Ok(url)
     }
 
     fn transform_request(&self, request: &TransformRequest<'_>) -> Result<Params, FixtureError> {

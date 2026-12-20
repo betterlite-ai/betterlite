@@ -383,7 +383,7 @@ fn create_interaction_validates_an_absent_model_as_an_empty_string() {
     let (_outcome, _logging) = run(&fixture, &call);
 
     let calls = fixture.calls();
-    let environment = calls.iter().find(|call| call.starts_with("environment|"));
+    let environment = calls.iter().find(|entry| entry.starts_with("environment|"));
     assert_eq!(
         environment.map(String::as_str),
         Some("environment||0|1"),

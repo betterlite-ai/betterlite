@@ -68,8 +68,8 @@ impl Fixture {
         if let Ok(mut seen) = self.seen_accesses.lock() {
             seen.push(SeenAccess {
                 target,
-                token: access.map(|access| access.token.expose_secret().to_owned()),
-                project: access.map(|access| access.project.clone()),
+                token: access.map(|found| found.token.expose_secret().to_owned()),
+                project: access.map(|found| found.project.clone()),
             });
         }
     }
@@ -148,16 +148,20 @@ impl Fixture {
         params: &Params,
         suffix: &str,
     ) -> PreparedRequest {
-        let url = match request.access {
-            Some(access) => format!(
-                "{}/projects/{}/interactions/{}{suffix}",
-                request.api_base, access.project, request.interaction_id
-            ),
-            None => format!(
-                "{}/v1beta/interactions/{}{suffix}",
-                request.api_base, request.interaction_id
-            ),
-        };
+        let url = request.access.map_or_else(
+            || {
+                format!(
+                    "{}/v1beta/interactions/{}{suffix}",
+                    request.api_base, request.interaction_id
+                )
+            },
+            |found| {
+                format!(
+                    "{}/projects/{}/interactions/{}{suffix}",
+                    request.api_base, found.project, request.interaction_id
+                )
+            },
+        );
         PreparedRequest {
             url,
             params: params.clone(),
