@@ -1,0 +1,25 @@
+name: usage-chat-unbound-caller
+config: |
+  general_settings:
+    master_key: null
+    disable_budget_reservation: true
+  litellm_settings:
+    num_retries: 0
+env:
+  OPENAI_API_KEY: sk-oracle-usage-chat
+  OPENAI_API_BASE: "{{upstream}}/v1"
+  TZ: UTC
+  LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY: "true"
+request:
+  method: POST
+  path: /usage/ai/chat
+  headers: {content-type: application/json}
+  body:
+    messages: [{role: user, content: "Show my usage."}]
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: [content-type]
+  upstream_headers: [authorization]
+  ignore:
+    - {pointer: /detail/error, why: betterlite writes its own message}

@@ -1,0 +1,90 @@
+name: usage-chat-plain-defaults
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  litellm_settings:
+    num_retries: 0
+env:
+  OPENAI_API_KEY: sk-oracle-usage-chat
+  OPENAI_API_BASE: "{{upstream}}/v1"
+  TZ: UTC
+steps:
+  - request:
+      method: POST
+      path: /usage/ai/chat
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        messages: [{role: user, content: "What can I ask about?"}]
+    compare:
+      headers: [content-type, cache-control, x-accel-buffering]
+      headers_present: [content-type, cache-control, x-accel-buffering]
+      upstream_headers: [authorization]
+      ignore: []
+  - request:
+      method: POST
+      path: /usage/ai/chat
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: null
+        messages: []
+    compare:
+      headers: [content-type, cache-control, x-accel-buffering]
+      headers_present: [content-type, cache-control, x-accel-buffering]
+      upstream_headers: [authorization]
+      ignore: []
+  - request:
+      method: POST
+      path: /usage/ai/chat
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: "   "
+        messages: [{role: user, content: "Can I compare my models?"}]
+    compare:
+      headers: [content-type, cache-control, x-accel-buffering]
+      headers_present: [content-type, cache-control, x-accel-buffering]
+      upstream_headers: [authorization]
+      ignore: []
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-absent
+      object: chat.completion
+      created: 1767398400
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          finish_reason: stop
+          message:
+            role: assistant
+            content: "You can ask about spending."
+      usage: {prompt_tokens: 120, completion_tokens: 15, total_tokens: 135}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-null
+      object: chat.completion
+      created: 1767398400
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          finish_reason: stop
+          message:
+            role: assistant
+            content: "Ask a usage question."
+      usage: {prompt_tokens: 120, completion_tokens: 15, total_tokens: 135}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-blank
+      object: chat.completion
+      created: 1767398400
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          finish_reason: stop
+          message:
+            role: assistant
+            content: "Yes, you can compare models."
+      usage: {prompt_tokens: 120, completion_tokens: 15, total_tokens: 135}
