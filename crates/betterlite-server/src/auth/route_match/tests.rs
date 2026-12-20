@@ -385,11 +385,16 @@ async fn model_deprecation_paths_pass_the_route_match_stage(#[case] path: &str) 
 #[case::provider_config("/scim/v2/ServiceProviderConfig", true)]
 #[case::bulk("/scim/v2/Bulk", false)]
 #[case::me("/scim/v2/Me", false)]
-#[case::users("/scim/v2/Users", false)]
+#[case::users("/scim/v2/Users", true)]
+#[case::user("/scim/v2/Users/u-ann", true)]
+#[case::groups("/scim/v2/Groups", true)]
+#[case::group("/scim/v2/Groups/t-alpha", true)]
+#[case::nested_user("/scim/v2/Users/a/b", false)]
+#[case::nested_group("/scim/v2/Groups/a/b", false)]
 #[case::empty_resource_type("/scim/v2/ResourceTypes/", false)]
 #[case::deep_resource_type("/scim/v2/ResourceTypes/User/extra", false)]
 #[case::empty_schema("/scim/v2/Schemas/", false)]
-fn scim_discovery_route_admission(#[case] path: &str, #[case] expected: bool) {
+fn scim_route_admission(#[case] path: &str, #[case] expected: bool) {
     assert_eq!(admit(path, "GET").is_ok(), expected);
 }
 
