@@ -39,7 +39,7 @@ use betterlite_redis_fixture::server::RedisFixture;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
-use super::{ResetPhaseBuild, ResetPhaseInputs, RolloverReader, reset_phases};
+use super::{ResetPhaseBuild, ResetPhaseInputs, ResetPhasesError, RolloverReader, reset_phases};
 use crate::background_jobs::adapters::reset_caches::ResetCaches;
 use crate::background_jobs::adapters::reset_caches::tests::memory_caches;
 use crate::background_jobs::adapters::spend_flush::tests::support::{Database, redis_cache};
@@ -283,6 +283,29 @@ async fn reset_phases_report_to_the_pipeline() {
     assert_eq!(count_field(metadata, "num_keys_failed"), Some(0));
     drop(build);
     drop(events);
+    harness.close().await;
+}
+
+#[tokio::test]
+async fn reset_phases_reject_invalid_limits() {
+    let mut harness = Harness::open().await;
+    harness.environment.insert(
+        "RESET_BUDGET_JOB_BATCH_SIZE".to_owned(),
+        "not-a-number".to_owned(),
+    );
+    let inputs = ResetPhaseInputs {
+        config: &harness.config,
+        environment: &harness.environment,
+        database: &harness.handle,
+        caches: &harness.caches,
+        pipeline: &harness.pipeline,
+        rollover: rollover_answer(false),
+        timezones: &harness.timezones,
+    };
+    let Err(error) = reset_phases(inputs) else {
+        panic!("an invalid reset limit must be rejected");
+    };
+    assert!(matches!(error, ResetPhasesError::Limits(_)));
     harness.close().await;
 }
 
