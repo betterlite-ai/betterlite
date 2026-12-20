@@ -11,5 +11,11 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1118
   - what: Preview validation issues replace invalid text and collections with empty values of their type and omit potentially sensitive values from error messages.
     why: The validation input can contain an inline prompt, credentials or conversation history. The field location, issue type and scalar number or boolean still identify the invalid input.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1014
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1016
+  - what: Invalid or unsupported chat parameters return HTTP 400 invalid_request_error with the parameter name and code "400".
+    why: The native chat request needs typed transport and provider fields. Reject malformed overrides before dispatch without exposing their values.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1107-L1118
+  - what: Multipart uploads have a single 1000-part limit across fields and files.
+    why: The shared form decoder counts all parts together. This bounds mixed forms more strictly than separate counters for fields and files.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1157
 kept_bugs: []
