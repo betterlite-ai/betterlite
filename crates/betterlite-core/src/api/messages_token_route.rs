@@ -36,12 +36,6 @@ pub struct MessagesTokenRouteResult {
     pub input_tokens: i64,
 }
 
-// FastAPI's {"detail": ...} body, which an uncaught HTTPException produces
-#[derive(Debug, Serialize)]
-pub struct DetailBody<T> {
-    pub detail: T,
-}
-
 // HTTPException(detail={"error": ...}): the count route's own 400s
 #[derive(Debug, Serialize)]
 pub struct ErrorDetail {

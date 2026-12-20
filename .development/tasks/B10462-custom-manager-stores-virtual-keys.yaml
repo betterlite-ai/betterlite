@@ -82,6 +82,7 @@ dod:
     proof: [deviation-row]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^config_boot::secret_manager::/) | test(/^python_hooks::secret_manager::/) | test(/^key_event_sinks::/) | test(/^secret_contracts::/) | test(/^custom_interface::/) | test(/^routes::key_update::events::/)'
   commands:
     - id: writer-tests
       why: the writer skips the class's own rotate, passes a recovery window LiteLLM never sends, or loses a failure

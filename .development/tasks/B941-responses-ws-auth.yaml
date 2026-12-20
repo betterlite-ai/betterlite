@@ -289,6 +289,7 @@ dod:
   proof: [parser-corpus, new-oracle-cases, oracle]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^api::responses_ws_auth::tests::/) | test(/^sections::responses_ws_auth::tests::/)'
   commands:
   - id: behavior-tests
     why: The named server, core, and config behavior tests are absent or a non-replay contract fails.

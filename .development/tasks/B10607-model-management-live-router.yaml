@@ -136,7 +136,7 @@ pitfalls:
 - "B10576 moves RouterListing's DeploymentLookup impl out of ports.rs and checks that it is gone; leave the impl in ports.rs and change only where its router comes from."
 - "B10412 makes RouteState.catalog live and greps state.rs for CatalogStore, B10324 and B10447 edit public_model_groups and the catalog_queries arguments, and B10320 passes Shared's user_model in model_management.rs; keep the catalog field and their lines."
 - "Read the handle once per request: two reads could see a router the database sync installed between them and split one answer over two routers."
-- "The existing tests build state_for without a router; install the config's router through state.shared.router.install_from_config, or every list comes back empty."
+- "The existing tests build state_for without a router; install the config's router through state.shared.router.install_from_config (it takes the RouterConstruction B10366 adds), or every list comes back empty."
 review_level: security
 budget:
   max_changed_lines: 1500
