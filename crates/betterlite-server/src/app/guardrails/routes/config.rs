@@ -5,7 +5,7 @@ use betterlite_config::sections::guardrail_params::environment::resolve_params;
 use betterlite_config::sections::guardrail_params::error::GuardrailParamsError;
 use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_config::types::LoadedDocument;
-use betterlite_pyhost::json_values::{JsonObject, JsonValue};
+use betterlite_pyhost::json_values::JsonObject;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_server_guardrails::guardrails::admin_reads::state::{
     ConfigGuardrail, ConfigGuardrails,
@@ -30,6 +30,8 @@ struct Entry {
 
 #[derive(Debug, thiserror::Error)]
 enum EntryError {
+    #[error("expected a guardrail mapping")]
+    ExpectedMapping,
     #[error(transparent)]
     Environment(#[from] GuardrailParamsError),
     #[error(transparent)]
@@ -41,7 +43,9 @@ impl Entry {
         item: &ConfigValue,
         environment: &BTreeMap<String, String>,
     ) -> Result<Self, EntryError> {
-        let OpaqueParams(mut fields) = serde_json::from_value(parameter(item))?;
+        let GuardrailValue::Object(mut fields) = guardrail_value(item)? else {
+            return Err(EntryError::ExpectedMapping);
+        };
         // Resolve parameters separately so typed variables use their field parsers and each reference is read once.
         let params = fields.remove("litellm_params");
         let mut resolved = resolve_params(fields, environment)?;
@@ -79,16 +83,26 @@ impl FileGuardrails {
     }
 }
 
-fn parameter(value: &ConfigValue) -> JsonValue {
+// Build the resolver's typed tree directly, without allocating an intermediate JSON document.
+fn guardrail_value(value: &ConfigValue) -> Result<GuardrailValue, EntryError> {
     match value {
-        ConfigValue::Object(map) => map
+        ConfigValue::Object(map) => {
+            let mut fields = BTreeMap::new();
+            for (key, entry) in map {
+                fields.insert(key.clone(), guardrail_value(entry)?);
+            }
+            Ok(GuardrailValue::Object(fields))
+        }
+        ConfigValue::List(items) => items
             .iter()
-            .map(|(key, entry)| (key.clone(), parameter(entry)))
-            .collect(),
-        ConfigValue::List(list) => list.iter().map(parameter).collect(),
-        ConfigValue::Number(number) => JsonValue::Number(number.clone()),
-        ConfigValue::Text(text) => JsonValue::String(text.clone()),
-        ConfigValue::Bool(flag) => JsonValue::Bool(*flag),
-        ConfigValue::Null => JsonValue::Null,
+            .map(guardrail_value)
+            .collect::<Result<_, _>>()
+            .map(GuardrailValue::Array),
+        ConfigValue::Number(number) => {
+            GuardrailValue::deserialize(number).map_err(EntryError::from)
+        }
+        ConfigValue::Text(text) => Ok(GuardrailValue::Text(text.clone())),
+        ConfigValue::Bool(flag) => Ok(GuardrailValue::Boolean(*flag)),
+        ConfigValue::Null => Ok(GuardrailValue::Null),
     }
 }

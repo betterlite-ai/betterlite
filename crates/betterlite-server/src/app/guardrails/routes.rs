@@ -44,9 +44,9 @@ pub struct GuardrailRouteState {
 pub(super) fn mount_admin(
     router: Router,
     state: &Arc<ServerState>,
-    routes: &GuardrailRouteState,
+    guardrails: &GuardrailRouteState,
 ) -> Router {
-    let reads = admin::reads(state, routes);
-    let writes = admin::writes(&routes.mutation);
+    let reads = admin::reads(state, guardrails);
+    let writes = admin::writes(&guardrails.mutation);
     router.merge(reads).merge(writes)
 }

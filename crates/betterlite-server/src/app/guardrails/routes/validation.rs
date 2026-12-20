@@ -5,7 +5,7 @@ use axum::response::{IntoResponse as _, Response};
 use serde::{Deserialize, Serialize};
 
 // Leave room for the default two MiB extractor body plus the validation envelope.
-const MAX_VALIDATION_BYTES: usize = 4_194_304;
+const MAX_VALIDATION_BYTES: usize = 0x0040_0000;
 
 // The write handlers include rejected input, which can contain credentials.
 #[derive(Deserialize, Serialize)]
@@ -47,8 +47,8 @@ pub(super) async fn public_errors(response: Response) -> Response {
                     .last()
                     .is_some_and(|field| field == "guardrail_name")
             {
-                issue.kind = "string_type".to_owned();
-                issue.msg = "Input should be a valid string".to_owned();
+                "string_type".clone_into(&mut issue.kind);
+                "Input should be a valid string".clone_into(&mut issue.msg);
             }
         }
     }

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::str::from_utf8;
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
@@ -9,13 +10,16 @@ use axum::response::Response;
 use axum::{Extension, Router};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
-use betterlite_config::types::Config;
+use betterlite_config::types::{Config, LoadedDocument};
 use betterlite_db::policy_persistence::attachment_list::get_all_attachments_from_db;
 use betterlite_db::policy_persistence::policy_list::get_all_policies_from_db;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use betterlite_server_guardrails::guardrails::admin_mutations::review_rows::ReviewRows as _;
+use betterlite_server_guardrails::guardrails::admin_reads::state::{
+    ConfigGuardrail, ConfigGuardrails as _,
+};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rand::SeedableRng as _;
@@ -27,6 +31,7 @@ use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
 use super::GuardrailRouteState;
+use super::config::FileGuardrails;
 use super::validation::public_errors;
 use crate::app::guardrails;
 use crate::auth::route_match::admit;
@@ -42,7 +47,7 @@ const ENTRY: &str = "
 guardrails:
   - guardrail_name: tools
     guardrail_id: fixed
-    guardrail_info: {labels: [false, 17, null]}
+    guardrail_info: {labels: [false, 17, -9, 0.25, null]}
     litellm_params: {guardrail: tool_policy, mode: pre_call, api_key: abcdefgh}
 ";
 const CREATE: &str = r#"{"guardrail":{"guardrail_name":"tools","litellm_params":{"guardrail":"tool_policy","mode":"pre_call"}}}"#;
@@ -194,10 +199,10 @@ async fn mount_reads_live_state_and_raw_config() {
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let raw = authorized(&app, Method::GET, "/guardrails/list", "").await;
     assert_eq!(raw.status(), StatusCode::OK);
-    let bytes = to_bytes(raw.into_body(), 65_536).await.unwrap();
-    let text = std::str::from_utf8(&bytes).unwrap();
+    let bytes = to_bytes(raw.into_body(), 0x0001_0000).await.unwrap();
+    let text = from_utf8(&bytes).unwrap();
     assert!(text.contains(r#""api_key":"ab****gh""#));
-    assert!(text.contains(r#""labels":[false,17,null]"#));
+    assert!(text.contains(r#""labels":[false,17,-9,0.25,null]"#));
     assert!(!text.contains("abcdefgh"));
     let path = "/guardrails/fixed/info";
     let before = authorized(&app, Method::GET, path, "").await;
@@ -221,9 +226,9 @@ async fn mount_reads_live_state_and_raw_config() {
         .unwrap();
     let after = authorized(&app, Method::GET, path, "").await;
     assert_eq!(after.status(), StatusCode::OK);
-    let info = to_bytes(after.into_body(), 65_536).await.unwrap();
+    let info = to_bytes(after.into_body(), 0x0001_0000).await.unwrap();
     assert!(
-        std::str::from_utf8(&info)
+        from_utf8(&info)
             .unwrap()
             .contains(r#""guardrail_id":"fixed""#)
     );
@@ -386,8 +391,8 @@ async fn mount_start_without_database() {
 }
 
 #[rstest]
-#[case::at_limit(4_194_304, StatusCode::UNPROCESSABLE_ENTITY)]
-#[case::above_limit(4_194_305, StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::at_limit(0x0040_0000, StatusCode::UNPROCESSABLE_ENTITY)]
+#[case::above_limit(0x0040_0001, StatusCode::INTERNAL_SERVER_ERROR)]
 #[tokio::test]
 async fn mount_bounds_validation_errors(#[case] size: usize, #[case] status: StatusCode) {
     let mut payload = br#"{"detail":"Invalid configuration"}"#.to_vec();
@@ -428,8 +433,8 @@ guardrails:
     let app = mounted_with_environment(source, env);
     let response = authorized(&app, Method::GET, "/guardrails/list", "").await;
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
-    let text = std::str::from_utf8(&bytes).unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let text = from_utf8(&bytes).unwrap();
     assert!(text.contains(r#""guardrail_name":"tools""#));
     assert!(text.contains(r#""guardrail_id":"fixed""#));
     assert!(text.contains(r#""api_key":"sa****al""#));
@@ -439,6 +444,28 @@ guardrails:
     assert!(text.contains(r#""labels":["os.environ/REGION",{"region":"west"}]"#));
     assert!(text.contains(r#""absent":null"#));
     assert!(text.contains(r#""empty":null"#));
+}
+
+#[test]
+fn mount_config_isolates_malformed_entries() {
+    let document = LoadedDocument::from_source(
+        "
+guardrails:
+  - {guardrail_name: first}
+  - invalid
+  - {guardrail_name: bad, litellm_params: 42}
+  - {guardrail_name: last, litellm_params: null}
+",
+    )
+    .unwrap();
+    let entries = FileGuardrails::load(&document, &BTreeMap::new()).guardrails();
+    let expected = ["first", "last"].map(|name| ConfigGuardrail {
+        guardrail_id: None,
+        guardrail_name: name.to_owned(),
+        litellm_params: None,
+        guardrail_info: None,
+    });
+    assert_eq!(entries, expected);
 }
 
 fn mounted_with_environment(source: &str, environment: BTreeMap<String, String>) -> Router {
