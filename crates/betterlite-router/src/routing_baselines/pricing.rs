@@ -122,8 +122,8 @@ pub fn priced_model(info: &JsonObject, public: Option<&PricedModel>) -> Option<P
 }
 
 // The fixed reference request every baseline candidate is ranked on, never the incoming request.
-const fn reference_usage() -> CostUsage {
-    CostUsage {
+fn reference_request() -> (CostUsage, PromptExtras) {
+    let usage = CostUsage {
         prompt_tokens: REFERENCE_PROMPT_TOKENS,
         completion_tokens: REFERENCE_COMPLETION_TOKENS,
         total_tokens: 21_000,
@@ -137,11 +137,8 @@ const fn reference_usage() -> CostUsage {
         completion_details: None,
         cache_read_tokens: Some(REFERENCE_CACHED_TOKENS),
         numeric_extras: BTreeMap::new(),
-    }
-}
-
-const fn reference_extras() -> PromptExtras {
-    PromptExtras {
+    };
+    let extras = PromptExtras {
         cache_write_tokens: None,
         cache_creation_tokens: Some(REFERENCE_CREATION_TOKENS),
         cache_creation_token_details: None,
@@ -151,7 +148,8 @@ const fn reference_extras() -> PromptExtras {
         video_length_seconds: None,
         audio_length_seconds: None,
         query_count: None,
-    }
+    };
+    (usage, extras)
 }
 
 // _priced: the reference request costed through the shared engine, or None when it prices to nothing.
@@ -165,8 +163,7 @@ pub fn reference_cost(
 ) -> Option<Decimal> {
     let (provider, model) = qualified.split_once('/')?;
     let priced = priced_model(info, None)?;
-    let usage = reference_usage();
-    let extras = reference_extras();
+    let (usage, extras) = reference_request();
     let request = GenericCostRequest {
         model,
         custom_llm_provider: Some(provider),
