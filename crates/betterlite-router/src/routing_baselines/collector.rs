@@ -14,11 +14,13 @@ use betterlite_models::baseline_history::model::BaselineObservation;
 use betterlite_models::baseline_history::usage::Usage;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::resolution::ResolutionContext;
 use indexmap::IndexMap;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::Semaphore;
 
 use crate::deployment_identity::spec::DeploymentSpec;
+use crate::routing_baselines::digest::canonical_sha256;
 
 mod capture;
 mod counting;
@@ -176,5 +178,92 @@ where
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .len()
+    }
+
+    // async_pre_call_deployment_hook: attach a pending capture, or retire a retried attempt.
+    pub async fn pre_call(
+        &self,
+        log: &mut BaselineLog,
+        request: &PreCallRequest<'_>,
+        resolution: &ResolutionContext<'_>,
+    ) {
+        if request.call_type != CallType::AnthropicMessages || request.internal_call {
+            return;
+        }
+        if log.context.is_some() {
+            self.invalidate(log, "retried_request");
+            return;
+        }
+        log.context = capture::context(self, request, resolution).await;
+    }
+
+    // invalidate_baseline_cache: an attempt that can no longer be compared publishes an uncertain observation.
+    pub fn invalidate(&self, log: &mut BaselineLog, reason: &str) {
+        let Some(context) = &mut log.context else {
+            return;
+        };
+        context.invalidated = Some(reason.to_owned());
+        let available_at = context.capture.observation.started_at.max(self.clock.now());
+        log.observation = Some(capture::uncertain(&context.capture, available_at, reason));
+    }
+
+    // finalize_baseline_cache: publish the observation a finished request proves, or retire the attempt.
+    pub async fn finalize(&self, log: &mut BaselineLog, event: &CompletionEvent<'_>) {
+        let Some(context) = log.context.clone() else {
+            return;
+        };
+        match capture::capture(self, &context, event).await {
+            Some(capture) => {
+                let active = log
+                    .context
+                    .as_ref()
+                    .is_some_and(|active| active.generation == context.generation);
+                if active {
+                    log.observation = Some(capture);
+                }
+            }
+            None => self.invalidate(log, "observation_unavailable"),
+        }
+    }
+
+    // _count: one memoized count per provider recipient and body, bounded in age and in size.
+    #[must_use]
+    pub async fn count(&self, target: &NativePredictionTarget, body: &Json) -> Option<i64> {
+        let key = canonical_sha256(&Json::List(vec![
+            Json::Text(target.model.clone()),
+            Json::Text(target.api_key.expose_secret().to_owned()),
+            Json::Text(target.api_base.clone()),
+            body.clone(),
+        ]));
+        let now = self.clock.now();
+        if let Some(tokens) = self.cached(&key, now) {
+            return Some(tokens);
+        }
+        let permit = self.slots.acquire().await.ok()?;
+        let counted = self
+            .counter
+            .count(&target.model, &target.api_key, body, &target.api_base)
+            .await;
+        drop(permit);
+        let tokens = counted.filter(|value| *value >= 0)?;
+        self.retain(&key, tokens, COUNT_TTL_SECONDS.mul_add(1.0, now), now);
+        Some(tokens)
+    }
+
+    fn cached(&self, key: &str, now: f64) -> Option<i64> {
+        let counts = self.counts.lock().ok()?;
+        let (tokens, expires_at) = counts.get(key)?;
+        (*expires_at > now).then_some(*tokens)
+    }
+
+    fn retain(&self, key: &str, tokens: i64, expires_at: f64, now: f64) {
+        let Ok(mut counts) = self.counts.lock() else {
+            return;
+        };
+        counts.retain(|existing, (_, deadline)| *deadline > now && existing != key);
+        if counts.len() >= MAX_COUNTS {
+            drop(counts.shift_remove_index(0));
+        }
+        counts.insert(key.to_owned(), (tokens, expires_at));
     }
 }

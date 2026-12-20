@@ -20,10 +20,13 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::ResolutionContext;
+use chrono::{DateTime, Utc};
 use http::{HeaderMap, HeaderValue};
+use jiff::tz::TimeZoneDatabase;
 use secrecy::SecretString;
 use serde_json::Number;
 use tokio::sync::{Semaphore, watch};
+use tokio::time::{sleep, timeout};
 use url::Url;
 
 use crate::deployment_identity::spec::DeploymentSpec;
@@ -299,7 +302,7 @@ impl DelayedCounter {
 
 impl TokenCounter for DelayedCounter {
     async fn count(&self, _: &str, _: &SecretString, _: &Json, _: &str) -> Option<i64> {
-        tokio::time::sleep(self.delay).await;
+        sleep(self.delay).await;
         Some(self.tokens)
     }
 }
@@ -325,7 +328,7 @@ impl BlockingCounter {
 
     pub(crate) async fn wait_for(&self, count: usize) -> bool {
         let mut receiver = self.entered.subscribe();
-        let waited = tokio::time::timeout(
+        let waited = timeout(
             Duration::from_secs(2),
             receiver.wait_for(|entered| *entered >= count),
         )
@@ -357,12 +360,12 @@ pub(crate) fn registry() -> ModelRegistry {
     }
 }
 
-pub(crate) const fn database() -> jiff::tz::TimeZoneDatabase {
-    jiff::tz::TimeZoneDatabase::none()
+pub(crate) const fn database() -> TimeZoneDatabase {
+    TimeZoneDatabase::none()
 }
 
-pub(crate) const fn moment() -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("a valid instant")
+pub(crate) const fn moment() -> DateTime<Utc> {
+    DateTime::from_timestamp(1_700_000_000, 0).expect("a valid instant")
 }
 
 pub(crate) struct Thinking(pub(crate) bool);

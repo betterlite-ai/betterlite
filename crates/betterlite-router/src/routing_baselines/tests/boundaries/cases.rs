@@ -1,4 +1,5 @@
-use http::HeaderMap;
+use http::{HeaderMap, HeaderValue};
+use tokio::time::pause;
 
 use super::*;
 use crate::deployment_identity::spec::DeploymentSpec;
@@ -101,7 +102,7 @@ pub(super) async fn recipient_url() {
 
 pub(super) async fn recipient_key() {
     let mut headers = headers();
-    headers.insert("x-api-key", http::HeaderValue::from_static("another-key"));
+    headers.insert("x-api-key", HeaderValue::from_static("another-key"));
     assert_recipient_rejected(&headers, MESSAGES_URL).await;
 }
 
@@ -338,7 +339,7 @@ pub(super) async fn session_unicode_too_long() {
 }
 
 pub(super) async fn count_below_timeout() {
-    tokio::time::pause();
+    pause();
     let collector = Collector::new(
         TestClock::at(100.0),
         router_with_baseline(),
@@ -396,7 +397,11 @@ pub(super) async fn count_uses_api_base() {
 pub(super) fn assert_api_base_used(counter: &ScriptedCounter, observation: &BaselineObservation) {
     assert_eq!(observation.outcome, Outcome::Complete);
     assert_eq!(
-        observation.plan.expect("the plan counts").total_tokens,
+        observation
+            .plan
+            .as_ref()
+            .expect("the plan counts")
+            .total_tokens,
         5000
     );
     let bases = counter.api_bases();
@@ -409,7 +414,7 @@ pub(super) fn assert_api_base_used(counter: &ScriptedCounter, observation: &Base
 }
 
 pub(super) async fn count_slots() {
-    tokio::time::pause();
+    pause();
     let counter = BlockingCounter::new();
     let collector = Arc::new(Collector::new(
         TestClock::at(100.0),

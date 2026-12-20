@@ -5,6 +5,7 @@ use betterlite_models::model_registration::{JsonObject, ModelInfoLookup, ModelRe
 use betterlite_models::price_lookup::PriceLookup;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use chrono::{DateTime, Utc};
+use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
 use crate::complexity_scoring::tier::tier_severity_order;
@@ -85,7 +86,7 @@ pub fn models_in(
 pub fn hardest_tier_models(set: &TierSet) -> Vec<String> {
     if set.definitions.is_none() {
         return tier_severity_order(set.non_reasoning)
-            .into_iter()
+            .iter()
             .rev()
             .filter_map(|tier| set.pools.get(tier.name()))
             .find(|pool| !pool.is_empty())
@@ -124,8 +125,8 @@ pub struct BaselineResolver<'run, Lookup> {
     pub deployments: &'run [DeploymentSpec],
     pub registry: &'run mut ModelRegistry,
     pub lookup: &'run Lookup,
-    pub prices: &'run dyn PriceLookup,
-    pub database: &'run jiff::tz::TimeZoneDatabase,
+    pub prices: &'run (dyn PriceLookup + Sync),
+    pub database: &'run TimeZoneDatabase,
 }
 
 impl<Lookup> BaselineResolver<'_, Lookup>

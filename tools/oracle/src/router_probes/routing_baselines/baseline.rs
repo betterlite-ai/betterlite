@@ -6,6 +6,7 @@ use betterlite_router::routing_baselines::baseline::{BaselineResolver, hardest_t
 use betterlite_router::tier_definitions::model::{TierModelEntry, TierPool, TierSet};
 use chrono::DateTime;
 use indexmap::IndexMap;
+use jiff::tz::TimeZoneDatabase;
 
 use super::fake::{Catalog, model_registry};
 use super::wire::{BaselineView, Input};
@@ -49,7 +50,7 @@ pub(super) async fn resolve_baseline(
     let catalog = Catalog {
         entries: input.catalog.clone(),
     };
-    let database = jiff::tz::TimeZoneDatabase::none();
+    let database = TimeZoneDatabase::none();
     let moment = DateTime::from_timestamp(REFERENCE_SECONDS, 0_u32)
         .ok_or_else(|| "the reference moment is outside the calendar".to_owned())?;
     let mut picker = BaselineResolver {

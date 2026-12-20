@@ -484,14 +484,10 @@ async fn init_callbacks_registers_the_database_hook_with_a_database() {
     startup::init_callbacks(&logging, Vec::new()).expect("the callbacks initialize");
     assert!(callbacks::get_proxy_hook(&logging, "autorouter_baseline_cache").is_some());
     let listed = callbacks::callbacks(&logging).await;
-    let names: Vec<String> = listed
-        .iter()
-        .map(|callback| callback.class_name().to_owned())
-        .collect();
-    assert_eq!(names.len(), 9);
+    assert_eq!(listed.len(), 9);
     assert_eq!(
-        names.last().map(String::as_str),
-        Some("autorouter_baseline_cache")
+        listed.last().map(|callback| callback.class_name()),
+        Some("AutoRouterBaselineCache")
     );
 }
 

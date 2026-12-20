@@ -2,6 +2,7 @@ mod cases;
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
+use std::iter::repeat_n;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use betterlite_models::resolution::ResolutionContext;
 use rstest::rstest;
 use secrecy::SecretString;
 use tokio::task::JoinSet;
+use tokio::time::pause;
 use url::Url;
 
 use self::cases::*;
@@ -422,7 +424,7 @@ async fn retention_bound() {
     let collector = collector(
         TestClock::at(100.0),
         Router::default(),
-        ScriptedCounter::new(std::iter::repeat_n(Some(1), 4097)),
+        ScriptedCounter::new(repeat_n(Some(1), 4097)),
     );
     let target = target();
     fill_counts(&collector, &target).await;
@@ -452,7 +454,7 @@ async fn zero_count() {
 }
 
 async fn count_timeout() {
-    tokio::time::pause();
+    pause();
     let collector = Collector::new(
         TestClock::at(100.0),
         router_with_baseline(),
@@ -543,9 +545,7 @@ async fn omitted_token_price() {
         &mut registry,
         &resolution,
         "cache-only-deployment",
-        Json::Object(object(
-            r#"{"base_model": "claude-haiku-4-5", "cache_read_input_token_cost": 0.0000001}"#,
-        )),
+        object(r#"{"base_model": "claude-haiku-4-5", "cache_read_input_token_cost": 0.0000001}"#),
     )
     .await;
     for key in ["input_cost_per_token", "output_cost_per_token"] {
@@ -555,9 +555,7 @@ async fn omitted_token_price() {
         &mut registry,
         &resolution,
         "priced-deployment",
-        Json::Object(object(
-            r#"{"input_cost_per_token": 0, "output_cost_per_token": 0}"#,
-        )),
+        object(r#"{"input_cost_per_token": 0, "output_cost_per_token": 0}"#),
     )
     .await;
     assert!(!matches!(

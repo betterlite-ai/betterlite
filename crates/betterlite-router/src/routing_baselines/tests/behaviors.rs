@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 
 use betterlite_anthropic::cache_prediction_targets::target::{NativePredictionTarget, WireRequest};
 use betterlite_core::routes::CallType;
 use betterlite_models::baseline_history::model::Outcome;
 use betterlite_models::decisions::Json;
+use http::HeaderValue;
 use rstest::rstest;
 use secrecy::SecretString;
 use url::Url;
@@ -494,16 +496,10 @@ fn custom_tiers_use_every_pool() {
 async fn pinned_derived_once() {
     let mut pinned = PinnedSavingsBaseline::new(true);
     let first = pinned
-        .value(std::future::ready(Some(baseline(
-            "anthropic/claude-opus-5",
-            None,
-        ))))
+        .value(ready(Some(baseline("anthropic/claude-opus-5", None))))
         .await;
     let second = pinned
-        .value(std::future::ready(Some(baseline(
-            "anthropic/claude-haiku-4-5",
-            None,
-        ))))
+        .value(ready(Some(baseline("anthropic/claude-haiku-4-5", None))))
         .await;
     assert_eq!(first, second);
     assert_eq!(
@@ -515,22 +511,16 @@ async fn pinned_derived_once() {
 async fn pinned_off_when_disabled() {
     let mut pinned = PinnedSavingsBaseline::new(false);
     let value = pinned
-        .value(std::future::ready(Some(baseline(
-            "anthropic/claude-opus-5",
-            None,
-        ))))
+        .value(ready(Some(baseline("anthropic/claude-opus-5", None))))
         .await;
     assert!(value.is_none());
 }
 
 async fn pinned_keeps_none() {
     let mut pinned = PinnedSavingsBaseline::new(true);
-    assert!(pinned.value(std::future::ready(None)).await.is_none());
+    assert!(pinned.value(ready(None)).await.is_none());
     let later = pinned
-        .value(std::future::ready(Some(baseline(
-            "anthropic/claude-opus-5",
-            None,
-        ))))
+        .value(ready(Some(baseline("anthropic/claude-opus-5", None))))
         .await;
     assert!(later.is_none());
 }
@@ -663,7 +653,7 @@ async fn unsupported_headers() {
     let (collector, mut log) = attached(ScriptedCounter::fixed(5000)).await;
     let url = Url::parse(MESSAGES_URL).expect("the messages url parses");
     let mut headers = headers();
-    headers.insert("anthropic-beta", http::HeaderValue::from_static("x"));
+    headers.insert("anthropic-beta", HeaderValue::from_static("x"));
     let usage = usage(CACHED_USAGE);
     let event = event(
         WireRequest {

@@ -72,7 +72,7 @@ fn quoted(text: &str) -> String {
 
 fn push_escaped(character: char, out: &mut String) {
     let mut buffer = [0_u16; 2];
-    for code_unit in character.encode_utf16(&mut buffer).iter().copied() {
+    for code_unit in character.encode_utf16(&mut buffer) {
         if write!(out, "\\u{code_unit:04x}").is_err() {
             return;
         }

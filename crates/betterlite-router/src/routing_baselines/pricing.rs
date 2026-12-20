@@ -6,13 +6,14 @@ use betterlite_models::cost_usage::{CostUsage, PromptDetails};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::{JsonObject, ModelInfoLookup, ModelRegistry};
-use betterlite_models::off_peak::schema::OffPeakBlockEntry;
+use betterlite_models::off_peak::schema::{OffPeakBlock, OffPeakBlockEntry};
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::tiered_pricing::Tier;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_models::token_cost::{GenericCostRequest, generic_cost_per_token};
 use chrono::{DateTime, Utc};
+use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 
 use crate::catalog_updates::catalog::DeploymentCatalog;
@@ -80,6 +81,22 @@ where
     info
 }
 
+fn parse_tiered(value: &Json) -> Vec<Tier> {
+    serde_json::to_string(value)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn parse_off_peak(value: &Json) -> (Option<OffPeakBlock>, bool) {
+    let block = serde_json::to_string(value)
+        .ok()
+        .and_then(|text| serde_json::from_str::<OffPeakBlockEntry>(&text).ok())
+        .and_then(|entry| entry.as_block().cloned());
+    let present = matches!(value, Json::Object(fields) if fields.contains_key(CACHE_READ_FIELD));
+    (block, present)
+}
+
 // Decodes the tables a PriceRecord cannot carry; the core builder is pub(super) in betterlite-core.
 #[must_use]
 pub fn priced_model(info: &JsonObject, public: Option<&PricedModel>) -> Option<PricedModel> {
@@ -89,30 +106,21 @@ pub fn priced_model(info: &JsonObject, public: Option<&PricedModel>) -> Option<P
             record.entry(key.clone()).or_insert_with(|| value.clone());
         }
     }
-    let tiered_pricing = match info.get("tiered_pricing") {
-        Some(value) => serde_json::to_string(value)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Vec<Tier>>(&text).ok())
-            .unwrap_or_default(),
-        None => public.map_or_else(Vec::new, |priced| priced.tiered_pricing.clone()),
-    };
-    let (off_peak_pricing, cache_read_present) = match info.get("off_peak_pricing") {
-        Some(value) => {
-            let block = serde_json::to_string(value)
-                .ok()
-                .and_then(|text| serde_json::from_str::<OffPeakBlockEntry>(&text).ok())
-                .and_then(|entry| entry.as_block().cloned());
-            let present =
-                matches!(value, Json::Object(fields) if fields.contains_key(CACHE_READ_FIELD));
-            (block, present)
-        }
-        None => public.map_or((None, false), |priced| {
-            (
-                priced.off_peak_pricing.clone(),
-                priced.off_peak_cache_read_present,
-            )
-        }),
-    };
+    let tiered_pricing = info.get("tiered_pricing").map_or_else(
+        || public.map_or_else(Vec::new, |priced| priced.tiered_pricing.clone()),
+        parse_tiered,
+    );
+    let (off_peak_pricing, cache_read_present) = info.get("off_peak_pricing").map_or_else(
+        || {
+            public.map_or((None, false), |priced| {
+                (
+                    priced.off_peak_pricing.clone(),
+                    priced.off_peak_cache_read_present,
+                )
+            })
+        },
+        parse_off_peak,
+    );
     Some(PricedModel {
         record,
         tiered_pricing,
@@ -158,7 +166,7 @@ pub fn reference_cost(
     info: &JsonObject,
     qualified: &str,
     lookup: &dyn PriceLookup,
-    database: &jiff::tz::TimeZoneDatabase,
+    database: &TimeZoneDatabase,
     moment: DateTime<Utc>,
 ) -> Option<Decimal> {
     let (provider, model) = qualified.split_once('/')?;
