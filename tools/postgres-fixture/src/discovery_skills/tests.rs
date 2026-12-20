@@ -48,10 +48,18 @@ async fn discovery_seed_contract() {
     assert!(skills(r#"{"discovery_skills":"empty"}"#).await.is_empty());
 
     let rows = skills(r#"{"discovery_skills":"catalog"}"#).await;
-    assert_catalog(&rows);
+    assert_rows(&rows, CATALOG.into_iter());
     let boundary = skills(r#"{"discovery_skills":"limit"}"#).await;
-    assert_eq!(boundary.len(), 1_001);
-    assert_limit_rows(&boundary);
+    let expected = (0_u16..=1_000).map(|number| {
+        (
+            format!("discovery-limit-{number:04}"),
+            "alice",
+            None,
+            None,
+            Some(UNNAMED),
+        )
+    });
+    assert_rows(&boundary, expected);
 }
 
 fn assert_common(row: &Row, position: i64, owner: &str) {
@@ -70,32 +78,19 @@ fn assert_common(row: &Row, position: i64, owner: &str) {
     assert_eq!(row.get::<_, Option<&str>>("file_type"), None);
 }
 
-fn assert_limit_rows(rows: &[Row]) {
-    for (number, row) in (0_i64..=1_000).zip(rows) {
-        assert_common(row, number, "alice");
-        assert_eq!(
-            row.get::<_, &str>("skill_id"),
-            format!("discovery-limit-{number:04}")
-        );
-        assert_eq!(row.get::<_, Option<&str>>("display_title"), None);
-        assert_eq!(row.get::<_, Option<&str>>("description"), None);
-        assert_eq!(row.get::<_, &[u8]>("file_content"), UNNAMED);
-    }
-}
-
 const SECOND: &[u8] = include_bytes!("../../fixtures/discovery-skills/second.zip");
 const THIRD: &[u8] = include_bytes!("../../fixtures/discovery-skills/third.zip");
 const PUNCTUATION: &[u8] = include_bytes!("../../fixtures/discovery-skills/punctuation.zip");
 const LONG: &[u8] = include_bytes!("../../fixtures/discovery-skills/long.zip");
 const MISSING: &[u8] = include_bytes!("../../fixtures/discovery-skills/no-manifest.zip");
-type CatalogRow = (
-    &'static str,
+type ExpectedRow<Id> = (
+    Id,
     &'static str,
     Option<&'static str>,
     Option<&'static str>,
     Option<&'static [u8]>,
 );
-const CATALOG: [CatalogRow; 10] = [
+const CATALOG: [ExpectedRow<&str>; 10] = [
     (
         "first",
         "alice",
@@ -126,14 +121,18 @@ const CATALOG: [CatalogRow; 10] = [
     ("long", "bob", None, None, Some(LONG)),
 ];
 
-fn assert_catalog(rows: &[Row]) {
-    assert_eq!(rows.len(), CATALOG.len());
+fn assert_rows<Id, Rows>(rows: &[Row], expected: Rows)
+where
+    Id: AsRef<str>,
+    Rows: ExactSizeIterator<Item = ExpectedRow<Id>>,
+{
+    assert_eq!(rows.len(), expected.len());
     let mut total = 0_usize;
     for (position, (row, (id, owner, title, description, bytes))) in
-        rows.iter().zip(CATALOG).enumerate()
+        rows.iter().zip(expected).enumerate()
     {
         assert_common(row, i64::try_from(position).unwrap(), owner);
-        assert_eq!(row.get::<_, &str>("skill_id"), id);
+        assert_eq!(row.get::<_, &str>("skill_id"), id.as_ref());
         assert_eq!(row.get::<_, Option<&str>>("display_title"), title);
         assert_eq!(row.get::<_, Option<&str>>("description"), description);
         let upload = row.get::<_, Option<&[u8]>>("file_content");
