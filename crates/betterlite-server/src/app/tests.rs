@@ -135,12 +135,12 @@ async fn aggregator_start_completes() {
                 if requires_database {
                     return hook.is_none();
                 }
-                let Some(hook) = hook else {
+                let Some(installed) = hook else {
                     return false;
                 };
                 active
                     .iter()
-                    .filter(|built| Arc::ptr_eq(built, &hook))
+                    .filter(|built| Arc::ptr_eq(built, &installed))
                     .count()
                     == 1
             })

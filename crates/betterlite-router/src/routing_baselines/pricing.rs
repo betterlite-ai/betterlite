@@ -122,7 +122,7 @@ pub fn priced_model(info: &JsonObject, public: Option<&PricedModel>) -> Option<P
 }
 
 // The fixed reference request every baseline candidate is ranked on, never the incoming request.
-fn reference_request() -> (CostUsage, PromptExtras) {
+const fn reference_request() -> (CostUsage, PromptExtras) {
     let usage = CostUsage {
         prompt_tokens: REFERENCE_PROMPT_TOKENS,
         completion_tokens: REFERENCE_COMPLETION_TOKENS,

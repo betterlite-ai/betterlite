@@ -160,10 +160,6 @@ fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
     let usage_cache = logging.internal_usage_cache();
     for (name, requires_database) in PROXY_HOOKS {
         if requires_database && !logging.database_present {
-            tracing::debug!(
-                "Skipping proxy hook {}: it requires a database and no prisma client is configured",
-                name
-            );
             continue;
         }
         let installed = if name == "parallel_request_limiter" {

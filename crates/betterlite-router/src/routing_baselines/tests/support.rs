@@ -357,11 +357,11 @@ pub(crate) fn registry() -> ModelRegistry {
     }
 }
 
-pub(crate) fn database() -> jiff::tz::TimeZoneDatabase {
+pub(crate) const fn database() -> jiff::tz::TimeZoneDatabase {
     jiff::tz::TimeZoneDatabase::none()
 }
 
-pub(crate) fn moment() -> chrono::DateTime<chrono::Utc> {
+pub(crate) const fn moment() -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("a valid instant")
 }
 
@@ -441,7 +441,7 @@ pub(crate) fn route() -> RouteStamp {
     }
 }
 
-pub(crate) fn request<'request>(route: &'request RouteStamp) -> PreCallRequest<'request> {
+pub(crate) const fn request<'request>(route: &'request RouteStamp) -> PreCallRequest<'request> {
     PreCallRequest {
         route: Some(route),
         call_type: CallType::AnthropicMessages,
@@ -476,7 +476,7 @@ pub(crate) const CACHED_USAGE: &str = r#"{"prompt_tokens": 20000, "completion_to
 pub(crate) const PLAIN_USAGE: &str =
     r#"{"prompt_tokens": 20000, "completion_tokens": 10, "total_tokens": 20010}"#;
 
-pub(crate) fn event<'event>(
+pub(crate) const fn event<'event>(
     wire: WireRequest<'event>,
     usage: &'event Usage,
     body: &'event str,
