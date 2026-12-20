@@ -37,6 +37,9 @@ scope:
     - crates/betterlite-core/src/api/interactions/create.rs
     - crates/betterlite-core/src/api/interactions/create/**
     - crates/betterlite-server/src/app/spend/budget.rs
+    - crates/betterlite-interactions/src/types/interaction.rs
+    - crates/betterlite-interactions/src/types/tests.rs
+    - crates/betterlite-http/src/interactions/create.rs
   lint_tables: false
 
 references:
@@ -112,6 +115,7 @@ out_of_scope:
   - "Logging metadata update via B247; this task calls it."
 
 pitfalls:
+  - "Architect ruling (12-20): the configured key reaching the native transport as text inside Params (CreateInteractionRequest, EnvironmentRequest, TransformRequest in betterlite-http, and ResponsesRequest.passthrough) predates this task and is owned by B10559, which gives those requests a SecretString credential field. This task keeps passing the key as main does today; reviewers do not ask it to change those structs."
   - "The model/agent correction must clear model when both are set and model equals agent (string comparison); this preserves the routing logic where a caller mistakenly duplicates the agent name as the model."
   - "Provider selection returns None for empty string, None input, or unsupported provider names; None triggers the Responses bridge, not a fallback to 'gemini'. The Gemini default is applied only when the input provider is not set or when agent is provided without model."
   - "Optional-parameter extraction preserves explicit false and empty values; a caller passing background=false wants immediate polling, while omitting background uses the provider default. The extraction does not insert defaults."
