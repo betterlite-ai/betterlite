@@ -1,0 +1,15 @@
+name: guardrails-admin-list-v2-no-database
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: guardrails-admin-empty}
+upstream: []
+request:
+  method: GET
+  path: /v2/guardrails/list
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
