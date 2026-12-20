@@ -1,6 +1,7 @@
-use axum::Json;
-use axum::http::HeaderMap;
+use std::collections::BTreeMap;
+
 use axum::response::{IntoResponse as _, Response};
+use axum::{Json, http::HeaderMap};
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::error::DispatchError;
@@ -25,8 +26,7 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::proxy_logging::adapters::rate_limited_exception;
-use crate::proxy_logging::state::FailureCall;
-use crate::proxy_logging::state::route_hooks;
+use crate::proxy_logging::state::{FailureCall, route_hooks};
 // ast-grep-ignore: no-long-names - the shared proxy response hook
 use crate::proxy_logging::state::route_hooks::post_call_response_headers_hook as response_headers;
 use crate::sse_error_frames::exception_detail_parts;
@@ -36,7 +36,10 @@ fn exception(status: u16, message: String) -> ProxyException {
         message,
         error_type: openai_error_type_for(status).to_owned(),
         code: ExceptionCode::Status(i64::from(status)),
-        ..ProxyExceptionInit::default()
+        param: None,
+        headers: BTreeMap::new(),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
     })
 }
 
@@ -62,11 +65,8 @@ impl Call<'_> {
         log: (LoggingHeaderView, Object),
         mut data: Object,
     ) -> Response {
-        let id = log
-            .1
-            .get("litellm_call_id")
-            .and_then(JsonValue::as_str)
-            .unwrap_or_default();
+        let logged_id = log.1.get("litellm_call_id").and_then(JsonValue::as_str);
+        let id = logged_id.unwrap_or_default();
         let hidden = value
             .as_object_mut()
             .and_then(|body| body.remove("_hidden_params"))

@@ -447,23 +447,34 @@ async fn verify_upstream_error(
     finish(server).await.unwrap();
 }
 
-#[test]
-fn cached_provider() {
-    let (mut parts, ()) = Request::post(CREATE)
+#[rstest]
+#[case::create(Method::POST, CREATE)]
+#[case::lookup(Method::GET, GET)]
+fn cached_provider(#[case] method: Method, #[case] path: &str) {
+    let (mut parts, ()) = Request::builder()
+        .method(method.clone())
+        .uri(path)
         .header("content-type", FORM)
         .body(())
         .unwrap()
         .into_parts();
     let data = BTreeMap::from([(PROVIDER.to_owned(), JsonValue::from("azure"))]);
     parts.extensions.insert(RequestBodyInput {
+        method: method.to_string(),
+        route_path: path.to_owned(),
+        headers: BTreeMap::new(),
+        query_params: BTreeMap::new(),
+        body: Vec::new(),
+        client_requested_model: None,
         cached_body: Some(ParsedBody::from_client_body(data)),
-        ..RequestBodyInput::default()
+        form_fields: None,
     });
-    let movie = input::create(&parts, &form(&[("name", "hero")], true)).unwrap();
-    let lookup = input::get(&parts, &[], "char_1", None).unwrap();
-    for received in [movie, lookup] {
-        assert_eq!(received.data.get(PROVIDER), Some(&JsonValue::from("azure")));
-    }
+    let received = if method == Method::POST {
+        input::create(&parts, &form(&[("name", "hero")], true)).unwrap()
+    } else {
+        input::get(&parts, &[], "char_9", None).unwrap()
+    };
+    assert_eq!(received.data.get(PROVIDER), Some(&JsonValue::from("azure")));
 }
 
 #[test]
