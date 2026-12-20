@@ -1,5 +1,3 @@
-mod tests;
-
 use betterlite_context::call_context::CallContext;
 
 use super::error::DispatchError;
@@ -22,3 +20,5 @@ pub async fn execute<Metadata: Sync, Client: Sync>(
         }
     }
 }
+
+mod tests;

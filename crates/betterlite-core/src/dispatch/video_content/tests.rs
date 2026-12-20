@@ -167,10 +167,12 @@ pub(crate) fn request(trace: &Trace, model: Option<&str>) -> VideoContentRequest
     if let Some(name) = model {
         fields.insert("model".to_owned(), JsonValue::from(name));
     }
+    let view = Arc::clone(&calls);
+    let router = Arc::clone(&calls);
     VideoContentRequest {
         fields,
-        view: Some(calls.clone()),
-        router: Some(calls.clone()),
+        view: Some(view),
+        router: Some(router),
         direct: calls,
         team_id: Some("studio".to_owned()),
         admin_without_team: false,
@@ -211,4 +213,18 @@ async fn content_failure(#[case] model: &str, #[case] expected: u16, #[case] ste
     .unwrap_err();
     assert!(matches!(failure, DispatchError::Rejected{status,..} if status==expected));
     assert_eq!(trace.steps(), steps);
+}
+
+#[tokio::test]
+async fn missing_router_is_internal() {
+    let trace = Trace::default();
+    let mut job = request(&trace, Some("cinema"));
+    job.router = None;
+    let failure = super::execute(job, &context(None, SystemTime::UNIX_EPOCH))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(failure, DispatchError::Rejected{status:500, message,..} if message.contains("avideo_content"))
+    );
+    assert!(trace.steps().is_empty());
 }

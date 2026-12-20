@@ -1,5 +1,3 @@
-pub(crate) mod tests;
-
 use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
@@ -37,10 +35,10 @@ pub(super) fn plan(
             .any(|key| fields.contains_key(*key)),
         user_model: request.user_model.as_deref(),
     };
-    let view: Option<&dyn VideoRouteView> = match request.view.as_deref() {
-        Some(loaded) => Some(loaded),
-        None => None,
-    };
+    let view = request
+        .view
+        .as_deref()
+        .map(|loaded| -> &dyn VideoRouteView { loaded });
     match plan_video_route(&input, view) {
         VideoRoute::Direct => Ok(Target::Direct(request.direct, fields)),
         VideoRoute::Router {
@@ -118,3 +116,5 @@ pub async fn execute<Metadata: Sync, Client: Sync>(
         }
     }
 }
+
+pub(crate) mod tests;
