@@ -220,11 +220,7 @@ pub trait GuardrailCallback: Send + Sync {
     fn base(&self) -> Option<Arc<GuardrailBase>> {
         None
     }
-    // PipelineGuardrail's messages_cover_full_request, named apart so a type holding both traits stays unambiguous
-    fn covers_full_request(&self) -> bool {
-        false
-    }
-    // B8666's held class, which the own pre-call and post-call hooks run on
+    // B8666's held class, which answers the pipeline step's facts and runs its hooks
     fn as_live(&self) -> Option<&LiveCallback> {
         None
     }

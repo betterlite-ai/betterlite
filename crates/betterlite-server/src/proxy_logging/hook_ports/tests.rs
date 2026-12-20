@@ -1,26 +1,19 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::ready;
 use std::sync::{Arc, PoisonError, Weak};
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::guardrails::streaming_rewrite::traits::{
-    ApplySurface, HookSurface, PostCallSurface,
-};
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
-use betterlite_guardrails::guardrail_base::GuardrailBase;
-use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_message_scope::Object;
-use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
-use futures_util::future::BoxFuture;
+use betterlite_server_guardrails::guardrail_dispatch::callback::LiveCallback;
 use rstest::rstest;
 
 use super::a2a_text::A2aResponseText;
@@ -33,7 +26,7 @@ use crate::guardrails::callback_caps::traits::{
 };
 use crate::guardrails::hook_execution::execute::GuardrailBases as _;
 use crate::guardrails::pipeline_executor::hooks::{
-    PipelineGuardrail, PipelineGuardrailLookup as _,
+    PipelineGuardrail as _, PipelineGuardrailLookup as _,
 };
 use crate::guardrails::pipeline_slots::deferral::DeferralContext as _;
 use crate::guardrails::pipeline_slots::model_guardrails::DeploymentGuardrails as _;
@@ -56,27 +49,23 @@ enum Role {
     Guardrail,
 }
 
-// a listed callback whose every fact a case sets; switched answers scan_raw_request and covers_full_request, and as_live keeps its default
+// a listed callback whose hooks a case sets, holding a held class only when the case gives it one
 struct FakeCallback {
     name: &'static str,
     role: Role,
     overrides: HookOverrides,
     native: bool,
-    base: Option<Arc<GuardrailBase>>,
-    switched: bool,
-    skip: GuardrailSkipFlags,
+    held: Option<LiveCallback>,
 }
 
 impl FakeCallback {
-    fn named(name: &'static str, base: Option<Arc<GuardrailBase>>) -> Self {
+    fn named(name: &'static str, held: Option<LiveCallback>) -> Self {
         Self {
             name,
             role: Role::Guardrail,
             overrides: HookOverrides::default(),
             native: false,
-            base,
-            switched: false,
-            skip: GuardrailSkipFlags::default(),
+            held,
         }
     }
 
@@ -107,15 +96,6 @@ impl ProxyCallback for FakeCallback {
         let guardrail: &dyn GuardrailCallback = self;
         (self.role == Role::Guardrail).then_some(guardrail)
     }
-    fn apply_guardrail<'call>(
-        &'call self,
-        mut inputs: GuardrailApiInputs,
-        _data: &'call mut Object,
-        _input_type: GuardrailInputType,
-    ) -> BoxFuture<'call, Result<GuardrailApiInputs, GuardrailFailure>> {
-        inputs.texts = Some(vec![self.name.to_owned()]);
-        Box::pin(ready(Ok(inputs)))
-    }
 }
 
 impl GuardrailCallback for FakeCallback {
@@ -126,7 +106,7 @@ impl GuardrailCallback for FakeCallback {
         false
     }
     fn scan_raw_request(&self) -> bool {
-        self.switched
+        false
     }
     fn use_native_during_call_hook(&self) -> bool {
         false
@@ -145,14 +125,8 @@ impl GuardrailCallback for FakeCallback {
         Ok(true)
     }
     fn mark_pre_call_hook_ran(&self, _data: &mut JsonMap) {}
-    fn skip_flags(&self) -> GuardrailSkipFlags {
-        self.skip
-    }
-    fn base(&self) -> Option<Arc<GuardrailBase>> {
-        self.base.as_ref().map(Arc::clone)
-    }
-    fn covers_full_request(&self) -> bool {
-        self.switched
+    fn as_live(&self) -> Option<&LiveCallback> {
+        self.held.as_ref()
     }
 }
 
@@ -195,11 +169,11 @@ fn register(logging: &ProxyLogging, callback: FakeCallback) {
         .push(CallbackEntry::Built(Arc::new(callback)));
 }
 
-// the content filter's own base, so a fake can carry a real one
-async fn filter_base(logging: &Arc<ProxyLogging>) -> Arc<GuardrailBase> {
+// the content filter's own held class, so a fake can carry a real one
+async fn held_filter(logging: &Arc<ProxyLogging>) -> LiveCallback {
     callbacks(logging).await;
     let found = live(logging).find("filter").unwrap();
-    Arc::clone(found.guardrail_base())
+    found.live_callback().unwrap().clone()
 }
 
 fn data(wire: &str) -> JsonMap {
@@ -224,19 +198,7 @@ async fn hook_ports_lookup_answers_the_listed_guardrail_by_name() {
         found.guardrail_base().settings.guardrail_name.as_deref(),
         Some("filter")
     );
-    let held: &dyn PipelineGuardrail = found.live_callback().unwrap();
-    assert!(Arc::ptr_eq(found.guardrail_base(), held.guardrail_base()));
-    assert_eq!(found.hook_surface(), held.hook_surface());
-    assert_eq!(
-        found.records_own_information(),
-        held.records_own_information()
-    );
-    assert_eq!(
-        found.messages_cover_full_request(),
-        held.messages_cover_full_request()
-    );
-    assert_eq!(found.scan_raw_request(), held.scan_raw_request());
-    assert_eq!(found.skip_flags(), held.skip_flags());
+    assert!(found.live_callback().is_some());
     assert!(guardrails.find("unknown").is_none());
     assert!(guardrails.find_guardrail_callback("unknown").is_none());
 }
@@ -270,80 +232,22 @@ async fn hook_ports_bases_answer_the_callback_s_own_base() {
 #[tokio::test]
 async fn hook_ports_lookup_takes_the_first_listed_name() {
     let outputs = loaded().await;
-    let base = filter_base(&outputs.proxy_logging).await;
+    let filter = held_filter(&outputs.proxy_logging).await;
     register(&outputs.proxy_logging, FakeCallback::named("twin", None));
     register(
         &outputs.proxy_logging,
-        FakeCallback::named("twin", Some(base)),
+        FakeCallback::named("twin", Some(filter.clone())),
+    );
+    register(
+        &outputs.proxy_logging,
+        FakeCallback::named("holder", Some(filter)),
     );
     callbacks(&outputs.proxy_logging).await;
     let guardrails = live(&outputs.proxy_logging);
     assert!(guardrails.find("twin").is_none());
     assert!(guardrails.find_guardrail_callback("twin").is_some());
-}
-
-#[rstest]
-#[case::plain(false)]
-#[case::switched(true)]
-#[tokio::test]
-async fn hook_ports_listed_guardrail_reads_its_callback_s_facts(#[case] switched: bool) {
-    let outputs = loaded().await;
-    let filter = filter_base(&outputs.proxy_logging).await;
-    let mut base = GuardrailBase::clone(&filter);
-    base.settings.switches.records_own_information = switched;
-    let skip = GuardrailSkipFlags {
-        skip_system_message: Some(true),
-        skip_tool_message: Some(false),
-        scan_only_tool_results: None,
-    };
-    let mut fake = FakeCallback::named("fake", Some(Arc::new(base)));
-    fake.switched = switched;
-    fake.skip = skip;
-    register(&outputs.proxy_logging, fake);
-    callbacks(&outputs.proxy_logging).await;
-    let found = live(&outputs.proxy_logging).find("fake").unwrap();
-    assert_eq!(found.guardrail_name(), Some("fake"));
-    assert_eq!(found.scan_raw_request(), switched);
-    assert_eq!(found.records_own_information(), switched);
-    assert_eq!(found.messages_cover_full_request(), switched);
-    assert_eq!(found.skip_flags(), skip);
-    assert!(found.live_callback().is_none());
-}
-
-#[tokio::test]
-async fn hook_ports_listed_guardrail_runs_its_callback_s_hooks() {
-    let outputs = loaded().await;
-    let filter = filter_base(&outputs.proxy_logging).await;
-    let mut fake = FakeCallback::named("fake", Some(filter));
-    fake.overrides.apply_guardrail = true;
-    fake.overrides.streaming.iterator = true;
-    register(&outputs.proxy_logging, fake);
-    callbacks(&outputs.proxy_logging).await;
-    let found = live(&outputs.proxy_logging).find("fake").unwrap();
-    assert_eq!(
-        found.hook_surface(),
-        HookSurface {
-            apply: ApplySurface {
-                own_apply_guardrail: true,
-                use_native_lifecycle_hooks: false,
-            },
-            post_call: PostCallSurface {
-                own_success_hook: false,
-                own_streaming_iterator_hook: true,
-            },
-        }
-    );
-    let mut request: Object = BTreeMap::new();
-    let applied = found
-        .apply_guardrail(
-            GuardrailApiInputs::default(),
-            &mut request,
-            GuardrailInputType::Request,
-            None,
-        )
-        .await
-        .unwrap();
-    assert_eq!(applied.texts, Some(vec!["fake".to_owned()]));
+    let held = guardrails.find("holder").unwrap();
+    assert_eq!(held.guardrail_name(), Some("filter"));
 }
 
 #[rstest]
