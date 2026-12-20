@@ -326,6 +326,10 @@ async fn assert_versions(app: &Router, state: &ServerState) {
         stored.litellm_params.dotprompt_content.as_deref(),
         Some("Updated")
     );
+    assert_latest_info(app).await;
+}
+
+async fn assert_latest_info(app: &Router) {
     let info = send(
         app,
         Method::GET,
