@@ -6,12 +6,15 @@ use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::regional_host_keys::Environment;
+use betterlite_http::error::HttpError;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_prompts::arguments::json::{Json, Object};
+use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use futures_util::StreamExt as _;
+use futures_util::stream;
 use http::{HeaderMap, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -29,6 +32,7 @@ use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedRequest, Upstream};
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+use crate::stream_frames;
 
 use super::super::execute::upload_credentials;
 use super::super::prepare::TEXT_COMPLETION_STREAM_ABSENT;
@@ -467,6 +471,18 @@ async fn stream_end_writes_the_usage_chunk_after_the_finish_chunk() {
 async fn stream_end_without_include_usage_stops_at_the_finish_chunk() {
     let frames = tool_frames(STREAM_CHAT).await;
     assert_eq!(frames.len(), 3);
+}
+
+#[tokio::test]
+async fn stream_end_after_a_source_error_skips_finish_and_usage() {
+    let request = ChatRequest::parse(STREAM_USAGE_CHAT).unwrap();
+    let source = stream::iter([
+        Err::<ProviderChunk, _>("disconnected"),
+        Err("another error"),
+    ]);
+    let mut frames = stream_frames::frames(source, "gigachat", &request, "GigaChat-2");
+    assert!(matches!(frames.next().await, Some(Err(HttpError::Timeout))));
+    assert!(frames.next().await.is_none());
 }
 
 const DASHSCOPE_ERROR: &str = r#"{"error":{"message":"the model is overloaded","code":500}}"#;
