@@ -1,0 +1,84 @@
+name: usage-chat-viewer-tools
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    num_retries: 0
+env:
+  OPENAI_API_KEY: sk-oracle-usage-chat
+  OPENAI_API_BASE: "{{upstream}}/v1"
+  TZ: UTC
+database:
+  seed:
+    users:
+      - {user_id: usage-owner}
+      - {user_id: usage-other}
+      - {user_id: usage-viewer}
+    keys:
+      - {token: sk-usage-owner, user_id: usage-owner, role: internal_user, allowed_routes: [/usage/ai/chat]}
+      - {token: sk-usage-other, user_id: usage-other, role: internal_user}
+      - {token: sk-usage-viewer, user_id: usage-viewer, role: proxy_admin_viewer, allowed_routes: [/usage/ai/chat]}
+    teams:
+      - {team_id: team-a}
+      - {team_id: team-b}
+    daily_usage:
+      - {table: user, id: owner-first, entity_id: usage-owner, date: "2026-01-01", key_index: 0,
+         model: gpt-4o-mini, custom_llm_provider: openai, spend: "1.25", prompt_tokens: 10, completion_tokens: 2,
+         api_requests: 1, successful_requests: 1, failed_requests: 0}
+      - {table: user, id: owner-second, entity_id: usage-owner, date: "2026-01-02", key_index: 0,
+         model: gpt-4o-mini, custom_llm_provider: openai, spend: "2.75", prompt_tokens: 20, completion_tokens: 3,
+         api_requests: 2, successful_requests: 2, failed_requests: 0}
+      - {table: user, id: other, entity_id: usage-other, date: "2026-01-02", key_index: 1,
+         model: gpt-4o, custom_llm_provider: openai, spend: "90", prompt_tokens: 900, completion_tokens: 90,
+         api_requests: 9, successful_requests: 8, failed_requests: 1}
+      - {table: team, id: team-first, entity_id: team-a, date: "2026-01-01", key_index: 0,
+         model: gpt-4o-mini, custom_llm_provider: openai, spend: "1.50", prompt_tokens: 15, completion_tokens: 5,
+         api_requests: 1, successful_requests: 1, failed_requests: 0}
+      - {table: team, id: team-second, entity_id: team-b, date: "2026-01-02", key_index: 1,
+         model: gpt-4o, custom_llm_provider: openai, spend: "7.25", prompt_tokens: 70, completion_tokens: 9,
+         api_requests: 4, successful_requests: 3, failed_requests: 1}
+      - {table: tag, id: tag-first, entity_id: tag-a, date: "2026-01-01", key_index: 0,
+         model: gpt-4o-mini, custom_llm_provider: openai, spend: "5.75", prompt_tokens: 50, completion_tokens: 6,
+         api_requests: 3, successful_requests: 3, failed_requests: 0}
+      - {table: tag, id: tag-second, entity_id: tag-b, date: "2026-01-02", key_index: 1,
+         model: gpt-4o, custom_llm_provider: openai, spend: "2.50", prompt_tokens: 25, completion_tokens: 4,
+         api_requests: 2, successful_requests: 2, failed_requests: 0}
+request:
+  method: POST
+  path: /usage/ai/chat
+  headers: {authorization: Bearer sk-usage-viewer, content-type: application/json}
+  body:
+    messages: [{role: user, content: "How much did everyone spend on January 1 and 2, 2026?"}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-viewer
+      object: chat.completion
+      created: 1767398400
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          finish_reason: tool_calls
+          message:
+            role: assistant
+            content: null
+            tool_calls:
+              - id: call_global
+                type: function
+                function:
+                  name: get_usage_data
+                  arguments: '{"start_date":"2026-01-01","end_date":"2026-01-02"}'
+      usage: {prompt_tokens: 120, completion_tokens: 15, total_tokens: 135}
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-viewer-final","object":"chat.completion.chunk","created":1767398401,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-viewer-final","object":"chat.completion.chunk","created":1767398401,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"Global spend was $94.00."},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-viewer-final","object":"chat.completion.chunk","created":1767398401,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+compare:
+  headers: [content-type, cache-control, x-accel-buffering]
+  headers_present: [content-type, cache-control, x-accel-buffering]
+  upstream_headers: [authorization]
+  ignore: []
