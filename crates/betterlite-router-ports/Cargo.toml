@@ -35,7 +35,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 betterlite-http = { path = "../betterlite-http" }
-betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 jiff-tzdb = "0.1.9"
 mutants = "0.0.4"
 rstest = "=0.27.0"

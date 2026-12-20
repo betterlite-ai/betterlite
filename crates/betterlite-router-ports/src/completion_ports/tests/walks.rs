@@ -261,7 +261,7 @@ async fn reentered_hops_keep_the_walk() {
     ];
     let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
     let chains = [r#"[{"chat":["backup","third"]}]"#, "null", "null"];
-    let services = Arc::new(Services);
+    let services: Arc<dyn RouteServices> = Arc::new(Services);
     let first_run = run_of(chat_request("chat"), chains);
     let first = walk(
         Arc::clone(&router),

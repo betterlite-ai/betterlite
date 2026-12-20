@@ -5,7 +5,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::call_setup::correlation::{CallOutcome, ChatStream};
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::ports::Routing as _;
-use betterlite_sdk::router_completion::types::AsyncAnswer;
+use betterlite_sdk::router_completion::types::{AsyncAnswer, SyncAnswer};
 use rstest::rstest;
 
 use super::support::{
@@ -86,6 +86,44 @@ fn hidden_of(body: &Json) -> JsonObject {
         panic!("the router answer carries its deployment");
     };
     hidden.clone()
+}
+
+#[tokio::test]
+async fn blocking_walk_keeps_headers() {
+    let router = two_deployments();
+    let target = Arc::new(Target::default());
+    let outcome = CallOutcome::Response(json(r#"{"id":"answer"}"#));
+    lock(&target.answers).push_back(Ok(outcome));
+    let walk = Arc::new(fallbacks_adapter(Arc::clone(&router)));
+    let routed = completion(
+        router,
+        Arc::clone(&target),
+        walk,
+        Arc::new(UnmanagedPrompts),
+    );
+    let answer = routed.completion(chat_request("chat")).await.unwrap();
+    let SyncAnswer::Response(body) = answer else {
+        panic!("the blocking attempt returns the target body");
+    };
+    let hidden = hidden_of(&body);
+    let Some(Json::Object(headers)) = hidden.get("additional_headers") else {
+        panic!("the fallback walk adds headers to the response");
+    };
+    assert_eq!(
+        headers.get("x-litellm-attempted-fallbacks"),
+        Some(&json("0"))
+    );
+    let sent = lock(&target.seen);
+    let [request] = sent.as_slice() else {
+        panic!("expected exactly one blocking attempt");
+    };
+    assert!(request.contains_key("litellm_trace_id"));
+    let Some(Json::Object(client)) = request.get("client") else {
+        panic!("the deployment supplies its blocking client");
+    };
+    assert_eq!(client.get("client_type"), Some(&text("sync")));
+    assert_eq!(client.get("model_id"), hidden.get("model_id"));
+    drop(sent);
 }
 
 #[rstest]

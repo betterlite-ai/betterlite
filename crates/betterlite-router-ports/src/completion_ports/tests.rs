@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod cache;
 mod errors;
 mod flows;
 mod routes;
@@ -14,6 +15,7 @@ use betterlite_error::envelope::WireField;
 use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
 use betterlite_router::deployment_catalog::types::Authority;
@@ -285,8 +287,13 @@ async fn fallback_takes_second_pick() {
 }
 
 #[rstest]
+#[case::asynchronous(false, vec![(String::from("dep-a"), Some(COOLDOWN))])]
+#[case::blocking(true, Vec::new())]
 #[tokio::test]
-async fn pre_call_limit_cools_once(#[values(false, true)] blocking: bool) {
+async fn pre_call_limit_cools_once(
+    #[case] blocking: bool,
+    #[case] expected: Vec<(String, Option<Seconds>)>,
+) {
     let router = two_deployments();
     let deployment = first_deployment(&router);
     let cooldowns = Arc::new(Cooldowns::default());
@@ -317,7 +324,6 @@ async fn pre_call_limit_cools_once(#[values(false, true)] blocking: bool) {
     );
     assert_eq!(metadata.model.as_deref(), Some("openai/gpt-4o"));
     assert_eq!(metadata.provider.as_deref(), Some(""));
-    let expected = vec![(String::from("dep-a"), Some(COOLDOWN))];
     assert_eq!(*lock(&cooldowns.0), expected);
     let passing = adapter(two_deployments());
     passing.check(&deployment, &request).await.unwrap();

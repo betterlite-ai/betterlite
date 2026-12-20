@@ -7,6 +7,7 @@ use betterlite_config::sections::routing_groups::{RoutingGroupSettings, RoutingG
 use betterlite_error::envelope::WireField;
 use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
 use betterlite_models::decisions::Json;
+use betterlite_router::deployment_catalog::types::CandidateView as _;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_sdk::router_completion::ports::{DeploymentClients as _, Routing as _};
@@ -18,9 +19,10 @@ use super::support::{
     Absent, Cooldowns, Cooling, chat_request, clients_over, entry, parts, routing_config, text,
     two_deployments, with_backup,
 };
+use crate::completion_ports::errors::RETRY_SKIPPED;
 use crate::completion_ports::errors::sdk_deployment;
 use crate::completion_ports::routing::{RoutingAdapter, RoutingConfig};
-use crate::completion_ports::routing_helpers::routing_scope;
+use crate::completion_ports::routing_helpers::{RoutingView, routing_scope, skipped_ids};
 use crate::proxy_router::router::ProxyRouter;
 
 async fn pick(
@@ -45,6 +47,28 @@ fn plain_config() -> RoutingConfig {
 
 fn picked_id(deployment: &Deployment) -> Option<&Json> {
     deployment.model_info.get("id")
+}
+
+#[test]
+fn provider_and_retry_candidates() {
+    let router = two_deployments();
+    let snapshot = router.catalog_snapshot();
+    let view = RoutingView {
+        router: &router,
+        snapshot: &snapshot,
+    };
+    assert_eq!(
+        view.inferred_provider("openai/gpt-4o").as_deref(),
+        Some("openai")
+    );
+    assert_eq!(view.inferred_provider(""), None);
+    let mut request = chat_request("chat");
+    assert!(skipped_ids(&request).is_empty());
+    request.insert(
+        RETRY_SKIPPED.to_owned(),
+        Json::List(vec![text("dep-a"), text("dep-b")]),
+    );
+    assert_eq!(skipped_ids(&request), ["dep-a", "dep-b"]);
 }
 
 // Router._common_checks_available_deployment: an unknown model is litellm.BadRequestError(model, llm_provider "")

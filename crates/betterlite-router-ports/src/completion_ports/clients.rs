@@ -27,11 +27,11 @@ pub struct ClientsAdapter {
     pub config: Arc<ClientsConfig>,
 }
 
-struct HeldSlot(Option<GuardSlot>);
+struct HeldSlot(GuardSlot);
 
 impl DeploymentSlot for HeldSlot {
     fn release(self: Box<Self>) {
-        drop(*self);
+        drop(self.0);
     }
 }
 
@@ -130,7 +130,7 @@ impl ClientsAdapter {
             return Ok(None);
         };
         match limit.acquire() {
-            Ok(slot) => Ok(Some(Box::new(HeldSlot(Some(slot))))),
+            Ok(slot) => Ok(Some(Box::new(HeldSlot(slot)))),
             Err(error) => Err(parallel_limit_error(&error)),
         }
     }
