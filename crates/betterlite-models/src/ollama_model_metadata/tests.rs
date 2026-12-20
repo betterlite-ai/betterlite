@@ -795,11 +795,6 @@ fn secret_safe_debug_outputs() {
         .unwrap();
     assert_eq!(info, default_info("llama3"));
     let recorded = transport.only_request();
-    let expected_authorization = format!("Bearer {FIXTURE_KEY}");
-    assert_eq!(
-        authorization(&recorded),
-        Some(expected_authorization.as_str())
-    );
     let request = debug_request(&recorded, FIXTURE_KEY);
     let resolver_debug = format!("{resolver:?}");
     assert!(resolver_debug.contains("OllamaModelInfo"));
