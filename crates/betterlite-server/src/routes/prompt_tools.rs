@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{CONTENT_TYPE, HeaderValue};
 use axum::response::Response;
 use axum::routing::post;
 use axum::{Json, Router};
@@ -113,7 +113,7 @@ async fn convert(
         .process(body, move |bytes, limits| {
             let header = content_type
                 .as_ref()
-                .map(|value| value.as_bytes())
+                .map(HeaderValue::as_bytes)
                 .unwrap_or_default();
             Ok(decode_prompt_upload(header, &bytes, limits)?)
         })

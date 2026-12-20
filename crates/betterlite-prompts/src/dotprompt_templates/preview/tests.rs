@@ -85,6 +85,36 @@ fn conversion_keeps_raw_template() {
 #[test]
 fn errors_hide_template_text() {
     let error = render(request("---\n{{ private_body ")).unwrap_err();
-    assert!(!format!("{error} {error:?}").contains("private_body"));
+    assert_eq!(format!("{error:?}"), "could not render the prompt");
+    assert!(!error.to_string().contains("private_body"));
     assert!(matches!(error, PreviewError::Render(_)));
+}
+
+#[test]
+fn output_limit_stops_writes() {
+    let input = request(&format!(
+        "---\n{{% for i in range(1024) %}}{}{{% endfor %}}!",
+        "x".repeat(1024)
+    ));
+    assert!(matches!(render(input), Err(PreviewError::OutputSize(_))));
+}
+
+#[test]
+fn sandbox_stops_excess_work() {
+    let input = request(
+        "---\n{% for i in range(1000) %}{% for j in range(1000) %}{{ i }}{% endfor %}{% endfor %}",
+    );
+    assert!(matches!(render(input), Err(PreviewError::Fuel(_))));
+}
+
+#[test]
+fn empty_history_keeps_only_system() {
+    let mut input = request("---\nSystem: rule\nUser: drop");
+    input.conversation_history = Some(Vec::new());
+    assert_eq!(
+        render(input).unwrap(),
+        expected(
+            r#"{"model":"demo","stream":true,"messages":[{"role":"system","content":"rule"}]}"#
+        )
+    );
 }

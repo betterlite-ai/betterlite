@@ -25,6 +25,7 @@ mod corpus;
 
 use super::decode::{self, DecodeError, decode_preview_body, decode_prompt_upload};
 use super::{CONVERT, PREVIEW, ToolError};
+use crate::auth::route_match::admit;
 use crate::routes::router;
 use crate::routes::tests::state_for;
 use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
@@ -350,4 +351,28 @@ async fn upload_bad_utf8_is_internal() {
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let detail = serde_json::from_slice::<Detail>(&bytes).unwrap();
     assert_eq!(detail.detail, "could not convert the uploaded prompt");
+}
+
+#[test]
+fn admits_only_exact_converter() {
+    admit(CONVERT, "POST").unwrap();
+    admit(PREVIEW, "POST").unwrap();
+    admit("/utils/dotprompt_json_converter/extra", "POST").unwrap_err();
+    admit("/v1/utils/dotprompt_json_converter", "POST").unwrap_err();
+}
+
+#[test]
+fn replays_the_upload_seed() {
+    let seed = include_bytes!("../../../fuzz/corpus/prompt_tools/upload");
+    let [b'M', high, low, rest @ ..] = seed.as_slice() else {
+        panic!("missing multipart seed header");
+    };
+    let length = usize::from(u16::from_be_bytes([*high, *low]));
+    let (header, bytes) = rest.split_at_checked(length).unwrap();
+    let result = decode_prompt_upload(header, bytes, &ApiLimits::default()).unwrap();
+    let text = serde_json::to_string(&result).unwrap();
+    assert_eq!(
+        text,
+        r#"{"prompt_id":"demo.v1","json_data":{"content":"{{hello}}","metadata":{"stream":false}}}"#
+    );
 }
