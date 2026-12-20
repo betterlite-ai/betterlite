@@ -250,8 +250,7 @@ fn unchanged_model(#[case] model: &str) {
     assert_eq!(absent.fields.get("model").unwrap(), "old");
 }
 
-// B052 can reject malformed JSON itself. Supply its authenticated context to exercise
-// the route's own error handling for both body decoders.
+// Supply the authenticated context so B052 cannot reject malformed JSON before the route reads it.
 fn authenticated_routes(base: &str) -> Router {
     let server = state_for(&config_for(base));
     mount(Routes {
