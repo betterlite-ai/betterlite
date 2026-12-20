@@ -644,7 +644,8 @@ async fn the_boot_port_hands_its_slot_to_proxy_logging_and_reads_the_environment
     assert_eq!(built, ["embed-env"]);
     let handed = boot.sources.read().unwrap().clone();
     assert!(!Arc::ptr_eq(&handed.secrets, &initial));
-    assert_eq!(handed.environment.get("EMBED_MODEL").unwrap(), "embed-env");
+    let model = handed.environment.get("EMBED_MODEL").map(String::as_str);
+    assert_eq!(model, Some("embed-env"));
     finish_run(&prepared.recording, Ok(())).await.unwrap();
 }
 

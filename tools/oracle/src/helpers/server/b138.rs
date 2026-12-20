@@ -46,7 +46,7 @@ impl SemanticFilterRuntime for EmptyRegistry {
         &self,
         _settings: &SemanticToolFilterSettings,
     ) -> Result<Arc<dyn SemanticToolIndex>, SemanticFilterError> {
-        let index: Arc<dyn SemanticToolIndex> = Arc::new(EmptyRegistry);
+        let index: Arc<dyn SemanticToolIndex> = Arc::new(Self);
         Ok(index)
     }
 
