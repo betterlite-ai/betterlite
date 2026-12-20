@@ -164,14 +164,14 @@ impl Arguments {
             ($kind:ident, $($field:ident),+) => {
                 $kind {
                     $($field,)+
-                    custom_llm_provider: self.custom_llm_provider,
-                    litellm_call_id: self.litellm_call_id,
                     timeout: self.timeout,
-                    extra: self.extra,
-                    extra_body: None,
-                    extra_query: None,
+                    custom_llm_provider: self.custom_llm_provider,
                     extra_headers: None,
+                    extra_query: None,
+                    extra_body: None,
                     mock_response: None,
+                    litellm_call_id: self.litellm_call_id,
+                    extra: self.extra,
                     is_async: true,
                 }
             };

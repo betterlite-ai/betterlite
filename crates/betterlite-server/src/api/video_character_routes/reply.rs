@@ -128,18 +128,18 @@ impl Call<'_> {
         let path = self.parts.uri.path();
         let error = ProxyHookError::Proxy(Box::new(err.clone()));
         let hook = FailureCall {
-            auth: self.key,
-            error: &error,
             request_data: &mut data,
-            route: Some(path),
-            error_type: None,
-            logging: None,
-            traceback: None,
+            error: &error,
+            auth: self.key,
             key: FailureKey {
                 request_route: Some(path.to_owned()),
                 team_id: team_id(self.key).map(str::to_owned),
                 logged_key_metadata: Object::new(),
             },
+            error_type: None,
+            route: Some(path),
+            traceback: None,
+            logging: None,
         };
         if let Some(replacement) = route_hooks::post_call_failure_hook(proxy, hook).await {
             err = Failure::http(replacement.status, replacement.detail).proxy_exception();

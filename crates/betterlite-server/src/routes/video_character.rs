@@ -10,11 +10,8 @@ use axum::Router;
 use std::sync::Arc;
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    let standby = if state.shared.router.get().is_none() && !state.config.model_list.is_empty() {
-        Some(ProxyRouter::build(RouterParts::from_config(&state.config, false)).map(Arc::new))
-    } else {
-        None
-    };
+    let standby = (state.shared.router.get().is_none() && !state.config.model_list.is_empty())
+        .then(|| ProxyRouter::build(RouterParts::from_config(&state.config, false)).map(Arc::new));
     mount(Routes {
         server: Arc::clone(state),
         pre_call: pre_call_step(state),

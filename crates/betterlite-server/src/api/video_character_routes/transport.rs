@@ -2,8 +2,7 @@ use std::{error::Error, io::Cursor};
 
 use super::{azure, sdk::Arguments};
 use crate::state::ServerState;
-use betterlite_azure::resource_urls::error::ResourceUrlError;
-use betterlite_azure::resource_urls::{self, AzureResource, UrlRequest};
+use betterlite_azure::resource_urls::{self, AzureResource, UrlRequest, error::ResourceUrlError};
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
 use betterlite_core::api::video_character_calls::error::{
     CharacterCallError, CharacterHandlerFailure, CharacterProviderFailure, failure,
@@ -29,8 +28,7 @@ use secrecy::SecretString;
 use betterlite_openai::video_edits::character::transform_video_create_character_request as create;
 // ast-grep-ignore: no-long-names - shared OpenAI character lookup transform
 use betterlite_openai::video_edits::character::transform_video_get_character_request as lookup;
-use betterlite_openai::video_edits::error::VideoEditError;
-use betterlite_openai::video_edits::response::decode_character_reply;
+use betterlite_openai::video_edits::{error::VideoEditError, response::decode_character_reply};
 use betterlite_openai::videos::config::{self, VideoCredentials};
 use indexmap::IndexMap;
 
@@ -135,8 +133,8 @@ impl CharacterProviderFailure for Failure {
 impl ErrorClasses for Provider<'_> {
     type Error = Failure;
 
-    fn get_error_class(&self, text: &str, status: u16, _headers: &ResponseHeaders) -> Failure {
-        Failure::Upstream(status, text.to_owned())
+    fn get_error_class(&self, message: &str, status_code: u16, _: &ResponseHeaders) -> Failure {
+        Failure::Upstream(status_code, message.to_owned())
     }
 }
 
@@ -162,7 +160,12 @@ impl CharacterConfig for Provider<'_> {
         config::validate_environment(headers, &credentials)
     }
 
-    fn complete_url(&self, _: &str, _: Option<&str>, params: &Params) -> Result<String, Failure> {
+    fn complete_url(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        litellm_params: &Params,
+    ) -> Result<String, Failure> {
         let env = &self.server.shared.environment;
         let version = match &self.backend {
             Backend::Azure(_, version) => *version,
@@ -170,7 +173,7 @@ impl CharacterConfig for Provider<'_> {
             Backend::Hosted(_) => return Ok(videos::get_complete_url(self.base, env)?),
         };
         let settings = &self.server.config.sections.resource_sdk_settings;
-        let api_version = match params.get("api_version") {
+        let api_version = match litellm_params.get("api_version") {
             Some(JsonValue::Text(text)) => Some(text.as_str()),
             Some(_) | None => version,
         };
@@ -187,17 +190,17 @@ impl CharacterConfig for Provider<'_> {
         &self,
         name: &str,
         video: &SuppliedMedia,
-        ctx: Context<'_>,
+        context: Context<'_>,
     ) -> Result<(String, Vec<MultipartPart>), Failure> {
-        let SuppliedMedia::Bytes(content) = video else {
+        let SuppliedMedia::Bytes(bytes) = video else {
             return Err(Failure::Upload);
         };
-        let mut reader = Cursor::new(content);
+        let mut reader = Cursor::new(bytes);
         let stream = MediaBody::Stream {
             name: self.filename,
             reader: &mut reader,
         };
-        let request = create(name, stream, ctx.api_base);
+        let request = create(name, stream, context.api_base);
         let parts = request
             .files
             .into_iter()
@@ -212,15 +215,19 @@ impl CharacterConfig for Provider<'_> {
                     name: file.field,
                     file_name: Some(file.filename),
                     content_type: Some(file.content_type.to_owned()),
-                    data: content.clone(),
+                    data: bytes.clone(),
                 },
             })
             .collect();
         Ok((request.url, parts))
     }
 
-    fn transform_get_request(&self, id: &str, ctx: Context<'_>) -> Result<LookupRequest, Failure> {
-        let url = lookup(id, ctx.api_base)?;
+    fn transform_get_request(
+        &self,
+        character_id: &str,
+        context: Context<'_>,
+    ) -> Result<LookupRequest, Failure> {
+        let url = lookup(character_id, context.api_base)?;
         Ok((url, Vec::new()))
     }
 

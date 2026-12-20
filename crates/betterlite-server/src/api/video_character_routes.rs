@@ -1,11 +1,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use axum::Router;
 use axum::extract::{Path, Request, State};
-use axum::http::request::Parts;
 use axum::response::{ErrorResponse, IntoResponse as _, Response};
 use axum::routing::{get, post};
+use axum::{Router, http::request::Parts};
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, readers::team_id};
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_context::call_context::{CallContext, CallInputs};
@@ -13,7 +12,7 @@ use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply,
 use betterlite_core::dispatch::Dispatch;
 use betterlite_core::operation::video_create_character::{Routing, VideoCreateCharacterRequest};
 use betterlite_core::operation::{CallResult, Operation};
-use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_state::LoggingState as Log;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
 use uuid::Uuid;
@@ -56,10 +55,8 @@ pub(crate) fn mount(state: Routes) -> Router {
         .route("/v1/videos/characters", post(handle))
         .route("/videos/characters", post(handle));
     for path in LOOKUPS {
-        router = router.route(
-            path,
-            get(handle).fallback(|| async { detail_response(405, "Method Not Allowed") }),
-        );
+        let lookup = get(handle).fallback(|| async { detail_response(405, "Method Not Allowed") });
+        router = router.route(path, lookup);
     }
     router.with_state(Arc::new(state))
 }
@@ -71,10 +68,9 @@ fn caller(parts: &Parts) -> Result<UserAPIKeyAuth, Box<Response>> {
     let Some(principal) = parts.extensions.get::<AuthContext>() else {
         return Err(Box::new(missing_key_response()));
     };
-    match CallerView::from_principal(&principal.principal) {
-        Ok(view) => Ok(view.key),
-        Err(source) => Err(Box::new(source.into_response())),
-    }
+    CallerView::from_principal(&principal.principal)
+        .map(|view| view.key)
+        .map_err(|source| Box::new(source.into_response()))
 }
 
 async fn handle(
@@ -88,13 +84,11 @@ async fn handle(
     let catalog = state.catalog().map_err(|err| *err)?;
     let input = match path {
         None => input::create(&parts, &bytes),
-        Some(Path(id)) => input::get(
-            &state.server.config.sections.request_body,
-            &parts,
-            &bytes,
-            &id,
-            catalog.as_deref().map(|view| -> &dyn Resolver { view }),
-        ),
+        Some(Path(id)) => {
+            let settings = &state.server.config.sections.request_body;
+            let resolver = catalog.as_deref().map(|view| -> &dyn Resolver { view });
+            input::get(settings, &parts, &bytes, &id, resolver)
+        }
     }
     .map_err(|err| *err)?;
     let call = Call {
@@ -103,7 +97,7 @@ async fn handle(
         key: &key,
         catalog,
     };
-    Ok(Box::pin(call.process(input)).await)
+    Ok(Box::pin(process(&call, input)).await)
 }
 
 struct Call<'request> {
@@ -113,73 +107,71 @@ struct Call<'request> {
     catalog: Option<Arc<Catalog>>,
 }
 
-impl Call<'_> {
-    async fn process(&self, input: Input) -> Response {
-        let admission = PreCallInput {
-            data: input.data,
-            request: self.parts,
-            key: self.key,
-            route_type: input.route_type,
-            model: None,
-            version: Some(VERSION),
-            skip_guardrails: false,
-        };
-        let prepared = match self.state.pre_call.pre_call(admission).await {
-            Ok(output) => output,
-            Err(error) => return self.denied(error).await,
-        };
-        let Ok(log) = logging_view(&prepared) else {
-            return internal_error();
-        };
-        let id = prepared.logging.litellm_call_id.clone();
-        let data = prepared.data;
-        let operation = self.operation(&data, input.video, prepared.logging);
-        let context = CallContext::start(CallInputs {
-            now: SystemTime::now,
-            id: Uuid::new_v4,
-            privacy: false,
-            deadline: None,
-        });
-        let answer = self.state.dispatch.execute(operation, &context).await;
-        match answer {
-            Ok(
-                CallResult::VideoCreateCharacter(VideoReply::Json(value))
-                | CallResult::VideoGetCharacter(VideoReply::Json(value)),
-            ) => self.success(value, input.encoding, log, data).await,
-            Err(error) => self.rejected(error, data, &id).await,
-            Ok(_other) => internal_error(),
-        }
+async fn process(call: &Call<'_>, input: Input) -> Response {
+    let admission = PreCallInput {
+        data: input.data,
+        request: call.parts,
+        key: call.key,
+        route_type: input.route_type,
+        version: Some(VERSION),
+        model: None,
+        skip_guardrails: false,
+    };
+    let prepared = match call.state.pre_call.pre_call(admission).await {
+        Ok(output) => output,
+        Err(error) => return call.denied(error).await,
+    };
+    let Ok(log) = logging_view(&prepared) else {
+        return internal_error();
+    };
+    let id = prepared.logging.litellm_call_id.clone();
+    let data = prepared.data;
+    let task = operation(call, &data, input.video, prepared.logging);
+    let context = CallContext::start(CallInputs {
+        now: SystemTime::now,
+        id: Uuid::new_v4,
+        deadline: None,
+        privacy: false,
+    });
+    let answer = call.state.dispatch.execute(task, &context).await;
+    match answer {
+        Ok(
+            CallResult::VideoCreateCharacter(VideoReply::Json(value))
+            | CallResult::VideoGetCharacter(VideoReply::Json(value)),
+        ) => call.success(value, input.encoding, log, data).await,
+        Err(error) => call.rejected(error, data, &id).await,
+        Ok(_other) => internal_error(),
     }
+}
 
-    fn operation(&self, data: &Object, file: Option<VideoUpload>, log: LoggingState) -> Operation {
-        let create = file.is_some();
-        let team_id = team_id(self.key).map(str::to_owned);
-        let calls = Arc::new(Calls {
-            server: Arc::clone(&self.state.server),
-            catalog: self.catalog.clone(),
-            team_id: team_id.clone(),
-            logging: Mutex::new(Some(log)),
-        });
-        let routing = self.catalog.as_ref().map(|catalog| Routing {
-            view: Arc::<Catalog>::clone(catalog),
-            calls: Arc::<Calls>::clone(&calls),
-        });
-        let entry = VideoCreateCharacterRequest {
-            args: VideoCallArgs {
-                fields: data.clone(),
-                uploads: file.into_iter().collect(),
-                specific_deployment: false,
-            },
-            team_id,
-            admin: auth_is_proxy_admin(self.key),
-            user_model: None,
-            direct: calls,
-            routing,
-        };
-        if create {
-            Operation::VideoCreateCharacter(entry)
-        } else {
-            Operation::VideoGetCharacter(entry)
-        }
+fn operation(call: &Call<'_>, data: &Object, file: Option<VideoUpload>, log: Log) -> Operation {
+    let create = file.is_some();
+    let team_id = team_id(call.key).map(str::to_owned);
+    let adapter = Arc::new(Calls {
+        server: Arc::clone(&call.state.server),
+        catalog: call.catalog.clone(),
+        team_id: team_id.clone(),
+        logging: Mutex::new(Some(log)),
+    });
+    let routing = call.catalog.as_ref().map(|catalog| Routing {
+        view: Arc::<Catalog>::clone(catalog),
+        calls: Arc::<Calls>::clone(&adapter),
+    });
+    let entry = VideoCreateCharacterRequest {
+        args: VideoCallArgs {
+            fields: data.clone(),
+            uploads: file.into_iter().collect(),
+            specific_deployment: false,
+        },
+        team_id,
+        admin: auth_is_proxy_admin(call.key),
+        user_model: None,
+        direct: adapter,
+        routing,
+    };
+    if create {
+        Operation::VideoCreateCharacter(entry)
+    } else {
+        Operation::VideoGetCharacter(entry)
     }
 }
