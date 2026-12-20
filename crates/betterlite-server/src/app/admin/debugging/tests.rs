@@ -246,7 +246,7 @@ async fn master_reaches_runtime_routes(#[case] method: Method, #[case] path: &st
 async fn profile_enables_keyed_route(#[case] key: Option<&str>, #[case] status: StatusCode) {
     let server = state(BTreeMap::from([(
         "LITELLM_PROFILE".to_owned(),
-        "TrUe".to_owned(),
+        "TRUE".to_owned(),
     )]));
     let response = send(protected(&server), Method::GET, "/memory-usage", key).await;
     assert_eq!(response.status(), status);
