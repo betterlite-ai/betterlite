@@ -15,6 +15,13 @@ use jiff::tz::TimeZoneDatabase;
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
+const PTU_FIELDS: [&str; 4] = [
+    "ptu_count",
+    "cost_per_ptu_per_hour",
+    "ptu_effective_from",
+    "ptu_effective_to",
+];
+
 // Everything the proxy hands Router(...): the model list entries, the router settings, the alias map, the routing groups, the search tools and the cache flag.
 pub struct RouterParts {
     pub entries: Vec<ModelEntry>,
@@ -47,12 +54,22 @@ impl RouterParts {
         secrets: &SecretLookup,
         environment: &BTreeMap<String, String>,
     ) -> Self {
-        Self::with_entries(
-            config,
-            cache_enabled,
-            config.model_list.iter().map(model_entry).collect(),
-            RouterConstruction::read(secrets, environment),
-        )
+        let mut entries: Vec<ModelEntry> = config.model_list.iter().map(model_entry).collect();
+        lay_deferred_info(config, secrets, &mut entries);
+        let construction = RouterConstruction::read(secrets, environment);
+        Self::with_entries(config, cache_enabled, entries, construction)
+    }
+
+    // set_model_list checks a PTU row's own id, so an id route preparation generated must not stand in for one.
+    pub fn drop_generated_ptu_ids(&mut self, config: &Config) {
+        if !self.construction.ptu_cost_attribution {
+            return;
+        }
+        for (entry, deployment) in self.entries.iter_mut().zip(&config.model_list) {
+            if deployment.model_info.id.is_none() && declares_ptu(entry) {
+                entry.model_info.shift_remove("id");
+            }
+        }
     }
 
     // load_config's own values: cache_responses follows the response cache, not router_settings.
@@ -74,6 +91,26 @@ impl RouterParts {
             timezones: TimeZoneDatabase::from_env(),
         }
     }
+}
+
+// load_config resolves model_info references through the manager and the process environment, before environment_variables applies.
+pub fn lay_deferred_info(config: &Config, secrets: &SecretLookup, entries: &mut [ModelEntry]) {
+    let section = &config.sections.deployment_construction;
+    for (entry, info) in entries.iter_mut().zip(&section.deployments) {
+        for (name, value) in info.resolve(secrets, &section.reference_environment) {
+            entry.model_info.insert(name.to_owned(), value);
+        }
+    }
+}
+
+// set_model_list's ptu_declared: a non-null PTU field on a deployment that is not a database model.
+fn declares_ptu(entry: &ModelEntry) -> bool {
+    let info = &entry.model_info;
+    !matches!(info.get("db_model"), Some(Json::Bool(true)))
+        && PTU_FIELDS.iter().any(|key| {
+            info.get(*key)
+                .is_some_and(|value| !matches!(value, Json::Null))
+        })
 }
 
 // One config deployment as the model_list entry Router.set_model_list reads.

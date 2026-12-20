@@ -54,6 +54,7 @@ impl ConfigCatalog {
                 .extra
                 .insert(ENTRY_KEY.to_owned(), Json::Text(index.to_string()));
         }
+        parts.drop_generated_ptu_ids(config);
         let router = ProxyRouter::build(parts);
         let secrets = config
             .model_list

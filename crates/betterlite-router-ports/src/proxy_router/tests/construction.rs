@@ -6,17 +6,19 @@ use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::deployment_construction::{
     LITELLM_ENVIRONMENT_ENV_VAR, RouterConstruction,
 };
-use betterlite_config::types::RouterSettings;
+use betterlite_config::types::{Config, RouterSettings};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::deployment_credentials::selection::credential_deployment;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
+use rstest::rstest;
 use serde_json::Number;
 
-use super::{capture_logs, load_config, lookup_answering_flag};
-use crate::proxy_router::parts::RouterParts;
+use super::{capture_logs, load_config, lookup_answering};
+use crate::proxy_router::parts::{RouterParts, lay_deferred_info};
 use crate::proxy_router::router::ProxyRouter;
 
 const CUSTOM_INPUT_COST: f64 = 0.001;
@@ -383,7 +385,7 @@ fn from_config_reads_the_environment_flag_and_prefers_the_manager() {
     let manager_false = RouterParts::from_shared(
         &config,
         false,
-        &lookup_answering_flag("false"),
+        &lookup_answering(&[(PTU_COST_ATTRIBUTION_ENV_VAR, "false")]),
         &environment,
     );
     assert!(!manager_false.construction.ptu_cost_attribution);
@@ -428,4 +430,161 @@ fn from_config_without_a_lookup_reads_the_loaded_environment() {
     let unset = RouterParts::from_config(&load_config(), false);
     assert!(!unset.construction.ptu_cost_attribution);
     assert_eq!(unset.construction.environment, None);
+}
+
+const RESERVED: &str = "
+model_list:
+  - model_name: reserved-internal
+    litellm_params: {model: openai/gpt-4o}
+    model_info:
+      id: reserved-id
+      ptu_count: os.environ/PTU_COUNT
+      cost_per_ptu_per_hour: 3
+      ptu_effective_from: '2026-01-01T00:00:00Z'
+      db_model: false
+      team_id: os.environ/TEAM
+      team_public_model_name: public-reserved
+";
+
+fn reserved_config() -> Config {
+    ConfigLoader {
+        lookup: BTreeMap::from([
+            ("PTU_COUNT".to_owned(), "not-a-count".to_owned()),
+            ("TEAM".to_owned(), "team-a".to_owned()),
+        ]),
+    }
+    .load(RESERVED)
+    .expect("the reserved config loads")
+}
+
+#[test]
+fn from_shared_lays_the_manager_resolved_ptu_and_team_fields() {
+    let parts = RouterParts::from_shared(
+        &reserved_config(),
+        false,
+        &lookup_answering(&[("PTU_COUNT", "2"), ("TEAM", "team-m")]),
+        &BTreeMap::new(),
+    );
+    let info = &parts.entries[0].model_info;
+    assert_eq!(info.get("id"), Some(&Json::Text("reserved-id".to_owned())));
+    assert_eq!(info.get("ptu_count"), Some(&Json::Text("2".to_owned())));
+    assert_eq!(
+        info.get("cost_per_ptu_per_hour"),
+        Some(&Json::Number(Number::from(3_u32)))
+    );
+    assert_eq!(
+        info.get("ptu_effective_from"),
+        Some(&Json::Text("2026-01-01T00:00:00Z".to_owned()))
+    );
+    assert_eq!(info.get("db_model"), Some(&Json::Bool(false)));
+    assert_eq!(info.get("team_id"), Some(&Json::Text("team-m".to_owned())));
+    assert_eq!(
+        info.get("team_public_model_name"),
+        Some(&Json::Text("public-reserved".to_owned()))
+    );
+}
+
+#[rstest]
+#[case::attribution_on(
+    &[("PTU_COUNT", "2"), ("TEAM", "team-m"), (PTU_COST_ATTRIBUTION_ENV_VAR, "True")],
+    true
+)]
+#[case::attribution_off(&[("PTU_COUNT", "2"), ("TEAM", "team-m")], false)]
+fn a_resolved_reservation_serves_only_its_team(
+    #[case] answers: &'static [(&'static str, &'static str)],
+    #[case] zeroed: bool,
+) {
+    let parts = RouterParts::from_shared(
+        &reserved_config(),
+        false,
+        &lookup_answering(answers),
+        &BTreeMap::new(),
+    );
+    let router = ProxyRouter::build(parts).expect("the router builds");
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1);
+    assert_eq!(
+        snapshot.models[0]
+            .litellm_params
+            .contains_key("input_cost_per_token"),
+        zeroed
+    );
+    let selected = |model: &str, team: Option<&str>| {
+        credential_deployment(&snapshot, model, team)
+            .expect("the lookup reads the snapshot")
+            .is_some()
+    };
+    assert!(selected("public-reserved", Some("team-m")));
+    assert!(selected("reserved-internal", Some("team-m")));
+    assert!(!selected("public-reserved", Some("team-a")));
+    assert!(!selected("reserved-internal", Some("team-a")));
+    assert!(!selected("reserved-internal", None));
+}
+
+#[test]
+fn an_unresolved_reference_lays_null_over_the_entry_value() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(RESERVED)
+    .expect("the reserved config loads");
+    let mut entries = vec![entry(
+        "reserved-internal",
+        params("openai/gpt-4o"),
+        JsonObject::from_iter([("team_id".to_owned(), Json::Text("team-b".to_owned()))]),
+    )];
+    lay_deferred_info(&config, &SecretLookup::environment_only(), &mut entries);
+    let info = &entries[0].model_info;
+    assert_eq!(info.get("team_id"), Some(&Json::Null));
+    assert_eq!(info.get("ptu_count"), Some(&Json::Null));
+    assert_eq!(
+        info.get("team_public_model_name"),
+        Some(&Json::Text("public-reserved".to_owned()))
+    );
+}
+
+#[rstest]
+#[case::generated_count("{}", vec![("ptu_count", Json::Number(Number::from(5_u32)))], "true", false)]
+#[case::rate_only("{}", vec![("cost_per_ptu_per_hour", Json::Number(Number::from(2_u32)))], "true", false)]
+#[case::start_only("{}", vec![("ptu_effective_from", Json::Text("2026-01-01".to_owned()))], "true", false)]
+#[case::end_only("{}", vec![("ptu_effective_to", Json::Text("2027-01-01".to_owned()))], "true", false)]
+#[case::attribution_off("{}", vec![("ptu_count", Json::Number(Number::from(5_u32)))], "false", true)]
+#[case::declared_id("{id: own-id}", vec![("ptu_count", Json::Number(Number::from(5_u32)))], "true", true)]
+#[case::database_row(
+    "{}",
+    vec![("ptu_count", Json::Number(Number::from(5_u32))), ("db_model", Json::Bool(true))],
+    "true",
+    true
+)]
+#[case::config_row(
+    "{}",
+    vec![("ptu_count", Json::Number(Number::from(5_u32))), ("db_model", Json::Bool(false))],
+    "true",
+    false
+)]
+#[case::no_ptu_fields("{}", vec![("team_id", Json::Text("team-a".to_owned()))], "true", true)]
+#[case::null_ptu_field("{}", vec![("ptu_count", Json::Null)], "true", true)]
+fn only_a_generated_id_on_an_attributed_reservation_is_dropped(
+    #[case] declared: &str,
+    #[case] fields: Vec<(&str, Json)>,
+    #[case] flag: &str,
+    #[case] kept: bool,
+) {
+    let source = format!(
+        "model_list:\n  - model_name: chat\n    litellm_params: {{model: gpt-4o}}\n    model_info: {declared}\n"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), flag.to_owned())]),
+    }
+    .load(&source)
+    .expect("the config loads");
+    let mut parts = RouterParts::from_config(&config, false);
+    parts.entries[0].model_info = JsonObject::from_iter(
+        [("id", Json::Text("generated".to_owned()))]
+            .into_iter()
+            .chain(fields)
+            .map(|(name, value)| (name.to_owned(), value)),
+    );
+    parts.drop_generated_ptu_ids(&config);
+    assert_eq!(parts.entries[0].model_info.contains_key("id"), kept);
 }

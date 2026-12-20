@@ -8,6 +8,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::settings::settings_rules::UI_SETTINGS_FIELDS;
 use betterlite_config::types::Config;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -36,8 +37,8 @@ use crate::job_scheduler::SchedulerState;
 use crate::lifespan::ports::{Env, ModelInfoRefreshRequest, ShutdownSteps as _, StartupSteps as _};
 use crate::lifespan::production::ProductionStartup;
 use crate::lifespan::router_boot::tests::support::{
-    BootEnv, config_from, environment, inject_models, model_with_info, number, object,
-    run_without_cache, text,
+    BootEnv, config_from, config_with_lookup, environment, inject_models, model_with_info, number,
+    object, run_without_cache, text,
 };
 
 async fn stop_health(startup: &ProductionStartup) {
@@ -567,4 +568,52 @@ fn ptu_flag_on_boot_reads_the_yaml_environment_over_the_process_value(
     )
     .expect("the overlay resolves");
     assert_eq!(booted_models(&BootEnv::new(effective), &source), expected);
+}
+
+const TEAM_RESERVATION: &str = "
+environment_variables:
+  TEAM: team-b
+model_list:
+  - model_name: team-chat
+    litellm_params: {model: openai/gpt-4o}
+    model_info: {team_id: os.environ/TEAM, team_public_model_name: public-chat}
+";
+
+// load_config resolves model_info before environment_variables applies, so the process value names the team.
+#[test]
+fn boot_resolves_model_info_references_before_the_yaml_overlay() {
+    let process = environment(&[("TEAM", "team-a")]);
+    let effective = env_overlay(
+        &config_from_yaml(TEAM_RESERVATION),
+        &process,
+        &SecretLookup::environment_only(),
+    )
+    .expect("the overlay resolves");
+    assert_eq!(effective.get("TEAM").map(String::as_str), Some("team-b"));
+    let env = BootEnv::new(effective);
+    let mut config = config_with_lookup(TEAM_RESERVATION, &[("TEAM", "team-a")]);
+    run_without_cache(&env, &mut config).expect("the router installs");
+    let router = env.router().expect("the router is installed");
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(
+        snapshot.models[0].model_info.get("team_id"),
+        Some(&Json::Text("team-a".to_owned()))
+    );
+}
+
+#[rstest]
+#[case::declared_id("id: reserved-id, ", 1_usize)]
+#[case::generated_id("", 0_usize)]
+fn boot_registers_an_attributed_reservation_only_with_its_own_id(
+    #[case] declared: &str,
+    #[case] expected: usize,
+) {
+    let source = format!(
+        "model_list:\n  - model_name: reserved\n    litellm_params: {{model: openai/gpt-4o}}\n    model_info: {{{declared}ptu_count: 2, cost_per_ptu_per_hour: 3, ptu_effective_from: '2026-01-01T00:00:00Z', team_id: team-a}}\n"
+    );
+    let env = BootEnv::new(environment(&[(PTU_COST_ATTRIBUTION_ENV_VAR, "true")]));
+    let mut config = config_from(&source);
+    run_without_cache(&env, &mut config).expect("the router installs");
+    let router = env.router().expect("the router is installed");
+    assert_eq!(router.catalog_snapshot().models.len(), expected);
 }

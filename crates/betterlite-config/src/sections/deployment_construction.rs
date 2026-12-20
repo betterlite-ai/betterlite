@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use serde::{Deserialize, de::IgnoredAny};
+use betterlite_models::decisions::Json;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
+use secrecy::ExposeSecret as _;
+use serde::Deserialize;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::ptu_pricing::{PTU_COST_ATTRIBUTION_ENV_VAR, load_ptu_cost_flag};
@@ -9,18 +11,41 @@ use crate::sections::Section;
 
 pub const LITELLM_ENVIRONMENT_ENV_VAR: &str = "LITELLM_ENVIRONMENT";
 
+const REFERENCE_PREFIX: &str = "os.environ/";
+
 mod tests;
 
-// env-only section: every key is reported to the loader, and the box keeps the map value non-zero-sized for clippy
 #[derive(Debug, Default, Deserialize)]
-#[serde(transparent)]
-pub struct Raw(pub BTreeMap<String, Box<IgnoredAny>>);
+pub struct Raw {
+    #[serde(default)]
+    model_list: Vec<RawDeployment>,
+}
 
-// The router reads the PTU flag when it is built, after the secret manager exists, so convert reads no lookup.
+#[derive(Debug, Default, Deserialize)]
+struct RawDeployment {
+    #[serde(default)]
+    model_info: DeferredInfo,
+}
+
+// The PTU and team model_info fields as written: the router validates them, and a reference resolves once the manager exists.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DeferredInfo {
+    ptu_count: Option<Json>,
+    cost_per_ptu_per_hour: Option<Json>,
+    ptu_effective_from: Option<Json>,
+    ptu_effective_to: Option<Json>,
+    db_model: Option<Json>,
+    team_id: Option<Json>,
+    team_public_model_name: Option<Json>,
+}
+
+// The router reads the PTU flag and resolves model_info references when it is built, so convert reads no lookup.
 #[derive(Debug, Clone, Default)]
 pub struct Settings {
     pub environment: Option<String>,
     pub flag_environment: BTreeMap<String, String>,
+    pub deployments: Vec<DeferredInfo>,
+    pub reference_environment: BTreeMap<String, String>,
 }
 
 // What Router(...) reads while it registers deployments: the LITELLM_ENVIRONMENT name and the PTU attribution flag.
@@ -41,6 +66,50 @@ impl RouterConstruction {
     }
 }
 
+impl DeferredInfo {
+    fn fields(&self) -> [(&'static str, Option<&Json>); 7] {
+        [
+            ("ptu_count", self.ptu_count.as_ref()),
+            ("cost_per_ptu_per_hour", self.cost_per_ptu_per_hour.as_ref()),
+            ("ptu_effective_from", self.ptu_effective_from.as_ref()),
+            ("ptu_effective_to", self.ptu_effective_to.as_ref()),
+            ("db_model", self.db_model.as_ref()),
+            ("team_id", self.team_id.as_ref()),
+            (
+                "team_public_model_name",
+                self.team_public_model_name.as_ref(),
+            ),
+        ]
+    }
+
+    // Each declared field with its references read through the manager, then the process environment; an unresolved one is null.
+    #[must_use]
+    pub fn resolve(
+        &self,
+        secrets: &SecretLookup,
+        environment: &BTreeMap<String, String>,
+    ) -> Vec<(&'static str, Json)> {
+        let mut resolved = Vec::new();
+        for (name, declared) in self.fields() {
+            let value = match declared {
+                None => continue,
+                Some(Json::Text(text)) if text.starts_with(REFERENCE_PREFIX) => {
+                    match secrets.get_secret(environment, text, None) {
+                        Ok(Some(SecretValue::Text(secret))) => {
+                            Json::Text(secret.expose_secret().to_owned())
+                        }
+                        Ok(Some(SecretValue::Bool(flag))) => Json::Bool(flag),
+                        Ok(None) | Err(_) => Json::Null,
+                    }
+                }
+                Some(value) => value.clone(),
+            };
+            resolved.push((name, value));
+        }
+        resolved
+    }
+}
+
 impl Section for Raw {
     type Settings = Settings;
 
@@ -48,16 +117,34 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        // Only the names the flag reads go into its map, since the loader's lookup answers one name at a time.
+        // Only the names the router reads go into these maps, since the loader's lookup answers one name at a time.
         let mut environment = BTreeMap::new();
         for name in [LITELLM_ENVIRONMENT_ENV_VAR, PTU_COST_ATTRIBUTION_ENV_VAR] {
             if let Some(value) = lookup.lookup(name) {
                 environment.insert(name.to_owned(), value);
             }
         }
+        let deployments: Vec<DeferredInfo> = self
+            .model_list
+            .into_iter()
+            .map(|deployment| deployment.model_info)
+            .collect();
+        let mut references = BTreeMap::new();
+        for info in &deployments {
+            for (_, declared) in info.fields() {
+                if let Some(Json::Text(text)) = declared
+                    && let Some(name) = text.strip_prefix(REFERENCE_PREFIX)
+                    && let Some(value) = lookup.lookup(name)
+                {
+                    references.insert(name.to_owned(), value);
+                }
+            }
+        }
         Ok(Settings {
             environment: lookup.lookup(LITELLM_ENVIRONMENT_ENV_VAR),
             flag_environment: environment,
+            deployments,
+            reference_environment: references,
         })
     }
 }

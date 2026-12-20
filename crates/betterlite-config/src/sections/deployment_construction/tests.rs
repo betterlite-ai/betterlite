@@ -1,21 +1,32 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
 
+use betterlite_models::decisions::Json;
+use betterlite_secret_managers::custom_interface::{
+    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
+};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use rstest::rstest;
+use secrecy::SecretString;
+use serde_json::Number;
 
 use super::{RouterConstruction, Settings};
 use crate::loader::ConfigLoader;
 
-fn load(environment: &[(&str, &str)]) -> Settings {
+fn load(source: &str, environment: &[(&str, &str)]) -> Settings {
     let lookup: BTreeMap<String, String> = environment
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
     ConfigLoader { lookup }
-        .load("{}")
-        .expect("an empty config should load")
+        .load(source)
+        .expect("the config should load")
         .sections
         .deployment_construction
 }
@@ -40,7 +51,7 @@ fn construction_settings_load_from_the_environment(
     #[case] expected_environment: Option<&str>,
     #[case] expected_flag: Option<&str>,
 ) {
-    let settings = load(environment);
+    let settings = load("{}", environment);
     assert_eq!(settings.environment.as_deref(), expected_environment);
     assert_eq!(
         settings
@@ -60,10 +71,13 @@ fn construction_settings_load_from_the_environment(
 
 #[test]
 fn the_flag_environment_keeps_only_the_names_the_router_reads() {
-    let settings = load(&[
-        ("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "true"),
-        ("OPENAI_API_KEY", "sk-test"),
-    ]);
+    let settings = load(
+        "{}",
+        &[
+            ("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "true"),
+            ("OPENAI_API_KEY", "sk-test"),
+        ],
+    );
     assert_eq!(
         settings.flag_environment,
         BTreeMap::from([(
@@ -96,6 +110,153 @@ fn router_construction_reads_the_flag_and_the_environment_name(
 
 #[test]
 fn the_environment_name_is_kept_as_given() {
-    let settings = load(&[("LITELLM_ENVIRONMENT", "")]);
+    let settings = load("{}", &[("LITELLM_ENVIRONMENT", "")]);
     assert_eq!(settings.environment.as_deref(), Some(""));
+}
+
+const PTU_YAML: &str = "
+model_list:
+  - model_name: reserved
+    model_info:
+      ptu_count: -3
+      cost_per_ptu_per_hour: 2.5
+      ptu_effective_from: '2026-01-01T00:00:00Z'
+      ptu_effective_to: os.environ/PTU_TO
+      db_model: false
+      team_id: os.environ/TEAM
+      team_public_model_name: public-reserved
+  - model_name: plain
+  - model_name: referenced
+    model_info:
+      ptu_count: os.environ/PTU_COUNT
+      team_id: os.environ/MISSING_TEAM
+";
+
+// Answers only the names it holds, as a configured custom secret manager does.
+struct MapManager(BTreeMap<&'static str, &'static str>);
+
+impl CustomSecretManager for MapManager {
+    fn secret_manager_name(&self) -> &'static str {
+        "map"
+    }
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        optional_params: Option<&'borrowed CustomParams>,
+    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
+        let answer = self.sync_read_secret(secret_name, optional_params);
+        Box::pin(async move { answer })
+    }
+
+    fn sync_read_secret(
+        &self,
+        secret_name: &str,
+        _optional_params: Option<&CustomParams>,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        Ok(self
+            .0
+            .get(secret_name)
+            .map(|value| SecretString::from(*value)))
+    }
+}
+
+fn lookup_with(answers: &[(&'static str, &'static str)]) -> SecretLookup {
+    let handle: Arc<dyn CustomSecretManager> =
+        Arc::new(MapManager(answers.iter().copied().collect()));
+    let mut lookup = SecretLookup::environment_only();
+    lookup.manager = Arc::new(RwLock::new(Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Custom(handle),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::Custom),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+    }))));
+    lookup
+}
+
+#[test]
+fn ptu_and_team_keys_load_through_the_config_loader_with_a_signed_count() {
+    let settings = load(
+        PTU_YAML,
+        &[("TEAM", "team-a"), ("PTU_TO", "2026-02-01T00:00:00Z")],
+    );
+    assert_eq!(settings.deployments.len(), 3_usize);
+    let resolved = settings.deployments[0].resolve(
+        &SecretLookup::environment_only(),
+        &settings.reference_environment,
+    );
+    assert_eq!(
+        resolved,
+        vec![
+            ("ptu_count", Json::Number(Number::from(-3_i64))),
+            (
+                "cost_per_ptu_per_hour",
+                Json::Number(Number::from_f64(2.5_f64).unwrap())
+            ),
+            (
+                "ptu_effective_from",
+                Json::Text("2026-01-01T00:00:00Z".to_owned())
+            ),
+            (
+                "ptu_effective_to",
+                Json::Text("2026-02-01T00:00:00Z".to_owned())
+            ),
+            ("db_model", Json::Bool(false)),
+            ("team_id", Json::Text("team-a".to_owned())),
+            (
+                "team_public_model_name",
+                Json::Text("public-reserved".to_owned())
+            ),
+        ]
+    );
+    assert!(
+        settings.deployments[1]
+            .resolve(
+                &SecretLookup::environment_only(),
+                &settings.reference_environment
+            )
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_reference_environment_keeps_only_the_referenced_process_values() {
+    let settings = load(
+        PTU_YAML,
+        &[
+            ("TEAM", "team-a"),
+            ("PTU_COUNT", "4"),
+            ("OPENAI_API_KEY", "sk-test"),
+        ],
+    );
+    assert_eq!(
+        settings.reference_environment,
+        BTreeMap::from([
+            ("PTU_COUNT".to_owned(), "4".to_owned()),
+            ("TEAM".to_owned(), "team-a".to_owned()),
+        ])
+    );
+}
+
+#[rstest]
+#[case::manager_over_invalid_process(
+    Some(&[("PTU_COUNT", "7"), ("MISSING_TEAM", "team-m")][..]),
+    Json::Text("7".to_owned()),
+    Json::Text("team-m".to_owned())
+)]
+#[case::manager_boolean(Some(&[("PTU_COUNT", "True")][..]), Json::Bool(true), Json::Null)]
+#[case::process_without_a_manager(None, Json::Text("not-a-number".to_owned()), Json::Null)]
+fn a_manager_value_replaces_the_process_value_of_a_reference(
+    #[case] answers: Option<&[(&'static str, &'static str)]>,
+    #[case] expected_count: Json,
+    #[case] expected_team: Json,
+) {
+    let settings = load(PTU_YAML, &[("PTU_COUNT", "not-a-number")]);
+    let secrets = answers.map_or_else(SecretLookup::environment_only, lookup_with);
+    let resolved = settings.deployments[2].resolve(&secrets, &settings.reference_environment);
+    assert_eq!(
+        resolved,
+        vec![("ptu_count", expected_count), ("team_id", expected_team)]
+    );
 }

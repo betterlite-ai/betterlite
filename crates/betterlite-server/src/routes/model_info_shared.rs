@@ -40,6 +40,7 @@ pub(crate) fn build_router(
 ) -> Option<Arc<ProxyRouter>> {
     let mut parts = RouterParts::from_shared(config, false, &shared.secrets, &shared.environment);
     prepare(config, &mut parts.entries);
+    parts.drop_generated_ptu_ids(config);
     match ProxyRouter::build(parts) {
         Ok(router) => Some(Arc::new(router)),
         Err(error) => {
@@ -84,14 +85,8 @@ pub(crate) fn lay_over(config: &Config, entries: &mut [ModelEntry]) {
 }
 
 fn lay_info(info: &mut JsonObject, deployment: &ModelInfoDeployment) {
-    for (key, value) in [
-        ("team_id", &deployment.team_id),
-        ("team_public_model_name", &deployment.team_public_model_name),
-        ("base_model", &deployment.base_model),
-    ] {
-        if let Some(text) = value {
-            info.insert(key.to_owned(), Json::Text(text.clone()));
-        }
+    if let Some(text) = &deployment.base_model {
+        info.insert("base_model".to_owned(), Json::Text(text.clone()));
     }
     if let Some(discoverable) = deployment.discoverable {
         info.insert("discoverable".to_owned(), Json::Bool(discoverable));

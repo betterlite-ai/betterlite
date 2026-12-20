@@ -145,9 +145,10 @@ pub(crate) fn router_from_config(config: &Config, cache_enabled: bool) -> ProxyR
     ProxyRouter::build(parts).expect("the fixture router builds")
 }
 
-struct FlagManager(&'static str);
+// Answers the names it holds and nothing else, as a configured custom secret manager does.
+struct AnswerManager(&'static [(&'static str, &'static str)]);
 
-impl CustomSecretManager for FlagManager {
+impl CustomSecretManager for AnswerManager {
     fn secret_manager_name(&self) -> &'static str {
         "test"
     }
@@ -166,16 +167,16 @@ impl CustomSecretManager for FlagManager {
         secret_name: &str,
         _optional_params: Option<&CustomParams>,
     ) -> Result<Option<SecretString>, CustomSecretError> {
-        if secret_name == PTU_COST_ATTRIBUTION_ENV_VAR {
-            Ok(Some(SecretString::from(self.0)))
-        } else {
-            Ok(None)
-        }
+        Ok(self
+            .0
+            .iter()
+            .find(|(name, _)| *name == secret_name)
+            .map(|(_, answer)| SecretString::from(*answer)))
     }
 }
 
-fn lookup_answering_flag(answer: &'static str) -> SecretLookup {
-    let handle: Arc<dyn CustomSecretManager> = Arc::new(FlagManager(answer));
+fn lookup_answering(answers: &'static [(&'static str, &'static str)]) -> SecretLookup {
+    let handle: Arc<dyn CustomSecretManager> = Arc::new(AnswerManager(answers));
     let mut lookup = SecretLookup::environment_only();
     lookup.manager = Arc::new(RwLock::new(Some(Arc::new(ManagerState {
         client: SecretManagerClient::Custom(handle),
@@ -378,7 +379,7 @@ fn from_config_reads_the_ptu_flag_through_the_lookup() {
     let parts = RouterParts::from_shared(
         &config,
         false,
-        &lookup_answering_flag("true"),
+        &lookup_answering(&[(PTU_COST_ATTRIBUTION_ENV_VAR, "true")]),
         &BTreeMap::new(),
     );
     assert!(parts.construction.ptu_cost_attribution);
