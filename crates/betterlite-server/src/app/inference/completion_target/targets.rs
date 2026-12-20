@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_core::operation::chat::ChatCall;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
@@ -10,6 +9,8 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_call::target_async::AsyncCompletionTarget;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
+
+use crate::routes::chat::streaming::ChatCalls;
 
 use super::Client;
 
@@ -44,12 +45,15 @@ fn resolve_deployment(client: &Client, request: &RequestMap) -> Result<ChatDeplo
         .map_err(|error| client.deployment_error(model, error))
 }
 
-async fn dispatch<T: CallTarget>(
+async fn dispatch<T>(
     target: &T,
     request: RequestMap,
     logging: Option<&LoggingHandle>,
     attempt: Attempt,
-) -> Result<CallOutcome, CallError> {
+) -> Result<CallOutcome, CallError>
+where
+    T: CallTarget,
+{
     match attempt {
         Attempt::Call => target.call(request, logging).await,
         Attempt::Retry => target.retry(request, logging).await,
@@ -65,7 +69,7 @@ async fn call_target(
     let deployment = resolve_deployment(client, &request)?;
     let deadline = Deadline(deployment.timeout);
     let bridge = client.bridge();
-    let calls: Arc<dyn ChatCall> = Arc::clone(&client.calls);
+    let calls = Arc::<ChatCalls>::clone(&client.calls);
     let inner = client.target(deployment, &bridge, &deadline, calls)?;
     let attempt = match kind {
         CallKind::AsyncCall | CallKind::BlockingCall => Attempt::Call,
