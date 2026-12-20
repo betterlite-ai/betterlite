@@ -218,7 +218,7 @@ fn bootstrap_projection(
     })
 }
 
-fn litellm_ssl_verify(config: &ConfigMap) -> Option<VerifySetting> {
+pub(super) fn litellm_ssl_verify(config: &ConfigMap) -> Option<VerifySetting> {
     let settings = config.get(LITELLM_SETTINGS)?.as_object()?;
     let value = settings.get(SSL_VERIFY)?;
     serde_json::from_value(value.clone()).ok()

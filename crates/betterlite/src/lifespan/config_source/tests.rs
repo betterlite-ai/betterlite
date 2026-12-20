@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::includes::LoadError;
+use betterlite_config::tls::VerifySetting;
 use betterlite_config::types::Config;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::custom_interface::CustomParams;
@@ -21,7 +22,9 @@ use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSet
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::config_boot::test_support::{capture_logs, managed_state, secret_lookup};
+use crate::config_boot::test_support::{
+    capture_logs, config_from_yaml, managed_state, secret_lookup,
+};
 use crate::lifespan::config_load::error::ConfigLoadError;
 use crate::lifespan::error::LifespanError;
 
@@ -449,4 +452,15 @@ async fn manager_reference_google_oidc_token_cache_survives_the_load() {
             .as_deref(),
         Some("google-token")
     );
+}
+
+#[test]
+fn manager_reference_litellm_ssl_verify_reads_the_setting() {
+    let disabled = config_from_yaml("litellm_settings:\n  ssl_verify: false\n");
+    assert_eq!(
+        super::manager::litellm_ssl_verify(&disabled),
+        Some(VerifySetting::Bool(false))
+    );
+    let absent = config_from_yaml("model_list: []\n");
+    assert_eq!(super::manager::litellm_ssl_verify(&absent), None);
 }
