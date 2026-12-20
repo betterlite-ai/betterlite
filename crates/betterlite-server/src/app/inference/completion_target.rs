@@ -114,9 +114,19 @@ impl Client {
 
     pub(crate) fn deployment_error(&self, model: &str, error: CompletionError) -> CallError {
         let source = match error {
-            CompletionError::Resolve(source) => source,
-            CompletionError::Deployment(DeploymentError::Resolution { source }) => source,
-            other => return CallError::from(other),
+            CompletionError::Resolve(source)
+            | CompletionError::Deployment(DeploymentError::Resolution { source }) => source,
+            other @ (CompletionError::Setup(_)
+            | CompletionError::Redaction(_)
+            | CompletionError::Call(_)
+            | CompletionError::Json(_)
+            | CompletionError::Event(_)
+            | CompletionError::Unexpected
+            | CompletionError::Deployment(
+                DeploymentError::ApiBase { .. }
+                | DeploymentError::ConfiguredBase { .. }
+                | DeploymentError::Timeout { .. },
+            )) => return CallError::from(other),
         };
         let failure = CompletionCallError::Request(CompletionRequestError::Resolution(source));
         into_call_error(&failure, model, "", &self.redactor)
