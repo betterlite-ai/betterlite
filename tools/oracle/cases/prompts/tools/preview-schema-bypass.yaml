@@ -9,7 +9,7 @@ request:
   method: POST
   path: /prompts/test
   headers: {"content-type": "application/json", "authorization": "Bearer oracle-master"}
-  body: {"dotprompt_content": "---\nmodel: gpt-4o-mini\ninput:\n  schema:\n    required: [missing]\n    properties:\n      missing: {type: string}\n---\nUser: Hi"}
+  body: {"dotprompt_content": "---\nmodel: gpt-4o-mini\ninput: {schema: {name: integer}}\n---\nUser: Hi {{name}}", "prompt_variables": {"name": "Alice"}}
 upstream:
   - status: 200
     headers: {content-type: text/event-stream}

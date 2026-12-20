@@ -1,33 +1,36 @@
 #![cfg(test)]
 
-use super::decode;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-#[path = "corpus.rs"]
-mod corpus;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::prompt_contracts::TestPromptRequest;
 use betterlite_prompts::dotprompt_templates::preview::render;
 use rstest::rstest;
 use serde::Deserialize;
 use tower::ServiceExt as _;
 
-use super::decode::{DecodeError, decode_preview_body, decode_prompt_upload};
+#[path = "corpus.rs"]
+mod corpus;
+
+use super::decode::{self, DecodeError, decode_preview_body, decode_prompt_upload};
 use super::{CONVERT, PREVIEW, ToolError};
-use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
 use crate::routes::router;
 use crate::routes::tests::state_for;
+use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
 
 const FORM: &str = "multipart/form-data; boundary=prompt";
-const SOURCE: &str = "general_settings: {master_key: oracle-master}\nmodel_list:\n  - model_name: demo\n    litellm_params: {model: openai/gpt-4o-mini, api_key: dummy, mock_response: hello}\n";
+const SOURCE: &str = "general_settings: {master_key: oracle-master}\nmodel_list:\n  - model_name: demo\n    litellm_params: {model: openai/gpt-4o-mini, api_base: 'http://127.0.0.1:9/v1', api_key: dummy, mock_response: hi}\n";
 const PREVIEW_BODY: &str = r#"{"dotprompt_content":"---\nmodel: demo\n---\nUser: hello"}"#;
 
 fn upload(name: &str, content: &str) -> String {
@@ -45,10 +48,28 @@ fn application() -> Router {
     router(state_for(&config), Router::new(), Router::new())
 }
 
+struct OrdinaryKey;
+
+#[async_trait]
+impl CustomAuth for OrdinaryKey {
+    async fn authenticate(&self, request: CustomRequest<'_>) -> Result<JsonData, AuthFailure> {
+        assert!(request.api_key.is_some());
+        Ok(JsonData::Object(BTreeMap::from([
+            (
+                "user_id".to_owned(),
+                JsonData::String("ordinary".to_owned()),
+            ),
+            (
+                "user_role".to_owned(),
+                JsonData::String("internal_user".to_owned()),
+            ),
+        ])))
+    }
+}
+
 fn post(path: &str, content_type: &str, body: String) -> Request<Body> {
-    let caller = caller_through_key_stage(r#"{"user_id":"ordinary","user_role":"internal_user"}"#);
     Request::post(path)
-        .extension(caller)
+        .header("authorization", "Bearer sk-ordinary")
         .header("content-type", content_type)
         .header("x-litellm-call-id", "preview-id")
         .body(Body::from(body))
@@ -62,7 +83,8 @@ async fn ordinary_key_no_registry_write() {
     }
     .load(SOURCE)
     .unwrap();
-    let state = state_for(&config);
+    let mut state = state_for(&config);
+    Arc::get_mut(&mut state).unwrap().virtual_key_auth.custom = Some(Arc::new(OrdinaryKey));
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let file = post(CONVERT, FORM, upload("..\\dir/v1.2.prompt", " {{name}} "));
     let converted = app.clone().oneshot(file).await.unwrap();
@@ -82,14 +104,9 @@ async fn ordinary_key_no_registry_write() {
             .unwrap()
             .starts_with("text/event-stream")
     );
-    let events = String::from_utf8(
-        to_bytes(response.into_body(), 65_536)
-            .await
-            .unwrap()
-            .to_vec(),
-    )
-    .unwrap();
-    assert!(events.contains("hello"));
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let events = str::from_utf8(&bytes).unwrap();
+    assert!(events.contains(r#""hi""#));
     assert!(events.contains("[DONE]"));
     let registry = state.shared.prompts.read().await;
     assert!(registry.in_memory_prompts.is_empty());
@@ -106,9 +123,12 @@ async fn requires_key(#[case] path: &str, #[case] media: &str, #[case] data: Str
         .body(Body::from(data))
         .unwrap();
     let response = application().oneshot(request).await.unwrap();
-    assert_ne!(response.status(), StatusCode::OK);
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let body = to_bytes(response.into_body(), 4096).await.unwrap();
-    assert!(body.starts_with(br#"{"error":"#));
+    let fields = serde_json::from_slice::<Rejection>(&body).unwrap().error;
+    assert_eq!(fields.r#type, "auth_error");
+    assert_eq!(fields.param, "None");
+    assert_eq!(fields.code, "401");
 }
 
 #[derive(Deserialize)]
@@ -133,10 +153,12 @@ async fn detail_errors(#[case] path: &str, #[case] data: String, #[case] status:
     } else {
         FORM
     };
-    let response = application()
-        .oneshot(post(path, media, data))
-        .await
+    let request = Request::post(path)
+        .header("content-type", media)
+        .header("authorization", "Bearer oracle-master")
+        .body(Body::from(data))
         .unwrap();
+    let response = application().oneshot(request).await.unwrap();
     assert_eq!(response.status(), status);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let detail = serde_json::from_slice::<Detail>(&bytes).unwrap().detail;
@@ -258,4 +280,74 @@ async fn limits_fuel() {
 fn replay_prompt_tools_corpus(#[files("fuzz/corpus/prompt_tools/*")] path: PathBuf) {
     let bytes = fs::read(path).unwrap();
     corpus::exercise(&bytes);
+}
+
+#[rstest]
+#[case::preview("/v1/prompts/test")]
+#[case::upload("/v1/utils/dotprompt_json_converter")]
+#[case::near_miss("/utils/dotprompt_json_converter/other")]
+#[tokio::test]
+async fn no_aliases(#[case] path: &str) {
+    let request = Request::post(path).body(Body::empty()).unwrap();
+    assert_eq!(
+        application().oneshot(request).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[test]
+fn upload_checks_file_field() {
+    let limits = ApiLimits::default();
+    let other = upload("a.prompt", "secret").replace("name=\"file\"", "name=\"other\"");
+    let err = decode_prompt_upload(FORM.as_bytes(), other.as_bytes(), &limits).unwrap_err();
+    assert!(matches!(err, DecodeError::MissingFile));
+    let wrong = upload("bad.PROMPT", "private");
+    let error = decode_prompt_upload(FORM.as_bytes(), wrong.as_bytes(), &limits).unwrap_err();
+    assert_eq!(format!("{error:?}"), "file must have a .prompt extension");
+    let uploaded = upload(r"..\folder\safe.v2.prompt", "private");
+    let result = decode_prompt_upload(FORM.as_bytes(), uploaded.as_bytes(), &limits).unwrap();
+    assert_eq!(format!("{result:?}"), "Converted { .. }");
+    let text = serde_json::to_string(&result).unwrap();
+    assert!(text.contains(r#""prompt_id":"safe.v2""#));
+}
+
+#[tokio::test]
+async fn limits_http_bodies() {
+    let app = application();
+    let large = vec![b'x'; 16_777_217];
+    let request = Request::post(PREVIEW)
+        .header("authorization", "Bearer oracle-master")
+        .body(Body::from(large))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_limit(response, 413, "body", "request_too_large").await;
+}
+
+#[test]
+fn diagnostics_exclude_input() {
+    let invalid = upload("a.prompt", "---\nname: [private\n---\nx");
+    let error = decode_prompt_upload(FORM.as_bytes(), invalid.as_bytes(), &ApiLimits::default())
+        .unwrap_err();
+    let failure = ToolError::from(error);
+    assert_eq!(
+        format!("{failure:?}"),
+        "could not convert the uploaded prompt"
+    );
+}
+
+#[tokio::test]
+async fn upload_bad_utf8_is_internal() {
+    let mut body = upload("example.prompt", "~").into_bytes();
+    let marker = body.iter_mut().find(|byte| **byte == b'~').unwrap();
+    *marker = 0xff;
+    let request = Request::post(CONVERT)
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", FORM)
+        .body(Body::from(body))
+        .unwrap();
+    let response = application().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let detail = serde_json::from_slice::<Detail>(&bytes).unwrap();
+    assert_eq!(detail.detail, "could not convert the uploaded prompt");
 }

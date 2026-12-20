@@ -1,6 +1,8 @@
+use betterlite_openai::chat::deployment::ChatDeployment;
+use secrecy::SecretString;
 use std::fmt;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::http::request::Parts;
 use axum::response::Response;
@@ -98,25 +100,53 @@ impl Execution {
             })
             .await
             .map_err(|error| ExecutionError::PreCall(Box::new(error)))?;
-        let id = output
-            .data
-            .get("litellm_call_id")
-            .and_then(JsonValue::as_str)
-            .ok_or(ExecutionError::MissingId)?;
-        let call = CallContext {
-            id,
-            include_in_body: chat.include_call_id,
-            started,
-            errors: &chat.errors,
-        };
-        let prepared = prepare(caller, data, &output.data)?;
-        let model = prepared.request.model.as_deref();
-        let deployment = match routed_deployment(chat, model, caller).await {
-            Ok(deployment) => deployment,
-            Err(error) => return Ok(not_found_failure(&call, &error)),
-        };
-        Ok(Box::pin(execute_chat(chat, prepared, &deployment, &call)).await)
+        send(chat, caller, data, output.data, started).await
     }
+}
+
+async fn send(
+    chat: &ChatRouteState,
+    caller: &IntakeCaller,
+    original: &PromptParams,
+    mut data: Object,
+    started: Instant,
+) -> Result<Response, ExecutionError> {
+    let id = data
+        .remove("litellm_call_id")
+        .ok_or(ExecutionError::MissingId)?;
+    let call = CallContext {
+        id: id.as_str().ok_or(ExecutionError::MissingId)?,
+        include_in_body: chat.include_call_id,
+        started,
+        errors: &chat.errors,
+    };
+    let model = data.get("model").and_then(JsonValue::as_str);
+    let mut deployment = match routed_deployment(chat, model, caller).await {
+        Ok(deployment) => deployment,
+        Err(error) => return Ok(not_found_failure(&call, &error)),
+    };
+    apply_transport(&mut deployment, &mut data);
+    let prepared = prepare(caller, original, &data)?;
+    Ok(Box::pin(execute_chat(chat, prepared, &deployment, &call)).await)
+}
+
+// The production step returns the resolved edge settings in data, without the intermediate intake result.
+fn apply_transport(deployment: &mut ChatDeployment, data: &mut Object) {
+    if let Some(JsonValue::String(key)) = data.remove("api_key") {
+        deployment.api_key = Some(SecretString::from(key));
+        deployment.authorization = None;
+    }
+    if let Some(JsonValue::String(organization)) = data.remove("organization") {
+        deployment.organization = Some(organization);
+    }
+    if let Some(seconds) = data.remove("timeout").and_then(|value| value.as_f64())
+        && let Ok(timeout) = Duration::try_from_secs_f64(seconds)
+    {
+        deployment.timeout = timeout;
+        deployment.timeout_seconds = seconds;
+    }
+    data.remove("stream_timeout");
+    data.remove("num_retries");
 }
 
 fn chat_state(state: &ServerState) -> Result<ChatRouteState, ExecutionError> {
@@ -148,6 +178,8 @@ fn prepare(
             || matches!(name.as_str(), "extra_headers" | "ttl" | "drop_params")
     });
     strip_untrusted_root_controls(&mut request.passthrough);
+    request.passthrough.shift_remove("metadata");
+    request.passthrough.shift_remove("litellm_metadata");
     let client_model = Some(request_model(original).to_owned());
     let stream = stream_caller(caller, None, &bytes, client_model, &mut request);
     Ok(PreparedChat {

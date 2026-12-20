@@ -13,14 +13,17 @@ use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::prompt_contracts::PromptParams;
+use secrecy::ExposeSecret as _;
+use std::time::Duration;
 
-use super::{Execution, prepare};
+use super::{Execution, ExecutionError, apply_transport, prepare};
 use crate::api::request_intake::IntakeCaller;
 use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
 use crate::routes::tests::state_for;
+use crate::state::ServerState;
 
 struct Complete {
     count: AtomicUsize,
@@ -41,7 +44,7 @@ impl PreCall<UserAPIKeyAuth> for Complete {
         assert_eq!(input.version, None);
         assert_eq!(input.model, None);
         assert!(!input.skip_guardrails);
-        assert_eq!(input.data["stream"], true);
+        assert_eq!(input.data.get("stream"), Some(&JsonValue::Bool(true)));
         let mut output = self.step.pre_call(input).await?;
         output
             .data
@@ -50,15 +53,19 @@ impl PreCall<UserAPIKeyAuth> for Complete {
     }
 }
 
-#[tokio::test]
-async fn one_step_can_return_json() {
-    let source = "model_list:\n  - model_name: demo\n    litellm_params: {model: openai/gpt-4o-mini, api_key: dummy, mock_response: hello}\n";
+fn demo_server() -> Arc<ServerState> {
+    let source = "model_list:\n  - model_name: demo\n    litellm_params: {model: openai/gpt-4o-mini, api_base: 'http://127.0.0.1:9/v1', api_key: dummy, mock_response: hello}\n";
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load(source)
     .unwrap();
-    let state = state_for(&config);
+    state_for(&config)
+}
+
+#[tokio::test]
+async fn one_step_can_return_json() {
+    let state = demo_server();
     let mut execution = Execution::new(&state);
     let step = Arc::new(Complete {
         count: AtomicUsize::new(0),
@@ -99,15 +106,42 @@ async fn filters_internal_fields() {
         .await
         .unwrap();
     let original: PromptParams = serde_json::from_str(
-        r#"{"model":"before","messages":[],"custom":"yes","secret_fields":"bad"}"#,
+        r#"{"model":"before","messages":[],"custom":"yes","secret_fields":"bad","metadata":{},"litellm_metadata":{}}"#,
     )
     .unwrap();
-    let data = serde_json::from_str(r#"{"model":"after","messages":[{"role":"user","content":"Hi"}],"custom":"yes","secret_fields":"bad","metadata":{"token":"hidden"},"litellm_call_id":"id","stream":true,"max_tokens":5}"#).unwrap();
+    let data = serde_json::from_str(r#"{"model":"after","messages":[{"role":"user","content":"Hi"}],"extra_headers":{"x-demo":"ok"},"custom":"yes","secret_fields":"bad","metadata":{"token":"hidden"},"litellm_metadata":{"user":"private"},"litellm_call_id":"id","stream":true,"max_tokens":5}"#).unwrap();
     let prepared = prepare(&caller, &original, &data).unwrap();
     assert_eq!(prepared.request.model.as_deref(), Some("after"));
     assert!(prepared.request.stream);
     assert_eq!(prepared.request.max_tokens, Some(5));
     assert!(prepared.has_content);
-    assert_eq!(prepared.request.passthrough.len(), 1);
+    assert_eq!(prepared.request.passthrough.len(), 2);
+    assert!(prepared.request.passthrough.contains_key("extra_headers"));
     assert_eq!(prepared.request.passthrough["custom"], "yes");
+}
+
+#[tokio::test]
+async fn transport_uses_prepared_values() {
+    let server = demo_server();
+    let mut deployment = server.executor.deployments.first().unwrap().clone();
+    let mut data = serde_json::from_str(r#"{"api_key":"override","organization":"customer","timeout":8,"stream_timeout":2,"num_retries":1}"#).unwrap();
+    apply_transport(&mut deployment, &mut data);
+    assert!(data.is_empty());
+    assert_eq!(deployment.organization.as_deref(), Some("customer"));
+    assert_eq!(deployment.timeout, Duration::from_secs(8));
+    assert_eq!(
+        deployment.api_key.as_ref().unwrap().expose_secret(),
+        "override"
+    );
+    assert!(deployment.authorization.is_none());
+    let mut invalid = serde_json::from_str(r#"{"timeout":-1}"#).unwrap();
+    apply_transport(&mut deployment, &mut invalid);
+    assert_eq!(deployment.timeout, Duration::from_secs(8));
+}
+
+#[test]
+fn execution_debug_is_private() {
+    let source = serde_json::from_str::<bool>(r#""private body""#).unwrap_err();
+    let failure = ExecutionError::Encode(source);
+    assert_eq!(format!("{failure:?}"), "could not encode the chat request");
 }

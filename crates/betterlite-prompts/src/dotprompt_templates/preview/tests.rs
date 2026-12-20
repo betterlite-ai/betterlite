@@ -19,7 +19,7 @@ fn expected(text: &str) -> PromptParams {
 #[test]
 fn renders_without_schema_checks() {
     let mut input = request(
-        "input: {schema: {required: [missing]}}\noutput: {format: json}\nstream: false\nmax_tokens: 8\n---\nSystem: {{name}}\nUser: {{count + 1}}",
+        "input: {schema: {name: integer}}\noutput: {format: json}\nstream: false\nmax_tokens: 8\n---\nSystem: {{name}}\nUser: {{count + 1}}",
     );
     input.prompt_variables = Some(expected(r#"{"name":"<x>&","count":1}"#));
     assert_eq!(

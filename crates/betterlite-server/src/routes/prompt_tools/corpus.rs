@@ -11,8 +11,9 @@ pub(crate) fn exercise(data: &[u8]) {
                 drop(render(request));
             }
         }
-        [b'M', length, rest @ ..] => {
-            if let Some((media, body)) = rest.split_at_checked(usize::from(*length)) {
+        [b'M', high, low, rest @ ..] => {
+            let length = u16::from_be_bytes([*high, *low]);
+            if let Some((media, body)) = rest.split_at_checked(usize::from(length)) {
                 drop(decode_prompt_upload(media, body, &limits));
             }
         }

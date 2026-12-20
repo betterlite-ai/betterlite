@@ -47,33 +47,22 @@ impl fmt::Debug for ToolError {
 impl IntoResponse for ToolError {
     fn into_response(self) -> Response {
         let status = match &self {
-            Self::Size { observed, limit }
-            | Self::Decode(DecodeError::Limit(ApiLimitError::JsonTooLarge { observed, limit })) => {
-                return body_too_large_response(*observed, *limit);
-            }
+            Self::Size { observed, limit } => return body_too_large_response(*observed, *limit),
+            Self::Decode(error) => return decode_failure(error),
             Self::Preview(PreviewError::TemplateSize(_) | PreviewError::OutputSize(_)) => {
                 return self.limit(StatusCode::PAYLOAD_TOO_LARGE, "prompt_too_large");
             }
             Self::Preview(PreviewError::Fuel(_)) => {
                 return self.limit(StatusCode::BAD_REQUEST, "prompt_render_limit");
             }
-            Self::Decode(DecodeError::MissingFile) => {
-                return (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(validation_body(&["file"])),
-                )
-                    .into_response();
-            }
             Self::Read(_)
             | Self::Safety(_)
-            | Self::Decode(DecodeError::Extension | DecodeError::Form(_))
             | Self::Preview(
                 PreviewError::MissingModel
                 | PreviewError::NoMessages
                 | PreviewError::Frontmatter(_)
                 | PreviewError::Metadata(_),
             ) => StatusCode::BAD_REQUEST,
-            Self::Decode(DecodeError::Json(_)) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Execution(ExecutionError::PreCall(source)) => match &source.failure {
                 PreCallFailure::Http { status, .. } => {
                     StatusCode::from_u16(*status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
@@ -85,15 +74,33 @@ impl IntoResponse for ToolError {
             Self::Worker(_)
             | Self::Capacity(_)
             | Self::Execution(_)
-            | Self::Decode(
-                DecodeError::Conversion(_) | DecodeError::Filename(_) | DecodeError::Limit(_),
-            )
             | Self::Preview(
                 PreviewError::Encoding(_) | PreviewError::Render(_) | PreviewError::Fields(_),
             ) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         ModelError::Detail(status, self.to_string()).into_response()
     }
+}
+
+fn decode_failure(error: &DecodeError) -> Response {
+    let status = match error {
+        DecodeError::Limit(ApiLimitError::JsonTooLarge { observed, limit }) => {
+            return body_too_large_response(*observed, *limit);
+        }
+        DecodeError::MissingFile => {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(validation_body(&["file"])),
+            )
+                .into_response();
+        }
+        DecodeError::Json(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        DecodeError::Extension | DecodeError::Form(_) => StatusCode::BAD_REQUEST,
+        DecodeError::Limit(_) | DecodeError::Conversion(_) | DecodeError::Filename(_) => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    };
+    ModelError::Detail(status, error.to_string()).into_response()
 }
 
 impl ToolError {
