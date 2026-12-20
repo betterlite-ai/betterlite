@@ -90,7 +90,10 @@ fn entry(name: &'static str) -> SdkCallbackEntry {
     }
 }
 
-fn assert_views<View: ?Sized>(actual: &[Arc<View>], expected: [&Arc<View>; 3]) {
+fn assert_views<View>(actual: &[Arc<View>], expected: [&Arc<View>; 3])
+where
+    View: ?Sized,
+{
     assert_eq!(actual.len(), expected.len());
     assert!(
         actual
@@ -108,10 +111,10 @@ fn list_views_skip_absent_hooks() {
     second.search = None;
     let mut third = entry("both");
     third.deployment = None;
-    let mut last = entry("last");
-    last.agentic = None;
+    let mut fourth = entry("last");
+    fourth.agentic = None;
     let list = SdkCallbackList {
-        entries: vec![first, second, third, last],
+        entries: vec![first, second, third, fourth],
     };
     assert_eq!(list.names(), ["first", "both", "both", "last"]);
     let views = &list.entries;
