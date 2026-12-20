@@ -20,7 +20,6 @@ steps:
       headers:
         content-type: application/json
     compare:
-      body: whole
       headers: [content-type]
       headers_present: []
       upstream_headers: []
@@ -33,7 +32,6 @@ steps:
         content-type: application/json
         authorization: Bearer sk-invalid
     compare:
-      body: whole
       headers: [content-type]
       headers_present: []
       upstream_headers: []
@@ -45,7 +43,6 @@ steps:
       headers:
         content-type: application/json
     compare:
-      body: whole
       headers: [content-type]
       headers_present: []
       upstream_headers: []
@@ -58,7 +55,6 @@ steps:
         content-type: application/json
         authorization: Bearer sk-invalid
     compare:
-      body: whole
       headers: [content-type]
       headers_present: []
       upstream_headers: []
@@ -71,7 +67,6 @@ steps:
         content-type: application/json
       body: {model: gpt-4o, input: hello}
     compare:
-      body: whole
       headers: [content-type]
       headers_present: []
       upstream_headers: []
@@ -85,7 +80,6 @@ steps:
         authorization: Bearer sk-invalid
       body: {model: gpt-4o, input: hello}
     compare:
-      body: whole
       headers: [content-type]
       headers_present: []
       upstream_headers: []

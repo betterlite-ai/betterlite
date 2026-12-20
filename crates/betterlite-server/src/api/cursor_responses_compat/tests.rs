@@ -271,8 +271,45 @@ fn router_view() {
     assert!(view.is_team_public_model(TEAM_PUBLIC));
     assert!(!view.is_team_public_model("chat"));
     assert!(view.matches_model_pattern("wild-gpt"));
-    assert!(view.matches_model_pattern("team-wild-gpt"));
+    assert!(!view.matches_model_pattern("team-wild-gpt"));
     assert!(!view.matches_model_pattern("missing"));
+}
+
+#[test]
+fn team_wildcard_resolution() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(
+        "model_list:\n  - model_name: team-wild-gpt\n    litellm_params: {model: openai/gpt-4o}\n",
+    )
+    .unwrap();
+    let live = router_from_config(&config, false);
+    install_team_deployments(&live);
+    let views = RouterViews {
+        handle: Arc::new(RouterHandle::new(Some(live))),
+    };
+    let view = views.current().unwrap();
+    let mut request = input(r#"{"model":"team-wild-gpt-thinking-high","messages":[]}"#);
+    assert!(request.resolve(Some(&view)));
+    assert_eq!(
+        request.body,
+        input(r#"{"model":"team-wild-gpt","messages":[],"reasoning_effort":"high"}"#).body
+    );
+}
+
+#[test]
+fn provider_qualified_pattern() {
+    let config = ConfigLoader {lookup:BTreeMap::<String,String>::new()}
+        .load("model_list:\n  - model_name: 'openai/gpt-*'\n    litellm_params: {model: 'openai/gpt-*'}\n")
+        .unwrap();
+    let live = router_from_config(&config, false);
+    let views = RouterViews {
+        handle: Arc::new(RouterHandle::new(Some(live))),
+    };
+    let view = views.current().unwrap();
+    assert!(view.matches_model_pattern("gpt-4o"));
+    assert!(!view.matches_model_pattern("claude-3-opus-20240229"));
 }
 
 #[rstest]

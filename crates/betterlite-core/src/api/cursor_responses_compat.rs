@@ -83,24 +83,21 @@ impl CursorResponsesCompatInput {
     }
 
     fn add_effort(&mut self, effort: String) {
-        match self.dialect() {
-            Dialect::Chat => {
-                self.body
-                    .entry("reasoning_effort".to_owned())
-                    .or_insert(Json::Text(effort));
+        if self.dialect() == Dialect::Chat {
+            self.body
+                .entry("reasoning_effort".to_owned())
+                .or_insert(Json::Text(effort));
+            return;
+        }
+        let key = "effort".to_owned();
+        if let Some(Json::Object(reasoning)) = self.body.get_mut("reasoning") {
+            if !reasoning.get(&key).is_some_and(Json::is_truthy) {
+                reasoning.insert(key, Json::Text(effort));
             }
-            Dialect::Responses => {
-                let key = "effort".to_owned();
-                if let Some(Json::Object(reasoning)) = self.body.get_mut("reasoning") {
-                    if !reasoning.get(&key).is_some_and(Json::is_truthy) {
-                        reasoning.insert(key, Json::Text(effort));
-                    }
-                } else {
-                    let fields = Object::from([(key, Json::Text(effort))]);
-                    self.body
-                        .insert("reasoning".to_owned(), Json::Object(fields));
-                }
-            }
+        } else {
+            let fields = Object::from([(key, Json::Text(effort))]);
+            self.body
+                .insert("reasoning".to_owned(), Json::Object(fields));
         }
     }
 
