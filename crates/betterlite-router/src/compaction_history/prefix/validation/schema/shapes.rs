@@ -1,6 +1,6 @@
 use betterlite_models::decisions::Json;
-use serde::Deserialize;
 use serde::de::Error as _;
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::compaction_history::blocks::field_text;
 
@@ -12,8 +12,8 @@ macro_rules! detail_enums {
         $name:ident { $( $(#[$variant_meta:meta])* $variant:ident => $text:literal ),* $(,)? }
     ) => {
         $(#[$enum_meta])*
-        #[derive(Deserialize)]
-        #[serde(try_from = "String")]
+        #[derive(Deserialize, Serialize)]
+        #[serde(try_from = "String", rename_all = "snake_case")]
         pub enum $name {
             $( $(#[$variant_meta])* $variant, )*
         }
@@ -39,6 +39,35 @@ macro_rules! detail_enums {
 pub enum Caller {
     Direct(Box<Object>),
     Program(Box<CallerProgram>),
+}
+
+#[derive(Serialize)]
+struct DirectCaller {
+    #[serde(rename = "type")]
+    kind: &'static str,
+}
+
+#[derive(Serialize)]
+struct ProgramCaller<'caller> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    caller_id: &'caller str,
+}
+
+impl Serialize for Caller {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            Self::Direct(_) => DirectCaller { kind: "direct" }.serialize(serializer),
+            Self::Program(program) => ProgramCaller {
+                kind: "program",
+                caller_id: program.caller_id.as_str(),
+            }
+            .serialize(serializer),
+        }
+    }
 }
 
 impl TryFrom<Object> for Caller {
@@ -104,13 +133,14 @@ detail_enums! {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BreakpointMode {
     #[default]
     Explicit,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(try_from = "Object")]
 pub struct Breakpoint {
     pub mode: BreakpointMode,
@@ -125,7 +155,7 @@ impl TryFrom<Object> for Breakpoint {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct ImageBlock {
     pub detail: Detail,
     pub file_id: Option<String>,
@@ -134,7 +164,7 @@ pub struct ImageBlock {
     pub prompt_cache_breakpoint: Breakpoint,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct FileBlock {
     #[serde(default)]
     pub detail: FileDetail,
@@ -149,7 +179,7 @@ pub struct FileBlock {
     pub prompt_cache_breakpoint: Breakpoint,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct OutputFileBlock {
     #[serde(default)]
     pub detail: FileDetail,
@@ -160,7 +190,7 @@ pub struct OutputFileBlock {
     pub prompt_cache_breakpoint: Option<Breakpoint>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct ImageContent {
     pub detail: Option<Detail>,
     pub file_id: Option<String>,
@@ -182,7 +212,7 @@ fn parse_breakpoint_mode(object: &Object) -> Result<BreakpointMode, serde_json::
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(try_from = "Json")]
 pub struct ActionField(pub Option<ComputerAction>);
 
@@ -200,7 +230,7 @@ impl TryFrom<Json> for ActionField {
     }
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(try_from = "Vec<Json>")]
 pub struct ActionListField(pub Option<Vec<ComputerAction>>);
 

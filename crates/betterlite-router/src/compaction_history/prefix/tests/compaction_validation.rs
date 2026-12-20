@@ -38,6 +38,14 @@ fn assert_limit_error(input: &str, observed: usize, limit: usize) {
     ));
 }
 
+fn assert_map_limit(at_limit: &str, above_limit: &str) {
+    let prefix = prefix_with_max_items(1);
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let items: Vec<Json> = serde_json::from_str(at_limit).unwrap();
+    assert!(prefix.messages(&items, &request).unwrap().is_empty());
+    assert_limit_error(above_limit, 2, 1);
+}
+
 #[test]
 fn prefix_limit_counts_message_content_blocks() {
     let prefix = prefix_with_max_items(1);
@@ -267,4 +275,188 @@ fn prefix_converts_reasoning_text_content() {
         serde_json::from_str(r#"[{"role":"user","content":[{"type":"text","text":"chain"}]}]"#)
             .unwrap();
     assert_eq!(prefix.messages(&items, &request).unwrap(), expected);
+}
+
+#[test]
+fn prefix_limit_counts_environment_map() {
+    assert_map_limit(
+        r#"[{"type":"local_shell_call","id":"ls_env","call_id":"call_env","status":"completed","action":{"type":"exec","command":["ls"],"env":{"A":"1"}}}]"#,
+        r#"[{"type":"local_shell_call","id":"ls_env","call_id":"call_env","status":"completed","action":{"type":"exec","command":["ls"],"env":{"A":"1","B":"2"}}}]"#,
+    );
+}
+
+#[test]
+fn prefix_limit_counts_tool_arguments_map() {
+    assert_map_limit(
+        r#"[{"type":"tool_search_call","arguments":{"query":"x"}}]"#,
+        r#"[{"type":"tool_search_call","arguments":{"query":"x","limit":1}}]"#,
+    );
+    assert_map_limit(
+        r#"[{"type":"tool_search_call","arguments":{"filters":{"a":1}}}]"#,
+        r#"[{"type":"tool_search_call","arguments":{"filters":{"a":1,"b":2}}}]"#,
+    );
+}
+
+#[test]
+fn prefix_limit_counts_file_search_and_mcp_maps() {
+    assert_map_limit(
+        r#"[{"type":"file_search_call","id":"fs_map","queries":[],"status":"completed","attributes":{"A":"1"}}]"#,
+        r#"[{"type":"file_search_call","id":"fs_map","queries":[],"status":"completed","attributes":{"A":"1","B":"2"}}]"#,
+    );
+    assert_map_limit(
+        r#"[{"type":"mcp_list_tools","id":"mcp_map","server_label":"srv","tools":[{"name":"tool","input_schema":{"type":"object"}}]}]"#,
+        r#"[{"type":"mcp_list_tools","id":"mcp_map","server_label":"srv","tools":[{"name":"tool","input_schema":{"type":"object","properties":{}}}]}]"#,
+    );
+}
+
+#[test]
+fn prefix_limit_counts_additional_tool_maps() {
+    assert_map_limit(
+        r#"[{"type":"additional_tools","role":"developer","tools":[{"type":"mcp","server_label":"srv","headers":{"A":"1"}}]}]"#,
+        r#"[{"type":"additional_tools","role":"developer","tools":[{"type":"mcp","server_label":"srv","headers":{"A":"1","B":"2"}}]}]"#,
+    );
+    assert_map_limit(
+        r#"[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","description":"d","name":"ns","tools":[],"output_schema":{"type":"object"}}]}]"#,
+        r#"[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","description":"d","name":"ns","tools":[],"output_schema":{"type":"object","properties":{}}}]}]"#,
+    );
+    assert_map_limit(
+        r#"[{"type":"additional_tools","role":"developer","tools":[{"type":"function","name":"f","parameters":{"type":"object"},"strict":null}]}]"#,
+        r#"[{"type":"additional_tools","role":"developer","tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{}},"strict":null}]}]"#,
+    );
+}
+
+#[test]
+fn prefix_drops_computer_call_extra_content() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"computer_call","call_id":"call_wait","id":"cu_wait","pending_safety_checks":[],"status":"completed","action":{"type":"wait"},"content":"ignored"}]"#,
+    )
+    .unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    assert!(prefix.messages(&items, &request).unwrap().is_empty());
+}
+
+#[test]
+fn prefix_validates_untyped_message_phase() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let invalid: Vec<Json> = serde_json::from_str(
+        r#"[{"id":"msg_invalid","role":"assistant","content":"dropped","phase":"other"}]"#,
+    )
+    .unwrap();
+    assert!(prefix.messages(&invalid, &request).unwrap().is_empty());
+    let valid: Vec<Json> = serde_json::from_str(
+        r#"[{"id":"msg_final","role":"assistant","content":"kept","phase":"final_answer"}]"#,
+    )
+    .unwrap();
+    let expected: Vec<ChatMessage> =
+        serde_json::from_str(r#"[{"role":"assistant","content":"kept"}]"#).unwrap();
+    assert_eq!(prefix.messages(&valid, &request).unwrap(), expected);
+    assert_conversion_invalid(
+        r#"[{"role":"assistant","content":"dropped","phase":"other"}]"#,
+        "message",
+    );
+}
+
+#[test]
+fn prefix_converts_non_completed_output_text_messages() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let incomplete: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"message","id":"msg_incomplete","role":"assistant","status":"incomplete","content":[{"type":"output_text","text":"partial","annotations":[]}]}]"#,
+    )
+    .unwrap();
+    let expected_incomplete: Vec<ChatMessage> = serde_json::from_str(
+        r#"[{"role":"assistant","content":[{"type":"text","text":"partial"}]}]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        prefix.messages(&incomplete, &request).unwrap(),
+        expected_incomplete
+    );
+    let in_progress: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"message","id":"msg_progress","role":"assistant","status":"in_progress","content":[{"type":"output_text","text":"draft","annotations":[]}]}]"#,
+    )
+    .unwrap();
+    let expected_progress: Vec<ChatMessage> = serde_json::from_str(
+        r#"[{"role":"assistant","content":[{"type":"text","text":"draft"}]}]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        prefix.messages(&in_progress, &request).unwrap(),
+        expected_progress
+    );
+}
+
+#[test]
+fn prefix_preserves_refusal_text_in_assistant_messages() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let refusal: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"message","id":"msg_refusal","role":"assistant","status":"completed","content":[{"type":"refusal","refusal":"cannot help"}]}]"#,
+    )
+    .unwrap();
+    let expected_refusal: Vec<ChatMessage> = serde_json::from_str(
+        r#"[{"role":"assistant","content":[{"type":"text","text":"cannot help"}]}]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        prefix.messages(&refusal, &request).unwrap(),
+        expected_refusal
+    );
+    let mixed: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"message","id":"msg_mixed","role":"assistant","status":"incomplete","content":[{"type":"output_text","text":"partial","annotations":[]},{"type":"refusal","refusal":"stopped"}]}]"#,
+    )
+    .unwrap();
+    let expected_mixed: Vec<ChatMessage> = serde_json::from_str(
+        r#"[{"role":"assistant","content":[{"type":"text","text":"partial"},{"type":"text","text":"stopped"}]}]"#,
+    )
+    .unwrap();
+    assert_eq!(prefix.messages(&mixed, &request).unwrap(), expected_mixed);
+}
+
+#[test]
+fn prefix_tools_limit_counts_parameter_maps() {
+    let prefix = prefix_with_max_items(1);
+    let at_limit: Vec<Json> =
+        serde_json::from_str(r#"[{"type":"function","name":"f","parameters":{"type":"object"}}]"#)
+            .unwrap();
+    assert_eq!(prefix.tools(&at_limit).unwrap().len(), 1);
+    let above_limit: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"function","name":"f","parameters":{"type":"object","properties":{}}}]"#,
+    )
+    .unwrap();
+    let error = prefix.tools(&above_limit).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Limit(ApiLimitError::TooManyItems {
+            observed: 2,
+            limit: 1,
+        }))
+    ));
+}
+
+#[test]
+fn prefix_rejects_computer_actions_missing_required_fields() {
+    assert_conversion_invalid(
+        r#"[{"type":"computer_call","call_id":"call_drag","id":"cu_drag","pending_safety_checks":[],"status":"completed","action":{"type":"drag","keys":null}}]"#,
+        "computer_call",
+    );
+    assert_conversion_invalid(
+        r#"[{"type":"computer_call","call_id":"call_keypress","id":"cu_keypress","pending_safety_checks":[],"status":"completed","action":{"type":"keypress"}}]"#,
+        "computer_call",
+    );
+    assert_conversion_invalid(
+        r#"[{"type":"computer_call","call_id":"call_move_x","id":"cu_move_x","pending_safety_checks":[],"status":"completed","action":{"type":"move","y":2}}]"#,
+        "computer_call",
+    );
+    assert_conversion_invalid(
+        r#"[{"type":"computer_call","call_id":"call_move_y","id":"cu_move_y","pending_safety_checks":[],"status":"completed","action":{"type":"move","x":1}}]"#,
+        "computer_call",
+    );
+    assert_conversion_invalid(
+        r#"[{"type":"computer_call","call_id":"call_type","id":"cu_type","pending_safety_checks":[],"status":"completed","action":{"type":"type"}}]"#,
+        "computer_call",
+    );
 }

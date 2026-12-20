@@ -1,6 +1,6 @@
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use self::shapes::{
     ActionField, ActionListField, Breakpoint, Caller, ClickButton, FileBlock, ImageBlock,
@@ -9,14 +9,22 @@ use self::shapes::{
 
 pub mod shapes;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(transparent)]
 pub struct Object(pub IndexMap<String, Json>);
+
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
 
 macro_rules! records {
     ($( $name:ident { $( $(#[$field_meta:meta])* $field:ident: $ty:ty ),* $(,)? } )*) => {
         $(
-            #[derive(Deserialize)]
+            #[derive(Deserialize, Serialize)]
             pub struct $name {
                 $( $(#[$field_meta])* pub $field: $ty, )*
             }
@@ -27,7 +35,7 @@ macro_rules! records {
 macro_rules! unit_enums {
     ($( $name:ident { $( $variant:ident ),* $(,)? } )*) => {
         $(
-            #[derive(Deserialize)]
+            #[derive(Deserialize, Serialize)]
             #[serde(rename_all = "snake_case")]
             pub enum $name {
                 $( $variant, )*
@@ -39,7 +47,7 @@ macro_rules! unit_enums {
 macro_rules! tags {
     ($( enum $name:ident { $( $tag:literal => $variant:ident ( $payload:ty ) ),* $(,)? } )*) => {
         $(
-            #[derive(Deserialize)]
+            #[derive(Deserialize, Serialize)]
             #[serde(tag = "type")]
             pub enum $name {
                 $( #[serde(rename = $tag)] $variant(Box<$payload>), )*
@@ -50,7 +58,7 @@ macro_rules! tags {
 
 macro_rules! input_item {
     ($( $tag:literal => $variant:ident ( $payload:ty ) ),* $(,)?) => {
-        #[derive(Deserialize)]
+        #[derive(Deserialize, Serialize)]
         #[serde(tag = "type")]
         pub enum InputItem {
             $( #[serde(rename = $tag)] $variant(Box<$payload>), )*
@@ -61,9 +69,9 @@ macro_rules! input_item {
 }
 
 records! {
-    EasyMsg { content: MessageContent, role: EasyRole }
-    OutputMsg { id: String, content: Vec<OutputBlock>, role: OutputRole, status: MessageStatus }
-    FnCall { arguments: String, call_id: String, name: String, caller: Option<Caller>, #[serde(default)] status: MessageStatus }
+    EasyMsg { content: MessageContent, role: EasyRole, #[serde(skip_serializing_if = "Option::is_none")] phase: Option<Phase> }
+    OutputMsg { id: String, content: Vec<OutputBlock>, role: OutputRole, status: MessageStatus, #[serde(skip_serializing_if = "Option::is_none")] phase: Option<Phase> }
+    FnCall { arguments: String, call_id: String, name: String, caller: Option<Caller>, #[serde(default)] status: MessageStatus, #[serde(default, skip_serializing_if = "String::is_empty")] namespace: String }
     CustomCall { call_id: String, input: String, name: String, caller: Option<Caller> }
     FnOutput { call_id: String, output: FunctionOutput, caller: Option<Caller>, status: Option<MessageStatus> }
     CustomOut { call_id: String, output: CustomOutput, caller: Option<Caller> }
@@ -75,7 +83,7 @@ records! {
     ToolSearchCall { arguments: Json }
     ToolSearchOutput { tools: Vec<ToolParam> }
     AdditionalTools { role: DeveloperRole, tools: Vec<ToolParam> }
-    ReasoningItem { id: String, summary: Vec<SummaryBlock> }
+    ReasoningItem { id: String, summary: Vec<SummaryBlock>, #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")] content: Option<Vec<ReasoningBlock>>, #[serde(default, skip_serializing_if = "Option::is_none")] encrypted_content: Option<String>, #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")] status: Option<MessageStatus> }
     CompactionItem { encrypted_content: String }
     ImageCall { id: String, result: Nullable<String>, status: ImageStatus }
     CodeCall { code: Nullable<String>, container_id: String, id: String, outputs: Nullable<Vec<CodeOutput>>, status: CodeStatus }
@@ -98,6 +106,7 @@ records! {
     TextBlock { text: String, #[serde(default)] prompt_cache_breakpoint: Breakpoint }
     ToolTextBlock { text: String, prompt_cache_breakpoint: Option<Breakpoint> }
     SummaryTextBlock { text: String }
+    ReasoningTextBlock { text: String }
     ClickAction { button: ClickButton, keys: Option<Vec<String>>, x: i64, y: i64 }
     DoubleClickAction { keys: Nullable<Vec<String>>, x: i64, y: i64 }
     DragAction { keys: Option<Vec<String>>, path: Vec<DragPath> }
@@ -131,6 +140,7 @@ records! {
 
 unit_enums! {
     EasyRole { User, Assistant, System, Developer }
+    Phase { Commentary, FinalAnswer }
     OutputRole { Assistant }
     DeveloperRole { Developer }
     FileSearchStatus { InProgress, Searching, Completed, Incomplete, Failed }
@@ -153,6 +163,7 @@ tags! {
     enum Screenshot { "computer_screenshot" => Computer(Object) }
     enum WebAction { "search" => Search(Object), "open_page" => OpenPage(Object), "find_in_page" => Find(FindPage) }
     enum SummaryBlock { "summary_text" => SummaryText(SummaryTextBlock) }
+    enum ReasoningBlock { "reasoning_text" => Text(ReasoningTextBlock) }
     enum ComputerAction { "click" => Click(ClickAction), "double_click" => DoubleClick(DoubleClickAction), "drag" => Drag(DragAction), "keypress" => Keypress(KeypressAction), "move" => Move(MoveAction), "screenshot" => Screenshot(Object), "scroll" => Scroll(ScrollAction), "type" => Type(TypeAction), "wait" => Wait(Object) }
     enum CodeOutput { "logs" => Logs(LogsBlock), "image" => Image(ImageUrl) }
     enum PatchOp { "create_file" => Create(DiffPath), "delete_file" => Delete(PathOnly), "update_file" => Update(DiffPath) }
@@ -163,42 +174,42 @@ tags! {
     enum ToolParam { "function" => Function(FnTool), "file_search" => FileSearch(SearchTool), "computer" => Computer(Object), "computer_use_preview" => ComputerPreview(PreviewComputer), "web_search" => WebSearch(Object), "web_search_2025_08_26" => WebSearchV2(Object), "mcp" => Mcp(McpToolDef), "code_interpreter" => CodeInterpreter(CodeInterpreterDef), "programmatic_tool_calling" => Programmatic(Object), "image_generation" => ImageGeneration(Object), "local_shell" => LocalShell(Object), "shell" => Shell(Object), "custom" => Custom(NameTool), "namespace" => Namespace(NamespaceDef), "tool_search" => ToolSearch(Object), "web_search_preview" => WebPreview(Object), "web_search_preview_2025_03_11" => WebPreviewV2(Object), "apply_patch" => ApplyPatch(Object) }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum Nullable<T> {
     Value(Box<T>),
     Null(Box<()>),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum MessageContent {
     Text(String),
     Blocks(Vec<InputBlock>),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum FunctionOutput {
     Text(String),
     Blocks(Vec<ToolOutputBlock>),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum CustomOutput {
     Text(String),
     Blocks(Vec<CustomBlock>),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum Container {
     Id(Box<String>),
     Auto(Box<AutoContainer>),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum MessageItem {
     Easy(Box<EasyMsg>),

@@ -43,20 +43,36 @@ fn tool_count(tools: &[Json]) -> usize {
     count
 }
 
-fn check_nested_limits(value: &Json, limits: ApiLimits) -> Result<(), ApiLimitError> {
+const MAP_FIELDS: [&str; 7] = [
+    "arguments",
+    "attributes",
+    "env",
+    "headers",
+    "input_schema",
+    "output_schema",
+    "parameters",
+];
+
+fn check_nested_limits(value: &Json, limits: ApiLimits, in_map: bool) -> Result<(), ApiLimitError> {
     match value {
         Json::List(items) => {
             limits.check(ApiBoundariesInput::Items(ItemsBoundary {
                 known_count: items.len(),
             }))?;
             for item in items {
-                check_nested_limits(item, limits)?;
+                check_nested_limits(item, limits, in_map)?;
             }
             Ok(())
         }
         Json::Object(fields) => {
-            for item in fields.values() {
-                check_nested_limits(item, limits)?;
+            if in_map {
+                limits.check(ApiBoundariesInput::Items(ItemsBoundary {
+                    known_count: fields.len(),
+                }))?;
+            }
+            for (name, item) in fields {
+                let mapped = in_map || MAP_FIELDS.contains(&name.as_str());
+                check_nested_limits(item, limits, mapped)?;
             }
             Ok(())
         }
@@ -69,7 +85,7 @@ fn check_items_limits(items: &[Json], limits: ApiLimits) -> Result<(), ApiLimitE
         known_count: items.len(),
     }))?;
     for item in items {
-        check_nested_limits(item, limits)?;
+        check_nested_limits(item, limits, false)?;
     }
     Ok(())
 }
@@ -118,6 +134,10 @@ impl ResponsesPrefix for CachedPrefix {
                 known_count: tool_count(tools),
             }))
             .map_err(|source| conversion_error(CompactionSource::Limit(source)))?;
+        for tool in tools {
+            check_nested_limits(tool, self.limits, false)
+                .map_err(|source| conversion_error(CompactionSource::Limit(source)))?;
+        }
         let conversion = responses_tools_to_chat(tools)
             .map_err(|source| conversion_error(CompactionSource::Tools(source)))?;
         for warning in &conversion.warnings {
