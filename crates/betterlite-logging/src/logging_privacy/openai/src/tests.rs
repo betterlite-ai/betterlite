@@ -33,7 +33,10 @@ where
     check_snapshot(&source);
 }
 
-fn check_snapshot<P: Payload>(source: &P) {
+fn check_snapshot<P>(source: &P)
+where
+    P: Payload,
+{
     let original = serde_json::to_string(source).unwrap();
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
     let private = source.snapshot(true, &redactor).unwrap();
