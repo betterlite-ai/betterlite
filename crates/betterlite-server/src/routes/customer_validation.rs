@@ -2,6 +2,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::proxy_request_contracts::ContractError;
 use serde::Serialize;
 
@@ -13,11 +14,6 @@ struct ValidationIssue {
     issue_type: &'static str,
     loc: [&'static str; 1],
     msg: String,
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: [ValidationIssue; 1],
 }
 
 // FastAPI answers a body that is not JSON with the json_invalid issue before any model sees it.
@@ -35,7 +31,7 @@ pub(crate) fn validation_error(kind: &'static str, message: String) -> Response 
     };
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody { detail: [issue] }),
+        Json(DetailBody { detail: [issue] }),
     )
         .into_response()
 }

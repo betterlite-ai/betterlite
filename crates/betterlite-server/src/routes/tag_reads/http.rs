@@ -9,6 +9,7 @@ use axum::{Json, Router};
 use betterlite_auth::admitted_key;
 use betterlite_auth::auth_key_lookup::key_identity;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::tag_reads::decode::{decode_tag_list_query, decode_tag_query};
 use betterlite_server_management::tag_reads::error::TagReadError;
 use betterlite_server_management::tag_reads::scope::TagReadCaller;
@@ -133,7 +134,7 @@ async fn read_route(
         Err(issues) => {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(ValidationBody { detail: issues.0 }),
+                Json(DetailBody { detail: issues.0 }),
             )
                 .into_response();
         }
@@ -145,9 +146,4 @@ async fn read_route(
         return TagReadError::DatabaseNotConnected.into_response();
     };
     json_or_error(tag_daily_activity(store, &caller, query, activity).await)
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<QueryIssue>,
 }
