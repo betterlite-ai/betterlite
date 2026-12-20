@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Body;
@@ -10,6 +10,8 @@ use axum::http::{Request, StatusCode};
 use axum::routing::get;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_context::local_ttl_cache::CacheValue;
+use betterlite_context::local_ttl_cache::dual::Ttl;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -19,8 +21,10 @@ use tokio::time::{Instant, timeout};
 use tower::ServiceExt as _;
 
 use super::Shared;
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::guarded;
 use crate::server::chat_setup::chat_executor;
+use crate::server::parallel_limiter::port_inputs;
 use crate::server::shared_state::shared_from_process;
 use crate::state::ServerState;
 use crate::state::logging_wiring;
@@ -195,4 +199,43 @@ async fn shared_logging_slot_builds_wiring_over_the_shared_assembler() {
     let stored = logging_wiring::Slot::wiring(&state).unwrap();
     assert!(Arc::ptr_eq(&wiring, &stored));
     wiring.pipeline.stop().await;
+}
+
+#[tokio::test]
+async fn parallel_limiter_inputs_share_the_tool_calls_cache() {
+    let config = config_for("");
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let shared = shared_from_process(&config, &chat, Arc::new(PythonHooks::new(None))).unwrap();
+    let executor = Arc::new(chat);
+    let state = Arc::new(ServerState::new(&config, Arc::clone(&executor), shared));
+    let calls = ChatCalls::new(&config, executor, &state).unwrap();
+    let inputs = port_inputs(&state, &calls.counter).unwrap();
+    assert!(Arc::ptr_eq(
+        &inputs.responses_cache,
+        &state.shared.tool_calls
+    ));
+}
+
+#[tokio::test]
+async fn tool_calls_cache_reads_wall_time() {
+    let shared = shared_for(&config_for(""));
+    let before = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    shared
+        .tool_calls
+        .set("probe", CacheValue::Integer(1_i64), Ttl::Absent);
+    let entries = shared.tool_calls.memory.lock().unwrap().ttl_entries();
+    let after = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    assert_eq!(entries.len(), 1);
+    let (key, expiry) = &entries[0];
+    assert_eq!(key.as_str(), "probe");
+    assert!(
+        (before + 600.0_f64..=after + 600.0_f64).contains(expiry),
+        "expiry {expiry} is outside [{before}, {after}] plus 600s"
+    );
 }

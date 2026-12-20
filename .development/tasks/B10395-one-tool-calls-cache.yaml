@@ -109,6 +109,14 @@ scope:
     - crates/betterlite-server/src/server/parallel_limiter.rs
     - "tools/oracle/cases/api/responses-tool-calls-cache/**"
     - "tools/oracle/fuzz/corpus/http_case/responses-tool-calls-cache-*"
+    - tools/oracle/src/helpers/core_ops/chat_response_stream_items.rs
+    - tools/oracle/src/helpers/core_ops/chat_response_stream_tools.rs
+    - tools/oracle/src/sdk_http/chat_response_stream/run.rs
+    - tools/oracle/src/sdk_http/responses_chat_call.rs
+    - crates/betterlite-core/src/api/responses_input_tokens/tests.rs
+    - crates/betterlite-server/src/api/responses_input_tokens/tests/support.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/tests/fixtures/support.rs
+    - tools/oracle/src/helpers/server/b939.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L140-L140
@@ -172,9 +180,9 @@ pitfalls:
   - "cached_definition returns None for a value it cannot parse, so a writer that stores another shape compiles and every read still misses; write and read through one tested pair."
   - "empty_cache's clock answers 0.0, so an entry stored there never ages out; the server cache needs routing_value_store's wall_clock or LiteLLM's 600 s TTL never applies."
   - "LiteLLM keys the cache by text ids and tool_call_output_messages never looks up a numeric call_id; store only text ids."
-  - "The Shared builder sits at clippy's 40-line limit; the cache is one line there, and if that crosses 40, move existing lines into a helper, never an expect."
+  - "Architect ruling (12-19): server/shared_state.rs assemble is one Shared struct literal, one line per field, so there is no line to move into a helper; it carries one #[expect(clippy::too_many_lines, reason = 'one line per Shared field')] inside max_new_expects 1, as main's exhaustive matches do. Shared keeps plain fields; no SharedCacheAdmin grouping. Reviewers do not ask to split it."
   - "ResponseChatCall is built in the server bridge, the Python bridge and core responses_chat_call tests, and chat_response_stream_tools' StreamSetup in handler.rs and in the chat_response_stream, chat_response_stream_items and chat_response_stream_tools test fixtures; every literal gets the new field, tests with a fresh with_clock cache."
 review_level: standard
 budget:
   max_changed_lines: 1500
-  max_new_expects: 0
+  max_new_expects: 1

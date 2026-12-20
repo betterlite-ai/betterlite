@@ -15,7 +15,6 @@ use jiff::tz::TimeZoneDatabase;
 
 use super::RouterBootError;
 use super::deployment::{Deployment, Resolver};
-use super::plugins;
 use super::value::Secrets;
 
 pub(super) const UNLICENSED_ROUTER_LIMIT: Option<usize> = Some(1_usize);
@@ -80,7 +79,6 @@ fn check_deployment(
             deployment.pinned_id = Some(pinned);
         }
     }
-    plugins::refuse_model(&redacted)?;
     Ok(())
 }
 
