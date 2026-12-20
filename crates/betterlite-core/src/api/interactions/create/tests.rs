@@ -140,7 +140,11 @@ fn assert_pollable_operation(operation: &Operation) {
         calls[0].request.passthrough.get("custom_llm_provider"),
         Some(&JsonValue::Text(String::from("openai")))
     );
-    assert!(calls[0].request.passthrough.get("api_base").is_none());
+    assert_eq!(
+        calls[0].request.passthrough.get("api_base"),
+        Some(&JsonValue::Text(String::from("https://poll.example")))
+    );
+    assert_eq!(calls[0].request.api_key.as_deref(), Some("poll-key"));
     assert!(calls[0].request.passthrough.get("api_key").is_none());
     let rendered = format!("{:?}", calls[0].request.passthrough);
     assert!(!rendered.contains("malicious"));

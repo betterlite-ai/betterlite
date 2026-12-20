@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
-use std::io::{Read as _, Write as _};
-use std::net::TcpListener;
+use std::io::{ErrorKind, Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use betterlite_error::error::details::{RateLimitDetails, ResponseDetails, TimeoutStatus};
 use betterlite_error::error::{ErrorClass, ErrorContext};
@@ -21,6 +21,7 @@ use crate::api::interactions::create::error::{
     InteractionCreateError, InteractionCreateFailure, OperationFailure,
 };
 use crate::api::interactions::create::tests::fakes::{Operation, OperationError, Plan};
+use crate::api::interactions::create::tests::native_request;
 use crate::api::interactions::create::tests::support::{
     AsyncHarness, Config, FixtureError, FixtureRequest, INTERACTION_BODY, Lookup,
     ResolutionFixture, SyncHarness, fetch_error, long_poll_settings, text,
@@ -29,6 +30,7 @@ use crate::api::interactions::create::{acreate, create};
 use crate::api::responses_create::error::CreateError;
 use crate::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateError};
 use crate::api::responses_create_http::error::CreateError as HttpCreateError;
+use crate::api::responses_handler::error::InteractionsHandlerError;
 use crate::api::responses_parameters::error::ResponsesParametersError;
 use crate::api::responses_provider_selection::error::CredentialBoundaryError;
 use crate::api::vector_store_http_write::error::BaseLlmException;
@@ -491,14 +493,40 @@ fn async_create_error_unsupported_params_keeps_its_class() {
     assert_unsupported(error.operation_class("ignored", "ignored", &redactor()));
 }
 
+// polls a nonblocking listener so a client that never connects cannot hold the fixture thread forever
+fn accept_within(listener: &TcpListener, wait: Duration) -> Option<TcpStream> {
+    let deadline = Instant::now().checked_add(wait)?;
+    loop {
+        match listener.accept() {
+            Ok((stream, _peer)) => return Some(stream),
+            Err(error) if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
 fn body_fixture(missing: usize, pause: Duration) -> (JoinHandle<()>, String) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("the fixture binds");
+    listener
+        .set_nonblocking(true)
+        .expect("the listener polls without blocking");
     let api_base = format!(
         "http://{}",
         listener.local_addr().expect("the fixture has an address")
     );
     let server = thread::spawn(move || {
-        let (mut stream, _peer) = listener.accept().expect("the client connects");
+        let Some(mut stream) = accept_within(&listener, Duration::from_secs(5)) else {
+            return;
+        };
+        let bounded = stream
+            .set_nonblocking(false)
+            .and_then(|()| stream.set_read_timeout(Some(Duration::from_secs(5))))
+            .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(5))));
+        if bounded.is_err() {
+            return;
+        }
         let mut seen = [0_u8; 4096];
         let _read = stream.read(&mut seen);
         let head = format!(
@@ -593,8 +621,62 @@ fn failure_text_hides_a_credential_echoed_by_the_operation() {
         panic!("the operation error is wrapped");
     };
 
-    assert!(!failure.to_string().contains("abcdefghij1234567890"));
-    assert!(!format!("{failure:?}").contains("abcdefghij1234567890"));
-    assert!(failure.error.to_string().contains("abcdefghij1234567890"));
-    assert!(failure.to_string().contains("rejected"));
+    assert_eq!(failure.to_string(), "the responses call failed");
+    let InteractionCreateError::Bridge(wrapper) = &failure.error else {
+        panic!("the operation error comes back through the bridge");
+    };
+    let InteractionsHandlerError::Call(OperationError::Refused(echoed)) = wrapper.as_ref() else {
+        panic!("the bridge keeps the operation error as its source");
+    };
+    assert!(echoed.contains("abcdefghij1234567890"));
+    let rendered = format!("{failure:?}");
+    assert!(!rendered.contains("abcdefghij1234567890"));
+    assert!(rendered.contains("rejected"));
+}
+
+fn native_refusal(api_key: &str) -> TestFailure {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = SyncHarness::new();
+    let serving = serve(
+        reply("401 Unauthorized", &[], "denied plainkey42"),
+        Duration::ZERO,
+    )
+    .expect("the fixture serves");
+    let api_base = format!("http://{}", serving.address);
+    harness.set_endpoint(&api_base, api_key);
+    let lookup = Lookup::new(Some(Arc::new(Config::default())));
+    let Err(failure) = create(
+        harness.deps(&context),
+        &lookup,
+        &Operation::new(),
+        String::from("echoed native key"),
+        &native_request().request(),
+    ) else {
+        panic!("the refusing provider fails the call");
+    };
+    serving.finish().expect("the fixture exits");
+    failure
+}
+
+#[test]
+fn native_failure_hides_the_configured_key_a_provider_echoes() {
+    let failure = native_refusal("plainkey42");
+
+    assert!(matches!(failure.error, InteractionCreateError::Native(_)));
+    assert!(failure.to_string().contains("denied REDACTED"));
+    assert!(!failure.to_string().contains("plainkey42"));
+    let rendered = format!("{:?}", failure.class);
+    assert!(rendered.contains("denied REDACTED"));
+    assert!(!rendered.contains("plainkey42"));
+    assert!(!format!("{failure:?}").contains("plainkey42"));
+}
+
+#[test]
+fn native_failure_with_an_empty_configured_key_keeps_its_text() {
+    let failure = native_refusal("");
+
+    assert!(failure.to_string().contains("denied plainkey42"));
+    assert!(!failure.to_string().contains("REDACTED"));
+    assert!(format!("{:?}", failure.class).contains("denied plainkey42"));
 }

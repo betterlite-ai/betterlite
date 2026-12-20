@@ -15,18 +15,6 @@ impl OperationFailure for Infallible {
         match *self {}
     }
 }
-fn plain_context(message: String, model: &str, provider: &str) -> ErrorContext {
-    ErrorContext {
-        message,
-        model: Some(model.to_owned()),
-        provider: Some(provider.to_owned()),
-        max_retries: None,
-        num_retries: None,
-        body_type: None,
-        body_param: None,
-        body_code: None,
-    }
-}
 fn create_class(
     error: &CreateError,
     provider: &str,
@@ -34,8 +22,16 @@ fn create_class(
     redactor: &Redactor,
 ) -> ErrorClass {
     if let CreateError::Param(ResponsesParametersError::UnsupportedParams { .. }) = error {
-        let message = redactor.redact_string(&error.to_string());
-        return ErrorClass::UnsupportedParams(Box::new(plain_context(message, model, provider)));
+        return ErrorClass::UnsupportedParams(Box::new(ErrorContext {
+            message: redactor.redact_string(&error.to_string()),
+            model: Some(model.to_owned()),
+            provider: Some(provider.to_owned()),
+            max_retries: None,
+            num_retries: None,
+            body_type: None,
+            body_param: None,
+            body_code: None,
+        }));
     }
     error.error_class(provider, model, redactor)
 }
@@ -52,8 +48,16 @@ impl OperationFailure for AsyncCreateError {
             }
             AsyncCreateCause::CredentialBoundary(error) => error.class(),
             AsyncCreateCause::ProviderResolution(error) => {
-                let message = redactor.redact_string(&error.to_string());
-                let details = plain_context(message, &self.model, "");
+                let details = ErrorContext {
+                    message: redactor.redact_string(&error.to_string()),
+                    model: Some(self.model.clone()),
+                    provider: Some(String::new()),
+                    max_retries: None,
+                    num_retries: None,
+                    body_type: None,
+                    body_param: None,
+                    body_code: None,
+                };
                 ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(details, None)))
             }
             AsyncCreateCause::NullResponse => {

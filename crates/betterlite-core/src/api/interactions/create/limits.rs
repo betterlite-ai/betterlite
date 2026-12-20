@@ -21,7 +21,7 @@ enum Scan {
     Text,
     Escaped,
 }
-// counts the encoded bytes and the members of every nested array and object, one pass over the JSON text
+// serde_json writes into this sink, so an oversized request is measured without ever holding its encoded text in memory
 #[derive(Default)]
 struct ByteSink {
     bytes: usize,

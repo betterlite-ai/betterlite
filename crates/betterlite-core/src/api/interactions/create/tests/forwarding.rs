@@ -735,6 +735,46 @@ fn modeled_argument_passed_only_through_kwargs_is_rejected(
     assert_duplicate_rejected(&request, field, &operation, &lookup);
 }
 
+#[rstest]
+#[case::tools("tools")]
+#[case::stream("stream")]
+fn modeled_argument_nested_in_a_kwargs_entry_is_rejected(#[case] field: &'static str) {
+    let nested = Json::Object(IndexMap::from([(field.to_owned(), Json::Bool(true))]));
+    let request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .provider("openai")
+        .kwarg("kwargs", nested);
+    let operation = Operation::new();
+    let lookup = Lookup::new(None);
+
+    assert_duplicate_rejected(&request, field, &operation, &lookup);
+}
+
+#[test]
+fn a_kwargs_entry_without_modeled_fields_still_reaches_the_call() {
+    let nested = Json::Object(IndexMap::from([(String::from("tag"), Json::Bool(true))]));
+    let request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .provider("openai")
+        .kwarg("kwargs", nested);
+    let operation = Operation::new();
+    let lookup = Lookup::new(None);
+    let mut harness = SyncHarness::new();
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+
+    create(
+        harness.deps(&context),
+        &lookup,
+        &operation,
+        String::from("plain nested kwargs"),
+        &request.request(),
+    )
+    .expect("a nested kwargs map without modeled fields is accepted");
+
+    assert_eq!(operation.calls().len(), 1_usize);
+}
+
 #[test]
 fn custom_llm_provider_in_kwargs_still_names_the_provider() {
     let request = FixtureRequest::default()

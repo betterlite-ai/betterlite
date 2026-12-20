@@ -34,8 +34,17 @@ pub(crate) fn duplicate_field(
         ("timeout", request.timeout.is_some()),
         ("custom_llm_provider", request.custom_llm_provider.is_some()),
     ];
+    // a kwargs entry named kwargs replaces LiteLLM's special-parameter map on overlay, so modeled fields there would skip their typed checks
+    let nested = match kwargs.get("kwargs") {
+        Some(Json::Object(fields)) => Some(fields),
+        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
+        | None => None,
+    };
     for (field, present) in named {
         if kwargs.contains_key(field) && (present || field != "custom_llm_provider") {
+            return Some(field);
+        }
+        if nested.is_some_and(|fields| fields.contains_key(field)) {
             return Some(field);
         }
     }

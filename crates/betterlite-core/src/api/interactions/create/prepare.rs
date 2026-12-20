@@ -78,6 +78,7 @@ where
                 &EncodedRequest::default(),
                 converted,
                 extras.clone(),
+                self.1.endpoint,
             );
             failure(
                 InteractionCreateError::Input(source),
@@ -195,7 +196,13 @@ where
     let converted = control_params(&stripped_kwargs);
     let extras = filter_extras(&converted);
     let encoded = stage.encoded_request(&converted, &extras)?;
-    let mut context = stage_context(request, &encoded, &converted, extras.clone());
+    let mut context = stage_context(
+        request,
+        &encoded,
+        &converted,
+        extras.clone(),
+        stage.1.endpoint,
+    );
     stage.validate_request(&stripped_kwargs, &context)?;
     let routed = stage.stage_route(&stripped_kwargs, &mut context)?;
     let selected = selected_config::<Lookup>(lookup, &routed, stage.1.call_state);
@@ -218,12 +225,14 @@ fn stage_context(
     encoded: &EncodedRequest,
     converted: &Params,
     extras: Params,
+    endpoint: &InteractionEndpoint,
 ) -> FailureContext {
     FailureContext {
         model: request.model.map(str::to_owned),
         provider: request.custom_llm_provider.unwrap_or_default().to_owned(),
         completion_kwargs: completion_kwargs(request, encoded, converted),
         extra_kwargs: extras,
+        credential: endpoint.api_key.clone(),
     }
 }
 fn selected_config<Lookup>(

@@ -1,22 +1,26 @@
 use super::bridge::{self, BridgeCall};
 use super::error::{InteractionCreateError, OperationFailure, failure};
-use super::native::{self, NativeAsyncDeps, NativeSyncDeps};
+use super::native::{self, NativeAsyncDeps, NativeSyncDeps, endpoint_params};
+use super::params::litellm_metadata;
 use super::prepare::{PrepareOptions, Prepared};
 use super::request::{
     AsyncInteractionCreateDeps, CreateProviderError, InteractionConfigLookup,
-    InteractionCreateDeps, InteractionCreateRequest,
+    InteractionCreateDeps, InteractionCreateRequest, InteractionEndpoint,
 };
 use super::{AsyncFailure, CreateAnswer, SyncAnswer, SyncFailure};
 use crate::api::agents::item::error::ProviderFailure;
+use crate::api::api_boundaries::ApiLimits;
 use crate::api::interactions::utils::selection::InteractionsProvider;
 use crate::api::responses_handler::async_iterator::InteractionsAsyncIterator;
 use crate::api::responses_handler::dispatch::InteractionsAnswer;
 use crate::api::responses_handler::operation::{AsyncResponsesOperation, ResponsesOperation};
+use betterlite_anthropic::stream_state::state::IdSource;
 use betterlite_context::call_context::CallState;
 use betterlite_http::interactions::create::CreateOutcome;
 use betterlite_http::interactions::streaming::AsyncStreamingConfig;
 use betterlite_interactions::types::response::InteractionsApiResponse;
 use betterlite_logging::logging_interactions::reservation::ReservationRelease;
+use jiff::tz::TimeZone;
 use std::fmt::Display;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -25,6 +29,31 @@ pub(super) struct DispatchOps<'request, 'data, 'prepared, Lookup, Operation, Rel
     pub(super) request: &'request InteractionCreateRequest<'data>,
     pub(super) prepared: &'prepared Prepared,
     pub(super) marker: PhantomData<fn() -> (Lookup, Operation, Release, FetchError)>,
+}
+impl<Lookup, Operation, Release, FetchError>
+    DispatchOps<'_, '_, '_, Lookup, Operation, Release, FetchError>
+{
+    fn bridge_call<'call>(
+        &'call self,
+        endpoint: &'call InteractionEndpoint,
+        ids: &'call dyn IdSource,
+        zone: &'call TimeZone,
+        limits: ApiLimits,
+    ) -> BridgeCall<'call> {
+        BridgeCall {
+            model: self.prepared.routed.model.as_deref().unwrap_or_default(),
+            input_json: self.prepared.input_json.as_ref(),
+            optional_params: &self.prepared.optional_params,
+            extras: endpoint_params(&self.prepared.extras, endpoint),
+            api_key: endpoint.api_key.as_ref(),
+            provider: &self.prepared.routed.provider,
+            stream: self.request.stream,
+            metadata: litellm_metadata(&self.prepared.extras),
+            ids,
+            zone,
+            limits,
+        }
+    }
 }
 impl<Lookup, Operation> DispatchOps<'_, '_, '_, Lookup, Operation, (), ()>
 where
@@ -67,14 +96,7 @@ where
         context: <Operation as ResponsesOperation>::Context,
     ) -> Result<SyncAnswer<Lookup, Operation>, SyncFailure<Lookup, Operation>> {
         let redactor = deps.redactor;
-        let call = BridgeCall::new(
-            self.prepared,
-            self.request,
-            deps.endpoint,
-            deps.ids,
-            deps.zone,
-            deps.limits,
-        );
+        let call = self.bridge_call(deps.endpoint, deps.ids, deps.zone, deps.limits);
         match bridge::call_sync(operation, context, &call) {
             Ok(InteractionsAnswer::Complete(response)) => Ok(CreateAnswer::Complete(response)),
             Ok(InteractionsAnswer::Stream(iterator)) => Ok(CreateAnswer::Bridge(*iterator)),
@@ -150,14 +172,7 @@ where
         AsyncFailure<Lookup, Operation>,
     > {
         let redactor = deps.redactor;
-        let call = BridgeCall::new(
-            self.prepared,
-            self.request,
-            deps.endpoint,
-            deps.ids,
-            deps.zone,
-            deps.limits,
-        );
+        let call = self.bridge_call(deps.endpoint, deps.ids, deps.zone, deps.limits);
         match bridge::call_async(operation, context, &call).await {
             Ok(answer) => Ok(answer),
             Err(error) => Err(failure(
