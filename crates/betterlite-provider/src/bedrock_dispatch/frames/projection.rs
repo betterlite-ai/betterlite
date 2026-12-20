@@ -23,6 +23,7 @@ use betterlite_streaming::stream_chunk_shaping::{
 use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Number;
 
 use crate::stream_frames::StreamUsageState;
@@ -220,7 +221,7 @@ pub fn frame(
     let mut state = StreamUsageState::default();
     match mode {
         UsageMode::Typed => typed_frame(event, model, include_usage, &mut state),
-        UsageMode::Grafted => grafted_frame(event, model, include_usage),
+        UsageMode::Grafted => project::<UsageRecord>(event, model, include_usage, &state),
     }
 }
 
@@ -230,28 +231,36 @@ pub fn typed_frame(
     include_usage: bool,
     state: &mut StreamUsageState,
 ) -> Result<Option<Json>, ChunkError> {
-    let mut body: JsonObject = serde_json::from_slice(event)?;
     let observed: StreamRecord = serde_json::from_slice(event)?;
     state.observe(&observed);
-    let usage = body.shift_remove("usage");
-    let Some(chunk) = parse_body(body, model, include_usage)? else {
-        return Ok(None);
-    };
-    let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&chunk)?)?;
-    if include_usage && let Some(raw @ Json::Object(_)) = usage {
-        let mut parsed: ChatUsage = serde_json::from_value(serde_json::to_value(raw)?)?;
-        state.apply(&mut parsed);
-        let projected: Json = serde_json::from_value(serde_json::to_value(parsed)?)?;
-        reply.insert(String::from("usage"), projected);
-    }
-    Ok(Some(Json::Object(reply)))
+    project::<ChatUsage>(event, model, include_usage, state)
 }
 
-fn grafted_frame(
+trait UsageDetails {
+    fn fill_details(&mut self, state: &StreamUsageState);
+}
+
+impl UsageDetails for ChatUsage {
+    fn fill_details(&mut self, state: &StreamUsageState) {
+        state.apply(self);
+    }
+}
+
+impl UsageDetails for UsageRecord {
+    fn fill_details(&mut self, _state: &StreamUsageState) {
+        self.fill_completion_details();
+    }
+}
+
+fn project<U>(
     event: &[u8],
     model: &str,
     include_usage: bool,
-) -> Result<Option<Json>, ChunkError> {
+    state: &StreamUsageState,
+) -> Result<Option<Json>, ChunkError>
+where
+    U: DeserializeOwned + UsageDetails + Serialize,
+{
     let mut body: JsonObject = serde_json::from_slice(event)?;
     let usage = body.shift_remove("usage");
     let Some(chunk) = parse_body(body, model, include_usage)? else {
@@ -259,9 +268,9 @@ fn grafted_frame(
     };
     let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&chunk)?)?;
     if include_usage && let Some(raw @ Json::Object(_)) = usage {
-        let mut record: UsageRecord = serde_json::from_value(serde_json::to_value(raw)?)?;
-        record.fill_completion_details();
-        let projected: Json = serde_json::from_value(serde_json::to_value(record)?)?;
+        let mut parsed: U = serde_json::from_value(serde_json::to_value(raw)?)?;
+        parsed.fill_details(state);
+        let projected: Json = serde_json::from_value(serde_json::to_value(parsed)?)?;
         reply.insert(String::from("usage"), projected);
     }
     Ok(Some(Json::Object(reply)))

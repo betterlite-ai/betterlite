@@ -25,7 +25,7 @@ use betterlite_openai::text_completion_stream::decode_chat_events;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::bedrock_dispatch::BedrockChat;
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
-use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, frame, typed_frame};
+use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, frame};
 use betterlite_provider::bedrock_dispatch::gateway::frame_bytes;
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::provider::Provider as DispatchProvider;
@@ -141,7 +141,7 @@ impl Event {
         let Some(redactor) = fallback else {
             return serde_json::to_vec(&internal_envelope()).map(Self::Failed);
         };
-        let slug = provider.slug();
+        let slug = provider.slug.as_str();
         serde_json::to_vec(&stream_error_envelope(slug, model, &reported, redactor))
             .map(Self::Failed)
     }
@@ -293,7 +293,7 @@ pub(crate) fn client_frame(
 ) -> Result<Option<Json>, io::Error> {
     match origin {
         Origin::Bedrock => frame(event, model, usage, UsageMode::Grafted),
-        Origin::Provider(provider) => typed_frame(event, model, usage, &mut *provider.state()),
+        Origin::Provider(provider) => provider.project_frame(event, model, usage),
     }
     .map_err(io::Error::other)
 }

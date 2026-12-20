@@ -16,6 +16,7 @@ use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use http::{HeaderMap, HeaderValue};
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -587,39 +588,38 @@ fn typed_projection_keeps_null_delta_fields_simple() {
 }
 
 // Any one non-null field on the eight non-text delta fields makes the stream non-simple and omits details.
-#[test]
-fn typed_projection_omits_details_for_every_non_text_delta() {
-    let fields = [
-        (
-            "tool_calls",
-            r#"[{"index":0,"id":"call_1","type":"function","function":{"name":"f","arguments":""}}]"#,
-        ),
-        ("function_call", r#"{"name":"f","arguments":""}"#),
-        ("reasoning_content", r#""""#),
-        ("thinking_blocks", "[]"),
-        ("annotations", "[]"),
-        ("audio", "{}"),
-        ("images", "[]"),
-        ("provider_specific_fields", "{}"),
-    ];
-    for (field, value) in fields {
-        let mut state = StreamUsageState::default();
-        let event = format!(
-            r#"{{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{{"index":0,"delta":{{"{field}":{value}}}}}]}}"#
-        );
-        projection::typed_frame(event.as_bytes(), "m", true, &mut state)
-            .expect("a frame")
-            .expect("a chunk");
-        let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
-        let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut state)
-            .expect("a frame")
-            .expect("a chunk");
-        let text = serde_json::to_string(&chunk).expect("json");
-        assert!(
-            !text.contains("completion_tokens_details"),
-            "{field}: {text}"
-        );
-    }
+#[rstest]
+#[case::tool_calls(
+    "tool_calls",
+    r#"[{"index":0,"id":"call_1","type":"function","function":{"name":"f","arguments":""}}]"#
+)]
+#[case::function_call("function_call", r#"{"name":"f","arguments":""}"#)]
+#[case::empty_reasoning("reasoning_content", r#""""#)]
+#[case::thinking_blocks("thinking_blocks", "[]")]
+#[case::annotations("annotations", "[]")]
+#[case::audio("audio", "{}")]
+#[case::images("images", "[]")]
+#[case::provider_fields("provider_specific_fields", "{}")]
+fn typed_projection_omits_details_for_every_non_text_delta(
+    #[case] field: &str,
+    #[case] value: &str,
+) {
+    let mut state = StreamUsageState::default();
+    let event = format!(
+        r#"{{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{{"index":0,"delta":{{"{field}":{value}}}}}]}}"#
+    );
+    projection::typed_frame(event.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
+    let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(
+        !text.contains("completion_tokens_details"),
+        "{field}: {text}"
+    );
 }
 
 // Reasoning on a later choice is not collected when the first choice carries none, matching LiteLLM's chunk filter.
@@ -643,15 +643,17 @@ fn typed_projection_ignores_reasoning_on_a_later_choice() {
 #[test]
 fn provider_origin_keeps_its_slug_and_usage_state() {
     let origin = ProviderOrigin::new("gigachat");
-    assert_eq!(origin.slug(), "gigachat");
+    assert_eq!(origin.slug, "gigachat");
     let event = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"function_call":{"name":"current_time","arguments":""}}}]}"#;
-    let first = projection::typed_frame(event.as_bytes(), "m", true, &mut origin.state())
+    let first = origin
+        .project_frame(event.as_bytes(), "m", true)
         .expect("a frame")
         .expect("a chunk");
     let first_text = serde_json::to_string(&first).expect("json");
     assert!(first_text.contains("current_time"), "{first_text}");
     let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
-    let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut origin.state())
+    let chunk = origin
+        .project_frame(usage.as_bytes(), "m", true)
         .expect("a frame")
         .expect("a chunk");
     let text = serde_json::to_string(&chunk).expect("json");

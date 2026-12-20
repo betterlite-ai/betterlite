@@ -1,9 +1,11 @@
 use std::fmt::Display;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_http::error::HttpError;
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatUsage;
+use betterlite_openai::stream::chunk::ChunkError;
 use betterlite_openai::text_completion_stream::chat_chunk;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
@@ -19,6 +21,8 @@ use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRe
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream, Stream};
 use uuid::Uuid;
+
+use crate::bedrock_dispatch::frames::projection::typed_frame;
 
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
 const REPEATED_CHUNK_LIMIT: usize = 100;
@@ -221,7 +225,7 @@ impl StreamUsageState {
 
 #[derive(Debug)]
 pub struct ProviderOrigin {
-    slug: String,
+    pub slug: String,
     usage: Mutex<StreamUsageState>,
 }
 
@@ -234,13 +238,17 @@ impl ProviderOrigin {
         }
     }
 
-    #[must_use]
-    pub fn slug(&self) -> &str {
-        &self.slug
-    }
-
-    #[must_use]
-    pub fn state(&self) -> MutexGuard<'_, StreamUsageState> {
-        self.usage.lock().unwrap_or_else(PoisonError::into_inner)
+    pub fn project_frame(
+        &self,
+        event: &[u8],
+        model: &str,
+        include_usage: bool,
+    ) -> Result<Option<Json>, ChunkError> {
+        typed_frame(
+            event,
+            model,
+            include_usage,
+            &mut *self.usage.lock().unwrap_or_else(PoisonError::into_inner),
+        )
     }
 }
