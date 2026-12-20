@@ -93,7 +93,7 @@ impl TokenLimits for RouterTokenLimits {
             &installed.metadata(&catalog),
             Some(deployment),
             model,
-            spec.id(),
+            None,
             &mut keys,
         )
         .now_or_never()?

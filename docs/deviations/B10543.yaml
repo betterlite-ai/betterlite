@@ -18,4 +18,22 @@ deviations:
     provider's chat config, and RouterParams then needs no change. Both router callers keep a
     deployment whose supported list is None.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_supported_openai_params.py#L42-L62
+- what: >-
+    resolve_provider resolves with api_base None and ignores use_litellm_proxy, so it never
+    reads the deployment's litellm_params.api_base the way LiteLLM's INVALID PARAMS step does:
+    a deployment with bare model gpt-3.5-turbo-16k and api_base
+    https://api.groq.com/openai/v1 resolves to openai in betterlite instead of groq, and the
+    pre-call params filter asks openai's config rather than groq's, dropping the deployment from
+    a response_format request.
+  why: >-
+    ParamSupport::resolve_provider takes only model and custom_llm_provider, while the filter in
+    betterlite-router's static_eligibility::params holds each deployment's full litellm_params
+    and has no way to pass them through the trait. The trait and its callers are outside this
+    task's scope; a follow-up task must widen ParamSupport::resolve_provider to carry the
+    deployment's api_base and use_litellm_proxy, after which RouterParams passes them into
+    ResolutionRequest. LiteLLM's INVALID PARAMS call that supplies LiteLLM_Params(**_litellm_params)
+    is https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12568-L12576
+    and the known OpenAI-compatible api_base check it reaches is
+    https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L260
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12568-L12576
 kept_bugs: []

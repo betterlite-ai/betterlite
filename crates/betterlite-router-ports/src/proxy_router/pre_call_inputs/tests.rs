@@ -13,6 +13,9 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::router_predicates::params::{ParamSupport as _, ResolvedProvider};
+use betterlite_router::static_eligibility::filter::Cause;
+use betterlite_router::static_eligibility::params::filter_supported_params;
+use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::static_eligibility::tokens::{
     TokenCountError, TokenCounter as _, TokenLimits as _,
 };
@@ -211,6 +214,44 @@ fn resolve_provider_reads_the_router_resolver() {
 }
 
 #[test]
+fn a_groq_api_base_deployment_resolves_as_openai() {
+    let router = Arc::new(params_router());
+    let params = RouterParams {
+        source: source_of(&router),
+    };
+    let resolved = params
+        .resolve_provider("gpt-3.5-turbo-16k", None)
+        .expect("the model resolves");
+    assert_eq!(resolved.custom_llm_provider, "openai");
+    let mut deployment = spec("gpt-3.5-turbo-16k", JsonObject::new());
+    deployment.litellm_params.insert(
+        "api_base".to_owned(),
+        Json::Text("https://api.groq.com/openai/v1".to_owned()),
+    );
+    let facts = RequestFacts {
+        messages: None,
+        input: None,
+        instructions: None,
+        system: None,
+        tools: Vec::new(),
+        response_format: true,
+        target_order: None,
+        input_token_count: None,
+        compaction_pending: false,
+    };
+    let mut causes = Vec::new();
+    let kept = filter_supported_params(vec![deployment], &facts, false, &params, &mut causes);
+    assert!(kept.is_empty());
+    assert_eq!(
+        causes,
+        vec![Cause::UnsupportedParameter {
+            model_name: "external".to_owned(),
+            param: "response_format".to_owned(),
+        }]
+    );
+}
+
+#[test]
 fn authenticating_provider_is_read_from_the_declaration() {
     let router = Arc::new(params_router());
     let params = RouterParams {
@@ -288,7 +329,7 @@ fn limits_answer_no_window_for_an_unmapped_model() {
 }
 
 #[test]
-fn limits_read_the_router_deployment_for_a_known_id() {
+fn limits_read_the_supplied_deployment_for_a_known_id() {
     let router = Arc::new(build_router(vec![entry(
         "windowed",
         "openai/gpt-4o",
@@ -301,7 +342,7 @@ fn limits_read_the_router_deployment_for_a_known_id() {
         "openai/gpt-4o",
         window_info("pinned-window", Json::Number(Number::from(9999_u64))),
     );
-    assert_eq!(limits.max_input_tokens(&stale, "gpt-4o"), Some(4096_usize));
+    assert_eq!(limits.max_input_tokens(&stale, "gpt-4o"), Some(9999_usize));
 }
 
 #[test]
