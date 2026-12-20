@@ -1,4 +1,3 @@
-// One table per registration site, in the order routes.rs and the app area mounts install them.
 mod admin;
 mod admin_public;
 mod agents_public;
