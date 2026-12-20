@@ -518,27 +518,40 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
                 observed.observation.reason.as_deref(),
                 Some("observation_unavailable")
             );
-            let (collector, mut log) = attached(ScriptedCounter::fixed(5000)).await;
-            collector.invalidate(&mut log, "canceled_by_client");
+            let (invalidated_collector, mut invalidated_log) =
+                attached(ScriptedCounter::fixed(5000)).await;
+            invalidated_collector.invalidate(&mut invalidated_log, "canceled_by_client");
             finish(
-                &collector, &mut log, 200, false, false, "[1, 2]", "baseline",
+                &invalidated_collector,
+                &mut invalidated_log,
+                200,
+                false,
+                false,
+                "[1, 2]",
+                "baseline",
             )
             .await;
-            let observed = log.observation.expect("the attempt publishes");
-            assert_eq!(observed.observation.outcome, Outcome::Uncertain);
+            let canceled = invalidated_log.observation.expect("the attempt publishes");
+            assert_eq!(canceled.observation.outcome, Outcome::Uncertain);
             assert_eq!(
-                observed.observation.reason.as_deref(),
+                canceled.observation.reason.as_deref(),
                 Some("canceled_by_client")
             );
-            let (collector, mut log) = attached(ScriptedCounter::fixed(5000)).await;
+            let (failed_collector, mut failed_log) = attached(ScriptedCounter::fixed(5000)).await;
             finish(
-                &collector, &mut log, 500, false, false, "[1, 2]", "baseline",
+                &failed_collector,
+                &mut failed_log,
+                500,
+                false,
+                false,
+                "[1, 2]",
+                "baseline",
             )
             .await;
-            let observed = log.observation.expect("the attempt publishes");
-            assert_eq!(observed.observation.outcome, Outcome::Uncertain);
+            let incomplete = failed_log.observation.expect("the attempt publishes");
+            assert_eq!(incomplete.observation.outcome, Outcome::Uncertain);
             assert_eq!(
-                observed.observation.reason.as_deref(),
+                incomplete.observation.reason.as_deref(),
                 Some("incomplete_response")
             );
         }
