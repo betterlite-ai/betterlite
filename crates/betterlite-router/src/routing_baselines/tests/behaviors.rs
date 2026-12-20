@@ -617,6 +617,18 @@ async fn routing_baselines_behaviors(#[case] behavior: Behavior) {
                 crate::routing_baselines::digest::digest(&json(r#"["x",true,-2]"#)),
                 "65253c5bbb168bd42a28df2bc44104a65ab670099909c2bfa95579f51c95bf02"
             );
+            assert_eq!(
+                crate::routing_baselines::digest::digest(&json(r#"" ""#)),
+                "52109349dabf69106e04ec2f493fb8b6ade94ea100227cccce6559ab8b96553f"
+            );
+            assert_eq!(
+                crate::routing_baselines::digest::digest(&json(r#""~""#)),
+                "16eb8153916778ee5d314967029a338bc6e510c9972c48f1cffb93639389e7dd"
+            );
+            assert_eq!(
+                crate::routing_baselines::digest::digest(&json(r#""\u0001""#)),
+                "b81cfb0a6715e53b373345b49e8ad94eb55fd777519dc539373d0634973c186e"
+            );
         }
     }
 }

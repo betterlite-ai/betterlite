@@ -1,28 +1,52 @@
+use std::future::{Future, ready};
+
 use betterlite_anthropic::cache_aware_routing::services::MinimumCacheTokens;
 use betterlite_anthropic::cache_prediction_targets::counting::TokenCounter;
 use betterlite_anthropic::cache_prediction_targets::plan_counting::ThinkingCacheSupport;
 use betterlite_anthropic::cache_prediction_targets::target::{NativePredictionTarget, WireRequest};
 use betterlite_models::baseline_history::model::{BaselineObservation, Outcome};
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::ModelRegistry;
+use betterlite_models::model_catalog_keys::ModelCostKeys;
+use betterlite_models::model_registration::{JsonObject, ModelInfoLookup, ModelRegistry};
 use rstest::rstest;
 use secrecy::SecretString;
 use url::Url;
 
 use super::support::{
-    BODY, CACHED_USAGE, CostMapInfo, MESSAGES_URL, Minimum, NeverCounter, Prices, Router,
-    ScriptedCounter, THINKING_BODY, TWO_PREFIXES, TestClock, TestCollector, Thinking, World,
-    collector, database, event, headers, moment, object, registry, request, route,
+    BODY, CACHED_USAGE, CostMapInfo, MESSAGES_URL, Minimum, NeverCounter, PLAIN_BODY, Prices,
+    Router, ScriptedCounter, THINKING_BODY, TWO_PREFIXES, TestClock, TestCollector, Thinking,
+    World, collector, database, event, headers, json, moment, object, registry, request, route,
     router_with_baseline, spec, usage,
 };
 use crate::deployment_identity::spec::DeploymentSpec;
-use crate::routing_baselines::baseline::{Baseline, BaselineResolver, hardest_tier_models};
+use crate::routing_baselines::baseline::{
+    Baseline, BaselineResolver, hardest_tier_models, models_in,
+};
 use crate::routing_baselines::collector::{
     BaselineLog, BaselineRouter, Clock, Collector, CompletionEvent, PreCallRequest,
 };
-use crate::routing_baselines::pricing::deployment_model_info;
+use crate::routing_baselines::pricing::{deployment_model_info, reference_cost};
 use crate::tier_definitions::model::{TierModelEntry, TierPool, TierSet};
 use indexmap::IndexMap;
+
+struct EmptyLookup;
+
+impl ModelInfoLookup for EmptyLookup {
+    fn get_model_info(
+        &self,
+        model: &str,
+        _model_cost: &JsonObject,
+        _keys: &mut ModelCostKeys,
+    ) -> impl Future<Output = Option<JsonObject>> + Send {
+        ready(
+            model
+                .is_empty()
+                .then_some(object(r#"{"source":"empty-base"}"#)),
+        )
+    }
+
+    fn clear_caches(&self) {}
+}
 
 #[derive(Clone, Copy)]
 enum Boundary {
@@ -52,6 +76,12 @@ enum Boundary {
     BodyNotObject,
     TwoBreakpoints,
     ApiKeyScope,
+    ExpiredCountsArePruned,
+    ImplicitCacheDetails,
+    InvalidatedAttemptStaysUncertain,
+    EmptyBaseModelFallsBack,
+    BaseModelPricing,
+    ReferenceRequestCacheCreation,
 }
 
 #[rstest]
@@ -81,6 +111,12 @@ enum Boundary {
 #[case::body_not_object(Boundary::BodyNotObject)]
 #[case::two_breakpoints(Boundary::TwoBreakpoints)]
 #[case::api_key_scope(Boundary::ApiKeyScope)]
+#[case::expired_counts_are_pruned(Boundary::ExpiredCountsArePruned)]
+#[case::implicit_cache_details(Boundary::ImplicitCacheDetails)]
+#[case::invalidated_attempt_stays_uncertain(Boundary::InvalidatedAttemptStaysUncertain)]
+#[case::empty_base_model_falls_back(Boundary::EmptyBaseModelFallsBack)]
+#[case::base_model_pricing(Boundary::BaseModelPricing)]
+#[case::reference_request_cache_creation(Boundary::ReferenceRequestCacheCreation)]
 #[tokio::test]
 async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
     match boundary {
@@ -519,7 +555,134 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
             assert_eq!(collector.count(&second, &body).await, Some(5000));
             assert_eq!(collector.counts_len(), 2);
         }
+        Boundary::ExpiredCountsArePruned => {
+            let clock = TestClock::at(100.0);
+            let collector = collector(
+                clock.clone(),
+                Router::default(),
+                ScriptedCounter::new([Some(5000), Some(7000)]),
+            );
+            let target = target();
+            let first = object(r#"{"a": 1}"#);
+            assert_eq!(collector.count(&target, &first).await, Some(5000));
+            clock.set(3700.0);
+            let second = object(r#"{"a": 2}"#);
+            assert_eq!(collector.count(&target, &second).await, Some(7000));
+            assert_eq!(collector.counts_len(), 1);
+        }
+        Boundary::ImplicitCacheDetails => {
+            for details in [
+                r#"{"cached_tokens": 100, "cache_creation_tokens": 0}"#,
+                r#"{"cached_tokens": 100, "cache_creation_tokens": 100}"#,
+            ] {
+                assert_eq!(
+                    implicit_reason(details).await.as_deref(),
+                    Some("implicit_cache_without_breakpoints")
+                );
+            }
+        }
+        Boundary::InvalidatedAttemptStaysUncertain => {
+            let (collector, mut log) = attached(ScriptedCounter::fixed(5000)).await;
+            collector.invalidate(&mut log, "canceled_by_client");
+            finish(&collector, &mut log, 200, false, false, BODY, "baseline").await;
+            let observed = log.observation.expect("the attempt publishes");
+            assert_eq!(observed.observation.outcome, Outcome::Uncertain);
+            assert_eq!(
+                observed.observation.reason.as_deref(),
+                Some("canceled_by_client")
+            );
+        }
+        Boundary::EmptyBaseModelFallsBack => {
+            let deployments = vec![spec(
+                "group",
+                r#"{"model": "anthropic/claude-opus-5"}"#,
+                r#"{"id": "deployment", "base_model": ""}"#,
+            )];
+            let world = World::new();
+            assert_eq!(
+                models_in(&deployments, "group", &world.resolution()),
+                vec![Baseline {
+                    model: "anthropic/claude-opus-5".to_owned(),
+                    deployment_id: Some("deployment".to_owned()),
+                }]
+            );
+        }
+        Boundary::BaseModelPricing => {
+            let mut alias = registry();
+            alias.model_cost.insert(
+                "alias-deployment".to_owned(),
+                Json::Object(object(
+                    r#"{"base_model": "claude-opus-5", "input_cost_per_token": 0.001}"#,
+                )),
+            );
+            let merged = deployment_model_info(
+                Some("alias-deployment"),
+                "anthropic/claude-alias-5",
+                &mut alias,
+                &CostMapInfo,
+            )
+            .await
+            .expect("the alias deployment resolves");
+            let output = json("0.000025");
+            let creation = json("0.00000625");
+            assert_eq!(merged.get("output_cost_per_token"), Some(&output));
+            assert_eq!(
+                merged.get("cache_creation_input_token_cost"),
+                Some(&creation)
+            );
+            let mut empty_registry = registry();
+            empty_registry.model_cost.insert(
+                "empty-deployment".to_owned(),
+                Json::Object(object(
+                    r#"{"base_model": "", "input_cost_per_token": 0.001}"#,
+                )),
+            );
+            let empty = deployment_model_info(
+                Some("empty-deployment"),
+                "anthropic/claude-alias-5",
+                &mut empty_registry,
+                &EmptyLookup,
+            )
+            .await
+            .expect("the empty base deployment resolves");
+            assert!(!empty.contains_key("source"));
+        }
+        Boundary::ReferenceRequestCacheCreation => {
+            let info = object(
+                r#"{"litellm_provider": "anthropic", "input_cost_per_token": 0, "output_cost_per_token": 0, "cache_creation_input_token_cost": 0.01}"#,
+            );
+            let cost = reference_cost(
+                &info,
+                "claude-opus-5",
+                "anthropic",
+                &Prices::new(),
+                &database(),
+                moment(),
+            );
+            assert!(cost.is_some());
+        }
     }
+}
+
+async fn implicit_reason(details: &str) -> Option<String> {
+    let (collector, mut log) = attached(ScriptedCounter::fixed(5000)).await;
+    let url = Url::parse(MESSAGES_URL).expect("the messages url parses");
+    let headers = headers();
+    let usage = usage(&format!(
+        r#"{{"prompt_tokens": 20000, "completion_tokens": 10, "total_tokens": 20010, "prompt_tokens_details": {details}}}"#
+    ));
+    let event = event(
+        WireRequest {
+            headers: &headers,
+            url: &url,
+        },
+        &usage,
+        PLAIN_BODY,
+    );
+    collector.finalize(&mut log, &event).await;
+    let observed = log.observation.expect("the request publishes");
+    assert!(observed.observation.plan.is_none());
+    observed.observation.reason
 }
 
 fn target() -> NativePredictionTarget {

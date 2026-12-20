@@ -123,7 +123,10 @@ where
                 reason: Some("incomplete_response".to_owned()),
             },
         };
-        let generation = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let generation = self
+            .generation
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
         log.context = Some(BaselineContext {
             capture,
             target,

@@ -111,8 +111,12 @@ pub fn hardest_tier_models(set: &TierSet) -> Vec<String> {
 }
 
 fn pricier(candidate: &(Decimal, Baseline), best: &(Decimal, Baseline)) -> bool {
-    (candidate.0, &candidate.1.model, &candidate.1.deployment_id)
-        > (best.0, &best.1.model, &best.1.deployment_id)
+    candidate
+        .0
+        .cmp(&best.0)
+        .then_with(|| candidate.1.model.cmp(&best.1.model))
+        .then_with(|| candidate.1.deployment_id.cmp(&best.1.deployment_id))
+        .is_gt()
 }
 
 // Every fact ranking reads, so a resolver never reaches for a global catalog, clock or router.

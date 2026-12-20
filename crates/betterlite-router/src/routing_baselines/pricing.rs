@@ -131,7 +131,7 @@ fn reference_usage() -> CostUsage {
     CostUsage {
         prompt_tokens: REFERENCE_PROMPT_TOKENS,
         completion_tokens: REFERENCE_COMPLETION_TOKENS,
-        total_tokens: REFERENCE_PROMPT_TOKENS + REFERENCE_COMPLETION_TOKENS,
+        total_tokens: 21_000,
         prompt_details: Some(PromptDetails {
             text_tokens: Some(0),
             audio_tokens: None,
