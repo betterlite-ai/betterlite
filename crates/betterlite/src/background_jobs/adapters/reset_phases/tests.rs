@@ -282,7 +282,7 @@ async fn reset_phases_report_to_the_pipeline() {
         assert_eq!(count_field(metadata, "num_keys_found"), Some(1));
         assert_eq!(count_field(metadata, "num_keys_updated"), Some(1));
         assert_eq!(count_field(metadata, "num_keys_failed"), Some(0));
-    }
+    };
     drop(build);
     harness.close().await;
 }
