@@ -114,7 +114,7 @@ impl ReferenceVisit<'_> {
                 let Some(text) = value.as_str() else {
                     return Ok(());
                 };
-                let secret = lookup.get_secret(*env, text, None)?;
+                let secret = lookup.get_secret(env, text, None)?;
                 *value = match secret {
                     Some(SecretValue::Text(resolved)) => {
                         JsonValue::String(resolved.expose_secret().to_owned())

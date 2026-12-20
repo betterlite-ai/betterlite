@@ -93,7 +93,7 @@ fn lookup_for(
     access_mode: SecretAccessMode,
     hosted_keys: Option<Vec<String>>,
 ) -> SecretLookup {
-    let client: Arc<dyn SyncSecretReader> = Arc::clone(reader);
+    let client: Arc<dyn SyncSecretReader> = Arc::<MapReader>::clone(reader);
     lookup_with(
         SecretManagerClient::Vault(client),
         KeyManagementSystem::HashicorpVault,
@@ -235,7 +235,7 @@ async fn manager_reference_missing_from_fake_fails_even_when_environment_holds_i
 #[tokio::test]
 async fn manager_reference_cyberark_missing_fails_even_when_environment_holds_it() {
     let fake = reader(&[]);
-    let client: Arc<dyn SyncSecretReader> = Arc::clone(&fake);
+    let client: Arc<dyn SyncSecretReader> = Arc::<MapReader>::clone(&fake);
     let lookup = lookup_with(
         SecretManagerClient::CyberArk(client),
         KeyManagementSystem::Cyberark,
