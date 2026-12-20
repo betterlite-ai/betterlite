@@ -1,0 +1,117 @@
+id: B10576
+title: The /models wildcard expansion reads the live router's deployment rows and keeps provider listings for the cache's lifetime
+description: >-
+  LiteLLM's _get_wildcard_models asks llm_router.get_model_list(model_name=<wildcard>, team_id) and expands every
+  deployment row with that row's own litellm_params (proxy/auth/model_checks.py L380-L410, through
+  get_known_models_from_wildcard L265-L323). Two ollama/* deployments on two servers therefore list both servers'
+  tags, each fetched with its row's api_base and api_key. betterlite's Slot::authorized_models
+  (crates/betterlite-server/src/state/auth_model_lists.rs L38-L44) passes no DeploymentLookup, so the wildcard expands
+  once from the environment, and docs/deviations/B759.yaml keeps that as a deviation. The router side exists:
+  routes/model_management/ports.rs implements DeploymentLookup for RouterListing over the router's catalog
+  (L175-L197).
+
+
+  Rows. Move RouterListing and its DeploymentLookup impl into crates/betterlite-server/src/state/auth_model_lists/deployments.rs,
+  declared in auth_model_lists.rs as `pub(crate) mod deployments;`; ports.rs imports it and keeps its ListingRouter
+  impl. Slot keeps Shared's RouterHandle (Slot::new already takes shared) and hands the installed router's RouterListing
+  to service.authorized_models; with no router installed the expansion runs without rows as it does today. B10491 lands
+  first and gathers the live router in the /models handler; if its listing no longer calls Slot::authorized_models,
+  pass the same lookup into the ExpansionContext it builds (model_list.rs or the management crate's
+  model_listing/listing_view.rs) instead.
+
+
+  Provider listing cache. LiteLLM caches each provider endpoint's list in the module-level _model_cache (utils.py
+  L7786, L7813-L7832; AvailableModelsCache L7724-L7727, whose InMemoryCache default_ttl is the 1000 s betterlite's
+  CACHE_TTL_SECONDS ports), so /models and /v1/models in a row ask each server once. CatalogModels::valid_models builds
+  a fresh AvailableModelsCache for every enumeration (auth_model_lists.rs L98-L100). Keep one cache in CatalogModels
+  behind a Mutex for the server's life, with a clock over an Instant taken when Slot is built, so a second listing
+  inside the TTL reuses the first one's answers.
+
+
+  Delete the B759 row "The server's listing expands wildcards without deployment rows ...".
+
+
+  HTTP cases, written by B9200 in tools/oracle/cases/self-hosted-native/metadata: ollama-listing (two ollama/*
+  deployments; the first, with an explicit base and no key, sends no Authorization although OLLAMA_API_KEY is set, the
+  second sends Bearer sk-explicit to its /private base; the ids are the first server's sorted, deduplicated tags, then
+  the second's; the /v1/models step asks nothing) and lemonade-listing (startup's registration lookup of lemonade/*
+  gets a 404, the listing GETs the deployment base's /models, the row for lemonade/test-model asks
+  LEMONADE_API_BASE/models/test-model once, and the /v1/models step asks nothing). Both need B10491's rows, since
+  create_model_info_response adds mode and the token limits to every listed id, and lemonade-listing needs B10574's
+  live router for its startup and row lookups.
+
+
+  Tests in state/auth_model_lists/tests.rs, names starting `deployment_rows_`, with a router installed in Shared and a
+  local TCP server as the file's tests run one: two ollama/* deployments with different bases, one with a key, send two
+  /api/tags requests, each to its row's base and only the keyed one with Authorization, and the list joins both; a
+  second listing inside the TTL sends no request; with no router installed one expansion runs from the environment as
+  before. Roughly 250 changed lines.
+scope:
+  paths:
+  - crates/betterlite-server/src/state/auth_model_lists.rs
+  - crates/betterlite-server/src/state/auth_model_lists/deployments.rs
+  - crates/betterlite-server/src/state/auth_model_lists/tests.rs
+  - crates/betterlite-server/src/routes/model_management/ports.rs
+  - crates/betterlite-server/src/model_list.rs
+  - crates/betterlite-server/src/model_list/**
+  - crates/betterlite-server-management/src/model_listing/listing_view.rs
+  - crates/betterlite-server-management/src/model_listing/listing_view/**
+  - docs/deviations/B759.yaml
+  - tools/oracle/cases/self-hosted-native/metadata/ollama-listing.yaml
+  - tools/oracle/cases/self-hosted-native/metadata/lemonade-listing.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L380-L410
+  why: _get_wildcard_models expands each router row of the wildcard with its own litellm_params.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/model_checks.py#L265-L323
+  why: get_known_models_from_wildcard reads the row's provider and credentials.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L7786-L7832
+  why: The module-level _model_cache and _get_valid_models_from_provider_api, which asks a server once per cache entry.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L7724-L7727
+  why: AvailableModelsCache's constructor, whose positional arguments set the 1000 s TTL.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11545-L11785
+  why: model_list, /models and /v1/models, the routes the cases call.
+dod:
+- text: >-
+    A wildcard on /models expands once per deployment row of the live router, with that row's api_base and api_key,
+    and without a router it expands from the environment as before.
+  proof: [rows-tests, one-lookup, oracle]
+- text: A provider endpoint's model list is asked once per cache entry across listings, as LiteLLM's module cache does.
+  proof: [rows-tests, oracle]
+- text: The B759 row that excused the missing rows is gone, and the listing and model management tests keep passing.
+  proof: [no-rows-row, regressions]
+checks:
+  optional: []
+  commands:
+  - id: rows-tests
+    why: the expansion still ignores the router's rows, or a second listing asks the server again
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::auth_model_lists::tests::deployment_rows_/)'
+  - id: one-lookup
+    why: the router's DeploymentLookup is still defined in the model management ports instead of shared with the listing
+    run: test -z "$(grep -n 'impl DeploymentLookup for RouterListing' crates/betterlite-server/src/routes/model_management/ports.rs)"
+  - id: no-rows-row
+    why: the B759 row still excuses the missing deployment rows
+    run: test -z "$(grep -n 'without deployment rows' docs/deviations/B759.yaml)"
+  - id: regressions
+    why: the moved lookup or the kept cache broke a listing or model management test
+    run: >-
+      grep -q 'impl DeploymentLookup for RouterListing' crates/betterlite-server/src/state/auth_model_lists/deployments.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::auth_model_lists::/) | test(/^auth::auth_model_lists::/) | test(/^routes::model_management::/) | test(/^model_list::/)'
+oracle_cases:
+- tools/oracle/cases/self-hosted-native/metadata/ollama-listing.yaml
+- tools/oracle/cases/self-hosted-native/metadata/lemonade-listing.yaml
+deviations: []
+out_of_scope:
+- "The /models rows (create_model_info_response with mode and the token limits), the live router names and the hidden names: B10491, before this task."
+- "The live router's Ollama and Lemonade metadata lookups at registration and on reads: B10574, before this task."
+- "The provider endpoint listings themselves (OllamaModels.get_models, LemonadeChatConfig.get_models) and their transport: B10234 and B10573, built."
+- "Wildcard expansion, credential hydration and the enumeration request: B759 and B2328, built."
+pitfalls:
+- "The two ollama/* rows share one model_name, so the proxy model list holds the wildcard once and the rows make the two requests; do not deduplicate the rows."
+- "The first row's model_info id is \"*\" on purpose: it registers a key that makes the later ollama/* registration static, so no /api/show reaches the tags transcript; keep the case as written."
+- "AvailableModelsCache keys on the provider and the row's litellm_params, so the two rows cache apart; a cache keyed by provider alone would serve the first server's tags for the second."
+- "B10410, B10412 and B10427 also edit auth_model_lists.rs (the catalog CatalogModels reads); keep the cache and the lookup changes apart from those lines."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

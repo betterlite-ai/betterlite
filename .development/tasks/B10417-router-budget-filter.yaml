@@ -7,7 +7,7 @@ description: >-
   or tag window is spent, and when nothing is left it raises ValueError "No deployments available - crossed budget:
   ...". B020 wrote that filter (betterlite-router routing_budgets.rs, `Filter::filter`) and a `Filter::apply` that
   runs it ahead of its own copy of four later stages, but neither has a production caller. The router's selection
-  is router_core::pipeline, which production reaches through B8630's RouterCompletion assembly, and the gateway
+  is router_core::pipeline, which production reaches through B10548's RouterCompletion assembly, and the gateway
   routes move onto that router in B10418 (chat) and B10419 (completions and embeddings), so this task puts the
   filter in the one pipeline and those routes get it without a second pick path. B10416 makes the windows count
   spend; this task makes the selection read them.
@@ -54,7 +54,7 @@ description: >-
 
   Server. RouterServices (routing/router_core.rs) gets the installed budget runtime (B10416's
   `Option<Arc<Installed>>`) and the observer through a `with_routing_budgets` beside with_model_rate_limits, and
-  answers the accessor; B8630's router_completion assembly passes `state.routing_budgets.get()` to it. With no
+  answers the accessor; B10548's router_completion assembly passes `state.routing_budgets.get()` to it. With no
   runtime the accessor answers None and the pool passes unchanged.
 
 

@@ -1,0 +1,49 @@
+id: B10553
+title: The router assembly hands RouterCompletion B336's compaction adapter
+description: >-
+  Router._acompletion awaits context compaction before each attempt's call (router.py L3672-L3835), and with a
+  complexity router armed compact_to_fit shortens the payload to the chosen model's window
+  (context_compaction.py L416-L424 answers the payload unchanged otherwise). B8630's completion_ports compaction
+  adapter only hands the request back; B336 replaces it in crates/betterlite-router-ports/src/completion_ports with
+  one over compact_to_fit that takes the complexity service, a None executor (no gateway request reaches
+  RouterCompletion's attempt with one, B9810 passes the loopback executor on the route path) and B8630's ToolCallViews
+  for the caller's tool-call view. B336 touches no server file, so the Python NativeRouter can take it without waiting
+  for the server assembly. This task gives B10548's assembly (crates/betterlite-server/src/app/inference/
+  router_completion and router_completion/) that adapter in place of the pass-through: build it with the inputs its
+  constructor takes, read from the config sections B336's service already reads, and the assembly's own
+  CallerToolCalls as its ToolCallViews, so compaction and the pre-call count read the same caller's view.
+
+
+  Tests. app::inference::router_completion tests named `compaction_`: over a config.yaml whose router settings arm a
+  complexity router with a small-window tier, a request longer than that window reaches the stand-in target compacted,
+  a request inside it reaches the target unchanged, and two callers' compactions never read each other's stored tool
+  calls.
+scope:
+  paths:
+  - crates/betterlite-server/src/app/inference/router_completion.rs
+  - crates/betterlite-server/src/app/inference/router_completion/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/context_compaction.py#L416-L424
+  why: compact_to_fit hands an unarmed payload back unchanged.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3672-L3835
+  why: Router._acompletion awaits compaction before the attempt's call.
+dod:
+- text: RouterCompletion's attempts compact through B336's adapter with the assembly's per-caller tool-call views, and an unarmed or short request passes unchanged.
+  proof: [compaction-tests]
+checks:
+  optional: []
+  commands:
+  - id: compaction-tests
+    why: the assembly still passes the pass-through adapter, or compaction reads another caller's tool calls
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::tests::compaction_/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The compaction adapter and compact_to_fit: B336. The assembly and CallerToolCalls: B10548."
+pitfalls:
+- "B336's adapter takes its executor as None here; passing B9810's loopback executor would let a router attempt recurse into the gateway route."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
