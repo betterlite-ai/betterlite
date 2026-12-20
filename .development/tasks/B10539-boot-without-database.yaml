@@ -56,6 +56,7 @@ scope:
     - tools/oracle/cases/utils/wiring/supported-params.yaml
     - tools/oracle/cases/utils/wiring/token-counter.yaml
     - tools/oracle/cases/utils/wiring/transform-request.yaml
+    - tools/oracle/cases/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/budget_reservation.py#L248-L290
@@ -101,6 +102,7 @@ out_of_scope:
   - "Building the production reservation ports and ReservationParts: B10538, which depends on this task and reserves nothing without a database either."
   - "The reservations_enabled plumbing through server.rs, shared_state.rs and production.rs stays; settlement_ports still reads it for the warning."
 pitfalls:
+  - "tools/oracle/cases/** is in scope only to delete the general_settings.disable_budget_reservation: true line from every case that sets it to boot without a database (more land every hour); change nothing else in a case file, and keep budget-admission-handoff/reservation-disabled.yaml as it is (architect, 12-20)."
   - "Keep the NoSettlement ports exactly as the reservation-off branch builds them today; only the error goes."
   - "The warning fires once at build time, never per request."
 review_level: standard
