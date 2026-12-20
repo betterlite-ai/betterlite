@@ -524,3 +524,69 @@ fn replays_the_route_path_corpus(#[files("fuzz/corpus/route_path/*")] path: Path
 fn placeholder_admission(#[case] path: &str, #[case] method: &str, #[case] expected: bool) {
     assert_eq!(admit(path, method).is_ok(), expected);
 }
+
+enum Area {
+    Management,
+    Models,
+    Spend,
+    Agents,
+    Inference,
+    Operations,
+}
+
+impl Area {
+    fn admits(self, route: &str, method: &str) -> bool {
+        match self {
+            Self::Management => super::management::admits(route),
+            Self::Models => super::models::admits(route),
+            Self::Spend => super::spend::admits(route),
+            Self::Agents => super::agents::admits(route, method),
+            Self::Inference => super::inference::admits(route, method),
+            Self::Operations => super::operations::admits(route),
+        }
+    }
+}
+
+#[rstest]
+#[case::management_routes(Area::Management, "POST", "/user/new")]
+#[case::self_managed_routes(Area::Management, "POST", "/session/logout")]
+#[case::admin_viewer_routes(Area::Management, "GET", "/audit")]
+#[case::keyed_paths(Area::Management, "POST", "/invitation/update")]
+#[case::customer_write_routes(Area::Management, "POST", "/customer/new")]
+#[case::budget_routes(Area::Management, "POST", "/budget/new")]
+#[case::tag_route_paths(Area::Management, "POST", "/tag/new")]
+#[case::team_filter_ui(Area::Management, "GET", "/team/filter/ui")]
+#[case::team_model_add(Area::Management, "POST", "/team/model/add")]
+#[case::team_model_delete(Area::Management, "POST", "/team/model/delete")]
+#[case::prompts(Area::Management, "GET", "/prompts/list")]
+#[case::organization_create(Area::Management, "POST", "/organization/new")]
+#[case::organization_admin_only(Area::Management, "GET", "/organization/info")]
+#[case::organization_v2_patch(Area::Management, "PATCH", "/v2/organization/org-1")]
+#[case::credential_methods(Area::Management, "GET", "/credentials")]
+#[case::scim_routes(Area::Management, "GET", "/scim/v2/Users")]
+#[case::scim_placeholder_routes(Area::Management, "GET", "/scim/v2/placeholders")]
+#[case::model_block_routes(Area::Models, "POST", "/model/block")]
+#[case::model_deprecation_routes(Area::Models, "GET", "/model/deprecations")]
+#[case::make_public_path(Area::Models, "POST", "/model_group/make_public")]
+#[case::useful_links_path(Area::Models, "POST", "/model_hub/update_useful_links")]
+#[case::router_settings_paths(Area::Models, "GET", "/router/settings")]
+#[case::auto_router_read_paths(Area::Models, "GET", "/auto_router/benchmarks")]
+#[case::shadow_eval_routes(Area::Models, "GET", "/auto_router/shadow_eval")]
+#[case::spend_facet_paths(Area::Spend, "GET", "/management/v1/spend_logs/end_users")]
+#[case::daily_activity_registered(Area::Spend, "GET", "/customer/daily/activity/aggregated")]
+#[case::cache_activity_path(Area::Spend, "GET", "/global/activity/cache_hits")]
+#[case::organization_activity_path(Area::Spend, "GET", "/organization/daily/activity")]
+#[case::tool_route_patterns(Area::Agents, "POST", "/v1/tool/my_tool/overrides")]
+#[case::mcp_discovery(Area::Agents, "GET", "/v1/mcp/server")]
+#[case::llm_api_route(Area::Inference, "POST", "/v1/chat/completions")]
+#[case::resource_route_patterns(Area::Inference, "GET", "/v1/models/gpt-4o")]
+#[case::vector_route(Area::Inference, "GET", "/v1/indexes")]
+#[case::event_logging_path(Area::Inference, "POST", "/api/event_logging/batch")]
+#[case::info_routes(Area::Operations, "GET", "/health")]
+#[case::authenticated_health_paths(Area::Operations, "GET", "/health/backlog")]
+#[case::debug_report_path(Area::Operations, "GET", "/debug/report")]
+#[case::callback_logs_path(Area::Operations, "POST", "/v1/rust_control_plane/logs")]
+fn area_admission(#[case] area: Area, #[case] route: &str, #[case] method: &str) {
+    assert!(area.admits(route, method));
+    admit(route, method).unwrap();
+}
