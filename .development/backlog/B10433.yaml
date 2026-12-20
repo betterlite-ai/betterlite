@@ -2,7 +2,7 @@ id: B10433
 milestone: M8 platform
 title: A request carrying user_config runs on a router built from that config, for every route the call steps serve
 status: todo
-depends_on: [B10467, B10422, B10199, B10418, B10432, B10486]
+depends_on: [B10467, B10199, B10418, B10432, B10486]
 file: tasks/B10433-user-config-router.yaml
 covers: []
 parent: null

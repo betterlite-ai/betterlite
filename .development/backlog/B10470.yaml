@@ -2,7 +2,7 @@ id: B10470
 milestone: M8 platform
 title: One live secret reader, LiveSecrets, holds the server's lookup and live environment for every get_secret read
 status: todo
-depends_on: [B10205, B10393, B8610]
+depends_on: [B10393, B8610]
 file: tasks/B10470-one-live-secret-read.yaml
 covers: []
 parent: null

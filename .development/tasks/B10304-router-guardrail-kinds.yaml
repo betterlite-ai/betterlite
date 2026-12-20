@@ -21,8 +21,11 @@ description: >-
   the judge's fail-open rules and the content filter's image error text read them. Two adapters in completion.rs hold
   an `Arc<dyn GuardCompletion>`: one implements betterlite-guardrails' `JudgeCompletion` (judge/call.rs) with `type Error =
   GuardCompletionError`, the other `ImageDescriptionCompletion` (content_filter_inputs/images.rs). Add `pub completion:
-  CompletionSlot` to ClassPorts in ports.rs and an empty slot to test_ports.rs; the crates/betterlite lifespan file
-  that builds ClassPorts (lifespan/guardrail_classes.rs) sets it to `CompletionSlot::new()`. GuardrailClasses gets
+  CompletionSlot` to ClassPorts in ports.rs and an empty slot to test_ports.rs and to the ClassPorts literal in
+  betterlite-server-ops template_preview/tests/classes.rs. `ClassPortInputs::with_stream_parts`
+  (ports.rs), where every production build turns its inputs into ClassPorts (crates/betterlite lifespan/guardrail_boot.rs
+  on main, and B8613's build_classes, which returns ClassPortInputs), sets it to `CompletionSlot::new()`, so no
+  lifespan file changes and this task does not wait for B8613. GuardrailClasses gets
   `pub const fn completion(&self) -> &CompletionSlot` in classes.rs beside `embedder()`, so B8790's start can set it.
 
 
@@ -73,7 +76,7 @@ scope:
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests/test_ports.rs
     - crates/betterlite-server-guardrails/src/guardrail_dispatch/classes.rs
-    - crates/betterlite/src/lifespan/guardrail_classes.rs
+    - crates/betterlite-server-ops/src/template_preview/tests/classes.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/litellm_content_filter/content_filter.py#L1456-L1480
@@ -91,7 +94,7 @@ dod:
     proof: [router-tests]
   - text: A held llm_as_a_judge guardrail builds over VendorHook, sends its verdict request through the slot, follows on_failure, skips its own logged call, and fails to build with its name when the slot is empty.
     proof: [router-tests]
-  - text: ClassPorts carries the completion slot, GuardrailClasses exposes it, and the lifespan creates it empty for B8790 to fill.
+  - text: ClassPorts carries the completion slot, GuardrailClasses exposes it, and with_stream_parts creates it empty for B8790 to fill.
     proof: [router-tests, slot-fields]
 checks:
   optional: []
@@ -100,8 +103,8 @@ checks:
       why: a router kind still answers NotBuilt, reads the slot wrongly or answers differently from its LiteLLM class
       run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::router_kinds::/)'
     - id: slot-fields
-      why: the slot is missing from ClassPorts, GuardrailClasses or the lifespan
-      run: grep -q 'pub completion:.CompletionSlot' crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs && grep -q 'fn completion' crates/betterlite-server-guardrails/src/guardrail_dispatch/classes.rs && grep -q 'CompletionSlot' crates/betterlite/src/lifespan/guardrail_classes.rs
+      why: the slot is missing from ClassPorts, GuardrailClasses or the production ClassPorts build
+      run: grep -q 'pub completion:.CompletionSlot' crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs && grep -q 'fn completion' crates/betterlite-server-guardrails/src/guardrail_dispatch/classes.rs && grep -q 'CompletionSlot::new()' crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
 oracle_cases: []
 deviations: []
 out_of_scope:

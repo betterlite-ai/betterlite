@@ -1,0 +1,191 @@
+id: B10566
+title: Held guardrails hand their LiteLLM streaming attributes to the unified stream hook
+description: >-
+  LiteLLM's unified guardrail stream hook reads five settings through resolve_streaming_flag (unified_guardrail.py
+  L963-L1019): the guardrail object's own streaming_* attribute, then its guardrail_config dict, then the hook's
+  optional_params, the later source winning. betterlite's stream translation runs B6260's hook with
+  `StreamFlagSources::default()` (crates/betterlite-server/src/proxy_logging/translations/stream.rs L157), since a
+  ProxyCallback exposes no attribute. So every held guardrail streams with the hook's defaults: a scan every fifth
+  chunk, never end-of-stream-only, block_only. B10342 logged that as the first row of docs/deviations/B10342.yaml. The
+  values are parsed already. GenericApiArgs (betterlite-guardrails third_party_init_a/generic_api.rs) reads
+  streaming_end_of_stream_only, streaming_sampling_rate and streaming_transform_mode from optional_params first and
+  the top-level litellm_params second, as LiteLLM's _get_config_value does, and GenericGuardrailAPISettings::from_optional
+  applies GenericGuardrailAPI.__init__'s defaults (False, 5, "block_only"). Gray Swan, CrowdStrike AIDR, Prompt
+  Security, the decision model and Bedrock keep theirs the same way. What is missing is the path from a held guardrail
+  to the hook, and this task builds it.
+
+
+  Only the attribute is a live source at the pin. No guardrail class sets guardrail_config, and the proxy's hook is
+  the module-level `UnifiedLLMGuardrails()` built without kwargs (proxy/utils.py L331), so its optional_params is
+  empty. The translation keeps both of those sources empty, which is what LiteLLM reads.
+
+
+  The channel. An answer is a `BTreeMap<String, GuardrailValue>`, the type `StreamFlagSources.attributes` holds. A
+  class answers only the attributes its LiteLLM class sets, so a name it leaves out falls to the hook default, as
+  getattr's default does.
+
+  - Names. Five pub consts in betterlite-guardrails unified_dispatch/flags.rs beside resolve_streaming_flag:
+    STREAMING_SAMPLING_RATE "streaming_sampling_rate", STREAMING_END_OF_STREAM_ONLY "streaming_end_of_stream_only",
+    STREAMING_TRANSFORM_MODE "streaming_transform_mode", STREAMING_BUFFER_UNTIL_MODERATED
+    "streaming_buffer_until_moderated" and STREAMING_BUFFER_RELEASE_ON_SCAN "streaming_buffer_release_on_scan".
+    betterlite-server-guardrails guardrails/unified_stream_hook/settings.rs imports them in place of its five private
+    consts, and every answer below uses them.
+
+  - GuardrailContract (betterlite-guardrails guardrail_base/contract.rs) gets `fn streaming_attributes(&self) ->
+    BTreeMap<String, GuardrailValue>` answering an empty map by default, the way messages_cover_full_request has a
+    default.
+
+  - VendorHook (betterlite-server-guardrails guardrail_dispatch/vendor_hook.rs) gets the same defaulted method, and
+    ContractHook (vendor_hook/contract_hook.rs) answers its guard's GuardrailContract::streaming_attributes.
+
+  - GuardrailCallback (guardrails/callback_caps/traits.rs) gets the same defaulted method. LiveCallback
+    (guardrail_dispatch/callback.rs) answers it through a new child module, callback/streaming.rs, declared in
+    callback.rs: `pub(super) fn streaming_attributes(live: &LiveGuardrail) -> BTreeMap<String, GuardrailValue>`, a
+    match that names every LiveGuardrail variant, with Vendor answering its hook's streaming_attributes and the others
+    an empty map (their LiteLLM classes set none). No wildcard arm, so a new variant has to decide.
+
+  - The feed. In stream.rs's `iterator_hook`, read `guardrail.0.guardrail()`'s streaming_attributes before
+    applied_guardrail takes the CallbackContract (a callback that is not a guardrail answers an empty map), and pass
+    `StreamFlagSources { attributes, guardrail_config: BTreeMap::new(), optional_params: BTreeMap::new() }`. Replace the
+    comment that says LiteLLM's defaults apply.
+
+
+  The answers. Each reads the guard's current settings on every call, since LiteLLM reloads them on a guardrail
+  update (crowdstrike_aidr.py L325).
+
+  - Generic guardrail API: GenericApiGuardrail's GuardrailContract impl (generic_guardrail_api/contract.rs) answers
+    streaming_end_of_stream_only as Boolean, streaming_sampling_rate as UnsignedInteger and streaming_transform_mode as
+    Text "block_only" or "incremental_diff", from `self.generic.settings` (generic_guardrail_api.py L238-L252).
+
+  - CrowdStrike AIDR: CrowdStrikeAidr's impl (crowdstrike_aidr/contract.rs) answers its four from its streaming
+    settings: buffer_until_moderated, buffer_release_on_scan, end_of_stream_only and sampling_rate
+    (crowdstrike_aidr.py L316-L320).
+
+  - Prompt Security: PromptSecurity's impl (prompt_security_conversation.rs) answers streaming_transform_mode
+    (prompt_security.py L157-L159).
+
+  - Decision model: DecisionModelGuardrail's impl (decision_model_guard.rs) answers streaming_end_of_stream_only and
+    streaming_sampling_rate from its args (decision_model.py L132-L133). vendors.rs still lists DecisionModel as
+    NotBuilt, so the answer waits for the ContractHook that holds it.
+
+  - Gray Swan: GraySwanHook, which apply_vendors.rs's vendor_hook! macro builds in apply_vendors/grayswan.rs, answers
+    streaming_end_of_stream_only and streaming_sampling_rate from its guard's `settings`, the grayswan section's
+    Configured, which holds LiteLLM's False and 5 when nothing is set (grayswan/__init__.py L35-L37,
+    grayswan.py L169-L170). Give the macro an optional streaming arm, or write GraySwanHook's VendorHook impl
+    by hand in grayswan.rs; the other macro users stay as they are.
+
+
+  Bedrock, OpenAI moderation, Rubrik and Straiker answer this method in B10567, once B10427, B10305 and B10306 have
+  landed in the files they hold. Until then a held Bedrock guardrail on an anthropic_messages stream still runs the
+  hook defaults, so rewrite the first row of docs/deviations/B10342.yaml to say exactly that and keep the second
+  row; B10567 deletes the first.
+
+
+  Tests.
+
+  - betterlite-guardrails, names starting `streaming_attributes_`: in generic_guardrail_api/tests.rs,
+    crowdstrike_aidr/tests.rs, decision_model_guard/tests.rs and one of the files prompt_security_conversation.rs
+    mounts from prompt_security_conversation/tests/ (init_config.rs). Each guard answers LiteLLM's defaults when
+    nothing is set and the configured values when they are; the generic API one is built from args where
+    optional_params and the top-level key disagree, and answers the optional_params value.
+
+  - betterlite-server-guardrails, guardrail_dispatch/callback/streaming/tests.rs: a generic_guardrail_api guardrail
+    built through LiveGuardrail::build with streaming_sampling_rate 2 answers it through LiveCallback's
+    GuardrailCallback impl; a held Gray Swan guardrail answers its two; a ToolPolicy guardrail answers an
+    empty map.
+
+  - betterlite-server, proxy_logging/translations/tests.rs, names starting `translations_stream_attributes_`, through
+    RegistryTranslations::iterator_hook over a five-chunk chat stream: a guardrail answering streaming_sampling_rate 2
+    that blocks on its first scan ends the stream after the first chunk, while the same guardrail with no attributes
+    lets four chunks through first; one answering streaming_end_of_stream_only true holds the finish chunk until the
+    end scan passes; one answering streaming_transform_mode incremental_diff on the chat route runs B6164's loop, so
+    a rewritten text reaches the client as a new delta.
+scope:
+  paths:
+    - crates/betterlite-guardrails/src/unified_dispatch/flags.rs
+    - crates/betterlite-guardrails/src/guardrail_base/contract.rs
+    - crates/betterlite-guardrails/src/generic_guardrail_api/contract.rs
+    - crates/betterlite-guardrails/src/generic_guardrail_api/tests.rs
+    - crates/betterlite-guardrails/src/crowdstrike_aidr/contract.rs
+    - crates/betterlite-guardrails/src/crowdstrike_aidr/tests.rs
+    - crates/betterlite-guardrails/src/prompt_security_conversation.rs
+    - crates/betterlite-guardrails/src/prompt_security_conversation/tests/init_config.rs
+    - crates/betterlite-guardrails/src/decision_model_guard.rs
+    - crates/betterlite-guardrails/src/decision_model_guard/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrails/unified_stream_hook/settings.rs
+    - crates/betterlite-server-guardrails/src/guardrails/callback_caps/traits.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendor_hook.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendor_hook/contract_hook.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/callback/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/apply_vendors.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/apply_vendors/grayswan.rs
+    - crates/betterlite-server/src/proxy_logging/translations/stream.rs
+    - crates/betterlite-server/src/proxy_logging/translations/tests.rs
+    - docs/deviations/B10342.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L963-L1019
+    why: resolve_streaming_flag's three sources and the five settings the hook reads with their defaults.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L331
+    why: The proxy's hook is built without kwargs, so its optional_params source is empty.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3957-L3990
+    why: The chain hands each apply_guardrail callback to the hook as guardrail_to_apply, which is where the attributes come from.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/generic_guardrail_api/__init__.py#L11-L43
+    why: The generic guardrail API reads its three settings from optional_params before the top-level litellm_params.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/generic_guardrail_api/generic_guardrail_api.py#L238-L252
+    why: The attributes the generic guardrail API sets, with their defaults.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/crowdstrike_aidr/crowdstrike_aidr.py#L316-L325
+    why: CrowdStrike AIDR's four attributes and their reload on a guardrail update.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/prompt_security/prompt_security.py#L157-L159
+    why: Prompt Security's transform mode attribute.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/grayswan/__init__.py#L35-L37
+    why: Gray Swan's two settings, each falling to its default on a falsy value.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/decision_model/decision_model.py#L132-L133
+    why: The decision model's two attributes.
+dod:
+  - text: The stream translation hands a held guardrail's streaming attributes to the unified hook with empty guardrail_config and optional_params, so a configured sampling rate, end-of-stream-only and transform mode change what the client receives.
+    proof: [stream-feed-tests]
+  - text: GuardrailContract, VendorHook, ContractHook and LiveCallback carry the answer to GuardrailCallback, a variant whose class sets nothing answers an empty map, and a held Gray Swan guardrail answers its attributes.
+    proof: [dispatch-attribute-tests]
+  - text: The generic guardrail API, CrowdStrike AIDR, Prompt Security and decision model guards answer the attributes their LiteLLM classes set, with LiteLLM's defaults when nothing is configured.
+    proof: [guard-attribute-tests]
+  - text: The streaming setting names live once in flags.rs, and the translation tests and B6260's hook tests still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: guard-attribute-tests
+      why: a guard answers no attributes, the wrong names, or a configured value its LiteLLM class would not hold
+      run: >-
+        cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^generic_guardrail_api::tests::streaming_attributes_/)'
+        && cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^crowdstrike_aidr::tests::streaming_attributes_/)'
+        && cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^prompt_security_conversation::init_config::streaming_attributes_/)'
+        && cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^decision_model_guard::tests::streaming_attributes_/)'
+    - id: dispatch-attribute-tests
+      why: ContractHook or LiveCallback drops the answer, or a held Gray Swan guardrail answers nothing
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::callback::streaming::/)'
+    - id: stream-feed-tests
+      why: the translation still passes default flags, or reads the attributes from the wrong source
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::translations::tests::translations_stream_attributes_/)'
+    - id: regressions
+      why: the shared name consts or the new feed broke B10342's translation tests or B6260's settings tests
+      run: >-
+        grep -q 'pub const STREAMING_SAMPLING_RATE' crates/betterlite-guardrails/src/unified_dispatch/flags.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::translations::/)'
+        && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrails::unified_stream_hook::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "guardrail_config and the hook's own optional_params as flag sources: no caller at the pin, since no class sets guardrail_config and proxy/utils.py L331 builds the hook without kwargs."
+  - "The booted-proxy cases that stream through these attributes: B10540 on /v1/chat/completions, B8993 on the Responses and Anthropic routes. No route runs a held guardrail's stream until B10341 installs the stream parts."
+  - "The Bedrock, OpenAI moderation, Rubrik and Straiker answers and deleting the first B10342 deviation row: B10567."
+pitfalls:
+  - "callback.rs has 273 lines and B10345 adds to it before this task, so the variant match lives in callback/streaming.rs and LiveCallback's method only calls it; if callback.rs still passes 300 lines, move another of its pieces into a callback/ child."
+  - "applied_guardrail moves the CallbackContract in stream.rs, so read the attributes from guardrail.0.guardrail() before that call."
+  - "GenericApiArgs already chose optional_params over the top-level key; answer from the resolved settings and never read the guardrail's raw litellm_params again."
+  - "Only the classes listed here answer; a guard whose LiteLLM class sets no streaming_* attribute keeps the empty default, so getattr's fallback to the hook default stays the hook's."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

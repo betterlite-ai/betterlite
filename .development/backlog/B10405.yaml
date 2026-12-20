@@ -2,7 +2,7 @@ id: B10405
 milestone: M8 platform
 title: The router's selection skips cooling deployments, and its no-deployment error keeps its type and cooldown time
 status: todo
-depends_on: [B10403, B8630, B6020]
+depends_on: [B10403, B10548, B6020]
 file: tasks/B10405-routes-skip-cooling-deployments.yaml
 covers: []
 parent: null

@@ -1,0 +1,172 @@
+id: B10559
+title: The interaction transports hand the provider key over as a SecretString, never inside litellm_params
+description: >-
+  LiteLLM's Gemini interactions config reads the provider key from litellm_params.api_key in validate_environment,
+  where it becomes the x-goog-api-key header, in get_complete_url, which raises before any request when it is
+  missing, and in the get, delete and cancel transforms (gemini/interactions/transformation.py L122-L159 and
+  L294-L374). betterlite's interaction transport in crates/betterlite-http/src/interactions gives a provider config
+  that key only inside a JSON map: CreateInteractionRequest, CompleteUrlRequest and TransformRequest (create.rs),
+  EnvironmentRequest, InteractionIdRequest and GetInteractionRequest (get.rs) and LifecycleRequest (lifecycle.rs) hold
+  it in `litellm_params: Params`, a BTreeMap<String, JsonValue>. So B3499's native create
+  (crates/betterlite-core/src/api/interactions/create/native.rs, native_params) copies the configured
+  InteractionEndpoint.api_key, already a SecretString, back into that map as JsonValue::Text, and core get, delete and
+  cancel (get/call.rs and lifecycle/call.rs, prepare) pass a kwargs api_key through as text. Whatever prints or logs
+  the map prints the key, against rule secrets-stay-secret. The Responses bridge is already done: B3499 moved its key
+  into ResponsesRequest.api_key and its routing test checks the passthrough holds none.
+
+
+  The transport. Add `api_key: Option<&'request SecretString>`, the borrowed form the repo already uses for a key
+  handed to a call (betterlite-core messages_host_binding.rs, api/transcription_call/target.rs), to
+  CreateInteractionRequest and CompleteUrlRequest in create.rs, to EnvironmentRequest, InteractionIdRequest and
+  GetInteractionRequest in get.rs, and to LifecycleRequest in lifecycle.rs. create::provider_requests passes the create
+  request's key on to EnvironmentRequest and CompleteUrlRequest; get::prepare and lifecycle::prepare pass theirs on to
+  EnvironmentRequest and InteractionIdRequest. TransformRequest gets no field: neither Gemini's transform_request nor
+  Vertex's, which inherits it, reads the key (L161-L252), and its litellm_params is simply key-free now. The pre-call
+  records keep the empty api_key LiteLLM logs. betterlite-core's own copy of these records,
+  api/interactions/contract/records.rs (B3490's port of BaseInteractionsAPIConfig, implemented today only by test
+  fixtures and B3491's oracle helper), gets the same field on EnvironmentRequest, CompleteUrlRequest and
+  InteractionIdRequest, so a provider config written against either trait reads the key from one place.
+
+
+  The callers. Without its key insertion native_params is endpoint_params, so native.rs keeps endpoint_params (the
+  bridge calls it too), drops native_params, and the HttpCreateRequest that PreparedNative::sent builds takes its
+  api_key from the endpoint's key. Core get and lifecycle keep their public request types: InteractionGetRequest and
+  InteractionLifecycleRequest take the key through kwargs, as LiteLLM's get, delete and cancel do (main.py L419,
+  L523, L625). Their prepare lifts it out where it turns kwargs into Params, through a new
+  `pub fn take_api_key(litellm_params: &mut Params) -> Result<Option<SecretString>, ClientError>` in
+  crates/betterlite-http/src/interactions/base.rs beside api_base. It removes the entry; absent or null gives None,
+  text gives Some, and any other value is ClientError::FieldType { field: "api_key", expected: "a string" }, which
+  both modules already answer through field_type_class as the bad request naming litellm_params.api_key. Each
+  Prepared carries `api_key: Option<SecretString>`, and get.rs's two GetInteractionRequest literals (inside
+  retrieval_entries) and lifecycle.rs's http_request pass `prepared.api_key.as_ref()`.
+
+
+  Literals. These types have 18 struct literals to extend, each by hand: create.rs L152 and L160, get.rs L87 and L94,
+  lifecycle.rs L119 and L126, core get.rs L61 and L98, core lifecycle.rs L176, B3499's native.rs HttpCreateRequest,
+  betterlite-http's create/tests/support.rs L249, get/tests.rs L163 and lifecycle/tests/support.rs L203, and five in
+  contract/tests.rs (L313, L324, L407, L435, L468). No constructor or Default-style builder: rule
+  no-one-line-functions says callers write the struct literal, and explicit-not-verbose forbids ..Default::default().
+  The larger counts a grep for EnvironmentRequest or TransformRequest gives come from same-named structs in other
+  provider modules (foundry, the rerank providers, anthropic headers, Vertex files and messages, Bedrock and Azure
+  dispatch), which this task doesn't touch, and no file under
+  tools/oracle/src builds one of these types.
+
+
+  Tests, each named typed_key_<what>. betterlite-http: base::tests covers take_api_key's text, null, absent and
+  number inputs. create::tests (a new tests/credential.rs declared in create/tests.rs) runs a sync and an async create
+  with api_key typed-secret and litellm_params holding only api_base, against a fixture that builds x-goog-api-key
+  from request.api_key: the mock upstream receives that header, and serde_json::to_string of each litellm_params the
+  fixture saw, of the posted body and of logging.model_call_details contains no typed-secret. get::tests and
+  lifecycle::tests (delete and cancel) check the same through EnvironmentRequest and InteractionIdRequest.
+  betterlite-core: create::tests (a new tests/credential.rs declared in create/tests.rs) runs a sync and an async
+  native create with InteractionEndpoint.api_key configured-secret against a config that records request.api_key and
+  every Params it sees: the key arrives through the typed field and no serialized Params holds its text. get::tests
+  and lifecycle::tests (delete_calls, cancel_calls) send a kwargs api_key kwarg-secret, which reaches the config
+  through EnvironmentRequest.api_key and InteractionIdRequest.api_key with key-free params, and a kwargs api_key of 7,
+  which answers the bad request naming litellm_params.api_key before any upstream request. contract::tests reads the
+  typed field on the three records. B3499's assertions that find api_key inside a recorded litellm_params
+  (create/tests/forwarding.rs) move to the typed field. The wire stays as LiteLLM sends it, so there are no oracle
+  cases and no deviations row.
+scope:
+  paths:
+    - crates/betterlite-http/src/interactions/base.rs
+    - crates/betterlite-http/src/interactions/base/tests.rs
+    - crates/betterlite-http/src/interactions/create.rs
+    - crates/betterlite-http/src/interactions/create/tests.rs
+    - crates/betterlite-http/src/interactions/create/tests/**
+    - crates/betterlite-http/src/interactions/get.rs
+    - crates/betterlite-http/src/interactions/get/tests.rs
+    - crates/betterlite-http/src/interactions/lifecycle.rs
+    - crates/betterlite-http/src/interactions/lifecycle/tests.rs
+    - crates/betterlite-http/src/interactions/lifecycle/tests/**
+    - crates/betterlite-core/src/api/interactions/create/native.rs
+    - crates/betterlite-core/src/api/interactions/create/tests.rs
+    - crates/betterlite-core/src/api/interactions/create/tests/**
+    - crates/betterlite-core/src/api/interactions/get.rs
+    - crates/betterlite-core/src/api/interactions/get/call.rs
+    - crates/betterlite-core/src/api/interactions/get/tests.rs
+    - crates/betterlite-core/src/api/interactions/get/tests/**
+    - crates/betterlite-core/src/api/interactions/lifecycle.rs
+    - crates/betterlite-core/src/api/interactions/lifecycle/call.rs
+    - crates/betterlite-core/src/api/interactions/lifecycle/tests.rs
+    - crates/betterlite-core/src/api/interactions/lifecycle/tests/**
+    - crates/betterlite-core/src/api/interactions/contract/records.rs
+    - crates/betterlite-core/src/api/interactions/contract/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/interactions/transformation.py#L122-L159
+    why: validate_environment turns litellm_params.api_key into x-goog-api-key, and get_complete_url raises without it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/interactions/transformation.py#L294-L374
+    why: The get, delete and cancel transforms each raise when litellm_params.api_key is empty.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/interactions/transformation.py#L161-L252
+    why: transform_request never reads the key, so TransformRequest gets no key field.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/http_handler.py#L136-L171
+    why: The create handler's order (environment, url, transform) and the empty api_key its pre_call logs.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/main.py#L403-L445
+    why: get builds litellm_params from kwargs, so its key arrives through kwargs; delete (L523) and cancel (L625) do the same.
+dod:
+  - text: >-
+      take_api_key lifts a text api_key out of litellm_params as a SecretString, gives None for an absent or null one
+      and a FieldType error for any other value.
+    proof: [http-typed-key]
+  - text: >-
+      betterlite-http's create, get, delete and cancel hand the key to validate_environment, get_complete_url and the
+      by-id transforms through the typed api_key field, and no litellm_params a provider sees, no posted body and no
+      logged complete_input_dict holds the key text.
+    proof: [http-typed-key]
+  - text: >-
+      A native create passes InteractionEndpoint.api_key through the typed field, sync and async, and native.rs
+      writes no api_key into litellm_params.
+    proof: [core-typed-key]
+  - text: >-
+      Core get, delete and cancel lift a kwargs api_key into the typed field, and a non-string one answers the bad
+      request naming litellm_params.api_key.
+    proof: [core-typed-key]
+  - text: The core contract's EnvironmentRequest, CompleteUrlRequest and InteractionIdRequest carry the same typed field.
+    proof: [core-typed-key]
+  - text: The interaction, contract and Responses-handler tests on both crates still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: http-typed-key
+      why: take_api_key or a transport's typed key is missing, or a key still reaches litellm_params, the body or the log
+      run: >-
+        cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^interactions::base::tests::typed_key_/)'
+        && cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^interactions::create::tests::.*typed_key_/)'
+        && cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^interactions::get::tests::.*typed_key_/)'
+        && cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^interactions::lifecycle::tests::.*typed_key_/)'
+    - id: core-typed-key
+      why: native.rs still writes the key into litellm_params, or core create, get, lifecycle or the contract lack the typed key
+      run: >-
+        if grep -q '"api_key"' crates/betterlite-core/src/api/interactions/create/native.rs; then exit 1; fi
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::interactions::create::tests::.*typed_key_/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::interactions::get::tests::.*typed_key_/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::interactions::lifecycle::tests::.*typed_key_/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::interactions::contract::tests::typed_key_/)'
+    - id: regressions
+      why: the new field or the lifted key broke an interaction, contract or Responses-handler test
+      run: >-
+        grep -q 'take_api_key' crates/betterlite-core/src/api/interactions/lifecycle/call.rs
+        && cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^interactions::/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::interactions::/) | test(/^api::responses_handler::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The Responses bridge's key: B3499 carries it in ResponsesRequest.api_key, and B098 hands that field to the Responses call it wires."
+  - "The production Gemini and Vertex configs that implement CreateInteractionConfig, GetInteractionConfig and InteractionLifecycleConfig over betterlite-vertex's studio_interactions and vertex_interactions, and the InteractionConfigLookup B3499's create takes: no task owns them yet (architect). B3507, the first task whose handlers need one, now runs after this task and has a pitfall to fill StudioParams.api_key from request.api_key."
+  - "vertex_credentials, vertex_project and vertex_location, which VertexAIInteractionsConfig._mint reads from litellm_params.model_dump() (vertex_ai/interactions/transformation.py L65-L85): they stay in litellm_params, and a typed Vertex credential belongs to the Vertex config above."
+  - "The managed-agents transport (agents_create_read.rs, agents_delete_versions.rs and its own EnvironmentRequest, betterlite-vertex studio_agents/config/params.rs), which reads api_key from its Params the same way: not this task (architect)."
+  - "A typed key on core's public InteractionGetRequest and InteractionLifecycleRequest: they keep kwargs, so B3507, B10527 and B7845 build them unchanged."
+  - "The kwargs that record_call hands update_from_kwargs, the caller's api_key among them: B247's logging state, unchanged here."
+pitfalls:
+  - "B3499's create/tests/forwarding.rs asserts ('api_key', 'fixture-key') and ('api_key', 'trusted-key') inside recorded litellm_params (assert_rich_environment, the transform check after it, assert_configured_destination); move those to the typed field and an absent entry, never just delete them."
+  - "A key-free Params also passes when the key got lost altogether, so every typed_key_ test also checks the provider saw the key through expose_secret or the upstream got it in x-goog-api-key."
+  - "SecretString's Debug prints [REDACTED], so search serde_json::to_string of each Params for the key text instead of trusting a {:?} of the request."
+  - "take_api_key removes a null api_key entry too, so no Params a provider sees holds the name at all."
+  - "EnvironmentRequest.litellm_params stays an Option because LiteLLM declares `GenericLiteLLMParams | None` there; a None key beside Some params is the case where Gemini falls back to GEMINI_API_KEY."
+  - "Never put the typed key into the pre-call record: create.rs log_pre_call, get.rs prepare and lifecycle.rs prepare log an empty api_key, as LiteLLM does."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
