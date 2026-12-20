@@ -1,0 +1,43 @@
+name: scim-user-lifecycle-reactivate-keeps-manually-blocked-key
+native_feature_eligibility: true
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: scim-user-lifecycle-reactivate-keeps-manually-blocked-key}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: original, user_email: first@example.com}
+    keys:
+      - {token: sk-member-token, user_id: original, role: internal_user}
+      - {token: sk-manual-token, user_id: original, role: internal_user, blocked: true}
+    scim:
+      users:
+        - user_id: original
+          created_at: '2024-01-02T03:04:05'
+          metadata: {scim_active: false}
+      keys:
+        - {token: sk-member-token, blocked: true, metadata: {scim_blocked: true}}
+steps:
+  - request:
+      method: PUT
+      path: /scim/v2/Users/original
+      headers: {authorization: Bearer oracle-master, content-type: application/scim+json}
+      body: {schemas: [], active: true}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /meta/lastModified, why: Each database timestamps its own update}]}
+  - request:
+      method: GET
+      path: /v1/models
+      headers: {authorization: Bearer sk-member-token}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /v1/models
+      headers: {authorization: Bearer sk-manual-token}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: betterlite writes its own message}]}

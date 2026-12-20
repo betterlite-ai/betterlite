@@ -178,6 +178,27 @@ fn credential_migration_routes_are_admitted(#[case] path: &str, #[case] method: 
     admit(path, method).unwrap();
 }
 
+#[tokio::test]
+async fn credential_list_requires_auth() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-credential-admin"));
+    let app = routes::router(state_for(&config), Router::new(), Router::new());
+    let denied = app
+        .clone()
+        .oneshot(request_to("/credentials"))
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    let request = Request::get("/credentials")
+        .header(header::AUTHORIZATION, "Bearer sk-credential-admin")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    assert_eq!(&*body, br#"{"success":true,"credentials":[]}"#);
+}
+
 #[rstest]
 #[case::list("/auto_router/shadow_eval", "GET", true)]
 #[case::start("/auto_router/shadow_eval/start", "POST", true)]
@@ -492,4 +513,14 @@ fn replays_the_route_path_corpus(#[files("fuzz/corpus/route_path/*")] path: Path
         assert!(encoded.len() <= 8_192);
         assert!(decoded.len() <= encoded.len());
     }
+}
+
+#[rstest]
+#[case::list("/scim/v2/placeholders", "GET", true)]
+#[case::merge("/scim/v2/placeholders/person@example.org/merge", "POST", true)]
+#[case::empty("/scim/v2/placeholders//merge", "POST", false)]
+#[case::nested("/scim/v2/placeholders/a/b/merge", "POST", false)]
+#[case::extra("/scim/v2/placeholders/a", "GET", false)]
+fn placeholder_admission(#[case] path: &str, #[case] method: &str, #[case] expected: bool) {
+    assert_eq!(admit(path, method).is_ok(), expected);
 }

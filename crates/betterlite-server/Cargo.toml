@@ -120,6 +120,7 @@ url = "2.5.8"
 uuid.workspace = true
 
 [dev-dependencies]
+arc-swap = "1.9.2"
 aws-lc-rs = "1.19.0"
 betterlite-auth = { path = "../betterlite-auth", features = ["mcp-test-fixtures"] }
 betterlite-db = { path = "../betterlite-db", features = ["fixtures"] }

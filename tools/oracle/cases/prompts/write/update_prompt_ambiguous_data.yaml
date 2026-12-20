@@ -1,0 +1,17 @@
+name: prompts-update-prompt-ambiguous-data
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: prompts-store}
+upstream: []
+database: {}
+request:
+  method: PUT
+  path: /prompts/hello
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {prompt_id: ambiguous, litellm_params: {prompt_integration: dotprompt, prompt_id: first, prompt_data: {second: {content: Hi}}}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

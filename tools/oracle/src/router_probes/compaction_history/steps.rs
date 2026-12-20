@@ -72,6 +72,7 @@ const fn failure_kind(kind: ErrorKind) -> FailureKind {
     match kind {
         ErrorKind::Unavailable => FailureKind::ContextWindowExceeded,
         ErrorKind::Rejected => FailureKind::BadRequest,
+        ErrorKind::Conversion => FailureKind::Conversion,
     }
 }
 
