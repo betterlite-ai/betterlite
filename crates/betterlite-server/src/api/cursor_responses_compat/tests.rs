@@ -33,7 +33,7 @@ use tower::ServiceExt as _;
 
 use super::{
     responses::{Capture, convert},
-    stream::{CursorGenerator, translate},
+    stream::{CursorGenerator, Translation, translate},
 };
 use crate::app::inference::{pre_call::pre_call_step, stream_generator::stream_generator};
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
@@ -194,7 +194,7 @@ const VARIANT: &str =
 const RESPONSE: &str = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"#;
 const CHAT: &str = r#"{"id":"chatcmpl-fixed","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}"#;
 
-fn server(model: &str, base: &str, settings: &str) -> Arc<ServerState> {
+pub(super) fn server(model: &str, base: &str, settings: &str) -> Arc<ServerState> {
     let loader = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     };
@@ -300,9 +300,13 @@ fn team_wildcard_resolution() {
 
 #[test]
 fn provider_qualified_pattern() {
-    let config = ConfigLoader {lookup:BTreeMap::<String,String>::new()}
-        .load("model_list:\n  - model_name: 'openai/gpt-*'\n    litellm_params: {model: 'openai/gpt-*'}\n")
-        .unwrap();
+    let source =
+        "model_list:\n  - model_name: 'openai/gpt-*'\n    litellm_params: {model: openai/gpt-4o}\n";
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(source)
+    .unwrap();
     let live = router_from_config(&config, false);
     let views = RouterViews {
         handle: Arc::new(RouterHandle::new(Some(live))),
@@ -503,6 +507,36 @@ async fn stream_arm() {
 }
 
 #[tokio::test]
+async fn failed_after_delta() {
+    let events = concat!(
+        "data: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"msg_a\",\"output_index\":0,\"content_index\":0,\"delta\":\"hello\"}\n\n",
+        "data: {\"type\":\"error\",\"sequence_number\":2,\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow down\"}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let (app, provider) = fixture("text/event-stream", events);
+    let response = app
+        .oneshot(post(r#"{"model":"gpt-4o","input":"hello","stream":true}"#))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
+    let text = str::from_utf8(&bytes).unwrap();
+    let mut frames = text.lines().filter_map(|line| line.strip_prefix("data: "));
+    let first = frames.next().unwrap();
+    assert!(first.contains("hello"));
+    assert!(first.contains("chat.completion.chunk"));
+    let data: JsonValue = serde_json::from_str(frames.next().unwrap()).unwrap();
+    assert_eq!(data.pointer("/error/code").unwrap(), "429");
+    assert_eq!(data.pointer("/error/type").unwrap(), &JsonValue::Null);
+    assert_eq!(data.pointer("/error/param").unwrap(), &JsonValue::Null);
+    assert!(frames.next().is_none());
+    assert_eq!(
+        provider.finish().unwrap().line,
+        "POST /v1/responses HTTP/1.1"
+    );
+}
+
+#[tokio::test]
 async fn full_result() {
     let item = StreamItem::Chunk(StreamChunk {
         body: serde_json::from_str(CHAT).unwrap(),
@@ -512,7 +546,11 @@ async fn full_result() {
     let items = iter([Ok(item.clone())]).boxed();
     let mut translated = translate(
         items,
-        String::from("chat"),
+        Translation {
+            model: String::from("chat"),
+            provider: String::from("openai"),
+            executor: Arc::clone(&server("chat", "http://127.0.0.1:1", "").executor),
+        },
         ApiLimits::default(),
         StreamStamps::default(),
         Hidden::new(),
@@ -521,7 +559,7 @@ async fn full_result() {
     assert!(translated.next().await.is_none());
 }
 
-async fn captured(state: &Arc<ServerState>, body: &str) -> Arc<Capture> {
+pub(super) async fn captured(state: &Arc<ServerState>, body: &str) -> Arc<Capture> {
     let capture = Arc::new(Capture {
         step: pre_call_step(state),
         call: OnceCell::new(),

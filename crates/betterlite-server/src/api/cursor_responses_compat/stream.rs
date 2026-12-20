@@ -6,9 +6,7 @@ use async_trait::async_trait;
 use axum::body::Bytes;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::messages_stream_split::errors::{
-    StreamFailure as EventFailure, error_status_and_message,
-};
+use betterlite_core::api::messages_stream_split::errors::StreamFailure as EventFailure;
 use betterlite_core::api::response_chat_dispatch::input::StreamStamps;
 use betterlite_core::api::response_chat_dispatch::port::{
     ResponsesEventStream, TypedChunkStream as _,
@@ -17,6 +15,7 @@ use betterlite_core::api::response_chat_dispatch::stream::{StreamConfig, Transla
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::Object;
 use futures_util::{
     StreamExt as _,
@@ -31,8 +30,7 @@ use crate::app::inference::chat_stream::{
 };
 use crate::data_generator_select::{AsyncDataGenerator, GeneratorInput};
 use crate::sse_data_generator::types::{
-    FailureKind, FailureParam, FailureType, ItemStream, SseDataGenerator, StreamCleanup,
-    StreamFailure, StreamSource,
+    ItemStream, SseDataGenerator, StreamCleanup, StreamFailure, StreamSource,
 };
 use crate::state::{ServerState, logging_wiring::Slot};
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
@@ -53,6 +51,22 @@ pub(crate) struct CursorGenerator {
 }
 
 impl CursorGenerator {
+    fn translated(
+        &self,
+        mut source: StreamSource,
+        call: &Call,
+        provider: &str,
+    ) -> Result<StreamSource, io::Error> {
+        let hidden = transcode(&source.hidden).map_err(io::Error::other)?;
+        let context = Translation {
+            model: call.seed.model.clone(),
+            provider: provider.to_owned(),
+            executor: Arc::clone(&self.server.executor),
+        };
+        source.items = translate(source.items, context, self.limits, self.stamps, hidden);
+        Ok(source)
+    }
+
     fn cleanup(&self, call: &Call) -> Result<DisconnectCleanup<UserAPIKeyAuth>, io::Error> {
         let tracker = self.server.shared.http.tracker.clone();
         let logging = call.logging(&self.server).map_err(io::Error::other)?;
@@ -93,18 +107,15 @@ impl AsyncDataGenerator<()> for CursorGenerator {
             Ok(cleanup) => cleanup,
             Err(error) => return once(ready(Err(error))).boxed(),
         };
-        let mut response = input.response;
-        let hidden = match transcode(&response.hidden) {
-            Ok(hidden) => hidden,
-            Err(error) => return once(ready(Err(io::Error::other(error)))).boxed(),
+        let provider = input
+            .request_data
+            .get("custom_llm_provider")
+            .and_then(|value| value.as_str())
+            .unwrap_or("openai");
+        let response = match self.translated(input.response, call, provider) {
+            Ok(source) => source,
+            Err(error) => return once(ready(Err(error))).boxed(),
         };
-        response.items = translate(
-            response.items,
-            call.seed.model.clone(),
-            self.limits,
-            self.stamps,
-            hidden,
-        );
         let outgoing = GeneratorInput {
             response,
             key: call.key.clone(),
@@ -123,7 +134,15 @@ impl AsyncDataGenerator<()> for CursorGenerator {
     }
 }
 
+pub(super) struct Translation {
+    pub(super) model: String,
+    pub(super) provider: String,
+    pub(super) executor: Arc<ChatExecutor>,
+}
+
 struct Events {
+    context: Translation,
+    failure: Arc<Mutex<Option<StreamFailure>>>,
     items: ItemStream,
     hidden: Object,
 }
@@ -134,16 +153,16 @@ impl ResponsesEventStream for Events {
         let item = self.items.next().await?;
         Some(match item {
             Ok(StreamItem::Chunk(chunk)) => {
+                if let Some(error) = failure::event(&chunk.body, &self.context) {
+                    return Some(Err(failure::record(&self.failure, error)));
+                }
                 serde_json::to_vec(&chunk.body).map_err(|error| EventFailure::Unclassified {
                     text: error.to_string(),
                 })
             }
             Ok(StreamItem::Text(text)) => Ok(text.into_bytes()),
             Ok(StreamItem::Bytes(bytes)) => Ok(bytes.to_vec()),
-            Err(error) => Err(EventFailure::Reported {
-                status_code: error.status_code.unwrap_or(500),
-                message: error.message,
-            }),
+            Err(error) => Err(failure::record(&self.failure, error)),
         })
     }
 
@@ -155,7 +174,7 @@ impl ResponsesEventStream for Events {
 // Poll the first item inside the generator so keepalives cover even a delayed first delta.
 pub(super) fn translate(
     mut items: ItemStream,
-    model: String,
+    context: Translation,
     limits: ApiLimits,
     stamps: StreamStamps,
     stream_hidden: Object,
@@ -169,7 +188,10 @@ pub(super) fn translate(
             }
             return;
         }
-        let source = Events { items: once(ready(first)).chain(items).boxed(), hidden: stream_hidden };
+        let model = context.model.clone();
+        let failure = Arc::new(Mutex::new(None));
+        let source = Events { items: once(ready(first)).chain(items).boxed(), hidden: stream_hidden,
+            context, failure: Arc::clone(&failure) };
         let config = StreamConfig { model: &model, provider: "", json_mode: Some(false), limits, stamps };
         let mut chat = TranslatedStream::new(Box::new(source), &config);
         loop {
@@ -185,11 +207,7 @@ pub(super) fn translate(
                 }
                 Ok(None) => break,
                 Err(error) => {
-                    let (status, message) = error_status_and_message(&EventFailure::from(error));
-                    yield Err(StreamFailure {
-                        message, error_type: FailureType::Missing, param: FailureParam::Null,
-                        status_code: Some(status), code: None, body: None, kind: FailureKind::Other,
-                    });
+                    yield Err(failure::translated(&failure, error));
                     break;
                 }
             }
@@ -197,4 +215,5 @@ pub(super) fn translate(
     }.boxed()
 }
 
+mod failure;
 mod tests;
