@@ -123,6 +123,50 @@ async fn postgres_all_six_daily_tables() {
     .await;
 }
 
+async fn check_entity_column(
+    client: &Client,
+    repository: &PostgresRepository<'_>,
+    table: DailyActivityTable,
+) {
+    insert(
+        client,
+        table,
+        &usage("set", Some("entity-1"), "2026-08-02", "k1", 1.0),
+    )
+    .await;
+    insert(client, table, &usage("null", None, "2026-08-01", "k2", 2.0)).await;
+    let relation = table.metadata().relation;
+    let page = repository.daily_rows(&scope(table), 1, 10).await.unwrap();
+    let ids: Vec<&str> = page.rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(page.total_count, 2, "{relation}");
+    assert_eq!(ids, ["set", "null"], "{relation}");
+    assert_eq!(
+        page.rows[0].entity_id.as_deref(),
+        Some("entity-1"),
+        "{relation}"
+    );
+    assert_eq!(page.rows[1].entity_id, None, "{relation}");
+}
+
+#[tokio::test]
+async fn postgres_daily_rows_carry_the_entity_column() {
+    run(|pool| async move {
+        let client = pool.get().await.unwrap();
+        let repository = repository(&client, None);
+        for table in [
+            DailyActivityTable::User,
+            DailyActivityTable::Team,
+            DailyActivityTable::Tag,
+            DailyActivityTable::Organization,
+            DailyActivityTable::Customer,
+            DailyActivityTable::Agent,
+        ] {
+            check_entity_column(&client, &repository, table).await;
+        }
+    })
+    .await;
+}
+
 fn assert_grouping_lines(aggregated: &AggregatedRows) {
     let lines = rendered(&aggregated.grouping_rows, &[127, 63, 47, 31, 15]);
     assert_eq!(lines, GROUPING_LINES);
