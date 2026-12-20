@@ -1,1 +1,210 @@
+mod processing;
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Path, Request, State};
+use axum::http::{HeaderMap, Method, header::ALLOW, request::Parts};
+use axum::middleware::Next;
+use axum::response::{IntoResponse as _, Response};
+use axum::routing::{get, post};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::request_body::{JsonObject, RequestBodyInput};
+use betterlite_core::operation::video_content::VideoContentRequest;
+use betterlite_openai::openai_base_config::Object;
+use betterlite_openai::openai_video_identifiers::ids::decode_video_id_with_provider;
+use betterlite_router::model_catalog_lookup::error::LookupError;
+
+use super::provider_hints::{provider_from_body, provider_from_headers, provider_from_query};
+use super::vector_file_routes::failure::{detail_response, internal_error};
+use crate::auth::auth_headers::lowercased_headers;
+use crate::auth::body_buffering::{BufferError, max_body_bytes, read_body};
+use crate::auth::failures::{
+    StageFailure, body_too_large_response, stage_failure_response, unreadable_body_response,
+};
+use crate::error_body::{AuthenticationFailure, unauthenticated};
+use crate::mcp::oauth_routes::body_failure;
+use crate::pre_call_step::{PreCall, PreCallOutput};
+use crate::request_body::read_request_body;
+use crate::state::ServerState;
+use crate::virtual_key_auth::authenticate;
+
+const CONTENT: &str = "/videos/{video_id}/content";
+const V1_CONTENT: &str = "/v1/videos/{video_id}/content";
+const REMIX: &str = "/videos/{video_id}/remix";
+const V1_REMIX: &str = "/v1/videos/{video_id}/remix";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Endpoint {
+    Content,
+    Remix,
+}
+
+pub(crate) type Resolver = dyn Fn(&str) -> Result<Option<String>, LookupError> + Send + Sync;
+pub(crate) type Bind = dyn Fn(PreCallOutput, &UserAPIKeyAuth) -> Result<VideoContentRequest, Box<Response>>
+    + Send
+    + Sync;
+
+pub(crate) struct Routes {
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
+    pub(crate) resolve: Arc<Resolver>,
+    pub(crate) bind: Arc<Bind>,
+}
+
+pub(crate) fn mount(routes: Routes) -> Router {
+    Router::new()
+        .route(CONTENT, get(handle))
+        .route(V1_CONTENT, get(handle))
+        .route(REMIX, post(handle))
+        .route(V1_REMIX, post(handle))
+        .with_state(Arc::new(routes))
+}
+
+pub(crate) fn endpoint(pattern: &str) -> Option<Endpoint> {
+    match pattern {
+        CONTENT | V1_CONTENT => Some(Endpoint::Content),
+        REMIX | V1_REMIX => Some(Endpoint::Remix),
+        _ => None,
+    }
+}
+
+fn hint(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
+    provider_from_headers(headers)
+        .filter(|name| !name.is_empty())
+        .or_else(|| provider_from_query(query).filter(|name| !name.is_empty()))
+}
+
+// B052 parses the body too, so skip an unused content body before either reader can reject it.
+pub(crate) async fn admit(route: Endpoint, mut request: Request, next: Next) -> Response {
+    let method = match route {
+        Endpoint::Content => Method::GET,
+        Endpoint::Remix => Method::POST,
+    };
+    if request.method() != method {
+        return (
+            [(ALLOW, method.as_str())],
+            detail_response(405, "Method Not Allowed"),
+        )
+            .into_response();
+    }
+    if route == Endpoint::Content && hint(request.headers(), request.uri().query()).is_some() {
+        *request.body_mut() = Body::empty();
+    }
+    let Some(server) = request.extensions().get::<Arc<ServerState>>().cloned() else {
+        return next.run(request).await;
+    };
+    let master = server.config.general_settings.master_key.clone();
+    Box::pin(authenticate(server, master, request, next, auth_failure)).await
+}
+
+fn auth_failure(failure: &StageFailure) -> Response {
+    if matches!(failure, StageFailure::Authentication(reason)
+        if matches!(**reason, AuthenticationFailure::Missing))
+    {
+        return unauthenticated();
+    }
+    stage_failure_response(failure)
+}
+
+async fn handle(
+    State(routes): State<Arc<Routes>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let route = if request.method() == Method::POST {
+        Endpoint::Remix
+    } else {
+        Endpoint::Content
+    };
+    let (parts, data) =
+        match prepare(route, &id, request, &routes.server, routes.resolve.as_ref()).await {
+            Ok(input) => input,
+            Err(response) => return *response,
+        };
+    let Some(key) = parts.extensions.get::<UserAPIKeyAuth>() else {
+        return unauthenticated();
+    };
+    Box::pin(processing::run(&routes, &parts, key, data, (route, &id))).await
+}
+
+async fn prepare(
+    route: Endpoint,
+    id: &str,
+    request: Request,
+    server: &ServerState,
+    resolve: &Resolver,
+) -> Result<(Parts, Object), Box<Response>> {
+    let limit = max_body_bytes(&request);
+    let (parts, body) = request.into_parts();
+    let preferred = hint(&parts.headers, parts.uri.query());
+    let mut fields = if route == Endpoint::Remix || preferred.is_none() {
+        read(server, &parts, body, limit).await?
+    } else {
+        JsonObject::new()
+    };
+    let decoded = decode_video_id_with_provider(id);
+    let provider = preferred
+        .or_else(|| {
+            provider_from_body(&fields)
+                .and_then(JsonValue::as_str)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        })
+        .or(decoded.custom_llm_provider.filter(|name| !name.is_empty()));
+    if route == Endpoint::Content {
+        fields.clear();
+    }
+    fields.insert("video_id".to_owned(), JsonValue::from(id));
+    if let Some(name) = provider {
+        fields.insert("custom_llm_provider".to_owned(), JsonValue::String(name));
+    }
+    if let Some(model) = decoded.model_id.filter(|value| !value.is_empty())
+        && let Some(name) = resolve(&model)
+            .map_err(|error| {
+                tracing::error!(%error,"video model lookup failed");
+                Box::new(internal_error())
+            })?
+            .filter(|value| !value.is_empty())
+    {
+        fields.insert("model".to_owned(), JsonValue::String(name));
+    }
+    Ok((parts, fields.into_iter().collect()))
+}
+
+async fn read(
+    server: &ServerState,
+    parts: &Parts,
+    body: Body,
+    limit: usize,
+) -> Result<JsonObject, Box<Response>> {
+    let bytes = read_body(body, limit).await.map_err(|error| {
+        Box::new(match error {
+            BufferError::TooLarge { observed } => body_too_large_response(observed, limit),
+            BufferError::Unreadable(_) => unreadable_body_response(),
+        })
+    })?;
+    let input = RequestBodyInput {
+        method: parts.method.to_string(),
+        route_path: parts.uri.path().to_owned(),
+        headers: lowercased_headers(&parts.headers),
+        query_params: BTreeMap::new(),
+        body: bytes.to_vec(),
+        client_requested_model: None,
+        cached_body: None,
+        form_fields: None,
+    };
+    read_request_body(
+        &input,
+        &server.config.sections.request_body,
+        &ApiLimits::default(),
+    )
+    .map(|result| result.body)
+    .map_err(|error| Box::new(body_failure(&error)))
+}
+
+mod tests;

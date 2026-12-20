@@ -1,0 +1,152 @@
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+use axum::Json;
+use axum::http::{
+    HeaderMap, HeaderValue,
+    header::{CONTENT_DISPOSITION, CONTENT_TYPE},
+    request::Parts,
+};
+use axum::response::{IntoResponse as _, Response};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_context::call_context::{CallContext, CallInputs};
+use betterlite_core::dispatch::{error::DispatchError, video_content, video_remix};
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_openai::openai_base_config::Object;
+use uuid::Uuid;
+
+use super::{Endpoint, Routes};
+use crate::api::response_tail::{header_input, logging_view};
+use crate::api::responses_read_routes::error::pre_call_failure;
+use crate::api::vector_file_routes::failure::internal_error;
+use crate::auth::auth_headers::lowercased_headers;
+use crate::custom_headers::custom_headers;
+use crate::custom_headers::input::KeyHeaderView;
+use crate::error_handlers::handlers::proxy_exception_response;
+use crate::error_handlers::request::{ErrorRequest, ProxyFailure};
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::{PreCallInput, PreCallOutput};
+
+pub(super) async fn run(
+    routes: &Routes,
+    request: &Parts,
+    key: &UserAPIKeyAuth,
+    data: Object,
+    (route, id): (Endpoint, &str),
+) -> Response {
+    let input = PreCallInput {
+        data,
+        request,
+        key,
+        route_type: match route {
+            Endpoint::Content => RouteType::VideoContent,
+            Endpoint::Remix => RouteType::VideoRemix,
+        },
+        model: None,
+        version: Some(env!("CARGO_PKG_VERSION")),
+        skip_guardrails: false,
+    };
+    let prepared = match routes.step.pre_call(input).await {
+        Ok(output) => output,
+        Err(error) => return pre_call_failure(error),
+    };
+    let Some(headers) = headers(routes, key, &prepared) else {
+        return internal_error();
+    };
+    let context = CallContext::start(CallInputs {
+        now: || SystemTime::from(routes.server.virtual_key_auth.clock.now()),
+        id: || Uuid::parse_str(&prepared.logging.litellm_call_id).unwrap_or_default(),
+        deadline: None,
+        privacy: false,
+    });
+    let job = match (routes.bind)(prepared, key) {
+        Ok(bound) => bound,
+        Err(response) => return *response,
+    };
+    let answer = match route {
+        Endpoint::Content => video_content::execute(job, &context)
+            .await
+            .and_then(|bytes| download(id, bytes)),
+        Endpoint::Remix => match video_remix::execute(job, &context).await {
+            Ok(result) => return (headers, Json(result)).into_response(),
+            Err(error) => Err(error),
+        },
+    };
+    answer.unwrap_or_else(|error| failure(routes, request, &headers, error))
+}
+
+fn headers(routes: &Routes, key: &UserAPIKeyAuth, prepared: &PreCallOutput) -> Option<HeaderMap> {
+    let (logging, request) = logging_view(prepared).ok()?;
+    let mut input = header_input(
+        KeyHeaderView::from_key(key).ok()?,
+        Some(&prepared.logging.litellm_call_id),
+        &Object::new(),
+        &request,
+        None,
+    );
+    input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
+    input.logging = Some(logging);
+    Some(custom_headers(
+        &input,
+        routes.server.config.sections.detailed_timing,
+    ))
+}
+
+fn download(id: &str, bytes: Vec<u8>) -> Result<Response, DispatchError> {
+    let disposition = HeaderValue::from_str(&format!("attachment; filename=video_{id}.mp4"))
+        .map_err(|error| DispatchError::Rejected {
+            status: 400,
+            error_type: "invalid_request_error".to_owned(),
+            param: Some("video_id".to_owned()),
+            code: "400".to_owned(),
+            message: error.to_string(),
+        })?;
+    Ok((
+        [
+            (CONTENT_TYPE, HeaderValue::from_static("video/mp4")),
+            (CONTENT_DISPOSITION, disposition),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+fn failure(routes: &Routes, parts: &Parts, headers: &HeaderMap, error: DispatchError) -> Response {
+    let DispatchError::Rejected {
+        status,
+        error_type,
+        param,
+        message,
+        ..
+    } = error
+    else {
+        return internal_error();
+    };
+    let exception = ProxyException::new(ProxyExceptionInit {
+        message: routes.server.executor.redactor.redact_string(&message),
+        error_type,
+        param,
+        code: ExceptionCode::Status(i64::from(status)),
+        headers: lowercased_headers(headers),
+        openai_code: None,
+        provider_specific_fields: BTreeMap::new(),
+    });
+    proxy_exception_response(
+        ErrorRequest {
+            method: &parts.method,
+            path: parts.uri.path(),
+            headers: &parts.headers,
+            span: None,
+            span_logger: None,
+            otel_v2: false,
+            notices: routes.server.proxy_diagnostics.notices.as_ref(),
+            include_call_id_in_error_body: routes
+                .server
+                .config
+                .sections
+                .error_body_call_id
+                .include_call_id_in_error_body,
+        },
+        ProxyFailure::Exception(&exception),
+    )
+}

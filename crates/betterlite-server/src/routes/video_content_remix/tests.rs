@@ -1,0 +1,170 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{HeaderMap, Request};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::video_remix_list_transport::{
+    config::VideoRemixListConfig as _, records as remix,
+};
+use betterlite_core::api::video_router_calls::calls::VideoRouterError;
+use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply};
+use betterlite_core::api::videos_http_transport::video_config::{
+    Headers, Params, VideoHttpConfig as _, VideoRequestContext,
+};
+use betterlite_core::operation::video_content::VideoContentRequest;
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_openai::videos::VideoOptions;
+
+use super::{bind, caller};
+use crate::app::inference::pre_call::pre_call_step;
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::PreCallInput;
+use crate::routes::tests::state_for;
+use crate::state::ServerState;
+
+fn configured(name: &str) -> Arc<ServerState> {
+    let source = format!(
+        "model_list:\n  - model_name: '{name}'\n    litellm_params: {{model: openai/sora-2, api_key: deployed}}\n    model_info: {{id: fixed, team_id: studio, team_public_model_name: public}}\n"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let state = state_for(&config);
+    if state.shared.router.get().is_none() {
+        assert!(
+            state
+                .shared
+                .router
+                .install_from_config(&config, false)
+                .unwrap()
+        );
+    }
+    state
+}
+
+async fn job(name: &str) -> VideoContentRequest {
+    let server = configured(name);
+    let identity = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let (parts, _) = Request::builder()
+        .uri("/videos/video_123/content")
+        .body(Body::empty())
+        .unwrap()
+        .into_parts();
+    let mut data = VideoOptions::new();
+    data.insert("video_id".to_owned(), JsonValue::from("video_123"));
+    let input = PreCallInput {
+        data,
+        request: &parts,
+        key: &identity,
+        route_type: RouteType::VideoContent,
+        model: None,
+        version: None,
+        skip_guardrails: false,
+    };
+    let output = pre_call_step(&server).pre_call(input).await.unwrap();
+    bind(
+        &server,
+        &caller(&server).unwrap(),
+        server.shared.router.get(),
+        output,
+        &identity,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn catalog_visibility() {
+    let request = job("cinema").await;
+    assert!(!request.admin_without_team);
+    let view = request.view.unwrap();
+    assert!(view.is_recognized_model("fixed"));
+    assert!(!view.is_recognized_model("absent"));
+    assert!(view.model_names_has("cinema"));
+    assert!(!view.model_names_has("absent"));
+    assert!(view.team_public_model_names_has("public"));
+    assert!(!view.team_public_model_names_has("cinema"));
+    assert_eq!(
+        view.map_team_model("public", "studio").as_deref(),
+        Some("public")
+    );
+    assert_eq!(view.map_team_model("public", "outsider"), None);
+    assert!(!view.pass_through_all_models());
+    assert!(!view.has_default_or_pattern());
+    assert!(view.deployment_names_has("openai/sora-2"));
+    assert!(!view.deployment_names_has("absent"));
+    assert!(job("film-*").await.view.unwrap().has_default_or_pattern());
+}
+
+fn args(specific_deployment: bool) -> VideoCallArgs {
+    VideoCallArgs {
+        fields: VideoOptions::new(),
+        uploads: Vec::new(),
+        specific_deployment,
+    }
+}
+
+#[tokio::test]
+async fn deployment_team_boundary() {
+    let calls = job("cinema").await.router.unwrap();
+    let selected = calls.avideo_content("openai/sora-2", args(true)).await;
+    assert!(matches!(selected, Err(VideoRouterError::NotFound(_))));
+    let by_id = calls.avideo_remix("fixed", args(false)).await;
+    assert!(matches!(by_id, Err(VideoRouterError::NotFound(_))));
+}
+
+#[tokio::test]
+async fn unsupported_router_operations() {
+    let calls = job("cinema").await.router.unwrap();
+    let check = |result: Result<VideoReply, VideoRouterError>| {
+        assert!(matches!(result, Err(VideoRouterError::NotFound(_))));
+    };
+    check(calls.avideo_generation("m", args(false)).await);
+    check(calls.avideo_list("m", args(false)).await);
+    check(calls.avideo_status("m", args(false)).await);
+    check(calls.avideo_create_character("m", args(false)).await);
+    check(calls.avideo_get_character("m", args(false)).await);
+    check(calls.avideo_edit("m", args(false)).await);
+    check(calls.avideo_extension("m", args(false)).await);
+}
+
+#[tokio::test]
+async fn unsupported_transforms() {
+    let runtime = caller(&configured("cinema")).unwrap();
+    let provider = &runtime.providers;
+    let params = Params::new();
+    let headers = Headers::new();
+    let video_context = VideoRequestContext {
+        api_base: "http://localhost",
+        litellm_params: &params,
+        headers: &headers,
+    };
+    let list_context = remix::VideoRequestContext {
+        api_base: "http://localhost",
+        litellm_params: &params,
+        headers: &headers,
+    };
+    provider
+        .transform_video_create_request("m", "text", &params, video_context)
+        .unwrap_err();
+    provider
+        .transform_video_list_request(remix::VideoListQuery::default(), list_context)
+        .unwrap_err();
+    let reply = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: Vec::new(),
+    };
+    let input = remix::VideoReply {
+        raw_response: &reply,
+        logging_obj: &mut remix::VideoLogging::default(),
+        custom_llm_provider: Some("openai"),
+    };
+    provider.transform_video_list_response(input).unwrap_err();
+}

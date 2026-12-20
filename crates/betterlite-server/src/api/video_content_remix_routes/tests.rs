@@ -1,0 +1,530 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::str::from_utf8;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::{Body, Bytes, to_bytes};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::video_router_calls::calls::VideoRouterError;
+use betterlite_core::operation::video_content::{Direct, VideoContentRequest};
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as Captured;
+use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
+use betterlite_openai::videos::VideoOptions;
+use rstest::rstest;
+use tokio::task::JoinSet;
+use tower::ServiceExt as _;
+
+use super::{Endpoint, Routes, mount, prepare};
+use crate::app::inference::pre_call::pre_call_step;
+use crate::routes::key_auth::with_key_auth;
+use crate::routes::{router, tests::state_for};
+use crate::state::ServerState;
+
+const MASTER: &str = "Bearer sk-master";
+const VIDEO: &str = r#"{"id":"video_new","status":"queued","object":"video","seconds":"4"}"#;
+const CONTENT: &str = "/videos/video_123/content";
+const REMIX: &str = "/videos/video_123/remix";
+const PROMPT: &str = r#"{"prompt":"new"}"#;
+
+fn state(base: &str, defaults: &str) -> Arc<ServerState> {
+    let yaml = format!(
+        "general_settings:\n  master_key: sk-master\n{defaults}model_list:\n  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: '{base}'}}\n    model_info: {{id: fixed}}\n"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&yaml)
+    .unwrap();
+    let state = state_for(&config);
+    if state.shared.router.get().is_none() {
+        state
+            .shared
+            .router
+            .install_from_config(&config, false)
+            .unwrap();
+    }
+    state
+}
+
+fn fixture(status: &str, body: &str, defaults: &str) -> (Router, Serving) {
+    let answer = reply(
+        status,
+        &[
+            ("content-type", "application/octet-stream"),
+            ("x-litellm-origin", "unexpected"),
+        ],
+        body,
+    );
+    let server = serve(answer, Duration::ZERO).unwrap();
+    let app = router(
+        state(&format!("http://{}", server.address), defaults),
+        Router::new(),
+        Router::new(),
+    );
+    (app, server)
+}
+
+async fn captured(server: Serving) -> Result<Captured, FixtureError> {
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || server.finish());
+    tasks.join_next().await.unwrap().unwrap()
+}
+
+fn request(method: Method, path: &str, body: &str) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header("authorization", MASTER)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap()
+}
+
+async fn send(app: Router, input: Request<Body>, status: StatusCode) -> (HeaderMap, Bytes) {
+    let response = app.oneshot(input).await.unwrap();
+    let (parts, stream) = response.into_parts();
+    let bytes = to_bytes(stream, 65_536).await.unwrap();
+    assert_eq!(parts.status, status, "{bytes:?}");
+    (parts.headers, bytes)
+}
+
+#[rstest]
+#[case::content_route_aliases(CONTENT, "video_123")]
+#[case::content_response_headers("/v1/videos/video_123/content", "video_123")]
+#[case::content_drops_query(
+    "/v1/videos/video_123/content?variant=thumbnail&extra_query=x&other=y",
+    "video_123"
+)]
+#[case::decoded_model("", "video_123")]
+#[tokio::test]
+async fn content_route_behavior(#[case] path: &str, #[case] original: &str) {
+    let id = encode_video_id_with_provider(original, "openai", Some("fixed"));
+    let encoded = format!("/videos/{id}/content");
+    let (route, filename, defaults) = if path.is_empty() {
+        (encoded.as_str(), id.as_str(), "")
+    } else {
+        (path, original, "  completion_model: cinema\n")
+    };
+    let (app, server) = fixture("200 OK", "movie\0data", defaults);
+    let (headers, bytes) = send(app, request(Method::GET, route, ""), StatusCode::OK).await;
+    assert_eq!(bytes.as_ref(), b"movie\0data");
+    assert_eq!(headers.get("content-type").unwrap(), "video/mp4");
+    let disposition = format!("attachment; filename=video_{filename}.mp4");
+    assert_eq!(
+        headers.get("content-disposition").unwrap(),
+        disposition.as_str()
+    );
+    assert!(
+        !headers
+            .keys()
+            .any(|key| key.as_str().starts_with("x-litellm-"))
+    );
+    let upstream = captured(server).await.unwrap();
+    assert_eq!(upstream.line, "GET /videos/video_123/content HTTP/1.1");
+    assert!(
+        upstream
+            .head
+            .to_lowercase()
+            .contains("authorization: bearer deployed")
+    );
+}
+
+#[rstest]
+#[case::remix_route_aliases(REMIX, None, PROMPT)]
+#[case::versioned("/v1/videos/video_123/remix", None, PROMPT)]
+#[case::remix_provider_and_model(
+    "",
+    Some("sora-2"),
+    r#"{"prompt":"new","model":"wrong","video_id":"wrong"}"#
+)]
+#[case::public_name("", Some("cinema"), PROMPT)]
+#[case::unresolved("", Some("other"), r#"{"prompt":"new","model":"cinema"}"#)]
+#[tokio::test]
+async fn remix_route_behavior(#[case] path: &str, #[case] model: Option<&str>, #[case] body: &str) {
+    let id = encode_video_id_with_provider("video_123", "openai", model);
+    let encoded = format!("/videos/{id}/remix");
+    let (route, defaults) = if path.is_empty() {
+        (encoded.as_str(), "")
+    } else {
+        (path, "  completion_model: cinema\n")
+    };
+    let (app, server) = fixture("200 OK", VIDEO, defaults);
+    let (headers, bytes) = send(app, request(Method::POST, route, body), StatusCode::OK).await;
+    assert_eq!(headers.get("content-type").unwrap(), "application/json");
+    assert!(headers.contains_key("x-litellm-call-id"));
+    let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(result.get("status").unwrap(), "queued");
+    let new_id = encode_video_id_with_provider("video_new", "openai", None);
+    assert_eq!(result.get("id").unwrap(), new_id.as_str());
+    assert_eq!(
+        result.pointer("/usage/duration_seconds").unwrap(),
+        &JsonValue::from(4.0_f64)
+    );
+    let upstream = captured(server).await.unwrap();
+    assert_eq!(upstream.line, "POST /videos/video_123/remix HTTP/1.1");
+    assert!(
+        upstream
+            .head
+            .to_lowercase()
+            .contains("authorization: bearer deployed")
+    );
+    assert_eq!(upstream.body, PROMPT);
+}
+
+#[rstest]
+#[case::content_provider_pick(Endpoint::Content, "hdr", "query", "{", "hdr")]
+#[case::empty_header(Endpoint::Content, "", "query", "{", "query")]
+#[case::content_body(
+    Endpoint::Content,
+    "",
+    "",
+    r#"{"custom_llm_provider":"body","variant":"thumb","model":"wrong"}"#,
+    "body"
+)]
+#[case::content_decoded(Endpoint::Content, "", "", r#"{"custom_llm_provider":""}"#, "openai")]
+#[case::remix_header(
+    Endpoint::Remix,
+    "hdr",
+    "query",
+    r#"{"custom_llm_provider":"body"}"#,
+    "hdr"
+)]
+#[case::remix_query(
+    Endpoint::Remix,
+    "",
+    "query",
+    r#"{"custom_llm_provider":"body"}"#,
+    "query"
+)]
+#[case::remix_body(Endpoint::Remix, "", "", r#"{"custom_llm_provider":"body"}"#, "body")]
+#[case::remix_decoded(
+    Endpoint::Remix,
+    "",
+    "",
+    r#"{"custom_llm_provider":"","model":"old","video_id":"old"}"#,
+    "openai"
+)]
+#[tokio::test]
+async fn provider_pick_behavior(
+    #[case] endpoint: Endpoint,
+    #[case] header: &str,
+    #[case] query: &str,
+    #[case] body: &str,
+    #[case] expected: &str,
+) {
+    let id = encode_video_id_with_provider("video_123", "openai", Some("sora-2"));
+    let input = Request::builder()
+        .uri(format!(
+            "/?custom_llm_provider=first&custom_llm_provider={query}"
+        ))
+        .header("custom-llm-provider", header)
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let data = prepare(
+        endpoint,
+        &id,
+        input,
+        &state("http://127.0.0.1:9", ""),
+        &|name| {
+            assert_eq!(name, "sora-2");
+            Ok(Some("resolved".to_owned()))
+        },
+    )
+    .await
+    .unwrap()
+    .1;
+    assert_eq!(data.get("video_id").unwrap(), id.as_str());
+    assert_eq!(data.get("custom_llm_provider").unwrap(), expected);
+    assert_eq!(data.get("model").unwrap(), "resolved");
+    assert_eq!(data.len(), 3);
+}
+
+#[tokio::test]
+async fn remix_preserves_loose_fields() {
+    let body = r#"{"prompt":"","extra_body":{"flag":false},"model":"old","custom_llm_provider":"","foo":1}"#;
+    let input = request(Method::POST, REMIX, body);
+    let (_, data) = prepare(
+        Endpoint::Remix,
+        "video_123",
+        input,
+        &state("http://127.0.0.1:9", ""),
+        &|_| panic!("plain id"),
+    )
+    .await
+    .unwrap();
+    let mut expected: JsonValue = serde_json::from_str(body).unwrap();
+    expected
+        .as_object_mut()
+        .unwrap()
+        .insert("video_id".to_owned(), JsonValue::from("video_123"));
+    assert_eq!(JsonValue::Object(data), expected);
+}
+
+#[rstest]
+#[case::content_remix_failures(Method::GET, CONTENT, "{")]
+#[case::invalid_remix(Method::POST, REMIX, "{")]
+#[case::non_object(Method::POST, REMIX, "[1]")]
+#[tokio::test]
+async fn bad_body(#[case] method: Method, #[case] path: &str, #[case] body: &str) {
+    let app = router(
+        state("http://127.0.0.1:9", ""),
+        Router::new(),
+        Router::new(),
+    );
+    let (_, bytes) = send(app, request(method, path, body), StatusCode::BAD_REQUEST).await;
+    error_fields(&bytes, "invalid_request_error", "request_body", "400");
+}
+
+fn error_fields(bytes: &[u8], kind: &str, param: &str, code: &str) {
+    let document: JsonValue = serde_json::from_slice(bytes).unwrap();
+    assert_eq!(document.pointer("/error/type").unwrap(), kind);
+    assert_eq!(document.pointer("/error/param").unwrap(), param);
+    assert_eq!(document.pointer("/error/code").unwrap(), code);
+}
+
+#[tokio::test]
+async fn content_not_found_bytes() {
+    let (app, server) = fixture("404 Not Found", "gone", "  completion_model: cinema\n");
+    let (headers, bytes) = send(app, request(Method::GET, CONTENT, ""), StatusCode::OK).await;
+    assert_eq!(headers.get("content-type").unwrap(), "video/mp4");
+    assert_eq!(bytes.as_ref(), b"gone");
+    assert_eq!(
+        captured(server).await.unwrap().line,
+        "GET /videos/video_123/content HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn remix_provider_not_found() {
+    let (app, server) = fixture(
+        "404 Not Found",
+        r#"{"error":{"message":"not found"}}"#,
+        "  completion_model: cinema\n",
+    );
+    let (_, bytes) = send(
+        app,
+        request(Method::POST, REMIX, PROMPT),
+        StatusCode::NOT_FOUND,
+    )
+    .await;
+    let document: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        document.pointer("/error/type").unwrap(),
+        "invalid_request_error"
+    );
+    assert_eq!(document.pointer("/error/code").unwrap(), "404");
+    assert!(document.pointer("/error/param").unwrap().is_null());
+    assert!(captured(server).await.unwrap().line.contains("video_123"));
+}
+
+#[rstest]
+#[case::content(Method::GET, "content")]
+#[case::remix(Method::POST, "remix")]
+#[tokio::test]
+async fn unknown_provider(#[case] method: Method, #[case] suffix: &str) {
+    let app = router(
+        state("http://127.0.0.1:9", ""),
+        Router::new(),
+        Router::new(),
+    );
+    let id = encode_video_id_with_provider("video_123", "unknown", None);
+    let path = format!("/videos/{id}/{suffix}");
+    let (_, bytes) = send(app, request(method, &path, PROMPT), StatusCode::BAD_REQUEST).await;
+    let document: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        document.pointer("/error/type").unwrap(),
+        "invalid_request_error"
+    );
+    assert_eq!(document.pointer("/error/code").unwrap(), "400");
+}
+
+#[rstest]
+#[case::content_remix_auth(CONTENT, Method::GET)]
+#[case::v1_content("/v1/videos/video_123/content", Method::GET)]
+#[case::remix(REMIX, Method::POST)]
+#[case::v1_remix("/v1/videos/video_123/remix", Method::POST)]
+#[tokio::test]
+async fn rejects_credentials(
+    #[case] path: &str,
+    #[case] method: Method,
+    #[values(None, Some("Bearer wrong"))] key: Option<&str>,
+) {
+    let app = router(
+        state("http://127.0.0.1:9", ""),
+        Router::new(),
+        Router::new(),
+    );
+    let mut input = Request::builder().method(method).uri(path);
+    if let Some(value) = key {
+        input = input.header("authorization", value);
+    }
+    let request = input.body(Body::empty()).unwrap();
+    if key.is_some() {
+        // With no DB a non-master key reaches the same no_db_connection error as image routes.
+        let (_, bytes) = send(app, request, StatusCode::BAD_REQUEST).await;
+        let document: JsonValue = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(document.pointer("/error/type").unwrap(), "no_db_connection");
+        assert_eq!(document.pointer("/error/code").unwrap(), "400");
+        assert!(document.pointer("/error/param").unwrap().is_null());
+    } else {
+        let (_, bytes) = send(app, request, StatusCode::UNAUTHORIZED).await;
+        error_fields(&bytes, "auth_error", "None", "401");
+    }
+}
+
+#[rstest]
+#[case::content(CONTENT, Method::POST)]
+#[case::v1_content("/v1/videos/video_123/content", Method::POST)]
+#[case::remix(REMIX, Method::GET)]
+#[case::v1_remix("/v1/videos/video_123/remix", Method::GET)]
+#[tokio::test]
+async fn method_not_allowed(#[case] path: &str, #[case] method: Method) {
+    let app = router(
+        state("http://127.0.0.1:9", ""),
+        Router::new(),
+        Router::new(),
+    );
+    let (_, bytes) = send(
+        app,
+        request(method, path, ""),
+        StatusCode::METHOD_NOT_ALLOWED,
+    )
+    .await;
+    assert_eq!(bytes.as_ref(), br#"{"detail":"Method Not Allowed"}"#);
+}
+
+struct RecordingCalls;
+
+#[async_trait]
+impl Direct for RecordingCalls {
+    async fn content(&self, fields: VideoOptions) -> Result<Vec<u8>, VideoRouterError> {
+        assert_eq!(fields.get("custom_llm_provider").unwrap(), "openai");
+        assert!(!fields.contains_key("variant"));
+        assert!(!fields.contains_key("extra_query"));
+        Ok(vec![0, 255, 0])
+    }
+
+    async fn remix(&self, fields: VideoOptions) -> Result<JsonValue, VideoRouterError> {
+        assert_eq!(fields.get("video_id").unwrap(), "video_123");
+        assert_eq!(fields.get("custom_llm_provider").unwrap(), "selected");
+        assert_eq!(fields.get("prompt").unwrap(), "new");
+        Ok(fields.get("extra_body").unwrap().clone())
+    }
+}
+
+fn direct_app(call_type: &'static str) -> Router {
+    let server = state("http://127.0.0.1:9", "");
+    let app = mount(Routes {
+        server: Arc::clone(&server),
+        step: pre_call_step(&server),
+        resolve: Arc::new(|_| panic!("no model id supplied")),
+        bind: Arc::new(move |output, _| {
+            assert_eq!(output.logging.call_type, call_type);
+            Ok(VideoContentRequest {
+                fields: output.data,
+                view: None,
+                user_model: Some("user".to_owned()),
+                direct: Arc::new(RecordingCalls),
+                router: None,
+                team_id: None,
+                admin_without_team: false,
+            })
+        }),
+    });
+    with_key_auth(app, &server)
+}
+
+#[rstest]
+#[case::header("openai", "other")]
+#[case::query("", "openai")]
+#[tokio::test]
+async fn skips_unused_get_body(#[case] header: &str, #[case] query: &str) {
+    let path = format!("{CONTENT}?custom_llm_provider={query}&variant=thumbnail&extra_query=x");
+    let mut input = request(Method::GET, &path, "{");
+    input
+        .headers_mut()
+        .insert("custom-llm-provider", header.parse().unwrap());
+    let (_, bytes) = send(direct_app("avideo_content"), input, StatusCode::OK).await;
+    assert_eq!(bytes.as_ref(), &[0, 255, 0]);
+}
+
+#[tokio::test]
+async fn direct_remix_returns_object() {
+    let body = r#"{"prompt":"new","video_id":"wrong","custom_llm_provider":"other","extra_body":{"id":"result"}}"#;
+    let input = request(
+        Method::POST,
+        "/videos/video_123/remix?custom_llm_provider=selected",
+        body,
+    );
+    let (_, bytes) = send(direct_app("avideo_remix"), input, StatusCode::OK).await;
+    assert_eq!(bytes.as_ref(), br#"{"id":"result"}"#);
+}
+
+#[tokio::test]
+async fn invalid_disposition() {
+    let input = request(
+        Method::GET,
+        "/videos/video_%0A/content?custom_llm_provider=openai",
+        "",
+    );
+    let (headers, bytes) = send(direct_app("avideo_content"), input, StatusCode::BAD_REQUEST).await;
+    assert!(!headers.contains_key("content-disposition"));
+    error_fields(&bytes, "invalid_request_error", "video_id", "400");
+}
+
+#[tokio::test]
+async fn rejects_client_base() {
+    let app = router(
+        state("http://127.0.0.1:9", ""),
+        Router::new(),
+        Router::new(),
+    );
+    let body = r#"{"model":"cinema","prompt":"new","api_base":"http://127.0.0.1:8"}"#;
+    let (_, bytes) = send(
+        app,
+        request(Method::POST, REMIX, body),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    assert!(from_utf8(&bytes).unwrap().contains("api_base"));
+}
+
+#[rstest]
+#[case::active(false, StatusCode::OK)]
+#[case::paused(true, StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn specific_deployment(#[case] blocked: bool, #[case] status: StatusCode) {
+    let mock = serve(
+        reply("200 OK", &[("content-type", "application/json")], VIDEO),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let source = format!(
+        "general_settings: {{master_key: sk-master}}\nmodel_list:\n  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: 'http://{}'}}\n    model_info: {{id: fixed, blocked: {blocked}}}\n",
+        mock.address
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    let app = router(state_for(&config), Router::new(), Router::new());
+    let body = r#"{"model":"openai/sora-2","prompt":"new"}"#;
+    let (_, bytes) = send(app, request(Method::POST, REMIX, body), status).await;
+    if blocked {
+        assert!(matches!(captured(mock).await, Err(FixtureError::NoRequest)));
+        let doc: JsonValue = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(doc.pointer("/error/code").unwrap(), "400");
+    } else {
+        assert_eq!(captured(mock).await.unwrap().body, PROMPT);
+    }
+}

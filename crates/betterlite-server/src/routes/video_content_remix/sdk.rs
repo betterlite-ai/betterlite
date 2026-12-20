@@ -1,0 +1,221 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
+use async_trait::async_trait;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::vector_store_http_write::service::WriteRequest;
+use betterlite_core::api::video_content_call::{
+    VideoContentCaller, VideoContentRequest, error::VideoContentCallError,
+    handler::ContentTransportHandler,
+};
+use betterlite_core::api::video_remix_call::{
+    RemixRequest, VideoRemixCall, avideo_remix, config::DEFAULT_TIMEOUT_SECONDS,
+    shared::VideoCallDeps,
+};
+use betterlite_core::api::video_remix_list_transport::{
+    VideoRemixListTransport,
+    client::{VideoClientSource, VideoSyncClient},
+};
+use betterlite_core::api::video_router_calls::calls::VideoRouterError;
+use betterlite_core::api::videos_http_transport::{
+    client::{ClientError, ClientRequest, ClientSource},
+    video_config::{Headers, Params},
+};
+use betterlite_core::operation::video_content::Direct;
+use betterlite_error::error::{ErrorClass, details::ResponseDetails};
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse, transport_error::TransportError};
+use betterlite_logging::logging_pre_post::env::{
+    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
+};
+use betterlite_logging::logging_privacy::request::Decision;
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::controls::json_value::JsonValue as Metadata;
+use betterlite_models::decisions::Json;
+use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_openai::videos::VideoOptions;
+use chrono::{DateTime, FixedOffset};
+use indexmap::IndexMap;
+use serde::Deserialize;
+
+use super::openai::{OpenAi, TransformError};
+
+impl ClientSource for OpenAi {
+    type Client = ProxiedClient;
+    fn client(&self, _request: ClientRequest<'_>) -> Result<Self::Client, ClientError> {
+        Ok(self.client.clone())
+    }
+}
+
+pub(super) enum NoBlockingClient {}
+
+impl VideoSyncClient for NoBlockingClient {
+    fn send(&self, _request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
+        match *self {}
+    }
+}
+
+impl VideoClientSource for OpenAi {
+    type AsyncClient = ProxiedClient;
+    type SyncClient = NoBlockingClient;
+    type Error = TransformError;
+
+    fn async_client(
+        &self,
+        _provider: ProviderId,
+        _verify: Option<bool>,
+    ) -> Result<ProxiedClient, TransformError> {
+        Ok(self.client.clone())
+    }
+    fn sync_client(&self, _verify: Option<bool>) -> Result<NoBlockingClient, TransformError> {
+        Err(TransformError::Operation)
+    }
+}
+
+pub(super) struct Calls {
+    pub(super) caller: Arc<VideoContentCaller<OpenAi, ContentTransportHandler>>,
+    pub(super) logging: Mutex<Option<Box<LoggingState>>>,
+    pub(super) now: DateTime<FixedOffset>,
+}
+
+#[derive(Deserialize)]
+struct Content {
+    video_id: String,
+    custom_llm_provider: Option<String>,
+    extra_headers: Option<Headers>,
+    #[serde(flatten)]
+    kwargs: Params,
+}
+
+#[derive(Deserialize)]
+struct Remix {
+    video_id: String,
+    prompt: String,
+    custom_llm_provider: Option<String>,
+    extra_headers: Option<Headers>,
+    extra_query: Option<Params>,
+    extra_body: Option<Params>,
+    mock_response: Option<Json>,
+    litellm_metadata: Option<IndexMap<String, Metadata>>,
+    litellm_call_id: Option<String>,
+    user: Option<String>,
+    timeout: Option<f64>,
+    #[serde(flatten)]
+    extra: Params,
+}
+
+impl From<Remix> for VideoRemixCall {
+    fn from(input: Remix) -> Self {
+        Self {
+            video_id: input.video_id,
+            prompt: input.prompt,
+            custom_llm_provider: input.custom_llm_provider,
+            api_key: None,
+            api_base: None,
+            api_version: None,
+            extra_headers: input.extra_headers,
+            extra_query: input.extra_query,
+            extra_body: input.extra_body,
+            mock_response: input.mock_response,
+            litellm_metadata: input.litellm_metadata,
+            litellm_call_id: input.litellm_call_id,
+            user: input.user,
+            timeout: Some(input.timeout.unwrap_or(DEFAULT_TIMEOUT_SECONDS)),
+            extra: input.extra,
+        }
+    }
+}
+
+pub(super) fn rejected(message: String) -> VideoRouterError {
+    VideoRouterError::Mapped {
+        class: ErrorClass::BadRequest(Box::new(ResponseDetails::for_provider(
+            message.clone(),
+            None,
+            "openai",
+        ))),
+        message,
+    }
+}
+
+impl Calls {
+    // The plan consumes one logging state, through either the router port or the SDK port.
+    fn take_logging(&self) -> Result<Box<LoggingState>, VideoRouterError> {
+        let logging = self
+            .logging
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        logging.ok_or_else(|| rejected("the video request was already dispatched".to_owned()))
+    }
+
+    fn env(&self) -> PrePostEnv<'_> {
+        PrePostEnv {
+            debug: DebugSettings::default(),
+            globals: GlobalFlags::default(),
+            decision: Decision {
+                content: false,
+                key_info: false,
+            },
+            redactor: &self.caller.redactor,
+            log: &TracingSink,
+            input_callbacks: &[],
+            sentry: None,
+            logger_fn: None,
+            now: self.now,
+        }
+    }
+}
+
+#[async_trait]
+impl Direct for Calls {
+    async fn content(&self, fields: VideoOptions) -> Result<Vec<u8>, VideoRouterError> {
+        let input: Content = serde_path_to_error::deserialize(JsonValue::Object(fields))
+            .map_err(|error| rejected(error.to_string()))?;
+        let call = VideoContentRequest {
+            video_id: input.video_id,
+            custom_llm_provider: input.custom_llm_provider,
+            extra_headers: input.extra_headers,
+            variant: None,
+            extra_body: None,
+            extra_query: None,
+            timeout: None,
+            kwargs: input.kwargs,
+        };
+        let mut logging = self.take_logging()?;
+        Box::pin(self.caller.avideo_content(call, None, &mut logging))
+            .await
+            .map_err(|error| {
+                if let VideoContentCallError::Mapped { class, message } = error {
+                    VideoRouterError::Mapped { class, message }
+                } else {
+                    rejected(error.to_string())
+                }
+            })
+    }
+
+    async fn remix(&self, fields: VideoOptions) -> Result<JsonValue, VideoRouterError> {
+        let input: Remix = serde_path_to_error::deserialize(JsonValue::Object(fields))
+            .map_err(|error| rejected(error.to_string()))?;
+        let mut logging = self.take_logging()?;
+        let transport = VideoRemixListTransport {
+            source: self.caller.providers.clone(),
+        };
+        let deps = VideoCallDeps {
+            configs: &self.caller.providers,
+            logging: &mut logging,
+            env: &self.env(),
+            redactor: &self.caller.redactor,
+            request_timeout_seconds: self.caller.request_timeout.as_secs_f64(),
+        };
+        let answer = Box::pin(avideo_remix(RemixRequest {
+            transport: &transport,
+            deps,
+            call: &VideoRemixCall::from(input),
+            client: None,
+        }))
+        .await
+        .map_err(|failure| VideoRouterError::Mapped {
+            class: failure.class,
+            message: failure.error.to_string(),
+        })?;
+        serde_json::to_value(answer).map_err(|error| rejected(error.to_string()))
+    }
+}

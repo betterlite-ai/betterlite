@@ -1,4 +1,5 @@
 use crate::api::vector_store_routes::{Operation, search_method_error};
+use crate::api::video_content_remix_routes as video;
 use axum::extract::{MatchedPath, Request};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, body::Body, http::StatusCode, middleware::Next};
@@ -175,6 +176,9 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     }
     // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
     let matched = request.extensions().get::<MatchedPath>();
+    if let Some(endpoint) = matched.and_then(|path| video::endpoint(path.as_str())) {
+        return Box::pin(video::admit(endpoint, mark_admitted(request), next)).await;
+    }
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
     }
