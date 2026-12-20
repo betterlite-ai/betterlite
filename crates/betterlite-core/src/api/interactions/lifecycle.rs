@@ -176,6 +176,7 @@ fn http_request<'sent>(
     HttpRequest {
         interaction_id: request.interaction_id,
         litellm_params: &prepared.params,
+        api_key: prepared.api_key.as_ref(),
         provider: prepared.provider,
         extra_headers,
         timeout: request.timeout,

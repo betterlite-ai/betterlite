@@ -19,6 +19,7 @@ mod session_liveness;
 #[path = "byok_consent/tests/support.rs"]
 pub(crate) mod test_support;
 
+use betterlite_error::envelope::DetailBody;
 use http::StatusCode;
 use serde::Serialize;
 use thiserror::Error;
@@ -59,7 +60,7 @@ impl ConsentError {
     }
 
     #[must_use]
-    pub fn body(&self) -> ConsentErrorBody<'_> {
+    pub fn body(&self) -> DetailBody<ConsentDetail<'_>> {
         let detail = match self {
             Self::RedirectUri(rejection) => ConsentDetail::Rejection(rejection.detail()),
             Self::LoginRequired => ConsentDetail::Message(LOGIN_REQUIRED),
@@ -73,14 +74,8 @@ impl ConsentError {
                 ConsentDetail::Message("Too many pending authorization flows")
             }
         };
-        ConsentErrorBody { detail }
+        DetailBody { detail }
     }
-}
-
-// FastAPI writes HTTPException's detail under a "detail" key, whatever the detail's shape
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ConsentErrorBody<'text> {
-    pub detail: ConsentDetail<'text>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
