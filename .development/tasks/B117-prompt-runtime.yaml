@@ -31,7 +31,7 @@ description: >-
   precedence inside their existing owners. In particular a registry-resolved prompt is consumed by the proxy
   pre-call once; the later SDK hook must not receive the removed prompt_id again.
 
-  Wire the factory into B8630's RouterCompletion construction and its prompt compile port, and into the prompt
+  Wire the factory into B10548's RouterCompletion construction, in place of the UnmanagedPrompts compile step B8630 wrote for its prompt port, and into the prompt
   port of B5655's completion preparation. The router compile port invokes B8560's synchronous hook with
   injected_for_every_deployment=true, while ordinary async completion invokes its async hook. Their differences
   are intentional. Read the merged port signatures rather than adding parallel traits. In routes/chat.rs, route
@@ -228,7 +228,7 @@ out_of_scope:
   - "Endpoint row contracts/helpers: B4059; list_prompts, get_prompt_versions, _get_prompt_template and get_prompt_info: B4061; create_prompt, update_prompt, delete_prompt, _reload_prompt_in_registry and patch_prompt: B4062; test_prompt and convert_prompt_file_to_json: B9010."
   - "Registry selection/accessors: B4059; initialize_prompt, supported initializers, key/cache mutation and deletion: B4060; database polling and stale removal: B8384; read/write mounts and their standalone HTTP cases: B8672."
   - "Template parsing, schema, rendering, fetching and compilation algorithms: B4051-B4058. Backend initialization stays in those parts; directory wiring here calls the existing constructor."
-  - "Prompt hook gate/selection/logging/cache-breakpoint methods: B8560; _process_prompt_template: B8393; Router._is_prompt_management_model and _prompt_management_factory: B8466; RouterCompletion assembly and general router ports: B8630."
+  - "Prompt hook gate/selection/logging/cache-breakpoint methods: B8560; _process_prompt_template: B8393; Router._is_prompt_management_model and _prompt_management_factory: B8466; RouterCompletion assembly: B10548; general router ports: B8630, the prompt factory calls and UnmanagedPrompts included."
   - "SDK completion preparation and Responses hook algorithms: B5655, B931 and B932; route pre-call algorithms and existing aliases: B8803 and B8804 with their route owners. No enterprise prompt service is implemented."
 pitfalls:
   - "The shared.prompts registry is live state, so a cloned registry at constructor time hides POST, PATCH and the database poll from inference."
