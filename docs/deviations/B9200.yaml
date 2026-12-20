@@ -40,9 +40,10 @@ deviations:
       (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/token_counter.py#L364-L371),
       and extrapolates from 16 samples above TOKEN_COUNTER_MAX_EXACT_CHARS
       (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/token_counter.py#L584-L595).
-      A deployment with disable_token_counter set, a configured chunk size, or reasoning content longer
-      than the default 1024-character slice therefore gets a different reasoning_tokens or text_tokens
-      count from betterlite.
+      A deployment with disable_token_counter: true or TIKTOKEN_ENCODE_CHUNK_SIZE_CHARS or
+      TOKEN_COUNTER_MAX_EXACT_CHARS set, and any reasoning content longer than one 1024-character
+      slice or 4,000,000 characters, can therefore get a different reasoning_tokens or text_tokens
+      count.
     why: >-
       stream_frames::frames is the shared frame writer for the native, Anthropic, regional, subscription
       and hosted provider streams and receives only chunks, provider, request and model. The configured
