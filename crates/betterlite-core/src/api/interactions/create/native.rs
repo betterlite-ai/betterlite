@@ -187,11 +187,17 @@ impl PreparedNative {
     }
 }
 
-pub(crate) fn native_params(extras: &Params, endpoint: &InteractionEndpoint) -> Params {
+pub(crate) fn endpoint_params(extras: &Params, endpoint: &InteractionEndpoint) -> Params {
     let mut params = extras.clone();
     if let Some(api_base) = &endpoint.api_base {
         params.insert(String::from("api_base"), JsonValue::Text(api_base.clone()));
     }
+    params
+}
+
+fn native_params(extras: &Params, endpoint: &InteractionEndpoint) -> Params {
+    let mut params = endpoint_params(extras, endpoint);
+    // the provider configs read the key only from litellm_params (betterlite_http::interactions::get::EnvironmentRequest)
     if let Some(api_key) = &endpoint.api_key {
         params.insert(
             String::from("api_key"),
