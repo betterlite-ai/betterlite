@@ -299,7 +299,7 @@ async fn defaults_and_admission() {
     let members = created.members.unwrap();
     assert_eq!(members.len(), 1);
     assert_eq!(members[0].value, "ivy@example.com");
-    db.verify(r#"SELECT models=ARRAY['chat'] AND metadata @> '{"dept":"ops","scim_managed":true}'
+    db.verify(r#"SELECT models=ARRAY['chat'] AND (metadata #>> '{}')::jsonb @> '{"dept":"ops","scim_managed":true}'
     AND members_with_roles @> '[{"role":"user","user_id":"ivy@example.com"}]' FROM "LiteLLM_TeamTable" WHERE team_id='staff'"#).await;
     db.verify(r#"SELECT user_role='proxy_admin' AND teams=ARRAY['staff'] AND metadata->>'created_via'='scim_group_membership' FROM "LiteLLM_UserTable" WHERE user_id='ivy@example.com'"#).await;
     db.verify(r#"SELECT NOT EXISTS(SELECT FROM "LiteLLM_UserTable" WHERE user_id IN ('nested','ignored'))"#).await;
@@ -389,8 +389,8 @@ async fn rename_and_stale_roster() {
         .map(|member| member.value)
         .collect();
     assert_eq!(ids, ["old", "same"]);
-    db.verify(r#"SELECT metadata @> '{"keep":1,"scim_managed":true,"scim_data":{"id":"payload","schemas":["schema"],"displayName":"Staff","externalId":"directory","meta":null,"members":[{"value":"new","type":null,"display":null}]}}'
-    AND members_with_roles @> '[{"user_id":"new"},{"user_id":"same"}]' AND jsonb_array_length(members_with_roles)=2 FROM "LiteLLM_TeamTable" WHERE team_id='staff'"#).await;
+    db.verify(r#"SELECT (metadata #>> '{}')::jsonb @> '{"keep":1,"scim_managed":true,"scim_data":{"id":"payload","schemas":["schema"],"displayName":"Staff","externalId":"directory","meta":null,"members":[{"value":"same","type":null,"display":null},{"value":"new","type":null,"display":null}]}}'
+    AND (members_with_roles #>> '{}')::jsonb @> '[{"user_id":"new"},{"user_id":"same"}]' AND jsonb_array_length((members_with_roles #>> '{}')::jsonb)=2 FROM "LiteLLM_TeamTable" WHERE team_id='staff'"#).await;
     db.verify(r#"SELECT count(*)=3 AND bool_and(user_role='internal_user') FROM "LiteLLM_UserTable" WHERE user_id IN ('old','same','new')"#).await;
     db.verify(r#"SELECT teams=ARRAY['staff'] FROM "LiteLLM_UserTable" WHERE user_id='new'"#)
         .await;
@@ -442,7 +442,7 @@ async fn alias_outlives_roster_failure() {
     let db = Groups::open(DEFAULTS, SEED).await;
     db.store.session().await.unwrap().batch_execute(r#"ALTER TABLE "LiteLLM_TeamTable" ADD CHECK (NOT (members_with_roles @> '[{"user_id":"new"}]'))"#).await.unwrap();
     db.replace(CHANGE, StatusCode::INTERNAL_SERVER_ERROR).await;
-    db.verify(r#"SELECT team_alias='Staff' AND metadata @> '{"scim_managed":true,"scim_data":{"id":"payload"}}' FROM "LiteLLM_TeamTable" WHERE team_id='staff'"#).await;
+    db.verify(r#"SELECT team_alias='Staff' AND (metadata #>> '{}')::jsonb @> '{"scim_managed":true,"scim_data":{"id":"payload"}}' FROM "LiteLLM_TeamTable" WHERE team_id='staff'"#).await;
     db.verify(r#"SELECT user_role='proxy_admin' FROM "LiteLLM_UserTable" WHERE user_id='same'"#)
         .await;
     db.close().await;

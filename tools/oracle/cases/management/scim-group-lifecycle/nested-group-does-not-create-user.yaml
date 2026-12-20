@@ -1,7 +1,7 @@
 name: scim-group-lifecycle-nested-group-does-not-create-user
 native_feature_eligibility: true
 config: |
-  general_settings: {master_key: oracle-master}
+  general_settings: {master_key: oracle-master-scim-group-lifecycle-nested}
 env: {}
 upstream: []
 database: {seed: {}}
@@ -9,7 +9,7 @@ steps:
   - request:
       method: POST
       path: /scim/v2/Groups
-      headers: {Authorization: Bearer oracle-master, Content-Type: application/scim+json}
+      headers: {Authorization: Bearer oracle-master-scim-group-lifecycle-nested, Content-Type: application/scim+json}
       body: {schemas: [urn:ietf:params:scim:schemas:core:2.0:Group], displayName: Staff, id: parent, members: [{value: nested, type: Group}]}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
       {pointer: /meta/created, why: The two databases assign creation times independently.},

@@ -188,7 +188,7 @@ async fn update_team(
         .session()
         .await?
         .query_one(
-            r#"UPDATE "LiteLLM_TeamTable" AS t SET team_alias=$2, metadata=$3::text::jsonb,
+            r#"UPDATE "LiteLLM_TeamTable" AS t SET team_alias=$2, metadata=to_jsonb($3::text),
         updated_at=CURRENT_TIMESTAMP WHERE team_id=$1 RETURNING row_to_json(t)::text"#,
             &[&id, &alias, &data],
         )

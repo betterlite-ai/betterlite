@@ -1,7 +1,7 @@
 name: scim-group-lifecycle-default-models-and-scim-metadata
 native_feature_eligibility: true
 config: |
-  general_settings: {master_key: oracle-master}
+  general_settings: {master_key: oracle-master-scim-group-lifecycle-defaults}
   litellm_settings:
     default_team_params: {models: [chat], metadata: {dept: ops, scim_managed: false}}
 env: {}
@@ -11,7 +11,7 @@ steps:
   - request:
       method: POST
       path: /scim/v2/Groups
-      headers: {Authorization: Bearer oracle-master, Content-Type: application/scim+json}
+      headers: {Authorization: Bearer oracle-master-scim-group-lifecycle-defaults, Content-Type: application/scim+json}
       body: {schemas: [urn:ietf:params:scim:schemas:core:2.0:Group], displayName: Staff, externalId: staff, members: [{value: ivy@example.com}]}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
       {pointer: /meta/created, why: The two databases assign creation times independently.},

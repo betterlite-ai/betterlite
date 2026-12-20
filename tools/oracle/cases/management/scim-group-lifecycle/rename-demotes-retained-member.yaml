@@ -1,7 +1,7 @@
 name: scim-group-lifecycle-rename-demotes-retained-member
 native_feature_eligibility: true
 config: |
-  general_settings: {master_key: oracle-master}
+  general_settings: {master_key: oracle-master-scim-group-lifecycle-rename}
   litellm_settings: {scim_admin_group: Owners}
 env: {}
 upstream: []
@@ -20,7 +20,7 @@ steps:
   - request:
       method: PUT
       path: /scim/v2/Groups/staff
-      headers: {Authorization: Bearer oracle-master, Content-Type: application/scim+json}
+      headers: {Authorization: Bearer oracle-master-scim-group-lifecycle-rename, Content-Type: application/scim+json}
       body: {schemas: [urn:ietf:params:scim:schemas:core:2.0:Group], displayName: Staff, id: staff, members: [{value: old}]}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
       {pointer: /meta/lastModified, why: Each server timestamps its own write.}]}

@@ -1,7 +1,7 @@
 name: scim-group-lifecycle-strict-mode-refuses-unknown-user
 native_feature_eligibility: true
 config: |
-  general_settings: {master_key: oracle-master}
+  general_settings: {master_key: oracle-master-scim-group-lifecycle-strict}
   litellm_settings: {scim_upsert_user: false}
 env: {}
 upstream: []
@@ -10,7 +10,7 @@ steps:
   - request:
       method: POST
       path: /scim/v2/Groups
-      headers: {Authorization: Bearer oracle-master, Content-Type: application/scim+json}
+      headers: {Authorization: Bearer oracle-master-scim-group-lifecycle-strict, Content-Type: application/scim+json}
       body: {schemas: [urn:ietf:params:scim:schemas:core:2.0:Group], displayName: Staff, id: strict, members: [{value: unknown@example.com}]}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
       {pointer: /error/message, why: The error text is local while the status and error fields must match.}]}
