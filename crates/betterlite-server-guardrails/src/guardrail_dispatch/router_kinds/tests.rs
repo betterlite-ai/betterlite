@@ -511,12 +511,20 @@ async fn router_judge_fails_open_when_the_call_fails(#[case] on_failure: &str) {
     );
 }
 
+#[rstest]
+#[case::lone_entry(r#"{"eval_name":"first"}"#, 2)]
+#[case::list(r#"[{"eval_name":"first"},{"eval_name":"second"}]"#, 3)]
 #[tokio::test]
-async fn router_judge_appends_to_an_earlier_evaluation() {
+async fn router_judge_appends_to_an_earlier_evaluation(
+    #[case] earlier: &str,
+    #[case] count: usize,
+) {
     let router = fake(true, verdict(90));
     let (live, _base) = held(filled(&router), &format!("{JUDGE}}}")).await;
-    let mut data: Object =
-        serde_json::from_str(r#"{"metadata":{"eval_information":{"eval_name":"first"}}}"#).unwrap();
+    let mut data: Object = serde_json::from_str(&format!(
+        r#"{{"metadata":{{"eval_information":{earlier}}}}}"#
+    ))
+    .unwrap();
     let outcome = vendor(&live)
         .apply_guardrail(
             inputs(r#"{"texts":["the answer"]}"#),
@@ -529,8 +537,8 @@ async fn router_judge_appends_to_an_earlier_evaluation() {
     let GuardrailValue::Array(evaluations) = metadata_field(&data, "eval_information") else {
         panic!("the earlier evaluation was not kept");
     };
-    assert_eq!(evaluations.len(), 2);
-    let GuardrailValue::Object(second) = &evaluations[1] else {
+    assert_eq!(evaluations.len(), count);
+    let Some(GuardrailValue::Object(second)) = evaluations.last() else {
         panic!("the new evaluation is not an object");
     };
     assert_eq!(
@@ -624,19 +632,18 @@ async fn router_judge_config_errors_skip_the_guardrail(#[case] params: &str) {
 
 #[rstest]
 #[case::bad_regex(
-    r#"[{"pattern_type":"regex","pattern":"(unclosed","action":"BLOCK"}]"#,
+    r#""patterns":[{"pattern_type":"regex","pattern":"(unclosed","action":"BLOCK"}]"#,
     false
 )]
-#[case::missing_regex(r#"[{"pattern_type":"regex","action":"BLOCK"}]"#, true)]
+#[case::missing_regex(r#""patterns":[{"pattern_type":"regex","action":"BLOCK"}]"#, true)]
+#[case::missing_words_file(r#""blocked_words_file":"target/no-such-blocked-words.yaml""#, false)]
 #[tokio::test]
-async fn router_content_filter_pattern_errors_follow_litellm_startup(
-    #[case] patterns: &str,
+async fn router_content_filter_build_errors_follow_litellm_startup(
+    #[case] fault: &str,
     #[case] skips: bool,
 ) {
     let (registry, _store) = runtime(ports());
-    let params = format!(
-        r#"{{"guardrail":"litellm_content_filter","mode":"pre_call","patterns":{patterns}}}"#
-    );
+    let params = format!(r#"{{"guardrail":"litellm_content_filter","mode":"pre_call",{fault}}}"#);
     let error = registry
         .handler()
         .write()
