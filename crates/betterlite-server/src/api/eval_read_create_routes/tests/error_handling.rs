@@ -66,8 +66,11 @@ async fn replaces_admission_errors(#[case] method: Method, #[case] uri: &str) {
     assert!(calls.during.is_empty());
 }
 
+#[rstest]
+#[case::admission(true)]
+#[case::during(false)]
 #[tokio::test]
-async fn proxy_failure_keeps_fields() {
+async fn proxy_failure_keeps_fields(#[case] admission: bool) {
     let mut failure = proxy_failure("over budget", "budget_error", 402);
     failure.param = Some("account".to_owned());
     failure
@@ -76,7 +79,15 @@ async fn proxy_failure_keeps_fields() {
     failure
         .headers
         .insert("cookie".to_owned(), "private".to_owned());
-    let app = Fixture::build(Some(PreCallFailure::Proxy(failure)), None);
+    let app = if admission {
+        Fixture::build(Some(PreCallFailure::Proxy(failure)), None)
+    } else {
+        let fixture = Fixture::build(None, None);
+        fixture
+            .hooks
+            .set_during(Err(ProxyHookError::Proxy(failure)));
+        fixture
+    };
     let response = app
         .send(request(Method::GET, ITEM, ""), StatusCode::PAYMENT_REQUIRED)
         .await;
@@ -86,6 +97,7 @@ async fn proxy_failure_keeps_fields() {
     assert_eq!(body["error"]["type"], "budget_error");
     assert_eq!(body["error"]["code"], "402");
     assert_eq!(body["error"]["param"], "account");
+    assert_eq!(app.hooks.calls().failures, 1);
 }
 
 #[tokio::test]
@@ -195,13 +207,21 @@ async fn invalid_arguments(
     assert_eq!(app.hooks.calls().failures, 1);
 }
 
+#[rstest]
+#[case::http(ProxyHookError::Http {
+    status: 409,
+    detail: "already running".to_owned(),
+})]
+#[case::guardrail(ProxyHookError::GuardrailRaised {
+    status: 409,
+    message: "already running".to_owned(),
+    guardrail_name: None,
+    blocked_content: false,
+})]
 #[tokio::test]
-async fn during_hook_can_abort() {
+async fn during_hook_can_abort(#[case] error: ProxyHookError) {
     let app = Fixture::build(None, None);
-    app.hooks.set_during(Err(ProxyHookError::Http {
-        status: 409,
-        detail: "already running".to_owned(),
-    }));
+    app.hooks.set_during(Err(error));
     let response = app
         .send(request(Method::GET, ITEM, ""), StatusCode::CONFLICT)
         .await;
