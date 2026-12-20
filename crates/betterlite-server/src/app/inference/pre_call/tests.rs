@@ -2,6 +2,7 @@
 
 mod support;
 
+use std::borrow::Borrow as _;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -19,6 +20,7 @@ use super::key::StepKey;
 use super::pre_call_step;
 use crate::api::vector_search_routes::registry::{RegistryError, Stores};
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
+use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call::ports::{StreamOptionsCheck as _, VectorStoreAccess as _};
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall as _, PreCallInput, PreCallOutput};
@@ -196,6 +198,60 @@ fn stream_check_needs_router() {
         standby: None,
     };
     assert!(!empty.supports("openai/up-first"));
+}
+
+#[test]
+fn step_key_reads_the_key() {
+    let auth = key(
+        r#"{"api_key":"key-1","team_id":"t1","aliases":{"short":"first"},"router_settings":{"num_retries":2}}"#,
+    );
+    let step = StepKey::from(&auth);
+    assert_eq!(step.team_id(), Some("t1"));
+    assert_eq!(step.key_aliases(), Some(&data(r#"{"short":"first"}"#)));
+    assert_eq!(
+        step.key_router_settings(),
+        Some(&JsonValue::Object(data(r#"{"num_retries":2}"#)))
+    );
+    let held: &UserAPIKeyAuth = step.borrow();
+    assert_eq!(
+        serde_json::to_value(held).expect("the held key serializes"),
+        serde_json::to_value(&auth).expect("the key serializes")
+    );
+}
+
+#[tokio::test]
+async fn intake_writes_key_metadata() {
+    let state = server_state(TWO_MODELS);
+    let caller = key(
+        r#"{"api_key":"key-1","user_id":"u1","spend":5,"team_budget_snapshot":{"user_api_key_team_budget_reset_at":null,"user_api_key_team_table_max_budget":1.5}}"#,
+    );
+    let output = run(&state, &caller, FIRST_BODY)
+        .await
+        .expect("the request passes");
+    let request = output
+        .data
+        .get("proxy_server_request")
+        .and_then(JsonValue::as_object)
+        .expect("the intake records the request");
+    let url = request.get("url").and_then(JsonValue::as_str);
+    assert!(
+        url.is_some_and(|text| text.ends_with("/v1/chat/completions")),
+        "the request URL comes from the HTTP request: {url:?}"
+    );
+    let metadata = output
+        .data
+        .get("metadata")
+        .and_then(JsonValue::as_object)
+        .expect("the intake writes the key metadata");
+    let number = |name: &str| metadata.get(name).and_then(JsonValue::as_f64);
+    assert_eq!(
+        metadata
+            .get("user_api_key_user_id")
+            .and_then(JsonValue::as_str),
+        Some("u1")
+    );
+    assert_eq!(number("user_api_key_spend"), Some(5.0_f64));
+    assert_eq!(number("user_api_key_team_table_max_budget"), Some(1.5_f64));
 }
 
 #[tokio::test]

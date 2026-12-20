@@ -129,7 +129,7 @@ impl StreamOptionsCheck for StreamOptions {
         };
         match parameters.supported_openai_params(litellm_model, None) {
             Ok(listed) => {
-                listed.is_some_and(|names| names.iter().any(|name| name == "stream_options"))
+                listed.is_some_and(|names| names.contains(&String::from("stream_options")))
             }
             Err(never) => match never {},
         }
