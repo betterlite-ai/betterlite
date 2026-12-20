@@ -19,6 +19,7 @@ use serde::Serialize;
 
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
+use crate::app::admin::debugging;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::auto_router_read_api::READ_PATHS;
@@ -101,24 +102,18 @@ const AUTHENTICATED_HEALTH_PATHS: [&str; 5] = [
 // /debug/report authenticates like every route; its handler keeps LiteLLM's proxy admin check
 const DEBUG_REPORT_PATH: &str = "/debug/report";
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, Serialize)]
+#[serde(tag = "detail")]
 pub enum RouteMatchError {
     #[error("route not recognized")]
+    #[serde(rename = "Not Found")]
     Unrecognized,
 }
 
 impl IntoResponse for RouteMatchError {
     fn into_response(self) -> Response {
-        let body = NotFoundBody {
-            detail: "Not Found",
-        };
-        (StatusCode::NOT_FOUND, Json(body)).into_response()
+        (StatusCode::NOT_FOUND, Json(self)).into_response()
     }
-}
-
-#[derive(Serialize)]
-struct NotFoundBody {
-    detail: &'static str,
 }
 
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
@@ -190,8 +185,8 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
         return next.run(mark_admitted(request)).await;
     }
     let method = request.method().as_str().to_owned();
-    if let Err(error) = admit(&route, &method) {
-        return error.into_response();
+    if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
+        return RouteMatchError::Unrecognized.into_response();
     }
     let mut admitted = mark_admitted(request);
     // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
