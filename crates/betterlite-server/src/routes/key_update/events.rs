@@ -151,11 +151,11 @@ impl UpdatedDelivery for KeyEventDispatch {
     ) {
         tracing::trace!(event_type = "updated", "dispatching key event");
         let lifecycle_event = KeyEvent::Updated(Box::new(event));
-        let error = self
+        let dispatch_error = self
             .dispatch_event(&lifecycle_event, &caller, changed_by.as_deref())
             .await
             .err();
-        if let Some(error) = error {
+        if let Some(error) = dispatch_error {
             tracing::warn!(error = %error, "updated key event dispatch failed");
         }
     }
