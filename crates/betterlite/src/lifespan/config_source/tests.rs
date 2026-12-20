@@ -469,6 +469,27 @@ fn manager_reference_litellm_ssl_verify_reads_the_setting() {
 }
 
 #[tokio::test]
+async fn manager_reference_vertex_adc_keeps_the_system_home_fallback() {
+    let lookup = secret_lookup(None);
+    let env = environment(&[]);
+    let source = "litellm_settings:\n  vertex_project: test-project\n";
+    let config = load_source(source, &env, &lookup).await.unwrap();
+    let expected = std::env::home_dir().map(|home| {
+        home.join(".config")
+            .join("gcloud")
+            .join("application_default_credentials.json")
+    });
+    assert_eq!(
+        config
+            .sections
+            .vertex_credential_sources
+            .adc
+            .gcloud_credentials,
+        expected
+    );
+}
+
+#[tokio::test]
 async fn database_writer_url_resolves_through_the_lookup() {
     let directory = tempfile::tempdir().unwrap();
     let path = write_yaml(

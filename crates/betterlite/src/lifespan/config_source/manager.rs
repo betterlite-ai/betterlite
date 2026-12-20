@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::iter::once;
 use std::panic;
 use std::path::Path;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 use std::thread::Builder;
 
 use betterlite_config::sections::Section as _;
@@ -95,48 +95,105 @@ fn initialize_and_resolve(
     path: &Path,
     environment: &BTreeMap<String, String>,
 ) -> Result<PreparedLoad, ConfigLoadError> {
-    let projection = bootstrap_projection(&config, environment)?;
-    let ssl_setting = litellm_ssl_verify(&config);
-    manager
-        .initialize(&projection, Some(path), environment, ssl_setting.as_ref())
-        .map_err(|source| ConfigLoadError::SecretsManager(Box::new(source)))?;
+    initialize_manager(manager, &config, path, environment)?;
     let names = collect_references(&mut config);
     let mut loader_environment = environment.clone();
     let mut answers = BTreeMap::new();
+    let installed = snapshot_manager(manager);
+    let hides_fallback = installed.as_deref().is_some_and(hides_missing_environment);
     for name in names {
         let reference = format!("{ENVIRONMENT_PREFIX}{name}");
-        let lookup_answer = read_answer(manager, environment, &reference, &name)?;
+        let consulted = installed.as_deref().is_some_and(|state| {
+            manager_read_is_consulted(
+                SecretManagerReadState {
+                    client_exists: !matches!(&state.client, SecretManagerClient::Uninitialized),
+                    settings_exist: state.settings.is_some(),
+                    access_mode: state.access_mode,
+                    hosted_keys: state.hosted_keys.as_deref(),
+                },
+                &reference,
+            )
+        });
+        let hide_environment = consulted && hides_fallback && !name.starts_with(OIDC_PREFIX);
+        let lookup_answer = read_answer(manager, environment, &reference, &name, hide_environment)?;
         match lookup_answer {
-            Some(SecretValue::Text(secret)) => {
-                let text = secret.expose_secret().to_owned();
-                drop(loader_environment.insert(name, text.clone()));
-                drop(answers.insert(reference, JsonValue::String(text)));
-            }
-            Some(SecretValue::Bool(flag)) => {
-                drop(loader_environment.insert(name, flag.to_string()));
-                drop(answers.insert(reference, JsonValue::Bool(flag)));
-            }
+            Some(resolved) => store_answer(&mut loader_environment, &mut answers, &name, resolved),
             None => {
                 drop(loader_environment.remove(&name));
-                warn_absent(manager, &reference);
+                if consulted {
+                    tracing::warn!("{reference} is absent from the configured secret manager");
+                }
             }
         }
     }
-    apply_document_answers(&mut config, &answers);
-    Ok(PreparedLoad {
-        config,
-        environment: loader_environment,
-    })
+    Ok(prepared_load(config, &answers, loader_environment))
 }
 
-// LiteLLM's Vault and CyberArk readers swallow a missing secret into None, while the dispatch reports it as an error that falls back to os.environ; hiding the name keeps the load on the manager's answer.
+fn initialize_manager(
+    manager: &mut RawSecretManager,
+    config: &ConfigMap,
+    path: &Path,
+    environment: &BTreeMap<String, String>,
+) -> Result<(), ConfigLoadError> {
+    let projection = bootstrap_projection(config, environment)?;
+    let ssl_setting = litellm_ssl_verify(config);
+    manager
+        .initialize(&projection, Some(path), environment, ssl_setting.as_ref())
+        .map_err(|source| ConfigLoadError::SecretsManager(Box::new(source)))?;
+    Ok(())
+}
+
+fn snapshot_manager(manager: &RawSecretManager) -> Option<Arc<ManagerState>> {
+    let snapshot = manager
+        .lookup
+        .manager
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    snapshot.clone()
+}
+
+fn store_answer(
+    environment: &mut BTreeMap<String, String>,
+    answers: &mut BTreeMap<String, JsonValue>,
+    name: &str,
+    resolved: SecretValue,
+) {
+    match resolved {
+        SecretValue::Text(secret) => {
+            let text = secret.expose_secret().to_owned();
+            let reference = format!("{ENVIRONMENT_PREFIX}{name}");
+            drop(environment.insert(name.to_owned(), text.clone()));
+            drop(answers.insert(reference, JsonValue::String(text)));
+        }
+        SecretValue::Bool(flag) => {
+            let reference = format!("{ENVIRONMENT_PREFIX}{name}");
+            drop(environment.insert(name.to_owned(), flag.to_string()));
+            drop(answers.insert(reference, JsonValue::Bool(flag)));
+        }
+    }
+}
+
+fn prepared_load(
+    mut config: ConfigMap,
+    answers: &BTreeMap<String, JsonValue>,
+    environment: BTreeMap<String, String>,
+) -> PreparedLoad {
+    apply_document_answers(&mut config, answers);
+    PreparedLoad {
+        config,
+        environment,
+    }
+}
+
+// Deviation (docs/deviations/B10441.yaml): LiteLLM's Vault and CyberArk dispatch raises on a missing secret and get_secret then reads os.environ; hiding the name keeps a missing manager-held reference fail-closed.
 fn read_answer(
     manager: &RawSecretManager,
     environment: &BTreeMap<String, String>,
     reference: &str,
     name: &str,
+    hide_environment: bool,
 ) -> Result<Option<SecretValue>, ConfigLoadError> {
-    let hidden = environment_fallback_hidden(manager, reference, name).then(|| {
+    let hidden = hide_environment.then(|| {
         let mut copy = environment.clone();
         drop(copy.remove(name));
         copy
@@ -148,52 +205,20 @@ fn read_answer(
         .map_err(|source| ConfigLoadError::SecretLookup(Box::new(source)))
 }
 
-fn environment_fallback_hidden(manager: &RawSecretManager, reference: &str, name: &str) -> bool {
-    if name.starts_with(OIDC_PREFIX) {
-        return false;
-    }
-    let snapshot = manager
-        .lookup
-        .manager
-        .read()
-        .unwrap_or_else(PoisonError::into_inner);
-    let Some(installed) = snapshot.as_deref() else {
-        return false;
-    };
-    let state = read_state(installed);
-    manager_read_is_consulted(state, reference)
-        && matches!(
-            (&installed.client, installed.system),
-            (
-                SecretManagerClient::Vault(_),
-                Some(KeyManagementSystem::HashicorpVault)
-            ) | (
-                SecretManagerClient::CyberArk(_),
-                Some(KeyManagementSystem::Cyberark)
-            )
-        )
-}
-
-fn read_state(installed: &ManagerState) -> SecretManagerReadState<'_> {
-    SecretManagerReadState {
-        client_exists: !matches!(installed.client, SecretManagerClient::Uninitialized),
-        settings_exist: installed.settings.is_some(),
-        access_mode: installed.access_mode,
-        hosted_keys: installed.hosted_keys.as_deref(),
-    }
-}
-
-fn warn_absent(manager: &RawSecretManager, reference: &str) {
-    let snapshot = manager
-        .lookup
-        .manager
-        .read()
-        .unwrap_or_else(PoisonError::into_inner);
-    let Some(installed) = snapshot.as_deref() else {
-        return;
-    };
-    if manager_read_is_consulted(read_state(installed), reference) {
-        tracing::warn!("{reference} is absent from the configured secret manager");
+fn hides_missing_environment(installed: &ManagerState) -> bool {
+    match &installed.client {
+        SecretManagerClient::Vault(_) => {
+            installed.system == Some(KeyManagementSystem::HashicorpVault)
+        }
+        SecretManagerClient::CyberArk(_) => installed.system == Some(KeyManagementSystem::Cyberark),
+        SecretManagerClient::AzureKeyVault(_)
+        | SecretManagerClient::GoogleKms(_)
+        | SecretManagerClient::AwsKms(_)
+        | SecretManagerClient::AwsSecretManager(_)
+        | SecretManagerClient::GoogleSecretManager(_)
+        | SecretManagerClient::Custom(_)
+        | SecretManagerClient::Infisical(_)
+        | SecretManagerClient::Uninitialized => false,
     }
 }
 

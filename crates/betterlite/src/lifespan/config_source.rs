@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
+use std::env::home_dir;
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use betterlite_config::loader::{ConfigError, ConfigLoader};
+use betterlite_config::loader::{ConfigError, ConfigLoader, EnvironmentLookup};
+use betterlite_config::sections::chatgpt_token_store::home::HomeEnvironment;
 use betterlite_config::sections::includes::{
     IncludeError, LoadError, read_config, resolve_includes,
 };
@@ -91,6 +93,23 @@ pub fn resolve(environment: &BTreeMap<String, String>) -> Result<ConfigSource, C
     worker_object(raw)
 }
 
+struct FoldedEnvironment(HomeEnvironment);
+
+impl EnvironmentLookup for FoldedEnvironment {
+    fn lookup(&self, name: &str) -> Option<String> {
+        let folded = if cfg!(windows) {
+            name.to_uppercase()
+        } else {
+            String::from(name)
+        };
+        self.0.lookup(&folded)
+    }
+
+    fn system_home(&self) -> Option<PathBuf> {
+        self.0.system_home()
+    }
+}
+
 pub async fn load(
     path: &str,
     environment: &BTreeMap<String, String>,
@@ -110,7 +129,10 @@ pub async fn load(
         .map_err(|source| LoadError::Serialize { source })
         .map_err(|source| config_file_error(path, location, source))?;
     let loader = ConfigLoader {
-        lookup: loader_environment,
+        lookup: FoldedEnvironment(HomeEnvironment {
+            variables: loader_environment,
+            home: home_dir(),
+        }),
     };
     loader
         .load(&source_text)

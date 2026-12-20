@@ -45,8 +45,7 @@ pub struct Startup {
 }
 
 pub async fn start(inputs: &mut LifespanInputs) -> Result<Startup, LifespanError> {
-    let environment = inputs.environment.clone();
-    let secrets = Arc::new(production_secret_lookup(&environment));
+    let secrets = Arc::new(production_secret_lookup(&inputs.environment));
     start_with_secrets(inputs, secrets).await
 }
 
@@ -184,18 +183,14 @@ impl Runner<'_> {
         }
         match config_source::resolve(&self.inputs.environment)? {
             ConfigSource::ConfigFile(path) | ConfigSource::WorkerFile(path) => {
-                let secrets = Arc::clone(&self.secrets);
-                self.inputs
-                    .load_config_file(&path, secrets.as_ref())
-                    .await?;
+                self.inputs.load_config_file(&path, &self.secrets).await?;
                 Ok((Some(path), false))
             }
             ConfigSource::Bucket => Err(LifespanError::NotBuilt {
                 feature: "LITELLM_CONFIG_BUCKET_NAME",
             }),
             ConfigSource::WorkerObject(values) => {
-                let secrets = Arc::clone(&self.secrets);
-                let (path, model) = initialize::run(self.inputs, &values, secrets.as_ref()).await?;
+                let (path, model) = initialize::run(self.inputs, &values, &self.secrets).await?;
                 Ok((path, model.general.add_function_to_prompt))
             }
             ConfigSource::None => Ok((None, false)),
