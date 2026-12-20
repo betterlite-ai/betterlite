@@ -433,30 +433,21 @@ async fn retention_bound() {
     assert_eq!(collector.count(&target, &oldest).await, None);
 }
 
+fn memo_collector(counter: ScriptedCounter) -> TestCollector {
+    collector(TestClock::at(100.0), Router::default(), counter)
+}
+
 async fn negative_count() {
-    let collector = collector(
-        TestClock::at(100.0),
-        Router::default(),
-        ScriptedCounter::new([Some(-1)]),
-    );
+    let collector = memo_collector(ScriptedCounter::new([Some(-1)]));
     assert_eq!(collector.count(&target(), &json(r#"{"a": 1}"#)).await, None);
     assert_eq!(collector.counts_len(), 0);
 }
 
 async fn zero_count() {
-    let collector = collector(
-        TestClock::at(100.0),
-        Router::default(),
-        ScriptedCounter::new([Some(0), Some(9)]),
-    );
-    assert_eq!(
-        collector.count(&target(), &json(r#"{"a": 1}"#)).await,
-        Some(0)
-    );
-    assert_eq!(
-        collector.count(&target(), &json(r#"{"a": 1}"#)).await,
-        Some(0)
-    );
+    let collector = memo_collector(ScriptedCounter::new([Some(0), Some(9)]));
+    let first = collector.count(&target(), &json(r#"{"a": 1}"#)).await;
+    let second = collector.count(&target(), &json(r#"{"a": 1}"#)).await;
+    assert_eq!((first, second), (Some(0), Some(0)));
     assert_eq!(collector.counts_len(), 1);
 }
 
@@ -548,8 +539,31 @@ async fn omitted_token_price() {
     let resolution = world.resolution();
     let mut registry = registry();
     omit_haiku_costs(&mut registry);
-    assert_null_omitted_prices(&mut registry, &resolution).await;
-    assert_zero_prices_resolve(&mut registry, &resolution).await;
+    let unpriced = resolve_cost_entry(
+        &mut registry,
+        &resolution,
+        "cache-only-deployment",
+        Json::Object(object(
+            r#"{"base_model": "claude-haiku-4-5", "cache_read_input_token_cost": 0.0000001}"#,
+        )),
+    )
+    .await;
+    for key in ["input_cost_per_token", "output_cost_per_token"] {
+        assert_eq!(unpriced.get(key), Some(&Json::Null));
+    }
+    let priced = resolve_cost_entry(
+        &mut registry,
+        &resolution,
+        "priced-deployment",
+        Json::Object(object(
+            r#"{"input_cost_per_token": 0, "output_cost_per_token": 0}"#,
+        )),
+    )
+    .await;
+    assert!(!matches!(
+        priced.get("input_cost_per_token"),
+        Some(Json::Null)
+    ));
 }
 
 fn omit_haiku_costs(registry: &mut ModelRegistry) {
@@ -560,50 +574,22 @@ fn omit_haiku_costs(registry: &mut ModelRegistry) {
     drop(haiku.shift_remove("output_cost_per_token"));
 }
 
-async fn assert_null_omitted_prices(
+async fn resolve_cost_entry(
     registry: &mut ModelRegistry,
     resolution: &ResolutionContext<'_>,
-) {
-    registry.model_cost.insert(
-        "cache-only-deployment".to_owned(),
-        Json::Object(object(
-            r#"{"base_model": "claude-haiku-4-5", "cache_read_input_token_cost": 0.0000001}"#,
-        )),
-    );
-    let unpriced = deployment_model_info(
-        Some("cache-only-deployment"),
+    deployment_id: &str,
+    cost_entry: JsonObject,
+) -> JsonObject {
+    registry
+        .model_cost
+        .insert(deployment_id.to_owned(), Json::Object(cost_entry));
+    deployment_model_info(
+        Some(deployment_id),
         "anthropic/claude-haiku-4-5",
         registry,
         &CostMapInfo,
         resolution,
     )
     .await
-    .expect("the deployment still resolves");
-    assert_eq!(unpriced.get("input_cost_per_token"), Some(&Json::Null));
-    assert_eq!(unpriced.get("output_cost_per_token"), Some(&Json::Null));
-}
-
-async fn assert_zero_prices_resolve(
-    registry: &mut ModelRegistry,
-    resolution: &ResolutionContext<'_>,
-) {
-    registry.model_cost.insert(
-        "priced-deployment".to_owned(),
-        Json::Object(object(
-            r#"{"input_cost_per_token": 0, "output_cost_per_token": 0}"#,
-        )),
-    );
-    let priced = deployment_model_info(
-        Some("priced-deployment"),
-        "anthropic/claude-haiku-4-5",
-        registry,
-        &CostMapInfo,
-        resolution,
-    )
-    .await
-    .expect("the deployment still resolves");
-    assert!(!matches!(
-        priced.get("input_cost_per_token"),
-        Some(Json::Null)
-    ));
+    .expect("the deployment still resolves")
 }

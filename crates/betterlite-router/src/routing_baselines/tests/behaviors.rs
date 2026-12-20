@@ -358,27 +358,35 @@ async fn deployment_price_wins() {
     );
 }
 
+#[derive(Clone, Copy)]
+enum BaseModelPlacement {
+    ModelInfo,
+    Params,
+}
+
 fn base_model_from_model_info() {
-    let deployments = vec![spec(
-        "big",
-        r#"{"model": "azure/my-gpt5-deployment"}"#,
-        r#"{"id": "big-deployment", "base_model": "azure/gpt-4.1"}"#,
-    )];
-    let world = World::new();
-    let found = models_in(&deployments, "big", &world.resolution());
-    assert_eq!(
-        found,
-        vec![baseline("azure/gpt-4.1", Some("big-deployment"))]
-    );
+    assert_base_model_placement(BaseModelPlacement::ModelInfo);
 }
 
 fn base_model_from_params() {
-    let deployments = vec![spec(
-        "big",
-        r#"{"model": "azure/my-gpt5-deployment", "base_model": "azure/gpt-4.1"}"#,
-        r#"{"id": "big-deployment"}"#,
-    )];
+    assert_base_model_placement(BaseModelPlacement::Params);
+}
+
+fn assert_base_model_placement(placement: BaseModelPlacement) {
+    let deployment = match placement {
+        BaseModelPlacement::ModelInfo => spec(
+            "big",
+            r#"{"model": "azure/my-gpt5-deployment"}"#,
+            r#"{"id": "big-deployment", "base_model": "azure/gpt-4.1"}"#,
+        ),
+        BaseModelPlacement::Params => spec(
+            "big",
+            r#"{"model": "azure/my-gpt5-deployment", "base_model": "azure/gpt-4.1"}"#,
+            r#"{"id": "big-deployment"}"#,
+        ),
+    };
     let world = World::new();
+    let deployments = vec![deployment];
     let found = models_in(&deployments, "big", &world.resolution());
     assert_eq!(
         found,
@@ -386,24 +394,28 @@ fn base_model_from_params() {
     );
 }
 
-async fn azure_deployment_wins() {
-    let deployments = vec![
-        spec(
-            "cheap",
-            r#"{"model": "anthropic/claude-haiku-4-5"}"#,
-            r#"{"id": "c"}"#,
-        ),
-        spec(
-            "big",
-            r#"{"model": "azure/my-gpt5-deployment"}"#,
-            r#"{"id": "b", "base_model": "azure/gpt-4.1"}"#,
-        ),
-    ];
-    let picked = resolve(registry(), &deployments, &["cheap", "big"]).await;
+fn cheap_haiku_deployment(info: &str) -> DeploymentSpec {
+    spec("cheap", r#"{"model": "anthropic/claude-haiku-4-5"}"#, info)
+}
+
+fn big_azure_deployment(info: &str) -> DeploymentSpec {
+    spec("big", r#"{"model": "azure/my-gpt5-deployment"}"#, info)
+}
+
+async fn assert_azure_model(deployments: &[DeploymentSpec]) {
+    let picked = resolve(registry(), deployments, &["cheap", "big"]).await;
     assert_eq!(
         picked.map(|found| found.model),
         Some("azure/gpt-4.1".to_owned())
     );
+}
+
+async fn azure_deployment_wins() {
+    let deployments = [
+        cheap_haiku_deployment(r#"{"id": "c"}"#),
+        big_azure_deployment(r#"{"id": "b", "base_model": "azure/gpt-4.1"}"#),
+    ];
+    assert_azure_model(&deployments).await;
 }
 
 async fn unpriced_candidate_ignored() {
@@ -692,24 +704,21 @@ async fn implicit_cache() {
     );
 }
 
+#[derive(Clone, Copy)]
+enum IgnoredCall {
+    ForgedRoute,
+    InternalCall,
+}
+
 async fn forged_scope_ignored() {
-    let collector = collector(
-        TestClock::at(100.0),
-        router_with_baseline(),
-        ScriptedCounter::fixed(5000),
-    );
-    let mut log = BaselineLog::default();
-    let world = World::new();
-    let route = route();
-    let mut request = request(&route);
-    request.route = None;
-    collector
-        .pre_call(&mut log, &request, &world.resolution())
-        .await;
-    assert!(log.context.is_none());
+    pre_call_ignored(IgnoredCall::ForgedRoute).await;
 }
 
 async fn internal_call_ignored() {
+    pre_call_ignored(IgnoredCall::InternalCall).await;
+}
+
+async fn pre_call_ignored(ignored: IgnoredCall) {
     let collector = collector(
         TestClock::at(100.0),
         router_with_baseline(),
@@ -719,7 +728,10 @@ async fn internal_call_ignored() {
     let world = World::new();
     let route = route();
     let mut request = request(&route);
-    request.internal_call = true;
+    match ignored {
+        IgnoredCall::ForgedRoute => request.route = None,
+        IgnoredCall::InternalCall => request.internal_call = true,
+    }
     collector
         .pre_call(&mut log, &request, &world.resolution())
         .await;
@@ -872,78 +884,61 @@ async fn scope_separates_inputs() {
     .await;
     assert_eq!(first, repeated);
     scope_separates_route_fields(&base_router, &base_route, &first).await;
-    scope_separates_deployment(&base_router, &base_route, &first).await;
-    scope_separates_parameters(&base_router, &base_route, &first).await;
+    scope_separates_deployment_and_parameters(&base_router, &base_route, &first).await;
 }
 
 async fn scope_separates_route_fields(base_router: &Router, base_route: &RouteStamp, first: &str) {
-    let caller_scope = captured_scope(
-        base_router.clone(),
-        base_route,
-        "other-caller",
-        "baseline-session",
-    )
-    .await;
-    assert_ne!(caller_scope, first);
-    let session_scope = captured_scope(
-        base_router.clone(),
-        base_route,
-        "caller-hash",
-        "other-session",
-    )
-    .await;
-    assert_ne!(session_scope, first);
     let mut router_route = base_route.clone();
     router_route.router_name = "other-router".to_owned();
-    let router_scope = captured_scope(
-        base_router.clone(),
-        &router_route,
-        "caller-hash",
-        "baseline-session",
-    )
-    .await;
-    assert_ne!(router_scope, first);
+    let variants = [
+        (base_route.clone(), "other-caller", "baseline-session"),
+        (base_route.clone(), "caller-hash", "other-session"),
+        (router_route, "caller-hash", "baseline-session"),
+    ];
+    for (route, caller_hash, session) in variants {
+        let scope = captured_scope(base_router.clone(), &route, caller_hash, session).await;
+        assert_ne!(scope, first);
+    }
 }
 
-async fn scope_separates_deployment(base_router: &Router, base_route: &RouteStamp, first: &str) {
+async fn assert_default_scope_differs(router: Router, route: &RouteStamp, first: &str) {
+    let scope = captured_scope(router, route, "caller-hash", "baseline-session").await;
+    assert_ne!(scope, first);
+}
+
+async fn scope_separates_deployment_and_parameters(
+    base_router: &Router,
+    base_route: &RouteStamp,
+    first: &str,
+) {
     let mut deployment_route = base_route.clone();
     deployment_route.baseline_deployment_id = "other-baseline".to_owned();
     let mut deployment_router = base_router.clone();
-    if let Some(deployment_entry) = deployment_router.deployments.first_mut() {
-        deployment_entry
-            .model_info
-            .insert("id".to_owned(), json(r#""other-baseline""#));
-    }
-    if let Some(moved_prices) = deployment_router.prices.remove("baseline") {
-        deployment_router
-            .prices
-            .insert("other-baseline".to_owned(), moved_prices);
-    }
-    let deployment_scope = captured_scope(
-        deployment_router,
-        &deployment_route,
-        "caller-hash",
-        "baseline-session",
-    )
-    .await;
-    assert_ne!(deployment_scope, first);
-}
-
-async fn scope_separates_parameters(base_router: &Router, base_route: &RouteStamp, first: &str) {
+    let Some(deployment) = deployment_router.deployments.first_mut() else {
+        panic!("the baseline router has a deployment");
+    };
+    deployment
+        .model_info
+        .insert("id".to_owned(), json(r#""other-baseline""#));
+    let Some(moved_prices) = deployment_router.prices.remove("baseline") else {
+        panic!("the baseline router has prices");
+    };
+    deployment_router
+        .prices
+        .insert("other-baseline".to_owned(), moved_prices);
+    assert_default_scope_differs(deployment_router, &deployment_route, first).await;
     let mut params_router = base_router.clone();
-    if let Some(params_entry) = params_router.deployments.first_mut() {
-        params_entry
-            .litellm_params
-            .insert("rpm".to_owned(), json("10"));
-    }
-    let params_scope =
-        captured_scope(params_router, base_route, "caller-hash", "baseline-session").await;
-    assert_ne!(params_scope, first);
+    let Some(params_entry) = params_router.deployments.first_mut() else {
+        panic!("the baseline router has a deployment");
+    };
+    params_entry
+        .litellm_params
+        .insert("rpm".to_owned(), json("10"));
+    assert_default_scope_differs(params_router, base_route, first).await;
     let mut prices_router = base_router.clone();
-    if let Some(entry) = prices_router.prices.get_mut("baseline") {
-        entry.insert("input_cost_per_token".to_owned(), json("0.001"));
-    }
-    let prices_scope =
-        captured_scope(prices_router, base_route, "caller-hash", "baseline-session").await;
-    assert_ne!(prices_scope, first);
+    let Some(entry) = prices_router.prices.get_mut("baseline") else {
+        panic!("the baseline router has prices");
+    };
+    entry.insert("input_cost_per_token".to_owned(), json("0.001"));
+    assert_default_scope_differs(prices_router, base_route, first).await;
 }

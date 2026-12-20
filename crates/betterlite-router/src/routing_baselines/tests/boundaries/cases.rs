@@ -1,4 +1,7 @@
+use http::HeaderMap;
+
 use super::*;
+use crate::deployment_identity::spec::DeploymentSpec;
 
 pub(super) async fn tie_larger_name() {
     let mut registry = registry();
@@ -32,45 +35,36 @@ pub(super) async fn tie_larger_name() {
     );
 }
 
+fn opus_spec(id: &str) -> DeploymentSpec {
+    let info = format!(r#"{{"id": "{id}"}}"#);
+    spec("opus", r#"{"model": "anthropic/claude-opus-5"}"#, &info)
+}
+
+fn two_opus_specs() -> Vec<DeploymentSpec> {
+    vec![opus_spec("alpha-id"), opus_spec("zeta-id")]
+}
+
+fn opus_baseline(deployment_id: &str) -> Baseline {
+    Baseline {
+        model: "anthropic/claude-opus-5".to_owned(),
+        deployment_id: Some(deployment_id.to_owned()),
+    }
+}
+
+async fn pick_opus(deployments: &[DeploymentSpec], groups: &[&str]) -> Option<Baseline> {
+    resolve(registry(), deployments, groups).await
+}
+
 pub(super) async fn tie_larger_deployment() {
-    let deployments = vec![
-        spec(
-            "opus",
-            r#"{"model": "anthropic/claude-opus-5"}"#,
-            r#"{"id": "alpha-id"}"#,
-        ),
-        spec(
-            "opus",
-            r#"{"model": "anthropic/claude-opus-5"}"#,
-            r#"{"id": "zeta-id"}"#,
-        ),
-    ];
-    let picked = resolve(registry(), &deployments, &["opus"]).await;
-    assert_eq!(
-        picked.map(|found| found.deployment_id),
-        Some(Some("zeta-id".to_owned()))
-    );
+    let deployments = two_opus_specs();
+    let picked = pick_opus(&deployments, &["opus"]).await;
+    assert_eq!(picked, Some(opus_baseline("zeta-id")));
 }
 
 pub(super) async fn tie_missing_deployment() {
-    let deployments = vec![spec(
-        "opus",
-        r#"{"model": "anthropic/claude-opus-5"}"#,
-        r#"{"id": "opus-id"}"#,
-    )];
-    let picked = resolve(
-        registry(),
-        &deployments,
-        &["anthropic/claude-opus-5", "opus"],
-    )
-    .await;
-    assert_eq!(
-        picked,
-        Some(Baseline {
-            model: "anthropic/claude-opus-5".to_owned(),
-            deployment_id: Some("opus-id".to_owned()),
-        })
-    );
+    let deployments = vec![opus_spec("opus-id")];
+    let picked = pick_opus(&deployments, &["anthropic/claude-opus-5", "opus"]).await;
+    assert_eq!(picked, Some(opus_baseline("opus-id")));
 }
 
 pub(super) fn hardest_tier_skips_empty() {
@@ -101,51 +95,28 @@ pub(super) fn hardest_tier_skips_empty() {
 }
 
 pub(super) async fn recipient_url() {
-    let (collector, mut log) = attached(ScriptedCounter::fixed(5000)).await;
-    let url = Url::parse("https://example.test/v1/messages").expect("the url parses");
     let headers = headers();
+    assert_recipient_rejected(&headers, "https://example.test/v1/messages").await;
+}
+
+pub(super) async fn recipient_key() {
+    let mut headers = headers();
+    headers.insert("x-api-key", http::HeaderValue::from_static("another-key"));
+    assert_recipient_rejected(&headers, MESSAGES_URL).await;
+}
+
+async fn assert_recipient_rejected(headers: &HeaderMap, url_text: &str) {
+    let (collector, mut log) = attached(ScriptedCounter::fixed(5000)).await;
+    let url = Url::parse(url_text).expect("the url parses");
     let usage = usage(CACHED_USAGE);
     collector
         .finalize(
             &mut log,
-            &event(
-                WireRequest {
-                    headers: &headers,
-                    url: &url,
-                },
-                &usage,
-                BODY,
-            ),
+            &event(WireRequest { headers, url: &url }, &usage, BODY),
         )
         .await;
     let observed = log.observation.expect("the request publishes");
     assert_eq!(observed.observation.outcome, Outcome::Uncertain);
-    assert_eq!(
-        observed.observation.reason.as_deref(),
-        Some("unsupported_baseline_recipient")
-    );
-}
-
-pub(super) async fn recipient_key() {
-    let (collector, mut log) = attached(ScriptedCounter::fixed(5000)).await;
-    let url = Url::parse(MESSAGES_URL).expect("the url parses");
-    let mut headers = headers();
-    headers.insert("x-api-key", http::HeaderValue::from_static("another-key"));
-    let usage = usage(CACHED_USAGE);
-    collector
-        .finalize(
-            &mut log,
-            &event(
-                WireRequest {
-                    headers: &headers,
-                    url: &url,
-                },
-                &usage,
-                BODY,
-            ),
-        )
-        .await;
-    let observed = log.observation.expect("the request publishes");
     assert_eq!(
         observed.observation.reason.as_deref(),
         Some("unsupported_baseline_recipient")
@@ -246,13 +217,16 @@ pub(super) async fn expired_counts_are_pruned() {
     assert_eq!(collector.counts_len(), 1);
 }
 
-pub(super) async fn implicit_cache_details() {
+async fn assert_implicit_without_breakpoints(details: &str) {
     assert_eq!(
-        implicit_reason(r#"{"cached_tokens": 100, "cache_creation_tokens": 0}"#)
-            .await
-            .as_deref(),
+        implicit_reason(details).await.as_deref(),
         Some("implicit_cache_without_breakpoints")
     );
+}
+
+pub(super) async fn implicit_cache_details() {
+    assert_implicit_without_breakpoints(r#"{"cached_tokens": 100, "cache_creation_tokens": 0}"#)
+        .await;
 }
 
 pub(super) async fn invalidated_stays_uncertain() {
@@ -351,12 +325,8 @@ pub(super) fn reference_cache_creation() {
 }
 
 pub(super) async fn implicit_cache_creation() {
-    assert_eq!(
-        implicit_reason(r#"{"cached_tokens": 100, "cache_creation_tokens": 100}"#)
-            .await
-            .as_deref(),
-        Some("implicit_cache_without_breakpoints")
-    );
+    assert_implicit_without_breakpoints(r#"{"cached_tokens": 100, "cache_creation_tokens": 100}"#)
+        .await;
 }
 
 pub(super) async fn session_unicode_at_limit() {
