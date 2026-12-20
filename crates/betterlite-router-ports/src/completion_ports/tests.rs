@@ -3,6 +3,7 @@
 mod cache;
 mod errors;
 mod flows;
+mod observations;
 mod routes;
 pub(crate) mod support;
 mod walks;

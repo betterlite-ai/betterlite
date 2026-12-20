@@ -295,7 +295,9 @@ impl CounterSink for Counters {
         None
     }
 
-    fn write(&self, _key: &str, _value: i64, _ttl: Option<Duration>) {}
+    fn write(&self, key: &str, _value: i64, _ttl: Option<Duration>) {
+        lock(&self.0).push(key.to_owned());
+    }
 }
 
 pub(crate) struct Clock;

@@ -1,19 +1,24 @@
+use std::slice;
 use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::call_setup::correlation::{CallOutcome, ChatStream};
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
-use betterlite_sdk::router_completion::ports::Routing as _;
+use betterlite_sdk::router_completion::ports::{
+    DeploymentClients as _, FallbackStreamHelpers as _, Routing as _,
+};
 use betterlite_sdk::router_completion::types::{AsyncAnswer, SyncAnswer};
 use rstest::rstest;
 
+use super::first_deployment;
 use super::support::{
-    Cooldowns, Target, chat_request, completion, fallbacks_adapter, lock, routing_config, text,
-    two_deployments, with_backup,
+    Cooldowns, Target, chat_request, clients_over, completion, fallbacks_adapter, lock,
+    routing_config, text, two_deployments, with_backup,
 };
 use crate::completion_ports::prompts::UnmanagedPrompts;
 use crate::completion_ports::routing::RoutingAdapter;
+use crate::completion_ports::streams::StreamHelpersAdapter;
 use crate::proxy_router::router::ProxyRouter;
 
 fn json(source: &str) -> Json {
@@ -86,6 +91,85 @@ fn hidden_of(body: &Json) -> JsonObject {
         panic!("the router answer carries its deployment");
     };
     hidden.clone()
+}
+
+#[test]
+fn deployment_merges_call_options() {
+    let router = two_deployments();
+    let mut deployment = first_deployment(&router);
+    let clients = clients_over(Arc::new(router), None);
+    let mut request = chat_request("chat");
+    request.insert(String::from("metadata"), json(r#"{"tags":["request"]}"#));
+    request.insert(String::from("tools"), json(r#"["second"]"#));
+    let params = &mut deployment.litellm_params;
+    params.insert(String::from("tags"), json(r#"["deployment","request"]"#));
+    params.insert(String::from("tools"), json(r#"["first"]"#));
+    params.insert(String::from("tool_choice"), text("auto"));
+    clients.update(&deployment, &mut request).unwrap();
+    let Some(Json::Object(metadata)) = request.get("metadata") else {
+        panic!("missing request metadata");
+    };
+    assert_eq!(
+        metadata.get("tags"),
+        Some(&json(r#"["request","deployment"]"#))
+    );
+    assert_eq!(request.get("tools"), Some(&json(r#"["first","second"]"#)));
+    assert_eq!(request.get("tool_choice"), Some(&text("auto")));
+    assert_eq!(
+        request.get("model_info"),
+        Some(&Json::Object(deployment.model_info.clone()))
+    );
+    let Json::Object(client) = clients.async_client(&deployment, &request) else {
+        panic!("expected the deployment's async client");
+    };
+    assert_eq!(client.get("client_type"), Some(&text("async")));
+    assert_eq!(client.get("model_id"), deployment.model_info.get("id"));
+}
+
+#[test]
+fn stream_usage_and_output() {
+    let helpers = StreamHelpersAdapter {
+        source: Arc::new(two_deployments()),
+    };
+    let chunk = json(
+        r#"{
+        "id":"a","object":"chat.completion.chunk","created":1,"model":"gpt-4o",
+        "choices":[{"index":0,"delta":{"content":"hi"}}],
+        "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}
+    }"#,
+    );
+    assert!(!helpers.has_generated_content(&[]));
+    assert!(helpers.has_generated_content(slice::from_ref(&chunk)));
+    assert_eq!(helpers.partial_usage(&[]), None);
+    let usage = helpers.partial_usage(&[chunk]).unwrap();
+    assert_eq!(usage.get("total_tokens"), Some(&json("5")));
+    let combined = helpers.combine_usage(&usage, &usage).unwrap();
+    assert_eq!(combined.get("prompt_tokens"), Some(&json("6")));
+    assert_eq!(combined.get("completion_tokens"), Some(&json("4")));
+    assert_eq!(combined.get("total_tokens"), Some(&json("10")));
+}
+
+#[test]
+fn stream_adopts_fallback_headers() {
+    let helpers = StreamHelpersAdapter {
+        source: Arc::new(two_deployments()),
+    };
+    let hidden =
+        serde_json::from_str(r#"{"model_id":"backup","additional_headers":{"x-new":"2"}}"#)
+            .unwrap();
+    let prepared = helpers.prepare_hidden(hidden);
+    let (adopted, base) = helpers.adopted_hidden(&prepared).unwrap();
+    assert_eq!(adopted.get("model_id"), Some(&text("backup")));
+    assert_eq!(base.get("response_cost"), Some(&Json::Null));
+    let mut item =
+        json(r#"{"_hidden_params":{"model_id":"old","additional_headers":{"x-own":"1"}}}"#);
+    helpers.apply_to_item(&mut item, &prepared);
+    let merged = hidden_of(&item);
+    assert_eq!(merged.get("model_id"), Some(&text("backup")));
+    assert_eq!(
+        merged.get("additional_headers"),
+        Some(&json(r#"{"x-own":"1","x-new":"2"}"#))
+    );
 }
 
 #[tokio::test]
