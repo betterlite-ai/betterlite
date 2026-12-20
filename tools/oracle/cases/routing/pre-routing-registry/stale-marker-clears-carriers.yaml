@@ -1,0 +1,15 @@
+kind: probe
+name: pre-routing-registry-stale-marker-clears-carriers
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      pre_routing_registry:
+        model_list:
+          - model_name: smart
+            litellm_params: {"model": "auto_router/quality_router", "quality_router_config": {"available_models": [], "default_model": "tier"}}
+            model_info: {"id": "tier"}
+        keys: ["metadata", "litellm_metadata", "quality_router_config"]
+        calls:
+          - model: plain
+            kwargs: {"metadata": {"routing_decision": {"tier": "old"}, "_autorouter_baseline_route": {}, "_session_deployment_affinity_ttl": 42, "_consumed_request_tags": {"tags": ["x"]}}, "litellm_metadata": {"routing_decision": {"tier": "old"}, "_autorouter_baseline_route": {}, "_session_deployment_affinity_ttl": 42, "_consumed_request_tags": {"tags": ["x"]}}}
