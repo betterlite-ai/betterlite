@@ -19,7 +19,7 @@ pub enum RequestValidationError {
     #[error("input item {position} of type {kind} is invalid: {source}")]
     Invalid {
         position: usize,
-        kind: &'static str,
+        kind: String,
         #[source]
         source: serde_json::Error,
     },

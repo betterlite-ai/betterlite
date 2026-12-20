@@ -311,10 +311,10 @@ fn prefix_unreadable_message_is_a_conversion_error() {
         Some(CompactionSource::Validation(
             RequestValidationError::Invalid {
                 position: 0,
-                kind: "message",
+                kind,
                 ..
             }
-        ))
+        )) if kind == "message"
     ));
 }
 
@@ -378,10 +378,10 @@ fn prefix_rejects_incomplete_function_call_output() {
         Some(CompactionSource::Validation(
             RequestValidationError::Invalid {
                 position: 1,
-                kind: "function_call_output",
+                kind,
                 ..
             }
-        ))
+        )) if kind == "function_call_output"
     ));
 }
 
@@ -558,10 +558,10 @@ fn prefix_rejects_null_function_call_output() {
         Some(CompactionSource::Validation(
             RequestValidationError::Invalid {
                 position: 0,
-                kind: "function_call_output",
+                kind,
                 ..
             }
-        ))
+        )) if kind == "function_call_output"
     ));
 }
 
@@ -577,10 +577,10 @@ fn prefix_rejects_untyped_message_missing_fields() {
         Some(CompactionSource::Validation(
             RequestValidationError::Invalid {
                 position: 0,
-                kind: "message",
+                kind,
                 ..
             }
-        ))
+        )) if kind == "message"
     ));
 }
 
@@ -600,10 +600,10 @@ fn prefix_rejects_incomplete_output_content_block() {
         Some(CompactionSource::Validation(
             RequestValidationError::Invalid {
                 position: 0,
-                kind: "function_call_output",
+                kind,
                 ..
             }
-        ))
+        )) if kind == "function_call_output"
     ));
 }
 
@@ -612,7 +612,7 @@ fn prefix_validation_accepts_every_item_kind() {
     let items: Vec<Json> = serde_json::from_str(
         r#"[
             {"type":"message","role":"user","content":"hi"}, {"type":"function_call","call_id":"call_a","name":"lookup","arguments":"{}"},
-            {"type":"custom_tool_call","call_id":"call_b","input":"raw","name":"custom"}, {"type":"function_call_output","call_id":"call_a","output":"42"},
+            {"type":"custom_tool_call","call_id":"call_b","input":"raw","name":"custom","caller":{"type":"direct"}}, {"type":"function_call_output","call_id":"call_a","output":"42","caller":{"type":"program","caller_id":"call_a"}},
             {"type":"custom_tool_call_output","call_id":"call_b","output":"raw"}, {"type":"computer_call","call_id":"call_c","id":"cu_1","pending_safety_checks":[],"status":"completed"},
             {"type":"computer_call_output","call_id":"call_c","output":{"type":"computer_screenshot"}}, {"type":"file_search_call","id":"fs_1","queries":["q"],"status":"completed"},
             {"type":"web_search_call","id":"ws_1","action":{"type":"search","query":"q"},"status":"completed"}, {"type":"tool_search_call","arguments":{}},
@@ -630,6 +630,108 @@ fn prefix_validation_accepts_every_item_kind() {
     )
     .unwrap();
     assert_eq!(items.len(), 30);
+    validate_input_items(&items).unwrap();
+}
+
+#[test]
+fn prefix_rejects_program_caller_without_caller_id() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"function_call_output","call_id":"call_caller","output":"42","caller":{"type":"program"}}]"#,
+    )
+    .unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let error = prefix.messages(&items, &request).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert!(
+        error
+            .reason
+            .starts_with("input item 0 of type function_call_output is invalid")
+    );
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Validation(
+            RequestValidationError::Invalid {
+                position: 0,
+                kind,
+                ..
+            }
+        )) if kind == "function_call_output"
+    ));
+}
+
+#[test]
+fn prefix_rejects_invalid_output_image_detail() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"function_call_output","call_id":"call_image","output":[{"type":"input_image","detail":"unknown"}]}]"#,
+    )
+    .unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let error = prefix.messages(&items, &request).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Validation(
+            RequestValidationError::Invalid {
+                position: 0,
+                kind,
+                ..
+            }
+        )) if kind == "function_call_output"
+    ));
+}
+
+#[test]
+fn prefix_rejects_invalid_output_file_detail() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"function_call_output","call_id":"call_file","output":[{"type":"input_file","detail":"unknown"}]}]"#,
+    )
+    .unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let error = prefix.messages(&items, &request).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Validation(
+            RequestValidationError::Invalid {
+                position: 0,
+                kind,
+                ..
+            }
+        )) if kind == "function_call_output"
+    ));
+}
+
+#[test]
+fn prefix_rejects_null_output_file_detail() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"function_call_output","call_id":"call_null_detail","output":[{"type":"input_file","detail":null}]}]"#,
+    )
+    .unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let error = prefix.messages(&items, &request).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Validation(
+            RequestValidationError::Invalid {
+                position: 0,
+                kind,
+                ..
+            }
+        )) if kind == "function_call_output"
+    ));
+}
+
+#[test]
+fn prefix_accepts_output_blocks_without_detail() {
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"function_call_output","call_id":"call_blocks","output":[{"type":"input_image"},{"type":"input_file"}]}]"#,
+    )
+    .unwrap();
     validate_input_items(&items).unwrap();
 }
 

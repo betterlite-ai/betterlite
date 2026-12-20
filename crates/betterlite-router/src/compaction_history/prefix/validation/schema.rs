@@ -41,13 +41,25 @@ macro_rules! tags {
     };
 }
 
+macro_rules! input_item {
+    ($( $tag:literal => $variant:ident ( $payload:ty ) ),* $(,)?) => {
+        #[derive(Deserialize)]
+        #[serde(tag = "type")]
+        pub enum InputItem {
+            $( #[serde(rename = $tag)] $variant(Box<$payload>), )*
+            #[serde(other)]
+            Unknown,
+        }
+    };
+}
+
 records! {
     EasyMsg { content: MessageContent, role: EasyRole }
     OutputMsg { id: String, content: Vec<OutputBlock>, role: OutputRole, status: MessageStatus }
-    FnCall { arguments: String, call_id: String, name: String }
-    CustomCall { call_id: String, input: String, name: String }
-    FnOutput { call_id: String, output: FunctionOutput }
-    CustomOut { call_id: String, output: CustomOutput }
+    FnCall { arguments: String, call_id: String, name: String, caller: Option<Caller> }
+    CustomCall { call_id: String, input: String, name: String, caller: Option<Caller> }
+    FnOutput { call_id: String, output: FunctionOutput, caller: Option<Caller> }
+    CustomOut { call_id: String, output: CustomOutput, caller: Option<Caller> }
     ComputerCall { call_id: String, id: String, pending_safety_checks: Vec<SafetyCheck>, status: MessageStatus }
     SafetyCheck { id: String }
     ComputerOutput { call_id: String, output: Screenshot }
@@ -62,12 +74,12 @@ records! {
     CodeCall { code: Nullable<String>, container_id: String, id: String, outputs: Nullable<Vec<CodeOutput>>, status: CodeStatus }
     LocalShell { action: LocalShellAction, call_id: String, id: String, status: ShellStatus }
     LocalOut { id: String, output: String }
-    ShellCallItem { action: ShellAction, call_id: String }
+    ShellCallItem { action: ShellAction, call_id: String, caller: Option<Caller> }
     ShellAction { commands: Vec<String> }
-    ShellOutputItem { call_id: String, output: Vec<ShellContent> }
+    ShellOutputItem { call_id: String, output: Vec<ShellContent>, caller: Option<Caller> }
     ShellContent { outcome: ShellOutcome, stderr: String, stdout: String }
-    ApplyCall { call_id: String, operation: PatchOp, status: PatchStatus }
-    ApplyOut { call_id: String, status: PatchOutputStatus }
+    ApplyCall { call_id: String, operation: PatchOp, status: PatchStatus, caller: Option<Caller> }
+    ApplyOut { call_id: String, status: PatchOutputStatus, caller: Option<Caller> }
     McpList { id: String, server_label: String, tools: Vec<McpTool> }
     McpTool { input_schema: Json, name: String }
     McpRequest { arguments: String, id: String, name: String, server_label: String }
@@ -77,7 +89,8 @@ records! {
     ProgramItem { call_id: String, code: String, fingerprint: String, id: String }
     ProgramOutputItem { call_id: String, id: String, result: String, status: ProgramStatus }
     TextBlock { text: String }
-    ImageBlock { detail: Detail }
+    ImageContent { detail: Option<Detail>, file_id: Option<String>, image_url: Option<String>, prompt_cache_breakpoint: Option<Breakpoint> }
+    CallerProgram { caller_id: String }
     OutputText { annotations: Vec<Annotation>, text: String }
     RefusalText { refusal: String }
     FileCitation { file_id: String, filename: String, index: i64 }
@@ -118,9 +131,10 @@ unit_enums! {
 }
 
 tags! {
-    enum InputBlock { "input_text" => Text(TextBlock), "input_image" => Image(ImageBlock), "input_file" => File(Object) }
-    enum ToolOutputBlock { "input_text" => Text(TextBlock), "input_image" => Image(Object), "input_file" => File(Object) }
-    enum CustomBlock { "input_text" => Text(TextBlock), "input_image" => Image(ImageBlock), "input_file" => File(Object) }
+    enum InputBlock { "input_text" => Text(TextBlock), "input_image" => Image(ImageBlock), "input_file" => File(FileBlock) }
+    enum ToolOutputBlock { "input_text" => Text(TextBlock), "input_image" => Image(ImageContent), "input_file" => File(OutputFileBlock) }
+    enum CustomBlock { "input_text" => Text(TextBlock), "input_image" => Image(ImageBlock), "input_file" => File(FileBlock) }
+    enum Caller { "direct" => Direct(Object), "program" => Program(CallerProgram) }
     enum OutputBlock { "output_text" => Text(OutputText), "refusal" => Refusal(RefusalText) }
     enum Annotation { "file_citation" => FileCitation(FileCitation), "url_citation" => UrlCitation(UrlCitation), "container_file_citation" => ContainerCitation(ContainerCitation), "file_path" => FilePath(FilePath) }
     enum Screenshot { "computer_screenshot" => Computer(Object) }
@@ -168,4 +182,100 @@ pub enum CustomOutput {
 pub enum Container {
     Id(Box<String>),
     Auto(Box<AutoContainer>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum MessageItem {
+    Easy(Box<EasyMsg>),
+    Output(Box<OutputMsg>),
+}
+
+input_item! {
+    "message" => Message(MessageItem),
+    "function_call" => FunctionCall(FnCall),
+    "custom_tool_call" => CustomToolCall(CustomCall),
+    "function_call_output" => FunctionCallOutput(FnOutput),
+    "custom_tool_call_output" => CustomToolCallOutput(CustomOut),
+    "computer_call" => ComputerCall(ComputerCall),
+    "computer_call_output" => ComputerCallOutput(ComputerOutput),
+    "file_search_call" => FileSearchCall(FileSearch),
+    "web_search_call" => WebSearchCall(WebSearch),
+    "tool_search_call" => ToolSearchCall(ToolSearchCall),
+    "tool_search_output" => ToolSearchOutput(ToolSearchOutput),
+    "additional_tools" => AdditionalTools(AdditionalTools),
+    "reasoning" => Reasoning(ReasoningItem),
+    "compaction" => Compaction(CompactionItem),
+    "image_generation_call" => ImageGenerationCall(ImageCall),
+    "code_interpreter_call" => CodeInterpreterCall(CodeCall),
+    "local_shell_call" => LocalShellCall(LocalShell),
+    "local_shell_call_output" => LocalShellCallOutput(LocalOut),
+    "shell_call" => ShellCall(ShellCallItem),
+    "shell_call_output" => ShellCallOutput(ShellOutputItem),
+    "apply_patch_call" => ApplyPatchCall(ApplyCall),
+    "apply_patch_call_output" => ApplyPatchCallOutput(ApplyOut),
+    "mcp_list_tools" => McpListTools(McpList),
+    "mcp_approval_request" => McpApprovalRequest(McpRequest),
+    "mcp_approval_response" => McpApprovalResponse(McpResponse),
+    "mcp_call" => McpCall(McpCallItem),
+    "compaction_trigger" => CompactionTrigger(Object),
+    "item_reference" => ItemReference(ItemRef),
+    "program" => Program(ProgramItem),
+    "program_output" => ProgramOutput(ProgramOutputItem),
+}
+
+#[derive(Deserialize)]
+pub struct ImageBlock {
+    pub detail: Detail,
+    pub file_id: Option<String>,
+    pub image_url: Option<String>,
+    #[serde(default)]
+    pub prompt_cache_breakpoint: Breakpoint,
+}
+
+#[derive(Deserialize)]
+pub struct FileBlock {
+    #[serde(default)]
+    pub detail: FileDetail,
+    #[serde(default)]
+    pub file_data: String,
+    pub file_id: Option<String>,
+    #[serde(default)]
+    pub file_url: String,
+    #[serde(default)]
+    pub filename: String,
+    #[serde(default)]
+    pub prompt_cache_breakpoint: Breakpoint,
+}
+
+#[derive(Deserialize)]
+pub struct OutputFileBlock {
+    #[serde(default)]
+    pub detail: FileDetail,
+    pub file_data: Option<String>,
+    pub file_id: Option<String>,
+    pub file_url: Option<String>,
+    pub filename: Option<String>,
+    pub prompt_cache_breakpoint: Option<Breakpoint>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileDetail {
+    #[default]
+    Auto,
+    Low,
+    High,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BreakpointMode {
+    #[default]
+    Explicit,
+}
+
+#[derive(Default, Deserialize)]
+pub struct Breakpoint {
+    pub mode: BreakpointMode,
 }
