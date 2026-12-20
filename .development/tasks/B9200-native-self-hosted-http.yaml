@@ -80,6 +80,11 @@ description: >-
   new LiteLLM implementation lines; allow roughly 600 fixture lines including streams.
 scope:
   paths:
+    - "crates/betterlite-provider/src/self_hosted_dispatch/native/chat.rs"
+    - "crates/betterlite-provider/src/self_hosted_dispatch/native/chat/requests.rs"
+    - "crates/betterlite-openai/src/mistral_chat/tests.rs"
+    - "crates/betterlite-openai/src/mistral_chat/reply.rs"
+    - "crates/betterlite-openai/src/compatible_wire.rs"
     - "crates/betterlite-provider/src/stream_frames.rs"
     - "crates/betterlite-openai/src/text_completion_stream.rs"
     - "crates/betterlite-logging/src/logging_privacy/openai/src/tests.rs"
