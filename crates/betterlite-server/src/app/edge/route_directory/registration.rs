@@ -65,28 +65,7 @@ pub(super) const EDGE_PUBLIC: &[Registration] = edge_public::ROUTES;
 pub(super) const LOGIN: &[Registration] = login::ROUTES;
 
 pub(super) fn mounted(application: &Router, urls: &DocsUrls) -> Vec<Route> {
-    // Replace every service on a private copy, including fallbacks. No probe can run auth or a handler.
-    let matcher = application
-        .clone()
-        .layer(layer_fn(|_inner| {
-            service_fn(|request: Request| {
-                let exact = request
-                    .extensions()
-                    .get::<MatchedPath>()
-                    .is_some_and(|path| path.as_str() == request.uri().path());
-                let status = if exact {
-                    StatusCode::OK
-                } else {
-                    StatusCode::NOT_FOUND
-                };
-                ready(Ok::<_, Infallible>(status))
-            })
-        }))
-        .method_not_allowed_fallback(|| async { StatusCode::METHOD_NOT_ALLOWED });
-    let mut catalog = Mounted {
-        matcher,
-        routes: Vec::new(),
-    };
+    let mut catalog = Mounted::over(application);
     catalog.include(MODEL_ROUTES);
     catalog.include(CHAT);
     catalog.include(EMBEDDINGS);
@@ -121,6 +100,31 @@ struct Mounted {
 }
 
 impl Mounted {
+    fn over(application: &Router) -> Self {
+        // Replace every service on a private copy, including fallbacks. No probe can run auth or a handler.
+        let matcher = application
+            .clone()
+            .layer(layer_fn(|_inner| {
+                service_fn(|request: Request| {
+                    let exact = request
+                        .extensions()
+                        .get::<MatchedPath>()
+                        .is_some_and(|path| path.as_str() == request.uri().path());
+                    let status = if exact {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::NOT_FOUND
+                    };
+                    ready(Ok::<_, Infallible>(status))
+                })
+            }))
+            .method_not_allowed_fallback(|| async { StatusCode::METHOD_NOT_ALLOWED });
+        Self {
+            matcher,
+            routes: Vec::new(),
+        }
+    }
+
     fn include(&mut self, registrations: &[Registration]) {
         for &(method, path, endpoint) in registrations {
             self.add(method, path, endpoint, endpoint);
@@ -208,21 +212,7 @@ impl Mounted {
         let mut paths = BTreeSet::new();
         if let Some(document) = &urls.openapi_url {
             paths.insert(document.as_str());
-            let pages = [
-                (urls.docs_url.as_deref(), "swagger_ui_html"),
-                (
-                    urls.docs_url.as_ref().map(|_url| "/docs/oauth2-redirect"),
-                    "swagger_ui_redirect",
-                ),
-                (urls.redoc_url.as_deref(), "redoc_html"),
-            ];
-            for (page, endpoint) in pages {
-                if let Some(path) = page
-                    && paths.insert(path)
-                {
-                    self.add("GET", path, endpoint, endpoint);
-                }
-            }
+            self.docs_pages(urls, &mut paths);
         }
         if urls.docs_url.as_deref() != Some("/")
             && urls.root_redirect_url.is_some()
@@ -232,6 +222,24 @@ impl Mounted {
         }
         if let Some(document) = &urls.openapi_url {
             self.add("GET", document, "openapi", "openapi");
+        }
+    }
+
+    fn docs_pages<'urls>(&mut self, urls: &'urls DocsUrls, paths: &mut BTreeSet<&'urls str>) {
+        let pages = [
+            (urls.docs_url.as_deref(), "swagger_ui_html"),
+            (
+                urls.docs_url.as_ref().map(|_url| "/docs/oauth2-redirect"),
+                "swagger_ui_redirect",
+            ),
+            (urls.redoc_url.as_deref(), "redoc_html"),
+        ];
+        for (page, endpoint) in pages {
+            if let Some(path) = page
+                && paths.insert(path)
+            {
+                self.add("GET", path, endpoint, endpoint);
+            }
         }
     }
 }

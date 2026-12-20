@@ -11,6 +11,13 @@ use super::super::registration::{
 };
 use super::boot::Entry;
 
+const DOCS_ROUTES: &[(&str, &str, &str)] = &[
+    ("GET", "/", "swagger_ui_html"),
+    ("GET", "/docs/oauth2-redirect", "swagger_ui_redirect"),
+    ("GET", "/redoc", "redoc_html"),
+    ("GET", "/openapi.json", "openapi"),
+];
+
 pub(super) fn check_inventory(entries: &[Entry]) {
     let mut remaining = entries.iter();
     assert_group(&mut remaining, MODEL_ROUTES);
@@ -47,15 +54,7 @@ pub(super) fn check_inventory(entries: &[Entry]) {
     assert_group(&mut remaining, ADMIN_PUBLIC);
     assert_group(&mut remaining, HEALTH_PUBLIC);
     assert_group(&mut remaining, EDGE_PUBLIC);
-    assert_group(
-        &mut remaining,
-        &[
-            ("GET", "/", "swagger_ui_html"),
-            ("GET", "/docs/oauth2-redirect", "swagger_ui_redirect"),
-            ("GET", "/redoc", "redoc_html"),
-            ("GET", "/openapi.json", "openapi"),
-        ],
-    );
+    assert_group(&mut remaining, DOCS_ROUTES);
     assert_group(&mut remaining, LOGIN);
     assert_eq!(remaining.next(), None);
 }

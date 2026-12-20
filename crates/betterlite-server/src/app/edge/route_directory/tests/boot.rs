@@ -54,7 +54,7 @@ async fn read(app: &Router) -> Vec<Entry> {
         response.headers().get(header::CONTENT_TYPE).unwrap(),
         "application/json"
     );
-    let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
     serde_json::from_slice::<Directory>(&bytes).unwrap().routes
 }
 
@@ -192,8 +192,7 @@ async fn docs_enablement_matches_catalog(#[case] disabled: &str, #[case] status:
     assert_eq!(app.oneshot(actual).await.unwrap().status(), status);
 }
 
-#[tokio::test]
-async fn snapshot_replacement() {
+fn probe_app() -> Router {
     let inspect = Router::new().route(
         "/v1/chat/completions",
         post(|Extension(catalog): Extension<RouteCatalog>| async move {
@@ -201,14 +200,25 @@ async fn snapshot_replacement() {
         }),
     );
     let wrong_method = Router::new().route("/v1/embeddings", get(|| async { StatusCode::OK }));
-    let app = routes::router(state_for(&empty_config()), inspect, wrong_method);
-    let before = read(&app).await;
+    routes::router(state_for(&empty_config()), inspect, wrong_method)
+}
+
+#[tokio::test]
+async fn probe_checks_methods_and_paths() {
+    let app = probe_app();
+    let entries = read(&app).await;
     assert!(
-        before
+        entries
             .iter()
             .any(|entry| entry.path == "/v1/chat/completions")
     );
-    assert!(!before.iter().any(|entry| entry.path == "/v1/embeddings"));
+    assert!(!entries.iter().any(|entry| entry.path == "/v1/embeddings"));
+}
+
+#[tokio::test]
+async fn snapshot_replacement() {
+    let app = probe_app();
+    let before = read(&app).await;
     let request = Request::post("/v1/chat/completions")
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(r#"{"model":"chat","messages":[]}"#))

@@ -63,7 +63,9 @@ impl RouteDirectory {
         for entry in entries {
             if let Some(name) = &entry.endpoint {
                 routes.extend(get_app_routes(entry, &Endpoint(name)));
-            } else if entry.app.is_some() && entry.path.is_some() {
+                continue;
+            }
+            if entry.app.is_some() && entry.path.is_some() {
                 routes.extend(get_routes_for_mounted_app(entry));
             }
         }
@@ -73,10 +75,10 @@ impl RouteDirectory {
 
 impl RouteCatalog {
     pub(super) fn registered(router: &Router, urls: &DocsUrls) -> Self {
-        let routes = registration::mounted(router, urls);
-        tracing::debug!(count = routes.len(), "registered proxy routes");
+        let catalog = registration::mounted(router, urls);
+        tracing::debug!(count = catalog.len(), "registered proxy routes");
         Self {
-            entries: Arc::new(ArcSwap::from_pointee(routes)),
+            entries: Arc::new(ArcSwap::from_pointee(catalog)),
         }
     }
 
