@@ -3,4 +3,7 @@ deviations:
   - what: The cache count and item endpoints omit entries that expire on read. The item endpoint also decodes JSON stored as text.
     why: LiteLLM reads the raw dictionaries. The shared memory tier exposes expiry times and normal local reads, which evict expired entries and decode JSON text.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/debug_utils.py#L147-L205
+  - what: GET /otel-spans always returns an empty span list, empty parent groups and a null most recent parent, even with the otel callback configured and OTEL_EXPORTER=in_memory.
+    why: The OpenTelemetry callback keeps its InMemorySpanExporter private, so the debugging router cannot read finished spans as LiteLLM does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/debug_utils.py#L811-L825
 kept_bugs: []

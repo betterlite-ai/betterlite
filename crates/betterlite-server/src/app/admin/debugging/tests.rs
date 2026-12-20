@@ -13,8 +13,13 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::CacheOptions;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_context::local_ttl_cache::CacheValue;
+use betterlite_logging::otel::legacy_policy::span_time::SpanTime;
+use betterlite_logging::otel::service::management::ManagementPayload;
 use betterlite_models::decisions::Json;
+use betterlite_server_management::management_effects::fixtures::harness::parent_span;
+use betterlite_server_management::management_payload::otel_span::ManagementSpanTransport as _;
 use indexmap::IndexMap;
+use opentelemetry::trace::Span as _;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -33,10 +38,16 @@ const COUNTS: &str = "/memory-usage-in-mem-cache";
 const ITEMS: &str = "/memory-usage-in-mem-cache-items";
 
 fn state(environment: BTreeMap<String, String>) -> Arc<ServerState> {
+    configured_state(environment, "")
+}
+
+fn configured_state(environment: BTreeMap<String, String>, settings: &str) -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
-    .load("general_settings:\n  master_key: oracle-master\n")
+    .load(&format!(
+        "general_settings:\n  master_key: oracle-master\n{settings}"
+    ))
     .unwrap();
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
     let memory = shared(
@@ -255,7 +266,38 @@ async fn profile_enables_keyed_route(#[case] key: Option<&str>, #[case] status: 
 #[tokio::test]
 async fn master_sees_empty_spans() {
     let server = state(BTreeMap::new());
-    let response = send(protected(&server), Method::GET, "/otel-spans", Some(MASTER)).await;
+    assert!(server.callback_loggers.management.is_none());
+    assert_empty_spans(protected(&server)).await;
+}
+
+#[tokio::test]
+async fn private_exporter_hides_spans() {
+    let server = configured_state(
+        BTreeMap::from([("OTEL_EXPORTER".to_owned(), "in_memory".to_owned())]),
+        "litellm_settings:\n  callbacks: [\"otel\"]\n",
+    );
+    let app = protected(&server);
+    let telemetry = server.callback_loggers.management.as_ref().unwrap();
+    let parent = parent_span();
+    let payload = ManagementPayload {
+        route: "/user/info".to_owned(),
+        request_data: BTreeMap::new(),
+        response: None,
+        exception: None,
+        start_time: SpanTime::Missing,
+        end_time: SpanTime::Missing,
+    };
+    assert!(parent.lock().is_recording());
+    telemetry
+        .success_hook(&payload, Some(&parent))
+        .await
+        .unwrap();
+    assert!(!parent.lock().is_recording());
+    assert_empty_spans(app).await;
+}
+
+async fn assert_empty_spans(app: Router) {
+    let response = send(app, Method::GET, "/otel-spans", Some(MASTER)).await;
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let body: BTreeMap<String, Json> = serde_json::from_slice(&bytes).unwrap();
