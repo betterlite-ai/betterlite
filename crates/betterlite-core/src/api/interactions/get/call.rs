@@ -35,13 +35,10 @@ pub(crate) fn prepare<Provider>(
 where
     Provider: ProviderFailure,
 {
-    let provider = match provider_name(request) {
-        Ok(provider) => provider,
-        Err(error) => {
-            let fault = InteractionGetError::Client(Box::new(error));
-            return Err(failure(fault, None, redactor));
-        }
-    };
+    let provider = provider_name(request).map_err(|error| {
+        let fault = InteractionGetError::Client(Box::new(error));
+        failure(fault, None, redactor)
+    })?;
     let mut kwargs = request.kwargs.clone();
     let _flag = kwargs.shift_remove(ASYNC_FLAG);
     kwargs
