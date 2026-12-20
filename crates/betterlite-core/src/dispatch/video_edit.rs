@@ -1,17 +1,96 @@
-use std::future::{Ready, ready};
-
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::CallContext;
+use betterlite_error::envelope::WireField;
+use betterlite_error::proxy_exception::openai_error_type_for;
+use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 
 use super::error::DispatchError;
-use crate::operation::video_edit::{VideoEditRequest, VideoEditResult};
+use crate::api::video_router_calls::calls::VideoRouterError;
+use crate::api::video_router_calls::route::{
+    VideoRoute, VideoRouteInput, VideoRouteView, plan_video_route,
+};
+use crate::api::video_router_calls::types::{VideoCallKind, VideoReply};
+use crate::operation::video_edit::{Job, VideoEditRequest, VideoEditResult};
 
-pub fn execute<Metadata, Client>(
-    _request: VideoEditRequest,
+pub(super) mod tests;
+
+pub async fn execute<Metadata: Sync, Client: Sync>(
+    request: VideoEditRequest,
     _context: &CallContext<'_, Metadata, Client>,
-) -> Ready<Result<VideoEditResult, DispatchError>> {
-    ready(Err(DispatchError::NotBuilt {
-        entry: "video_edit",
-    }))
+) -> Result<VideoEditResult, DispatchError> {
+    route(request, Job::Edit, VideoCallKind::Edit)
+        .await
+        .map_err(rejected)
 }
 
-mod tests;
+pub(super) async fn route(
+    request: VideoEditRequest,
+    job: Job,
+    kind: VideoCallKind,
+) -> Result<VideoReply, VideoRouterError> {
+    let mut args = request.args;
+    let input = VideoRouteInput {
+        kind,
+        model: args.fields.get("model").and_then(JsonValue::as_str),
+        team_id: request.team.as_deref(),
+        is_proxy_admin_without_team: request.admin && request.team.is_none(),
+        has_api_key_or_base: args.fields.contains_key("api_key")
+            || args.fields.contains_key("api_base"),
+        user_model: request.user_model.as_deref(),
+    };
+    let view = request
+        .routing
+        .as_ref()
+        .map(|ports| -> &dyn VideoRouteView { ports.view.as_ref() });
+    match plan_video_route(&input, view) {
+        VideoRoute::Direct => job.direct(request.direct.as_ref(), args).await,
+        VideoRoute::NotFound { model } => Err(VideoRouterError::not_found(kind, &model)),
+        VideoRoute::Router {
+            model,
+            specific_deployment,
+        } => {
+            let ports = request
+                .routing
+                .ok_or_else(|| VideoRouterError::not_found(kind, &model))?;
+            args.specific_deployment = specific_deployment;
+            args.fields.remove("model");
+            match job {
+                Job::Edit => ports.calls.avideo_edit(&model, args).await,
+                Job::Extension => ports.calls.avideo_extension(&model, args).await,
+            }
+        }
+    }
+}
+
+pub(super) fn rejected(error: VideoRouterError) -> DispatchError {
+    let (status, error_type, param, code, message) = match error {
+        VideoRouterError::NotFound(missing) => {
+            let status = ProxyModelNotFoundError::STATUS.as_u16();
+            (status, None, None, status.to_string(), missing.detail.error)
+        }
+        VideoRouterError::Mapped { class, message } => {
+            let metadata = class.metadata();
+            (
+                metadata.status_code,
+                text(metadata.error_type),
+                text(metadata.param),
+                metadata.openai_code.unwrap_or(metadata.code),
+                message,
+            )
+        }
+    };
+    DispatchError::Rejected {
+        status,
+        error_type: error_type.unwrap_or_else(|| openai_error_type_for(status).to_owned()),
+        param,
+        code,
+        message,
+    }
+}
+
+fn text(field: WireField) -> Option<String> {
+    match field {
+        WireField::Text(text) => Some(text),
+        WireField::Missing(_) | WireField::Null => None,
+    }
+}

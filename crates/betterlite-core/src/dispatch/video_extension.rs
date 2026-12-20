@@ -1,17 +1,18 @@
-use std::future::{Ready, ready};
-
 use betterlite_context::call_context::CallContext;
 
 use super::error::DispatchError;
+use super::video_edit::{rejected, route};
+use crate::api::video_router_calls::types::VideoCallKind;
+use crate::operation::video_edit::Job;
 use crate::operation::video_extension::{VideoExtensionRequest, VideoExtensionResult};
 
-pub fn execute<Metadata, Client>(
-    _request: VideoExtensionRequest,
+pub async fn execute<Metadata: Sync, Client: Sync>(
+    request: VideoExtensionRequest,
     _context: &CallContext<'_, Metadata, Client>,
-) -> Ready<Result<VideoExtensionResult, DispatchError>> {
-    ready(Err(DispatchError::NotBuilt {
-        entry: "video_extension",
-    }))
+) -> Result<VideoExtensionResult, DispatchError> {
+    route(request, Job::Extension, VideoCallKind::Extension)
+        .await
+        .map_err(rejected)
 }
 
 mod tests;
