@@ -45,7 +45,8 @@ pub struct Startup {
 }
 
 pub async fn start(inputs: &mut LifespanInputs) -> Result<Startup, LifespanError> {
-    let secrets = Arc::new(production_secret_lookup(&inputs.environment));
+    let environment = inputs.environment.clone();
+    let secrets = Arc::new(production_secret_lookup(&environment));
     start_with_secrets(inputs, secrets).await
 }
 
@@ -101,7 +102,7 @@ impl LifespanInputs {
                     let rejected = ConfigFileError::Rejected {
                         path: path.to_owned(),
                     };
-                    return Err(StepError::new("config_file", rejected).into());
+                    return Err(LifespanError::Step(StepError::new("config_file", rejected)));
                 }
                 Err(error) => return Err(error),
             }

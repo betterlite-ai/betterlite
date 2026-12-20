@@ -247,34 +247,3 @@ where
         message: error.to_string(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use betterlite_config::sections::database_urls::Settings;
-    use betterlite_secret_managers::secret_lookup::SecretLookup;
-    use secrecy::SecretString;
-
-    use super::apply_writer_url;
-
-    #[test]
-    fn apply_writer_url_resolves_the_config_url_through_the_lookup() {
-        let settings = Settings {
-            config_url: Some(SecretString::from("os.environ/DB_REF")),
-            ..Settings::default()
-        };
-        let mut environment =
-            BTreeMap::from([("DB_REF".to_owned(), "postgresql://vault/db".to_owned())]);
-        apply_writer_url(
-            &SecretLookup::environment_only(),
-            &settings,
-            &mut environment,
-        )
-        .expect("the writer URL resolves");
-        assert_eq!(
-            environment.get("DATABASE_URL").map(String::as_str),
-            Some("postgresql://vault/db")
-        );
-    }
-}

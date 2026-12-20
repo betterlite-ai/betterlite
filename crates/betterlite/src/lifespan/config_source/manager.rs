@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::convert::Infallible;
 use std::iter::once;
 use std::panic;
 use std::path::Path;
@@ -13,8 +12,6 @@ use betterlite_config::sections::secret_manager_bootstrap::{
 };
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::tls::VerifySetting;
-use betterlite_config::types::Config;
-use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_secret_managers::secret_helpers::{
     SecretManagerReadState, manager_read_is_consulted,
 };
@@ -30,7 +27,7 @@ use tracing::dispatcher::{get_default, set_default};
 
 use crate::config_boot::raw_secret_manager::{RawSecretManager, RawSecretManagerError};
 use crate::db_config_overlay::environ::{
-    ENVIRONMENT_PREFIX, ReferenceVisitor, collect_references, restore_oidc_tokens, walk_entries,
+    ENVIRONMENT_PREFIX, ReferenceVisit, collect_references, restore_oidc_tokens, walk_entries,
 };
 use crate::lifespan::config_load::error::ConfigLoadError;
 
@@ -43,8 +40,8 @@ const MODEL_LIST: &str = "model_list";
 const OIDC_PREFIX: &str = "oidc/";
 
 pub(super) struct PreparedLoad {
+    pub(super) config: ConfigMap,
     pub(super) environment: BTreeMap<String, String>,
-    pub(super) answers: BTreeMap<String, JsonValue>,
 }
 
 // The manager transport blocks, so the whole raw-config initialization and walk runs off the async runtime.
@@ -108,8 +105,8 @@ fn initialize_and_resolve(
     let mut answers = BTreeMap::new();
     for name in names {
         let reference = format!("{ENVIRONMENT_PREFIX}{name}");
-        let answer = read_answer(manager, environment, &reference, &name)?;
-        match answer {
+        let lookup_answer = read_answer(manager, environment, &reference, &name)?;
+        match lookup_answer {
             Some(SecretValue::Text(secret)) => {
                 let text = secret.expose_secret().to_owned();
                 drop(loader_environment.insert(name, text.clone()));
@@ -121,14 +118,14 @@ fn initialize_and_resolve(
             }
             None => {
                 drop(loader_environment.remove(&name));
-                drop(answers.insert(reference.clone(), JsonValue::Null));
                 warn_absent(manager, &reference);
             }
         }
     }
+    apply_document_answers(&mut config, &answers);
     Ok(PreparedLoad {
+        config,
         environment: loader_environment,
-        answers,
     })
 }
 
@@ -225,70 +222,13 @@ pub(super) fn litellm_ssl_verify(config: &ConfigMap) -> Option<VerifySetting> {
 }
 
 // The router reads model_list from the loaded document, so the references become their answers there as LiteLLM writes them into its config dict.
-pub(super) fn apply_document_answers(config: &mut Config, answers: &BTreeMap<String, JsonValue>) {
+fn apply_document_answers(config: &mut ConfigMap, answers: &BTreeMap<String, JsonValue>) {
     if answers.is_empty() {
         return;
     }
-    let Some(model_list) = config.document.values.get_mut(MODEL_LIST) else {
+    let Some(model_list) = config.get_mut(MODEL_LIST) else {
         return;
     };
-    let mut value = config_value_to_json(model_list);
-    let mut visitor = AnswerSubstitution { answers };
-    walk_entries(&mut visitor, once(&mut value), 0).unwrap_or_default();
-    *model_list = json_value_to_config(value);
-}
-
-struct AnswerSubstitution<'answers> {
-    answers: &'answers BTreeMap<String, JsonValue>,
-}
-
-impl ReferenceVisitor for AnswerSubstitution<'_> {
-    type Error = Infallible;
-
-    fn visit_reference(&mut self, value: &mut JsonValue) -> Result<(), Infallible> {
-        let found = value
-            .as_str()
-            .and_then(|reference| self.answers.get(reference))
-            .cloned();
-        if let Some(replacement) = found {
-            *value = replacement;
-        }
-        Ok(())
-    }
-}
-
-fn config_value_to_json(value: &ConfigValue) -> JsonValue {
-    match value {
-        ConfigValue::Null => JsonValue::Null,
-        ConfigValue::Bool(flag) => JsonValue::Bool(*flag),
-        ConfigValue::Number(number) => JsonValue::Number(number.clone()),
-        ConfigValue::Text(text) => JsonValue::String(text.clone()),
-        ConfigValue::List(items) => {
-            JsonValue::Array(items.iter().map(config_value_to_json).collect())
-        }
-        ConfigValue::Object(fields) => JsonValue::Object(
-            fields
-                .iter()
-                .map(|(key, field)| (key.clone(), config_value_to_json(field)))
-                .collect(),
-        ),
-    }
-}
-
-fn json_value_to_config(value: JsonValue) -> ConfigValue {
-    match value {
-        JsonValue::Null => ConfigValue::Null,
-        JsonValue::Bool(flag) => ConfigValue::Bool(flag),
-        JsonValue::Number(number) => ConfigValue::Number(number),
-        JsonValue::String(text) => ConfigValue::Text(text),
-        JsonValue::Array(items) => {
-            ConfigValue::List(items.into_iter().map(json_value_to_config).collect())
-        }
-        JsonValue::Object(fields) => ConfigValue::Object(
-            fields
-                .into_iter()
-                .map(|(key, field)| (key, json_value_to_config(field)))
-                .collect(),
-        ),
-    }
+    let mut visit = ReferenceVisit::Substitute { answers };
+    walk_entries(&mut visit, once(model_list), 0).unwrap_or_default();
 }

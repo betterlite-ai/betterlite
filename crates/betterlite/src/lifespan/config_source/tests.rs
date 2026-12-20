@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::error::Error as _;
 use std::fs;
+use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::ConfigError;
@@ -27,6 +28,8 @@ use crate::config_boot::test_support::{
 };
 use crate::lifespan::config_load::error::ConfigLoadError;
 use crate::lifespan::error::LifespanError;
+use crate::proxy_cli::deps::{CliIo, CliParts};
+use crate::proxy_cli::run_cli;
 
 struct MapReader {
     values: BTreeMap<String, String>,
@@ -463,4 +466,27 @@ fn manager_reference_litellm_ssl_verify_reads_the_setting() {
     );
     let absent = config_from_yaml("model_list: []\n");
     assert_eq!(super::manager::litellm_ssl_verify(&absent), None);
+}
+
+#[tokio::test]
+async fn database_writer_url_resolves_through_the_lookup() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_yaml(
+        &directory,
+        "database.yaml",
+        "model_list: []\ngeneral_settings:\n  master_key: sk-test\n  database_url: os.environ/DB_REF\n",
+    );
+    let mut env = environment(&[("DB_REF", "sqlite:///tmp/not-postgres.db")]);
+    let (io, _output, _stderr) = CliIo::buffered();
+    let args = vec![
+        "--config".to_owned(),
+        path,
+        "--skip_server_startup".to_owned(),
+    ];
+    let code = run_cli(&args, &mut env, &io, &CliParts::default()).await;
+    assert_ne!(code, ExitCode::SUCCESS);
+    assert_eq!(
+        env.get("DATABASE_URL").map(String::as_str),
+        Some("sqlite:///tmp/not-postgres.db")
+    );
 }

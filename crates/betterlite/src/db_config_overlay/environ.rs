@@ -96,21 +96,63 @@ where
     outcome.map_err(|_closed| OverlayError::WorkerUnavailable)
 }
 
-pub(crate) trait ReferenceVisitor {
-    type Error;
-
-    fn visit_reference(&mut self, value: &mut JsonValue) -> Result<(), Self::Error>;
+pub(crate) enum ReferenceVisit<'state> {
+    Resolve {
+        lookup: &'state SecretLookup,
+        env: &'state BTreeMap<String, String>,
+    },
+    Names(&'state mut Vec<String>),
+    Substitute {
+        answers: &'state BTreeMap<String, JsonValue>,
+    },
 }
 
-// _check_for_os_environ_vars: a mapping past the depth limit keeps its references
-pub(crate) fn walk_entries<'value, Values, Visitor>(
-    visitor: &mut Visitor,
+impl ReferenceVisit<'_> {
+    fn visit_reference(&mut self, value: &mut JsonValue) -> Result<(), OverlayError> {
+        match self {
+            Self::Resolve { lookup, env } => {
+                let Some(text) = value.as_str() else {
+                    return Ok(());
+                };
+                let secret = lookup.get_secret(*env, text, None)?;
+                *value = match secret {
+                    Some(SecretValue::Text(resolved)) => {
+                        JsonValue::String(resolved.expose_secret().to_owned())
+                    }
+                    Some(SecretValue::Bool(flag)) => JsonValue::Bool(flag),
+                    None => JsonValue::Null,
+                };
+            }
+            Self::Names(names) => {
+                if let Some(stripped) = value
+                    .as_str()
+                    .and_then(|text| text.strip_prefix(ENVIRONMENT_PREFIX))
+                {
+                    names.push(stripped.to_owned());
+                }
+            }
+            Self::Substitute { answers } => {
+                let found = value
+                    .as_str()
+                    .and_then(|reference| answers.get(reference))
+                    .cloned();
+                if let Some(replacement) = found {
+                    *value = replacement;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+// _check_for_os_environ_vars: a mapping past the depth limit keeps its references, mappings recurse, mappings inside lists recurse, and other list items stay as written
+pub(crate) fn walk_entries<'value, Values>(
+    visit: &mut ReferenceVisit<'_>,
     values: Values,
     depth: usize,
-) -> Result<(), Visitor::Error>
+) -> Result<(), OverlayError>
 where
     Values: IntoIterator<Item = &'value mut JsonValue>,
-    Visitor: ReferenceVisitor,
 {
     if depth > DEFAULT_MAX_RECURSE_DEPTH {
         tracing::warn!(
@@ -119,39 +161,25 @@ where
         return Ok(());
     }
     for value in values {
-        walk_value(visitor, value, depth)?;
+        if value
+            .as_str()
+            .is_some_and(|text| text.starts_with(ENVIRONMENT_PREFIX))
+        {
+            visit.visit_reference(value)?;
+            continue;
+        }
+        let nested = depth.saturating_add(1);
+        match value {
+            JsonValue::Object(fields) => walk_entries(visit, fields.values_mut(), nested)?,
+            JsonValue::Array(items) => {
+                for entry in items.iter_mut().filter_map(JsonValue::as_object_mut) {
+                    walk_entries(visit, entry.values_mut(), nested)?;
+                }
+            }
+            JsonValue::String(_) | JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {}
+        }
     }
     Ok(())
-}
-
-// _resolved_config_value: mappings recurse, mappings inside lists recurse, and other list items stay as written
-fn walk_value<Visitor>(
-    visitor: &mut Visitor,
-    value: &mut JsonValue,
-    depth: usize,
-) -> Result<(), Visitor::Error>
-where
-    Visitor: ReferenceVisitor,
-{
-    if value
-        .as_str()
-        .is_some_and(|text| text.starts_with(ENVIRONMENT_PREFIX))
-    {
-        return visitor.visit_reference(value);
-    }
-    let nested = depth.saturating_add(1);
-    match value {
-        JsonValue::Object(fields) => walk_entries(visitor, fields.values_mut(), nested),
-        JsonValue::Array(items) => {
-            for fields in items.iter_mut().filter_map(JsonValue::as_object_mut) {
-                walk_entries(visitor, fields.values_mut(), nested)?;
-            }
-            Ok(())
-        }
-        JsonValue::String(_) | JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) => {
-            Ok(())
-        }
-    }
 }
 
 pub struct Resolver<'resolve> {
@@ -168,51 +196,19 @@ impl Resolver<'_> {
     where
         Values: IntoIterator<Item = &'value mut JsonValue>,
     {
-        let mut visitor = self;
-        walk_entries(&mut visitor, values, depth)
-    }
-}
-
-impl ReferenceVisitor for &Resolver<'_> {
-    type Error = OverlayError;
-
-    // a missing value becomes null
-    fn visit_reference(&mut self, value: &mut JsonValue) -> Result<(), OverlayError> {
-        let Some(text) = value.as_str() else {
-            return Ok(());
+        let mut visit = ReferenceVisit::Resolve {
+            lookup: self.lookup,
+            env: self.env,
         };
-        let secret = self.lookup.get_secret(self.env, text, None)?;
-        *value = match secret {
-            Some(SecretValue::Text(resolved)) => {
-                JsonValue::String(resolved.expose_secret().to_owned())
-            }
-            Some(SecretValue::Bool(flag)) => JsonValue::Bool(flag),
-            None => JsonValue::Null,
-        };
-        Ok(())
-    }
-}
-
-struct ReferenceNames(Vec<String>);
-
-impl ReferenceVisitor for ReferenceNames {
-    type Error = OverlayError;
-
-    fn visit_reference(&mut self, value: &mut JsonValue) -> Result<(), OverlayError> {
-        if let Some(name) = value
-            .as_str()
-            .and_then(|text| text.strip_prefix(ENVIRONMENT_PREFIX))
-        {
-            self.0.push(name.to_owned());
-        }
-        Ok(())
+        walk_entries(&mut visit, values, depth)
     }
 }
 
 pub(crate) fn collect_references(config: &mut ConfigMap) -> Vec<String> {
-    let mut names = ReferenceNames(Vec::new());
-    walk_entries(&mut names, config.values_mut(), 0).unwrap_or_default();
-    names.0
+    let mut names = Vec::new();
+    let mut visit = ReferenceVisit::Names(&mut names);
+    walk_entries(&mut visit, config.values_mut(), 0).unwrap_or_default();
+    names
 }
 
 pub(crate) fn restore_oidc_tokens(lookup: &SecretLookup, fetched: OidcTokenCache) {

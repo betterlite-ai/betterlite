@@ -4,7 +4,7 @@ use std::path::Path;
 
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::sections::includes::{
-    ConfigMap, IncludeError, LoadError, read_config, resolve_includes,
+    IncludeError, LoadError, read_config, resolve_includes,
 };
 use betterlite_config::types::Config;
 use betterlite_redact::setting_redaction::dump_redacted_config;
@@ -97,32 +97,24 @@ pub async fn load(
     secrets: &SecretLookup,
 ) -> Result<Config, LifespanError> {
     let location = Path::new(path);
-    let resolved =
-        read_resolved(location).map_err(|source| config_file_error(path, location, source))?;
-    let source_text = serialize_resolved(&resolved)
-        .map_err(|serialize_error| config_file_error(path, location, serialize_error))?;
+    let resolved = read_config(location)
+        .and_then(|config| resolve_includes(config, location))
+        .map_err(|source| LoadError::Includes { source })
+        .map_err(|source| config_file_error(path, location, source))?;
     let prepared = manager::prepare(resolved, location, environment, secrets).await?;
     let manager::PreparedLoad {
+        config: resolved_config,
         environment: loader_environment,
-        answers,
     } = prepared;
+    let source_text = serde_json::to_string(&resolved_config)
+        .map_err(|source| LoadError::Serialize { source })
+        .map_err(|source| config_file_error(path, location, source))?;
     let loader = ConfigLoader {
         lookup: loader_environment,
     };
-    let mut config = loader
+    loader
         .load(&source_text)
-        .map_err(|source| config_file_error(path, location, LoadError::Config { source }))?;
-    manager::apply_document_answers(&mut config, &answers);
-    Ok(config)
-}
-
-fn read_resolved(location: &Path) -> Result<ConfigMap, LoadError> {
-    let config = read_config(location).map_err(|source| LoadError::Includes { source })?;
-    resolve_includes(config, location).map_err(|source| LoadError::Includes { source })
-}
-
-fn serialize_resolved(config: &ConfigMap) -> Result<String, LoadError> {
-    serde_json::to_string(config).map_err(|source| LoadError::Serialize { source })
+        .map_err(|source| config_file_error(path, location, LoadError::Config { source }))
 }
 
 fn config_file_error(path: &str, location: &Path, source: LoadError) -> LifespanError {
@@ -136,13 +128,7 @@ fn config_file_error(path: &str, location: &Path, source: LoadError) -> Lifespan
 fn log_load_error(error: &LoadError, location: &Path) {
     match error {
         LoadError::Config { source } => log_config_error(source, location),
-        LoadError::Includes { source } => {
-            if let IncludeError::Yaml { path, .. } = source {
-                tracing::error!(category = "yaml", include = %path.display(), location = %location.display(), "failed to read or resolve configuration");
-            } else {
-                tracing::error!(path = %location.display(), error = %source, "failed to read or resolve configuration");
-            }
-        }
+        LoadError::Includes { source } => log_include_error(source, location),
         LoadError::Serialize { source } => {
             tracing::error!(
                 path = %location.display(),
@@ -185,6 +171,14 @@ fn log_config_error(error: &ConfigError, location: &Path) {
                 "failed to load configuration"
             );
         }
+    }
+}
+
+fn log_include_error(error: &IncludeError, location: &Path) {
+    if let IncludeError::Yaml { path, .. } = error {
+        tracing::error!(category = "yaml", include = %path.display(), location = %location.display(), "failed to read or resolve configuration");
+    } else {
+        tracing::error!(path = %location.display(), error = %error, "failed to read or resolve configuration");
     }
 }
 
