@@ -1,0 +1,13 @@
+id: B10541
+milestone: M8 platform
+title: The proxy reads the spend storage section once, and the success payload and the S3 loggers take its cold storage logger
+status: todo
+depends_on: [B10568, B8742, B9520, B115, B3994, B10380, B10185]
+file: tasks/B10541-spend-storage-one-read.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -6,7 +6,7 @@ description: >-
   litellm.model_cost on every call, so after a reload (get_model_cost_map.py L562) its capability lookups and its
   Anthropic catalog lookups see the new map. Each reader below keeps `Arc<CatalogStore>` (Shared.model_cost or the
   executor's model_cost) or receives the snapshot its caller loaded, and loads once per call; a value derived from the
-  map, such as the Anthropic RawCatalog, lives in a `CatalogDerived` (B10411) and is rebuilt once per swap.
+  map, such as the Anthropic RawCatalog, lives in a `CatalogDerived` (B10410) and is rebuilt once per swap.
   CandidatePatterns compiles regexes and reads no map, so it stays built once.
 
 
@@ -126,7 +126,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "The store and the per-call readers: B10410. CatalogDerived and the cost lookup: B10411. Route, auth, budget and completion state: B10412."
+  - "The store, CatalogDerived and the per-call readers: B10410. The cost lookup: B10411. Route, auth, budget and completion state: B10412."
   - "The token counter: runtime_counter (betterlite-tokenizer count/runtime.rs L24) hands one Arc<ModelCatalog> to Selector, Counter and ModelCapabilities, whose constructors have about 55 callers across 20 crates; LiteLLM's selection reads the append-only anthropic_models and cohere_models sets (utils.py _select_tokenizer_helper), so only a model a reload adds is affected. Unowned (planner notes)."
   - "Private bundled copies in other server crates, unowned (planner notes): betterlite-core api/subscription_dispatch/model_info.rs CopilotModelInfo (built at subscription_dispatch.rs L83), betterlite-server-management model_info_v1/providers.rs CatalogProviders (parsed per listing, pipeline/listing.rs L104), betterlite-server-ops fallback_management.rs (L109), policy_catalog_routes/sdk.rs (L79) and prometheus_hooks/provider.rs (L24), and betterlite-server-passthrough pass_through_logging/vertex_predict_logging.rs (L85)."
 pitfalls:
