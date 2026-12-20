@@ -118,7 +118,14 @@ impl ProviderFailure for FixtureError {
 pub(super) struct EnvironmentSeen {
     pub(super) model: String,
     pub(super) litellm_params: Option<Params>,
+    pub(super) api_key: Option<String>,
     pub(super) headers: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct UrlSeen {
+    pub(super) api_key: Option<String>,
+    pub(super) litellm_params: Params,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -135,6 +142,7 @@ pub(super) struct TransformSeen {
 pub(super) struct Config {
     calls: Mutex<Vec<Seen>>,
     environments: Mutex<Vec<EnvironmentSeen>>,
+    urls: Mutex<Vec<UrlSeen>>,
     transforms: Mutex<Vec<TransformSeen>>,
 }
 
@@ -167,6 +175,14 @@ impl Config {
     #[must_use]
     pub(super) fn environments(&self) -> Vec<EnvironmentSeen> {
         self.environments
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    #[must_use]
+    pub(super) fn urls(&self) -> Vec<UrlSeen> {
+        self.urls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -241,6 +257,7 @@ impl CreateInteractionConfig for Config {
         let seen = EnvironmentSeen {
             model: request.model.to_owned(),
             litellm_params: request.litellm_params.cloned(),
+            api_key: request.api_key.map(|key| key.expose_secret().to_owned()),
             headers: header_strings(request.headers),
         };
         self.environments
@@ -253,6 +270,13 @@ impl CreateInteractionConfig for Config {
     }
 
     fn get_complete_url(&self, request: &CompleteUrlRequest<'_>) -> Result<String, FixtureError> {
+        self.urls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(UrlSeen {
+                api_key: request.api_key.map(|key| key.expose_secret().to_owned()),
+                litellm_params: request.litellm_params.clone(),
+            });
         Ok(format!("{}/v1beta/interactions", request.api_base))
     }
 
