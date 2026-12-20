@@ -66,6 +66,27 @@ pub(crate) enum CompletionError {
     Unexpected,
 }
 
+impl CompletionError {
+    fn into_resolution(self) -> Result<ResolutionError, Self> {
+        match self {
+            Self::Resolve(source) | Self::Deployment(DeploymentError::Resolution { source }) => {
+                Ok(source)
+            }
+            other @ (Self::Setup(_)
+            | Self::Redaction(_)
+            | Self::Call(_)
+            | Self::Json(_)
+            | Self::Event(_)
+            | Self::Unexpected
+            | Self::Deployment(
+                DeploymentError::ApiBase { .. }
+                | DeploymentError::ConfiguredBase { .. }
+                | DeploymentError::Timeout { .. },
+            )) => Err(other),
+        }
+    }
+}
+
 impl From<CompletionError> for CallError {
     fn from(error: CompletionError) -> Self {
         Self::from(plain_error(&error.to_string()))
@@ -113,21 +134,7 @@ impl Client {
     }
 
     pub(crate) fn deployment_error(&self, model: &str, error: CompletionError) -> CallError {
-        let source = match error {
-            CompletionError::Resolve(source)
-            | CompletionError::Deployment(DeploymentError::Resolution { source }) => source,
-            other @ (CompletionError::Setup(_)
-            | CompletionError::Redaction(_)
-            | CompletionError::Call(_)
-            | CompletionError::Json(_)
-            | CompletionError::Event(_)
-            | CompletionError::Unexpected
-            | CompletionError::Deployment(
-                DeploymentError::ApiBase { .. }
-                | DeploymentError::ConfiguredBase { .. }
-                | DeploymentError::Timeout { .. },
-            )) => return CallError::from(other),
-        };
+        let source = error.into_resolution().map_err(CallError::from)?;
         let failure = CompletionCallError::Request(CompletionRequestError::Resolution(source));
         into_call_error(&failure, model, "", &self.redactor)
     }
