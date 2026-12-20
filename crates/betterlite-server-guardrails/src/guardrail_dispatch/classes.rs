@@ -14,7 +14,7 @@ use betterlite_guardrails::guardrail_registry::classes::{ClassBuildError, ClassB
 use betterlite_guardrails::guardrail_registry::integrations::PRESIDIO;
 use betterlite_guardrails::guardrail_registry::rows::GuardrailRows;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
-use betterlite_guardrails::hook_registry::wire::SEMANTIC_GUARD;
+use betterlite_guardrails::hook_registry::wire::{LITELLM_CONTENT_FILTER, SEMANTIC_GUARD};
 use futures_util::future::BoxFuture;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::task::block_in_place;
@@ -63,7 +63,7 @@ impl ClassBuilder for ClassStore {
             .as_ref()
             .ok_or(ClassBuildError::MissingId)?;
         let provider = guardrail.litellm_params.guardrail.as_str();
-        let group = if matches!(provider, PRESIDIO | SEMANTIC_GUARD)
+        let group = if matches!(provider, PRESIDIO | SEMANTIC_GUARD | LITELLM_CONTENT_FILTER)
             && Handle::try_current()
                 .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
         {

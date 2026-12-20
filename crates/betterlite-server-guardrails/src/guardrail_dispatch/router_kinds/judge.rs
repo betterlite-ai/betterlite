@@ -16,7 +16,7 @@ use betterlite_guardrails::guardrail_selection::gate::GuardrailSelection as _;
 use betterlite_guardrails::judge::apply::LLMAsAJudgeGuardrail;
 use betterlite_guardrails::judge::config::{GuardrailEntry, LitellmParamsSource};
 use betterlite_guardrails::judge::hooks::{
-    GuardrailCallData, GuardrailEventHook, is_logged_judge_call,
+    GuardrailCallData, GuardrailEventHook, should_run_guardrail as judge_should_run,
 };
 use betterlite_guardrails::judge::initialize::initialize_guardrail;
 
@@ -100,7 +100,7 @@ impl VendorHook for JudgeHook {
         }
     }
 
-    // logging_only hands the judge its own logged completion, which must never be judged again
+    // the judge's gate takes a plain fn base, so it runs with a pass-through base and the held base gate follows
     fn should_run_guardrail(
         &self,
         base: &GuardrailBase,
@@ -111,9 +111,7 @@ impl VendorHook for JudgeHook {
             litellm_params: data.get("litellm_params").cloned(),
             rest: BTreeMap::new(),
         };
-        if event == GuardrailEventHooks::LoggingOnly
-            && is_logged_judge_call(&call, GuardrailEventHook::LoggingOnly)
-        {
+        if !judge_should_run(&call, judge_event(event), |_call, _event| true) {
             return Ok(false);
         }
         base.should_run_guardrail(data, event, &BTreeSet::new())
@@ -127,5 +125,20 @@ impl VendorHook for JudgeHook {
         log: Option<&'call mut GuardrailLogTarget>,
     ) -> HookFuture<'call, GuardrailApiInputs> {
         Box::pin(judge_apply(self, inputs, data, input_type, log))
+    }
+}
+
+const fn judge_event(event: GuardrailEventHooks) -> GuardrailEventHook {
+    match event {
+        GuardrailEventHooks::PreCall => GuardrailEventHook::PreCall,
+        GuardrailEventHooks::PostCall => GuardrailEventHook::PostCall,
+        GuardrailEventHooks::DuringCall => GuardrailEventHook::DuringCall,
+        GuardrailEventHooks::LoggingOnly => GuardrailEventHook::LoggingOnly,
+        GuardrailEventHooks::PreMcpCall => GuardrailEventHook::PreMcpCall,
+        GuardrailEventHooks::DuringMcpCall => GuardrailEventHook::DuringMcpCall,
+        GuardrailEventHooks::PostMcpCall => GuardrailEventHook::PostMcpCall,
+        GuardrailEventHooks::RealtimeInputTranscription => {
+            GuardrailEventHook::RealtimeInputTranscription
+        }
     }
 }

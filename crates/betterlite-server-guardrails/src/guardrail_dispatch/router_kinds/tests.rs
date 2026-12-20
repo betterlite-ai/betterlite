@@ -747,3 +747,9 @@ async fn router_completion_slot_starts_empty_and_fills_through_the_classes() {
     let callback = classes.selected("guard-router").await.unwrap();
     assert_eq!(vendor(&callback.live).class_name(), "LLMAsAJudgeGuardrail");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn router_content_filter_builds_off_the_worker_on_a_multi_thread_runtime() {
+    let (live, _base) = held(ports(), FILTER).await;
+    assert_eq!(vendor(&live).class_name(), "ContentFilterGuardrail");
+}

@@ -6,7 +6,7 @@ use betterlite_guardrails::judge::initialize::CallbackRegistry;
 use super::router_kinds::error::GuardCompletionError;
 
 // LiteLLM's add_litellm_callback; GuardrailClasses registers the class it builds, so an initializer only hands it back here
-pub struct Collected<T>(pub Option<Arc<T>>);
+pub(crate) struct Collected<T>(pub(crate) Option<Arc<T>>);
 
 impl CallbackRegistry<GuardCompletionError>
     for Collected<LLMAsAJudgeGuardrail<GuardCompletionError>>
