@@ -78,9 +78,6 @@ const SCIM_ROUTES: [&str; 11] = [
     "/scim/v2/Groups/{group_id}",
 ];
 
-// B1208's members/me is self-managed in LiteLLM, so no admitted table carries it
-const MEMBER_SELF_ROUTE_PATTERNS: [&str; 1] = ["/team/{team_id}/members/me"];
-
 // Probes and the kubelet preStop hook reach these without a key, in LiteLLM and in betterlite
 pub const PUBLIC_HEALTH_PATHS: [&str; 4] = [
     "/health/liveliness",
@@ -157,9 +154,6 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
             .iter()
             .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern))
         || classifier::is_mcp_discovery_route(route, Some(method))
-        || MEMBER_SELF_ROUTE_PATTERNS
-            .iter()
-            .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern))
         || check_route_access(route, &RESOURCE_ROUTE_PATTERNS);
     recognized
         .then_some(())
