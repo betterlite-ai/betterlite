@@ -4,9 +4,8 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::http::header::{ALLOW, HeaderName, HeaderValue};
 use axum::response::{IntoResponse as _, Response};
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_exception::ProxyException;
-use serde::Serialize;
 
 use crate::error_body::json_error;
 
@@ -70,9 +69,4 @@ pub(super) fn internal_error(error: &dyn Display) -> Response {
         "internal_server_error",
         "500",
     )
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }

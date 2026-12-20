@@ -64,6 +64,7 @@ dod:
     proof: [stream-hooks-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^agent_endpoints::a2a_routes::tests::/)'
   commands:
     - id: route-tests
       why: a route path, method or key check is missing or wrong

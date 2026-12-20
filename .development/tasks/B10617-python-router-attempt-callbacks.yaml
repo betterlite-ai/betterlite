@@ -129,6 +129,7 @@ dod:
     proof: [python-lint]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^router_caches::tests::attempts::/) | test(/^cooldown_policy::tests::failed_call::/) | test(/^router_observations::tests::logged::/) | test(/^router_call::convert::tests::/)'
   commands:
     - id: attempts-tests
       why: a failed attempt cools nothing, cools after the retry, counts on the wrong leg, or changes what it passes on

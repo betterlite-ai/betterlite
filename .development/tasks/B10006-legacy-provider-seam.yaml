@@ -203,6 +203,7 @@ dod:
     proof: [fixture-lint]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^server::chat_setup::legacy_providers::/) | test(/^python_hooks::load::/) | test(/^legacy_dispatch::/) | test(/^aiohttp_openai_dispatch::/) | test(/^embedding_rerank_providers::/) | test(/^provider::tests::/) | test(/^operation::/) | test(/^server::chat_setup::tests::a_legacy_deployment_without_its_own_credentials_starts::/) | test(/^server::chat_setup::provider_call::tests::/)'
   commands:
     - id: map-config-tests
       why: custom_provider_map is still refused as unsupported, or loses order, duplicates or the entry error

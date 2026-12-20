@@ -64,6 +64,7 @@ dod:
     proof: [server-routing-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^static_eligibility::/) | test(/^routing::router_core::/) | test(/^routing::routing_state::/)'
   commands:
     - id: eligibility-tests
       why: the rpm filter keeps or drops the wrong deployments or raises the wrong error

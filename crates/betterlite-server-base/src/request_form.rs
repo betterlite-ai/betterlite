@@ -6,6 +6,7 @@ use betterlite_core::api::request_body::{
     DecodedJson, MediaTypeKind, RequestBodyError, classify_media_type,
 };
 use betterlite_core::api::request_form::values::{FormFields, FormParts, PartValue, get_form_data};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use std::str;
 use thiserror::Error;
@@ -168,8 +169,8 @@ pub fn last_value<'parts>(parts: &'parts FormParts, field: &str) -> Option<&'par
 }
 
 #[must_use]
-pub fn validation_body(missing: &[&'static str]) -> ValidationBody {
-    ValidationBody {
+pub fn validation_body(missing: &[&'static str]) -> DetailBody<Vec<ValidationDetail>> {
+    DetailBody {
         detail: missing
             .iter()
             .map(|field| ValidationDetail {
@@ -182,19 +183,9 @@ pub fn validation_body(missing: &[&'static str]) -> ValidationBody {
     }
 }
 
-#[derive(Debug, Serialize)]
-pub struct DetailBody {
-    pub detail: &'static str,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ValidationBody {
-    detail: Vec<ValidationDetail>,
-}
-
 // FastAPI 0.162's RequestValidationError for a missing Form(...) field.
 #[derive(Debug, Serialize)]
-struct ValidationDetail {
+pub struct ValidationDetail {
     #[serde(rename = "type")]
     kind: &'static str,
     loc: [&'static str; 2],
