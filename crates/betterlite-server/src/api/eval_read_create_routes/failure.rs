@@ -51,36 +51,17 @@ pub(super) enum CallError {
 }
 
 impl CallError {
-    pub(super) fn for_hook(&self, redactor: &Redactor) -> ProxyHookError {
-        if let Self::Hook(original) = self {
-            return original.clone();
-        }
-        let Self::Admission(failure) = self else {
-            return ProxyHookError::Other(redactor.redact_internal_details(&self.to_string()));
-        };
-        match failure {
-            PreCallFailure::Proxy(original) => ProxyHookError::Proxy(original.clone()),
-            PreCallFailure::Http { status, detail } => ProxyHookError::Http {
-                status: *status,
-                detail: exception_detail_parts(detail).0,
-            },
-            PreCallFailure::RateLimited(limited) => ProxyHookError::Http {
-                status: 429,
-                detail: limited.message.clone(),
-            },
-        }
-    }
-
-    pub(super) fn exception(self, redactor: &Redactor) -> ProxyException {
-        match self {
-            Self::Admission(failure) => admission(failure),
+    pub(super) fn into_failure(self, redactor: &Redactor) -> (ProxyHookError, ProxyException) {
+        let message = redactor.redact_internal_details(&self.to_string());
+        let exception = match self {
+            Self::Admission(failure) => return admission(failure),
             Self::Routing(error) => {
                 let detail = error
                     .http_detail()
                     .unwrap_or_else(|| JsonValue::String(error.to_string()));
                 http(error.status(), &detail)
             }
-            Self::Hook(error) => hook(error),
+            Self::Hook(error) => return (error.clone(), hook(error)),
             Self::Collection(error) => {
                 let cause = if let EvalsCreateListError::Handler(source) = &error.error {
                     Some(source)
@@ -102,7 +83,8 @@ impl CallError {
             Self::Payload(_) | Self::Headers(_) => {
                 http(500, &JsonValue::from("Eval processing failed"))
             }
-        }
+        };
+        (ProxyHookError::Other(message), exception)
     }
 }
 
@@ -122,10 +104,17 @@ fn hook(error: ProxyHookError) -> ProxyException {
     }
 }
 
-fn admission(failure: PreCallFailure) -> ProxyException {
+fn admission(failure: PreCallFailure) -> (ProxyHookError, ProxyException) {
     match failure {
-        PreCallFailure::Proxy(error) => *error,
-        PreCallFailure::Http { status, detail } => http(status, &detail),
+        PreCallFailure::Proxy(error) => (ProxyHookError::Proxy(error.clone()), *error),
+        PreCallFailure::Http { status, detail } => {
+            let exception = http(status, &detail);
+            let raised = ProxyHookError::Http {
+                status,
+                detail: exception.message.clone(),
+            };
+            (raised, exception)
+        }
         PreCallFailure::RateLimited(limited) => {
             let mut exception = http(429, &limited.detail);
             if let Some(headers) = limited.headers {
@@ -136,7 +125,11 @@ fn admission(failure: PreCallFailure) -> ProxyException {
                     })
                     .collect();
             }
-            exception
+            let raised = ProxyHookError::Http {
+                status: 429,
+                detail: limited.message,
+            };
+            (raised, exception)
         }
     }
 }

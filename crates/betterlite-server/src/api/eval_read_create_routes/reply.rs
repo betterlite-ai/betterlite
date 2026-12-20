@@ -77,7 +77,7 @@ impl Call<'_> {
 
     pub(super) async fn handle_exception(&self, error: CallError, mut data: Object) -> Response {
         let server = &self.routes.server;
-        let raised = error.for_hook(&server.executor.redactor);
+        let (raised, exception) = error.into_failure(&server.executor.redactor);
         let path = self.parts.uri.path();
         let call = FailureCall {
             request_data: &mut data,
@@ -94,10 +94,9 @@ impl Call<'_> {
             logging: None,
         };
         let replacement = post_call_failure_hook(&server.shared.proxy_logging, call).await;
-        let mut answer = replacement.map_or_else(
-            || error.exception(&server.executor.redactor),
-            |failure| http(failure.status, &JsonValue::String(failure.detail)),
-        );
+        let mut answer = replacement.map_or(exception, |failure| {
+            http(failure.status, &JsonValue::String(failure.detail))
+        });
         answer
             .headers
             .retain(|name, _| !is_unsafe_header_name(name));

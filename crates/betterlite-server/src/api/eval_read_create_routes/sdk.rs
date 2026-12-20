@@ -117,19 +117,31 @@ impl Routes {
             custom_llm_provider: options.provider.as_deref(),
             kwargs: &kwargs,
         };
-        self.dispatch(arguments, params, logging, &env).await
-    }
-
-    fn collection(&self) -> EvalsCreateListService<'_, BaseLlmHttpHandler, EvalsConfigs> {
-        EvalsCreateListService {
+        let collection = EvalsCreateListService {
             handler: &BASE_LLM_HTTP_HANDLER,
             configs: &self.configs,
             client: &self.server.shared.client,
             core: &self.core,
             redactor: &self.server.executor.redactor,
-        }
+        };
+        let item = EvalsGetUpdateService {
+            handler: collection.handler,
+            configs: collection.configs,
+            client: collection.client,
+            core: collection.core,
+            redactor: collection.redactor,
+        };
+        let services = Services { collection, item };
+        services.dispatch(arguments, params, logging, &env).await
     }
+}
 
+struct Services<'deps> {
+    collection: EvalsCreateListService<'deps, BaseLlmHttpHandler, EvalsConfigs>,
+    item: EvalsGetUpdateService<'deps, BaseLlmHttpHandler, EvalsConfigs>,
+}
+
+impl Services<'_> {
     async fn dispatch(
         &self,
         arguments: Arguments,
@@ -137,10 +149,10 @@ impl Routes {
         logging: &mut LoggingState,
         env: &PrePostEnv<'_>,
     ) -> Result<JsonValue, CallError> {
-        let service = self.collection();
+        let service = &self.collection;
         match arguments {
             Arguments::Create(fields) => {
-                let call = CreateEvalCall {
+                let call = &CreateEvalCall {
                     data_source_config: fields.data_source_config,
                     testing_criteria: fields.testing_criteria,
                     name: fields.name.as_deref(),
@@ -148,16 +160,12 @@ impl Routes {
                     extra_body: &fields.extra_body,
                     params,
                 };
-                let creation = EvalCreation {
-                    call: &call,
-                    logging,
-                    env,
-                };
+                let creation = EvalCreation { call, logging, env };
                 let eval = service.acreate_eval(creation).await.map_err(Box::new)?;
                 Ok(serde_json::to_value(eval)?)
             }
             Arguments::List(page) => {
-                let call = ListEvalsCall {
+                let call = &ListEvalsCall {
                     limit: page.limit,
                     after: page.after.as_deref(),
                     before: page.before.as_deref(),
@@ -165,39 +173,19 @@ impl Routes {
                     order_by: page.order_by,
                     params,
                 };
-                let listing = EvalListing {
-                    call: &call,
-                    logging,
-                    env,
-                };
+                let listing = EvalListing { call, logging, env };
                 let result = service.alist_evals(listing).await.map_err(Box::new)?;
                 Ok(serde_json::to_value(result)?)
             }
-            Arguments::Get(id) => self.retrieve(&id, params, logging, env).await,
+            Arguments::Get(id) => {
+                let call = &GetEvalCall {
+                    eval_id: &id,
+                    params,
+                };
+                let retrieval = EvalRetrieval { call, logging, env };
+                let eval = self.item.aget_eval(retrieval).await.map_err(Box::new)?;
+                Ok(serde_json::to_value(eval)?)
+            }
         }
-    }
-
-    async fn retrieve(
-        &self,
-        eval_id: &str,
-        params: EvalsCallParams<'_>,
-        logging: &mut LoggingState,
-        env: &PrePostEnv<'_>,
-    ) -> Result<JsonValue, CallError> {
-        let service = EvalsGetUpdateService {
-            handler: &BASE_LLM_HTTP_HANDLER,
-            configs: &self.configs,
-            client: &self.server.shared.client,
-            core: &self.core,
-            redactor: &self.server.executor.redactor,
-        };
-        let call = GetEvalCall { eval_id, params };
-        let retrieval = EvalRetrieval {
-            call: &call,
-            logging,
-            env,
-        };
-        let eval = service.aget_eval(retrieval).await.map_err(Box::new)?;
-        Ok(serde_json::to_value(eval)?)
     }
 }
