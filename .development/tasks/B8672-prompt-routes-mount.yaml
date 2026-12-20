@@ -45,7 +45,6 @@ scope:
     - crates/betterlite-server/src/routes/prompts/write/state.rs
     - crates/betterlite-server/src/routes/prompts/write/tests.rs
     - crates/betterlite-server/src/routes/prompts/write/tests/fakes.rs
-    - crates/betterlite-server/src/state/shared.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py
