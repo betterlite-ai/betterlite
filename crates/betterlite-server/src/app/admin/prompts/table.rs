@@ -21,7 +21,7 @@ use betterlite_redis::config_sync::table_actions::{ConfigSyncTableActions, Table
 use chrono::NaiveDateTime;
 use thiserror::Error;
 use tokio_postgres::Row;
-use tokio_postgres::types::Json;
+use tokio_postgres::types::{Json, ToSql};
 
 #[derive(Clone)]
 pub(super) struct PromptStore {
@@ -149,6 +149,22 @@ impl PromptTableActions for PromptStore {
     }
 }
 
+impl Actions<'_> {
+    async fn write_row(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Option<PromptRow>, TableError> {
+        let session = self.access.write.session().await?;
+        let row = session.query_opt(sql, params).await.map_err(backend)?;
+        row.as_ref()
+            .map(decode)
+            .transpose()
+            .map_err(backend)
+            .map_err(TableError::Database)
+    }
+}
+
 impl TableActions for Actions<'_> {
     type Row = PromptRow;
     type Filter = PromptRowFilter;
@@ -165,24 +181,21 @@ impl TableActions for Actions<'_> {
                     COALESCE($8::timestamptz, now()) AT TIME ZONE 'UTC') RETURNING *"#,
             PromptTable::TABLE
         );
-        let session = self.access.write.session().await?;
-        let row = session
-            .query_one(
-                &sql,
-                &[
-                    &data.prompt_id,
-                    &data.version,
-                    &data.environment,
-                    &data.created_by,
-                    &data.litellm_params.map(Json),
-                    &data.prompt_info.map(Json),
-                    &data.created_at,
-                    &data.updated_at,
-                ],
-            )
-            .await
-            .map_err(backend)?;
-        decode(&row).map_err(backend).map_err(TableError::Database)
+        self.write_row(
+            &sql,
+            &[
+                &data.prompt_id,
+                &data.version,
+                &data.environment,
+                &data.created_by,
+                &data.litellm_params.map(Json),
+                &data.prompt_info.map(Json),
+                &data.created_at,
+                &data.updated_at,
+            ],
+        )
+        .await?
+        .ok_or(TableError::MissingRow)
     }
 
     async fn update(
@@ -196,24 +209,16 @@ impl TableActions for Actions<'_> {
                 updated_at = now() AT TIME ZONE 'UTC' WHERE id = $1 RETURNING *"#,
             PromptTable::TABLE
         );
-        let session = self.access.write.session().await?;
-        let row = session
-            .query_opt(
-                &sql,
-                &[
-                    &filter.id,
-                    &Json(data.litellm_params),
-                    &Json(data.prompt_info),
-                    &data.created_by,
-                ],
-            )
-            .await
-            .map_err(backend)?;
-        row.as_ref()
-            .map(decode)
-            .transpose()
-            .map_err(backend)
-            .map_err(TableError::Database)
+        self.write_row(
+            &sql,
+            &[
+                &filter.id,
+                &Json(data.litellm_params),
+                &Json(data.prompt_info),
+                &data.created_by,
+            ],
+        )
+        .await
     }
 
     async fn delete_many(&self, filter: PromptRowFilter) -> Result<usize, TableError> {

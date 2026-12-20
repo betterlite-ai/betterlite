@@ -18,6 +18,7 @@ use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
 use betterlite_redis::redis_cache::RedisCache;
+use betterlite_redis::redis_client_reuse::pubsub::LiveSubscription;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use betterlite_redis_fixture::server::RedisFixture;
@@ -232,46 +233,66 @@ async fn usage_cache(redis: &RedisFixture) -> Arc<RedisCache> {
     .unwrap()
 }
 
+#[rstest]
+#[case::create(Method::POST, "/prompts", CREATE, StatusCode::OK)]
+#[case::update(Method::PUT, PATH, CREATE, StatusCode::OK)]
+#[case::patch(Method::PATCH, PATH, PATCH, StatusCode::OK)]
+#[case::delete(Method::DELETE, PATH, "", StatusCode::OK)]
+#[case::history(Method::GET, HISTORY, "", StatusCode::OK)]
+#[case::rejected(Method::POST, "/prompts", CREATE, StatusCode::INTERNAL_SERVER_ERROR)]
 #[tokio::test]
-async fn oneshot_config_sync() {
+async fn oneshot_config_sync(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] body: &'static str,
+    #[case] expected: StatusCode,
+) {
     let redis = RedisFixture::start().await.unwrap();
     let cache = usage_cache(&redis).await;
     let client = cache.transport.pubsub_client().await.unwrap();
     let channel = "prompts:litellm_proxy.config_change";
-    let mut subscription = client.subscribe(&[channel.to_owned()]).await.unwrap();
     let (fixture, state) = database(Some(cache)).await;
     let app = mount_prompts(Router::new(), &state).layer(Extension(master_caller()));
-    for (method, path, body) in [
-        (Method::POST, "/prompts", CREATE),
-        (Method::PUT, PATH, CREATE),
-        (Method::PATCH, PATH, PATCH),
-        (Method::DELETE, PATH, ""),
-    ] {
-        let response = send(&app, method, path, body).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let event = subscription
-            .next_message(Duration::from_secs(2))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(event.payload, br#"{"object_type":"litellm_prompttable"}"#);
+    if method != Method::POST {
+        let seed = send(&app, Method::POST, "/prompts", CREATE).await;
+        assert_eq!(seed.status(), StatusCode::OK);
     }
-
-    assert_failed_write(&app, &state).await;
-    // A marker bounds the stream without sleeping to check for unexpected publications.
+    if expected == StatusCode::INTERNAL_SERVER_ERROR {
+        reject_inserts(&state).await;
+    }
+    let mut subscription = client.subscribe(&[channel.to_owned()]).await.unwrap();
+    let publishes = method != Method::GET && expected == StatusCode::OK;
+    let response = send(&app, method, path, body).await;
+    assert_eq!(response.status(), expected);
+    if expected == StatusCode::INTERNAL_SERVER_ERROR {
+        let history = send(&app, Method::GET, HISTORY, "").await;
+        assert_eq!(history.status(), StatusCode::NOT_FOUND);
+    }
+    // The marker follows every publication from the request, including unexpected duplicates.
     assert_eq!(client.publish(channel, "end").await.unwrap(), 1);
-    let marker = subscription
-        .next_message(Duration::from_secs(2))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(marker.payload, b"end");
+    if publishes {
+        assert_message(
+            &mut subscription,
+            br#"{"object_type":"litellm_prompttable"}"#,
+        )
+        .await;
+    }
+    assert_message(&mut subscription, b"end").await;
     drop(app);
     drop(state);
     fixture.close_async().await.unwrap();
 }
 
-async fn assert_failed_write(app: &Router, state: &ServerState) {
+async fn assert_message(subscription: &mut LiveSubscription, expected: &[u8]) {
+    let message = subscription
+        .next_message(Duration::from_secs(2))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(message.payload, expected);
+}
+
+async fn reject_inserts(state: &ServerState) {
     // Reject the insert in PostgreSQL after the route has read the next version.
     let db = state.shared.db.as_ref().unwrap();
     let sql = format!(
@@ -284,10 +305,6 @@ async fn assert_failed_write(app: &Router, state: &ServerState) {
         .batch_execute(&sql)
         .await
         .unwrap();
-    let failed = send(app, Method::POST, "/prompts", CREATE).await;
-    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let history = send(app, Method::GET, HISTORY, "").await;
-    assert_eq!(history.status(), StatusCode::NOT_FOUND);
 }
 
 async fn assert_versions(app: &Router, state: &ServerState) {
