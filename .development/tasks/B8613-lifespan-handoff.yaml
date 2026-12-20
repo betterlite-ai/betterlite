@@ -249,9 +249,10 @@ out_of_scope:
   - "Routing plugin resolution in place of B10296's refusal: B363. The policy runtime in place of B10295's refusal: B9320; this task only carries it into Started and Shared. McpRegistry and VectorStores: B9997 and B9998."
   - "Calling init_callbacks: B8742's callback_loggers slot, from app::callbacks::start."
 pitfalls:
+  - "Architect ruling (12-20): the Started struct literal builds one line per field, so it carries one #[expect(clippy::too_many_lines, reason = 'one line per Started field')] inside max_new_expects 1, as B10395 does for Shared. No field grouping to dodge the limit; reviewers do not ask to split it."
   - "The ClassStore must exist before boot_guardrails: a handler built without with_classes initializes guardrails with no class build, so a NotBuilt kind gets through."
   - "A second GuardrailClasses or ClassPorts built anywhere later splits the callback cache between ProxyLogging and the policy routes."
 review_level: security
 budget:
   max_changed_lines: 2050
-  max_new_expects: 0
+  max_new_expects: 1
