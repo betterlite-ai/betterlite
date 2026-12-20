@@ -137,7 +137,7 @@ fn selected(log: &BaselineLog) -> StepView {
     }
 }
 
-fn finish_wire(input: &Input, step: &StepInput) -> Result<(HeaderMap, Url), String> {
+fn finish_wire(input: &Input) -> Result<(HeaderMap, Url), String> {
     let deployment = route_deployment(input);
     let base = deployment
         .and_then(|entry| entry.api_base.as_deref())
@@ -171,7 +171,7 @@ where
     M: MinimumCacheTokens,
 {
     async fn finish(&mut self, step: &StepInput) -> Result<StepView, String> {
-        let (headers, url) = finish_wire(self.input, step)?;
+        let (headers, url) = finish_wire(self.input)?;
         let wire = WireRequest {
             headers: &headers,
             url: &url,

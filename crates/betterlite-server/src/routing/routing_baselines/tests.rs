@@ -6,7 +6,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 
 use super::AutoRouterBaselineCache;
-use crate::guardrails::callback_caps::traits::{HookOverrides, ProxyCallback};
+use crate::guardrails::callback_caps::traits::{HookOverrides, ProxyCallback as _};
 
 fn memory_usage() -> Arc<DualCache<LocalMemoryOps>> {
     let memory = LocalMemoryOps::new(1_024_i64, Arc::new(|| 0.0_f64)).expect("the memory cache");

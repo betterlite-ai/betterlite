@@ -62,15 +62,17 @@ impl Clock for ProbeClock {
 pub(super) struct ProbeCounter(pub(super) AtomicUsize);
 
 impl TokenCounter for ProbeCounter {
-    async fn count(
+    fn count(
         &self,
         _model: &str,
         _api_key: &SecretString,
         _body: &Json,
         _api_base: &str,
-    ) -> Option<i64> {
+    ) -> impl Future<Output = Option<i64>> + Send {
         let index = self.0.fetch_add(1, Ordering::Relaxed);
-        Some(COUNT_RESULTS.get(index).copied().unwrap_or(COUNT_FALLBACK))
+        ready(Some(
+            COUNT_RESULTS.get(index).copied().unwrap_or(COUNT_FALLBACK),
+        ))
     }
 }
 
@@ -124,8 +126,13 @@ impl ModelInfoLookup for Catalog {
 }
 
 impl PriceLookup for Catalog {
-    fn effective_model_info(&self, model: &str, provider: Option<&str>) -> Option<PriceRecord> {
-        let qualified = provider.map_or_else(|| model.to_owned(), |name| format!("{name}/{model}"));
+    fn effective_model_info(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+    ) -> Option<PriceRecord> {
+        let qualified =
+            custom_llm_provider.map_or_else(|| model.to_owned(), |name| format!("{name}/{model}"));
         let entry = self
             .entries
             .get(&qualified)
