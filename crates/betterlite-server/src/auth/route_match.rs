@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
+use crate::app::admin::debugging;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::auto_router_read_api::READ_PATHS;
@@ -210,8 +211,8 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
         return response;
     }
     let method = request.method().as_str().to_owned();
-    if let Err(error) = admit(&route, &method) {
-        return error.into_response();
+    if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
+        return RouteMatchError::Unrecognized.into_response();
     }
     let mut admitted = mark_admitted(request);
     // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.

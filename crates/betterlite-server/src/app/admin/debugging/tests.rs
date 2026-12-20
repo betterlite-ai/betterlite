@@ -7,16 +7,22 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
+use axum::routing::get;
+use betterlite_cache::backend::memory::MemoryCacheOps as _;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::CacheOptions;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use serde_json::Number;
 use tower::ServiceExt as _;
 
 use super::mount;
+use crate::debug_routes::cache_memory::CacheSource as _;
 use crate::routes::{self, key_auth::with_key_auth};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
@@ -105,6 +111,45 @@ fn populate(server: &ServerState) {
         .set_cache(&digest, &Json::Bool(false), options);
     let logging = server.shared.proxy_logging.internal_usage_cache();
     logging.set_cache("usage", &Json::Text("sample".to_owned()), options);
+    server
+        .shared
+        .cache
+        .set_cache("rpm", &Json::Text("17".to_owned()), options);
+}
+
+#[test]
+fn expired_entries_leave_no_ttl() {
+    let memory = LocalMemoryOps::new(1024, Arc::new(|| 10.0)).unwrap();
+    memory
+        .set_cache("stale", CacheValue::Integer(1), Some(-1.0))
+        .unwrap();
+    assert_eq!(memory.ttl_entries().unwrap().len(), 1);
+    let snapshot = memory.snapshot();
+    assert!(snapshot.cache_dict.is_empty());
+    assert!(snapshot.ttl_dict.is_empty());
+}
+
+#[tokio::test]
+async fn router_installed_after_mount() {
+    let server = state(BTreeMap::new());
+    let app = protected(&server);
+    populate(&server);
+    assert!(
+        server
+            .shared
+            .router
+            .install_from_config(&server.config, false)
+            .unwrap()
+    );
+    let response = send(app, Method::GET, ITEMS, Some(MASTER)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let maps: BTreeMap<String, BTreeMap<String, Json>> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        maps["llm_router_cache"]["rpm"],
+        Json::Number(Number::from(17_i64))
+    );
+    assert!(maps["llm_router_ttl"].contains_key("rpm"));
 }
 
 #[tokio::test]
@@ -170,6 +215,28 @@ async fn absent_paths_skip_auth(#[case] path: &str) {
     let server = state(BTreeMap::new());
     let response = send(protected(&server), Method::GET, path, None).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn other_debug_paths_stay_blocked() {
+    let server = state(BTreeMap::new());
+    let path = "/debug/memory/unlisted";
+    let unrelated = Router::new().route(path, get(|| async { "other" }));
+    let app = with_key_auth(mount(unrelated, &server), &server);
+    let response = send(app, Method::GET, path, Some(MASTER)).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[rstest]
+#[case::asyncio(Method::GET, "/debug/asyncio-tasks")]
+#[case::summary(Method::GET, "/debug/memory/summary")]
+#[case::details(Method::GET, "/debug/memory/details")]
+#[case::gc(Method::POST, "/debug/memory/gc/configure")]
+#[tokio::test]
+async fn master_reaches_runtime_routes(#[case] method: Method, #[case] path: &str) {
+    let server = state(BTreeMap::new());
+    let response = send(protected(&server), method, path, Some(MASTER)).await;
+    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
 }
 
 #[rstest]
