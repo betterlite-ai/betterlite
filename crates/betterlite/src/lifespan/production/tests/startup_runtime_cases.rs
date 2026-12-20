@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::env::current_dir;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::settings::settings_rules::UI_SETTINGS_FIELDS;
 use betterlite_config::types::Config;
@@ -10,10 +11,18 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_secret_managers::custom_interface::{
+    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
+};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server::health_shared::results::HealthResultsCache;
 use betterlite_server::health_status_routes::state::HealthResultsSource as _;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use secrecy::SecretString;
 use tokio::fs::{create_dir_all, write};
 use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
@@ -535,4 +544,138 @@ fn ptu_deployments_read_the_flag_through_shared_secrets_on_boot() {
     let snapshot = disabled_router.catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1);
     assert_eq!(snapshot.models[0].model_name, "ptu-deployment");
+}
+
+const PTU_DEPLOYMENT: &str = "model_list:\n  - model_name: ptu-deployment\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: 10\n";
+
+fn ptu_source_with_yaml_flag(value: &str) -> String {
+    format!(
+        "environment_variables:\n  {PTU_COST_ATTRIBUTION_ENV_VAR}: \"{value}\"\n{PTU_DEPLOYMENT}"
+    )
+}
+
+#[test]
+fn ptu_yaml_environment_flag_skips_an_incomplete_deployment() {
+    let env = BootEnv::new(environment(&[]));
+    let mut config = config_from(&ptu_source_with_yaml_flag("true"));
+    run_without_cache(&env, &mut config).expect("the router installs");
+    let router = env.router().expect("the router is installed");
+    assert!(router.catalog_snapshot().models.is_empty());
+}
+
+#[test]
+fn ptu_yaml_environment_flag_overrides_the_process_value() {
+    let enabled = BootEnv::new(environment(&[(PTU_COST_ATTRIBUTION_ENV_VAR, "false")]));
+    let mut enabled_config = config_from(&ptu_source_with_yaml_flag("true"));
+    run_without_cache(&enabled, &mut enabled_config).expect("the router installs");
+    assert!(
+        enabled
+            .router()
+            .expect("the router is installed")
+            .catalog_snapshot()
+            .models
+            .is_empty()
+    );
+    let disabled = BootEnv::new(environment(&[(PTU_COST_ATTRIBUTION_ENV_VAR, "true")]));
+    let mut disabled_config = config_from(&ptu_source_with_yaml_flag("false"));
+    run_without_cache(&disabled, &mut disabled_config).expect("the router installs");
+    let snapshot = disabled
+        .router()
+        .expect("the router is installed")
+        .catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1);
+}
+
+struct CountingManager {
+    reads: Arc<Mutex<Vec<String>>>,
+    answer: Option<&'static str>,
+}
+
+impl CustomSecretManager for CountingManager {
+    fn secret_manager_name(&self) -> &'static str {
+        "counting"
+    }
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        optional_params: Option<&'borrowed CustomParams>,
+    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
+        let result = self.sync_read_secret(secret_name, optional_params);
+        Box::pin(async move { result })
+    }
+
+    fn sync_read_secret(
+        &self,
+        secret_name: &str,
+        _optional_params: Option<&CustomParams>,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(secret_name.to_owned());
+        if secret_name == PTU_COST_ATTRIBUTION_ENV_VAR {
+            Ok(self.answer.map(SecretString::from))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+fn counting_lookup(answer: Option<&'static str>) -> (SecretLookup, Arc<Mutex<Vec<String>>>) {
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let handle: Arc<dyn CustomSecretManager> = Arc::new(CountingManager {
+        reads: Arc::clone(&reads),
+        answer,
+    });
+    let state = ManagerState {
+        client: SecretManagerClient::Custom(handle),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::Custom),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+    };
+    (secret_lookup(Some(state)), reads)
+}
+
+fn recorded_reads(reads: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    reads.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+#[test]
+fn ptu_absent_environment_reference_skips_the_flag_read() {
+    let source = "model_list:\n  - model_name: ptu-deployment\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: os.environ/PTU_COUNT_UNSET\n";
+    let (lookup, reads) = counting_lookup(Some("true"));
+    let env = BootEnv::new(environment(&[])).with_secrets(lookup);
+    let mut config = config_from(source);
+    run_without_cache(&env, &mut config).expect("the router installs");
+    let snapshot = env
+        .router()
+        .expect("the router is installed")
+        .catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1);
+    assert!(
+        !recorded_reads(&reads)
+            .iter()
+            .any(|name| name == PTU_COST_ATTRIBUTION_ENV_VAR)
+    );
+}
+
+#[test]
+fn ptu_database_model_skips_the_flag_read() {
+    let source = "model_list:\n  - model_name: db-deployment\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      db_model: true\n      ptu_count: 10\n";
+    let (lookup, reads) = counting_lookup(Some("true"));
+    let env = BootEnv::new(environment(&[])).with_secrets(lookup);
+    let mut config = config_from(source);
+    run_without_cache(&env, &mut config).expect("the router installs");
+    let snapshot = env
+        .router()
+        .expect("the router is installed")
+        .catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1);
+    assert!(
+        !recorded_reads(&reads)
+            .iter()
+            .any(|name| name == PTU_COST_ATTRIBUTION_ENV_VAR)
+    );
 }

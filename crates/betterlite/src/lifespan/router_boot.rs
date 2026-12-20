@@ -16,7 +16,7 @@ use betterlite_config::types::Config;
 use betterlite_env::EnvError;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
-use betterlite_router_ports::proxy_router::parts::{PtuFlagRead, RouterParts};
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
@@ -141,14 +141,8 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
     let entries = models::run(config, secrets, environment, timezones)?;
     let search_tools = search::entries(config, secrets, environment)?;
     let cache_enabled = cache.runtime.slot.get().is_some();
-    let ptu_flag = if config.sections.deployment_construction.ptu_declared {
-        PtuFlagRead::Resolve
-    } else {
-        PtuFlagRead::Skip
-    };
     let mut parts =
-        RouterParts::from_config_with_ptu_flag(config, cache_enabled, secrets, ptu_flag);
-    parts.entries = entries;
+        RouterParts::from_resolved(config, cache_enabled, secrets, entries, environment);
     parts.search_tools = search_tools;
     parts.timezones = timezones.clone();
     let mut router = ProxyRouter::build(parts)?;
