@@ -396,3 +396,13 @@ fn access_groups_read_the_router_snapshot() {
     assert_eq!(groups.len(), 1);
     assert_eq!(groups["files"], ["chat"]);
 }
+
+#[test]
+fn failed_secret_reads_prevent_file_credential_selection() {
+    let catalog = catalog_of(
+        "model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o, api_key: sk-secret}\n    model_info: {ptu_effective_to: os.environ/oidc/env/END}\n",
+        &[],
+    );
+    assert!(catalog.credentials_with_provider("chat", None).is_err());
+    assert!(catalog.provider_secret("chat", None).is_none());
+}

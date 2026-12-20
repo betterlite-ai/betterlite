@@ -673,3 +673,14 @@ fn boot_registers_an_attributed_reservation_only_with_its_own_id(
     let router = env.router().expect("the router is installed");
     assert_eq!(router.catalog_snapshot().models.len(), expected);
 }
+
+#[test]
+fn boot_rejects_malformed_ptu_values_from_the_environment() {
+    let source = "model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o}\n    model_info: {ptu_count: os.environ/COUNT}\n";
+    let mut config = config_with_lookup(source, &[("COUNT", "sensitive")]);
+    let env = BootEnv::new(environment(&[]));
+    let error = run_without_cache(&env, &mut config).unwrap_err();
+    assert!(error.to_string().contains("ptu_count"));
+    assert!(!format!("{error:?}").contains("sensitive"));
+    assert!(env.router().is_none());
+}

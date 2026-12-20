@@ -9,6 +9,7 @@ use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::entity_model_access::resolved::{ResolvedDeps, can_key_call_resolved_model};
 use betterlite_auth::key_context::model_access::ModelAccessError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::deployment_construction::ResolveError;
 use betterlite_config::types::Config;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
@@ -32,8 +33,16 @@ use crate::auth::key_context::errors::model_exception;
 const ENTRY_KEY: &str = "__betterlite_config_entry";
 static NO_CREDENTIALS: CredentialSnapshot = CredentialSnapshot::new(Vec::new());
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CatalogError {
+    #[error(transparent)]
+    ModelInfo(ResolveError),
+    #[error(transparent)]
+    Router(ProxyRouterError),
+}
+
 pub(crate) struct ConfigCatalog {
-    pub(super) router: Result<ProxyRouter, ProxyRouterError>,
+    pub(super) router: Result<ProxyRouter, CatalogError>,
     pub(super) secrets: Vec<Option<SecretString>>,
 }
 
@@ -43,7 +52,15 @@ impl ConfigCatalog {
         lookup: &SecretLookup,
         environment: &BTreeMap<String, String>,
     ) -> Self {
-        let mut parts = RouterParts::from_shared(config, false, lookup, environment);
+        let mut parts = match RouterParts::from_shared(config, false, lookup, environment) {
+            Ok(parts) => parts,
+            Err(error) => {
+                return Self {
+                    router: Err(CatalogError::ModelInfo(error)),
+                    secrets: Vec::new(),
+                };
+            }
+        };
         for (index, entry) in parts.entries.iter_mut().enumerate() {
             if !entry.model_info.contains_key("id") {
                 let id = generate_model_id(&entry.model_name, &entry.litellm_params);
@@ -55,7 +72,7 @@ impl ConfigCatalog {
                 .insert(ENTRY_KEY.to_owned(), Json::Text(index.to_string()));
         }
         parts.drop_generated_ptu_ids(config);
-        let router = ProxyRouter::build(parts);
+        let router = ProxyRouter::build(parts).map_err(CatalogError::Router);
         let secrets = config
             .model_list
             .iter()

@@ -380,14 +380,16 @@ fn from_config_reads_the_environment_flag_and_prefers_the_manager() {
         false,
         &SecretLookup::environment_only(),
         &environment,
-    );
+    )
+    .unwrap();
     assert!(environment_only.construction.ptu_cost_attribution);
     let manager_false = RouterParts::from_shared(
         &config,
         false,
         &lookup_answering(&[(PTU_COST_ATTRIBUTION_ENV_VAR, "false")]),
         &environment,
-    );
+    )
+    .unwrap();
     assert!(!manager_false.construction.ptu_cost_attribution);
 }
 
@@ -407,7 +409,8 @@ fn from_config_carries_the_configured_environment() {
         false,
         &SecretLookup::environment_only(),
         &environment,
-    );
+    )
+    .unwrap();
     assert_eq!(
         parts.construction.environment.as_deref(),
         Some("production")
@@ -464,7 +467,8 @@ fn from_shared_lays_the_manager_resolved_ptu_and_team_fields() {
         false,
         &lookup_answering(&[("PTU_COUNT", "2"), ("TEAM", "team-m")]),
         &BTreeMap::new(),
-    );
+    )
+    .unwrap();
     let info = &parts.entries[0].model_info;
     assert_eq!(info.get("id"), Some(&Json::Text("reserved-id".to_owned())));
     assert_eq!(
@@ -502,7 +506,8 @@ fn a_resolved_reservation_serves_only_its_team(
         false,
         &lookup_answering(answers),
         &BTreeMap::new(),
-    );
+    )
+    .unwrap();
     let router = ProxyRouter::build(parts).expect("the router builds");
     let snapshot = router.catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1);
@@ -536,7 +541,7 @@ fn an_unresolved_reference_lays_null_over_the_entry_value() {
         params("openai/gpt-4o"),
         JsonObject::from_iter([("team_id".to_owned(), Json::Text("team-b".to_owned()))]),
     )];
-    lay_deferred_info(&config, &SecretLookup::environment_only(), &mut entries);
+    lay_deferred_info(&config, &SecretLookup::environment_only(), &mut entries).unwrap();
     let info = &entries[0].model_info;
     assert_eq!(info.get("team_id"), Some(&Json::Text("team-a".to_owned())));
     assert_eq!(info.get("ptu_count"), Some(&Json::Null));
@@ -612,4 +617,17 @@ fn only_a_generated_id_on_an_attributed_reservation_is_dropped(
     );
     parts.drop_generated_ptu_ids(&config);
     assert_eq!(parts.entries[0].model_info.contains_key("id"), kept);
+}
+
+#[test]
+fn invalid_resolved_counts_stop_router_construction() {
+    let error = RouterParts::from_shared(
+        &reserved_config(),
+        false,
+        &SecretLookup::environment_only(),
+        &BTreeMap::new(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("ptu_count"));
+    assert!(!format!("{error:?}").contains("not-a-count"));
 }

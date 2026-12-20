@@ -17,7 +17,7 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
-use super::{RouterConstruction, Settings};
+use super::{ResolveError, RouterConstruction, Settings, off_runtime};
 use crate::loader::{ConfigError, ConfigLoader};
 
 fn load(source: &str, environment: &[(&str, &str)]) -> Settings {
@@ -186,10 +186,12 @@ fn ptu_and_team_keys_load_through_the_config_loader_with_a_signed_count() {
         &[("TEAM", "team-a"), ("PTU_TO", "2026-02-01T00:00:00Z")],
     );
     assert_eq!(settings.deployments.len(), 4_usize);
-    let resolved = settings.deployments[0].resolve(
-        &SecretLookup::environment_only(),
-        &settings.reference_environment,
-    );
+    let resolved = settings.deployments[0]
+        .resolve(
+            &SecretLookup::environment_only(),
+            &settings.reference_environment,
+        )
+        .unwrap();
     assert_eq!(
         resolved,
         vec![
@@ -220,6 +222,7 @@ fn ptu_and_team_keys_load_through_the_config_loader_with_a_signed_count() {
                 &SecretLookup::environment_only(),
                 &settings.reference_environment
             )
+            .unwrap()
             .is_empty()
     );
 }
@@ -260,46 +263,51 @@ fn debug_names_the_captured_variables_without_their_values() {
 // An oidc/env reference reads the variable it names, so the process value of PTU_TO is kept for it.
 #[rstest]
 #[case::process_value(&[("TEAM", "team-a"), ("PTU_TO", "2027-01-01T00:00:00Z")], Json::Text("2027-01-01T00:00:00Z".to_owned()))]
-#[case::process_unset(&[("TEAM", "team-a")], Json::Null)]
+#[case::date_only(&[("TEAM", "team-a"), ("PTU_TO", "2027-01-01")], Json::Text("2027-01-01".to_owned()))]
 fn an_oidc_env_reference_reads_the_named_process_value(
     #[case] environment: &[(&str, &str)],
     #[case] expected: Json,
 ) {
     let settings = load(PTU_YAML, environment);
-    let resolved = settings.deployments[3].resolve(
-        &SecretLookup::environment_only(),
-        &settings.reference_environment,
-    );
+    let resolved = settings.deployments[3]
+        .resolve(
+            &SecretLookup::environment_only(),
+            &settings.reference_environment,
+        )
+        .unwrap();
     assert_eq!(resolved, vec![("ptu_effective_to", expected)]);
 }
 
 #[rstest]
 #[case::manager_over_invalid_process(
+    "not-a-number",
     Some(&[("PTU_COUNT", "7"), ("TEAM", "team-m")][..]),
     Json::Number(Number::from(7_i64)),
     Json::Text("team-m".to_owned())
 )]
-#[case::manager_boolean_and_a_missing_team(
-    Some(&[("PTU_COUNT", "True")][..]),
-    Json::Text("true".to_owned()),
+#[case::manager_count_and_a_missing_team(
+    "1",
+    Some(&[("PTU_COUNT", "3")][..]),
+    Json::Number(Number::from(3_i64)),
     Json::Text("team-p".to_owned())
 )]
 #[case::process_without_a_manager(
+    "4",
     None,
-    Json::Text("not-a-number".to_owned()),
+    Json::Number(Number::from(4_i64)),
     Json::Text("team-p".to_owned())
 )]
 fn a_manager_value_replaces_the_process_value_of_a_reference(
+    #[case] process: &str,
     #[case] answers: Option<&[(&'static str, &'static str)]>,
     #[case] expected_count: Json,
     #[case] expected_team: Json,
 ) {
-    let settings = load(
-        PTU_YAML,
-        &[("PTU_COUNT", "not-a-number"), ("TEAM", "team-p")],
-    );
+    let settings = load(PTU_YAML, &[("PTU_COUNT", process), ("TEAM", "team-p")]);
     let secrets = answers.map_or_else(SecretLookup::environment_only, lookup_with);
-    let resolved = settings.deployments[2].resolve(&secrets, &settings.reference_environment);
+    let resolved = settings.deployments[2]
+        .resolve(&secrets, &settings.reference_environment)
+        .unwrap();
     assert_eq!(
         resolved,
         vec![("ptu_count", expected_count), ("team_id", expected_team)]
@@ -318,10 +326,12 @@ fn a_long_fractional_rate_keeps_every_digit(
         "model_list:\n  - model_name: reserved\n    model_info:\n      cost_per_ptu_per_hour: {written}\n"
     );
     let settings = load(&source, environment);
-    let resolved = settings.deployments[0].resolve(
-        &SecretLookup::environment_only(),
-        &settings.reference_environment,
-    );
+    let resolved = settings.deployments[0]
+        .resolve(
+            &SecretLookup::environment_only(),
+            &settings.reference_environment,
+        )
+        .unwrap();
     let digits: Number = "0.1234567890123456789012345".parse().unwrap();
     assert_eq!(
         resolved,
@@ -342,10 +352,12 @@ fn a_yaml_boolean_reads_in_each_spelling(#[case] written: &str, #[case] expected
         "model_list:\n  - model_name: reserved\n    model_info:\n      db_model: {written}\n"
     );
     let settings = load(&source, &[]);
-    let resolved = settings.deployments[0].resolve(
-        &SecretLookup::environment_only(),
-        &settings.reference_environment,
-    );
+    let resolved = settings.deployments[0]
+        .resolve(
+            &SecretLookup::environment_only(),
+            &settings.reference_environment,
+        )
+        .unwrap();
     assert_eq!(resolved, vec![("db_model", Json::Bool(expected))]);
 }
 
@@ -379,15 +391,105 @@ fn an_oidc_file_reference_reads_under_the_configured_credential_directory() {
         &source,
         &[("LITELLM_OIDC_ALLOWED_CREDENTIAL_DIRS", allowed)],
     );
-    let resolved = settings.deployments[0].resolve(
-        &SecretLookup::environment_only(),
-        &settings.reference_environment,
-    );
+    let resolved = settings.deployments[0]
+        .resolve(
+            &SecretLookup::environment_only(),
+            &settings.reference_environment,
+        )
+        .unwrap();
     assert_eq!(
         resolved,
         vec![(
             "ptu_effective_to",
             Json::Text("2027-01-01T00:00:00Z".to_owned())
         )]
+    );
+}
+
+#[test]
+fn an_oidc_error_is_distinct_from_an_unset_variable() {
+    let settings = load(PTU_YAML, &[("TEAM", "team-a")]);
+    let lookup = SecretLookup::environment_only();
+    let error = settings.deployments[3]
+        .resolve(&lookup, &settings.reference_environment)
+        .unwrap_err();
+    assert!(matches!(error, ResolveError::Lookup(_)));
+    let fields = settings.deployments[0]
+        .resolve(&lookup, &settings.reference_environment)
+        .unwrap();
+    assert!(fields.contains(&("ptu_effective_to", Json::Null)));
+}
+
+#[rstest]
+#[case::count("ptu_count", "True")]
+#[case::text_count("ptu_count", "secret-value")]
+#[case::rate("cost_per_ptu_per_hour", "secret-value")]
+#[case::flag("db_model", "secret-value")]
+#[case::start("ptu_effective_from", "secret-value")]
+#[case::end("ptu_effective_to", "2026-02-31")]
+fn invalid_manager_values_name_the_field_without_disclosing_the_value(
+    #[case] field: &str,
+    #[case] invalid: &'static str,
+) {
+    let source = format!(
+        "model_list:\n  - model_name: reserved\n    model_info:\n      {field}: os.environ/VALUE\n"
+    );
+    let settings = load(&source, &[]);
+    let lookup = lookup_with(&[("VALUE", invalid)]);
+    let error = settings.deployments[0]
+        .resolve(&lookup, &settings.reference_environment)
+        .unwrap_err();
+    assert!(error.to_string().contains(field));
+    assert!(!format!("{error:?}").contains(invalid));
+}
+
+#[test]
+fn empty_values_are_unset_and_dates_are_checked_even_when_literal() {
+    let settings = load(
+        "model_list:\n  - model_name: reserved\n    model_info: {ptu_count: os.environ/COUNT, db_model: os.environ/DB}\n",
+        &[("COUNT", ""), ("DB", "  ")],
+    );
+    let lookup = SecretLookup::environment_only();
+    let fields = settings.deployments[0]
+        .resolve(&lookup, &settings.reference_environment)
+        .unwrap();
+    assert_eq!(
+        fields,
+        vec![("ptu_count", Json::Null), ("db_model", Json::Null)]
+    );
+    let invalid = load(
+        "model_list:\n  - model_name: reserved\n    model_info: {ptu_effective_to: invalid}\n",
+        &[],
+    );
+    let error = invalid.deployments[0]
+        .resolve(&lookup, &invalid.reference_environment)
+        .unwrap_err();
+    assert!(error.to_string().contains("ptu_effective_to"));
+}
+
+#[test]
+fn the_reader_returns_the_result_of_a_borrowed_lookup() {
+    let secrets = lookup_with(&[("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "True")]);
+    let result = off_runtime(|| RouterConstruction::read(&secrets, &BTreeMap::new())).unwrap();
+    assert!(result.ptu_cost_attribution);
+}
+
+#[test]
+fn manager_values_keep_negative_and_zero_terms_typed() {
+    let settings = load(
+        "model_list:\n  - model_name: reserved\n    model_info: {ptu_count: os.environ/COUNT, cost_per_ptu_per_hour: os.environ/RATE, db_model: os.environ/DB}\n",
+        &[],
+    );
+    let secrets = lookup_with(&[("COUNT", " -1 "), ("RATE", "0"), ("DB", "True")]);
+    let fields = settings.deployments[0]
+        .resolve(&secrets, &settings.reference_environment)
+        .unwrap();
+    assert_eq!(
+        fields,
+        vec![
+            ("ptu_count", Json::Number(Number::from(-1_i64))),
+            ("cost_per_ptu_per_hour", Json::Number(Number::from(0_i64))),
+            ("db_model", Json::Bool(true)),
+        ]
     );
 }

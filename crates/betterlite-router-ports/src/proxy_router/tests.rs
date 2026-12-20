@@ -43,6 +43,7 @@ use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccess
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use secrecy::SecretString;
+use tokio::runtime::Handle;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::{MakeWriter, fmt};
 use uuid::Uuid;
@@ -167,6 +168,10 @@ impl CustomSecretManager for AnswerManager {
         secret_name: &str,
         _optional_params: Option<&CustomParams>,
     ) -> Result<Option<SecretString>, CustomSecretError> {
+        assert!(
+            Handle::try_current().is_err(),
+            "HTTP managers refuse reads inside Tokio"
+        );
         Ok(self
             .0
             .iter()
@@ -373,22 +378,22 @@ fn build_keeps_a_declared_model_info_id() {
     );
 }
 
-#[test]
-fn from_config_reads_the_ptu_flag_through_the_lookup() {
+#[tokio::test]
+async fn from_config_reads_the_ptu_flag_through_the_lookup() {
     let config = load_config();
-    let parts = RouterParts::from_shared(
-        &config,
-        false,
-        &lookup_answering(&[(PTU_COST_ATTRIBUTION_ENV_VAR, "true")]),
-        &BTreeMap::new(),
-    );
+    let secrets = lookup_answering(&[(PTU_COST_ATTRIBUTION_ENV_VAR, "true")]);
+    let parts = RouterParts::from_shared(&config, false, &secrets, &BTreeMap::new()).unwrap();
     assert!(parts.construction.ptu_cost_attribution);
+    *secrets.manager.write().unwrap() = None;
+    let reloaded = RouterParts::from_shared(&config, false, &secrets, &BTreeMap::new()).unwrap();
+    assert!(!reloaded.construction.ptu_cost_attribution);
     let environment_only = RouterParts::from_shared(
         &config,
         false,
         &SecretLookup::environment_only(),
         &BTreeMap::new(),
-    );
+    )
+    .unwrap();
     assert!(!environment_only.construction.ptu_cost_attribution);
     assert!(
         !RouterParts::from_config(&config, false)

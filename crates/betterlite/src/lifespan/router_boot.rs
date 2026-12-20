@@ -8,13 +8,13 @@ pub(crate) mod tests;
 mod value;
 
 use std::collections::BTreeMap;
-use std::panic;
 use std::sync::Arc;
-use std::thread;
 
 use betterlite_cache::disk::Clock;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::deployment_construction::{
+    ResolveError, RouterConstruction, off_runtime,
+};
 use betterlite_config::types::Config;
 use betterlite_env::EnvError;
 use betterlite_redis::redis_cache::RedisCache;
@@ -33,8 +33,7 @@ use jiff::tz::TimeZoneDatabase;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use tracing::dispatcher::{get_default, set_default};
-use tracing::{Span, debug, warn};
+use tracing::{debug, warn};
 
 use self::plugins::BootPlugins;
 use crate::db_object_sync::search_tools::error::SearchToolsError;
@@ -78,6 +77,8 @@ pub enum RouterBootError {
     SearchTools(#[from] SearchToolsError),
     #[error(transparent)]
     Secret(#[from] SecretLookupError),
+    #[error(transparent)]
+    ModelInfo(#[from] ResolveError),
     #[error(transparent)]
     Router(#[from] ProxyRouterError),
     #[error("litellm_settings must be an object")]
@@ -142,26 +143,13 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
         handle,
         plugins: resolved,
     } = inputs;
-    // Vault and CyberArk refuse a blocking send on a Tokio thread, so the secret reads run on a scoped thread that re-enters the caller's subscriber.
-    let dispatch = get_default(Clone::clone);
-    let span = Span::current();
-    let reads = thread::scope(|scope| {
-        let worker = scope.spawn(|| {
-            let _dispatch = set_default(&dispatch);
-            span.in_scope(|| {
-                let mut entries = models::run(config, secrets, environment, timezones)?;
-                lay_deferred_info(config, secrets, &mut entries);
-                let search_tools = search::entries(config, secrets, environment)?;
-                let construction = RouterConstruction::read(secrets, environment);
-                Ok::<_, RouterBootError>((entries, search_tools, construction))
-            })
-        });
-        match worker.join() {
-            Ok(reads) => reads,
-            Err(payload) => panic::resume_unwind(payload),
-        }
-    });
-    let (entries, search_tools, construction) = reads?;
+    let (entries, search_tools, construction) = off_runtime(|| {
+        let mut entries = models::run(config, secrets, environment, timezones)?;
+        lay_deferred_info(config, secrets, &mut entries)?;
+        let search_tools = search::entries(config, secrets, environment)?;
+        let construction = RouterConstruction::read(secrets, environment);
+        Ok::<_, RouterBootError>((entries, search_tools, construction))
+    })??;
     let cache_enabled = cache.runtime.slot.get().is_some();
     let mut parts = RouterParts::with_entries(config, cache_enabled, entries, construction);
     parts.drop_generated_ptu_ids(config);

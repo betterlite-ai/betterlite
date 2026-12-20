@@ -38,7 +38,9 @@ pub(crate) fn build_router(
     prepare: fn(&Config, &mut [ModelEntry]),
     shared: &Shared,
 ) -> Option<Arc<ProxyRouter>> {
-    let mut parts = RouterParts::from_shared(config, false, &shared.secrets, &shared.environment);
+    let mut parts = RouterParts::from_shared(config, false, &shared.secrets, &shared.environment)
+        .inspect_err(|error| tracing::error!(%error, "could not resolve model_info"))
+        .ok()?;
     prepare(config, &mut parts.entries);
     parts.drop_generated_ptu_ids(config);
     match ProxyRouter::build(parts) {
@@ -85,8 +87,16 @@ pub(crate) fn lay_over(config: &Config, entries: &mut [ModelEntry]) {
 }
 
 fn lay_info(info: &mut JsonObject, deployment: &ModelInfoDeployment) {
-    if let Some(text) = &deployment.base_model {
-        info.insert("base_model".to_owned(), Json::Text(text.clone()));
+    for (key, value) in [
+        ("team_id", &deployment.team_id),
+        ("team_public_model_name", &deployment.team_public_model_name),
+        ("base_model", &deployment.base_model),
+    ] {
+        if let Some(text) = value {
+            // The manager's answer, including a missing value, takes precedence over the earlier process lookup.
+            info.entry(key.to_owned())
+                .or_insert_with(|| Json::Text(text.clone()));
+        }
     }
     if let Some(discoverable) = deployment.discoverable {
         info.insert("discoverable".to_owned(), Json::Bool(discoverable));
