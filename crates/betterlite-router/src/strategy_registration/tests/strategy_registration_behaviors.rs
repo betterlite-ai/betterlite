@@ -3,14 +3,16 @@ use std::collections::BTreeMap;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
-use super::{complexity, declared, key, load, quality_default, register, registration, slots};
+use super::{
+    Embedder, complexity, declared, key, load, quality_default, register, registration, slots,
+};
 use crate::adaptive_classification::request_type::RequestType;
-use crate::strategy_registration::Release;
 use crate::strategy_registration::complexity::classifier::Classifier;
 use crate::strategy_registration::declarations::{
     Declarations, Marker, MarkerDeployment, QualityDeclaration,
 };
 use crate::strategy_registration::registry::AdaptiveEntry;
+use crate::strategy_registration::{Release, StrategyRegistration};
 
 const EVERY_MARKER: &str = r#"
 model_list:
@@ -57,14 +59,21 @@ model_list:
       input_cost_per_token: 0.5
 "#;
 
+fn registered_markers() -> (StrategyRegistration<Embedder>, Declarations) {
+    let declared = load(EVERY_MARKER);
+    let registration = registration(false);
+    for deployment in &declared.markers {
+        register(&registration, deployment, &declared.facts).unwrap();
+    }
+    registration
+        .finalize_adaptive(&declared.markers, &declared.facts)
+        .unwrap();
+    (registration, declared)
+}
+
 #[test]
 fn builds_every_marker() {
-    let Declarations { markers, facts } = load(EVERY_MARKER);
-    let registration = registration(false);
-    for deployment in &markers {
-        register(&registration, deployment, &facts).unwrap();
-    }
-    registration.finalize_adaptive(&markers, &facts).unwrap();
+    let (registration, _) = registered_markers();
     let published = registration.published.load_full();
     assert_eq!(slots(&published.semantic), [key("semantic", &[])]);
     assert_eq!(slots(&published.quality), [key("quality", &[])]);
@@ -72,7 +81,7 @@ fn builds_every_marker() {
     let tiered = &published.complexity.entries["tiered"][0].strategy;
     assert_eq!(tiered.default_model, "middle");
     assert!(matches!(tiered.classifier, Classifier::Scorer(_)));
-    assert!(!published.deployment_affinity);
+    assert!(published.deployment_affinity);
     assert_eq!(quality_default(&registration, "quality"), "fallback");
     let AdaptiveEntry::Standalone(selection) = &*published.adaptive.entries["bandit"][0].strategy
     else {
@@ -184,65 +193,66 @@ fn classifier_choice(#[case] config: &str, #[case] completions: bool, #[case] ex
 
 #[test]
 fn adaptive_complexity_and_pins() {
-    let pinned = "        tiers: {SIMPLE: small, MEDIUM: middle}\n        session_affinity: true\n";
-    let adaptive = "        tiers: {SIMPLE: small, MEDIUM: middle}\n        adaptive: true\n";
-    let (mut first, facts) = complexity(pinned);
-    let (mut second, _second_facts) = complexity(pinned);
-    let (mut third, _third_facts) = complexity(adaptive);
-    first.key = key("first", &[]);
-    second.key = key("second", &[]);
-    third.key = key("third", &[]);
+    let (mut pinned, facts) = complexity(
+        "        tiers: {SIMPLE: small, MEDIUM: middle}\n        session_affinity: true\n        deployment_affinity: false\n",
+    );
+    let (mut adaptive, _) = complexity(
+        "        tiers: {SIMPLE: small, MEDIUM: middle}\n        adaptive: true\n        deployment_affinity: false\n",
+    );
+    pinned.key = key("pinned", &[]);
+    adaptive.key = key("adaptive", &["blue"]);
     let registration = registration(false);
-    for deployment in [&first, &second, &third] {
-        register(&registration, deployment, &facts).unwrap();
-        assert!(registration.published.load_full().deployment_affinity);
-    }
+    register(&registration, &pinned, &facts).unwrap();
+    assert!(registration.published.load_full().deployment_affinity);
+    register(&registration, &adaptive, &facts).unwrap();
     registration.finalize_adaptive(&[], &facts).unwrap();
     let published = registration.published.load_full();
-    assert_eq!(slots(&published.adaptive), [key("third", &[])]);
+    assert!(published.deployment_affinity);
+    assert_eq!(slots(&published.adaptive), [adaptive.key.clone()]);
     assert!(matches!(
-        &*published.adaptive.entries["third"][0].strategy,
-        AdaptiveEntry::Complexity(strategy) if strategy.model_name == "third"
+        &*published.adaptive.entries["adaptive"][0].strategy,
+        AdaptiveEntry::Complexity(strategy) if strategy.model_name == "adaptive"
     ));
+    drop(registration.release(&Release {
+        model: &adaptive.model,
+        key: &adaptive.key,
+    }));
+    let remaining = registration.published.load_full();
+    assert!(remaining.adaptive.entries.is_empty());
+    assert_eq!(slots(&remaining.complexity), [pinned.key]);
 }
 
-#[test]
-fn tier_affinity_follows_the_tier_pools() {
-    let configs = [
-        "        tiers: {SIMPLE: small, MEDIUM: middle}\n",
-        "        tiers: {SIMPLE: small, MEDIUM: middle}\n        session_affinity: true\n",
-        "        tiers: {SIMPLE: small, MEDIUM: other}\n",
-    ];
-    let registration = registration(false);
-    for (index, config) in configs.iter().enumerate() {
-        let (mut deployment, facts) = complexity(config);
-        deployment.key = key(&format!("router-{index}"), &[]);
+#[rstest]
+#[case::same_pools(
+    "        tiers: {SIMPLE: small, MEDIUM: middle}\n        session_affinity: true\n",
+    true
+)]
+#[case::edited_pool("        tiers: {SIMPLE: small, MEDIUM: other}\n", false)]
+fn tier_affinity_follows_the_tier_pools(#[case] edit: &str, #[case] same: bool) {
+    let affinity = |config: &str| {
+        let registration = registration(false);
+        let (deployment, facts) = complexity(config);
         register(&registration, &deployment, &facts).unwrap();
-    }
-    let published = registration.published.load_full();
-    let affinity = |name: &str| {
-        published.complexity.entries[name][0]
+        registration.published.load_full().complexity.entries["tiered"][0]
             .strategy
             .tier_affinity_config
             .clone()
     };
-    // a setting outside the pools keeps the pin key, an edited pool changes it
-    assert_eq!(affinity("router-0"), affinity("router-1"));
-    assert_ne!(affinity("router-0"), affinity("router-2"));
-    assert_eq!(affinity("router-0").len(), 64);
+    let original = affinity("        tiers: {SIMPLE: small, MEDIUM: middle}\n");
+    assert_eq!(original.len(), 64);
+    assert_eq!(original == affinity(edit), same);
 }
 
 #[tokio::test]
 async fn upsert_and_release() {
-    let Declarations { markers, facts } = load(EVERY_MARKER);
-    let registration = registration(false);
-    for deployment in &markers {
-        register(&registration, deployment, &facts).unwrap();
-    }
-    let quality = markers
-        .iter()
-        .find(|deployment| deployment.key.model_name == "quality")
-        .unwrap();
+    let (registration, Declarations { markers, facts }) = registered_markers();
+    let named = |name: &str| {
+        markers
+            .iter()
+            .find(|deployment| deployment.key.model_name == name)
+            .unwrap()
+    };
+    let quality = named("quality");
     let edited = MarkerDeployment {
         key: quality.key.clone(),
         model: quality.model.clone(),
@@ -255,15 +265,12 @@ async fn upsert_and_release() {
         model: &quality.model,
         key: &quality.key,
     };
-    let retired = registration
+    let replaced = registration
         .upsert(Some(&previous), &edited, &facts)
         .unwrap();
-    assert!(retired.tasks.is_empty());
+    assert!(replaced.tasks.is_empty());
     assert_eq!(quality_default(&registration, "quality"), "edited");
-    let semantic = markers
-        .iter()
-        .find(|deployment| deployment.key.model_name == "semantic")
-        .unwrap();
+    let semantic = named("semantic");
     let before = registration.published.load_full();
     let retired = registration.release(&Release {
         model: &semantic.model,
@@ -273,14 +280,8 @@ async fn upsert_and_release() {
     let tracker = retired.tasks[0].clone();
     retired.drained().await;
     assert!(tracker.is_closed());
-    assert!(
-        registration
-            .published
-            .load_full()
-            .semantic
-            .entries
-            .is_empty()
-    );
+    let after = registration.published.load_full();
+    assert!(after.semantic.entries.is_empty());
     // a request that loaded the set before the release keeps its router
     assert_eq!(slots(&before.semantic), [key("semantic", &[])]);
 }

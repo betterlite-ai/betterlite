@@ -8,7 +8,7 @@ use super::complexity::ComplexityDeclaration;
 use super::error::RegistrationError;
 use super::registry::StrategyKey;
 use crate::adaptive_classification::config::{
-    AdaptiveRouterConfig, AdaptiveRouterPreferences, DeploymentConfig, resolve,
+    AdaptiveRouterConfig, AdaptiveRouterPreferences, resolve,
 };
 use crate::strategy_router_kind::{StrategyRouterKind, classify_strategy_router_model};
 
@@ -55,33 +55,36 @@ pub struct Declarations {
 // every strategy marker of a loaded config with the facts its constructor reads; the sections are index-aligned
 pub fn declarations(config: &Config) -> Result<Declarations, RegistrationError> {
     let sections = &config.sections;
-    let adaptive = resolve(&sections.adaptive_classification)?;
+    let mut adaptive = resolve(&sections.adaptive_classification)?.into_iter();
     let mut markers = Vec::new();
     let mut models = Vec::with_capacity(config.model_list.len());
     for (index, deployment) in config.model_list.iter().enumerate() {
-        let declared = adaptive.get(index).cloned().flatten();
-        models.push(model_fact(
-            sections,
-            index,
-            &deployment.model_name,
-            declared.as_ref(),
-        ));
-        let model = deployment.litellm_params.model.clone().unwrap_or_default();
-        let Some(kind) = classify_strategy_router_model(&model) else {
+        let (router, preferences) = adaptive
+            .next()
+            .flatten()
+            .map_or((None, None), |row| (row.config, row.preferences));
+        let quality = sections.quality_router.deployments.get(index);
+        let pricing = sections.deployment_pricing_params.deployments.get(index);
+        models.push(ModelFact {
+            model_name: deployment.model_name.clone(),
+            preferences,
+            params_cost: pricing.and_then(|row| row.input_token),
+            info_cost: quality.and_then(|row| row.input_cost_per_token),
+        });
+        let Some(model) = &deployment.litellm_params.model else {
             continue;
         };
-        let tags = sections
-            .tag_matchers
-            .deployments
-            .get(index)
-            .and_then(|declared_tags| declared_tags.tags.clone());
+        let Some(kind) = classify_strategy_router_model(model) else {
+            continue;
+        };
+        let tags = sections.tag_matchers.deployments.get(index);
         markers.push(MarkerDeployment {
             key: StrategyKey {
                 model_name: deployment.model_name.clone(),
-                tags: tags.unwrap_or_default(),
+                tags: tags.and_then(|row| row.tags.clone()).unwrap_or_default(),
             },
-            model,
-            marker: marker(sections, index, kind, declared),
+            model: model.clone(),
+            marker: marker(sections, index, kind, quality, router),
         });
     }
     Ok(Declarations {
@@ -97,7 +100,8 @@ fn marker(
     sections: &Sections,
     index: usize,
     kind: StrategyRouterKind,
-    adaptive: Option<DeploymentConfig>,
+    quality: Option<&quality_section::Deployment>,
+    adaptive: Option<AdaptiveRouterConfig>,
 ) -> Marker {
     match kind {
         StrategyRouterKind::Semantic => Marker::Semantic(
@@ -117,38 +121,10 @@ fn marker(
         ),
         StrategyRouterKind::Complexity => Marker::Complexity(Box::new(complexity(sections, index))),
         StrategyRouterKind::Quality => Marker::Quality(QualityDeclaration {
-            config: sections
-                .quality_router
-                .deployments
-                .get(index)
-                .and_then(|deployment| deployment.config.clone()),
+            config: quality.and_then(|row| row.config.clone()),
             default_model: None,
         }),
-        StrategyRouterKind::Adaptive => {
-            Marker::Adaptive(adaptive.and_then(|deployment| deployment.config))
-        }
-    }
-}
-
-fn model_fact(
-    sections: &Sections,
-    index: usize,
-    model_name: &str,
-    adaptive: Option<&DeploymentConfig>,
-) -> ModelFact {
-    ModelFact {
-        model_name: model_name.to_owned(),
-        preferences: adaptive.and_then(|deployment| deployment.preferences.clone()),
-        params_cost: sections
-            .deployment_pricing_params
-            .deployments
-            .get(index)
-            .and_then(|pricing| pricing.input_token),
-        info_cost: sections
-            .quality_router
-            .deployments
-            .get(index)
-            .and_then(|deployment| deployment.input_cost_per_token),
+        StrategyRouterKind::Adaptive => Marker::Adaptive(adaptive),
     }
 }
 
