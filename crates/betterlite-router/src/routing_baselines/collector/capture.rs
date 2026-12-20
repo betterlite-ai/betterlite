@@ -218,6 +218,31 @@ where
     Some(updated)
 }
 
+fn admitted<'context, C: Clock, R, T, S, M>(
+    collector: &Collector<C, R, T, S, M>,
+    context: &'context BaselineContext,
+    event: &CompletionEvent<'_>,
+) -> Result<&'context NativePredictionTarget, (f64, &'context str)> {
+    let started = context.capture.observation.started_at;
+    let available = event.completion_start_time;
+    let now = collector.clock.now();
+    let complete = event.provider == "anthropic"
+        && event.status_code == 200
+        && (!event.stream || event.prompt_cache_response_complete);
+    let within_window = (started..=now).contains(&available);
+    if context.invalidated.is_some() || !complete || !within_window {
+        let reason = context
+            .invalidated
+            .as_deref()
+            .unwrap_or("incomplete_response");
+        return Err((started.max(now), reason));
+    }
+    match checked_target(collector, context, event) {
+        CheckedTarget::Native(target) => Ok(target),
+        CheckedTarget::Rejected(reason) => Err((available, reason)),
+    }
+}
+
 pub(super) async fn capture<C, R, T, S, M>(
     collector: &Collector<C, R, T, S, M>,
     context: &BaselineContext,
@@ -230,29 +255,11 @@ where
     S: ThinkingCacheSupport,
     M: MinimumCacheTokens,
 {
-    let original = &context.capture.observation;
     if event.cache_hit.0 {
         return Some(response_cache_capture(context));
     }
-    let started = original.started_at;
-    let available = event.completion_start_time;
-    let now = collector.clock.now();
-    let complete = event.provider == "anthropic"
-        && event.status_code == 200
-        && (!event.stream || event.prompt_cache_response_complete);
-    let within_window = (started..=now).contains(&available);
-    if context.invalidated.is_some() || !complete || !within_window {
-        let reason = context
-            .invalidated
-            .as_deref()
-            .unwrap_or("incomplete_response");
-        return Some(uncertain(&context.capture, started.max(now), reason));
+    match admitted(collector, context, event) {
+        Ok(target) => complete_capture(collector, context, event, target).await,
+        Err((available_at, reason)) => Some(uncertain(&context.capture, available_at, reason)),
     }
-    let target = match checked_target(collector, context, event) {
-        CheckedTarget::Native(target) => target,
-        CheckedTarget::Rejected(reason) => {
-            return Some(uncertain(&context.capture, available, reason));
-        }
-    };
-    complete_capture(collector, context, event, target).await
 }
