@@ -4,7 +4,6 @@ use axum::Json;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::resource_config_selection::skills_evals::EvalsConfigTag;
-use betterlite_core::api::eval_http::error::EvalHttpError;
 use betterlite_core::api::eval_http::exchange::{EvalConfig, EvalConnection};
 use betterlite_core::api::eval_run_create_list::EvalRunCreateList;
 use betterlite_core::api::eval_run_create_list::args::{CreateRunArgs, ListRunsArgs};
@@ -59,60 +58,41 @@ impl EvalRunProviders for Configs {
     }
 }
 
-impl Transport {
-    async fn send<T, Handler>(
-        &self,
-        config: EvalConfig<'_>,
-        url: String,
-        headers: Headers,
-        handler: Handler,
-    ) -> Result<T, EvalRunCallError>
-    where
-        Handler: AsyncFnOnce(&EvalConnection<'_>) -> Result<T, EvalHttpError>,
-    {
-        let connection = EvalConnection {
-            config,
-            client: &self.0,
-            url: &url,
-            headers: &headers,
-        };
-        handler(&connection)
-            .await
-            .map_err(EvalRunCallError::Transport)
-    }
+// The SDK requires separate future types for POST and GET. Only POST sends a timeout.
+macro_rules! run_method {
+    ($method:ident($input:ident) -> $pending:ident, $handler:ident, $payload:ident $(, with $timeout:ident)?) => {
+        fn $method<'call>(
+            &'call self,
+            mut log: LogContext<'call, '_>,
+            call: $input<'call>,
+        ) -> $pending<'call> {
+            Box::pin(async move {
+                let connection = EvalConnection {
+                    config: call.config,
+                    client: &self.0,
+                    url: &call.url,
+                    headers: &call.headers,
+                };
+                $handler(&connection, &mut log, $(Some(call.$timeout),)? &call.$payload)
+                    .await
+                    .map_err(EvalRunCallError::Transport)
+            })
+        }
+    };
 }
 
 impl RunTransport for Transport {
-    fn create_run<'call>(
-        &'call self,
-        mut log: LogContext<'call, '_>,
-        call: CreateRunCall<'call>,
-    ) -> PendingCreateRun<'call> {
-        let CreateRunCall {
-            config,
-            url,
-            headers,
-            body,
-            timeout,
-            ..
-        } = call;
-        Box::pin(self.send(config, url, headers, async move |connection| {
-            create_run_handler(connection, &mut log, Some(timeout), &body).await
-        }))
-    }
-
-    fn list_runs<'call>(
-        &'call self,
-        mut log: LogContext<'call, '_>,
-        call: ListRunsCall<'call>,
-    ) -> PendingListRuns<'call> {
-        Box::pin(self.send(
-            call.config,
-            call.url,
-            call.headers,
-            async move |connection| list_runs_handler(connection, &mut log, &call.query).await,
-        ))
-    }
+    run_method!(
+        create_run(CreateRunCall) -> PendingCreateRun,
+        create_run_handler,
+        body,
+        with timeout
+    );
+    run_method!(
+        list_runs(ListRunsCall) -> PendingListRuns,
+        list_runs_handler,
+        query
+    );
 }
 
 #[derive(Deserialize)]
