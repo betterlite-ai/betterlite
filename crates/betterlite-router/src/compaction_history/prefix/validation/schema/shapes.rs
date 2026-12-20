@@ -106,16 +106,16 @@ impl TryFrom<Object> for Breakpoint {
         let mode = text_field(
             &object,
             "mode",
-            "prompt_cache_breakpoint mode must be a string",
+            "prompt_cache_breakpoint mode must be explicit",
         )?;
-        match mode.as_str() {
-            "explicit" => Ok(Self {
-                mode: BreakpointMode::Explicit,
-            }),
-            _ => Err(serde_json::Error::custom(
+        if mode.as_str() != "explicit" {
+            return Err(serde_json::Error::custom(
                 "prompt_cache_breakpoint mode must be explicit",
-            )),
+            ));
         }
+        Ok(Self {
+            mode: BreakpointMode::Explicit,
+        })
     }
 }
 
