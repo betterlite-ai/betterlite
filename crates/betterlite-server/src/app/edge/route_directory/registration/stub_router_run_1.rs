@@ -1,30 +1,6 @@
 use super::Registration;
 
 pub(super) const ROUTES: &[Registration] = &[
-    ("GET", "/models", "model_list"),
-    ("GET", "/v1/models", "model_list"),
-    ("GET", "/models/{model_id}", "model_info"),
-    ("GET", "/v1/models/{model_id}", "model_info"),
-    ("POST", "/chat/completions", "chat_completion"),
-    ("POST", "/v1/chat/completions", "chat_completion"),
-    (
-        "POST",
-        "/engines/{model}/chat/completions",
-        "chat_completion",
-    ),
-    (
-        "POST",
-        "/openai/deployments/{model}/chat/completions",
-        "chat_completion",
-    ),
-    ("POST", "/embeddings", "embeddings"),
-    ("POST", "/v1/embeddings", "embeddings"),
-    ("POST", "/engines/{model}/embeddings", "embeddings"),
-    (
-        "POST",
-        "/openai/deployments/{model}/embeddings",
-        "embeddings",
-    ),
     ("GET", "/v1/access_group", "list_access_groups"),
     ("GET", "/v1/unified_access_group", "list_access_groups"),
     (

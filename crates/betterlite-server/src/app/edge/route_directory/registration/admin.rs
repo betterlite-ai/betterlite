@@ -1,17 +1,6 @@
 use super::Registration;
 
 pub(super) const ROUTES: &[Registration] = &[
-    ("GET", "/global/activity/cache_hits", "get_global_activity"),
-    (
-        "GET",
-        "/gateway/daily/activity",
-        "get_gateway_daily_activity",
-    ),
-    ("POST", "/invitation/new", "new_invitation"),
-    ("GET", "/invitation/info", "invitation_info"),
-    ("POST", "/invitation/update", "invitation_update"),
-    ("POST", "/invitation/delete", "invitation_delete"),
-    ("POST", "/queue/chat/completions", "async_queue_request"),
     ("GET", "/debug/asyncio-tasks", "get_active_tasks_stats"),
     (
         "GET",

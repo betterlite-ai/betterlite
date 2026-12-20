@@ -90,8 +90,8 @@ impl RouteCatalog {
 }
 
 pub fn router() -> Router {
-    let handler = get(|catalog: Option<Extension<RouteCatalog>>| async move {
-        let Extension(catalog) = catalog.ok_or(RouteDirectoryError::Unavailable)?;
+    let handler = get(|installed: Option<Extension<RouteCatalog>>| async move {
+        let Extension(catalog) = installed.ok_or(RouteDirectoryError::Unavailable)?;
         let snapshot = catalog.entries.load_full();
         if snapshot.is_empty() {
             return Err(RouteDirectoryError::Unavailable);

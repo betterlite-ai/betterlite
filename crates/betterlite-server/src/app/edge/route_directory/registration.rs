@@ -1,9 +1,26 @@
-mod areas;
-mod early;
-mod keyed;
+// One table per registration site, in the order routes.rs and the app area mounts install them.
+mod admin;
+mod admin_public;
+mod agents_public;
+mod chat;
+mod edge_public;
+mod embeddings;
+mod health_public;
+mod inference;
+mod inference_public;
 mod login;
-mod public;
-mod writes;
+mod management;
+mod management_public;
+mod mcp_public;
+mod model_routes;
+mod outside_gate;
+mod scim_router;
+mod spend;
+mod spend_public;
+mod stub_router_run_1;
+mod stub_router_run_2;
+mod stub_router_run_3;
+mod stub_router_run_4;
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -25,9 +42,27 @@ use super::PATH;
 // The merge order and Python names come from the registrations. Only Axum decides which ones are live.
 type Registration = (&'static str, &'static str, &'static str);
 
-pub(super) const BASE: [&[Registration]; 3] = [early::ROUTES, writes::ROUTES, keyed::ROUTES];
-pub(super) const AREAS: &[Registration] = areas::ROUTES;
-pub(super) const PUBLIC: &[Registration] = public::ROUTES;
+pub(super) const MODEL_ROUTES: &[Registration] = model_routes::ROUTES;
+pub(super) const CHAT: &[Registration] = chat::ROUTES;
+pub(super) const EMBEDDINGS: &[Registration] = embeddings::ROUTES;
+pub(super) const STUB_ROUTER_RUN_1: &[Registration] = stub_router_run_1::ROUTES;
+pub(super) const STUB_ROUTER_RUN_2: &[Registration] = stub_router_run_2::ROUTES;
+pub(super) const STUB_ROUTER_RUN_3: &[Registration] = stub_router_run_3::ROUTES;
+pub(super) const STUB_ROUTER_RUN_4: &[Registration] = stub_router_run_4::ROUTES;
+pub(super) const SCIM_ROUTER: &[Registration] = scim_router::ROUTES;
+pub(super) const INFERENCE: &[Registration] = inference::ROUTES;
+pub(super) const SPEND: &[Registration] = spend::ROUTES;
+pub(super) const MANAGEMENT: &[Registration] = management::ROUTES;
+pub(super) const ADMIN: &[Registration] = admin::ROUTES;
+pub(super) const OUTSIDE_GATE: &[Registration] = outside_gate::ROUTES;
+pub(super) const MCP_PUBLIC: &[Registration] = mcp_public::ROUTES;
+pub(super) const INFERENCE_PUBLIC: &[Registration] = inference_public::ROUTES;
+pub(super) const AGENTS_PUBLIC: &[Registration] = agents_public::ROUTES;
+pub(super) const SPEND_PUBLIC: &[Registration] = spend_public::ROUTES;
+pub(super) const MANAGEMENT_PUBLIC: &[Registration] = management_public::ROUTES;
+pub(super) const ADMIN_PUBLIC: &[Registration] = admin_public::ROUTES;
+pub(super) const HEALTH_PUBLIC: &[Registration] = health_public::ROUTES;
+pub(super) const EDGE_PUBLIC: &[Registration] = edge_public::ROUTES;
 pub(super) const LOGIN: &[Registration] = login::ROUTES;
 
 pub(super) fn mounted(application: &Router, urls: &DocsUrls) -> Vec<Route> {
@@ -53,13 +88,29 @@ pub(super) fn mounted(application: &Router, urls: &DocsUrls) -> Vec<Route> {
         matcher,
         routes: Vec::new(),
     };
-    for group in BASE {
-        catalog.include(group);
-    }
+    catalog.include(MODEL_ROUTES);
+    catalog.include(CHAT);
+    catalog.include(EMBEDDINGS);
+    catalog.include(STUB_ROUTER_RUN_1);
+    catalog.include(STUB_ROUTER_RUN_2);
+    catalog.include(STUB_ROUTER_RUN_3);
+    catalog.include(STUB_ROUTER_RUN_4);
+    catalog.include(SCIM_ROUTER);
+    catalog.include(INFERENCE);
     catalog.activity();
-    catalog.include(AREAS);
+    catalog.include(SPEND);
+    catalog.include(MANAGEMENT);
+    catalog.include(ADMIN);
     catalog.add("GET", PATH, "get_routes", "get_routes");
-    catalog.include(PUBLIC);
+    catalog.include(OUTSIDE_GATE);
+    catalog.include(MCP_PUBLIC);
+    catalog.include(INFERENCE_PUBLIC);
+    catalog.include(AGENTS_PUBLIC);
+    catalog.include(SPEND_PUBLIC);
+    catalog.include(MANAGEMENT_PUBLIC);
+    catalog.include(ADMIN_PUBLIC);
+    catalog.include(HEALTH_PUBLIC);
+    catalog.include(EDGE_PUBLIC);
     catalog.docs(urls);
     catalog.include(LOGIN);
     catalog.routes

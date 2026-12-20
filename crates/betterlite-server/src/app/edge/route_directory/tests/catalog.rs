@@ -3,14 +3,25 @@ use std::slice::Iter;
 
 use betterlite_server_spend::daily_activity_router::registered_paths;
 
-use super::super::registration::{AREAS, BASE, LOGIN, PUBLIC};
+use super::super::registration::{
+    ADMIN, ADMIN_PUBLIC, AGENTS_PUBLIC, CHAT, EDGE_PUBLIC, EMBEDDINGS, HEALTH_PUBLIC, INFERENCE,
+    INFERENCE_PUBLIC, LOGIN, MANAGEMENT, MANAGEMENT_PUBLIC, MCP_PUBLIC, MODEL_ROUTES, OUTSIDE_GATE,
+    SCIM_ROUTER, SPEND, SPEND_PUBLIC, STUB_ROUTER_RUN_1, STUB_ROUTER_RUN_2, STUB_ROUTER_RUN_3,
+    STUB_ROUTER_RUN_4,
+};
 use super::boot::Entry;
 
 pub(super) fn check_inventory(entries: &[Entry]) {
     let mut remaining = entries.iter();
-    for group in BASE {
-        assert_group(&mut remaining, group);
-    }
+    assert_group(&mut remaining, MODEL_ROUTES);
+    assert_group(&mut remaining, CHAT);
+    assert_group(&mut remaining, EMBEDDINGS);
+    assert_group(&mut remaining, STUB_ROUTER_RUN_1);
+    assert_group(&mut remaining, STUB_ROUTER_RUN_2);
+    assert_group(&mut remaining, STUB_ROUTER_RUN_3);
+    assert_group(&mut remaining, STUB_ROUTER_RUN_4);
+    assert_group(&mut remaining, SCIM_ROUTER);
+    assert_group(&mut remaining, INFERENCE);
     let reports = registered_paths();
     let mut paths = BTreeSet::new();
     for _report in &reports {
@@ -23,9 +34,19 @@ pub(super) fn check_inventory(entries: &[Entry]) {
     for report in &reports {
         assert!(paths.contains(report.path.as_str()), "{}", report.path);
     }
-    assert_group(&mut remaining, AREAS);
+    assert_group(&mut remaining, SPEND);
+    assert_group(&mut remaining, MANAGEMENT);
+    assert_group(&mut remaining, ADMIN);
     assert_group(&mut remaining, &[("GET", "/routes", "get_routes")]);
-    assert_group(&mut remaining, PUBLIC);
+    assert_group(&mut remaining, OUTSIDE_GATE);
+    assert_group(&mut remaining, MCP_PUBLIC);
+    assert_group(&mut remaining, INFERENCE_PUBLIC);
+    assert_group(&mut remaining, AGENTS_PUBLIC);
+    assert_group(&mut remaining, SPEND_PUBLIC);
+    assert_group(&mut remaining, MANAGEMENT_PUBLIC);
+    assert_group(&mut remaining, ADMIN_PUBLIC);
+    assert_group(&mut remaining, HEALTH_PUBLIC);
+    assert_group(&mut remaining, EDGE_PUBLIC);
     assert_group(
         &mut remaining,
         &[
