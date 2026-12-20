@@ -10,6 +10,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as ProviderRequest;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
@@ -101,6 +102,8 @@ fn assert_sent(sent: &ProviderRequest) {
             .to_lowercase()
             .contains("authorization: bearer fixture-key")
     );
+    let fields: RequestMap = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(fields["model"], Json::Text(String::from("gpt-4o-mini")));
 }
 
 fn assert_sdk_error(error: &CallError) {
