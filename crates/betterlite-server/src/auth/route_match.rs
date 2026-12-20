@@ -35,6 +35,8 @@ use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
 use std::sync::Arc;
 
+#[path = "../routes/credentials/admission.rs"]
+mod credential_routes;
 mod tables;
 mod tests;
 
@@ -49,12 +51,6 @@ pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
 const MODEL_BLOCK_ROUTES: [&str; 2] = ["/model/block", "/model/unblock"];
 // model_deprecations serves both spellings, and no admitted table carries either
 const MODEL_DEPRECATION_ROUTES: [&str; 2] = ["/model/deprecations", "/v1/model/deprecations"];
-// key_management_endpoints registers these two routes without adding them to LiteLLM's route tables
-const CREDENTIAL_MIGRATION_ROUTES: [&str; 2] = [
-    "/credentials/migrate-encryption",
-    "/credentials/migrate-encryption/check",
-];
-
 // B2342's organization settings form patches through the v2 route; no route table carries the template
 const ORGANIZATION_V2_PATCH_PATTERN: &str = "/v2/organization/{organization_id}";
 
@@ -124,7 +120,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || CUSTOMER_WRITE_ROUTES.contains(&route)
         || route == TEAM_FILTER_UI_PATH
         || check_route_access(route, &management_routes::admin_viewer_routes())
-        || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
+        || credential_routes::methods(route).is_some()
         || BUDGET_ROUTES.contains(&route)
         || TAG_ROUTE_PATHS.contains(&route)
         || check_route_access(route, &TOOL_ROUTE_PATTERNS)
@@ -169,7 +165,9 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if PUBLIC_HEALTH_PATHS.contains(&route.as_str()) {
         return next.run(request).await;
     }
-    if let Some(response) = search_method_error(&route, request.method()) {
+    if let Some(response) = search_method_error(&route, request.method())
+        .or_else(|| credential_routes::method_error(&route, request.method()))
+    {
         return response;
     }
     // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
