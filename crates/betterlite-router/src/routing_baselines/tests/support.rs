@@ -298,13 +298,7 @@ impl DelayedCounter {
 }
 
 impl TokenCounter for DelayedCounter {
-    async fn count(
-        &self,
-        _model: &str,
-        _api_key: &SecretString,
-        _body: &Json,
-        _api_base: &str,
-    ) -> Option<i64> {
+    async fn count(&self, _: &str, _: &SecretString, _: &Json, _: &str) -> Option<i64> {
         tokio::time::sleep(self.delay).await;
         Some(self.tokens)
     }
@@ -345,13 +339,7 @@ impl BlockingCounter {
 }
 
 impl TokenCounter for BlockingCounter {
-    async fn count(
-        &self,
-        _model: &str,
-        _api_key: &SecretString,
-        _body: &Json,
-        _api_base: &str,
-    ) -> Option<i64> {
+    async fn count(&self, _: &str, _: &SecretString, _: &Json, _: &str) -> Option<i64> {
         self.entered.send_modify(|entered| *entered += 1);
         let _permit = self.release.acquire().await.ok()?;
         Some(1)

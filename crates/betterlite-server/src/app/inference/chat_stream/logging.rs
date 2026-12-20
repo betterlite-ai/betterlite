@@ -89,16 +89,17 @@ impl RequestLogging for ChatRequestLogging {
 
     fn invalidate_baseline<'call>(
         &'call self,
-        _request_data: &'call JsonObject,
+        _: &'call JsonObject,
         reason: &'call str,
         completed: bool,
     ) -> CleanupFuture<'call, Result<(), CleanupError>> {
-        if let Some(logged) = self.logged.as_ref() {
-            let elapsed = (self.now)().duration_since(UNIX_EPOCH).unwrap_or_default();
-            let now = elapsed.as_secs_f64();
-            let mut state = logged.state.lock().unwrap_or_else(PoisonError::into_inner);
-            routing_baselines::invalidate_baseline_cache(&mut state, reason, completed, now);
-        }
+        let Some(logged) = self.logged.as_ref() else {
+            return Box::pin(async { Ok(()) });
+        };
+        let elapsed = (self.now)().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let now = elapsed.as_secs_f64();
+        let mut state = logged.state.lock().unwrap_or_else(PoisonError::into_inner);
+        routing_baselines::invalidate_baseline_cache(&mut state, reason, completed, now);
         Box::pin(async { Ok(()) })
     }
 

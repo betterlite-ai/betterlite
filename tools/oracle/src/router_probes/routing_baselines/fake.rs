@@ -106,10 +106,6 @@ pub(super) struct Catalog {
     pub(super) entries: BTreeMap<String, JsonObject>,
 }
 
-fn price_record(entry: &JsonObject) -> Option<PriceRecord> {
-    serde_json::from_value(serde_json::to_value(entry).ok()?).ok()
-}
-
 impl ModelInfoLookup for Catalog {
     fn get_model_info(
         &self,
@@ -138,11 +134,12 @@ impl PriceLookup for Catalog {
             .entries
             .get(&qualified)
             .or_else(|| self.entries.get(model))?;
-        price_record(entry)
+        serde_json::from_value(serde_json::to_value(entry).ok()?).ok()
     }
 
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
-        price_record(self.entries.get(key)?)
+        let entry = self.entries.get(key)?;
+        serde_json::from_value(serde_json::to_value(entry).ok()?).ok()
     }
 
     fn effective_priced_model(&self, _model: &str, _provider: Option<&str>) -> Option<PricedModel> {
