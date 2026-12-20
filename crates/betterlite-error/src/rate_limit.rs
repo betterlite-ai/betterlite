@@ -7,6 +7,8 @@ use axum::http::header::{HeaderMap, HeaderName, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use betterlite_redact::structured::Payload;
 
+use crate::envelope::DetailBody;
+
 mod tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -110,18 +112,12 @@ impl fmt::Debug for ProxyRateLimitError {
     }
 }
 
-// FastAPI's http_exception_handler writes {"detail": exc.detail} with the exception's status and headers.
-#[derive(serde::Serialize)]
-struct HttpExceptionBody<'detail> {
-    detail: &'detail Payload,
-}
-
 impl IntoResponse for ProxyRateLimitError {
     fn into_response(self) -> Response {
         let Self {
             detail, headers, ..
         } = self;
-        let body = HttpExceptionBody { detail: &detail };
+        let body = DetailBody { detail: &detail };
         let mut response = (StatusCode::TOO_MANY_REQUESTS, Json(body)).into_response();
         if let Some(present) = headers {
             response.headers_mut().extend(present);

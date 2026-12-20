@@ -154,6 +154,7 @@ dod:
     proof: [assembly-tests, handle-tests, oracle]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^routing_retries::/) | test(/^fallback_attempts::/) | test(/^search_tool_routing::/) | test(/^completion_ports::fallback_cooldown::/) | test(/^app::inference::router_completion::tests::/) | test(/^router_completion::tests::/) | test(/^router_single_calls::/) | test(/^router_generic::/)'
   commands:
     - id: carried-failure
       why: the provider error variants still drop the failed deployment, or the change broke a retry, fallback or search test

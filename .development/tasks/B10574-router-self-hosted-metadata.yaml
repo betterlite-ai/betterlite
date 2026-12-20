@@ -129,6 +129,7 @@ dod:
   proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^proxy_router::/) | test(/^routes::model_info_v1::/) | test(/^routes::model_info_v2::/) | test(/^lifespan::router_boot::/) | test(/^lifespan::sync_wiring::/) | test(/^deployment_sync::/)'
   commands:
   - id: live-tests
     why: the live router does not ask, asks more than LiteLLM does, or a config copy asks too
