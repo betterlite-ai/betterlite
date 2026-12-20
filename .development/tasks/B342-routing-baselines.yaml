@@ -37,6 +37,10 @@ description: 'Compute the canonical counterfactual baseline through B068 cost ca
   eight hooks; put it back to nine with autorouter_baseline_cache present.'
 scope:
   paths:
+  - "crates/betterlite-server/src/state/callback_loggers/tests.rs"
+  - "crates/betterlite-server/src/server/steps.rs"
+  - "crates/betterlite-server/src/proxy_logging/adapters/builtin/tests.rs"
+  - "crates/betterlite-server/src/auth/route_match.rs"
   - crates/betterlite-router/src/routing_baselines.rs
   - crates/betterlite-router/src/routing_baselines/**
   - crates/betterlite-server/src/routing/routing_baselines.rs
