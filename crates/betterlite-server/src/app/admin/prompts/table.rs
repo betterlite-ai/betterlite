@@ -129,7 +129,7 @@ impl PromptTableActions for PromptStore {
     }
 
     async fn create(&self, data: PromptRowData) -> Result<PromptRow, StoreError> {
-        self.table()?.create(data).await.map_err(StoreError::Table)
+        Ok(self.table()?.create(data).await?)
     }
 
     async fn update(
@@ -137,10 +137,7 @@ impl PromptTableActions for PromptStore {
         filter: PromptRowFilter,
         data: PromptRowUpdate,
     ) -> Result<Option<PromptRow>, StoreError> {
-        self.table()?
-            .update(data, filter)
-            .await
-            .map_err(StoreError::Table)
+        Ok(self.table()?.update(data, filter).await?)
     }
 
     async fn delete_many(&self, filter: PromptRowFilter) -> Result<u64, StoreError> {
