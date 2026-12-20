@@ -149,7 +149,7 @@ pub(crate) fn router_from_config(config: &Config, cache_enabled: bool) -> ProxyR
 struct FlagManager(&'static str);
 
 impl CustomSecretManager for FlagManager {
-    fn secret_manager_name(&self) -> &'static str {
+    fn secret_manager_name(&self) -> &str {
         "test"
     }
 
