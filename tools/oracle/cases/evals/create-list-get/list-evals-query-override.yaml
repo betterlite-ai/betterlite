@@ -6,16 +6,32 @@ config: |-
   general_settings:
     master_key: sk-master
 env: {}
-request:
-  method: GET
-  path: /v1/evals?model=judge&limit=10&after=ev_10&before=ev_71&order=asc&order_by=created_at
-  headers: {authorization: Bearer sk-master, content-type: application/json}
-  body:
-    limit: 4
-    after: null
-    order: desc
-    order_by: updated_at
+# Compare cursor and limit precedence separately because the oracle compares raw query strings.
+steps:
+  - request:
+      method: GET
+      path: /v1/evals?model=judge&limit=10&after=ev_10&before=ev_71&order=asc&order_by=created_at
+      headers: {authorization: Bearer sk-master, content-type: application/json}
+      body: {limit: 4, after: null, before: null, order: desc, order_by: updated_at}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id, x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - request:
+      method: GET
+      path: /v1/evals?model=judge&limit=10&after=ev_10&before=ev_71&order=asc&order_by=created_at
+      headers: {authorization: Bearer sk-master, content-type: application/json}
+      body: {limit: null, order: desc}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id, x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
 upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {data: [], has_more: false}
   - status: 200
     headers: {content-type: application/json}
     body:
@@ -24,8 +40,3 @@ upstream:
       first_id: ev_42
       last_id: ev_42
       has_more: true
-compare:
-  headers: [content-type]
-  headers_present: [x-litellm-call-id, x-litellm-version]
-  upstream_headers: [authorization]
-  ignore: []
