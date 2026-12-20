@@ -6,8 +6,6 @@ use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks:
 use tokio::sync::Mutex;
 
 use self::table::PromptTable;
-use crate::routes::prompts::write::state::PromptWriteState;
-use crate::routes::prompts::{read, write};
 use crate::state::ServerState;
 
 mod table;
@@ -21,24 +19,23 @@ pub(crate) const PATHS: [&str; 5] = [
     "/prompts/{prompt_id}/versions",
 ];
 
+pub(crate) struct PromptRouters {
+    pub(crate) read: Router,
+    pub(crate) write: Router,
+}
+
 pub(crate) fn mount_prompts(router: Router, state: &Arc<ServerState>) -> Router {
     let shared = &state.shared;
     let table = shared
         .db
         .as_ref()
         .map(|store| PromptTable(Arc::clone(store)));
-    let reader = read::PromptReadState {
-        table: table.clone().map(Arc::new),
-        prompts: Arc::clone(&shared.prompts),
-    };
-    let writer = PromptWriteState {
+    let routes = PromptRouters::from_registry(
+        Arc::clone(&shared.prompts),
         table,
-        registry: Arc::clone(&shared.prompts),
-        callbacks: Arc::new(Mutex::new(CallbackEvents)),
-    };
-    router
-        .merge(read::routes(reader))
-        .merge(write::routes(Arc::new(writer)))
+        Arc::new(Mutex::new(CallbackEvents)),
+    );
+    router.merge(routes.read).merge(routes.write)
 }
 
 // The shared prompt registry owns the live clients. Keep their contents out of the tracing sink.

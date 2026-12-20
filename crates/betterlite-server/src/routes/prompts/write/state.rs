@@ -7,7 +7,35 @@ use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use tokio::sync::{Mutex, RwLock};
 
 use super::error::PromptWriteError;
+use crate::app::admin::prompts::PromptRouters;
 use crate::auth::auth_identity::AuthContext;
+use crate::routes::prompts::{read, write};
+
+// Keep the handler state types inside the private routes::prompts module.
+impl PromptRouters {
+    pub(crate) fn from_registry<Table>(
+        registry: Arc<RwLock<InMemoryPromptRegistry>>,
+        table: Option<Table>,
+        callbacks: Arc<Mutex<dyn PromptCallbackManager + Send>>,
+    ) -> Self
+    where
+        Table: PromptTableActions + Clone + 'static,
+    {
+        let reader = read::PromptReadState {
+            prompts: Arc::clone(&registry),
+            table: table.clone().map(Arc::new),
+        };
+        let writer = PromptWriteState {
+            table,
+            registry,
+            callbacks,
+        };
+        Self {
+            read: read::routes(reader),
+            write: write::routes(Arc::new(writer)),
+        }
+    }
+}
 
 pub(crate) struct PromptWriteState<Table> {
     pub(crate) table: Option<Table>,
