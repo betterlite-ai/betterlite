@@ -27,7 +27,7 @@ pub fn compute_budget_reset_at(
     let BudgetResetSettings {
         timezone,
         reset_time_of_day,
-        budget_rollover: _,
+        ..
     } = settings;
     next_standardized_reset_time(
         duration,

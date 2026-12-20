@@ -84,14 +84,17 @@ async fn reset_phase_success_reaches_the_pipeline() {
         ("num_keys_updated", Json::Number(Number::from(3_u64))),
         ("num_keys_failed", Json::Number(Number::from(1_u64))),
     ]);
-    slot.emit(PhaseSuccessEvent {
-        service: RESET_BUDGET_JOB_SERVICE,
-        call_type: "reset_budget_keys".to_owned(),
-        duration_seconds: 2.5_f64,
-        start_time: start,
-        end_time: end,
-        event_metadata,
-    });
+    PhaseSuccessSink::emit(
+        &slot,
+        PhaseSuccessEvent {
+            service: RESET_BUDGET_JOB_SERVICE,
+            call_type: "reset_budget_keys".to_owned(),
+            duration_seconds: 2.5_f64,
+            start_time: start,
+            end_time: end,
+            event_metadata,
+        },
+    );
     let report = pipeline.stop().await;
     assert_eq!(report.accepted, 1);
     assert_eq!(report.completed, 1);
@@ -119,15 +122,18 @@ async fn reset_phase_failure_carries_the_error() {
     let start = instant("2026-12-20T00:00:00Z");
     let end = instant("2026-12-20T00:00:00.250Z");
     let event_metadata = BTreeMap::from([("num_keys_found", Json::Number(Number::from(7_u64)))]);
-    slot.emit(PhaseFailureEvent {
-        service: RESET_BUDGET_JOB_SERVICE,
-        call_type: "reset_budget_keys".to_owned(),
-        error: "database unavailable".to_owned(),
-        duration_seconds: 0.25_f64,
-        start_time: start,
-        end_time: end,
-        event_metadata,
-    });
+    PhaseFailureSink::emit(
+        &slot,
+        PhaseFailureEvent {
+            service: RESET_BUDGET_JOB_SERVICE,
+            call_type: "reset_budget_keys".to_owned(),
+            error: "database unavailable".to_owned(),
+            duration_seconds: 0.25_f64,
+            start_time: start,
+            end_time: end,
+            event_metadata,
+        },
+    );
     let report = pipeline.stop().await;
     assert_eq!(report.accepted, 1);
     assert_eq!(report.completed, 1);
@@ -153,23 +159,29 @@ async fn reset_phase_events_wait_for_a_pipeline() {
         pipeline: Arc::default(),
     };
     let start = instant("2026-12-20T00:00:00Z");
-    slot.emit(PhaseSuccessEvent {
-        service: RESET_BUDGET_JOB_SERVICE,
-        call_type: "reset_budget_keys".to_owned(),
-        duration_seconds: 0.0_f64,
-        start_time: start,
-        end_time: start,
-        event_metadata: BTreeMap::new(),
-    });
-    slot.emit(PhaseFailureEvent {
-        service: RESET_BUDGET_JOB_SERVICE,
-        call_type: "reset_budget_users".to_owned(),
-        error: "boom".to_owned(),
-        duration_seconds: 0.0_f64,
-        start_time: start,
-        end_time: start,
-        event_metadata: BTreeMap::new(),
-    });
+    PhaseSuccessSink::emit(
+        &slot,
+        PhaseSuccessEvent {
+            service: RESET_BUDGET_JOB_SERVICE,
+            call_type: "reset_budget_keys".to_owned(),
+            duration_seconds: 0.0_f64,
+            start_time: start,
+            end_time: start,
+            event_metadata: BTreeMap::new(),
+        },
+    );
+    PhaseFailureSink::emit(
+        &slot,
+        PhaseFailureEvent {
+            service: RESET_BUDGET_JOB_SERVICE,
+            call_type: "reset_budget_users".to_owned(),
+            error: "boom".to_owned(),
+            duration_seconds: 0.0_f64,
+            start_time: start,
+            end_time: start,
+            event_metadata: BTreeMap::new(),
+        },
+    );
     let sink = Arc::new(RecordingSink::default());
     let pipeline = start_pipeline(Arc::clone(&sink));
     let Ok(()) = slot.pipeline.set(Arc::clone(&pipeline)) else {
