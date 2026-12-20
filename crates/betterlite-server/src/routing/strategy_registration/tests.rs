@@ -63,18 +63,32 @@ fn config(yaml: &str) -> Config {
     .unwrap()
 }
 
-fn declaration(classifier: &str) -> ComplexityDeclaration {
-    let yaml = format!(
-        "model_list:\n  - model_name: tiered\n    litellm_params:\n      model: auto_router/complexity_router\n      complexity_router_config:\n        tiers: {{SIMPLE: small, MEDIUM: middle}}\n{classifier}"
-    );
-    let mut declared = declarations(&config(&yaml)).unwrap();
+fn classified_router(kind: &str) -> String {
+    let settings = if kind == "jev" {
+        "jev_classifier_config: {}"
+    } else {
+        "classifier_llm_config: {model: judge}"
+    };
+    format!(
+        "model_list:
+  - model_name: judged
+    litellm_params:
+      model: auto_router/complexity_router
+      complexity_router_config:
+        tiers: {{SIMPLE: small, MEDIUM: middle}}
+        classifier_type: {kind}
+        {settings}
+"
+    )
+}
+
+fn declaration(kind: &str) -> ComplexityDeclaration {
+    let mut declared = declarations(&config(&classified_router(kind))).unwrap();
     let Marker::Complexity(complexity) = declared.markers.remove(0).marker else {
         panic!("the deployment is not a complexity router");
     };
     *complexity
 }
-
-const JUDGE: &str = "        classifier_llm_config: {model: judge}\n";
 
 #[rstest]
 #[case::heuristic("heuristic", false, None)]
@@ -94,22 +108,14 @@ fn pending_kinds(
     #[case] judged: bool,
     #[case] expected: Option<ClassifierKind>,
 ) {
-    let mut declared = declaration(&format!("        classifier_type: {kind}\n{JUDGE}"));
+    let mut declared = declaration(kind);
     if !judged {
         declared.classifier.classifier_llm_config = None;
     }
     assert_eq!(pending_classifier(&declared), expected);
 }
 
-const STARTUP: &str = "
-model_list:
-  - model_name: judged
-    litellm_params:
-      model: auto_router/complexity_router
-      complexity_router_config:
-        tiers: {SIMPLE: small, MEDIUM: middle}
-        classifier_type: llm
-        classifier_llm_config: {model: judge}
+const OTHER_DEPLOYMENTS: &str = "
   - model_name: tiered
     litellm_params:
       model: auto_router/complexity_router
@@ -125,8 +131,10 @@ model_list:
       model: openai/gpt-4o-mini
 ";
 
-#[test]
-fn startup_skips_a_pending_classifier_with_one_warning() {
+#[rstest]
+#[case::llm("llm")]
+#[case::jev("jev")]
+fn startup_skips_a_pending_classifier_with_one_warning(#[case] kind: &str) {
     let registration = StrategyRegistration {
         ports: Ports {
             embedder: Arc::new(Embedder),
@@ -139,7 +147,9 @@ fn startup_skips_a_pending_classifier_with_one_warning() {
         published: ArcSwap::from_pointee(Registries::default()),
         writes: Mutex::new(()),
     };
-    let loaded = config(STARTUP);
+    let mut yaml = classified_router(kind);
+    yaml.push_str(OTHER_DEPLOYMENTS);
+    let loaded = config(&yaml);
     let log = NamedTempFile::new().unwrap();
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(Level::WARN)
@@ -156,5 +166,5 @@ fn startup_skips_a_pending_classifier_with_one_warning() {
     let warnings: Vec<&str> = output.lines().collect();
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("model_name=judged"));
-    assert!(warnings[0].contains("classifier_type=llm"));
+    assert!(warnings[0].contains(&format!("classifier_type={kind}")));
 }
