@@ -28,6 +28,11 @@ use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::route_type::RouteType;
 use crate::state::ServerState;
 
+const AFTER_PRE_CALL: &str = r#"{
+    "model": "route",
+    "metadata": {"guardrails": ["compact"], "applied_guardrails": ["compact"]}
+}"#;
+
 fn guardrail(name: &str) -> GuardrailCallback {
     let mut base = GuardrailBase::new(GuardrailSettings::default(), true).unwrap();
     base.settings.guardrail_name = Some(name.to_owned());
@@ -96,7 +101,7 @@ async fn arms_and_filters_the_current_request_only() {
         .pre_call_hook(&caller, body.clone(), RouteType::Completion, false)
         .await
         .unwrap();
-    assert_eq!(passed, body);
+    assert_eq!(passed, data(AFTER_PRE_CALL));
     next.hooks
         .pre_call_hook(&caller, body, RouteType::Completion, false)
         .await
