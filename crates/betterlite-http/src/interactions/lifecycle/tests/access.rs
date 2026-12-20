@@ -1,9 +1,11 @@
 use std::time::Duration;
 
 use betterlite_http_fixture::server::serve;
+use betterlite_models::controls::json_value::JsonValue;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::support::{Call, Fixture, FixtureError, SeenAccess, async_handler, sync_handler};
+use crate::interactions::base::ClientError;
 use crate::interactions::base::access::ProviderAccess;
 use crate::interactions::base::tests::support as base;
 use crate::interactions::lifecycle::LifecycleError;
@@ -225,6 +227,36 @@ async fn access_async_cancel_hands_the_minted_access_to_the_environment_and_requ
             .unwrap()
             .contains("minted-token")
     );
+}
+
+#[test]
+fn access_sync_delete_validates_environment_before_api_base_is_read() {
+    let serving = serve(base::reply("200 OK", &[], "{}"), Duration::ZERO).unwrap();
+    let fixture = accessible();
+    let mut handler = sync_handler(&fixture);
+    let mut call = Call::new(serving.address);
+    call.params
+        .insert("api_base".to_owned(), JsonValue::Bool(true));
+
+    let error = handler.delete_interaction(&call.request()).unwrap_err();
+
+    assert!(matches!(
+        error,
+        LifecycleError::Parameters(ClientError::FieldType {
+            field: "api_base",
+            expected: "a string",
+        })
+    ));
+    assert_eq!(
+        fixture.calls(),
+        vec![
+            "access_blocking|1".to_owned(),
+            "environment||0|1".to_owned()
+        ]
+    );
+    assert_eq!(fixture.seen_accesses(), vec![observed("environment")]);
+    assert!(handler.logging.pre_call.is_none());
+    assert!(serving.finish().is_err());
 }
 
 #[test]

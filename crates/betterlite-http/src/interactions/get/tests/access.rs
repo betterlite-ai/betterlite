@@ -1,12 +1,13 @@
 use std::time::Duration;
 
 use betterlite_http_fixture::server::serve;
+use betterlite_models::controls::json_value::JsonValue;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{Call, Fixture, FixtureError, SeenAccess, clients};
-use crate::interactions::base::Logging;
 use crate::interactions::base::access::ProviderAccess;
 use crate::interactions::base::tests::support as base;
+use crate::interactions::base::{ClientError, Logging};
 use crate::interactions::get::GetInteractionError;
 use crate::interactions::get::asynchronous::async_get_interaction;
 use crate::interactions::get::synchronous::get_interaction;
@@ -194,6 +195,38 @@ async fn access_async_get_runs_once_before_validate_environment() {
         1_usize
     );
     serving.finish().unwrap();
+}
+
+#[test]
+fn access_sync_get_validates_environment_before_api_base_is_read() {
+    let serving = serve(base::reply("200 OK", &[], "{}"), Duration::ZERO).unwrap();
+    let fixture = accessible();
+    let mut clients = clients();
+    let mut logging = Logging::default();
+    let mut call = Call::new(serving.address);
+    call.params
+        .insert("api_base".to_owned(), JsonValue::Bool(true));
+
+    let error =
+        get_interaction(&fixture, &mut clients, &mut logging, None, &call.request()).unwrap_err();
+
+    assert!(matches!(
+        error,
+        GetInteractionError::Parameters(ClientError::FieldType {
+            field: "api_base",
+            expected: "a string",
+        })
+    ));
+    assert_eq!(
+        fixture.calls(),
+        vec![
+            "access_blocking|1".to_owned(),
+            "environment||0|1".to_owned()
+        ]
+    );
+    assert_eq!(fixture.seen_accesses(), vec![observed("environment")]);
+    assert!(logging.pre_call.is_none());
+    assert!(serving.finish().is_err());
 }
 
 #[test]
