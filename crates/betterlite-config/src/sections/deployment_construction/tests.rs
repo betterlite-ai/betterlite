@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use rstest::rstest;
 
 use super::Settings;
-use crate::loader::ConfigLoader;
+use crate::loader::{ConfigError, ConfigLoader};
 
 fn load(environment: &[(&str, &str)]) -> Settings {
     let lookup: BTreeMap<String, String> = environment
@@ -86,4 +86,41 @@ fn the_environment_name_is_kept_as_given() {
         settings.flag_environment,
         environment_map(&[("LITELLM_ENVIRONMENT", "")])
     );
+}
+
+#[rstest]
+#[case::ptu_count("ptu_count: 10", true)]
+#[case::cost_per_ptu_per_hour("cost_per_ptu_per_hour: 1.5", true)]
+#[case::ptu_effective_from(r#"ptu_effective_from: "2026-01-01T00:00:00Z""#, true)]
+#[case::ptu_effective_to(r#"ptu_effective_to: "2026-06-01T00:00:00Z""#, true)]
+#[case::malformed_ptu_count("ptu_count: many", true)]
+#[case::null_ptu_count("ptu_count: null", false)]
+#[case::unrelated_key("id: dep-1", false)]
+fn ptu_model_info_fields_load(#[case] field: &str, #[case] expected_declared: bool) {
+    let source = format!(
+        "model_list:\n  - model_name: ptu\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      {field}\n"
+    );
+    let settings = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .expect("the PTU model_info field is recognized")
+    .sections
+    .deployment_construction;
+    assert_eq!(settings.environment, None);
+    assert_eq!(settings.ptu_declared, expected_declared);
+}
+
+#[test]
+fn unknown_model_info_keys_stay_unsupported() {
+    let source = "model_list:\n  - model_name: ptu\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: 10\n      vendor_field: true\n";
+    let error = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .expect_err("the unknown model_info key stays unsupported");
+    let ConfigError::Unsupported { paths } = error else {
+        panic!("unknown keys are reported as unsupported");
+    };
+    assert_eq!(paths, ["model_list.0.model_info.vendor_field".to_owned()]);
 }
