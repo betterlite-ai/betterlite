@@ -1,38 +1,77 @@
+pub mod targets;
+mod tests;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use betterlite_config::sections::openai_credentials::Settings as Credentials;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
-use betterlite_core::dispatch::{Dispatch, NoRules, log::TracingCallLog};
 use betterlite_core::operation::chat::ChatCall;
-use betterlite_models::resolution::CatalogTables;
+use betterlite_models::resolution::{CatalogTables, ResolutionError};
 use betterlite_openai::chat::MockSettings;
-use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
+use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, OpenAiDefaults};
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::stream::SseError;
+use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
+use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_sdk::completion_call::bridge_facts::ModelBridgeFacts;
-use betterlite_sdk::completion_call::ports::{NoFoundryRules, NoMcpLoop};
+use betterlite_sdk::completion_call::ports::NoFoundryRules;
 use betterlite_sdk::completion_call::target::CompletionTarget;
 use betterlite_sdk::completion_call::target_async::AsyncCompletionTarget;
-use betterlite_sdk::completion_request::args::CompletionSettings;
-use betterlite_sdk::completion_request::ports::{
-    CompletionPorts, ModelMetadata as _, ProviderLookup,
-};
+use betterlite_sdk::completion_request::ports::{ModelMetadata as _, ProviderLookup};
 use betterlite_server_ops::policy_catalog_routes::sdk::SdkSuggestModel;
+use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
+use betterlite_server_ops::policy_catalog_routes::sdk::target::{TargetSpec, build};
 use rand::SeedableRng as _;
-use rand::rngs::{StdRng, SysRng};
+use rand::rngs::{StdRng, SysError, SysRng};
+use thiserror::Error;
 
 use crate::routes::chat::streaming::ChatCalls;
+use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
 
-use super::model::{CompletionError, SetupError};
-use super::ports::{Deadline, Runtime};
+#[derive(Debug, Error)]
+pub(crate) enum SetupError {
+    #[error("provider initialization failed")]
+    Transport(#[from] Box<ChatCallsError>),
+    #[error("could not initialize the random source")]
+    Random(#[from] SysError),
+    #[error("could not initialize redaction")]
+    Redaction(#[from] RedactionError),
+}
 
-pub(super) struct Client {
-    pub(super) calls: Arc<ChatCalls>,
+#[derive(Debug, Error)]
+pub(crate) enum CompletionError {
+    #[error("the usage chat client is unavailable")]
+    Setup(#[from] Arc<SetupError>),
+    #[error("could not initialize redaction")]
+    Redaction(#[from] RedactionError),
+    #[error("the requested model could not be resolved")]
+    Resolve(#[from] ResolutionError),
+    #[error("the provider could not be configured")]
+    Deployment(#[from] DeploymentError),
+    #[error("the SDK completion failed")]
+    Call(#[from] Box<CallError>),
+    #[error("invalid usage chat completion data")]
+    Json(#[from] serde_json::Error),
+    #[error("invalid provider stream")]
+    Event(#[from] SseError),
+    #[error("the model returned an unexpected completion")]
+    Unexpected,
+}
+
+impl From<CompletionError> for CallError {
+    fn from(error: CompletionError) -> Self {
+        Self::from(plain_error(&error.to_string()))
+    }
+}
+
+pub(crate) struct Client {
+    pub(crate) calls: Arc<ChatCalls>,
     metadata: SdkSuggestModel,
     tables: CatalogTables,
     credentials: Credentials,
@@ -41,7 +80,7 @@ pub(super) struct Client {
 }
 
 impl Client {
-    pub(super) fn from_server(state: &ServerState) -> Result<Self, SetupError> {
+    pub(crate) fn from_server(state: &ServerState) -> Result<Self, SetupError> {
         let executor = direct_executor(&state.executor)?;
         let calls = ChatCalls::new(&state.config, Arc::new(executor), state).map_err(Box::new)?;
         let credentials = state.config.sections.openai_credentials.clone();
@@ -69,7 +108,7 @@ impl Client {
         })
     }
 
-    fn deployment(&self, model: &str) -> Result<ChatDeployment, CompletionError> {
+    pub(crate) fn deployment(&self, model: &str) -> Result<ChatDeployment, CompletionError> {
         let resolved = self.metadata.resolve_provider(&ProviderLookup {
             model,
             api_base: None,
@@ -106,19 +145,23 @@ impl Client {
         )?)
     }
 
-    pub(super) async fn invoke(
+    pub(crate) fn bridge(&self) -> ModelBridgeFacts<'_, NoFoundryRules> {
+        ModelBridgeFacts {
+            facts: &self.metadata,
+            foundry: &NoFoundryRules,
+            openai: self.credentials.clone(),
+            litellm_api_base: None,
+        }
+    }
+
+    pub(crate) async fn invoke(
         &self,
         model: &str,
         args: RequestMap,
         calls: Arc<dyn ChatCall>,
     ) -> Result<CallOutcome, CompletionError> {
         let deployment = self.deployment(model)?;
-        let bridge = ModelBridgeFacts {
-            facts: &self.metadata,
-            foundry: &NoFoundryRules,
-            openai: self.credentials.clone(),
-            litellm_api_base: None,
-        };
+        let bridge = self.bridge();
         let deadline = Deadline(deployment.timeout);
         let inner = self.target(deployment, &bridge, &deadline, calls)?;
         let target = AsyncCompletionTarget {
@@ -129,38 +172,22 @@ impl Client {
         Ok(target.call(args, None).await.map_err(Box::new)?)
     }
 
-    fn target<'call>(
+    pub(crate) fn target<'call>(
         &'call self,
         deployment: ChatDeployment,
         bridge: &'call ModelBridgeFacts<'call, NoFoundryRules>,
         deadline: &'call Deadline,
         calls: Arc<dyn ChatCall>,
     ) -> Result<CompletionTarget<'call>, CompletionError> {
-        let runtime = self.runtime.as_ref();
-        Ok(CompletionTarget {
-            settings: CompletionSettings::default(),
-            ports: CompletionPorts {
-                model_metadata: &self.metadata,
-                prompt: runtime,
-                bridge,
-                pricing: runtime,
-                logging: runtime,
-                timeout: deadline,
-            },
-            dispatch: Arc::new(Dispatch::new(
-                vec![deployment],
-                Arc::new(NoRules),
-                Arc::new(TracingCallLog),
-            )),
+        build(TargetSpec {
+            metadata: &self.metadata,
+            deployment,
+            bridge,
             calls,
-            mock: MockSettings::default(),
-            ids: Arc::<Runtime>::clone(&self.runtime),
-            clock: Arc::<Runtime>::clone(&self.runtime),
-            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
-            mcp: &NoMcpLoop,
-            sleeper: runtime,
+            deadline,
             stream_bytes: self.calls.executor.client.limits.body_bytes,
         })
+        .map_err(CompletionError::from)
     }
 }
 

@@ -1,0 +1,204 @@
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as ProviderRequest;
+use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_openai::chat::response::ChatResponse;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_setup::correlation::CallOutcome;
+use betterlite_sdk::call_wrapper::error::{CallError, class_name, class_status};
+use betterlite_sdk::call_wrapper::target::CallTarget as _;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use tokio::runtime::Builder;
+
+use super::Client;
+use super::targets::{SdkAsyncTarget, SdkBlockingTarget};
+use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
+
+const CONFIG: &str = "general_settings:\n  master_key: oracle-master\n  disable_budget_reservation: true\nmodel_list:\n  - model_name: gpt-4o-mini\n    model_info:\n      id: gpt-4o-mini\n    litellm_params:\n      model: openai/gpt-4o-mini\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\n      mock_response: configured\n";
+const ANSWER: &str = r#"{"id":"answer","model":"gpt-4o-mini","created":1,"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"Hello"},"finish_reason":"stop"}]}"#;
+const FAILURE: &str = r#"{"error":{"message":"upstream exploded","type":"server_error"}}"#;
+
+fn client(base: String) -> Arc<Client> {
+    let environment = BTreeMap::from([
+        (String::from("OPENAI_BASE_URL"), base),
+        (String::from("OPENAI_API_KEY"), String::from("fixture-key")),
+    ]);
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(CONFIG)
+    .unwrap();
+    let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(5)).unwrap();
+    let memory = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        environment,
+    )
+    .unwrap();
+    let state = ServerState::new(&config, Arc::new(executor), Arc::new(memory));
+    Arc::new(Client::from_server(&state).unwrap())
+}
+
+fn answer() -> Serving {
+    serve(
+        reply("200 OK", &[("content-type", "application/json")], ANSWER),
+        Duration::ZERO,
+    )
+    .unwrap()
+}
+
+fn failure() -> Serving {
+    serve(
+        reply(
+            "500 Internal Server Error",
+            &[("content-type", "application/json")],
+            FAILURE,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap()
+}
+
+fn request() -> RequestMap {
+    serde_json::from_str(
+        r#"{"model":"openai/gpt-4o-mini","messages":[{"role":"user","content":"hi"}],"temperature":0.2,"stream":false}"#,
+    )
+    .unwrap()
+}
+
+fn retry_request() -> RequestMap {
+    serde_json::from_str(
+        r#"{"model":"openai/gpt-4o-mini","messages":[{"role":"user","content":"hi"}],"temperature":0.2,"stream":false,"num_retries":0}"#,
+    )
+    .unwrap()
+}
+
+fn completion_text(outcome: CallOutcome) -> String {
+    let CallOutcome::Response(body) = outcome else {
+        panic!("expected a completion response");
+    };
+    let completion: ChatResponse =
+        serde_json::from_value(serde_json::to_value(body).unwrap()).unwrap();
+    let choice = completion.choices.into_iter().next().unwrap();
+    choice.message.content.unwrap_or_default()
+}
+
+fn assert_sent(sent: &ProviderRequest) {
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    assert!(
+        sent.head
+            .to_lowercase()
+            .contains("authorization: bearer fixture-key")
+    );
+}
+
+fn assert_sdk_error(error: &CallError) {
+    assert_eq!(class_name(&error.class), "InternalServerError");
+    assert_eq!(class_status(&error.class), Some(500));
+}
+
+#[tokio::test]
+async fn async_call_answers_upstream_completion() {
+    let upstream = answer();
+    let target = SdkAsyncTarget {
+        client: client(format!("http://{}/v1", upstream.address)),
+    };
+    assert_eq!(target.name(), "acompletion");
+    let outcome = target.call(request(), None).await.unwrap();
+    assert_eq!(completion_text(outcome), "Hello");
+    assert_sent(&upstream.finish().unwrap());
+}
+
+#[tokio::test]
+async fn async_call_answers_sdk_error() {
+    let upstream = failure();
+    let target = SdkAsyncTarget {
+        client: client(format!("http://{}/v1", upstream.address)),
+    };
+    let error = target.call(request(), None).await.unwrap_err();
+    assert_sdk_error(&error);
+    assert_sent(&upstream.finish().unwrap());
+}
+
+#[tokio::test]
+async fn async_retry_answers_sdk_error() {
+    let upstream = failure();
+    let target = SdkAsyncTarget {
+        client: client(format!("http://{}/v1", upstream.address)),
+    };
+    let error = target.retry(retry_request(), None).await.unwrap_err();
+    assert_sdk_error(&error);
+    assert_sent(&upstream.finish().unwrap());
+}
+
+#[tokio::test]
+async fn target_requires_string_model() {
+    let target = SdkAsyncTarget {
+        client: client(String::from("http://127.0.0.1:1/v1")),
+    };
+    let error = target
+        .call(serde_json::from_str(r#"{"messages":[]}"#).unwrap(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(class_name(&error.class), "Exception");
+    assert_eq!(error.to_string(), "the model value must be a string");
+}
+
+#[test]
+fn blocking_call_answers_from_blocking_thread() {
+    let upstream = answer();
+    let target = SdkBlockingTarget {
+        client: client(format!("http://{}/v1", upstream.address)),
+    };
+    assert_eq!(target.name(), "completion");
+    let (output, input) = mpsc::sync_channel(1);
+    let worker = thread::Builder::new()
+        .name("blocking-target".to_owned())
+        .spawn(move || {
+            let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async move {
+                output.send(target.call(request(), None).await).unwrap();
+            });
+        })
+        .unwrap();
+    let outcome = input
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap()
+        .unwrap();
+    worker.join().unwrap();
+    assert_eq!(completion_text(outcome), "Hello");
+    assert_sent(&upstream.finish().unwrap());
+}
+
+#[tokio::test]
+async fn blocking_call_answers_sdk_error() {
+    let upstream = failure();
+    let target = SdkBlockingTarget {
+        client: client(format!("http://{}/v1", upstream.address)),
+    };
+    let error = target.call(request(), None).await.unwrap_err();
+    assert_sdk_error(&error);
+    assert_sent(&upstream.finish().unwrap());
+}
+
+#[tokio::test]
+async fn blocking_retry_answers_sdk_error() {
+    let upstream = failure();
+    let target = SdkBlockingTarget {
+        client: client(format!("http://{}/v1", upstream.address)),
+    };
+    let error = target.retry(retry_request(), None).await.unwrap_err();
+    assert_sdk_error(&error);
+    assert_sent(&upstream.finish().unwrap());
+}
