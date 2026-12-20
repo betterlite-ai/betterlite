@@ -1,0 +1,19 @@
+name: agent-skills-index-disabled
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  litellm_settings:
+    public_skills_index: false
+env: {}
+request:
+  method: GET
+  path: /.well-known/agent-skills/index.json
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

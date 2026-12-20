@@ -47,6 +47,40 @@ async fn chat_bridge_reaches_the_provider(#[case] streaming: bool) {
     assert!(!captured.body.contains("_skip_responses_api_bridge"));
 }
 
+#[tokio::test]
+async fn bridge_shares_the_tool_calls_cache() {
+    let completion = r#"{"id":"chat_tool","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;
+    let upstream = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            completion,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
+        "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n", upstream.address
+    )).unwrap();
+    let state = state_for(&config);
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("authorization", "Bearer sk-test-master")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"model":"gpt-4o","input":"hello","use_chat_completions_api":true,"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(state.shared.tool_calls.get("call_1").is_some());
+    upstream.finish().unwrap();
+}
+
 #[rstest]
 #[case::gateway(
     r#""tools":[{"type":"mcp","server_label":"gateway","server_url":"litellm_proxy/tool"}]"#,

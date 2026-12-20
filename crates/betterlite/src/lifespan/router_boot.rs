@@ -1,7 +1,7 @@
 mod cache;
 mod deployment;
 mod models;
-mod plugins;
+pub mod plugins;
 mod raw;
 mod search;
 pub(crate) mod tests;
@@ -22,6 +22,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeEnv};
+use betterlite_server_inference::routing_plugins::PluginResolveError;
 use betterlite_server_ops::cache_settings_update::manager::CacheReinitError;
 use betterlite_server_ops::deployment_checks::DeploymentCheckError;
 use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
@@ -31,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, warn};
 
+use self::plugins::BootPlugins;
 use crate::db_object_sync::search_tools::error::SearchToolsError;
 
 pub struct CacheBootInputs<'inputs> {
@@ -57,6 +59,7 @@ pub struct RouterBootInputs<'inputs> {
     pub timezones: &'inputs TimeZoneDatabase,
     pub cache: &'inputs CacheBoot,
     pub handle: &'inputs RouterHandle,
+    pub plugins: BootPlugins,
 }
 
 #[derive(Debug, Error)]
@@ -81,8 +84,8 @@ pub enum RouterBootError {
     ModelListShape,
     #[error("model_list[{index}] must be an object")]
     ModelEntryShape { index: usize },
-    #[error("no routing plugin support is installed for '{key}'")]
-    RoutingPluginUnsupported { key: &'static str },
+    #[error(transparent)]
+    RoutingPlugin(#[from] PluginResolveError),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }
@@ -133,16 +136,23 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
         timezones,
         cache,
         handle,
+        plugins: resolved,
     } = inputs;
     let entries = models::run(config, secrets, environment, timezones)?;
     let search_tools = search::entries(config, secrets, environment)?;
-    plugins::refuse_router_settings(config)?;
     let cache_enabled = cache.runtime.slot.get().is_some();
     let mut parts = RouterParts::from_config(config, cache_enabled, secrets);
     parts.entries = entries;
     parts.search_tools = search_tools;
     parts.timezones = timezones.clone();
-    let router = ProxyRouter::build(parts)?;
+    let mut router = ProxyRouter::build(parts)?;
+    router.routing_plugins = resolved.router;
+    // keyed by the model id startup pinned on every complexity router deployment
+    for (entry, tier) in config.model_list.iter().zip(resolved.tiers) {
+        if let (Some(id), Some(own)) = (&entry.model_info.id, tier) {
+            router.tier_plugins.insert(id.clone(), own);
+        }
+    }
     if !handle.install(router) {
         warn!("RouterHandle already holds a router; startup router was not installed");
     }
