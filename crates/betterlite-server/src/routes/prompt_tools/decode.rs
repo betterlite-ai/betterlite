@@ -14,6 +14,7 @@ use betterlite_server_base::json_body::{BodyError, decode_body};
 use betterlite_server_base::request_form::{
     MAX_FORM_FIELDS, RequestFormError, decode_request_form,
 };
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -66,16 +67,23 @@ pub(crate) fn decode_preview_body(
     limits.check(ApiBoundariesInput::Json(JsonBoundary {
         known_bytes: body.len(),
     }))?;
-    let source = match decode_body(body) {
-        Ok(request) => return Ok(request),
-        Err(error) => error.typed(&[]),
+    // Serde can also deserialize a struct from a positional array. FastAPI requires an object.
+    let object = body.trim_ascii_start().starts_with(b"{");
+    let source = if object {
+        match decode_body(body) {
+            Ok(request) => return Ok(request),
+            Err(error) => error.typed(&[]),
+        }
+    } else {
+        match decode_body::<IgnoredAny>(body) {
+            Ok(_) => BodyError::value_error(&["body"], "Expected an object".to_owned()),
+            Err(error) => error.typed(&[]),
+        }
     };
     // BodyError exposes its typed location on the wire, but omits FastAPI's input field.
     let mut issue: ValidationIssue = serde_json::from_slice(&serde_json::to_vec(&source)?)?;
     issue.input = Some(issue.invalid_input(body));
-    if issue.kind == "value_error" {
-        "Invalid field value".clone_into(&mut issue.msg);
-    }
+    issue.classify(!body.is_empty() && !object);
     Err(DecodeError::Json {
         source: Box::new(source),
         issue: Box::new(issue),
@@ -99,6 +107,25 @@ enum Location {
 }
 
 impl ValidationIssue {
+    fn classify(&mut self, non_object: bool) {
+        let (kind, message) = match self.loc.as_slice() {
+            [_] if non_object => (
+                "model_attributes_type",
+                "Input should be a valid dictionary or object to extract fields from",
+            ),
+            [_, Location::Name(field)] if field == "prompt_variables" => {
+                ("dict_type", "Input should be a valid dictionary")
+            }
+            [_, Location::Name(_), Location::Index(_)] => {
+                ("dict_type", "Input should be a valid dictionary")
+            }
+            _ if self.kind == "value_error" => ("value_error", "Invalid field value"),
+            _ => return,
+        };
+        kind.clone_into(&mut self.kind);
+        message.clone_into(&mut self.msg);
+    }
+
     fn invalid_input(&self, body: &[u8]) -> Json {
         if self.kind == "json_invalid" {
             return Json::Text(String::new());

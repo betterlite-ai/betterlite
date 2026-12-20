@@ -1,6 +1,7 @@
-use std::time::Duration;
+use std::collections::BTreeSet;
 
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_context::owned_parameter_names::{INTERNAL_KWARG_PREFIX, owned_names};
 use betterlite_core::api::request_intake::controls::UNTRUSTED_ROOT_CONTROL_FIELDS;
 use betterlite_core::api::request_intake::handoff::{
     FAILURE_CALLBACK_KEY, SUCCESS_CALLBACK_KEY, TRUSTED_CALLBACK_VARS_FIELD,
@@ -16,31 +17,65 @@ use super::ExecutionError;
 
 const INTAKE_KEYS: [&str; 4] = ["api_version", "ttl", "drop_params", "extra_headers"];
 
+const REFUSED_KEYS: [&str; 5] = [
+    "caching",
+    "context_window_fallback_dict",
+    "max_retries",
+    "mock_delay",
+    "mock_timeout",
+];
+
+// Build the registry once per call instead of allocating it again for every keyword.
+fn internal_keys() -> BTreeSet<String> {
+    let mut keys: BTreeSet<_> = owned_names().into_iter().collect();
+    keys.extend(UNTRUSTED_ROOT_CONTROL_FIELDS.map(str::to_owned));
+    keys.extend(REFUSED_KEYS.map(str::to_owned));
+    keys.extend(
+        [
+            SUCCESS_CALLBACK_KEY,
+            FAILURE_CALLBACK_KEY,
+            ROUTER_SETTINGS_OVERRIDE_FIELD,
+            "context_management",
+            "litellm_router",
+            "litellm_params",
+            "user_api_key_auth",
+            "is_async",
+            "_skip_mcp_handler",
+            "base_url",
+            "organization",
+            "timeout",
+        ]
+        .map(str::to_owned),
+    );
+    // These are consumed by the chat bridge or provider policy, including intake-authorized mocks.
+    for name in [
+        "allowed_openai_params",
+        "fallbacks",
+        "headers",
+        "stream_chunk_size",
+        "mock_response",
+        "mock_tool_calls",
+    ]
+    .into_iter()
+    .chain(INTAKE_KEYS)
+    {
+        keys.remove(name);
+    }
+    keys
+}
+
 // Pre-call also carries proxy credentials and logging fields. Only replay prompt and provider inputs.
 fn provider_fields(original: &PromptParams, data: &Object) -> Object {
     let secrets = data
         .get(TRUSTED_CALLBACK_VARS_FIELD)
         .and_then(JsonValue::as_object);
+    let internal = internal_keys();
     let mut fields = Object::new();
     for (name, value) in data {
         let key = name.as_str();
-        if matches!(
-            key,
-            "metadata"
-                | "litellm_metadata"
-                | SUCCESS_CALLBACK_KEY
-                | FAILURE_CALLBACK_KEY
-                | ROUTER_SETTINGS_OVERRIDE_FIELD
-        ) || secrets.is_some_and(|vars| vars.contains_key(name))
-        {
-            continue;
-        }
-        // Intake has already removed mock inputs that the authenticated key may not use.
-        if UNTRUSTED_ROOT_CONTROL_FIELDS.contains(&key)
-            && !matches!(
-                key,
-                "mock_response" | "mock_tool_calls" | "litellm_disabled_callbacks"
-            )
+        if key.starts_with(INTERNAL_KWARG_PREFIX)
+            || internal.contains(key)
+            || secrets.is_some_and(|vars| vars.contains_key(name))
         {
             continue;
         }
@@ -59,9 +94,9 @@ pub(super) fn provider_request(
     original: &PromptParams,
     data: &Object,
 ) -> Result<ChatRequest, ExecutionError> {
+    check_options(data)?;
     let fields = provider_fields(original, data);
-    check_options(&fields)?;
-    let mut request: ChatRequest = serde_path_to_error::deserialize(JsonValue::Object(fields))
+    let request: ChatRequest = serde_path_to_error::deserialize(JsonValue::Object(fields))
         .map_err(|error| {
             let name = if let Some(Segment::Map { key }) = error.path().iter().next() {
                 key.clone()
@@ -73,37 +108,31 @@ pub(super) fn provider_request(
                 source: error.into_inner(),
             }
         })?;
-    request.passthrough.shift_remove("enable_tag_filtering");
     check_headers(&request)?;
     Ok(request)
 }
 
 fn check_options(fields: &Object) -> Result<(), ExecutionError> {
-    for name in [
-        "api_version",
-        "caching",
-        "context_window_fallback_dict",
-        "max_retries",
-        "mock_delay",
-        "mock_timeout",
-        "enable_tag_filtering",
-    ] {
-        let Some(value) = fields.get(name).filter(|item| !item.is_null()) else {
-            continue;
-        };
-        let valid = match name {
-            "api_version" => value.is_string(),
-            "context_window_fallback_dict" => value.is_object(),
-            "max_retries" => value.is_u64(),
-            "mock_delay" => value
-                .as_f64()
-                .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
-                .is_some(),
-            _ => value.is_boolean(),
-        };
-        if !valid {
+    for name in REFUSED_KEYS {
+        if fields.get(name).is_some_and(|value| !value.is_null()) {
             return Err(ExecutionError::Parameter { name });
         }
+    }
+    if !matches!(
+        fields.get("api_version"),
+        None | Some(JsonValue::Null | JsonValue::String(_))
+    ) {
+        return Err(ExecutionError::Parameter {
+            name: "api_version",
+        });
+    }
+    if !matches!(
+        fields.get("enable_tag_filtering"),
+        None | Some(JsonValue::Null | JsonValue::Bool(_))
+    ) {
+        return Err(ExecutionError::Parameter {
+            name: "enable_tag_filtering",
+        });
     }
     Ok(())
 }

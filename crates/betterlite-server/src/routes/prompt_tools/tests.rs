@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -14,7 +15,10 @@ use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_models::prompt_contracts::TestPromptRequest;
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_models::prompt_contracts::{PromptParams, TestPromptRequest};
 use betterlite_prompts::dotprompt_templates::preview::render;
 use rstest::rstest;
 use serde::Deserialize;
@@ -40,11 +44,11 @@ fn upload(name: &str, content: &str) -> String {
     )
 }
 
-fn application() -> Router {
+fn application(source: &str) -> Router {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
-    .load(SOURCE)
+    .load(source)
     .unwrap();
     router(state_for(&config), Router::new(), Router::new())
 }
@@ -123,7 +127,7 @@ async fn requires_key(#[case] path: &str, #[case] media: &str, #[case] data: Str
         .header("content-type", media)
         .body(Body::from(data))
         .unwrap();
-    let response = application().oneshot(request).await.unwrap();
+    let response = application(SOURCE).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let body = to_bytes(response.into_body(), 4096).await.unwrap();
     let fields = serde_json::from_slice::<Rejection>(&body).unwrap().error;
@@ -159,7 +163,7 @@ async fn detail_errors(#[case] path: &str, #[case] data: String, #[case] status:
         .header("authorization", "Bearer oracle-master")
         .body(Body::from(data))
         .unwrap();
-    let response = application().oneshot(request).await.unwrap();
+    let response = application(SOURCE).oneshot(request).await.unwrap();
     assert_eq!(response.status(), status);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let detail = serde_json::from_slice::<Detail>(&bytes).unwrap().detail;
@@ -291,7 +295,7 @@ fn replay_prompt_tools_corpus(#[files("fuzz/corpus/prompt_tools/*")] path: PathB
 async fn no_aliases(#[case] path: &str) {
     let request = Request::post(path).body(Body::empty()).unwrap();
     assert_eq!(
-        application().oneshot(request).await.unwrap().status(),
+        application(SOURCE).oneshot(request).await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
 }
@@ -314,7 +318,7 @@ fn upload_checks_file_field() {
 
 #[tokio::test]
 async fn limits_http_bodies() {
-    let app = application();
+    let app = application(SOURCE);
     let large = vec![b'x'; 0x0100_0001];
     let request = Request::post(PREVIEW)
         .header("authorization", "Bearer oracle-master")
@@ -346,7 +350,7 @@ async fn upload_bad_utf8_is_internal() {
         .header("content-type", FORM)
         .body(Body::from(body))
         .unwrap();
-    let response = application().oneshot(request).await.unwrap();
+    let response = application(SOURCE).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let detail = serde_json::from_slice::<Detail>(&bytes).unwrap();
@@ -437,7 +441,24 @@ fn limits_form_parts() {
 
 #[rstest]
 #[case::empty("", "missing", r#"["body"]"#, "null")]
-#[case::null("null", "missing", r#"["body"]"#, "null")]
+#[case::null("null", "model_attributes_type", r#"["body"]"#, "null")]
+#[case::padded_null(" null\n", "model_attributes_type", r#"["body"]"#, "null")]
+#[case::scalar("5", "model_attributes_type", r#"["body"]"#, "5")]
+#[case::root_string(r#""secret""#, "model_attributes_type", r#"["body"]"#, r#""""#)]
+#[case::root_array("[]", "model_attributes_type", r#"["body"]"#, "[]")]
+#[case::positional(
+    r#"["secret",null,null]"#,
+    "model_attributes_type",
+    r#"["body"]"#,
+    "[]"
+)]
+#[case::duplicate(
+    r#"{"dotprompt_content":"secret","dotprompt_content":"secret"}"#,
+    "value_error",
+    r#"["body"]"#,
+    "{}"
+)]
+#[case::broken_array("[", "json_invalid", r#"["body",1]"#, r#""""#)]
 #[case::missing("{}", "missing", r#"["body","dotprompt_content"]"#, "{}")]
 #[case::syntax("{", "json_invalid", r#"["body",1]"#, r#""""#)]
 #[case::string(
@@ -472,9 +493,27 @@ fn limits_form_parts() {
 )]
 #[case::map(
     r#"{"dotprompt_content":"secret","prompt_variables":true}"#,
-    "value_error",
+    "dict_type",
     r#"["body","prompt_variables"]"#,
     "true"
+)]
+#[case::variables_array(
+    r#"{"dotprompt_content":"secret","prompt_variables":[]}"#,
+    "dict_type",
+    r#"["body","prompt_variables"]"#,
+    "[]"
+)]
+#[case::history_item(
+    r#"{"dotprompt_content":"secret","conversation_history":[{},true]}"#,
+    "dict_type",
+    r#"["body","conversation_history",1]"#,
+    "true"
+)]
+#[case::null_item(
+    r#"{"dotprompt_content":"secret","conversation_history":[null]}"#,
+    "dict_type",
+    r#"["body","conversation_history",0]"#,
+    "null"
 )]
 #[tokio::test]
 async fn validation_issues(
@@ -493,8 +532,16 @@ async fn validation_issues(
     assert!(text.contains(&format!(r#""loc":{loc}"#)));
     assert!(text.contains(&format!(r#""input":{input}"#)));
     assert!(!text.contains("secret"));
+    if kind == "model_attributes_type" {
+        assert!(
+            text.contains("Input should be a valid dictionary or object to extract fields from")
+        );
+    }
     if kind == "value_error" {
         assert!(text.contains("Invalid field value"));
+    }
+    if kind == "dict_type" {
+        assert!(text.contains(r#""msg":"Input should be a valid dictionary""#));
     }
 }
 
@@ -505,7 +552,7 @@ async fn unknown_model_detail() {
         .header("content-type", "application/json")
         .body(Body::from(PREVIEW_BODY.replace("demo", "missing")))
         .unwrap();
-    let response = application().oneshot(request).await.unwrap();
+    let response = application(SOURCE).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     assert_eq!(&*bytes,br#"{"detail":{"error":"/chat/completions: Invalid model name passed in model=missing. Call `/v1/models` to view available models for your key."}}"#);
@@ -522,13 +569,18 @@ async fn unsupported_transport(#[case] header: &str, #[case] param: &str) {
         .header(header, "2")
         .body(Body::from(PREVIEW_BODY))
         .unwrap();
-    let response = application().oneshot(request).await.unwrap();
+    let response = application(SOURCE).oneshot(request).await.unwrap();
     assert_limit(response, 400, param, "400").await;
 }
 
 #[rstest]
 #[case::negative("timeout", "-1")]
 #[case::typed("max_tokens", "wrong")]
+#[case::mock_timeout("mock_timeout", "false")]
+#[case::max_retries("max_retries", "2")]
+#[case::mock_delay("mock_delay", "0")]
+#[case::caching("caching", "true")]
+#[case::fallback_dict("context_window_fallback_dict", "{demo: large}")]
 #[case::option("mock_timeout", "invalid")]
 #[case::retries("max_retries", "-2")]
 #[case::delay("mock_delay", "-1")]
@@ -543,6 +595,41 @@ async fn invalid_chat_field(#[case] param: &str, #[case] value: &str) {
         .header("content-type", "application/json")
         .body(Body::from(data))
         .unwrap();
-    let response = application().oneshot(request).await.unwrap();
+    let upstream = serve(reply("200 OK", &[], "{}"), Duration::ZERO).unwrap();
+    let source = SOURCE
+        .replace("127.0.0.1:9", &upstream.address.to_string())
+        .replace(", mock_response: hi", "");
+    let response = application(&source).oneshot(request).await.unwrap();
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
     assert_limit(response, 400, param, "400").await;
+}
+
+#[tokio::test]
+async fn provider_omits_call_controls() {
+    let answer = reply(
+        "200 OK",
+        &[("content-type", "text/event-stream")],
+        "data: [DONE]\n\n",
+    );
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let source = SOURCE
+        .replace("127.0.0.1:9", &upstream.address.to_string())
+        .replace(", mock_response: hi", "");
+    let data = r#"{"dotprompt_content":"---\nmodel: demo\nmax_tokens: 7\ncaching: null\ncontext_window_fallback_dict: null\nmax_retries: null\nmock_delay: null\nmock_timeout: null\ncache_key: private\n_litellm_test: private\n---\nUser: hello"}"#;
+    let request = Request::post(PREVIEW)
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", "application/json")
+        .body(Body::from(data))
+        .unwrap();
+    let response = application(&source).oneshot(request).await.unwrap();
+    let sent = upstream.finish().unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let fields = serde_json::from_str::<PromptParams>(&sent.body).unwrap();
+    assert!(fields.contains_key("max_tokens"));
+    assert!(!fields.contains_key("caching"));
+    assert!(!fields.contains_key("context_window_fallback_dict"));
+    assert!(!fields.contains_key("max_retries"));
+    assert!(!fields.contains_key("mock_delay"));
+    assert!(!fields.contains_key("mock_timeout"));
+    assert!(!sent.body.contains("private"));
 }

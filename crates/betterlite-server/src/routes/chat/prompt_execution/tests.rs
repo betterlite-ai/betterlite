@@ -171,7 +171,7 @@ async fn replays_chat_options() {
     let caller = IntakeCaller::from_request_parts(&mut parts, &())
         .await
         .unwrap();
-    let source = r#"{"model":"demo","messages":[],"caching":true,"max_retries":3,"context_window_fallback_dict":{"demo":"large"},"mock_delay":0,"mock_timeout":false}"#;
+    let source = r#"{"model":"demo","messages":[],"stream_chunk_size":4,"allowed_openai_params":["seed"],"headers":{"x-demo":"yes"},"fallbacks":["alternate"]}"#;
     let original = serde_json::from_str(source).unwrap();
     let mut data = serde_json::from_str::<Object>(source).unwrap();
     data.insert("api_version".to_owned(), JsonValue::String("v2".to_owned()));
@@ -182,12 +182,49 @@ async fn replays_chat_options() {
     assert_eq!(fields["api_version"], "v2");
     assert_eq!(fields["ttl"], 2_u64);
     assert_eq!(fields["drop_params"], true);
-    assert_eq!(fields["caching"], true);
-    assert_eq!(fields["max_retries"], 3_u64);
-    assert_eq!(fields["context_window_fallback_dict"]["demo"], "large");
-    assert_eq!(fields["mock_delay"], 0_u64);
-    assert_eq!(fields["mock_timeout"], false);
-    assert_eq!(fields.len(), 8);
+    assert_eq!(fields["stream_chunk_size"], 4_u64);
+    assert_eq!(fields["allowed_openai_params"][0_usize], "seed");
+    assert_eq!(fields["headers"]["x-demo"], "yes");
+    assert!(prepared.request.fallbacks.is_some());
+    assert_eq!(fields.len(), 6);
+}
+
+#[rstest]
+#[case::cache("caching", "false")]
+#[case::fallback("context_window_fallback_dict", r#"{"demo":"large"}"#)]
+#[case::retries("max_retries", "0")]
+#[case::delay("mock_delay", "0")]
+#[case::timeout("mock_timeout", "true")]
+fn rejects_call_controls(#[case] field: &str, #[case] value: &str) {
+    let source = format!(r#"{{"model":"demo","messages":[],"{field}":{value}}}"#);
+    let original = serde_json::from_str(&source).unwrap();
+    let data = serde_json::from_str(&source).unwrap();
+    let failure = provider_request(&original, &data).unwrap_err();
+    assert!(matches!(failure, ExecutionError::Parameter { name } if name == field));
+}
+
+#[test]
+fn excludes_call_kwargs() {
+    let source = r#"{
+        "model":"demo","messages":[],"custom":"keep",
+        "caching":null,"max_retries":null,"context_window_fallback_dict":null,
+        "mock_delay":null,"mock_timeout":null,"num_retries":null,"stream_timeout":null,
+        "litellm_call_id":"internal","litellm_logging_obj":{},"litellm_router":{},
+        "_litellm_messages_presanitized":true,"_skip_mcp_handler":true,
+        "is_async":true,"context_management":{},"user_api_key_auth":{},"custom_llm_provider":"openai",
+        "litellm_params":{},"cache_key":"private","client_secret":"private",
+        "guardrails":["redact"],"retry_strategy":"fixed","model_info":{"id":"internal"}
+    }"#;
+    let original = serde_json::from_str(source).unwrap();
+    let data = serde_json::from_str(source).unwrap();
+    let request = provider_request(&original, &data).unwrap();
+    assert_eq!(request.passthrough.len(), 1);
+    let body = serde_json::to_value(request).unwrap();
+    let expected = serde_json::from_str::<JsonValue>(
+        r#"{"model":"demo","messages":[],"stream":false,"custom":"keep"}"#,
+    )
+    .unwrap();
+    assert_eq!(body, expected);
 }
 
 #[test]
@@ -195,6 +232,20 @@ fn execution_debug_is_private() {
     let source = serde_json::from_str::<bool>(r#""private body""#).unwrap_err();
     let failure = ExecutionError::Encode(source);
     assert_eq!(format!("{failure:?}"), "could not encode the chat request");
+}
+
+#[test]
+fn invalid_tag_filtering() {
+    let source = r#"{"messages":[],"enable_tag_filtering":1}"#;
+    let original = serde_json::from_str(source).unwrap();
+    let data = serde_json::from_str(source).unwrap();
+    let failure = provider_request(&original, &data).unwrap_err();
+    assert!(matches!(
+        failure,
+        ExecutionError::Parameter {
+            name: "enable_tag_filtering"
+        }
+    ));
 }
 
 #[test]
