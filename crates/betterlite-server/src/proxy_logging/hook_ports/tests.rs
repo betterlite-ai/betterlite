@@ -14,6 +14,8 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_server_guardrails::guardrail_dispatch::callback::LiveCallback;
+use betterlite_server_guardrails::guardrail_dispatch::live::LiveGuardrail;
+use betterlite_server_guardrails::guardrail_dispatch::vendor_hook::VendorHook;
 use rstest::rstest;
 
 use super::a2a_text::A2aResponseText;
@@ -127,6 +129,21 @@ impl GuardrailCallback for FakeCallback {
     fn mark_pre_call_hook_ran(&self, _data: &mut JsonMap) {}
     fn as_live(&self) -> Option<&LiveCallback> {
         self.held.as_ref()
+    }
+}
+
+// a vendor class whose scanned messages cover the whole request, as crowdstrike_aidr's do with skip.system set
+struct CoveringHook;
+
+impl VendorHook for CoveringHook {
+    fn class_name(&self) -> &'static str {
+        "CoveringGuardrail"
+    }
+    fn overrides(&self) -> HookOverrides {
+        HookOverrides::default()
+    }
+    fn messages_cover_full_request(&self) -> bool {
+        true
     }
 }
 
@@ -248,6 +265,23 @@ async fn hook_ports_lookup_takes_the_first_listed_name() {
     assert!(guardrails.find_guardrail_callback("twin").is_some());
     let held = guardrails.find("holder").unwrap();
     assert_eq!(held.guardrail_name(), Some("filter"));
+}
+
+#[tokio::test]
+async fn hook_ports_lookup_answers_the_held_class_s_full_request_cover() {
+    let outputs = loaded().await;
+    let mut covering = held_filter(&outputs.proxy_logging).await;
+    covering.live = Arc::new(LiveGuardrail::Vendor(Box::new(CoveringHook)));
+    register(
+        &outputs.proxy_logging,
+        FakeCallback::named("covering", Some(covering)),
+    );
+    callbacks(&outputs.proxy_logging).await;
+    let guardrails = live(&outputs.proxy_logging);
+    let found = guardrails.find("covering").unwrap();
+    assert!(found.messages_cover_full_request());
+    let filter = guardrails.find("filter").unwrap();
+    assert!(!filter.messages_cover_full_request());
 }
 
 #[rstest]

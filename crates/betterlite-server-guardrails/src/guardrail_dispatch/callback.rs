@@ -39,12 +39,12 @@ use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 // a clone shares every Arc, so the pipeline can own the held class the callback list holds
 #[derive(Clone)]
 pub struct LiveCallback {
-    pub(super) live: Arc<LiveGuardrail>,
-    pub(super) base: Arc<GuardrailBase>,
-    pub(super) token: PreCallToken,
-    pub(super) scoping: CallbackScoping,
-    pub(super) stream_parts: Arc<StreamParts>,
-    pub(super) clock: Arc<dyn InvocationClock>,
+    pub live: Arc<LiveGuardrail>,
+    pub base: Arc<GuardrailBase>,
+    pub token: PreCallToken,
+    pub scoping: CallbackScoping,
+    pub stream_parts: Arc<StreamParts>,
+    pub clock: Arc<dyn InvocationClock>,
 }
 
 impl LiveCallback {
