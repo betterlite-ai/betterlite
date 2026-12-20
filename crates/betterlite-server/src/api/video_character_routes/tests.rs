@@ -420,16 +420,41 @@ fn get_response_encoding(#[case] model: &str, #[case] expected: Option<&str>) {
 }
 
 #[rstest]
-#[case::create(Method::POST, CREATE, "400 Bad Request", StatusCode::BAD_REQUEST)]
-#[case::get(Method::GET, GET, "404 Not Found", StatusCode::NOT_FOUND)]
+#[case::create(
+    Method::POST,
+    CREATE,
+    "openai/sora-2",
+    "400 Bad Request",
+    StatusCode::BAD_REQUEST
+)]
+#[case::get(
+    Method::GET,
+    GET,
+    "openai/sora-2",
+    "404 Not Found",
+    StatusCode::NOT_FOUND
+)]
+#[case::inferred(
+    Method::GET,
+    GET,
+    "claude-sonnet-4-5-20250929",
+    "200 OK",
+    StatusCode::INTERNAL_SERVER_ERROR
+)]
 #[tokio::test]
 async fn character_error_envelopes(
     #[case] method: Method,
     #[case] path: &str,
+    #[case] model: &str,
     #[case] status: &str,
     #[case] expected: StatusCode,
 ) {
-    let (app, server) = gateway(status, r#"{"error":{"message":"no character"}}"#);
+    let reply_body = if expected == StatusCode::INTERNAL_SERVER_ERROR {
+        HERO
+    } else {
+        r#"{"error":{"message":"no character"}}"#
+    };
+    let (app, server) = deployment_gateway(status, reply_body, model, "/v1");
     let mut missing = request(method.clone(), path);
     missing.headers_mut().remove("authorization");
     let (_, denial) = send(app.clone(), missing, StatusCode::UNAUTHORIZED).await;
@@ -446,10 +471,10 @@ async fn character_error_envelopes(
         invalid.pointer("/error/type"),
         Some(&JsonValue::from("no_db_connection"))
     );
-    verify_upstream_error(app, request(method, path), expected, server).await;
+    verify_character_error(app, request(method, path), expected, server).await;
 }
 
-async fn verify_upstream_error(
+async fn verify_character_error(
     app: Router,
     call: Request<Body>,
     expected: StatusCode,
@@ -458,14 +483,22 @@ async fn verify_upstream_error(
     let (headers, body) = send(app, call, expected).await;
     assert!(headers.contains_key("x-litellm-call-id"));
     assert_eq!(headers.get("x-character-hook").unwrap(), "ran");
-    assert_eq!(
-        body.pointer("/error/type"),
-        Some(&JsonValue::from("invalid_request_error"))
-    );
     assert_eq!(body.pointer("/error/param"), Some(&JsonValue::Null));
     assert_eq!(
         body.pointer("/error/code"),
         Some(&JsonValue::from(expected.as_str()))
+    );
+    if expected == StatusCode::INTERNAL_SERVER_ERROR {
+        assert_eq!(
+            body.pointer("/error/type").unwrap(),
+            "internal_server_error"
+        );
+        assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
+        return;
+    }
+    assert_eq!(
+        body.pointer("/error/type"),
+        Some(&JsonValue::from("invalid_request_error"))
     );
     assert!(
         body.pointer("/error/message")
@@ -892,6 +925,20 @@ async fn create_overrides() {
             .contains("authorization: bearer sk-client")
     );
     assert!(wire.body.contains("name=\"name\"\r\n\r\n\r\n"));
+}
+
+#[tokio::test]
+async fn inferred_openai_provider() {
+    let (app, server) = deployment_gateway("200 OK", HERO, "sora-2", "/v1");
+    let mut call = request(Method::POST, CREATE);
+    call.headers_mut()
+        .insert("custom-llm-provider", "anthropic".parse().unwrap());
+    let (_, body) = send(app, call, StatusCode::OK).await;
+    assert_eq!(body, serde_json::from_str::<JsonValue>(HERO).unwrap());
+    assert_eq!(
+        finish(server).await.unwrap().line,
+        "POST /v1/videos/characters HTTP/1.1"
+    );
 }
 
 #[tokio::test]

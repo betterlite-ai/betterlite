@@ -46,6 +46,12 @@ async fn credential_failure() {
     "GET /openai/v1/videos/characters/char_9",
     "sora-2, custom_llm_provider: azure"
 )]
+#[case::declared(
+    Method::GET,
+    GET,
+    "GET /openai/v1/videos/characters/char_9",
+    "openai/sora-2, custom_llm_provider: azure"
+)]
 #[tokio::test]
 async fn azure_character(
     #[case] method: Method,
