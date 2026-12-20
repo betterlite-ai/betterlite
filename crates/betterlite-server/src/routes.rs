@@ -147,7 +147,7 @@ use axum::error_handling::HandleErrorLayer;
 use axum::extract::Extension;
 use axum::http::StatusCode;
 use axum::middleware;
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceBuilder;
@@ -304,7 +304,7 @@ fn base_application() -> Router {
     with_request_timeout(Router::new().fallback(|| async {
         (
             StatusCode::NOT_FOUND,
-            Json(NotFoundBody {
+            Json(DetailBody {
                 detail: "Not Found",
             }),
         )
@@ -324,11 +324,6 @@ pub(crate) fn with_request_timeout(router: Router) -> Router {
             }))
             .layer(TimeoutLayer::new(Duration::from_secs(30))),
     )
-}
-
-#[derive(Serialize)]
-struct NotFoundBody {
-    detail: &'static str,
 }
 
 pub(crate) fn guarded(stacked: Router, config: &Config, shared: &Shared) -> Router {

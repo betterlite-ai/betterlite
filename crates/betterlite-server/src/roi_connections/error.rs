@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -32,16 +33,6 @@ pub struct QueryIssue {
     pub msg: String,
 }
 
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
-
-#[derive(Serialize)]
-struct IssuesBody {
-    detail: Vec<QueryIssue>,
-}
-
 impl IntoResponse for RoiConnectionsError {
     fn into_response(self) -> Response {
         match self {
@@ -53,7 +44,7 @@ impl IntoResponse for RoiConnectionsError {
             }
             Self::Query(issues) => (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Json(IssuesBody { detail: issues }),
+                Json(DetailBody { detail: issues }),
             )
                 .into_response(),
             Self::Settings(error) => error.into_response(),
