@@ -138,7 +138,7 @@ fn production_ports(inputs: &ResetPhaseInputs<'_>, limits: ResetLimits) -> Produ
         success: PipelineSlot {
             pipeline: Arc::clone(&inputs.pipeline.pipeline),
         },
-        reconnect: inputs.database.reconnect.clone(),
+        reconnect: inputs.database.reconnect.as_ref().map(Arc::clone),
         clock: RefreshSystemClock,
         durations: DurationAdapter {
             timezone: None,

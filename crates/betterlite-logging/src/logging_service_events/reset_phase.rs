@@ -58,23 +58,23 @@ fn record_phase(pipeline: &ServicePipeline, event: PhaseRecord) {
     });
 }
 
-fn phase_details(event: PhaseRecord) -> PhaseDetails {
-    match event {
-        PhaseRecord::Success(event) => PhaseDetails {
-            call_type: event.call_type,
+fn phase_details(record: PhaseRecord) -> PhaseDetails {
+    match record {
+        PhaseRecord::Success(success) => PhaseDetails {
+            call_type: success.call_type,
             error: None,
-            duration_seconds: event.duration_seconds,
-            start_time: event.start_time,
-            end_time: event.end_time,
-            event_metadata: event.event_metadata,
+            duration_seconds: success.duration_seconds,
+            start_time: success.start_time,
+            end_time: success.end_time,
+            event_metadata: success.event_metadata,
         },
-        PhaseRecord::Failure(event) => PhaseDetails {
-            call_type: event.call_type,
-            error: Some(event.error),
-            duration_seconds: event.duration_seconds,
-            start_time: event.start_time,
-            end_time: event.end_time,
-            event_metadata: event.event_metadata,
+        PhaseRecord::Failure(failure) => PhaseDetails {
+            call_type: failure.call_type,
+            error: Some(failure.error),
+            duration_seconds: failure.duration_seconds,
+            start_time: failure.start_time,
+            end_time: failure.end_time,
+            event_metadata: failure.event_metadata,
         },
     }
 }
