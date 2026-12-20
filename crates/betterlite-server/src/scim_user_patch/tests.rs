@@ -551,3 +551,20 @@ async fn roster_failure_prevents_user_write() {
     );
     db.close().await;
 }
+
+#[tokio::test]
+async fn metadata_drops_nul_bytes_before_the_write() {
+    let db = Database::open(None).await;
+    db.sql(USER).await;
+    send(
+        &db.router,
+        r#"{"op":"add","path":"custom","value":"a\u0000b"}"#,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(
+        db.flag(r#"SELECT metadata->>'custom' = 'ab' FROM "LiteLLM_UserTable""#)
+            .await
+    );
+    db.close().await;
+}

@@ -17,6 +17,8 @@ use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::user_repository::projection::{UserRecordError, decode_user_record};
+use betterlite_logging::private_json::error::PrivateJsonError;
+use betterlite_logging::private_json::safe_json::{DEFAULT_MAX_RECURSE_DEPTH, safe_dumps};
 use betterlite_server_management::scim_access_reconciliation::active::scim_active_value;
 use betterlite_server_management::scim_access_reconciliation::key_blocks::error::ScimKeyBlockError;
 use betterlite_server_management::scim_access_reconciliation::key_blocks::ports::AuthStoreKeyEviction;
@@ -65,7 +67,7 @@ pub(super) enum RouteError {
     #[error("could not update SCIM key access")]
     Keys(#[from] ScimKeyBlockError),
     #[error("could not encode SCIM user data")]
-    Data(#[from] serde_json::Error),
+    Data(#[from] PrivateJsonError),
     #[error("user cache unavailable")]
     Cache,
 }
@@ -219,7 +221,7 @@ async fn persist(
     changes: &Changes,
     role: Option<&str>,
 ) -> Result<LiteLLMUserTable, RouteError> {
-    let metadata = serde_json::to_string(&changes.metadata)?;
+    let metadata = safe_dumps(&changes.metadata, DEFAULT_MAX_RECURSE_DEPTH, None)?;
     let alias = changes.user_alias.as_ref();
     let external = changes.sso_user_id.as_ref();
     let client = store.session().await?;
