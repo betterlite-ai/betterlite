@@ -138,10 +138,10 @@ where
         let upload = row.get::<_, Option<&[u8]>>("file_content");
         assert_eq!(upload, bytes);
         let size = upload.map_or(0, <[u8]>::len);
-        assert!(size < 65_536);
+        assert!(size < 0x0001_0000);
         total = total.checked_add(size).unwrap();
     }
-    assert!(total < 1_048_576);
+    assert!(total < 0x0010_0000);
 }
 
 #[tokio::test]
