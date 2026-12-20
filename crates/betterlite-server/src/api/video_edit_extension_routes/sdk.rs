@@ -46,15 +46,15 @@ impl VideoExtensionConfigLookup for Session {
 }
 impl VideoClientSource for Session {
     type Client = ProxiedClient;
-    fn sync_client(&self, _verify: Option<bool>) -> Result<Self::Client, VideoClientError> {
+    fn sync_client(&self, _ssl_verify: Option<bool>) -> Result<Self::Client, VideoClientError> {
         Ok(self.server.shared.client.clone())
     }
     fn async_client(
         &self,
         _provider: &str,
-        verify: Option<bool>,
+        ssl_verify: Option<bool>,
     ) -> Result<Self::Client, VideoClientError> {
-        self.sync_client(verify)
+        self.sync_client(ssl_verify)
     }
 }
 impl VideoLoggingHandle for Session {

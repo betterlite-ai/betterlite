@@ -18,10 +18,10 @@ impl VideoRouteView for Catalog {
             .catalog_queries(&self.0.catalog_snapshot())
             .is_recognized_model(model)
     }
-    fn map_team_model(&self, model: &str, team: &str) -> Option<String> {
+    fn map_team_model(&self, model: &str, team_id: &str) -> Option<String> {
         self.0
             .catalog_queries(&self.0.catalog_snapshot())
-            .map_team_model(Some(model), team)
+            .map_team_model(Some(model), team_id)
             .ok()
             .flatten()
     }

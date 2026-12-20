@@ -103,12 +103,17 @@ pub(in crate::dispatch) async fn exercise(kind: &str, model: Option<&str>) {
     });
     let dispatch = Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog));
     let reply = dispatch.execute(op, &context).await.unwrap();
-    let (entry, body) = match reply {
-        CallResult::VideoEdit(VideoReply::Json(value)) => ("edit", value),
-        CallResult::VideoExtension(VideoReply::Json(value)) => ("extension", value),
-        _other => panic!("expected a JSON video reply"),
+    let body = if kind == "edit" {
+        let CallResult::VideoEdit(VideoReply::Json(value)) = reply else {
+            panic!("expected a JSON video edit reply");
+        };
+        value
+    } else {
+        let CallResult::VideoExtension(VideoReply::Json(value)) = reply else {
+            panic!("expected a JSON video extension reply");
+        };
+        value
     };
-    assert_eq!(entry, kind);
     assert_eq!(body.get("model").and_then(JsonValue::as_str), model);
     assert_eq!(
         body.as_object().unwrap().len(),
@@ -131,8 +136,8 @@ impl VideoRouteView for View {
     fn is_recognized_model(&self, model: &str) -> bool {
         model == "cinema"
     }
-    fn map_team_model(&self, model: &str, team: &str) -> Option<String> {
-        assert_eq!(team, "team");
+    fn map_team_model(&self, model: &str, team_id: &str) -> Option<String> {
+        assert_eq!(team_id, "team");
         (model == "mapped").then(|| "cinema".to_owned())
     }
     fn team_public_model_names_has(&self, model: &str) -> bool {

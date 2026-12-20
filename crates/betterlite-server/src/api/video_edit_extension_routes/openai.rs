@@ -38,8 +38,8 @@ impl BaseVideoConfig for Session {
     fn get_complete_url(
         &self,
         _model: &str,
-        _base: Option<&str>,
-        _params: &Params,
+        _api_base: Option<&str>,
+        _litellm_params: &Params,
     ) -> Result<String, BoxError> {
         let base = self
             .deployment
@@ -56,7 +56,7 @@ impl BaseVideoConfig for Session {
     }
     fn get_video_edit_prefetch_params(
         &self,
-        _id: &str,
+        _video_id: &str,
         _context: VideoRequestContext<'_>,
     ) -> Option<(String, Params)> {
         None
@@ -101,7 +101,7 @@ impl BaseVideoConfig for Session {
     fn transform_video_edit_response(
         &self,
         reply: VideoReply<'_>,
-        _data: Option<&Params>,
+        _request_data: Option<&Params>,
     ) -> Result<VideoObject, BoxError> {
         self.transform_video_extension_response(reply)
     }
@@ -132,10 +132,15 @@ impl BaseVideoConfig for Session {
         })?;
         Ok(transcode(&object)?)
     }
-    fn get_error_class(&self, message: &str, status: u16, headers: &Headers) -> ProviderError {
+    fn get_error_class(
+        &self,
+        error_message: &str,
+        status_code: u16,
+        headers: &Headers,
+    ) -> ProviderError {
         get_error_class(
-            message,
-            status,
+            error_message,
+            status_code,
             headers
                 .iter()
                 .map(|(key, value)| (key.clone(), value.clone()))

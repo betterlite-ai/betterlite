@@ -14,10 +14,14 @@ use crate::operation::video_edit::{Job, VideoEditRequest, VideoEditResult};
 
 pub(super) mod tests;
 
-pub async fn execute<Metadata: Sync, Client: Sync>(
+pub async fn execute<Metadata, Client>(
     request: VideoEditRequest,
     _context: &CallContext<'_, Metadata, Client>,
-) -> Result<VideoEditResult, DispatchError> {
+) -> Result<VideoEditResult, DispatchError>
+where
+    Metadata: Sync,
+    Client: Sync,
+{
     route(request, Job::Edit, VideoCallKind::Edit)
         .await
         .map_err(rejected)
