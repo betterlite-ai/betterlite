@@ -1,0 +1,231 @@
+#![cfg(test)]
+
+mod support;
+
+use std::sync::Arc;
+
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::managed_store_access::error::UNABLE_TO_VALIDATE_DETAIL;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use rstest::rstest;
+
+use self::support::{
+    BLOCKED_DETAIL, TWO_MODELS, TestGuardrail, data, install_guardrail, key, parts, server_state,
+};
+use super::adapters::{ManagedStores, StreamOptions};
+use super::key::StepKey;
+use super::pre_call_step;
+use crate::api::vector_search_routes::registry::{RegistryError, Stores};
+use crate::pre_call::failure::{PreCallError, PreCallFailure};
+use crate::pre_call::ports::{StreamOptionsCheck as _, VectorStoreAccess as _};
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::{PreCall as _, PreCallInput, PreCallOutput};
+use crate::proxy_router::handle::RouterHandle;
+use crate::proxy_router::router::ProxyRouter;
+use crate::state::ServerState;
+
+const ALIAS_KEY: &str =
+    r#"{"api_key":"key-1","router_settings":{"model_group_alias":{"alias":"second"}}}"#;
+const ALIAS_BODY: &str = r#"{"model":"alias","messages":[{"role":"user","content":"hello"}]}"#;
+const FIRST_BODY: &str = r#"{"model":"first","messages":[{"role":"user","content":"hello"}]}"#;
+
+async fn run(
+    state: &Arc<ServerState>,
+    caller: &UserAPIKeyAuth,
+    body: &str,
+) -> Result<PreCallOutput, PreCallError> {
+    let request = parts();
+    pre_call_step(state)
+        .pre_call(PreCallInput {
+            data: data(body),
+            request: &request,
+            key: caller,
+            route_type: RouteType::Completion,
+            version: None,
+            model: None,
+            skip_guardrails: false,
+        })
+        .await
+}
+
+fn model(data: &JsonMap) -> Option<&str> {
+    data.get("model").and_then(JsonValue::as_str)
+}
+
+#[tokio::test]
+async fn key_alias_target_is_written() {
+    let state = server_state(TWO_MODELS);
+    let output = run(&state, &key(ALIAS_KEY), ALIAS_BODY)
+        .await
+        .expect("a key with every model may call the alias target");
+    assert_eq!(model(&output.data), Some("second"));
+}
+
+#[tokio::test]
+async fn empty_model_list_rewrites() {
+    let state = server_state("model_list: []\n");
+    let output = run(&state, &key(ALIAS_KEY), ALIAS_BODY)
+        .await
+        .expect("the router port exists for a config with no deployments");
+    assert_eq!(model(&output.data), Some("second"));
+}
+
+#[tokio::test]
+async fn denied_alias_keeps_the_model() {
+    let state = server_state(TWO_MODELS);
+    let caller = key(
+        r#"{"api_key":"key-1","models":["first"],"router_settings":{"model_group_alias":{"alias":"second"}}}"#,
+    );
+    let denied = run(&state, &caller, ALIAS_BODY)
+        .await
+        .expect_err("the key may not call the alias target");
+    let PreCallFailure::Proxy(exception) = &denied.failure else {
+        panic!("the denial is a proxy exception: {denied:?}");
+    };
+    assert_eq!(exception.code, "403");
+    assert_eq!(model(&denied.data), Some("alias"));
+}
+
+#[tokio::test]
+async fn access_group_alias_allowed() {
+    let yaml = "model_list:\n  - {model_name: second, litellm_params: {model: openai/up-second, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key}, model_info: {access_groups: [beta]}}\n";
+    let state = server_state(yaml);
+    let caller = key(
+        r#"{"api_key":"key-1","models":["beta"],"router_settings":{"model_group_alias":{"alias":"second"}}}"#,
+    );
+    let output = run(&state, &caller, ALIAS_BODY)
+        .await
+        .expect("the key's access group holds the alias target");
+    assert_eq!(model(&output.data), Some("second"));
+}
+
+#[rstest]
+#[case::router(
+    "router_settings:\n  fallbacks: [{first: [second]}]\n",
+    r#"{"api_key":"key-1"}"#
+)]
+#[case::key_settings(
+    "",
+    r#"{"api_key":"key-1","router_settings":{"fallbacks":[{"first":["second"]}]}}"#
+)]
+#[tokio::test]
+async fn limited_model_falls_back(#[case] setting: &str, #[case] wire: &str) {
+    let state = server_state(&format!("{TWO_MODELS}{setting}"));
+    install_guardrail(&state, TestGuardrail::LimitModel("first"));
+    let output = run(&state, &key(wire), FIRST_BODY)
+        .await
+        .expect("the configured fallback group is admitted");
+    assert_eq!(model(&output.data), Some("second"));
+}
+
+#[tokio::test]
+async fn limit_without_fallbacks_fails() {
+    let state = server_state(TWO_MODELS);
+    install_guardrail(&state, TestGuardrail::LimitModel("first"));
+    let limited = run(&state, &key(r#"{"api_key":"key-1"}"#), FIRST_BODY)
+        .await
+        .expect_err("no fallback is configured for the limited group");
+    assert!(
+        matches!(limited.failure, PreCallFailure::RateLimited(_)),
+        "the local limit stays a rate limit: {limited:?}"
+    );
+}
+
+#[tokio::test]
+async fn guardrail_blocks_the_request() {
+    let state = server_state(TWO_MODELS);
+    install_guardrail(&state, TestGuardrail::Block);
+    let blocked = run(&state, &key(r#"{"api_key":"key-1"}"#), FIRST_BODY)
+        .await
+        .expect_err("the pre_call guardrail refuses the request");
+    assert_eq!(
+        blocked.failure,
+        PreCallFailure::Http {
+            status: 400_u16,
+            detail: JsonValue::String(BLOCKED_DETAIL.to_owned()),
+        }
+    );
+}
+
+#[rstest]
+#[case::config_alias(r#"{"api_key":"key-1"}"#, "first")]
+#[case::key_alias_after(r#"{"api_key":"key-1","aliases":{"first":"second"}}"#, "second")]
+#[tokio::test]
+async fn config_and_key_aliases_apply(#[case] wire: &str, #[case] expected: &str) {
+    let yaml = format!("{TWO_MODELS}litellm_settings:\n  model_alias_map: {{short: first}}\n");
+    let state = server_state(&yaml);
+    let body = r#"{"model":"short","messages":[{"role":"user","content":"hello"}]}"#;
+    let output = run(&state, &key(wire), body)
+        .await
+        .expect("an aliased request passes");
+    assert_eq!(model(&output.data), Some(expected));
+}
+
+#[rstest]
+#[case::unset("", Some(r#"{"include_usage":true}"#))]
+#[case::forced(
+    "general_settings:\n  always_include_stream_usage: true\n",
+    Some(r#"{"include_usage":true}"#)
+)]
+#[case::disabled("general_settings:\n  always_include_stream_usage: false\n", None)]
+#[tokio::test]
+async fn stream_usage_follows_config(#[case] setting: &str, #[case] expected: Option<&str>) {
+    let state = server_state(&format!("{TWO_MODELS}{setting}"));
+    let body = r#"{"model":"first","stream":true,"messages":[{"role":"user","content":"hello"}]}"#;
+    let output = run(&state, &key(r#"{"api_key":"key-1"}"#), body)
+        .await
+        .expect("a streaming request passes");
+    let wanted = expected.map(|wire| JsonValue::Object(data(wire)));
+    assert_eq!(output.data.get("stream_options"), wanted.as_ref());
+}
+
+#[test]
+fn stream_check_needs_router() {
+    let state = server_state(TWO_MODELS);
+    let built = ProxyRouter::build(RouterParts::from_config(&state.config, false))
+        .expect("the config router builds");
+    let standby = StreamOptions {
+        handle: Arc::new(RouterHandle::new(None)),
+        standby: Some(Arc::new(built)),
+    };
+    assert!(standby.supports("openai/up-first"));
+    let empty = StreamOptions {
+        handle: Arc::new(RouterHandle::new(None)),
+        standby: None,
+    };
+    assert!(!empty.supports("openai/up-first"));
+}
+
+#[tokio::test]
+async fn unvalidated_stores_are_500() {
+    let stores = ManagedStores {
+        stores: Err(RegistryError::Access),
+    };
+    let caller = StepKey::from(&key(r#"{"api_key":"key-1"}"#));
+    let refused = stores
+        .assert_access("vs_1", &caller)
+        .await
+        .expect_err("no access check can run");
+    assert_eq!(
+        refused,
+        PreCallFailure::Http {
+            status: 500_u16,
+            detail: JsonValue::String(UNABLE_TO_VALIDATE_DETAIL.to_owned()),
+        }
+    );
+}
+
+#[tokio::test]
+async fn unknown_vector_store_passes() {
+    let state = server_state(TWO_MODELS);
+    let stores = ManagedStores {
+        stores: Stores::new(&state, None),
+    };
+    let caller = StepKey::from(&key(r#"{"api_key":"key-1"}"#));
+    stores
+        .assert_access("vs_unknown", &caller)
+        .await
+        .expect("a store the registry does not manage passes");
+}
