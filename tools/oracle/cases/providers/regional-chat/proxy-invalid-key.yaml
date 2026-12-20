@@ -25,7 +25,7 @@ request:
     messages: [{role: user, content: Check my proxy credentials.}]
 upstream: []
 compare:
-  headers: [content-type, x-litellm-call-id, x-litellm-model-api-base, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
+  headers: [content-type, x-litellm-call-id, x-litellm-timeout, x-litellm-model-api-base, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
   headers_present: []
   upstream_headers: [authorization, content-type, accept]
   ignore:
