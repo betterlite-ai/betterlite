@@ -88,17 +88,20 @@ impl ToolCallFailure {
 
     #[must_use]
     pub fn bad_request(message: &str) -> Self {
-        Self::http_failure(400, JsonValue::String(message.to_owned()))
+        Self::Http {
+            status: 400,
+            detail: JsonValue::String(message.to_owned()),
+            headers: BTreeMap::new(),
+        }
     }
 
     #[must_use]
     pub fn parameter(status: u16, error: &'static str, message: &str) -> Self {
         let detail = details::ParameterDetail { error, message };
-        Self::Http {
+        Self::http_failure(
             status,
-            detail: serde_json::to_value(&detail).unwrap_or(JsonValue::Null),
-            headers: BTreeMap::new(),
-        }
+            serde_json::to_value(&detail).unwrap_or(JsonValue::Null),
+        )
     }
 
     #[must_use]
