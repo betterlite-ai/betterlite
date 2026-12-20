@@ -1,56 +1,48 @@
-use std::sync::Arc;
-
 use betterlite_context::call_context::CallContext;
 use betterlite_error::envelope::WireField;
 use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
+use futures_util::TryFutureExt as _;
 
 use super::error::DispatchError;
-use crate::api::video_router_calls::calls::{VideoRouterCalls, VideoRouterError};
+use crate::api::video_router_calls::calls::VideoRouterError;
 use crate::api::video_router_calls::route::VideoRoute;
-use crate::api::video_router_calls::types::{VideoCallArgs, VideoCallKind};
-use crate::operation::video_create_character::Direct;
+use crate::api::video_router_calls::types::VideoCallKind;
 use crate::operation::video_create_character::{
     VideoCreateCharacterRequest, VideoCreateCharacterResult,
 };
 
-pub async fn execute<Metadata, Client>(
+pub fn execute<Metadata, Client>(
     request: VideoCreateCharacterRequest,
     _context: &CallContext<'_, Metadata, Client>,
-) -> Result<VideoCreateCharacterResult, DispatchError>
-where
-    Metadata: Sync,
-    Client: Sync,
-{
-    let target = select(request, VideoCallKind::CreateCharacter)?;
-    match target {
-        Target::Sdk(direct, args) => direct.call(args).await,
-        Target::Routed(router, model, args) => router.avideo_create_character(&model, args).await,
-    }
-    .map_err(rejected)
+) -> impl Future<Output = Result<VideoCreateCharacterResult, DispatchError>> + Send {
+    let kind = VideoCallKind::CreateCharacter;
+    let plan = request.plan(kind);
+    dispatch(request, plan, kind).map_err(rejected)
 }
 
-pub(super) enum Target {
-    Sdk(Arc<dyn Direct>, VideoCallArgs),
-    Routed(Arc<dyn VideoRouterCalls>, String, VideoCallArgs),
-}
-
-pub(super) fn select(
+pub(super) async fn dispatch(
     mut request: VideoCreateCharacterRequest,
+    plan: VideoRoute,
     kind: VideoCallKind,
-) -> Result<Target, DispatchError> {
-    match request.plan(kind) {
-        VideoRoute::Direct => Ok(Target::Sdk(request.direct, request.args)),
-        VideoRoute::NotFound { model } => Err(rejected(VideoRouterError::not_found(kind, &model))),
+) -> Result<VideoCreateCharacterResult, VideoRouterError> {
+    match plan {
+        VideoRoute::Direct => request.direct.call(request.args).await,
+        VideoRoute::NotFound { model } => Err(VideoRouterError::not_found(kind, &model)),
         VideoRoute::Router {
             model,
             specific_deployment,
         } => {
+            let Some(router) = request.routing else {
+                return Err(VideoRouterError::not_found(kind, &model));
+            };
             request.args.specific_deployment = specific_deployment;
-            let routing = request
-                .routing
-                .ok_or_else(|| rejected(VideoRouterError::not_found(kind, &model)))?;
-            Ok(Target::Routed(routing.calls, model, request.args))
+            let calls = router.calls;
+            if kind == VideoCallKind::CreateCharacter {
+                calls.avideo_create_character(&model, request.args).await
+            } else {
+                calls.avideo_get_character(&model, request.args).await
+            }
         }
     }
 }

@@ -1,24 +1,18 @@
 use betterlite_context::call_context::CallContext;
+use futures_util::TryFutureExt as _;
 
 use super::error::DispatchError;
-use super::video_create_character::{Target, rejected, select};
+use super::video_create_character::{dispatch, rejected};
 use crate::api::video_router_calls::types::VideoCallKind;
 use crate::operation::video_get_character::{VideoGetCharacterRequest, VideoGetCharacterResult};
 
-pub async fn execute<Metadata, Client>(
+pub fn execute<Metadata, Client>(
     request: VideoGetCharacterRequest,
     _context: &CallContext<'_, Metadata, Client>,
-) -> Result<VideoGetCharacterResult, DispatchError>
-where
-    Metadata: Sync,
-    Client: Sync,
-{
-    let target = select(request, VideoCallKind::GetCharacter)?;
-    match target {
-        Target::Sdk(direct, args) => direct.call(args).await,
-        Target::Routed(router, model, args) => router.avideo_get_character(&model, args).await,
-    }
-    .map_err(rejected)
+) -> impl Future<Output = Result<VideoGetCharacterResult, DispatchError>> + Send {
+    let kind = VideoCallKind::GetCharacter;
+    let plan = request.plan(kind);
+    dispatch(request, plan, kind).map_err(rejected)
 }
 
 mod tests;
