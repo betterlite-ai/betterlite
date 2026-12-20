@@ -15,12 +15,12 @@ use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selectio
 use indexmap::IndexMap;
 use rstest::rstest;
 
+use super::NO_ROUTER;
 use super::support::{
     Absent, Cooldowns, Cooling, chat_request, clients_over, entry, parts, routing_config, text,
     two_deployments, with_backup,
 };
-use crate::completion_ports::errors::RETRY_SKIPPED;
-use crate::completion_ports::errors::sdk_deployment;
+use crate::completion_ports::errors::{RETRY_SKIPPED, sdk_deployment};
 use crate::completion_ports::routing::{RoutingAdapter, RoutingConfig};
 use crate::completion_ports::routing_helpers::{RoutingView, routing_scope, skipped_ids};
 use crate::proxy_router::router::ProxyRouter;
@@ -223,5 +223,8 @@ fn slot_without_a_limit_or_router() {
     let unlimited = clients_over(Arc::new(router), None);
     assert!(matches!(unlimited.slot(&deployment, &request), Ok(None)));
     let absent = clients_over(Arc::new(Absent), Some(1));
-    assert!(matches!(absent.slot(&deployment, &request), Err(_)));
+    let Err(error) = absent.slot(&deployment, &request) else {
+        panic!("a missing router cannot grant a slot");
+    };
+    assert_eq!(error.to_string(), NO_ROUTER);
 }

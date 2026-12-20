@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_error::envelope::WireField;
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -252,10 +254,17 @@ impl AsyncAttempt for FirstPickFails {
             picks.len() == 1
         };
         if first {
-            let mut error = RouterError::from(server_error());
+            // A 401 permits another deployment but excludes this one, while a 500 can retry the same id.
+            let details =
+                ResponseDetails::for_provider(String::from("unauthorized"), None, "openai");
+            let mut error = RouterError::from(ErrorClass::Authentication(Box::new(details)));
             error.failed_deployment_id = Some(id.clone());
             return Err(error);
         }
+        assert_eq!(
+            request.get(RETRY_SKIPPED),
+            Some(&Json::List(vec![text(lock(&self.picks).first().unwrap())]))
+        );
         Ok(AsyncAnswer::Response(Box::new(text(id))))
     }
 }
