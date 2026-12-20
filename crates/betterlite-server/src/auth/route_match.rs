@@ -36,32 +36,15 @@ use std::sync::Arc;
 
 #[path = "../routes/credentials/admission.rs"]
 mod credential_routes;
+mod tables;
 mod tests;
+
+use tables::{BUDGET_ROUTES, CUSTOMER_WRITE_ROUTES, RESOURCE_ROUTE_PATTERNS};
 
 const MAX_ROUTE_PATH_BYTES: usize = 8_192;
 
-// Customer writes and their end_user aliases, served by routes/customer_create and customer_update.
-const CUSTOMER_WRITE_ROUTES: [&str; 10] = [
-    "/customer/new",
-    "/end_user/new",
-    "/customer/block",
-    "/end_user/block",
-    "/customer/unblock",
-    "/end_user/unblock",
-    "/customer/update",
-    "/end_user/update",
-    "/customer/delete",
-    "/end_user/delete",
-];
 // B1709's callback-ingest path: the route and this gate must admit exactly the same string
 pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
-const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
-    "/models/{model_id}",
-    "/v1/models/{model_id}",
-    "/files/{file_id:path}",
-    "/v1/files/{file_id:path}",
-    "/{provider}/v1/files/{file_id:path}",
-];
 
 // LiteLLM serves both writes from its management endpoints but lists neither path in management_routes
 const MODEL_BLOCK_ROUTES: [&str; 2] = ["/model/block", "/model/unblock"];
@@ -69,16 +52,6 @@ const MODEL_BLOCK_ROUTES: [&str; 2] = ["/model/block", "/model/unblock"];
 const MODEL_DEPRECATION_ROUTES: [&str; 2] = ["/model/deprecations", "/v1/model/deprecations"];
 // B2342's organization settings form patches through the v2 route; no route table carries the template
 const ORGANIZATION_V2_PATCH_PATTERN: &str = "/v2/organization/{organization_id}";
-
-// budget_management_endpoints registers all six; LiteLLM's route table names only the two GET paths
-const BUDGET_ROUTES: [&str; 6] = [
-    "/budget/new",
-    "/budget/update",
-    "/budget/info",
-    "/budget/delete",
-    "/budget/settings",
-    "/budget/list",
-];
 
 // tag_management_endpoints registers all four; LiteLLM's route tables carry only the list and daily reads
 const TAG_ROUTE_PATHS: [&str; 4] = ["/tag/new", "/tag/info", "/tag/update", "/tag/delete"];
@@ -259,10 +232,7 @@ pub fn decoded_route_path(path: &str) -> Option<String> {
     if path.len() > MAX_ROUTE_PATH_BYTES {
         return None;
     }
-    percent_decode_str(path)
-        .decode_utf8()
-        .ok()
-        .map(std::borrow::Cow::into_owned)
+    Some(percent_decode_str(path).decode_utf8().ok()?.into_owned())
 }
 
 // B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.
