@@ -82,8 +82,12 @@ impl RouterParts {
         let settings = &config.sections.deployment_construction;
         let deployments = off_runtime(|| settings.resolve_with(secrets, environment))
             .unwrap_or_else(|| settings.deployments.iter().cloned().map(Some).collect());
+        let construction = router_construction(secrets, environment, &entries);
         for (index, entry) in entries.iter_mut().enumerate() {
-            if matches!(config.model_list.get(index), Some(row) if row.model_info.id.is_none()) {
+            if construction.ptu_cost_attribution
+                && entry_declares_ptu(entry)
+                && matches!(config.model_list.get(index), Some(row) if row.model_info.id.is_none())
+            {
                 entry.model_info.shift_remove("id");
             }
             let bounds_ok = deployments
@@ -95,7 +99,7 @@ impl RouterParts {
         }
         let mut parts = Self::from_config(config, cache_enabled);
         parts.entries = entries;
-        parts.construction = router_construction(secrets, environment, &parts.entries);
+        parts.construction = construction;
         parts
     }
 }
