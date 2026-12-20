@@ -1,5 +1,59 @@
 #![cfg(test)]
 
+use super::{CHAT_PATH, before_auth, prepare};
+use crate::auth_context::master_key_context;
+use crate::proxy_router::handle::RouterHandle;
+use crate::proxy_router::tests::{
+    TEAM_PUBLIC, install_team_deployments, load_config, router_from_config,
+};
+use crate::router_views::RouterViews;
+use crate::routes::{router, tests::state_for};
+use crate::state::ServerState;
+use async_trait::async_trait;
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+    response::Response,
+};
+use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::master_database_auth::ports::MasterKeyResolver;
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_body::ParsedBody;
+use betterlite_http_fixture::{
+    reply::reply,
+    server::{Serving, serve},
+};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tower::ServiceExt as _;
+
+use super::{
+    responses::{Capture, convert},
+    stream::{CursorGenerator, translate},
+};
+use crate::app::inference::{pre_call::pre_call_step, stream_generator::stream_generator};
+use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
+use crate::management_effects::wrapper::default_management_auth;
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::{PreCall as _, PreCallInput};
+use crate::sse_data_generator::types::StreamSource;
+use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::response_chat_dispatch::input::StreamStamps;
+use betterlite_models::model_registration::JsonObject;
+use futures_util::{
+    StreamExt as _,
+    stream::{iter, pending},
+};
+use std::str;
+use std::time::SystemTime;
+use tokio::sync::OnceCell;
+use tokio::time::timeout;
+
 use betterlite_core::api::cursor_responses_compat::{
     CursorResponsesCompatInput, Dialect, ServedModelLookup, parse_variant,
 };
@@ -132,4 +186,474 @@ fn suffix(#[case] model: &str, #[case] base: &str, #[case] effort: Option<&str>)
     assert_eq!(parse_variant(model), (base, effort));
     let mut absent = input(r#"{"model":"team-thinking-low"}"#);
     assert!(!absent.resolve(None));
+}
+
+const VARIANT: &str =
+    r#"{"model":"claude-opus-5-thinking-high","messages":[{"role":"user","content":"hello"}]}"#;
+const RESPONSE: &str = r#"{"id":"resp_a","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_a","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"#;
+const CHAT: &str = r#"{"id":"chatcmpl-fixed","object":"chat.completion","created":1741476542,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}"#;
+
+fn server(model: &str, base: &str, settings: &str) -> Arc<ServerState> {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let source = format!(
+        "model_list:\n  - model_name: {model}\n    litellm_params: {{model: openai/gpt-4o, api_base: '{base}/v1', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-test-master\n{settings}"
+    );
+    let config = loader.load(&source).unwrap();
+    let state = state_for(&config);
+    if state.shared.router_views.current().is_none() {
+        assert!(
+            state
+                .shared
+                .router
+                .install_from_config(&config, false)
+                .unwrap()
+        );
+    }
+    state
+}
+
+fn application(state: Arc<ServerState>) -> Router {
+    router(state, Router::new(), Router::new())
+}
+
+fn post(body: &str) -> Request<Body> {
+    Request::post(CHAT_PATH)
+        .header("authorization", "Bearer sk-test-master")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap()
+}
+
+async fn json(response: Response) -> JsonValue {
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn pre_auth() {
+    let state = server("claude-opus-5", "http://127.0.0.1:1", "");
+    let mut request = post(VARIANT);
+    request.extensions_mut().insert(Arc::clone(&state));
+    let resolved = before_auth(request).await.unwrap();
+    let visible = resolved.extensions().get::<ParsedBody>().unwrap().visible();
+    assert_eq!(visible.get("model").unwrap(), "claude-opus-5");
+    assert_eq!(visible.get("reasoning_effort").unwrap(), "high");
+    let bytes = to_bytes(resolved.into_body(), 4096).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<JsonValue>(&bytes).unwrap(),
+        serde_json::to_value(visible).unwrap()
+    );
+    let mut malformed = post("{");
+    malformed.extensions_mut().insert(Arc::clone(&state));
+    let unchanged = before_auth(malformed).await.unwrap();
+    assert!(unchanged.extensions().get::<ParsedBody>().is_none());
+    assert_eq!(to_bytes(unchanged.into_body(), 4096).await.unwrap(), "{");
+    let mut scalar = post("42");
+    scalar.extensions_mut().insert(state);
+    let rejected = before_auth(scalar).await.unwrap();
+    assert_eq!(to_bytes(rejected.into_body(), 4096).await.unwrap(), "42");
+}
+
+#[test]
+fn router_view() {
+    let live = router_from_config(&load_config(), false);
+    install_team_deployments(&live);
+    let handle = RouterHandle::new(Some(live));
+    let views = RouterViews {
+        handle: Arc::new(handle),
+    };
+    let view = views.current().unwrap();
+    assert!(view.is_recognized_model("chat"));
+    assert!(!view.is_recognized_model("missing"));
+    assert!(view.is_team_public_model(TEAM_PUBLIC));
+    assert!(!view.is_team_public_model("chat"));
+    assert!(view.matches_model_pattern("wild-gpt"));
+    assert!(view.matches_model_pattern("team-wild-gpt"));
+    assert!(!view.matches_model_pattern("missing"));
+}
+
+#[rstest]
+#[case::unversioned("/cursor/models?scope=expand&healthy_only=true")]
+#[case::versioned("/cursor/v1/models?scope=bad&include_metadata=true")]
+#[tokio::test]
+async fn model_routes(#[case] path: &str) {
+    let app = application(server("gpt-4o", "http://127.0.0.1:1", ""));
+    let request = Request::get(path)
+        .header("authorization", "Bearer sk-test-master")
+        .header("anthropic-version", "2023-06-01")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let expected:JsonValue=serde_json::from_str(
+        r#"{"object":"list","data":[{"id":"gpt-4o","object":"model","created":1677610602,"owned_by":"openai"}]}"#,
+    ).unwrap();
+    assert_eq!(json(response).await, expected);
+}
+
+enum Key {
+    Unknown,
+    Capped,
+}
+#[async_trait]
+impl MasterKeyResolver for Key {
+    async fn resolve(&self, _hashed_token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
+        match self {
+            Self::Unknown => Err(AuthFailure::Http {
+                detail: "invalid virtual key".to_owned(),
+                param: None,
+                status_code: 401,
+                invalid_virtual_key: false,
+            }),
+            Self::Capped => {
+                let fields=serde_json::from_str(
+                    r#"{"token":"stored-hash","model_max_budget":{"claude-opus-5":{"max_budget":0,"budget_duration":"1d"}}}"#,
+                ).unwrap();
+                Ok(UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap())
+            }
+        }
+    }
+}
+
+fn database(key: Key) -> Router {
+    let mut state = server("claude-opus-5", "http://127.0.0.1:1", "");
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .auth_key_validation
+        .has_database = true;
+    *state.master_database_auth.resolver.lock().unwrap() = Some(Arc::new(key));
+    application(state)
+}
+
+#[rstest]
+#[case::models("/cursor/models", false)]
+#[case::models_invalid("/cursor/models", true)]
+#[case::versioned("/cursor/v1/models", false)]
+#[case::versioned_invalid("/cursor/v1/models", true)]
+#[case::chat(CHAT_PATH, false)]
+#[case::chat_invalid(CHAT_PATH, true)]
+#[tokio::test]
+async fn auth(#[case] path: &str, #[case] invalid: bool) {
+    let mut request = if path == CHAT_PATH {
+        post(VARIANT)
+    } else {
+        Request::get(path).body(Body::empty()).unwrap()
+    };
+    request.headers_mut().remove("authorization");
+    if invalid {
+        request
+            .headers_mut()
+            .insert("authorization", "Bearer sk-invalid".parse().unwrap());
+    }
+    let response = database(Key::Unknown).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body = json(response).await;
+    let error = body.get("error").unwrap();
+    assert_eq!(error.get("type").unwrap(), "auth_error");
+    assert_eq!(error.get("param").unwrap(), "None");
+    assert_eq!(error.get("code").unwrap(), "401");
+}
+
+#[tokio::test]
+async fn budget() {
+    let mut request = post(VARIANT);
+    request
+        .headers_mut()
+        .insert("authorization", "Bearer sk-capped".parse().unwrap());
+    let response = database(Key::Capped).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = json(response).await;
+    let error = body.get("error").unwrap();
+    assert_eq!(error.get("type").unwrap(), "budget_exceeded");
+    assert_eq!(error.get("code").unwrap(), "422");
+    assert!(
+        error
+            .get("message")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains("exceeded budget for model=claude-opus-5")
+    );
+}
+
+fn fixture(content_type: &str, body: &str) -> (Router, Serving) {
+    let serving = serve(
+        reply("200 OK", &[("content-type", content_type)], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let state = server("gpt-4o", &format!("http://{}", serving.address), "");
+    (application(state), serving)
+}
+
+#[tokio::test]
+async fn chat_arm() {
+    let (app, provider) = fixture("application/json", CHAT);
+    let request = post(
+        r#"{"model":"gpt-4o-fast","messages":[{"role":"user","content":"hello"}],"tools":[{"type":"custom","name":"ApplyPatch","format":{"type":"text"}},{"type":"function","name":"read_file","parameters":{"type":"object"}}],"tool_choice":{"type":"function","name":"read_file"}}"#,
+    );
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json(response).await;
+    assert_eq!(body.get("object").unwrap(), "chat.completion");
+    assert!(body.get("output").is_none());
+    let sent = provider.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
+    let data: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(data.pointer("/messages/0/content").unwrap(), "hello");
+    assert_eq!(data.pointer("/tools/0/custom/name").unwrap(), "ApplyPatch");
+    assert_eq!(data.pointer("/tools/1/function/name").unwrap(), "read_file");
+    assert_eq!(
+        data.pointer("/tool_choice/function/name").unwrap(),
+        "read_file"
+    );
+}
+
+#[tokio::test]
+async fn responses_arm() {
+    let (app, provider) = fixture("application/json", RESPONSE);
+    let request = post(
+        r#"{"model":"gpt-4o","input":[{"role":"user","content":"hello"}],"stream_options":{"include_usage":true},"tools":[{"type":"custom","custom":{"name":"patch"}},{"type":"function","function":{"name":"run","parameters":{"type":"object"}}}],"tool_choice":{"type":"function","function":{"name":"run"}}}"#,
+    );
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json(response).await;
+    assert_eq!(body.get("object").unwrap(), "chat.completion");
+    assert_eq!(body.pointer("/choices/0/message/content").unwrap(), "hello");
+    assert!(body.get("output").is_none());
+    let sent = provider.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/responses HTTP/1.1");
+    let data: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(data.pointer("/tools/0/name").unwrap(), "patch");
+    assert_eq!(data.pointer("/tools/1/name").unwrap(), "run");
+    assert_eq!(data.pointer("/tool_choice/name").unwrap(), "run");
+    assert!(data.get("stream_options").is_none());
+}
+
+#[tokio::test]
+async fn stream_arm() {
+    let events = format!(
+        "data: {{\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"msg_a\",\"output_index\":0,\"content_index\":0,\"delta\":\"hello\"}}\n\ndata: {{\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{RESPONSE}}}\n\ndata: [DONE]\n\n"
+    );
+    let (app, provider) = fixture("text/event-stream", &events);
+    let response = app
+        .oneshot(post(r#"{"model":"gpt-4o","input":"hello","stream":true}"#))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("text/event-stream")
+    );
+    let bytes = to_bytes(response.into_body(), 0x0010_0000).await.unwrap();
+    let text = str::from_utf8(&bytes).unwrap();
+    assert!(text.contains("chat.completion.chunk"));
+    assert!(text.contains("hello"));
+    assert!(!text.contains("response."));
+    assert!(text.contains("data: [DONE]"));
+    assert_eq!(
+        provider.finish().unwrap().line,
+        "POST /v1/responses HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn full_result() {
+    let item = StreamItem::Chunk(StreamChunk {
+        body: serde_json::from_str(CHAT).unwrap(),
+        kind: ChunkKind::ModelFull,
+        hidden: JsonObject::new(),
+    });
+    let items = iter([Ok(item.clone())]).boxed();
+    let mut translated = translate(
+        items,
+        String::from("chat"),
+        ApiLimits::default(),
+        StreamStamps::default(),
+    );
+    assert_eq!(translated.next().await.unwrap().unwrap(), item);
+    assert!(translated.next().await.is_none());
+}
+
+async fn captured(state: &Arc<ServerState>, body: &str) -> Arc<Capture> {
+    let capture = Arc::new(Capture {
+        step: pre_call_step(state),
+        call: OnceCell::new(),
+    });
+    let (parts, _body) = post(body).into_parts();
+    let auth = default_management_auth(None).unwrap();
+    capture
+        .pre_call(PreCallInput {
+            data: serde_json::from_str(body).unwrap(),
+            key: &auth,
+            request: &parts,
+            route_type: RouteType::Responses,
+            version: None,
+            model: None,
+            skip_guardrails: false,
+        })
+        .await
+        .unwrap();
+    capture
+}
+
+#[tokio::test(start_paused = true)]
+async fn keepalive() {
+    let state = server(
+        "gpt-4o",
+        "http://127.0.0.1:1",
+        "litellm_settings:\n  sse_keepalive_ping_interval_seconds: 5\n",
+    );
+    let body = r#"{"model":"gpt-4o","input":"hello","stream":true}"#;
+    let capture = captured(&state, body).await;
+    let generator = CursorGenerator {
+        server: state,
+        stamps: StreamStamps::default(),
+        limits: ApiLimits::default(),
+        capture,
+        factory: |server, cleanup| Box::pin(stream_generator(server, cleanup, None)),
+        now: SystemTime::now,
+    };
+    let mut frames = generator.generate(GeneratorInput {
+        response: StreamSource {
+            items: pending().boxed(),
+            hidden: JsonObject::new(),
+            snapshot: None,
+        },
+        key: (),
+        request_data: serde_json::from_str(body).unwrap(),
+        request: None,
+        responses_stream_errors: true,
+    });
+    let frame = timeout(Duration::from_secs(6), frames.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(frame, ": ping\n\n");
+}
+
+#[rstest]
+#[case::converted(StatusCode::OK, "application/json", CHAT)]
+#[case::failed(StatusCode::BAD_REQUEST, "application/json", RESPONSE)]
+#[case::stream(StatusCode::OK, "text/event-stream", RESPONSE)]
+#[tokio::test]
+async fn passthrough(
+    #[case] status: StatusCode,
+    #[case] mime: &str,
+    #[case] payload: &'static str,
+) {
+    let state = server("gpt-4o", "http://127.0.0.1:1", "");
+    let capture = Capture {
+        step: pre_call_step(&state),
+        call: OnceCell::new(),
+    };
+    let mut answer = Response::new(Body::from(payload));
+    *answer.status_mut() = status;
+    answer
+        .headers_mut()
+        .insert("content-type", mime.parse().unwrap());
+    let result = convert(
+        answer,
+        &capture,
+        &state,
+        StreamStamps::default(),
+        ApiLimits::default(),
+    )
+    .await;
+    assert_eq!(result.status(), status);
+    assert_eq!(to_bytes(result.into_body(), 4096).await.unwrap(), payload);
+}
+
+#[test]
+fn stream_options() {
+    let data =
+        input(r#"{"stream_options":{"include_usage":true},"metadata":{"stream_options":true}}"#);
+    assert_eq!(data.clone().normalize(Dialect::Chat).body, data.body);
+    assert_eq!(
+        data.normalize(Dialect::Responses).body,
+        input(r#"{"metadata":{"stream_options":true}}"#).body
+    );
+}
+
+#[tokio::test]
+async fn required_input() {
+    let app = application(server("gpt-4o", "http://127.0.0.1:1", ""));
+    let response = app.oneshot(post(r#"{"model":"gpt-4o"}"#)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = json(response).await;
+    assert_eq!(
+        body.pointer("/error/type").unwrap(),
+        "invalid_request_error"
+    );
+    assert_eq!(body.pointer("/error/param").unwrap(), "input");
+    assert_eq!(body.pointer("/error/code").unwrap(), "400");
+}
+
+#[rstest]
+#[case::responses(
+    r#"{"input":"hello","stream_options":{"include_usage":true}}"#,
+    Dialect::Responses
+)]
+#[case::chat(r#"{"messages":[],"stream_options":{"include_usage":true},"tool_choice":{"type":"function","name":"read"}}"#,Dialect::Chat)]
+#[tokio::test]
+async fn cache_visibility(#[case] source: &str, #[case] expected: Dialect) {
+    let state = server("gpt-4o", "http://127.0.0.1:1", "");
+    let mut request = post(source);
+    let cached = ParsedBody::from_client_body(serde_json::from_str(source).unwrap());
+    request.extensions_mut().insert(cached.clone());
+    let (dialect, prepared) = prepare(request, &state).await.unwrap();
+    assert_eq!(dialect, expected);
+    let visible = prepared.extensions().get::<ParsedBody>().unwrap().visible();
+    assert!(visible.contains_key("stream_options"));
+    let payload = to_bytes(prepared.into_body(), 4096).await.unwrap();
+    let data: JsonValue = serde_json::from_slice(&payload).unwrap();
+    match dialect {
+        Dialect::Chat => {
+            assert_eq!(data, serde_json::to_value(visible).unwrap());
+            assert_eq!(data.pointer("/tool_choice/function/name").unwrap(), "read");
+        }
+        Dialect::Responses => {
+            assert_eq!(visible, cached.visible());
+            assert!(data.get("stream_options").is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn budget_fallback() {
+    let state = server("claude-opus-5", "http://127.0.0.1:1", "");
+    let mut request = post(VARIANT);
+    request.extensions_mut().insert(Arc::clone(&state));
+    let mut resolved = before_auth(request).await.unwrap();
+    let master = state.config.general_settings.master_key.as_ref().unwrap();
+    let context = master_key_context(Some(master), master).unwrap().unwrap();
+    resolved.extensions_mut().insert(context);
+    let fields=serde_json::from_str(
+        r#"{"token":"stored-hash","models":["claude-opus-5","backup"],"model_max_budget":{"claude-opus-5":{"max_budget":0,"budget_duration":"1d"}},"budget_fallbacks":{"claude-opus-5":["backup"]}}"#
+    ).unwrap();
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    resolved.extensions_mut().insert(key);
+    let (dialect, prepared) = prepare(resolved, &state).await.unwrap();
+    assert_eq!(dialect, Dialect::Chat);
+    let data = prepared.extensions().get::<ParsedBody>().unwrap().visible();
+    assert_eq!(data.get("model").unwrap(), "backup");
+    assert_eq!(data.get("reasoning_effort").unwrap(), "high");
+}
+
+#[tokio::test]
+async fn no_router() {
+    let untouched = before_auth(post(VARIANT)).await.unwrap();
+    assert!(untouched.extensions().get::<ParsedBody>().is_none());
+    assert_eq!(
+        to_bytes(untouched.into_body(), 4096).await.unwrap(),
+        VARIANT
+    );
 }

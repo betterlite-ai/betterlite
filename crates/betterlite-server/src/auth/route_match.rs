@@ -1,3 +1,4 @@
+use crate::api::cursor_responses_compat::{CHAT_PATH, before_auth};
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use axum::extract::{MatchedPath, Request};
 use axum::response::{IntoResponse, Response};
@@ -190,6 +191,9 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
         return RouteMatchError::Unrecognized.into_response();
     }
     let mut admitted = mark_admitted(request);
+    if (route.as_str(), method.as_str()) == (CHAT_PATH, "POST") {
+        return cursor_auth(admitted, next).await;
+    }
     // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
     if matches!(
         Operation::resolve(&route, &method),
@@ -201,6 +205,13 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
         return vector_auth(admitted, next).await;
     }
     next.run(admitted).await
+}
+
+async fn cursor_auth(request: Request, next: Next) -> Response {
+    match before_auth(request).await {
+        Ok(resolved) => next.run(resolved).await,
+        Err(response) => *response,
+    }
 }
 
 fn vector_route(path: &str, method: &str) -> bool {

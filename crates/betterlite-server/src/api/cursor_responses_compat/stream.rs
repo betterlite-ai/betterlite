@@ -1,0 +1,187 @@
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use async_trait::async_trait;
+use axum::body::Bytes;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::messages_stream_split::errors::{
+    StreamFailure as EventFailure, error_status_and_message,
+};
+use betterlite_core::api::response_chat_dispatch::input::StreamStamps;
+use betterlite_core::api::response_chat_dispatch::port::{
+    ResponsesEventStream, TypedChunkStream as _,
+};
+use betterlite_core::api::response_chat_dispatch::stream::{StreamConfig, TranslatedStream};
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::openai_base_config::Object;
+use futures_util::{
+    StreamExt as _,
+    future::{BoxFuture, ready},
+    stream::{BoxStream, once},
+};
+
+use super::responses::{Call, Capture};
+use crate::app::inference::chat_stream::{
+    ProxySlotRelease,
+    logging::{ChatRequestLogging, LoggedRequest},
+};
+use crate::data_generator_select::{AsyncDataGenerator, GeneratorInput};
+use crate::sse_data_generator::types::{
+    FailureKind, FailureParam, FailureType, ItemStream, SseDataGenerator, StreamCleanup,
+    StreamFailure, StreamSource,
+};
+use crate::state::{ServerState, logging_wiring::Slot};
+use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
+use crate::stream_cleanup::cleanup::DisconnectCleanup;
+
+type Factory = fn(
+    &ServerState,
+    Arc<dyn StreamCleanup<UserAPIKeyAuth>>,
+) -> BoxFuture<'_, SseDataGenerator<UserAPIKeyAuth>>;
+
+pub(crate) struct CursorGenerator {
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) capture: Arc<Capture>,
+    pub(crate) factory: Factory,
+    pub(crate) limits: ApiLimits,
+    pub(crate) stamps: StreamStamps,
+    pub(crate) now: fn() -> SystemTime,
+}
+
+impl CursorGenerator {
+    fn cleanup(&self, call: &Call) -> Result<DisconnectCleanup<UserAPIKeyAuth>, io::Error> {
+        let tracker = self.server.shared.http.tracker.clone();
+        let logging = call.logging(&self.server).map_err(io::Error::other)?;
+        let wiring = Slot::wiring(&self.server).map_err(io::Error::other)?;
+        let logged = LoggedRequest {
+            state: Arc::new(Mutex::new(logging)),
+            success: Arc::clone(&wiring.success),
+            parking: None,
+        };
+        Ok(DisconnectCleanup {
+            logging: Arc::new(ChatRequestLogging {
+                logged: Some(logged),
+                tracker: tracker.clone(),
+                now: self.now,
+            }),
+            slots: Arc::new(ProxySlotRelease {
+                logging: Arc::clone(&self.server.shared.proxy_logging),
+                call_id: call.seed.litellm_call_id.clone(),
+            }),
+            tracker,
+            disable_streaming_logging: self.server.config.sections.streaming_logging.disable,
+        })
+    }
+}
+
+impl AsyncDataGenerator<()> for CursorGenerator {
+    type Response = StreamSource;
+    type Stream = BoxStream<'static, Result<Bytes, io::Error>>;
+
+    fn generate(&self, input: GeneratorInput<StreamSource, ()>) -> Self::Stream {
+        let Some(call) = self.capture.call.get() else {
+            return once(ready(Err(io::Error::other(
+                "missing Responses request context",
+            ))))
+            .boxed();
+        };
+        let cleanup = match self.cleanup(call) {
+            Ok(cleanup) => cleanup,
+            Err(error) => return once(ready(Err(error))).boxed(),
+        };
+        let mut response = input.response;
+        response.items = translate(
+            response.items,
+            call.seed.model.clone(),
+            self.limits,
+            self.stamps,
+        );
+        let outgoing = GeneratorInput {
+            response,
+            key: call.key.clone(),
+            request_data: input.request_data,
+            request: Some(call.request.clone()),
+            responses_stream_errors: false,
+        };
+        let server = Arc::clone(&self.server);
+        let factory = self.factory;
+        once(async move {
+            let generator = factory(&server, Arc::new(cleanup)).await;
+            generator.generate(outgoing)
+        })
+        .flatten()
+        .boxed()
+    }
+}
+
+struct Events {
+    items: ItemStream,
+    hidden: Object,
+}
+
+#[async_trait]
+impl ResponsesEventStream for Events {
+    async fn next_event(&mut self) -> Option<Result<Vec<u8>, EventFailure>> {
+        let item = self.items.next().await?;
+        Some(match item {
+            Ok(StreamItem::Chunk(chunk)) => {
+                serde_json::to_vec(&chunk.body).map_err(|error| EventFailure::Unclassified {
+                    text: error.to_string(),
+                })
+            }
+            Ok(StreamItem::Text(text)) => Ok(text.into_bytes()),
+            Ok(StreamItem::Bytes(bytes)) => Ok(bytes.to_vec()),
+            Err(error) => Err(EventFailure::Reported {
+                status_code: error.status_code.unwrap_or(500),
+                message: error.message,
+            }),
+        })
+    }
+
+    fn hidden_params(&self) -> &Object {
+        &self.hidden
+    }
+}
+
+// Poll the first item inside the generator so keepalives cover even a delayed first delta.
+pub(super) fn translate(
+    mut items: ItemStream,
+    model: String,
+    limits: ApiLimits,
+    stamps: StreamStamps,
+) -> ItemStream {
+    async_stream::stream!{
+        let Some(first)=items.next().await else{return;};
+        if matches!(&first,Ok(StreamItem::Chunk(chunk)) if chunk.kind==ChunkKind::ModelFull){
+            yield first;
+            while let Some(item)=items.next().await{yield item;}
+            return;
+        }
+        let source=Events{items:once(ready(first)).chain(items).boxed(),hidden:Object::new()};
+        let config=StreamConfig{model:&model,provider:"",json_mode:Some(false),limits,stamps};
+        let mut chat=TranslatedStream::new(Box::new(source),&config);
+        loop {
+            match chat.next_chunk().await{
+                Ok(Some(value))=>{
+                    let Json::Object(mut body)=value else{break;};
+                    let hidden=if let Some(Json::Object(fields))=body.shift_remove("_hidden_params"){
+                        fields
+                    }else{JsonObject::new()};
+                    yield Ok(StreamItem::Chunk(StreamChunk{body,hidden,kind:ChunkKind::ModelStream}));
+                }
+                Ok(None)=>break,
+                Err(error)=>{
+                    let (status,message)=error_status_and_message(&EventFailure::from(error));
+                    yield Err(StreamFailure{
+                        message,error_type:FailureType::Missing,param:FailureParam::Null,
+                        status_code:Some(status),code:None,body:None,kind:FailureKind::Other,
+                    });
+                    break;
+                }
+            }
+        }
+    }.boxed()
+}
