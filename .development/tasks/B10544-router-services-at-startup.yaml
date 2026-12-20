@@ -1,0 +1,97 @@
+id: B10544
+title: The server builds the router's services once from config, with the prompt caching and model rate limit checks
+description: >-
+  Router.__init__ registers the optional pre-call checks the config names (add_optional_pre_call_checks, router.py
+  L2323-L2414): PromptCachingDeploymentCheck over the router cache for "prompt_caching" and ModelRateLimitingCheck for
+  "enforce_model_rate_limits", next to the deployment affinity check, and the scheduler queue exists for every router.
+  betterlite's `RouterServices` (crates/betterlite-server/src/routing/router_core.rs) holds those services for the
+  route pipeline, but `from_config` is called only in tests, `PromptAffinityInputs` (routing/prompt_affinity.rs) is
+  built nowhere in production, and `with_model_rate_limits` has no production caller, so routing/model_rate_limits.rs
+  `build` never runs. B10548's assembly needs one RouterServices built from what the server has. This task writes that
+  builder. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  The builder. In routing/router_core/startup.rs (declare it in router_core.rs) write
+  `startup_services(state: &ServerState) -> Result<RouterServices, StartupServicesError>`, the error enum in the same
+  file. It calls `RouterServices::from_config(&state.config, inputs)` and then
+  `with_model_rate_limits(model_rate_limits::build(...))`, and leaves the cooldown reads to B10405, which adds
+  `with_cooldowns` in the assembly. The model rate limit stores are the routing Runtime's (`state.token_limits`):
+  `local` its RoutingValueStore and `remote` the shared store routing/routing_value_store.rs shared_store opens; the io
+  hook is the one io_token_limits::token_attempt builds over the same Runtime (read it), and the clock the wall clock.
+  Without a Runtime the check is None, as LiteLLM registers it only when the config names it and betterlite only
+  counts through the Runtime. Add `pub fn scheduler(&self) -> Option<Arc<RequestScheduler>>` to RouterServices, so
+  the assembly hands the scheduler adapter the queue from_config built instead of a second one.
+
+
+  The prompt caching inputs, as PromptCachingDeploymentCheck reads them (prompt_caching_deployment_check.py L51-L110):
+  `cache` is `state.shared.cache`, the DualCache over the usage Redis the router's pins belong in; `gate` is
+  betterlite-router's CountingGate over a runtime_counter Counter, the bundled catalog and the PromptCacheSettings
+  whose minimum_token_override comes from config.sections.gemini_cache_create (MINIMUM_PROMPT_CACHE_TOKEN_COUNT);
+  `facts` the cache facts below; `catalog` the bundled catalog; `defaults` InjectionDefaults with global_enabled from
+  LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING in `state.shared.environment`, ttl from
+  config.sections.prompt_cache_accounting, and alias_map config.sections.pre_call.model_alias_map
+  (messages_with_default_injections reads litellm.model_alias_map, anthropic_cache_control_hook.py L765-L800).
+
+
+  One set of cache facts. The anthropic messages gateway already answers those facts and defaults in
+  routes/anthropic_messages/gateway/cache.rs: `GatewayCacheFacts` (supports_prompt_caching, the breakpoint flag and
+  the provider over the bundled cost map) and GatewayCache's global flag and ttl. Move GatewayCacheFacts to
+  routing/prompt_affinity/facts.rs as one public type over an `Arc<ModelCostMap>` (declare the file in
+  prompt_affinity.rs), with the flag and ttl reading in a function both use, and let the gateway build its facts from
+  there, so the router and the gateway read the same facts.
+
+
+  Tests in routing/router_core/startup/tests.rs over a ServerState from a config.yaml: with
+  `optional_pre_call_checks: ["prompt_caching", "enforce_model_rate_limits"]` prompt_affinity() and model_rate_limits()
+  answer a service; without the list both answer None; scheduler() answers the same Arc the route reads; a state without a Runtime builds no model rate limit check.
+  The gateway's cache tests keep passing.
+scope:
+  paths:
+  - crates/betterlite-server/src/routing/router_core.rs
+  - crates/betterlite-server/src/routing/router_core/startup.rs
+  - crates/betterlite-server/src/routing/router_core/startup/**
+  - crates/betterlite-server/src/routing/prompt_affinity.rs
+  - crates/betterlite-server/src/routing/prompt_affinity/facts.rs
+  - crates/betterlite-server/src/routes/anthropic_messages/gateway/cache.rs
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2323-L2414
+  why: add_optional_pre_call_checks, which builds the prompt caching and model rate limit checks from the config list.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pre_call_checks/prompt_caching_deployment_check.py#L51-L110
+  why: The check's cache, token gate, default injections and pin lookup.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/anthropic_cache_control_hook.py#L765-L800
+  why: messages_with_default_injections reads litellm.model_alias_map and the global caching flag.
+dod:
+- text: startup_services builds RouterServices from config with the prompt caching check over the shared cache and the model rate limit check over the routing Runtime, each only when the config names it.
+  proof: [startup-tests]
+- text: RouterServices answers its scheduler queue, so the assembly reuses the one from_config built.
+  proof: [startup-tests]
+- text: The router's prompt caching check and the anthropic messages gateway read one cache facts type.
+  proof: [one-facts, regressions]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^routes::anthropic_messages::/) | test(/^routing::router_core::/) | test(/^routing::prompt_affinity::/)'
+  commands:
+  - id: startup-tests
+    why: a configured check is missing, an unconfigured one is built, or the scheduler is a second queue
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::router_core::startup::/)'
+  - id: one-facts
+    why: the gateway kept its own cache facts beside the router's
+    run: test -z "$(grep -n 'struct GatewayCacheFacts' crates/betterlite-server/src/routes/anthropic_messages/gateway/cache.rs)" && grep -q 'impl CacheFacts for' crates/betterlite-server/src/routing/prompt_affinity/facts.rs
+  - id: regressions
+    why: the move broke the gateway's prompt caching or the router core tests
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::/) | test(/^routing::router_core::/) | test(/^routing::prompt_affinity::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "with_cooldowns on the selection: B10405. Runtime updates of the optional checks: B10464. The strategy services: B10424."
+- "Registering RouterServices as the PromptCachingDeploymentCheck logger and the model rate limit logger: B10549. Keeping one RouterServices per process: B10548, whose kept RouterCompletion calls startup_services once."
+- "Reading the caching flag and ttl per call from the override store: B10323."
+pitfalls:
+- "from_config builds the deployment affinity check and the scheduler itself; call it once and never rebuild either beside it."
+- "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING is true only for the text true in any case; the gateway's lowercase comparison is the rule to keep."
+- "The model rate limit section's flag is enforce_model_rate_limits; prompt_caching lives in the prompt_affinity section, so read each from its own section."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

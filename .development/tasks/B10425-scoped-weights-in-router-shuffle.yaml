@@ -11,7 +11,7 @@ description: >-
   simple-shuffle arm (crates/betterlite-router/src/strategy.rs L68) weighs only weight, rpm and tpm. B023 applies
   the scoped weights in the gateway routes' own picks instead (routing/router_weights.rs Scope::pick, over
   betterlite-server-inference's router_weights::select), and those picks go away when the routes move onto the router
-  (B10418 to B10422). This task moves the weighting into the router, so a routed call keeps its scoped weights.
+  (B10418 to B10421, B10429, B10430 and B10577). This task moves the weighting into the router, so a routed call keeps its scoped weights.
 
 
   The math, once. B023's `select` (crates/betterlite-server-inference/src/router_weights.rs: normalize by the
@@ -79,6 +79,7 @@ dod:
   proof: [adapter-tests, server-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^completion_ports::tests::/) | test(/^app::inference::router_completion::tests::/) | test(/^strategy::/) | test(/^router_core::/) | test(/^simple_shuffle::/) | test(/^router_weights::/) | test(/^routing::router_weights::/) | test(/^routing::router_core::/)'
   commands:
   - id: moved-math
     why: The scoped weight math is still in server-inference or was copied into the router.

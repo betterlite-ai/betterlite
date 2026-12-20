@@ -110,7 +110,12 @@ description: >-
   general_settings.master_key, router_settings.retry_after 0 and one gemini/gemini-2.5-flash deployment named
   gemini-group at api_base {{upstream}}: create-retry.yaml (num_retries 1, upstream 500 then 200; compare status, body
   and x-litellm-attempted-retries) and create-unknown-model.yaml (a create whose model no deployment names; compare
-  status, error type and code and the upstream request count; ignore the message, with a why).
+  status, error type and code and the upstream request count; ignore the message, with a why). One Vertex case for
+  B10583's Vertex arm, tools/oracle/cases/interactions/vertex-create.yaml: a create on a vertex_ai/gemini-2.5-flash
+  deployment at api_base {{upstream}} with vertex_project oracle-project and the service-account vertex_credentials
+  whose token_uri is {{upstream}}/token that tools/oracle/cases/chat/vertex-gemini/upstream-error.yaml uses; the
+  upstream sees the bearer token at /v1beta1/projects/oracle-project/locations/global/interactions. The get, delete and
+  cancel routes always send gemini (endpoints.py L343), so they get no Vertex case.
 scope:
   paths:
   - crates/betterlite-server/src/messages_call.rs
@@ -205,6 +210,7 @@ oracle_cases:
 - tools/oracle/cases/interactions/delete-with-path-param.yaml
 - tools/oracle/cases/interactions/cancel-basic.yaml
 - tools/oracle/cases/interactions/cancel-with-path-param.yaml
+- tools/oracle/cases/interactions/vertex-create.yaml
 - tools/oracle/cases/ui/playground/interactions-two-turns.yaml
 - tools/oracle/cases/routing/router-interaction-calls/create-retry.yaml
 - tools/oracle/cases/routing/router-interaction-calls/create-unknown-model.yaml
@@ -222,6 +228,7 @@ pitfalls:
 - "Get, delete and cancel pass HookCallType::Unlisted with their own names to the during-call hook (B10530); never invent CallType variants for them."
 - "Each interaction path has a /v1beta and an unversioned form, both from B3507's router; merging only one prefix loses half the cases."
 - "Build the release from state.shared once in google::mount, not per request, so the background poll releases against the same settlement."
+- "InteractionCalls keeps the one GoogleInteractionsShared B3507 builds and calls B10583's interaction_configs per call with StreamHandles over the same Arc state and callbacks that call's AsyncInteractionCreateDeps holds, in the direct branch and in each executor; the picked deployment reaches the config only through the merged litellm_params, so never build a config from the deployment."
 review_level: standard
 budget:
   max_changed_lines: 1500

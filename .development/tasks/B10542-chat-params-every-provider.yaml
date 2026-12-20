@@ -1,0 +1,141 @@
+id: B10542
+title: One chat parameter source answers get_supported_openai_params for OpenAI, Azure, Anthropic, Bedrock and Vertex
+description: >-
+  LiteLLM's get_supported_openai_params (get_supported_openai_params.py L9-L295) guesses the provider when none is
+  given (the declared authenticating provider, then get_llm_provider), asks ProviderConfigManager.get_provider_chat_config
+  for the provider's chat config (utils.py L8710-L8766) and answers that config's get_supported_openai_params(model),
+  joined with the base model's list when a different base_model is given (L56-L60); a provider without a chat config
+  falls to the per-provider branches after it (bedrock and bedrock_converse, meta_llama, ollama, ollama_chat,
+  anthropic, fireworks_ai and the rest), and an unknown provider answers None. betterlite answers only OpenAI:
+  crates/betterlite-router-ports/src/proxy_router/parameters.rs `OpenAiParameters` returns None for every other
+  provider ("every other provider's adapter answers Absent"), and betterlite-models' supported_parameters does the
+  same. That one source feeds get_model_info's supported_openai_params (proxy_router/model_info.rs), the model group
+  info (crates/betterlite-server/src/proxy_router/source.rs), /utils/supported_openai_params
+  (crates/betterlite-server/src/utility_routes/supported_params.rs) and, after B10543, the router's ParamSupport, so
+  an Anthropic or Bedrock deployment reads as unmapped in all four. The per-provider lists exist: grep finds about 170
+  `supported_openai_params`, `supported_params` and `get_supported_openai_params` functions across the provider
+  crates, many of them private to a family dispatch module in betterlite-provider (for example
+  hosted_platform_dispatch/gateway/params.rs `supported`). B2230's select_chat_config
+  (crates/betterlite-context/src/chat_config_selection/selection.rs) already picks the ChatConfigTag, one of 115
+  classes. This task joins them into one answer.
+
+
+  The source. In betterlite-provider, module `api::chat_params` (crates/betterlite-provider/src/api/chat_params.rs and
+  api/chat_params/; declare `pub mod chat_params;` in api.rs), write `ChatParams`, holding the resolution context and
+  the cost map OpenAiParameters holds, with `supported(&self, model, custom_llm_provider, base_model) ->
+  Option<Vec<String>>` and an implementation of betterlite-models' SupportedParameterSource that calls it without a
+  base model. It runs LiteLLM's steps in order: the provider guess, select_chat_config with the ChatConfigRequest the
+  provider crate already builds in compatible_providers/selection.rs, then one match over ChatConfigTag that names
+  every tag. Move OpenAiParameters' OpenAI branch (the model family, the config tag and the capability flags it reads
+  from the cost map, the base model through CapabilityQuery.base_model) into chat_params as the OpenAI arms, delete
+  OpenAiParameters, and let its callers (proxy_router/model_info.rs, B10543's proxy_router/pre_call_inputs.rs and
+  parameters tests, the server's proxy_router/source.rs and utility_routes/supported_params.rs, and B8802's
+  StreamOptions adapter in app/inference/pre_call/adapters.rs, so the pre-call's stream usage support check reads
+  every provider's list as _litellm_model_supports_stream_options does) use ChatParams; add
+  betterlite-provider to crates/betterlite-router-ports/Cargo.toml. Test the adapter in app/inference/pre_call/tests.rs
+  as stream_options_check_reads_chat_params: an azure/gpt-4o deployment answers true, since AzureOpenAIConfig lists
+  stream_options (azure/chat/gpt_transformation.py L110), and an anthropic/claude-sonnet-4-5 deployment answers
+  false, since AnthropicConfig does not.
+
+
+  This task fills the arms whose list a provider crate already exports: OpenAI and the Azure OpenAI configs (the
+  Azure ones over the same OpenAI lists, chosen by base_model as get_provider_chat_config does), Anthropic
+  (betterlite-anthropic capabilities::supported_params), the Bedrock chat configs (betterlite-bedrock converse_options
+  and the invoke families), and Vertex and Gemini (betterlite-vertex gemini_options and the partner configs). Every
+  other tag is listed in one arm answering None, today's answer, with a one-line comment naming B10550 and B10551,
+  which fill them: B10550 the configs whose list sits private in a betterlite-provider dispatch module, B10551 the
+  configs whose list is ported nowhere and the fallback branches. Only the chat_completion request type is built.
+
+
+  Cases. Helper cases under tools/oracle/cases/helpers/chat-params/ call this task's b10542 operation, whose Python
+  side calls litellm.get_supported_openai_params(model, custom_llm_provider, base_model=...), so B10550 and B10551
+  add their cases over the same operation. This task's cases: OpenAI (gpt-4o, gpt-3.5-turbo-16k, o3-mini, gpt-5, an
+  unknown model), Azure (a gpt-5 deployment named by base_model), Anthropic, Bedrock converse and invoke, Vertex Gemini
+  and a Vertex partner model, Gemini, a model with no provider (None), and a base_model union. One seed per case goes
+  in tools/oracle/fuzz/corpus/helper_case/chat-params-<case>.yaml. Rust tests in api/chat_params/tests.rs check each
+  filled arm answers a list for a model of its provider.
+scope:
+  paths:
+  - crates/betterlite-provider/src/api.rs
+  - crates/betterlite-provider/src/api/chat_params.rs
+  - crates/betterlite-provider/src/api/chat_params/**
+  - crates/betterlite-router-ports/src/proxy_router.rs
+  - crates/betterlite-router-ports/src/proxy_router/parameters.rs
+  - crates/betterlite-router-ports/src/proxy_router/parameters/**
+  - crates/betterlite-router-ports/src/proxy_router/model_info.rs
+  - crates/betterlite-router-ports/src/proxy_router/pre_call_inputs.rs
+  - crates/betterlite-router-ports/src/proxy_router/pre_call_inputs/**
+  - crates/betterlite-router-ports/Cargo.toml
+  - Cargo.lock
+  - crates/betterlite-server/src/proxy_router/source.rs
+  - crates/betterlite-server/src/utility_routes/supported_params.rs
+  - crates/betterlite-server/src/app/inference/pre_call/adapters.rs
+  - crates/betterlite-server/src/app/inference/pre_call/tests.rs
+  - crates/betterlite-server/src/app/inference/pre_call/tests/**
+  - tools/oracle/cases/helpers/chat-params/**
+  - tools/oracle/fuzz/corpus/helper_case/chat-params-*
+  - tools/oracle/src/helpers/provider/b10542.rs
+  - tools/oracle/src/helpers/provider/b10542/**
+  - tools/oracle/helpers/b10542.py
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_supported_openai_params.py#L9-L295
+  why: The whole lookup, its provider guess, the chat config path, the base_model union and the fallback branches.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L8710-L8766
+  why: ProviderConfigManager.get_provider_chat_config, the selection B2230 ported.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L134-L144
+  why: The declared authenticating provider the guess tries first.
+dod:
+- text: ChatParams answers LiteLLM's get_supported_openai_params for the chat request type for the OpenAI, Azure, Anthropic, Bedrock, Vertex and Gemini configs, the base_model union included, and names every other tag in one arm.
+  proof: [oracle, helper-python, helper-case-corpus, chat-params-tests]
+- text: OpenAiParameters is gone, and get_model_info, the model group info, /utils/supported_openai_params, the router's ParamSupport and the pre-call's StreamOptionsCheck read ChatParams.
+  proof: [one-param-source, regressions, stream-options-check]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^api::chat_params::/) | test(/^app::inference::pre_call::/) | test(/^proxy_router::/) | test(/^utility_routes::/)'
+  commands:
+  - id: chat-params-tests
+    why: a filled chat config arm answers None or the wrong family's list
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^api::chat_params::/)'
+  - id: one-param-source
+    why: the OpenAI-only source survived beside ChatParams
+    run: test -z "$(grep -rn 'struct OpenAiParameters' crates/betterlite-router-ports/src)" && grep -rq 'ChatParams' crates/betterlite-router-ports/src/proxy_router/model_info.rs
+  - id: helper-python
+    why: The b10542 adapter is missing or fails the strict Python checks.
+    run: >-
+      test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/helpers/b10542.py)"
+      && uv run --locked --project tools/oracle/litellm ruff check tools/oracle/helpers
+      && uv run --locked --project tools/oracle/litellm basedpyright --project tools/oracle/helpers/pyrightconfig.json
+  - id: helper-case-corpus
+    why: No new b10542 seed reaches the shared helper case parser.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/chat-params-*")"
+      && grep -lE 'b10542"?:' tools/oracle/fuzz/corpus/helper_case/chat-params-*
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-provider --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+  - id: stream-options-check
+    why: the pre-call's StreamOptionsCheck still reads the OpenAI-only source
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::pre_call::tests::stream_options_check_reads_chat_params$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::pre_call::/)'
+  - id: regressions
+    why: the shared source changed a model info, group info, utility route or pre-call input answer it should not
+    run: >-
+      cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_router::/) | test(/^utility_routes::/)'
+oracle_cases:
+- tools/oracle/cases/helpers/chat-params/openai.yaml
+- tools/oracle/cases/helpers/chat-params/azure.yaml
+- tools/oracle/cases/helpers/chat-params/anthropic.yaml
+- tools/oracle/cases/helpers/chat-params/bedrock.yaml
+- tools/oracle/cases/helpers/chat-params/vertex-and-gemini.yaml
+- tools/oracle/cases/helpers/chat-params/no-provider-and-base-model.yaml
+deviations: []
+out_of_scope:
+- "The embeddings and transcription request types of get_supported_openai_params: no caller among the four readers here; the per-provider embedding and transcription lists stay with their families (B175's note)."
+- "The ParamSupport type over this source: B10543. The pre-call filters that read it: B364 and B323."
+pitfalls:
+- "ProviderConfigManager prefers a Python config class over the JSON provider registry; select_chat_config already encodes that order, so never match provider names before it."
+- "dict.fromkeys keeps the model's names first and drops the base model's duplicates; a BTreeSet would reorder the list the oracle compares."
+- "get_model_info caches nothing per request here, but its answers now change for every non-OpenAI model; run the proxy_router model info tests before the oracle."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

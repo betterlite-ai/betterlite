@@ -164,6 +164,7 @@ scope:
     - tools/oracle/cases/http/finops-composition/**
     - tools/oracle/cases/ui/cost/cloudzero-modal-and-settings.yaml
     - tools/oracle/cases/ui/cost/cloudzero-preview-ten.yaml
+    - crates/betterlite-server/src/auth/route_match/spend.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/vantage_endpoints.py#L56-L63
@@ -246,8 +247,8 @@ checks:
       why: No new booted-proxy FinOps case was added or a mutable handler was tested through a helper adapter.
       run: >-
         test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/http/finops-composition)" &&
-        grep -rlq '^kind: http$' tools/oracle/cases/http/finops-composition &&
-        ! grep -rlq '^kind: helper$' tools/oracle/cases/http/finops-composition
+        grep -rlq '^config: ' tools/oracle/cases/http/finops-composition &&
+        ! grep -rlq '^kind: ' tools/oracle/cases/http/finops-composition
 oracle_cases:
   - tools/oracle/cases/http/finops-composition/vantage-role-and-missing-key.yaml
   - tools/oracle/cases/http/finops-composition/vantage-body-validation.yaml

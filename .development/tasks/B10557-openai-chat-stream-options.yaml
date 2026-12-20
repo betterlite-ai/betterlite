@@ -1,0 +1,197 @@
+id: B10557
+title: OpenAI-family chat bodies add stream_options only where LiteLLM's chat transport does
+description: >-
+  crates/betterlite-provider/src/prepared/body.rs append_stream_options (L238-L251) gives every streamed chat body
+  that chat_fields builds a stream_options of {"include_usage": true} when the caller sent none. B005 put it there
+  because the chat route ran no pre-call step, so the provider stood in for the proxy's
+  _stream_usage_tracking_updates (common_request_processing.py L503-L530). B8800 wrote that rule as
+  pre_call::rewrites::stream_usage_updates and B8803 runs it on the chat, completions and embeddings routes, so after
+  B8803 the provider default only adds a field LiteLLM never sends: on a direct SDK call (the usage chat route's
+  streamed second completion, B074), on a chat stream with general_settings.always_include_stream_usage false, and on
+  every transport whose LiteLLM handler has no default. docs/deviations/B045.yaml already records the difference for
+  chatgpt and github_copilot.
+
+
+  LiteLLM's rule per transport. openai, litellm_proxy, github_copilot and chatgpt chat calls go through
+  _complete_custom_openai (main.py L5930-L5956, L2590-L2700). With EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER on,
+  base_llm_http_handler builds the body (main.py L2648, L2668-L2686) and adds no stream_options. Otherwise
+  OpenAIChatCompletion.streaming and async_streaming call get_stream_options (openai.py L1013-L1029, L1070-L1099,
+  L1189-L1197): a caller's stream_options goes out as given, and with none the body gets {"include_usage": true} only
+  when the resolved api_base (main.py L1069-L1080, never None there) is OpenAI-backed, meaning its hostname is
+  api.openai.com or ends in .api.openai.com (common_utils.py L48-L53). chatgpt and github_copilot resolve their own
+  bases (get_llm_provider_logic.py L794-L807; ChatGPTConfig ignores a configured base), and neither is OpenAI-backed,
+  so they never get the default. aiohttp_openai goes through base_llm_aiohttp_handler (main.py L2390-L2440) and adds
+  none, even on its default https://api.openai.com/v1 base.
+
+
+  betterlite already has that rule once: crates/betterlite-provider/src/legacy_dispatch/proxy.rs
+  apply_stream_options (L133-L146) serves litellm_proxy with is_openai_backed_api_base over deployment.api_base. Move
+  it, unchanged in behavior, to a new module crates/betterlite-openai/src/credentials/stream_options.rs, declared in
+  credentials.rs beside is_openai_backed_api_base as `pub mod stream_options;`, since betterlite-openai's ChatExecutor
+  cannot reach betterlite-provider and B10586 calls the same function from it. Call
+  the one function from legacy_dispatch/proxy.rs and the OpenAI chat paths; never keep a second copy.
+  Write it as `pub fn apply_stream_options(optional: &mut IndexMap<String, JsonValue>, api_base: &str)` over
+  betterlite-models' JsonValue, the map chat_fields and the self-hosted params already hold. It writes only
+  stream_options, so each caller keeps its own stream flag, and api_base may be any URL, since is_openai_backed_api_base
+  reads only its host. legacy_dispatch/proxy.rs converts its serde_json Object with body::convert, the converter
+  body.rs already has; B10586 adds ChatExecutor::body (a serde_json Map, converted through serde_json as the body
+  already is) and the M to Z hosts (a betterlite_prompts Object, through body::convert) as callers. chat_fields
+  keeps writing "stream": true and the caller's own stream_options and stops adding the default, so
+  append_stream_options shrinks to the stream flag. Apply the moved
+  rule in openai_dispatch.rs chat_request (L131-L167) unless deployment.regional's hosted.experimental_handler is on,
+  read the way prepared/body/headers/wire.rs reads it, and in openai_dispatch/compose.rs chat_body (L106-L120) unless
+  composition.provider.experimental_handler is on. provider/subscription/chat.rs prepare and
+  aiohttp_openai_dispatch.rs chat_request apply nothing, so their stream bodies carry only the caller's
+  stream_options.
+
+
+  The completions route keeps strip_stream_usage (crates/betterlite-server/src/routes/completions/streaming.rs
+  L115-L130): it still takes the usage options compatible_providers_m_z and regional_host_dispatch add in their own
+  layer out of a bridged text body, until B10586 removes those layers and the strip with them. With
+  always_include_stream_usage true the route's upstream body must still carry
+  include_usage. It no longer comes from chat_fields, so it has to come from B8803's pre-call data; if that data does
+  not reach the bridged chat request's stream_options, carry it there in routes/completions/bridge.rs.
+
+
+  Tests. Move legacy's tests of the rule, if any, next to the new module, and add in
+  crates/betterlite-openai/src/credentials/stream_options/tests.rs: openai_backed_base_gets_include_usage
+  (https://api.openai.com/v1 and
+  https://eu.api.openai.com/v1), custom_base_gets_no_stream_options (http://127.0.0.1:9/v1),
+  caller_stream_options_go_out_as_given ({"include_usage": false} and {} unchanged). Tests that pin the old default
+  change to the new rule: aiohttp_openai_dispatch/tests.rs only_a_buffered_body_gets_the_router_stream_false,
+  provider/tests/openai.rs stream_request (its base is http://127.0.0.1:9/v1), the subscription test that calls
+  assert_usage_stream_body on STREAM_CHAT (provider/subscription/tests.rs L522-L538, with its comment naming B045's
+  deviation), and routes/completions/streaming/tests.rs a_bridged_completion_stream_keeps_no_injected_usage_options,
+  whose chat arm now gets no include_usage from the provider; rename it
+  a_bridged_completion_stream_gets_no_provider_usage_default. Remove the B045 row "A streamed chatgpt or
+  github_copilot request that leaves stream_options out ..." from docs/deviations/B045.yaml, since betterlite now
+  matches LiteLLM.
+
+
+  HTTP oracle cases in tools/oracle/cases/chat/stream-usage-default/, each with general_settings
+  always_include_stream_usage: false so the proxy adds nothing and the transport's own rule shows, a streamed POST
+  /v1/chat/completions with no stream_options and the full upstream body compared: openai-always-include-off.yaml
+  (openai/oracle-model on api_base {{upstream}}, config as chat/openai-stream.yaml), aiohttp-always-include-off.yaml
+  (aiohttp_openai/gpt-upstream on {{upstream}}, config as provider-framework/aiohttp-drops-usage.yaml with stream
+  true) and chatgpt-always-include-off.yaml (chatgpt/gpt-5 with the env and files of
+  providers/subscription-chat/chatgpt-tool-ids-stream.yaml). In each, LiteLLM's upstream body has no stream_options.
+  Add tools/oracle/cases/completions/stream-always-include-usage.yaml: always_include_stream_usage: true,
+  completions/chat-deployment-stream.yaml's openai/gpt-4o deployment and prompt, and the upstream body carrying
+  stream_options {"include_usage": true} on both sides. The existing stream cases under oracle_cases must keep
+  passing: on the chat route their include_usage now comes from B8803's pre-call, and the messages and SDK bridges
+  set their own stream_options before the provider.
+scope:
+  paths:
+    - crates/betterlite-provider/src/prepared/body.rs
+    - crates/betterlite-openai/src/credentials.rs
+    - crates/betterlite-openai/src/credentials/stream_options.rs
+    - crates/betterlite-openai/src/credentials/stream_options/**
+    - crates/betterlite-provider/src/legacy_dispatch/proxy.rs
+    - crates/betterlite-provider/src/legacy_dispatch/tests.rs
+    - crates/betterlite-provider/src/openai_dispatch.rs
+    - crates/betterlite-provider/src/openai_dispatch/compose.rs
+    - crates/betterlite-provider/src/openai_dispatch/tests/**
+    - crates/betterlite-provider/src/aiohttp_openai_dispatch/tests.rs
+    - crates/betterlite-provider/src/provider/subscription/tests.rs
+    - crates/betterlite-provider/src/provider/tests/openai.rs
+    - crates/betterlite-server/src/routes/completions/bridge.rs
+    - crates/betterlite-server/src/routes/completions/streaming/tests.rs
+    - docs/deviations/B045.yaml
+    - tools/oracle/cases/chat/stream-usage-default/**
+    - tools/oracle/cases/completions/stream-always-include-usage.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L1189-L1197
+    why: get_stream_options, the only SDK-level include_usage default for these transports.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L1013-L1099
+    why: streaming and async_streaming apply it to the body they send.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L48-L53
+    why: is_openai_backed_api_base, the hostname test betterlite_openai::credentials already ports.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2590-L2700
+    why: _complete_custom_openai serves openai, litellm_proxy, github_copilot and chatgpt and picks base_llm_http_handler under EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1069-L1080
+    why: The resolved chat api_base the default is tested against.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L794-L807
+    why: github_copilot and chatgpt resolve their own bases, so get_stream_options never sees an OpenAI host for them.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2390-L2440
+    why: aiohttp_openai's handler, which adds no stream_options.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L503-L530
+    why: The proxy's stream usage rule, which B8803's pre-call applies and the provider must not repeat.
+dod:
+  - text: >-
+      One stream_options rule, moved from legacy_dispatch/proxy.rs, adds {"include_usage": true} to a streamed body
+      with no stream_options only for an OpenAI-backed base and keeps a caller's stream_options as given.
+    proof: [stream-options-tests, provider-tests]
+  - text: >-
+      chat_fields no longer adds an include_usage default; the two openai paths apply the shared rule unless the
+      experimental base handler is on, and aiohttp_openai and the subscription members send only the caller's
+      options, so a stream with always_include_stream_usage false reaches a custom base with no stream_options.
+    proof: [provider-tests, new-cases, oracle]
+  - text: >-
+      A bridged text stream gets no provider usage default, and under always_include_stream_usage true it still sends
+      include_usage upstream; the chat route and chat stream tests still pass.
+    proof: [server-tests, new-cases, oracle]
+  - text: The B045 deviation row about the shared body builder's stream default is gone.
+    proof: [deviation-row]
+checks:
+  optional: []
+  commands:
+    - id: stream-options-tests
+      why: the shared stream_options rule or one of its tests is missing
+      run: cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^credentials::stream_options::tests::/)'
+    - id: provider-tests
+      why: a provider path keeps its own copy of the rule or still adds the default, or a provider test that pinned it was not brought to the new rule
+      run: >-
+        test -z "$(grep -n 'fn apply_stream_options' crates/betterlite-provider/src/legacy_dispatch/proxy.rs)"
+        && grep -q 'stream_options::' crates/betterlite-provider/src/openai_dispatch.rs
+        && grep -q 'stream_options::' crates/betterlite-provider/src/openai_dispatch/compose.rs
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^prepared::/) | test(/^openai_dispatch::/) | test(/^aiohttp_openai_dispatch::/) | test(/^legacy_dispatch::/) | test(/^provider::/)'
+    - id: server-tests
+      why: the bridged text stream test still expects the provider default, or a completions, chat route or chat stream test broke
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::streaming::tests::a_bridged_completion_stream_gets_no_provider_usage_default$/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::/) | test(/^routes::chat::/) | test(/^app::inference::chat_stream::/)'
+    - id: deviation-row
+      why: docs/deviations/B045.yaml still records the shared body builder's stream default
+      run: test -z "$(grep -n 'chat_fields' docs/deviations/B045.yaml)"
+    - id: new-cases
+      why: a stream usage default case is missing
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/chat/stream-usage-default)"
+        && test -f tools/oracle/cases/chat/stream-usage-default/openai-always-include-off.yaml
+        && test -f tools/oracle/cases/chat/stream-usage-default/aiohttp-always-include-off.yaml
+        && test -f tools/oracle/cases/chat/stream-usage-default/chatgpt-always-include-off.yaml
+        && test -f tools/oracle/cases/completions/stream-always-include-usage.yaml
+oracle_cases:
+  - tools/oracle/cases/chat/stream-usage-default/openai-always-include-off.yaml
+  - tools/oracle/cases/chat/stream-usage-default/aiohttp-always-include-off.yaml
+  - tools/oracle/cases/chat/stream-usage-default/chatgpt-always-include-off.yaml
+  - tools/oracle/cases/completions/stream-always-include-usage.yaml
+  - tools/oracle/cases/chat/pre-call/always-include-stream-usage.yaml
+  - tools/oracle/cases/chat/openai-stream.yaml
+  - tools/oracle/cases/chat/openai-stream-usage.yaml
+  - tools/oracle/cases/chat/openai-stream-tools.yaml
+  - tools/oracle/cases/chat/stream-upstream-500.yaml
+  - tools/oracle/cases/completions/chat-deployment-stream.yaml
+  - tools/oracle/cases/completions/stream-usage.yaml
+  - tools/oracle/cases/providers/subscription-chat/chatgpt-tool-ids-stream.yaml
+  - tools/oracle/cases/providers/subscription-messages/copilot-messages-stream.yaml
+  - tools/oracle/cases/sdk-http/messages-chat-call/streamed-chat-result.yaml
+  - tools/oracle/cases/vscode/chat-stream-text.yaml
+deviations: []
+out_of_scope:
+  - "The proxy's stream usage rule and its strip marker on the chat, completions and embeddings routes: B8800 wrote it, B8803 runs it."
+  - "B074's usage chat cases, which show the direct SDK stream; they run after this task."
+  - "Providers that ask for usage in their own layer (vertex_dispatch/convert.rs, compatible_providers_m_z/chat.rs, regional_host_dispatch/gateway/prepare.rs, self_hosted_dispatch/gateway/params/stream_usage.rs) and the completions route's strip_stream_usage: B10586 deletes them and calls this task's function from the members LiteLLM sends through the OpenAI handler."
+  - "betterlite-openai chat/execution.rs ChatExecutor::body's unconditional default: B10586 replaces it with this task's function."
+  - "Azure chat: azure_dispatch builds its body without chat_fields, and azure.py passes only the caller's stream_options (L572, L635)."
+pitfalls:
+  - "chat/openai-stream.yaml keeps include_usage only through B8803's pre-call merge, which needs B8802's StreamOptionsCheck to answer true for openai/oracle-model; a lost include_usage there is a pre-call bug, not a reason to keep the provider default."
+  - "The deployment's api_base is already resolved (prepared/deployment.rs falls back to https://api.openai.com/v1), so an unset openai base counts as OpenAI-backed, as LiteLLM's resolved default does; that same fallback is why the subscription members must not run the rule."
+  - "An explicit client stream_options of {} or {\"include_usage\": false} goes out unchanged on every transport; only a missing key gets the default."
+  - "B10326 (todo) also edits prepared/body.rs, openai_dispatch.rs and compose.rs; keep this change to the stream options lines."
+  - "chatgpt-tool-ids-stream.yaml sets EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER, so the new chatgpt case does too and expects no stream_options from either handler."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

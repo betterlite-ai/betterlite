@@ -28,7 +28,7 @@ description: >-
   each in a cell filled the first time its check is enabled, from the same builders RouterServices calls today and the
   same inputs, and the last applied list it reconciled. RouterServices holds an `Arc<OptionalChecks>` in place of its
   three Option fields, built once by from_config, and its deployment_affinity, prompt_affinity and model_rate_limits
-  accessors answer a service only while its check is in the enabled set. Before a selection, B8630's assembly
+  accessors answer a service only while its check is in the enabled set. Before a selection, B10548's assembly
   (app/inference/router_completion) has OptionalChecks compare the current router's applied list by value with the
   last one; on a difference it runs EnabledChecks::replace once and fills the cells the new set needs. The deployment
   affinity service reads which of its three flags are enabled from the set on every call, so a flag the list adds
@@ -84,6 +84,7 @@ dod:
     proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^router_runtime_settings::/) | test(/^app::inference::router_completion::/) | test(/^static_eligibility::/) | test(/^sections::deployment_affinity::/) | test(/^routing::/)'
   commands:
     - id: applied-checks-parse
       why: the list is missing from the applied value or parsed by a second parser

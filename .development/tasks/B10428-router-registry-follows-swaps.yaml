@@ -23,9 +23,11 @@ description: >-
   with RouterRegistrations over the handle Started later carries.
 
 
-  The router. ProxyRouter keeps the store and holds `cost_map` and `fast_mode` behind one RwLock as an Arc pair
-  that readers load per call (model_info.rs L107, parameters.rs L46, betterlite-server proxy_router/source.rs
-  L122-L129). `lookup` becomes `CatalogLookup::live` over the store (B10411). `ProxyRouter::follow(&self, snapshot)`
+  The router. ProxyRouter keeps the store. B10606 already holds `cost_map` behind `RwLock<Arc<ModelCostMap>>` with
+  `cost_map_snapshot()` and `refresh_cost_map(registry)`, which the readers (model_info.rs, source.rs, the utility
+  routes) and deployment_sync's upsert use; move `fast_mode` behind the same lock as a pair with the map, keep those
+  two names and signatures so their callers stay, and rebuild both through refresh_cost_map.
+  `lookup` becomes `CatalogLookup::live` over the store (B10411). `ProxyRouter::follow(&self, snapshot)`
   in a new proxy_router/follow.rs (`mod follow;` in proxy_router.rs) does the replay under the registry lock: the
   registry's model_cost becomes the snapshot's raw map, its keys reset and its provider sets fold the new map in;
   `reapply_runtime_registrations` runs with a live replay that lists the current DeploymentCatalog's deployments
@@ -35,9 +37,12 @@ description: >-
   fast_mode are rebuilt from the registry; the group info and model info caches are cleared. `ProxyRouter::build(parts)`
   keeps its signature for its tests and oracle helpers over a store seeded with `CatalogSnapshot::bundled` (B10410),
   and `ProxyRouter::build_over(parts, model_cost)` serves the production builders: proxy_router/handle.rs
-  `install_from_config`, crates/betterlite/src/lifespan/router_boot.rs L145, deployment_sync/router_port/build.rs L54,
-  routes/model_info_shared.rs L40 and api/file_content_route/catalog.rs L52, each with Shared's or the lifespan's
-  store.
+  `install_from_config`, crates/betterlite/src/lifespan/router_boot.rs L145 and deployment_sync/router_port/build.rs
+  L54, each with Shared's or the lifespan's store. B10608 lands first and removes the config copies
+  routes/model_info_shared.rs and api/file_content_route/catalog.rs built, so their routes read the live router.
+  B10574 lands first and gives the two live builders (router_boot.rs and deployment_sync's build_router)
+  ProxyRouter::build_live(parts, lookups) with the self-hosted metadata lookups; build_over keeps those lookups next to
+  the store there, and the config copies stay without them.
 
 
   Router crate holders. betterlite-router's prompt_affinity CountingGate and PromptAffinityDependencies
@@ -148,7 +153,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "The store, its seeding and CatalogDerived: B10410 and B10411. Every other reader: B10412, B10413, B10426, B10427."
+  - "The store, its seeding and CatalogDerived: B10410. The live CatalogLookup: B10411. Every other reader: B10412, B10413, B10426, B10427."
   - "Wiring the prompt affinity and JEV classifier services into production: the task that builds them passes Shared.model_cost."
 pitfalls:
   - "reapply runs inside CatalogService::reload after the store; take no async lock there and never await while holding the registry lock."

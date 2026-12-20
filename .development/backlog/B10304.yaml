@@ -1,13 +1,13 @@
 id: B10304
 milestone: M8 platform
 title: Content filter and LLM-as-a-judge guardrails run as held guardrails over a router completion slot
-status: todo
-depends_on: [B10300, B8666, B3699, B3700, B3809, B8613]
+status: done
+depends_on: [B10300, B8666, B3699, B3700, B3809]
 file: tasks/B10304-router-guardrail-kinds.yaml
 covers: []
 parent: B8666
 split_from: B8666
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4298

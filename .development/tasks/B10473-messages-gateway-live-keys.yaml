@@ -165,6 +165,7 @@ dod:
     proof: [regressions, oracle-helpers]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^messages_host_binding::/) | test(/^native_messages_hosts::/) | test(/^api::messages_native_prepare::/) | test(/^edenai_messages::/) | test(/^messages::/) | test(/^routes::anthropic_messages::/) | test(/^api::anthropic_messages_routes::/)'
   commands:
     - id: live-tests
       why: a host or the Anthropic chain still reads a startup value, reads a name its chain never reaches, or drops an empty key

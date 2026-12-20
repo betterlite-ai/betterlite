@@ -1,0 +1,13 @@
+id: B10587
+milestone: M8 platform
+title: The wire.rs chat header builders, ChatExecutor and the M to Z hosts send the Accept their LiteLLM client sends
+status: todo
+depends_on: [B9230]
+file: tasks/B10587-chat-stream-accept-header.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

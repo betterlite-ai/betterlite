@@ -1,39 +1,37 @@
 use betterlite_interactions::types::response::InteractionsStreamChunk;
 
-use super::base::InteractionsStreamBase;
+use super::base::{ChunkTransform, InteractionsStreamBase};
 use super::error::{InteractionStreamError, SyncStreamError};
 use super::logging::InteractionsStreamLogging;
 use super::records::{
     HiddenParamsInput, InteractionsStreamSetup, InteractionsSuccessCall, hidden_params,
 };
 use super::response::InteractionsSyncResponse;
-use crate::api::interactions::contract::config::BaseInteractionsAPIConfig;
 
-pub struct SyncInteractionsStreamIterator<'base, Response, Config, Logging>
+pub struct SyncInteractionsStreamIterator<Response, Config, Logging>
 where
     Response: InteractionsSyncResponse,
-    Config: BaseInteractionsAPIConfig,
+    Config: ChunkTransform,
     Logging: InteractionsStreamLogging,
 {
     pub lines: Response::Lines,
-    pub base: InteractionsStreamBase<'base, Config, Logging>,
+    pub base: InteractionsStreamBase<Config, Logging>,
 }
 
-impl<'base, Response, Config, Logging>
-    SyncInteractionsStreamIterator<'base, Response, Config, Logging>
+impl<Response, Config, Logging> SyncInteractionsStreamIterator<Response, Config, Logging>
 where
     Response: InteractionsSyncResponse,
-    Config: BaseInteractionsAPIConfig,
+    Config: ChunkTransform,
     Logging: InteractionsStreamLogging,
 {
     pub fn new(
         response: Response,
-        setup: InteractionsStreamSetup<'base, Config, Logging>,
+        setup: InteractionsStreamSetup<'_, Config, Logging>,
     ) -> Result<Self, SyncStreamError<Response, Config>> {
         let InteractionsStreamSetup {
             model,
             config,
-            logging,
+            mut logging,
             litellm_metadata,
             custom_llm_provider,
             api_base,
@@ -42,7 +40,7 @@ where
         let hidden_params = hidden_params(HiddenParamsInput {
             headers: &headers,
             model,
-            logging: &mut *logging,
+            logging: &mut logging,
             metadata: litellm_metadata,
             api_base,
         })?;
