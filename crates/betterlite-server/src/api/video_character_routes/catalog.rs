@@ -16,7 +16,7 @@ use crate::proxy_router::router::ProxyRouter;
 use crate::routing::simple_shuffle::pick_matching;
 
 pub(super) struct Catalog {
-    router: Arc<ProxyRouter>,
+    pub(super) router: Arc<ProxyRouter>,
     snapshot: Arc<DeploymentCatalog>,
 }
 

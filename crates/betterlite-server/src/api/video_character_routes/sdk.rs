@@ -18,8 +18,8 @@ use betterlite_core::operation::video_create_character::Direct;
 use betterlite_error::error::{ErrorClass, details::ResponseDetails};
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_logging::{logging_pre_post::env::TracingSink, logging_state::LoggingState};
-use betterlite_models::decisions::Extra;
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
+use betterlite_models::{decisions::Extra, identity::provider_id::ProviderId};
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_vertex::genai::session::logging_env;
 use serde::Deserialize;
@@ -97,22 +97,29 @@ impl Calls {
     async fn routed(&self, kind: VideoCallKind, model: &str, mut args: VideoCallArgs) -> Answer {
         let executor = &self.server.executor;
         let team = self.team_id.as_deref();
-        let deployment = self
-            .catalog
-            .as_ref()
-            .and_then(|view| view.choose(executor, model, team, args.specific_deployment))
-            .ok_or_else(|| VideoRouterError::not_found(kind, model))?;
-        let name = &deployment.litellm_model;
-        let provider = match &deployment.provider {
-            DeploymentProvider::OpenAi { .. } => "openai",
-            DeploymentProvider::Unsupported { model: resolved } => resolved
-                .split_once('/')
-                .map_or("openai", |(prefix, _)| prefix),
-        };
+        let missing = || VideoRouterError::not_found(kind, model);
+        let view = self.catalog.as_ref().ok_or_else(missing)?;
+        let selected = view
+            .choose(executor, model, team, args.specific_deployment)
+            .ok_or_else(missing)?;
+        let name = &selected.litellm_model;
+        let settings = &self.server.config.sections.provider_resolution;
+        let rows = &executor.deployments;
+        let id = &selected.model_id;
+        let index = rows.iter().position(|row| &row.model_id == id);
+        let declared = index.and_then(|slot| settings.deployments.get(slot)?.as_deref());
+        let prefix = name.split_once('/').map(|(slug, _)| slug);
+        let provider = declared
+            .filter(|slug| !slug.is_empty())
+            .or_else(|| prefix.filter(|slug| slug.parse::<ProviderId>().is_ok()))
+            .map(str::to_owned)
+            .or_else(|| (view.router.inferred)(name));
         let fields = &mut args.fields;
-        fields.insert("custom_llm_provider".to_owned(), JsonValue::from(provider));
+        if let Some(slug) = provider {
+            fields.insert("custom_llm_provider".to_owned(), JsonValue::from(slug));
+        }
         fields.insert("model".to_owned(), JsonValue::from(name.clone()));
-        self.invoke(args, Some(deployment)).await
+        self.invoke(args, Some(selected)).await
     }
 
     async fn invoke(&self, mut args: VideoCallArgs, deployment: Option<&ChatDeployment>) -> Answer {
