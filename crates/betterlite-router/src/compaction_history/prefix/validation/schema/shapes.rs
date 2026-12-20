@@ -153,10 +153,10 @@ fn parse_breakpoint_mode(object: &Object) -> Result<BreakpointMode, serde_json::
             "prompt_cache_breakpoint mode must be explicit",
         ));
     };
-    if mode != "explicit" {
-        return Err(serde_json::Error::custom(
+    match mode {
+        "explicit" => Ok(BreakpointMode::Explicit),
+        _ => Err(serde_json::Error::custom(
             "prompt_cache_breakpoint mode must be explicit",
-        ));
+        )),
     }
-    Ok(BreakpointMode::Explicit)
 }
