@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::Display;
 use std::future::{Future, ready};
 use std::io;
 use std::slice;
@@ -28,15 +29,29 @@ pub struct Input(Box<Payload>);
 #[serde(deny_unknown_fields)]
 struct Payload {
     // the model_list the Router starts with; every entry names its model_info.id
-    model_list: Vec<Json>,
+    model_list: Vec<Entry>,
     #[serde(default)]
     steps: Vec<Step>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Entry {
+    model_name: String,
+    litellm_params: Json,
+    model_info: Info,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Info {
+    id: String,
+    #[serde(flatten)]
+    extra: IndexMap<String, Json>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Step {
-    Upsert(Json),
+    Upsert(Box<Entry>),
     Delete(String),
 }
 
@@ -108,6 +123,7 @@ pub(crate) fn run(
             capability: None,
             clock: Arc::new(|| 0.0_f64),
             sampler,
+            plugins: BTreeMap::new(),
         },
         published: ArcSwap::from_pointee(Registries::default()),
         writes: Mutex::new(()),
@@ -120,15 +136,10 @@ pub(crate) fn run(
     }
     registration
         .finalize_adaptive(&declared.markers, &declared.facts)
-        .map_err(|error| OperationError::InvalidRequest {
-            message: error.to_string(),
-        })?;
+        .map_err(invalid)?;
     let mut snapshots = vec![snapshot(&registration)?];
     for step in &input.0.steps {
-        match step {
-            Step::Upsert(entry) => upsert(&registration, &mut entries, entry)?,
-            Step::Delete(id) => delete(&registration, &mut entries, id)?,
-        }
+        apply(&registration, &mut entries, step)?;
         snapshots.push(snapshot(&registration)?);
     }
     Ok(ProbeOutput::StrategyRegistration(Output(Box::new(
@@ -136,109 +147,74 @@ pub(crate) fn run(
     ))))
 }
 
-// upsert_deployment: an unchanged entry is a no-op, an edit moves to the end, a failed build keeps the old one serving
-fn upsert(
+// Keep the old model list when either config validation or strategy construction rejects an edit.
+fn apply(
     registration: &StrategyRegistration<Unused>,
-    entries: &mut Vec<Json>,
-    entry: &Json,
+    entries: &mut Vec<Entry>,
+    step: &Step,
 ) -> Result<(), OperationError> {
-    if entries.contains(entry) {
+    let (id, edit) = match step {
+        Step::Upsert(row) => (&row.model_info.id, Some(row.as_ref())),
+        Step::Delete(id) => (id, None),
+    };
+    let mut next = entries.clone();
+    let position = next.iter().position(|row| row.model_info.id == *id);
+    let old = position.map(|index| next.remove(index));
+    if old.as_ref() == edit {
         return Ok(());
     }
-    let id = identity(entry);
-    let position = entries.iter().position(|existing| identity(existing) == id);
-    let previous = position.map(|index| entries.remove(index));
-    entries.push(entry.clone());
-    let declared = load(entries)?;
-    let outgoing = match &previous {
-        Some(old) => load(slice::from_ref(old))?.markers.pop(),
+    let previous = load(old.as_slice())?.markers.pop();
+    let release = previous.as_ref().map(|row| Release {
+        model: &row.model,
+        key: &row.key,
+    });
+    next.extend(edit.cloned());
+    let Ok(declared) = load(&next) else {
+        return Ok(());
+    };
+    let incoming = match edit {
+        Some(row) => load(slice::from_ref(row))?.markers.pop(),
         None => None,
     };
-    let release = outgoing.as_ref().map(|old| Release {
-        model: &old.model,
-        key: &old.key,
-    });
-    let built = match (load(slice::from_ref(entry))?.markers.pop(), &release) {
-        (Some(deployment), _) => registration
+    if let Some(deployment) = incoming {
+        if registration
             .upsert(release.as_ref(), &deployment, &declared.facts)
-            .is_ok(),
-        (None, Some(old)) => {
-            drop(registration.release(old));
-            true
+            .is_err()
+        {
+            return Ok(());
         }
-        (None, None) => true,
-    };
-    if built {
-        drop(registration.finalize_adaptive(&declared.markers, &declared.facts));
-    } else {
-        entries.pop();
-        entries.extend(previous);
+    } else if let Some(slot) = release {
+        drop(registration.release(&slot));
     }
+    registration
+        .finalize_adaptive(&declared.markers, &declared.facts)
+        .map_err(invalid)?;
+    *entries = next;
     Ok(())
 }
 
-fn delete(
-    registration: &StrategyRegistration<Unused>,
-    entries: &mut Vec<Json>,
-    id: &str,
-) -> Result<(), OperationError> {
-    let Some(index) = entries
-        .iter()
-        .position(|existing| identity(existing) == Some(id))
-    else {
-        return Ok(());
-    };
-    let removed = entries.remove(index);
-    if let Some(deployment) = load(slice::from_ref(&removed))?.markers.pop() {
-        drop(registration.release(&Release {
-            model: &deployment.model,
-            key: &deployment.key,
-        }));
+fn invalid<E: Display>(error: E) -> OperationError {
+    OperationError::InvalidRequest {
+        message: error.to_string(),
     }
-    Ok(())
 }
 
-fn identity(entry: &Json) -> Option<&str> {
-    let Json::Object(fields) = entry else {
-        return None;
-    };
-    let Some(Json::Object(info)) = fields.get("model_info") else {
-        return None;
-    };
-    let Some(Json::Text(id)) = info.get("id") else {
-        return None;
-    };
-    Some(id)
-}
-
-// the model_list read the way a config file is read, so each marker reaches its constructor through its sections
-fn load(entries: &[Json]) -> Result<Declarations, OperationError> {
-    let mut document = IndexMap::new();
-    document.insert("model_list".to_owned(), Json::List(entries.to_vec()));
-    let source = serde_json::to_string(&Json::Object(document)).map_err(|error| {
-        OperationError::InvalidRequest {
-            message: error.to_string(),
-        }
-    })?;
+fn load(entries: &[Entry]) -> Result<Declarations, OperationError> {
+    let document = BTreeMap::from([("model_list", entries)]);
+    let source = serde_json::to_string(&document).map_err(invalid)?;
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
     .load(&source)
-    .map_err(|error| OperationError::InvalidRequest {
-        message: error.to_string(),
-    })?;
-    declarations(&config).map_err(|error| OperationError::InvalidRequest {
-        message: error.to_string(),
-    })
+    .map_err(invalid)?;
+    declarations(&config).map_err(invalid)
 }
 
 fn snapshot(registration: &StrategyRegistration<Unused>) -> Result<Snapshot, OperationError> {
     let published = registration.published.load_full();
     // a request with no user turn routes to the quality router's default model
-    let messages: Vec<Message> = serde_json::from_str(r#"[{"role": "system", "content": "hi"}]"#)
-        .map_err(|error| OperationError::InvalidRequest {
-        message: error.to_string(),
-    })?;
+    let messages: Vec<Message> =
+        serde_json::from_str(r#"[{"role": "system", "content": "hi"}]"#).map_err(invalid)?;
     Ok(Snapshot {
         auto: slots(&published.semantic, |_router| Ok(None))?,
         complexity: slots(&published.complexity, |strategy| {
@@ -249,9 +225,7 @@ fn snapshot(registration: &StrategyRegistration<Unused>) -> Result<Snapshot, Ope
             router
                 .pre_route(Some(&messages), &mut metadata)
                 .map(|route| route.map(|routed| routed.model))
-                .map_err(|error| OperationError::InvalidRequest {
-                    message: error.to_string(),
-                })
+                .map_err(invalid)
         })?,
         adaptive: slots(&published.adaptive, |_entry| Ok(None))?,
     })
