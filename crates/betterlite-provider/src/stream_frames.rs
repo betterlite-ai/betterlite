@@ -196,15 +196,9 @@ impl StreamUsageState {
         let capped = reasoning.min(usage.completion_tokens);
         let text = usage.completion_tokens.saturating_sub(capped);
         let details = usage.completion_tokens_details.get_or_insert_default();
-        if details
-            .get("reasoning_tokens")
-            .is_none_or(|value| value.is_none())
-        {
+        if details.get("reasoning_tokens").is_none_or(Option::is_none) {
             details.insert(String::from("reasoning_tokens"), Some(capped));
-            if details
-                .get("text_tokens")
-                .is_none_or(|value| value.is_none())
-            {
+            if details.get("text_tokens").is_none_or(Option::is_none) {
                 details.insert(String::from("text_tokens"), Some(text));
             }
         }
@@ -226,7 +220,7 @@ impl StreamUsageState {
 #[derive(Debug)]
 pub struct ProviderOrigin {
     pub slug: String,
-    usage: Mutex<StreamUsageState>,
+    pub usage: Mutex<StreamUsageState>,
 }
 
 impl ProviderOrigin {
@@ -248,7 +242,7 @@ impl ProviderOrigin {
             event,
             model,
             include_usage,
-            &mut *self.usage.lock().unwrap_or_else(PoisonError::into_inner),
+            &mut self.usage.lock().unwrap_or_else(PoisonError::into_inner),
         )
     }
 }
