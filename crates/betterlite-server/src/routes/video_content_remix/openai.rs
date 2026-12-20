@@ -96,21 +96,28 @@ impl VideoConfigLookup for OpenAi {
     }
 }
 
+// Both transports require the same OpenAI setup with distinct environment and error types.
+macro_rules! openai_environment {
+    ($environment:ty, $error:ty) => {
+        fn validate_environment(&self, request: $environment) -> Headers {
+            self.headers(request.api_key, request.litellm_params)
+        }
+
+        fn get_complete_url(
+            &self,
+            _model: &str,
+            api_base: Option<&str>,
+            _litellm_params: &Params,
+        ) -> Result<String, $error> {
+            Ok(complete_url(api_base))
+        }
+    };
+}
+
 impl VideoHttpConfig for OpenAi {
     type Error = Failure;
 
-    fn validate_environment(&self, request: VideoEnvironment<'_>) -> Headers {
-        self.headers(request.api_key, request.litellm_params)
-    }
-
-    fn get_complete_url(
-        &self,
-        _: &str,
-        api_base: Option<&str>,
-        _: &Params,
-    ) -> Result<String, Failure> {
-        Ok(complete_url(api_base))
-    }
+    openai_environment!(VideoEnvironment<'_>, Failure);
 
     fn transform_video_create_request(
         &self,
@@ -159,19 +166,7 @@ impl VideoHttpConfig for OpenAi {
 type RequestParts = (String, remix::Params);
 
 impl VideoRemixListConfig for OpenAi {
-    fn validate_environment(&self, request: remix::VideoEnvironment<'_>) -> Headers {
-        self.headers(request.api_key, request.litellm_params)
-    }
-
-    fn get_complete_url(
-        &self,
-        model: &str,
-        api_base: Option<&str>,
-        litellm_params: &Params,
-    ) -> Result<String, ConfigFailure> {
-        VideoHttpConfig::get_complete_url(self, model, api_base, litellm_params)
-            .map_err(ConfigFailure::from)
-    }
+    openai_environment!(remix::VideoEnvironment<'_>, ConfigFailure);
 
     fn transform_video_remix_request(
         &self,

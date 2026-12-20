@@ -15,8 +15,7 @@ use betterlite_core::api::video_remix_list_transport::{
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
 use betterlite_core::api::videos_http_transport::video_config::{
-    Headers, Params, VideoHttpConfig as _, VideoLogging, VideoReply as HttpReply,
-    VideoRequestContext,
+    Headers, Params, VideoHttpConfig, VideoLogging, VideoReply as HttpReply, VideoRequestContext,
 };
 use betterlite_core::operation::video_content::VideoContentRequest;
 use betterlite_http::proxy::UpstreamResponse;
@@ -201,9 +200,13 @@ async fn download_and_remix_payloads() {
     let provider = &runtime.providers;
     let params = Params::new();
     let headers = Headers::new();
-    let api_base = "https://example.test/videos";
+    let base = Some("https://example.test///");
+    let content_url = VideoHttpConfig::get_complete_url(provider, "", base, &params).unwrap();
+    let remix_url = VideoRemixListConfig::get_complete_url(provider, "", base, &params).unwrap();
+    assert_eq!(content_url, "https://example.test/videos");
+    assert_eq!(remix_url, content_url);
     let download = VideoRequestContext {
-        api_base,
+        api_base: &content_url,
         litellm_params: &params,
         headers: &headers,
     };
@@ -214,7 +217,7 @@ async fn download_and_remix_payloads() {
     assert!(fields.is_empty());
 
     let edit = remix::VideoRequestContext {
-        api_base,
+        api_base: &remix_url,
         litellm_params: &params,
         headers: &headers,
     };
