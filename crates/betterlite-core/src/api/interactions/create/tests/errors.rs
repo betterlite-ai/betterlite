@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::io::{ErrorKind, Read as _, Write as _};
+use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 
 use betterlite_error::error::details::{RateLimitDetails, ResponseDetails, TimeoutStatus};
 use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_error::facts::MAX_ERROR_TEXT_BYTES;
 use betterlite_error::rate_limit::RateLimitCategory;
+use betterlite_http::interactions::base::RequestFailure;
+use betterlite_http::interactions::create::CreateInteractionError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_interactions::poll_settings::PollSettings;
@@ -16,6 +19,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use indexmap::IndexMap;
+use secrecy::SecretString;
 
 use crate::api::interactions::create::error::{
     InteractionCreateError, InteractionCreateFailure, OperationFailure,
@@ -361,7 +365,7 @@ fn create_error_401_preserves_authentication_class() {
         status_code_is_synthesized: false,
     }));
 
-    let class = error.operation_class("openai", "gpt-4o", &redactor());
+    let class = error.operation_class("openai", "gpt-4o", &redactor(), None);
 
     let ErrorClass::Authentication(details) = class else {
         panic!("a 401 provider error stays authentication");
@@ -387,7 +391,7 @@ fn async_create_error_causes_keep_their_classes() {
         model: String::from("gpt-4o"),
     };
     assert_eq!(
-        boundary_error.operation_class("openai", "gpt-4o", &redactor),
+        boundary_error.operation_class("openai", "gpt-4o", &redactor, None),
         expected_boundary
     );
 
@@ -400,7 +404,7 @@ fn async_create_error_causes_keep_their_classes() {
         provider: String::from("openai"),
         model: String::from("custom-model"),
     };
-    let class = resolution_error.operation_class("openai", "custom-model", &redactor);
+    let class = resolution_error.operation_class("openai", "custom-model", &redactor, None);
     let ErrorClass::BadRequest(details) = class else {
         panic!("a provider resolution failure is a bad request");
     };
@@ -418,7 +422,7 @@ fn async_create_error_null_response_stays_a_value_error_class() {
         model: String::from("gpt-4o"),
     };
 
-    let class = error.operation_class("openai", "gpt-4o", &redactor());
+    let class = error.operation_class("openai", "gpt-4o", &redactor(), None);
 
     let ErrorClass::ApiConnection(details) = class else {
         panic!("a bare ValueError becomes an API connection error");
@@ -479,7 +483,7 @@ fn assert_unsupported(class: ErrorClass) {
 
 #[test]
 fn create_error_unsupported_params_keeps_its_class() {
-    assert_unsupported(unsupported_params().operation_class("openai", "gpt-4o", &redactor()));
+    assert_unsupported(unsupported_params().operation_class("openai", "gpt-4o", &redactor(), None));
 }
 
 #[test]
@@ -490,24 +494,29 @@ fn async_create_error_unsupported_params_keeps_its_class() {
         model: String::from("gpt-4o"),
     };
 
-    assert_unsupported(error.operation_class("ignored", "ignored", &redactor()));
+    assert_unsupported(error.operation_class("ignored", "ignored", &redactor(), None));
 }
 
 // polls a nonblocking listener so a client that never connects cannot hold the fixture thread forever
-fn accept_within(listener: &TcpListener, wait: Duration) -> Option<TcpStream> {
-    let deadline = Instant::now().checked_add(wait)?;
+fn accept_within(listener: &TcpListener, wait: Duration) -> io::Result<TcpStream> {
+    let deadline = Instant::now()
+        .checked_add(wait)
+        .ok_or_else(|| io::Error::from(ErrorKind::InvalidInput))?;
     loop {
         match listener.accept() {
-            Ok((stream, _peer)) => return Some(stream),
+            Ok((stream, _peer)) => return Ok(stream),
             Err(error) if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
                 thread::sleep(Duration::from_millis(5));
             }
-            Err(_) => return None,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                return Err(io::Error::from(ErrorKind::TimedOut));
+            }
+            Err(error) => return Err(error),
         }
     }
 }
 
-fn body_fixture(missing: usize, pause: Duration) -> (JoinHandle<()>, String) {
+fn body_fixture(missing: usize, pause: Duration) -> (JoinHandle<io::Result<()>>, String) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("the fixture binds");
     listener
         .set_nonblocking(true)
@@ -517,26 +526,22 @@ fn body_fixture(missing: usize, pause: Duration) -> (JoinHandle<()>, String) {
         listener.local_addr().expect("the fixture has an address")
     );
     let server = thread::spawn(move || {
-        let Some(mut stream) = accept_within(&listener, Duration::from_secs(5)) else {
-            return;
-        };
-        let bounded = stream
-            .set_nonblocking(false)
-            .and_then(|()| stream.set_read_timeout(Some(Duration::from_secs(5))))
-            .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(5))));
-        if bounded.is_err() {
-            return;
-        }
+        let mut stream = accept_within(&listener, Duration::from_secs(5))?;
+        stream.set_nonblocking(false)?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
         let mut seen = [0_u8; 4096];
-        let _read = stream.read(&mut seen);
+        let _read = stream.read(&mut seen)?;
         let head = format!(
             "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
             INTERACTION_BODY.len().saturating_add(missing)
         );
-        let _head = stream.write_all(head.as_bytes());
-        let _flushed = stream.flush();
+        stream.write_all(head.as_bytes())?;
+        stream.flush()?;
         thread::sleep(pause);
+        // the timeout case has already hung up by now, so a failed body write is expected there
         let _body = stream.write_all(INTERACTION_BODY.as_bytes());
+        Ok(())
     });
     (server, api_base)
 }
@@ -567,7 +572,10 @@ fn native_sync_response_body_timeout_is_classified_as_timeout() {
     };
     assert_timeout_class(&failure.class);
     assert_eq!(failure.class.metadata().status_code, 408_u16);
-    server.join().expect("the fixture exits");
+    server
+        .join()
+        .expect("the fixture thread exits")
+        .expect("the fixture accepts the call");
 }
 
 #[test]
@@ -594,8 +602,18 @@ fn native_sync_truncated_response_body_is_not_a_timeout() {
     let Err(failure) = result else {
         panic!("the truncated body fails");
     };
+    let InteractionCreateError::Native(native) = &failure.error else {
+        panic!("the truncated body fails inside the native call");
+    };
+    assert!(matches!(
+        native.as_ref(),
+        CreateInteractionError::Transport(RequestFailure::Body(_))
+    ));
     assert_ne!(failure.class.metadata().status_code, 408_u16);
-    server.join().expect("the fixture exits");
+    server
+        .join()
+        .expect("the fixture thread exits")
+        .expect("the fixture serves the truncated body");
 }
 
 #[test]
@@ -662,9 +680,11 @@ fn native_failure_hides_the_configured_key_a_provider_echoes() {
     assert!(matches!(failure.error, InteractionCreateError::Native(_)));
     assert!(failure.to_string().contains("denied REDACTED"));
     assert!(!failure.to_string().contains("plainkey42"));
-    let rendered = format!("{:?}", failure.class);
-    assert!(rendered.contains("denied REDACTED"));
-    assert!(!rendered.contains("plainkey42"));
+    let ErrorClass::Authentication(details) = &failure.class else {
+        panic!("a 401 from the provider is an authentication failure");
+    };
+    assert_eq!(details.status.0, 401_u16);
+    assert!(!format!("{:?}", failure.class).contains("plainkey42"));
     assert!(!format!("{failure:?}").contains("plainkey42"));
 }
 
@@ -709,4 +729,61 @@ fn bridge_failure_with_an_empty_configured_key_keeps_its_text() {
     let rendered = format!("{:?}", failure.class);
     assert!(rendered.contains("denied plainkey42"));
     assert!(!rendered.contains("REDACTED"));
+}
+
+#[test]
+fn bridge_failure_scrubs_the_configured_key_from_mapped_body_fields() {
+    let mut context = error_context("denied");
+    context.body_type = Some(String::from("invalid_request_error"));
+    context.body_param = Some(String::from("input plainkey42"));
+    context.body_code = Some(String::from("bad_key"));
+    let mapped = ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(
+        context,
+        Some(400),
+    )));
+    let resolution = ResolutionFixture::new();
+    let resolved = resolution.context();
+    let mut harness = SyncHarness::new();
+    harness.set_endpoint("http://127.0.0.1:9/configured", "plainkey42");
+    let operation = Operation::new().with_sync(Plan::Mapped(mapped));
+    let request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .provider("openai");
+
+    let Err(failure) = create(
+        harness.deps(&resolved),
+        &Lookup::new(None),
+        &operation,
+        String::from("mapped key"),
+        &request.request(),
+    ) else {
+        panic!("the mapped failure surfaces");
+    };
+
+    let ErrorClass::BadRequest(details) = &failure.class else {
+        panic!("the mapped failure stays a bad request");
+    };
+    assert_eq!(details.body_param.as_deref(), Some("input REDACTED"));
+    assert_eq!(details.body_type.as_deref(), Some("invalid_request_error"));
+    assert_eq!(details.body_code.as_deref(), Some("bad_key"));
+    assert!(!format!("{failure:?}").contains("plainkey42"));
+}
+
+#[test]
+fn create_error_scrubs_an_echoed_key_that_crosses_the_error_text_limit() {
+    let mut message = "x".repeat(MAX_ERROR_TEXT_BYTES.saturating_sub(5_usize));
+    message.push_str("plainkey42");
+    let error = CreateError::Request(HttpCreateError::Provider(BaseLlmException {
+        status_code: 400,
+        message,
+        headers: BTreeMap::new(),
+        status_code_is_synthesized: false,
+    }));
+    let key = SecretString::from("plainkey42");
+
+    let class = error.operation_class("openai", "gpt-4o", &redactor(), Some(&key));
+
+    let rendered = format!("{class:?}");
+    assert!(rendered.contains("xxxxx"));
+    assert!(!rendered.contains("plain"));
 }

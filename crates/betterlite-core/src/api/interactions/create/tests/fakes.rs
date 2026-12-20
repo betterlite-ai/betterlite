@@ -9,7 +9,7 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse as UpstreamEvent;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_redact::secret::Redactor;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
 use crate::api::interactions::create::error::OperationFailure;
@@ -49,7 +49,13 @@ pub(super) enum OperationError {
 }
 
 impl OperationFailure for OperationError {
-    fn operation_class(&self, provider: &str, model: &str, redactor: &Redactor) -> ErrorClass {
+    fn operation_class(
+        &self,
+        provider: &str,
+        model: &str,
+        redactor: &Redactor,
+        _credential: Option<&SecretString>,
+    ) -> ErrorClass {
         match self {
             Self::Refused(message) => {
                 let raw = RawException {

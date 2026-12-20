@@ -166,6 +166,6 @@ where
         InteractionCreateError::LoggingMissing
         | InteractionCreateError::Logging(_)
         | InteractionCreateError::Timeout { .. }
-        | InteractionCreateError::Input(_) => value_class(error.to_string(), context, redactor),
+        | InteractionCreateError::Input(_) => value_class(&error.to_string(), context, redactor),
     }
 }

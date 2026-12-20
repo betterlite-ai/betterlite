@@ -1,3 +1,4 @@
+use super::sanitize::without_credential;
 use super::{FailureContext, OperationFailure};
 use crate::api::agents::item::error::ProviderFailure;
 use crate::api::image_generation_call::error::resolution_failure;
@@ -31,7 +32,7 @@ fn error_context<'fields>(
         None => (None, None, None),
     };
     ErrorContext {
-        message: redactor.redact_string(message),
+        message: redactor.redact_string(&without_credential(message, context.credential.as_ref())),
         model: context.model.clone(),
         provider: Some(context.provider.clone()),
         max_retries: None,
@@ -70,11 +71,16 @@ where
 {
     match error {
         InteractionsHandlerError::Transform(source) => {
-            value_class(source.to_string(), context, redactor)
+            value_class(&source.to_string(), context, redactor)
         }
         InteractionsHandlerError::Call(source) => {
             let model = context.model.as_deref().unwrap_or_default();
-            source.operation_class(&context.provider, model, redactor)
+            source.operation_class(
+                &context.provider,
+                model,
+                redactor,
+                context.credential.as_ref(),
+            )
         }
     }
 }
@@ -98,7 +104,7 @@ pub(super) fn client_class(
             provider,
         )));
     }
-    value_class(error_text.to_owned(), context, redactor)
+    value_class(error_text, context, redactor)
 }
 pub(super) fn native_class<Provider, Call>(
     error: &super::InteractionCreateError<Provider, Call>,
@@ -115,7 +121,7 @@ where
             client_class(client, &error.to_string(), context, redactor)
         }
         CreateInteractionError::Provider(provider) => {
-            let raw = raw_exception(provider.message(), Some(provider.status_code()), context);
+            let raw = raw_exception(&provider.message(), Some(provider.status_code()), context);
             dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
         }
         CreateInteractionError::Transport(RequestFailure::Transport(source))
@@ -129,7 +135,7 @@ where
             timeout_class(redactor)
         }
         CreateInteractionError::Input(_) | CreateInteractionError::Transport(_) => {
-            value_class(error.to_string(), context, redactor)
+            value_class(&error.to_string(), context, redactor)
         }
     }
 }
@@ -150,17 +156,19 @@ fn body_timed_out(source: &IoError) -> bool {
     false
 }
 fn raw_exception(
-    message: String,
+    message: &str,
     status_code: Option<u16>,
     context: &FailureContext,
 ) -> RawException {
+    // the dispatcher cuts provider text at 16 KiB, so a key split by that cut must go before it
+    let scrubbed = without_credential(message, context.credential.as_ref());
     RawException {
         model: context.model.clone().unwrap_or_default(),
         custom_llm_provider: context.provider.clone(),
-        error_str: message.clone(),
+        error_str: scrubbed.clone(),
         status_code,
         status_code_is_synthesized: false,
-        message: Some(message),
+        message: Some(scrubbed),
         body: None,
         exception_type: String::new(),
     }
@@ -182,7 +190,7 @@ pub(super) fn timeout_class(redactor: &Redactor) -> ErrorClass {
     }))
 }
 pub(super) fn value_class(
-    message: String,
+    message: &str,
     context: &FailureContext,
     redactor: &Redactor,
 ) -> ErrorClass {
