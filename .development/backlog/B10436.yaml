@@ -2,7 +2,7 @@ id: B10436
 milestone: M8 platform
 title: A failed fallback target is cooled through the production cooldown service, keyed by the deployment that failed
 status: todo
-depends_on: [B8630, B8631, B9946, B10403, B10404, B10418]
+depends_on: [B10548, B8631, B9946, B10403, B10404, B10418]
 file: tasks/B10436-fallback-failures-cool-the-target.yaml
 covers: []
 parent: null

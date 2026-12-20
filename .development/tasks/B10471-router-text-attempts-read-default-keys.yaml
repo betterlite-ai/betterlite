@@ -91,7 +91,14 @@ description: >-
   [OPENAI_ORGANIZATION], records no read.
 
 
-  HTTP cases in tools/oracle/cases/secret-managers/executors/, modeled on B10460's vault-held-openai-key.yaml:
+  HTTP cases. The chat case moves here from B10460, since POST /v1/chat/completions reaches ChatTarget only on the
+  router (B10418): tools/oracle/cases/secret-managers/default-keys/vault-held-openai-key.yaml, model_list
+  secret-model, model openai/gpt-4o, api_base "{{upstream}}", no api_key; general_settings.key_management_system
+  hashicorp_vault, key_management_settings.hosted_keys [OPENAI_API_KEY]; env HCP_VAULT_ADDR "{{upstream}}" (case env
+  gets the same substitution, runner/native_feature_eligibility.rs child_environment) and a fixture HCP_VAULT_TOKEN,
+  with no OPENAI_API_KEY; the upstream answers the KV v2 read with {"data": {"data": {"key": "vault-default-secret"}}}
+  and then the chat completion; POST /v1/chat/completions compares the upstream authorization header. Two more in
+  tools/oracle/cases/secret-managers/executors/, modeled on it:
   vault-held-openai-embedding-key.yaml (model_list embed-model, model openai/text-embedding-3-small, api_base
   "{{upstream}}", no api_key; general_settings.key_management_system hashicorp_vault,
   key_management_settings.hosted_keys [OPENAI_API_KEY]; env HCP_VAULT_ADDR "{{upstream}}" and HCP_VAULT_TOKEN
@@ -109,6 +116,7 @@ scope:
     - crates/betterlite-server/src/app/inference/router_calls/text_executors/**
     - crates/betterlite-openai/src/chat/deployment/openai_chain.rs
     - tools/oracle/cases/secret-managers/executors/**
+    - tools/oracle/cases/secret-managers/default-keys/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6504-L6555
@@ -138,6 +146,8 @@ dod:
     proof: [executor-tests, default-key-tests]
   - text: A chat attempt reads the live map, so a value written after startup reaches the next call, and B10460's chat tests still pass in their new home.
     proof: [default-key-tests]
+  - text: A Vault-held OPENAI_API_KEY reaches the upstream of a POST /v1/chat/completions routed through the router, as in LiteLLM.
+    proof: [oracle]
   - text: The router, chat, completions, embeddings, chat setup and OpenAI deployment tests still pass.
     proof: [regressions]
 checks:

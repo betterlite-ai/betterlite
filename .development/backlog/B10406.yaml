@@ -2,7 +2,7 @@ id: B10406
 milestone: M8 platform
 title: Shadow eval router, judge router and judge SDK over the proxy router
 status: todo
-depends_on: [B8630, B8610, B10248, B6020, B4084, B4080, B118, B9946]
+depends_on: [B10548, B8610, B10248, B6020, B4084, B4080, B118, B9946]
 file: tasks/B10406-shadow-eval-router-adapters.yaml
 covers: []
 parent: null

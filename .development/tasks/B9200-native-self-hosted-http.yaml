@@ -3,8 +3,7 @@ title: Native self-hosted inference and metadata HTTP parity
 description: >-
   B8157 connects the self-hosted provider implementations to inference, but its oracle
   cases and those of B8153 to B8156 only exercise helpers. Add the missing booted-proxy
-  HTTP cases for Ollama, Triton and the remote Petals handler, then exercise Ollama and
-  Lemonade metadata through the existing model routes. This is a fixture task: the
+  HTTP cases for Ollama, Triton and the remote Petals handler. This is a fixture task: the
   provider transforms, config loaders, dispatch and routes remain with their owners.
   A mismatch identifies a fix for that owner's module; do not copy an implementation
   into an oracle adapter or widen this task into another dispatcher.
@@ -59,30 +58,12 @@ description: >-
   token-id array, a declared embedding input type which this provider rejects; compare
   the 400 error's type, param and code and require no inference upstream request.
 
-  Model cases use GET /models and /v1/models for listings, and GET /model/info and
-  /v1/model/info for metadata, using steps for the aliases. ollama-listing configures
-  model_name=ollama/*, backend ollama/*, an explicit server base and
-  litellm_settings.check_provider_endpoint=true (default false, loaded by B2328).
-  Return tags with duplicate names and one already prefixed name; compare the sorted
-  deduplicated public ids, /api/tags and absence of Authorization when only an ambient
-  OLLAMA_API_KEY was supplied with the explicit base. A second deployment with an
-  explicit key must send that key. lemonade-listing instead expands lemonade/* from
-  {data: [{id: test-model}]} at the configured /models URL; the sentinel key lemonade
-  sends no Authorization for this metadata request. Both cases keep credential values
-  out of the client response.
-
-  ollama-metadata sets OLLAMA_API_BASE={{upstream}} and uses a noncatalog model so the
-  metadata resolver queries /api/show with {name: test-runtime}; the response has
-  model_info.llama.context_length=8192 and a template containing tools. Assert the
-  three token limits and supports_function_calling in model_info. lemonade-metadata
-  sets LEMONADE_API_BASE={{upstream}}/api/v1 and uses lemonade/team/test-runtime;
-  GET /models/team%2Ftest-runtime returns recipe_options.ctx_size=8192,
-  max_input_tokens=4096 and max_output_tokens=512. Check context precedence and
-  max_tokens=512 rather than 8192. Supply metadata replies for any startup lookup as
-  well as the route lookup; do not mask their upstream paths or silently substitute a
-  static catalog record. metadata-fallback supplies non-2xx metadata replies and
-  compares the successful listing with absent limits; preserve B849's public price
-  projection, including null prices when its unpriced stamp overrides provider zeros.
+  The five model cases in tools/oracle/cases/self-hosted-native/metadata (ollama-listing,
+  lemonade-listing, ollama-metadata, lemonade-metadata and metadata-fallback) stay committed
+  as this branch wrote them, but they are not this task's proof: they need production work
+  outside a fixture task, so B10574 (the router reads Ollama and Lemonade metadata from their
+  servers) and B10576 (the wildcard listing reads the router's deployment rows) list them.
+  Leave those five files and their reply scripts as they are.
 
   Chat routes already registered by B004/B005 are POST /v1/chat/completions,
   /chat/completions, /engines/{model:path}/chat/completions and
@@ -99,8 +80,40 @@ description: >-
   new LiteLLM implementation lines; allow roughly 600 fixture lines including streams.
 scope:
   paths:
+    - "crates/betterlite-provider/src/stream_frames.rs"
+    - "crates/betterlite-openai/src/text_completion_stream.rs"
+    - "crates/betterlite-logging/src/logging_privacy/openai/src/tests.rs"
     - tools/oracle/cases/self-hosted-native/**
     - tools/oracle/fixtures/multipart-oracle/self-hosted-native/**
+    - crates/betterlite-provider/src/self_hosted_dispatch/native/chat/replies.rs
+    - crates/betterlite-openai/src/chat/response.rs
+    - crates/betterlite-anthropic/src/completion/tests.rs
+    - crates/betterlite-bedrock/src/agentcore_response/transform.rs
+    - crates/betterlite-bedrock/src/passthrough/reply.rs
+    - crates/betterlite-bedrock/src/qwen_deepseek/reply.rs
+    - crates/betterlite-core/src/api/fal/vision_chat/reply.rs
+    - crates/betterlite-core/src/mock/chat.rs
+    - crates/betterlite-mcp/src/sampling_convert/tests/fixtures.rs
+    - crates/betterlite-openai/src/aleph_alpha/reply.rs
+    - crates/betterlite-openai/src/chat/content/tests.rs
+    - crates/betterlite-openai/src/chat/tests.rs
+    - crates/betterlite-openai/src/gigachat_chat/reply.rs
+    - crates/betterlite-openai/src/host_model_identity/reply.rs
+    - crates/betterlite-openai/src/nlp_cloud_chat/reply.rs
+    - crates/betterlite-openai/src/output_limits/build.rs
+    - crates/betterlite-openai/src/sagemaker_completion/response.rs
+    - crates/betterlite-provider/src/compatible_providers/bytez_reply.rs
+    - crates/betterlite-provider/src/embedding_rerank_providers/answer.rs
+    - crates/betterlite-provider/src/oci_chat/response.rs
+    - crates/betterlite-provider/src/oci_chat_wire/cohere/reply.rs
+    - crates/betterlite-provider/src/oci_chat_wire/tests/support.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/reply.rs
+    - crates/betterlite-server-mcp/src/mcp/sampling_handler/tests/entry.rs
+    - tools/oracle/src/helpers/bedrock/invoke_response/fixture.rs
+    - tools/oracle/src/helpers/provider/b5942.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/native/tests.rs
+    - crates/betterlite-logging/src/logging_privacy/openai/src/lib.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4458-L4573
@@ -138,8 +151,6 @@ dod:
     proof: [native-cases, oracle]
   - text: Ollama and Triton embeddings preserve their native payloads and usage, and token-id input is rejected before an Ollama inference request.
     proof: [embedding-cases, oracle]
-  - text: Model listings and metadata reach the selected live adapter with the correct credentials, prefixes, limits and fallback results through both public aliases.
-    proof: [metadata-cases, oracle]
   - text: Missing keys fail before any inference or listing upstream call and retain the pinned status, type, param and code.
     proof: [auth-case, oracle]
 checks:
@@ -151,9 +162,6 @@ checks:
     - id: embedding-cases
       why: The two embedding protocols and provider-specific input rejection need real proxy requests.
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/self-hosted-native/embedding)"
-    - id: metadata-cases
-      why: Pure metadata helpers do not prove that public listing and info routes select those adapters.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/self-hosted-native/metadata)"
     - id: auth-case
       why: No unauthenticated request may be mistaken for a provider protocol test.
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/self-hosted-native/auth-required.yaml)"
@@ -168,14 +176,10 @@ oracle_cases:
   - tools/oracle/cases/self-hosted-native/chat/petals-http.yaml
   - tools/oracle/cases/self-hosted-native/embedding/embeddings.yaml
   - tools/oracle/cases/self-hosted-native/embedding/ollama-token-input.yaml
-  - tools/oracle/cases/self-hosted-native/metadata/ollama-listing.yaml
-  - tools/oracle/cases/self-hosted-native/metadata/lemonade-listing.yaml
-  - tools/oracle/cases/self-hosted-native/metadata/ollama-metadata.yaml
-  - tools/oracle/cases/self-hosted-native/metadata/lemonade-metadata.yaml
-  - tools/oracle/cases/self-hosted-native/metadata/metadata-fallback.yaml
   - tools/oracle/cases/self-hosted-native/auth-required.yaml
 deviations: []
 out_of_scope:
+  - "The five model cases in tools/oracle/cases/self-hosted-native/metadata stay committed here but are proven elsewhere: ollama-metadata, lemonade-metadata and metadata-fallback by B10574, which builds live Ollama and Lemonade model metadata for the router (production had only NoDynamicMetadata, docs/deviations/B8598.yaml), and ollama-listing and lemonade-listing by B10576, which hands the router's deployment rows to the wildcard listing (Slot::authorized_models passed no DeploymentLookup, docs/deviations/B759.yaml) after B10491 builds the listing rows. B10573 builds the shared source and B10575 wires it into /utils/model_info (architect, 12-20)."
   - "All functions in ollama/chat/transformation.py belong to B8155. All functions in ollama/completion/transformation.py and the async embedding helpers/handler in completion/handler.py belong to B8156; the synchronous handler is not used by the proxy. TokenEncoder.encode is a tokenizer protocol, supplied by B195/B196, not a second tokenizer."
   - "ollama/common_utils.py is split by function: OllamaError belongs to B8155; _reencode_as_jpeg and _convert_image to B8156; get_api_key, get_api_base, get_server_api_base, _strip_ollama_model_prefix, _is_static_ollama_model, _supports_function_calling, _get_max_tokens, get_runtime_model_info and get_model_info to B2223; get_models, validate_environment and get_base_model to B8157. Their coverage-glob corrections are planner report notes, not worker edits."
   - "Every function in triton/common_utils.py, completion/transformation.py and embedding/transformation.py belongs to B8154; completion/handler.py contains only a docstring. types/llms/ollama.py and the empty triton.py remain B7929, not new native types."
@@ -183,9 +187,8 @@ out_of_scope:
   - "B8157 owns main.py self-hosted dispatch and Lemonade get_models; B2220 owns its constructor and B2224 its metadata. B2328/B759 own enumeration and wildcard expansion. B007/B851 own model routes, B004/B005/B006 inference routes and B8610 server composition. B10026/B8690 already own /vllm passthrough composition and HTTP cases."
   - "The executable SelfHosted provider/operation stub must be installed by B010 before B8157 runs; the planner report specifies this shared-registry correction. This task consumes that dispatch and never alters registry variants."
 pitfalls:
+  - "Architect ruling (12-20): this task fixes the two production gaps its cases found, despite the fixtures-only lines: Triton generate replies take finish_reason from the response (replies.rs:96 sets None), and the OpenAI chat message gains reasoning_content as an optional field skipped when None, as LiteLLM's Message has it (litellm/types/utils.py L1397), so Ollama reasoning survives. Every other provider's reply stays byte for byte as it is."
   - "Ollama /api/embed does not inherit the chat handler's Authorization header; compare the actual embedding request rather than imposing chat authentication on it."
-  - "A catalog-known Ollama model bypasses /api/show, so a static model name cannot prove runtime metadata wiring."
-  - "Lemonade metadata uses the environment base on this info route; the enrichment helper does not pass the deployment's api_base into get_model_info."
   - "Triton infer defaults max_tokens to 20, whereas generate uses DEFAULT_MAX_TOKENS_FOR_TRITON; keep the cases separate."
   - "Existing HTTP raw-body fixtures can carry NDJSON; adding a new upstream event format would unnecessarily change the shared oracle parser."
 review_level: standard

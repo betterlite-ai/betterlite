@@ -47,7 +47,7 @@ description: >-
   (it refuses a routing_strategy other than simple-shuffle until B10431 deletes reject_other_strategies) is Build.
   io_token_limits::Runtime::new over the user's Config (routing/io_token_limits.rs) gives local stores and no shared
   store, since step 3 refuses every Redis key, and the cooldown service B10403 adds to it is in memory; never call its
-  `start`, so no background task outlives the request. B8630's router_completion and B8631's router_calls, as B9946
+  `start`, so no background task outlives the request. B10548's router_completion and B8631's router_calls, as B9946
   leaves them, read state.shared.router, the loaded config, the routing Runtime and B9946's ChatCalls from
   ServerState; split each at that seam into one function that takes the four, called by B9946's slot for the proxy
   router and by build for the user router, so nothing is copied and every stateful service the assembly builds from

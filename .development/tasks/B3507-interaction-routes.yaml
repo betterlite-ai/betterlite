@@ -113,6 +113,10 @@ pitfalls:
   - >-
     ORJSONResponse must be used for all responses to match LiteLLM's JSON serialization behavior
     and header handling.
+  - >-
+    The handlers call native Gemini and Vertex interaction configs that no task builds yet; if this task builds one,
+    it reads the provider key from the typed api_key B10559 puts on EnvironmentRequest, CompleteUrlRequest and
+    InteractionIdRequest (StudioParams.api_key comes from there), never from litellm_params, which holds no key.
 review_level: standard
 budget:
   max_changed_lines: 1500
