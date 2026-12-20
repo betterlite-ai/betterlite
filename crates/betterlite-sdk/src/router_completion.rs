@@ -24,9 +24,7 @@ use crate::call_wrapper::ports::WrapperClock;
 use crate::call_wrapper::target::CallTarget;
 use crate::silent_experiment::SilentExperiments;
 
-use self::acompletion::{
-    QueuedCompletion, attempt_error, begin_attempt, complete_attempt, run_fallback_chain,
-};
+use self::acompletion::{QueuedCompletion, attempt_error, begin_attempt, complete_attempt};
 use self::batch::stamp_fastest;
 use self::completion::run_sync_fallbacks;
 use self::ports::{
@@ -36,8 +34,8 @@ use self::ports::{
 use self::stream_fallback::{Phase, SyncFallbackStream};
 use self::support::{chain, merge_metadata, prepare_call, stream_flag, text_field};
 use self::types::{
-    AsyncAnswer, CallCounts, FallbackRun, RouterError, RouterService, SyncAnswer, SyncBridge,
-    SyncChunkStream,
+    AsyncAnswer, CallCounts, FallbackRun, PromptCalls, RouterError, RouterService, SyncAnswer,
+    SyncBridge, SyncChunkStream,
 };
 
 pub(crate) const ORIGINAL_FUNCTION: &str = "original_function";
@@ -166,7 +164,7 @@ impl RouterCompletion {
         parts.fallbacks.update(&model, &mut request)?;
         let started = parts.clock.now();
         if parts.prompts.is_prompt_management_model(&model) {
-            return parts.prompts.factory(request).await;
+            return parts.prompts.factory(PromptCalls(self), request).await;
         }
         // Only an integer priority schedules the call; any other given value takes the fallback walk.
         let priority = match request.get("priority") {
@@ -181,7 +179,7 @@ impl RouterCompletion {
                 let call = Arc::new(QueuedCompletion(self.clone()));
                 parts.scheduler.schedule(request, value, call).await?
             }
-            None => run_fallback_chain(self, request).await?,
+            None => PromptCalls(self).with_fallbacks(request).await?,
         };
         parts
             .metrics

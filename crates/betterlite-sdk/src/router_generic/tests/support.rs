@@ -37,8 +37,8 @@ use crate::router_completion::ports::{
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
-    RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
-    SyncBridge,
+    PromptCalls, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
+    SyncAttempt, SyncBridge,
 };
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::silent_experiment::SilentExperiments;
@@ -214,7 +214,11 @@ impl PromptManagement for Unused {
         false
     }
 
-    async fn factory(&self, _request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+    async fn factory(
+        &self,
+        _calls: PromptCalls<'_>,
+        _request: RequestMap,
+    ) -> Result<AsyncAnswer, RouterError> {
         Err(RouterError::from("prompt management is unused"))
     }
 }

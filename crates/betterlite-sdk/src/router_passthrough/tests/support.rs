@@ -47,8 +47,8 @@ use crate::router_completion::ports::{
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
-    RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
-    SyncBridge,
+    PromptCalls, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
+    SyncAttempt, SyncBridge,
 };
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::router_generic::ports::{
@@ -696,7 +696,11 @@ impl PromptManagement for Unused {
         panic!("the passthrough route never reaches prompt management")
     }
 
-    async fn factory(&self, _request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+    async fn factory(
+        &self,
+        _calls: PromptCalls<'_>,
+        _request: RequestMap,
+    ) -> Result<AsyncAnswer, RouterError> {
         panic!("the passthrough route never reaches prompt management")
     }
 }

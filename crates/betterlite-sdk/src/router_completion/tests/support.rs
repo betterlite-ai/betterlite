@@ -30,9 +30,9 @@ use crate::router_completion::ports::{
     RouterMetrics, Routing, Schedulers, StreamWrappers,
 };
 use crate::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, RouterError,
-    RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt, SyncBridge,
-    SyncChunkStream,
+    AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, PromptCalls,
+    RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
+    SyncBridge, SyncChunkStream,
 };
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::silent_experiment::SilentExperiments;
@@ -424,9 +424,17 @@ impl DeploymentSlot for FakeSlot {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum PromptLeg {
+    Canned,
+    Direct,
+    Routed,
+}
+
 pub(super) struct FakePrompts {
     pub managed: Mutex<Vec<String>>,
     pub factory_requests: Mutex<Vec<RequestMap>>,
+    pub leg: Mutex<PromptLeg>,
 }
 
 #[async_trait]
@@ -435,10 +443,21 @@ impl PromptManagement for FakePrompts {
         lock(&self.managed).iter().any(|name| name == model)
     }
 
-    async fn factory(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        lock(&self.factory_requests).push(request);
-        let body = object(&[("factory", Json::Bool(true))]);
-        Ok(AsyncAnswer::Response(Box::new(Json::Object(body))))
+    async fn factory(
+        &self,
+        calls: PromptCalls<'_>,
+        request: RequestMap,
+    ) -> Result<AsyncAnswer, RouterError> {
+        lock(&self.factory_requests).push(request.clone());
+        let leg = *lock(&self.leg);
+        match leg {
+            PromptLeg::Canned => {
+                let body = object(&[("factory", Json::Bool(true))]);
+                Ok(AsyncAnswer::Response(Box::new(Json::Object(body))))
+            }
+            PromptLeg::Direct => calls.direct(request).await,
+            PromptLeg::Routed => calls.with_fallbacks(request).await,
+        }
     }
 }
 
@@ -853,6 +872,7 @@ fn fake_prompts() -> Arc<FakePrompts> {
     Arc::new(FakePrompts {
         managed: Mutex::new(Vec::new()),
         factory_requests: Mutex::new(Vec::new()),
+        leg: Mutex::new(PromptLeg::Canned),
     })
 }
 

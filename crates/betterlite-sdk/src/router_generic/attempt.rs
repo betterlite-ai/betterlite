@@ -48,6 +48,7 @@ pub(super) async fn generic_attempt(
         &messages,
         specific_deployment_name(specific, &group),
         &request,
+        None,
     );
     let deployment = match parts.completion.parts.routing.select(&selection).await {
         Ok(deployment) => deployment,

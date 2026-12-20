@@ -3,13 +3,16 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use thiserror::Error;
 
-use super::CountKind;
+use super::acompletion::{RouterAsyncAttempt, finish_outcome};
+use super::support::{AttemptContext, message_list, text_field};
+use super::{CountKind, ORIGINAL_FUNCTION, RouterCompletion};
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::ChatStream;
 use crate::call_wrapper::error::{CallError, CallErrorKind, plain_error};
@@ -136,13 +139,55 @@ pub trait DeploymentSlot: Send {
     fn release(self: Box<Self>);
 }
 
-// (model group, messages, specific_deployment, request kwargs): Router.async_get_available_deployment's four inputs.
+// (model group, messages, specific_deployment, request kwargs, the route's authenticated caller): Router.async_get_available_deployment's inputs.
 pub struct Selection<'request>(
     pub &'request str,
     pub &'request Json,
     pub Option<&'request str>,
     pub &'request RequestMap,
+    pub Option<&'request UserAPIKeyAuth>,
 );
+
+// The two calls _prompt_management_factory ends in, over the RouterCompletion that runs the factory.
+pub struct PromptCalls<'router>(pub &'router RouterCompletion);
+
+impl PromptCalls<'_> {
+    // litellm.acompletion(**kwargs) once original_function is popped; model_info and the kwargs stand in for a deployment.
+    pub async fn direct(&self, mut request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        request.shift_remove(ORIGINAL_FUNCTION);
+        let model = text_field(&request, "model")?.to_owned();
+        let model_info = if let Some(Json::Object(info)) = request.get("model_info") {
+            info.clone()
+        } else {
+            JsonObject::new()
+        };
+        let context = AttemptContext {
+            messages: Json::List(message_list(&request)?),
+            stream_request: request.clone(),
+            deployment: Deployment {
+                model_name: model.clone(),
+                litellm_params: request.clone(),
+                model_info,
+            },
+            model_name: Some(model.clone()),
+            group: model,
+            request,
+        };
+        let outcome = self
+            .0
+            .parts
+            .async_target
+            .call(context.request.clone(), None);
+        finish_outcome(self.0, &context, None, outcome.await?)
+    }
+
+    // async_function_with_fallbacks: B310 walking an attempt that runs one deployment.
+    pub async fn with_fallbacks(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+        let attempt: Arc<dyn AsyncAttempt> = Arc::new(RouterAsyncAttempt(self.0.clone()));
+        let run = self.0.fallback_run(request);
+        self.0.parts.fallbacks.run(Box::new(run), attempt).await
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouterService {

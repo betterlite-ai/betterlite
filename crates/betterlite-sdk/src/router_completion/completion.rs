@@ -46,7 +46,7 @@ async fn completion_attempt(
 ) -> Result<SyncAnswer, RouterError> {
     let parts = router.parts.as_ref();
     let (group, messages, stream_request, specific) = attempt_request(&mut request)?;
-    let selection = Selection(&group, &messages, specific.as_deref(), &request);
+    let selection = Selection(&group, &messages, specific.as_deref(), &request, None);
     let deployment = parts.routing.select_sync(&selection).await?;
     parts
         .reasoning

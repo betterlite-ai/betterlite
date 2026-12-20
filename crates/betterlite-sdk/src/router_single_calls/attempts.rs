@@ -122,6 +122,7 @@ async fn choose(
         &bound.messages,
         bound.specific.as_deref(),
         &bound.request,
+        None,
     );
     let routing = calls.completion.parts.routing.as_ref();
     let picked = if matches!(call.selection, SelectionMode::Sync) {

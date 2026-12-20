@@ -10,6 +10,7 @@ mod batch_helpers;
 mod completion_sync;
 mod defaults_handling;
 mod hidden_params;
+mod prompt_calls;
 mod stream_fallback_sync;
 
 use betterlite_models::decisions::Json;

@@ -12,8 +12,8 @@ use super::support::{
     text_field, with_identity,
 };
 use super::types::{
-    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, RouterError, RouterService, Selection,
-    StreamTakeover,
+    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, PromptCalls, RouterError, RouterService,
+    Selection, StreamTakeover,
 };
 use super::{CHAT_SURFACE, CountKind, INCLUDE_FALLBACK_ERRORS, RouterCompletion, SILENT_MODEL};
 use crate::call_setup::RequestMap;
@@ -37,23 +37,13 @@ impl AsyncAttempt for QueuedCompletion {
     }
 }
 
-// async_function_with_fallbacks' body here: B310 walking an attempt that runs one deployment.
-pub(crate) async fn run_fallback_chain(
-    router: &RouterCompletion,
-    request: RequestMap,
-) -> Result<AsyncAnswer, RouterError> {
-    let attempt: Arc<dyn AsyncAttempt> = Arc::new(RouterAsyncAttempt(router.clone()));
-    let run = router.fallback_run(request);
-    router.parts.fallbacks.run(Box::new(run), attempt).await
-}
-
 // The queued call never reads a priority again, so a default_priority cannot send it round the queue.
 async fn run_queued(
     router: &RouterCompletion,
     request: RequestMap,
 ) -> Result<AsyncAnswer, RouterError> {
     let started = router.parts.clock.now();
-    let answer = run_fallback_chain(router, request).await?;
+    let answer = PromptCalls(router).with_fallbacks(request).await?;
     router.parts.metrics.service_success(
         RouterService::ACompletion,
         started,
@@ -69,7 +59,7 @@ pub(crate) async fn begin_attempt(
 ) -> Result<AttemptContext, RouterError> {
     let parts = router.parts.as_ref();
     let (group, messages, stream_request, specific) = attempt_request(&mut request)?;
-    let selection = Selection(&group, &messages, specific.as_deref(), &request);
+    let selection = Selection(&group, &messages, specific.as_deref(), &request, None);
     let started = parts.clock.now();
     let deployment = match parts.routing.select(&selection).await {
         Ok(deployment) => deployment,
@@ -117,7 +107,7 @@ pub(crate) async fn complete_attempt(
 }
 
 // The three shapes a provider answer takes, each releasing or handing on the deployment slot.
-fn finish_outcome(
+pub(super) fn finish_outcome(
     router: &RouterCompletion,
     context: &AttemptContext,
     slot: Option<Box<dyn DeploymentSlot>>,

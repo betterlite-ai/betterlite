@@ -7,7 +7,8 @@ use chrono::{DateTime, FixedOffset};
 
 use super::types::{
     AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
-    RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
+    PromptCalls, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
+    SyncAttempt,
 };
 use crate::call_setup::RequestMap;
 
@@ -123,7 +124,11 @@ pub trait DeploymentClients: Send + Sync {
 #[async_trait]
 pub trait PromptManagement: Send + Sync {
     fn is_prompt_management_model(&self, model: &str) -> bool;
-    async fn factory(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError>;
+    async fn factory(
+        &self,
+        calls: PromptCalls<'_>,
+        request: RequestMap,
+    ) -> Result<AsyncAnswer, RouterError>;
 }
 
 pub trait ApiBaseLookup: Send + Sync {
