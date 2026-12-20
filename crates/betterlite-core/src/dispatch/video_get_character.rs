@@ -5,7 +5,7 @@ use crate::operation::video_get_character::{VideoGetCharacterRequest, VideoGetCh
 use betterlite_context::call_context::CallContext;
 mod tests;
 
-pub async fn execute<Metadata: Sync, Client: Sync>(
+pub async fn execute<Metadata, Client>(
     request: VideoGetCharacterRequest,
     _context: &CallContext<'_, Metadata, Client>,
 ) -> Result<VideoGetCharacterResult, DispatchError> {

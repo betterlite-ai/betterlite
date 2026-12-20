@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 mod tests;
 
-pub async fn execute<Metadata: Sync, Client: Sync>(
+pub async fn execute<Metadata, Client>(
     request: VideoCreateCharacterRequest,
     _context: &CallContext<'_, Metadata, Client>,
 ) -> Result<VideoCreateCharacterResult, DispatchError> {
