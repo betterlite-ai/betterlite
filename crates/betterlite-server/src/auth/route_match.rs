@@ -10,9 +10,9 @@ use axum::extract::{MatchedPath, Request};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, body::Body, http::StatusCode, middleware::Next};
 use betterlite_auth::route_match::templates::{RouteValue, route_matches_pattern};
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
 use percent_encoding::percent_decode_str;
-use serde::Serialize;
 use std::sync::Arc;
 
 mod agents;
@@ -38,17 +38,21 @@ pub const PUBLIC_HEALTH_PATHS: [&str; 4] = [
     "/health/drain",
 ];
 
-#[derive(Debug, thiserror::Error, Serialize)]
-#[serde(tag = "detail")]
+#[derive(Debug, thiserror::Error)]
 pub enum RouteMatchError {
     #[error("route not recognized")]
-    #[serde(rename = "Not Found")]
     Unrecognized,
 }
 
 impl IntoResponse for RouteMatchError {
     fn into_response(self) -> Response {
-        (StatusCode::NOT_FOUND, Json(self)).into_response()
+        (
+            StatusCode::NOT_FOUND,
+            Json(DetailBody {
+                detail: "Not Found",
+            }),
+        )
+            .into_response()
     }
 }
 
