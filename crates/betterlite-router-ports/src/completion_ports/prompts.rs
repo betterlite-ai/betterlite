@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -12,7 +14,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::{DeploymentClients, PromptManagement, Routing};
 use betterlite_sdk::router_completion::types::{AsyncAnswer, PromptCalls, RouterError, Selection};
 
-use super::error_classes::bad_request;
+use super::error_classes::context;
 use super::errors::{deployment_spec, request_model, sdk_deployment};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
@@ -70,7 +72,9 @@ impl PromptPorts for AdapterPorts<'_> {
             Some(Json::Bool(true)) => Some(model),
             Some(Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_)) => {
                 let message = String::from("specific_deployment must be a boolean");
-                return Err(bad_request(message, Some(model)));
+                return Err(RouterError::from(ErrorClass::BadRequest(Box::new(
+                    ResponseDetails::<400>::from(context(message, Some(model), "")),
+                ))));
             }
         };
         let selection = Selection(model, &messages_value, specific, request, None);

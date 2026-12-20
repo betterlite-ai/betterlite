@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -11,7 +13,7 @@ use betterlite_router::router_core::headers::Response;
 use betterlite_router::routing_retries::attempt::ProviderFailure;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError, SyncAnswer};
 
-use super::error_classes::{bad_request, routing_error, timeout_error};
+use super::error_classes::{context, routing_error, timeout_error};
 use super::fallback_helpers::{Answer, AttemptKind};
 
 pub(super) struct NameTables {
@@ -60,14 +62,18 @@ pub(super) fn fallback_error(error: FallbackError) -> RouterError {
     match error {
         FallbackError::Provider(class) => RouterError::from(*class),
         FallbackError::Routing(routing) => routing_error(*routing),
-        FallbackError::Timeout(timeout) => timeout_error(&timeout, None),
+        FallbackError::Timeout(timeout) => {
+            timeout_error(timeout.to_string(), timeout.status_code(), None, "")
+        }
         FallbackError::Backoff { seconds, source } => RouterError::from(format!(
             "the retry backoff of {seconds} seconds failed: {source}"
         )),
-        FallbackError::InvalidField { field, expected } => bad_request(
-            format!("the request field {field} must be {expected}"),
-            None,
-        ),
+        FallbackError::InvalidField { field, expected } => {
+            let message = format!("the request field {field} must be {expected}");
+            RouterError::from(ErrorClass::BadRequest(Box::new(
+                ResponseDetails::<400>::from(context(message, None, "")),
+            )))
+        }
         FallbackError::Unsupported { feature } => RouterError::from(format!(
             "the {feature} fallback successor is not executed by the fallback engine"
         )),

@@ -9,13 +9,12 @@ use betterlite_router::deployment_catalog::error::CatalogLookupError;
 use betterlite_router::deployment_clients::guard::MaxParallelRequestsExceeded;
 use betterlite_router::request_scheduler::error::SchedulerError;
 use betterlite_router::router_core::error::RoutingError;
-use betterlite_router::routing_timeouts::error::TimeoutError;
 use betterlite_router::static_eligibility::optional::PreCallError;
 use betterlite_sdk::router_completion::types::RouterError;
 
 const QUEUE_TIMEOUT: &str = "Request timed out while polling queue";
 
-fn context(message: String, model: Option<&str>, provider: &str) -> ErrorContext {
+pub(super) fn context(message: String, model: Option<&str>, provider: &str) -> ErrorContext {
     ErrorContext {
         message,
         model: model.map(str::to_owned),
@@ -26,12 +25,6 @@ fn context(message: String, model: Option<&str>, provider: &str) -> ErrorContext
         body_param: None,
         body_code: None,
     }
-}
-
-// litellm.BadRequestError(message, model, llm_provider=""), the class the router raises for a request it cannot route
-pub(super) fn bad_request(message: String, model: Option<&str>) -> RouterError {
-    let details = ResponseDetails::<400>::from(context(message, model, ""));
-    RouterError::from(ErrorClass::BadRequest(Box::new(details)))
 }
 
 fn rate_limit(
@@ -54,7 +47,12 @@ pub(super) fn routing_error(error: RoutingError) -> RouterError {
             CatalogLookupError::NoHealthyDeployments { model }
             | CatalogLookupError::OnlyStrategyMarkers { model }
             | CatalogLookupError::AmbiguousTeams { model },
-        ) => bad_request(message, Some(&model)),
+        ) => {
+            // litellm.BadRequestError(message, model, llm_provider=""), the class the router raises for a request it cannot route
+            RouterError::from(ErrorClass::BadRequest(Box::new(
+                ResponseDetails::<400>::from(context(message, Some(&model), "")),
+            )))
+        }
         // RouterRateLimitError: the proxy answers it 429 and reads its type back as the error type
         RoutingError::NoDeployment(exhausted) => {
             let mut details = context(message, Some(&exhausted.model), "");
@@ -101,34 +99,30 @@ pub(super) fn parallel_limit_error(error: &MaxParallelRequestsExceeded) -> Route
     )
 }
 
-// an expired deadline is litellm.Timeout, 408; a malformed timeout field stays a plain error
-pub(super) fn timeout_error(error: &TimeoutError, model: Option<&str>) -> RouterError {
-    let Some(status) = error.status_code() else {
-        return RouterError::from(error.to_string());
+// litellm.Timeout with its status, or a plain error when there is none, as for a malformed timeout field
+pub(super) fn timeout_error(
+    message: String,
+    status: Option<u16>,
+    model: Option<&str>,
+    provider: &str,
+) -> RouterError {
+    let Some(code) = status else {
+        return RouterError::from(message);
     };
     RouterError::from(ErrorClass::Timeout(Box::new(TimeoutDetails {
-        context: context(error.to_string(), model, ""),
-        original_status: TimeoutStatus(status),
+        context: context(message, model, provider),
+        original_status: TimeoutStatus(code),
     })))
 }
 
 pub(super) fn scheduler_error(error: SchedulerError) -> RouterError {
-    match error {
-        SchedulerError::Provider { error: class, .. } => RouterError::from(*class),
-        // litellm.Timeout("Request timed out while polling queue", model, llm_provider="openai")
-        SchedulerError::TimedOut { model, .. } => {
-            RouterError::from(ErrorClass::Timeout(Box::new(TimeoutDetails {
-                context: context(String::from(QUEUE_TIMEOUT), Some(&model), "openai"),
-                original_status: TimeoutStatus::default(),
-            })))
-        }
-        SchedulerError::QueueFull { .. }
-        | SchedulerError::InvalidRequestId { .. }
-        | SchedulerError::Key { .. }
-        | SchedulerError::NotAQueue { .. }
-        | SchedulerError::EmptyQueue { .. }
-        | SchedulerError::Contended { .. }
-        | SchedulerError::Cancelled { .. }
-        | SchedulerError::Local { .. } => RouterError::from(error.to_string()),
+    // litellm.Timeout("Request timed out while polling queue", model, llm_provider="openai")
+    if let SchedulerError::TimedOut { model, .. } = &error {
+        let queued = Some(TimeoutStatus::default().0);
+        return timeout_error(String::from(QUEUE_TIMEOUT), queued, Some(model), "openai");
     }
+    if let SchedulerError::Provider { error: class, .. } = error {
+        return RouterError::from(*class);
+    }
+    RouterError::from(error.to_string())
 }

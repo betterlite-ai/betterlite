@@ -18,7 +18,6 @@ use betterlite_router::cooldown_policy::service::CooldownCall;
 use betterlite_router::deployment_clients::clients::CachedClients;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
-use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::retry_policy::backoff::BackoffSettings;
 use betterlite_router::retry_policy::policy::RetryPolicies;
 use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
@@ -379,19 +378,6 @@ pub(crate) fn router_timeouts() -> RouterTimeouts {
     }
 }
 
-pub(crate) fn scheduler_over(
-    source: Arc<dyn RouterSource>,
-    scheduler: Option<Arc<RequestScheduler>>,
-) -> SchedulerAdapter {
-    SchedulerAdapter {
-        source,
-        config: Arc::new(SchedulerConfig {
-            scheduler,
-            timeouts: router_timeouts(),
-        }),
-    }
-}
-
 // B310's walk with one retry and no backoff, so a failed pick moves straight to the next deployment.
 pub(crate) fn fallbacks_adapter(router: Arc<ProxyRouter>) -> FallbacksAdapter {
     cooled_walk(router, Arc::new(Services))
@@ -476,7 +462,13 @@ pub(crate) fn completion(
         compaction: Arc::new(CompactionAdapter {
             source: Arc::clone(&source),
         }),
-        scheduler: Arc::new(scheduler_over(Arc::clone(&source), None)),
+        scheduler: Arc::new(SchedulerAdapter {
+            source: Arc::clone(&source),
+            config: Arc::new(SchedulerConfig {
+                scheduler: None,
+                timeouts: router_timeouts(),
+            }),
+        }),
         metrics: Arc::new(MetricsAdapter {
             source: Arc::clone(&source),
             counters: Arc::new(Counters::default()),

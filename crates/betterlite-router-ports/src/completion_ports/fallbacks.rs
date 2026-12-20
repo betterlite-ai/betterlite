@@ -66,7 +66,7 @@ impl FallbacksAdapter {
             &RequestTimeouts::default(),
             &DeploymentTimeouts::default(),
         )
-        .map_err(|error| timeout_error(&error, None))
+        .map_err(|error| timeout_error(error.to_string(), error.status_code(), None, ""))
     }
 
     fn engine_run<'plan>(

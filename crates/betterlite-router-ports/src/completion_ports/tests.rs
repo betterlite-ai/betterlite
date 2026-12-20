@@ -284,8 +284,9 @@ async fn fallback_takes_second_pick() {
     assert_eq!(*body, text(picks.last().unwrap()));
 }
 
+#[rstest]
 #[tokio::test]
-async fn pre_call_limit_cools_once() {
+async fn pre_call_limit_cools_once(#[values(false, true)] blocking: bool) {
     let router = two_deployments();
     let deployment = first_deployment(&router);
     let cooldowns = Arc::new(Cooldowns::default());
@@ -296,26 +297,26 @@ async fn pre_call_limit_cools_once() {
         config: Arc::new(routing_config(vec![check], cooldown)),
     };
     let request = chat_request("chat");
-    let refused = "deployment dep-a is over its limit";
-    let error = routing.check(&deployment, &request).await.unwrap_err();
-    assert_eq!(error.to_string(), refused);
-    let blocking = routing.check_sync(&deployment, &request).await.unwrap_err();
-    assert_eq!(blocking.to_string(), refused);
-    for refusal in [error, blocking] {
-        let metadata = refusal.class.metadata();
-        assert_eq!(metadata.status_code, 429);
-        assert_eq!(
-            metadata.error_type,
-            WireField::Text(String::from("throttling_error"))
-        );
-        assert_eq!(metadata.openai_code.as_deref(), Some("429"));
-        assert_eq!(
-            metadata.rate_limit_category,
-            Some(RateLimitCategory::VendorRateLimit)
-        );
-        assert_eq!(metadata.model.as_deref(), Some("openai/gpt-4o"));
-        assert_eq!(metadata.provider.as_deref(), Some(""));
-    }
+    let checked = if blocking {
+        routing.check_sync(&deployment, &request).await
+    } else {
+        routing.check(&deployment, &request).await
+    };
+    let refusal = checked.unwrap_err();
+    assert_eq!(refusal.to_string(), "deployment dep-a is over its limit");
+    let metadata = refusal.class.metadata();
+    assert_eq!(metadata.status_code, 429);
+    assert_eq!(
+        metadata.error_type,
+        WireField::Text(String::from("throttling_error"))
+    );
+    assert_eq!(metadata.openai_code.as_deref(), Some("429"));
+    assert_eq!(
+        metadata.rate_limit_category,
+        Some(RateLimitCategory::VendorRateLimit)
+    );
+    assert_eq!(metadata.model.as_deref(), Some("openai/gpt-4o"));
+    assert_eq!(metadata.provider.as_deref(), Some(""));
     let expected = vec![(String::from("dep-a"), Some(COOLDOWN))];
     assert_eq!(*lock(&cooldowns.0), expected);
     let passing = adapter(two_deployments());

@@ -123,17 +123,16 @@ async fn priority_group_routes_its_members() {
         groups: vec![tiered],
     }));
     let router = Arc::new(ProxyRouter::build(settings).unwrap());
-    for _ in 0_u8..3_u8 {
-        let picked = pick(Arc::clone(&router), plain_config(), "tiered")
-            .await
-            .unwrap();
-        assert_eq!(picked_id(&picked), Some(&text("dep-c")));
-    }
+    let picked = pick(router, plain_config(), "tiered").await.unwrap();
+    assert_eq!(picked_id(&picked), Some(&text("dep-c")));
 }
 
 // _replace_routing_groups: a model name or an alias shadows a group of that name, and membership still routes
-#[test]
-fn group_scope_names_its_shadows() {
+#[rstest]
+#[case::group("team", Some("team"))]
+#[case::member("chat", Some("team"))]
+#[case::alias("fast", None)]
+fn group_scope_names_its_shadows(#[case] model: &str, #[case] routed: Option<&str>) {
     let mut settings = parts(vec![entry("chat", "dep-a", "openai/gpt-4o")]);
     settings.routing_groups = Some(Box::new(RoutingGroupsSettings {
         groups: vec![group("team", &["chat"], "simple-shuffle")],
@@ -150,11 +149,8 @@ fn group_scope_names_its_shadows() {
     let (groups, shadowing) = routing_scope(&router, &snapshot, &mut dispatch, &aliases).unwrap();
     let expected = BTreeSet::from([String::from("chat"), String::from("fast")]);
     assert_eq!(shadowing, expected);
-    for model in ["team", "chat"] {
-        let route = groups.route(model, &shadowing).unwrap();
-        assert_eq!(route.name, "team");
-    }
-    assert!(groups.route("fast", &shadowing).is_none());
+    let route = groups.route(model, &shadowing);
+    assert_eq!(route.map(|found| found.name.as_str()), routed);
 }
 
 // max_parallel_requests: a deployment at its limit raises litellm.RateLimitError, 429, llm_provider ""

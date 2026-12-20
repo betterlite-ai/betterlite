@@ -1,4 +1,6 @@
 use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 use betterlite_router::fallback_attempts::targets::{
     has_client_fallback_format, target_model_group,
@@ -11,7 +13,7 @@ use betterlite_router::fallback_plans::chains::ProviderNames;
 use betterlite_router::fallback_plans::plan::resolve_chain;
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
 
-use super::error_classes::bad_request;
+use super::error_classes::context;
 
 // The three chains one request walks; None is a chain the request and the router both leave unset.
 pub(super) struct ParsedChains {
@@ -61,10 +63,10 @@ pub(super) fn parse_chain(
     serde_json::from_str::<Vec<FallbackChainEntry>>(&text)
         .map(Some)
         .map_err(|error| {
-            bad_request(
-                format!("{field} is not a valid fallback list: {error}"),
-                None,
-            )
+            let message = format!("{field} is not a valid fallback list: {error}");
+            RouterError::from(ErrorClass::BadRequest(Box::new(
+                ResponseDetails::<400>::from(context(message, None, "")),
+            )))
         })
 }
 

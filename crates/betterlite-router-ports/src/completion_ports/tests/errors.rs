@@ -23,9 +23,10 @@ use betterlite_sdk::router_completion::types::{
 };
 use rstest::rstest;
 
-use super::support::{chat_request, lock, scheduler_over, server_error, text, two_deployments};
+use super::support::{chat_request, lock, router_timeouts, server_error, text, two_deployments};
 use crate::completion_ports::error_classes::{pre_call_error, scheduler_error};
 use crate::completion_ports::fallback_support::fallback_error;
+use crate::completion_ports::scheduler::{SchedulerAdapter, SchedulerConfig};
 
 fn plain(error: &RouterError) -> bool {
     matches!(error.class, ErrorClass::Unclassified(_))
@@ -184,7 +185,13 @@ fn scheduler() -> RequestScheduler {
 }
 
 async fn scheduled(answer: AsyncAnswer, priority: i64) -> Result<AsyncAnswer, RouterError> {
-    let adapter = scheduler_over(Arc::new(two_deployments()), Some(Arc::new(scheduler())));
+    let adapter = SchedulerAdapter {
+        source: Arc::new(two_deployments()),
+        config: Arc::new(SchedulerConfig {
+            scheduler: Some(Arc::new(scheduler())),
+            timeouts: router_timeouts(),
+        }),
+    };
     let attempt: Arc<dyn AsyncAttempt> = Arc::new(Answers(Mutex::new(Some(answer))));
     adapter
         .schedule(chat_request("chat"), priority, attempt)

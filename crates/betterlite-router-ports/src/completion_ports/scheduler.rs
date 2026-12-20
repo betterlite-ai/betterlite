@@ -166,7 +166,7 @@ impl Schedulers for SchedulerAdapter {
             &RequestTimeouts::default(),
             &DeploymentTimeouts::default(),
         )
-        .map_err(|error| timeout_error(&error, Some(&model)))?;
+        .map_err(|error| timeout_error(error.to_string(), error.status_code(), Some(&model), ""))?;
         let item = FlowItem {
             priority: priority_u8,
             request_id,
