@@ -152,6 +152,7 @@ dod:
     proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^app::inference::default_keys::/) | test(/^app::inference::router_completion::/) | test(/^app::inference::router_calls::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/) | test(/^routes::chat::/) | test(/^server::chat_setup::/) | test(/^chat::deployment::/)'
   commands:
     - id: one-step
       why: the chat target or the text executors keep their own lookup, ManagedEnvironment keeps its own SecretLookup, or a caller skips the step

@@ -1,0 +1,231 @@
+id: B10586
+title: Vertex, the M to Z hosts, MiniMax, the self-hosted servers and the chat executor send stream_options as their LiteLLM transport does
+description: >-
+  Five chat transports write a stream_options of {"include_usage": true} on their own. LiteLLM has two rules for
+  that field and none of these transports runs either one as written. The proxy's _stream_usage_tracking_updates
+  (common_request_processing.py L503-L530) asks for usage on a stream before routing: always under
+  general_settings.always_include_stream_usage true, never under false, and otherwise only for an acompletion whose
+  deployments list stream_options, with the _litellm_strip_stream_usage marker. B8800 wrote it as
+  pre_call::rewrites::stream_usage_updates and B8803 runs it on the chat, completions and embeddings routes. The OpenAI
+  handler's get_stream_options (openai.py L1189-L1197, applied in streaming L1013-L1029) is the transport rule: a
+  caller's stream_options go out as given, and with none the body gets the default only when the base is None or
+  OpenAI-backed. It runs only for what reaches openai_chat_completions, which is _complete_custom_openai without
+  EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER (main.py L2590-L2700). B10557 moves betterlite's one copy of the transport
+  rule into betterlite_openai::credentials::stream_options::apply_stream_options. This task deletes the proxy-rule
+  copies the transports carry and calls that function from the transports LiteLLM sends through the OpenAI handler. Nothing else stays: the chat route's
+  include_usage comes from B8803's pre-call, and a direct call (betterlite-python, sdk_http) gets what LiteLLM's SDK
+  sends.
+
+
+  The copies, read on main. crates/betterlite-provider/src/vertex_dispatch/convert.rs ask_for_usage (L32-L43) is the
+  proxy rule's default branch without its support check or its always_include read, so it even overwrites an explicit
+  include_usage false. LiteLLM's Vertex routes add nothing: _complete_vertex_ai (main.py L3751-L3935) hands the
+  caller's optional params to the Gemini handler, the partner models' handler (vertex_ai_partner_models/main.py
+  L90-L323, OpenAILikeChatHandler or base_llm_http_handler) or Gemma, which pops stream_options entirely
+  (vertex_gemma_models/transformation.py L127). Delete ask_for_usage, so `options` carries the caller's stream_options
+  only. crates/betterlite-provider/src/compatible_providers_m_z/chat.rs build (L105-L134) calls ask_for_usage
+  (L150-L163) whenever the member lists stream_options, again overwriting a false. Delete it and the Mapped
+  stream_options flag. The members outside NATIVE_CHAT (moonshot, morph, nebius, novita, nscale, sail, v0, wandb, zai,
+  meta_llama, sambanova) are openai_compatible_providers (constants.py L972-L1045) that reach _complete_custom_openai
+  (main.py L5930-L5956), so on a stream they call the shared function over the URL the body is posted to, unless
+  deployment.regional's hosted.experimental_handler is on, read the way prepared/body/headers/wire.rs
+  compatible_headers reads it. maritalk (_complete_maritalk, main.py L3112-L3144, the openai_like handler), nadir
+  (_complete_nadir L3521-L3547) and ovhcloud (_complete_ovhcloud L4862-L4908, both base_llm_http_handler) call
+  nothing. crates/betterlite-provider/src/regional_host_dispatch/gateway/prepare.rs options_body adds the default to
+  every MiniMax stream that has no stream_options; its comment says the config asks for it, but MinimaxChatConfig
+  (minimax/chat/transformation.py L13-L98) only lists stream_options as supported and _complete_minimax
+  (main.py L2500-L2543) posts through base_llm_http_handler, which adds none. Delete the three lines and keep the
+  stream flag. crates/betterlite-provider/src/self_hosted_dispatch/gateway/params/stream_usage.rs is the whole proxy
+  rule, always_include included, read from SelfHostedRuntime.always_include_stream_usage (runtime.rs L37-L38, L74).
+  Delete the file, its `mod stream_usage;` line and the apply_stream_usage call in params.rs chat_options; StreamUsage
+  shrinks to the stream flag, so pass the bool. chat_options still shift_removes TEXT_COMPLETION_ROUTE so the marker
+  never reaches a body. Remove the runtime field. LM Studio, Xinference, Llamafile and Docker Model Runner reach
+  _complete_custom_openai, so their chat streams call the shared function over the URL compatible_url builds, unless
+  the experimental handler is on, on the text route too, since text_completion calls completion; hosted_vllm (_complete_hosted_vllm L2546-L2589), lemonade (L4822-L4861) and
+  oobabooga (L3301-L3334) call nothing. Apply it to the member's optional params after its map, so the supported-params
+  filter never drops it, as LiteLLM adds it after get_optional_params. crates/betterlite-openai/src/chat/execution.rs
+  ChatExecutor::body (L195-L239) adds the default to every stream with no stream_options; it serves only
+  Provider::OpenAi, which is the OpenAI handler, so it calls the shared function over deployment.endpoint instead.
+
+
+  The completions route. routes/completions/streaming.rs takes stream_options out of a bridged text body
+  (strip_stream_usage L115-L130, called at L96-L103 unless SelfHostedRuntime's always_include_stream_usage is true).
+  It existed to undo the copies above. After them, the only include_usage a bridged text body can carry unasked is the
+  transport rule's on an OpenAI-backed base, and LiteLLM sends that too: text_completion calls completion for a chat
+  model (main.py L7653-L7672) and the OpenAI handler adds it. Delete strip_stream_usage and its call with keeps_usage.
+  Keep the TEXT_COMPLETION_ROUTE insertion at L83-L87: native Lemonade's text_completion flag
+  (self_hosted_dispatch/gateway/chat.rs L107-L110) still reads it. Under always_include_stream_usage true the text
+  route's include_usage comes from B8803's pre-call data, which B10557 carries into the bridged chat request.
+
+
+  Tests. vertex_dispatch tests: a_vertex_stream_asks_the_provider_for_usage becomes
+  a_vertex_stream_sends_only_the_callers_stream_options (a stream with no stream_options gets none, an explicit
+  {"include_usage": false} stays false, a buffered call gets none). compatible_providers_m_z tests:
+  a_stream_asks_for_usage_only_where_stream_options_is_listed becomes an rstest
+  a_stream_gets_the_sdk_usage_default_only_on_an_openai_base (maritalk on https://mock.test/v1 none, morph on a custom
+  base none, morph on https://api.openai.com/v1 {"include_usage": true}, morph with a caller {"include_usage": false}
+  kept, morph on https://api.openai.com/v1 under the experimental handler none). regional_calls:
+  a_streaming_minimax_call_adds_usage_to_its_stream_options becomes
+  a_streaming_minimax_call_sends_only_the_callers_stream_options. self_hosted_dispatch/gateway/tests/stream_usage.rs
+  keeps its module name and drops the proxy-rule tests; its new tests: lm_studio_stream_on_its_own_base_gets_none,
+  lm_studio_stream_on_an_openai_base_gets_include_usage, hosted_vllm_stream_on_an_openai_base_gets_none and
+  member_streams_send_the_callers_options_as_given. gateway/tests.rs chat_requests stops expecting include_usage on
+  hosted_vllm_stream. chat/execution/tests.rs stream_options_preserve_caller gains a case custom_base (an openai/up
+  deployment on http://127.0.0.1:9/v1 with no stream_options gets none); its default case keeps true, since no
+  api_base resolves to https://api.openai.com/v1. routes/completions tests that pin the strip or the runtime's
+  always_include read change to the pre-call's data; routes::completions::tests::self_hosted keeps its always_include
+  cases through the booted route.
+
+
+  HTTP oracle cases in tools/oracle/cases/chat/stream-usage-default/, beside B10557's, each with general_settings
+  always_include_stream_usage: false so the proxy adds nothing, a streamed POST /v1/chat/completions with no
+  stream_options and the full upstream body compared; LiteLLM's body has no stream_options in each, where main's
+  betterlite sends include_usage: vertex-partner-always-include-off.yaml (the deployment and events of
+  chat/vertex-partner/llama-stream.yaml), moonshot-always-include-off.yaml (moonshot on api_base {{upstream}}/v1,
+  config from providers/compatible-m-z/moonshot-tool-choice-and-reasoning.yaml) and minimax-always-include-off.yaml
+  (minimax/MiniMax-M2 as providers/regional-route/minimax-config-key.yaml). Add minimax-default-usage.yaml, the same
+  MiniMax stream with no always_include setting, where both sides send include_usage upstream through the proxy's
+  default branch, so MiniMax keeps its usage through the pre-call alone. Add
+  tools/oracle/cases/completions/minimax-bridged-stream.yaml: a streamed POST /v1/completions to that MiniMax
+  deployment with no stream_options and no always_include setting, whose upstream body has no stream_options on either
+  side, so the strip's removal shows no transport default behind it.
+scope:
+  paths:
+    - crates/betterlite-provider/src/vertex_dispatch/convert.rs
+    - crates/betterlite-provider/src/vertex_dispatch/tests.rs
+    - crates/betterlite-provider/src/compatible_providers_m_z/chat.rs
+    - crates/betterlite-provider/src/compatible_providers_m_z/tests.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/prepare.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/gateway/tests/regional_calls.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/runtime.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/chat.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/params.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/params/stream_usage.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/tests/stream_usage.rs
+    - crates/betterlite-openai/src/chat/execution.rs
+    - crates/betterlite-openai/src/chat/execution/tests.rs
+    - crates/betterlite-provider/src/api/chat_params/**
+    - crates/betterlite-server/src/routes/completions/streaming.rs
+    - crates/betterlite-server/src/routes/completions/streaming/tests.rs
+    - crates/betterlite-server/src/routes/completions/tests/**
+    - tools/oracle/cases/chat/stream-usage-default/vertex-partner-always-include-off.yaml
+    - tools/oracle/cases/chat/stream-usage-default/moonshot-always-include-off.yaml
+    - tools/oracle/cases/chat/stream-usage-default/minimax-always-include-off.yaml
+    - tools/oracle/cases/chat/stream-usage-default/minimax-default-usage.yaml
+    - tools/oracle/cases/completions/minimax-bridged-stream.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L503-L530
+    why: The proxy's stream usage rule, which B8803's pre-call runs and the deleted copies imitated.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L1189-L1197
+    why: get_stream_options, the transport rule the OpenAI-handler members call through B10557's function.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2590-L2700
+    why: _complete_custom_openai sends to openai_chat_completions unless EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER is on.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5930-L5956
+    why: The dispatch branch that sends openai_compatible_providers to _complete_custom_openai.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L972-L1045
+    why: openai_compatible_providers, which holds the M to Z members, LM Studio, Xinference, Llamafile and Docker Model Runner.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1069-L1080
+    why: _resolve_openai_api_base, the base get_stream_options tests on the OpenAI handler.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3751-L3935
+    why: _complete_vertex_ai hands the caller's optional params to its handlers with no stream_options of its own.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/vertex_gemma_models/transformation.py#L120-L130
+    why: Vertex Gemma pops stream_options from the body.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2500-L2543
+    why: _complete_minimax posts through base_llm_http_handler.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/minimax/chat/transformation.py#L13-L98
+    why: MinimaxChatConfig lists stream_options as supported and adds no default.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L3112-L3144
+    why: _complete_maritalk uses the openai_like handler, which adds no stream_options.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2546-L2589
+    why: _complete_hosted_vllm posts through base_llm_http_handler; lemonade (L4822-L4861), nadir (L3521-L3547) and ovhcloud (L4862-L4908) do the same.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7653-L7672
+    why: text_completion calls completion for a chat model, so a bridged text stream gets the transport rule too.
+dod:
+  - text: >-
+      Vertex, the M to Z native hosts, MiniMax, hosted_vllm, lemonade and oobabooga send a stream's stream_options
+      only as the caller gave them, and the proxy-rule copies in convert.rs, compatible_providers_m_z/chat.rs,
+      prepare.rs and self_hosted_dispatch params are gone with the self-hosted runtime's always_include field.
+    proof: [copies-gone, provider-tests, new-cases, oracle]
+  - text: >-
+      The M to Z members LiteLLM sends through the OpenAI handler, LM Studio, Xinference, Llamafile, Docker Model
+      Runner and ChatExecutor call B10557's stream_options function, so only an OpenAI-backed base without the
+      experimental handler gets {"include_usage": true}.
+    proof: [provider-tests, executor-tests]
+  - text: >-
+      The completions route no longer strips stream_options from a bridged text body, and the completions and chat
+      route tests still pass.
+    proof: [copies-gone, server-tests, new-cases, oracle]
+checks:
+  optional: []
+  commands:
+    - id: copies-gone
+      why: a transport still keeps its own copy of the stream usage rule, or the completions route still strips it
+      run: >-
+        test ! -e crates/betterlite-provider/src/self_hosted_dispatch/gateway/params/stream_usage.rs
+        && test -z "$(grep -n 'fn ask_for_usage' crates/betterlite-provider/src/vertex_dispatch/convert.rs crates/betterlite-provider/src/compatible_providers_m_z/chat.rs)"
+        && test -z "$(grep -n 'include_usage' crates/betterlite-provider/src/regional_host_dispatch/gateway/prepare.rs crates/betterlite-openai/src/chat/execution.rs)"
+        && test -z "$(grep -n 'always_include_stream_usage' crates/betterlite-provider/src/self_hosted_dispatch/runtime.rs crates/betterlite-server/src/routes/completions/streaming.rs)"
+        && test -z "$(grep -n 'fn strip_stream_usage' crates/betterlite-server/src/routes/completions/streaming.rs)"
+    - id: provider-tests
+      why: a transport's stream options test is missing or fails, or a provider test still pins a deleted copy
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^vertex_dispatch::tests::a_vertex_stream_sends_only_the_callers_stream_options$/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^compatible_providers_m_z::tests::a_stream_gets_the_sdk_usage_default_only_on_an_openai_base/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^regional_host_dispatch::gateway::tests::regional_calls::a_streaming_minimax_call_sends_only_the_callers_stream_options$/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^self_hosted_dispatch::gateway::tests::stream_usage::lm_studio_stream_on_an_openai_base_gets_include_usage$/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^vertex_dispatch::/) | test(/^compatible_providers_m_z::/) | test(/^regional_host_dispatch::/) | test(/^self_hosted_dispatch::/)'
+    - id: executor-tests
+      why: ChatExecutor still adds the default on a custom base, or a chat executor test broke
+      run: >-
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::execution::tests::stream_options_preserve_caller::case_[0-9]+_custom_base$/)'
+        && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::execution::/)'
+    - id: server-tests
+      why: a completions or chat route test still expects the strip or the self-hosted runtime's always_include read
+      run: >-
+        test -z "$(grep -n 'strip_stream_usage' crates/betterlite-server/src/routes/completions/streaming.rs)"
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::/) | test(/^routes::chat::/)'
+    - id: new-cases
+      why: a transport stream usage case is missing
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/chat/stream-usage-default/vertex-partner-always-include-off.yaml tools/oracle/cases/chat/stream-usage-default/moonshot-always-include-off.yaml tools/oracle/cases/chat/stream-usage-default/minimax-always-include-off.yaml tools/oracle/cases/chat/stream-usage-default/minimax-default-usage.yaml tools/oracle/cases/completions/minimax-bridged-stream.yaml)"
+        && test -f tools/oracle/cases/chat/stream-usage-default/vertex-partner-always-include-off.yaml
+        && test -f tools/oracle/cases/chat/stream-usage-default/moonshot-always-include-off.yaml
+        && test -f tools/oracle/cases/chat/stream-usage-default/minimax-always-include-off.yaml
+        && test -f tools/oracle/cases/chat/stream-usage-default/minimax-default-usage.yaml
+        && test -f tools/oracle/cases/completions/minimax-bridged-stream.yaml
+oracle_cases:
+  - tools/oracle/cases/chat/stream-usage-default/vertex-partner-always-include-off.yaml
+  - tools/oracle/cases/chat/stream-usage-default/moonshot-always-include-off.yaml
+  - tools/oracle/cases/chat/stream-usage-default/minimax-always-include-off.yaml
+  - tools/oracle/cases/chat/stream-usage-default/minimax-default-usage.yaml
+  - tools/oracle/cases/completions/minimax-bridged-stream.yaml
+  - tools/oracle/cases/chat/stream-usage-default/openai-always-include-off.yaml
+  - tools/oracle/cases/completions/stream-always-include-usage.yaml
+  - tools/oracle/cases/chat/pre-call/always-include-stream-usage.yaml
+  - tools/oracle/cases/chat/vertex-partner/llama-stream.yaml
+  - tools/oracle/cases/chat/vertex-gemini/stream-tools-usage.yaml
+  - tools/oracle/cases/providers/compatible-m-z/ovhcloud-chat-and-stream.yaml
+  - tools/oracle/cases/providers/self-hosted-route/hosted-vllm-stream.yaml
+  - tools/oracle/cases/completions/chat-deployment-stream.yaml
+  - tools/oracle/cases/sdk-http/chat-response-stream/text-stream-order.yaml
+  - tools/oracle/cases/sdk-http/chat-response-stream/transport-failure-and-split.yaml
+  - tools/oracle/cases/sdk-http/messages-chat-stream/async-terminal-usage.yaml
+deviations: []
+out_of_scope:
+  - "The shared stream_options function and its OpenAI, litellm_proxy, aiohttp_openai and subscription callers: B10557."
+  - "The proxy's stream usage rule and its strip marker on the routes: B8800 wrote it, B8803 runs it, B8802 builds its StreamOptionsCheck and B10542 points that check at ChatParams."
+  - "The Accept header on these transports' streams: B10587."
+  - "Providers whose LiteLLM transform asks for usage itself (edenai_chat.rs, the fireworks config): they follow their own transform, not either rule here."
+pitfalls:
+  - "Each deleted copy stood in for B8803's pre-call, so llama-stream.yaml, ovhcloud-chat-and-stream.yaml and hosted-vllm-stream.yaml keep include_usage only when the pre-call's StreamOptionsCheck answers true for vertex_ai/meta/..., ovhcloud/... and hosted_vllm/...; B10542 points that check at ChatParams, and B10542, B10550 and B10551 fill Vertex, the self-hosted and regional families and the JSON-registry hosts. A lost include_usage there is a missing stream_options in that ChatParams list, to fix in its family file, never a reason to keep a provider copy."
+  - "compatible_providers_m_z/identity.rs clears an api_base that resolves to nothing, where _resolve_openai_api_base falls back to https://api.openai.com/v1, so test the URL the body goes to (is_openai_backed_api_base reads only its host), not deployment.api_base."
+  - "The old Vertex and M to Z copies overwrite a caller's include_usage false; after this task a false goes out unchanged on every transport here, and only the proxy's default branch may still overwrite it."
+  - "TEXT_COMPLETION_ROUTE still marks the native Lemonade text call; remove only the usage read, never the marker or its shift_remove."
+  - "B10326 (todo) adds a Deployment field and edits vertex_dispatch/tests.rs, compatible_providers_m_z/tests.rs, self_hosted_dispatch/gateway/tests.rs and the completions route tests; keep this change to the stream options lines."
+  - "B10587 changes the Accept lines in self_hosted_dispatch/gateway/chat.rs, gateway/tests.rs, compatible_providers_m_z/chat.rs headers and ChatExecutor's outbound; keep those lines as they are here."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

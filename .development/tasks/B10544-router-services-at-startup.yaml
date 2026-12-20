@@ -70,6 +70,7 @@ dod:
   proof: [one-facts, regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^routes::anthropic_messages::/) | test(/^routing::router_core::/) | test(/^routing::prompt_affinity::/)'
   commands:
   - id: startup-tests
     why: a configured check is missing, an unconfigured one is built, or the scheduler is a second queue

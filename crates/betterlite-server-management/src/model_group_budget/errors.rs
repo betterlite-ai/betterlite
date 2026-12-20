@@ -1,6 +1,7 @@
 use axum::http::StatusCode;
 use betterlite_core::duration::error::DurationError;
 use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 use crate::model_group_data::errors::{GroupDataError, HttpFailure};
@@ -16,19 +17,9 @@ pub struct ValidationIssue {
     pub msg: &'static str,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ValidationBody {
-    pub detail: Vec<ValidationIssue>,
-}
-
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct DetailError {
     pub error: String,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct DetailBody {
-    pub detail: DetailError,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -46,8 +37,8 @@ pub struct InternalBody {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum BudgetFailureBody {
-    Validation(ValidationBody),
-    Detail(DetailBody),
+    Validation(DetailBody<Vec<ValidationIssue>>),
+    Detail(DetailBody<DetailError>),
     Internal(InternalBody),
 }
 
@@ -55,7 +46,7 @@ pub enum BudgetFailureBody {
 #[derive(Debug, thiserror::Error)]
 pub enum BudgetRouteError {
     #[error("the request body is not valid")]
-    Validation(ValidationBody),
+    Validation(DetailBody<Vec<ValidationIssue>>),
     #[error(transparent)]
     Http(#[from] HttpFailure),
     #[error(transparent)]

@@ -125,6 +125,7 @@ dod:
     proof: [deviation-rows]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^routes::key_update::/) | test(/^routes::key_management::/) | test(/^routes::user_management::/) | test(/^routes::key_delete::/) | test(/^routes::key_regenerate::/) | test(/^routes::key_bulk_update::/) | test(/^sections::key_policy_fields::/)'
   commands:
     - id: section-tests
       why: custom_key_generate is not loaded, or loads wrong

@@ -14,6 +14,7 @@ pub mod member_budget_patch;
 pub mod model_metrics_routes;
 pub mod prometheus_budget_refresh;
 pub mod prometheus_remaining_budget;
+pub mod responses_session_store;
 pub mod roi_estimator;
 pub mod roi_evidence;
 pub mod roi_github;

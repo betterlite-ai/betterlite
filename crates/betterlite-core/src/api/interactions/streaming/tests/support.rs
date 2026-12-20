@@ -1,54 +1,13 @@
 #[derive(Debug, Error)]
 enum FixtureConfigError {
-    #[error("the fixture does not answer this call")]
-    Unsupported,
-    #[error("the fixture chunk does not decode")]
-    Decode(#[source] serde_json::Error),
-    #[error("the fixture chunk does not encode")]
-    Encode(#[source] serde_json::Error),
-    #[error(transparent)]
-    Contract(#[from] InteractionsContractError),
+    #[error("the fixture chunk is not valid JSON")]
+    Json(#[source] serde_json::Error),
 }
 
 struct FixtureConfig;
 
-impl BaseInteractionsAPIConfig for FixtureConfig {
+impl ChunkTransform for FixtureConfig {
     type Error = FixtureConfigError;
-
-    fn custom_llm_provider(&self) -> ProviderId {
-        ProviderId::Gemini
-    }
-
-    fn get_supported_params(&self, _model: &str) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn validate_environment(
-        &self,
-        request: &EnvironmentRequest<'_>,
-    ) -> Result<RequestHeaders, Self::Error> {
-        Ok(request.headers.clone())
-    }
-
-    fn get_complete_url(&self, _request: &CompleteUrlRequest<'_>) -> Result<String, Self::Error> {
-        Ok(String::new())
-    }
-
-    fn transform_request(
-        &self,
-        _request: &CreateInteractionRequest<'_>,
-    ) -> Result<Params, Self::Error> {
-        Ok(Params::new())
-    }
-
-    fn transform_response(
-        &self,
-        _model: Option<&str>,
-        _raw_response: &InteractionsUpstream,
-        _logging: &mut InteractionsLogging,
-    ) -> Result<InteractionsApiResponse, Self::Error> {
-        Err(FixtureConfigError::Unsupported)
-    }
 
     fn transform_streaming_response(
         &self,
@@ -56,55 +15,9 @@ impl BaseInteractionsAPIConfig for FixtureConfig {
         parsed_chunk: &JsonValue,
         _logging: &mut InteractionsLogging,
     ) -> Result<InteractionsStreamChunk, Self::Error> {
-        let encoded = serde_json::to_string(parsed_chunk).map_err(FixtureConfigError::Encode)?;
-        let chunk = serde_json::from_str(&encoded).map_err(FixtureConfigError::Decode)?;
+        let encoded = serde_json::to_string(parsed_chunk).map_err(FixtureConfigError::Json)?;
+        let chunk = serde_json::from_str(&encoded).map_err(FixtureConfigError::Json)?;
         Ok(chunk)
-    }
-
-    fn transform_get_request(
-        &self,
-        _request: &InteractionIdRequest<'_>,
-    ) -> Result<PreparedRequest, Self::Error> {
-        Err(FixtureConfigError::Unsupported)
-    }
-
-    fn transform_get_response(
-        &self,
-        _raw_response: &InteractionsUpstream,
-        _logging: &mut InteractionsLogging,
-    ) -> Result<InteractionsApiResponse, Self::Error> {
-        Err(FixtureConfigError::Unsupported)
-    }
-
-    fn transform_delete_request(
-        &self,
-        _request: &InteractionIdRequest<'_>,
-    ) -> Result<PreparedRequest, Self::Error> {
-        Err(FixtureConfigError::Unsupported)
-    }
-
-    fn transform_delete_response(
-        &self,
-        _raw_response: &InteractionsUpstream,
-        _logging: &mut InteractionsLogging,
-        _interaction_id: &str,
-    ) -> Result<DeleteInteractionResult, Self::Error> {
-        Err(FixtureConfigError::Unsupported)
-    }
-
-    fn transform_cancel_request(
-        &self,
-        _request: &InteractionIdRequest<'_>,
-    ) -> Result<PreparedRequest, Self::Error> {
-        Err(FixtureConfigError::Unsupported)
-    }
-
-    fn transform_cancel_response(
-        &self,
-        _raw_response: &InteractionsUpstream,
-        _logging: &mut InteractionsLogging,
-    ) -> Result<CancelInteractionResult, Self::Error> {
-        Err(FixtureConfigError::Unsupported)
     }
 }
 
@@ -373,16 +286,16 @@ fn metadata(model_id: &str) -> Params {
     Params::from([(String::from("model_info"), JsonValue::Object(info))])
 }
 
-type TestAsyncIterator<'base> =
-    InteractionsStreamIterator<'base, FakeAsyncResponse, FixtureConfig, RecordingLogging>;
-type TestSyncIterator<'base> =
-    SyncInteractionsStreamIterator<'base, FakeSyncResponse, FixtureConfig, RecordingLogging>;
+type TestAsyncIterator =
+    InteractionsStreamIterator<FakeAsyncResponse, FixtureConfig, RecordingLogging>;
+type TestSyncIterator =
+    SyncInteractionsStreamIterator<FakeSyncResponse, FixtureConfig, RecordingLogging>;
 
-fn setup<'base>(
-    logging: &'base mut RecordingLogging,
-    config: &'base FixtureConfig,
-    api_base: &'base dyn InteractionsApiBase,
-) -> InteractionsStreamSetup<'base, FixtureConfig, RecordingLogging> {
+fn setup(
+    logging: RecordingLogging,
+    config: Arc<FixtureConfig>,
+    api_base: &dyn InteractionsApiBase,
+) -> InteractionsStreamSetup<'_, FixtureConfig, RecordingLogging> {
     InteractionsStreamSetup {
         model: Some("gemini-2.5-flash"),
         config,
@@ -393,7 +306,7 @@ fn setup<'base>(
     }
 }
 
-async fn drain_async(iterator: &mut TestAsyncIterator<'_>) -> Vec<InteractionsStreamChunk> {
+async fn drain_async(iterator: &mut TestAsyncIterator) -> Vec<InteractionsStreamChunk> {
     let mut events = Vec::new();
     while let Some(item) = iterator.next_chunk().await {
         events.push(item.expect("the fixture stream yields a chunk"));
@@ -401,7 +314,7 @@ async fn drain_async(iterator: &mut TestAsyncIterator<'_>) -> Vec<InteractionsSt
     events
 }
 
-fn drain_sync(iterator: &mut TestSyncIterator<'_>) -> Vec<InteractionsStreamChunk> {
+fn drain_sync(iterator: &mut TestSyncIterator) -> Vec<InteractionsStreamChunk> {
     let mut events = Vec::new();
     while let Some(item) = iterator.next_chunk() {
         events.push(item.expect("the fixture stream yields a chunk"));
