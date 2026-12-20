@@ -21,7 +21,6 @@ use betterlite_server_management::key_management::error::{CaughtFailure, DetailV
 use betterlite_server_management::key_management::flow::{
     KeyManagementSettings, RouteCall, generate_key, generate_service_account_key,
 };
-use betterlite_server_management::python_hooks::slots::LoadedHook;
 use serde::Deserialize;
 use tokio_util::task::TaskTracker;
 
@@ -77,7 +76,12 @@ pub(super) async fn generate(
         Ok(hooks) => hooks,
         Err(response) => return *response,
     };
-    let settings = route_settings(&state, hooks.hooks.generate.as_ref());
+    let sections = &state.server.config.sections;
+    let settings = KeyManagementSettings {
+        org_admin: sections.org_admin_keys.clone(),
+        key_generation: sections.key_access.key_generation.clone(),
+        hook: hooks.hooks.generate.as_ref(),
+    };
     let call = Call {
         state: &state,
         auth: &auth,
@@ -192,18 +196,6 @@ async fn run_flow(
         .project()
         .map(|projection| JsonData::Object(projection.resolved))
         .map_err(|error| Box::new(failure(call, service, error.to_string())))
-}
-
-fn route_settings<'hook>(
-    state: &KeyManagementState,
-    hook: Option<&'hook LoadedHook>,
-) -> KeyManagementSettings<'hook> {
-    let sections = &state.server.config.sections;
-    KeyManagementSettings {
-        org_admin: sections.org_admin_keys.clone(),
-        key_generation: sections.key_access.key_generation.clone(),
-        hook,
-    }
 }
 
 fn team_directory(state: &KeyManagementState) -> Option<TeamRepository<'_>> {
