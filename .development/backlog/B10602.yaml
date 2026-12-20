@@ -1,0 +1,13 @@
+id: B10602
+milestone: M8 platform
+title: The proxy's router answers adecisions and asystemone, and the server has one SDK decisions client
+status: todo
+depends_on: [B8631, B3515, B6021, B10154]
+file: tasks/B10602-router-decisions-executors.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

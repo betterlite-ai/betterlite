@@ -1,0 +1,13 @@
+id: B10601
+milestone: M8 platform
+title: The decision model guardrail runs as a held guardrail and asks a decisions slot on every call
+status: todo
+depends_on: [B10300, B8210, B8666, B10304]
+file: tasks/B10601-decision-model-kind.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -1,0 +1,163 @@
+id: B10609
+title: Every model cost lookup resolves providers over LiteLLM's JSON provider registry, and the router's lookup reads the proxy environment
+description: >-
+  LiteLLM loads its JSON provider registry when it imports, and get_llm_provider reads it on every call: a model whose
+  prefix the registry knows resolves through _get_openai_compatible_provider_info (get_llm_provider_logic.py
+  L223-L232, L597-L606), and an unprefixed model whose api_base matches a registered openai-compatible endpoint takes
+  the provider whose base_url equals it (L261-L262, L401-L403; the endpoint list is constants.py L916). Provider
+  defaults read the process environment through get_secret, for example hosted_vllm's HOSTED_VLLM_API_BASE and
+  HOSTED_VLLM_API_KEY (hosted_vllm/chat/transformation.py L108-L113). betterlite's resolver has the same branches
+  (betterlite-models resolution.rs, resolution/endpoint.rs, resolution/defaults.rs), but every LookupSettings in the
+  workspace passes `registry: JSONProviderRegistry::default()`, an empty registry, and the router's lookup
+  (crates/betterlite-router-ports/src/proxy_router/build.rs L118-L136) also passes an empty environment.
+
+
+  What a caller sees. The registry decides only the endpoint branch: an unprefixed model with an api_base equal to one
+  of nine JSON-provider base URLs the endpoint table lists (https://api.publicai.co/v1, https://api.cortecs.ai/v1,
+  https://ai-gateway.helicone.ai/, https://api.cognition.ai/v1, https://api.libertai.io/v1,
+  https://api.prisminference.com/v1, https://api.sailresearch.com/v1, https://api.scx.ai/v1,
+  https://serverless.tensormesh.ai/v1) fails with EndpointWithoutProvider, so admit_provider
+  (betterlite-router catalog_updates/admission.rs L14-L47) rejects the deployment and the router drops it, as
+  unknown-provider-skipped shows for a provider nothing resolves; LiteLLM admits it. The same failure reaches the
+  CostService lookup (crates/betterlite-server/src/state/cost_service.rs L81-L89) and the two betterlite-python
+  lookups. The environment decides the api_base and api_key the router's model info discovery uses
+  (betterlite-router deployment_model_info/refresh.rs L60-L88, LiteLLM's _arefresh_deployment_model_info, router.py
+  L10364-L10406): a hosted_vllm deployment that takes its base from HOSTED_VLLM_API_BASE is never discovered, and one
+  with its own base sends no HOSTED_VLLM_API_KEY. GlobalCredentials stays default: none of the four discovery
+  providers (hosted_vllm, openai, text-completion-openai, openai_like) reads a litellm_settings key in get_llm_provider.
+
+
+  The registry. LookupSettings (betterlite-core cost/completion/lookup.rs L59-L67) loses its registry field, and
+  CatalogLookup::new keeps `JSONProviderRegistry::load()` beside the settings, which resolution() hands out. No caller
+  can build a lookup without the registry then. Every LookupSettings literal drops the field: proxy_router/build.rs,
+  state/cost_service.rs, cost_estimate_route/testing.rs, cost_service/tests.rs, betterlite-server-passthrough
+  media_relay_logging/tests/listen_services.rs, betterlite-python cost/settings.rs and container_calls/stack.rs,
+  core's cost/completion/tests/lookup.rs, and the oracle helpers tools/oracle/src/helpers/core_ops/b3647.rs and
+  b9966.rs. betterlite-core api/passthrough_call/aws.rs builds a ResolutionContext of its own over an empty registry and
+  resolves the call's api_base, so it passes JSONProviderRegistry::load() too.
+
+
+  The router's environment. RouterParts (proxy_router/parts.rs) gains `environment: BTreeMap<String, String>`, the
+  map its builder already reads for RouterConstruction (B10366): lifespan/router_boot.rs and
+  deployment_sync/router_port/build.rs pass the startup environment they hold, and RouterParts::from_config passes the
+  deployment_construction section's flag_environment. model_cost_lookup puts it into LookupSettings.environment, so
+  admission, deployment_sync's live upserts and the model info refresh all resolve over it. Every RouterParts literal
+  in the tests gains the field.
+
+
+  Tests. betterlite-core cost::completion tests, names starting `json_registry_`: for every descriptor in
+  JSONProviderRegistry::load(), resolving an unprefixed model with its base_url as api_base over a CatalogLookup's
+  resolution never answers EndpointWithoutProvider, and https://api.cortecs.ai/v1 answers the cortecs provider.
+  betterlite-router-ports proxy_router tests, names containing `json_endpoint_` and `router_environment_`: a
+  deployment of some-model with api_base https://api.cortecs.ai/v1 stays in the built router's catalog; with
+  HOSTED_VLLM_API_BASE and HOSTED_VLLM_API_KEY in the parts' environment, resolving hosted_vllm/qwen over
+  router.lookup.resolution() answers that base and key. betterlite-server cost_service tests, names starting
+  `json_endpoint_`: build_cost_service's lookup resolves the cortecs endpoint.
+
+
+  HTTP case tools/oracle/cases/management/model-management/json-endpoint-deprecation.yaml: general_settings master_key
+  sk-test; deployments cortecs-legacy (litellm_params model babbage-002, api_base https://api.cortecs.ai/v1, api_key
+  sk-cortecs, model_info id id-cortecs) and chat-alias (openai/gpt-3.5-turbo, api_key sk-openai, model_info id
+  id-chat). Step GET /model/deprecations with Bearer sk-test, ignoring /checked_at as deprecation-aliases-and-window
+  does. Both dates come from the bundled cost map (babbage-002 carries 2026-09-28), since the config copy this route
+  reads until B10607 keeps no model_info override. LiteLLM lists both deployments; before this task betterlite drops
+  cortecs-legacy at construction and lists chat-alias only. No request leaves either gateway.
+  Roughly 200 changed lines.
+scope:
+  paths:
+  - crates/betterlite-core/src/cost/completion/lookup.rs
+  - crates/betterlite-core/src/cost/completion/tests/lookup.rs
+  - crates/betterlite-core/src/api/passthrough_call/aws.rs
+  - crates/betterlite-router-ports/src/proxy_router/build.rs
+  - crates/betterlite-router-ports/src/proxy_router/parts.rs
+  - crates/betterlite-router-ports/src/proxy_router/tests.rs
+  - crates/betterlite-router-ports/src/proxy_router/tests/**
+  - crates/betterlite-router-ports/src/router_source/tests.rs
+  - crates/betterlite/src/lifespan/router_boot.rs
+  - crates/betterlite/src/deployment_sync/router_port/build.rs
+  - crates/betterlite-server/src/proxy_router/handle.rs
+  - crates/betterlite-server/src/state/cost_service.rs
+  - crates/betterlite-server/src/cost_service/tests.rs
+  - crates/betterlite-server/src/cost_estimate_route/testing.rs
+  - crates/betterlite-server/src/shared_ports/tests/support.rs
+  - crates/betterlite-server-passthrough/src/media_relay_logging/tests/listen_services.rs
+  - crates/betterlite-python/src/cost/settings.rs
+  - crates/betterlite-python/src/container_calls/stack.rs
+  - tools/oracle/src/helpers/core_ops/b3647.rs
+  - tools/oracle/src/helpers/core_ops/b9966.rs
+  - tools/oracle/cases/management/model-management/json-endpoint-deprecation.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L223-L262
+  why: JSON-configured prefixes resolve first, then the openai-compatible endpoint loop starts.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L401-L403
+  why: An endpoint no explicit branch names takes the JSON provider whose base_url equals it.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L916-L969
+  why: The openai-compatible endpoints, JSON provider bases included.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/hosted_vllm/chat/transformation.py#L108-L113
+  why: hosted_vllm's base and key come from the environment.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10364-L10406
+  why: The model info refresh resolves each deployment with get_llm_provider and uses its base and key.
+dod:
+- text: >-
+    Every model cost lookup resolves over the loaded JSON provider registry, so a deployment on a JSON provider's
+    endpoint is admitted and resolved as LiteLLM resolves it.
+  proof: [registry-tests, no-empty-registry, oracle]
+- text: >-
+    The router's lookup resolves over the environment its builder reads, so model info discovery gets the base and key
+    LiteLLM's get_secret gives it.
+  proof: [router-tests]
+- text: The cost, router, cost service, passthrough, python and oracle helper code that builds a lookup keeps passing.
+  proof: [regressions, oracle]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^cost::/) | test(/^api::passthrough_call::/) | test(/^proxy_router::/) | test(/^router_source::/) | test(/^cost_service::/) | test(/^cost_estimate_route::/) | test(/^state::/) | test(/^shared_ports::/) | test(/^media_relay_logging::/) | test(/^container_calls::/) | test(/^lifespan::router_boot::/) | test(/^deployment_sync::/)'
+  commands:
+  - id: registry-tests
+    why: a lookup still resolves over an empty registry
+    run: >-
+      cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^cost::completion::tests::.*json_registry_/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^cost_service::tests::json_endpoint_/)'
+  - id: router-tests
+    why: the router drops a JSON-endpoint deployment or resolves without the environment
+    run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::.*json_endpoint_/) | test(/^proxy_router::tests::.*router_environment_/)'
+  - id: no-empty-registry
+    why: a lookup can still be built with its own registry
+    run: >-
+      test -z "$(git grep -n 'registry: JSONProviderRegistry::default()' -- crates/betterlite-router-ports/src/proxy_router/build.rs crates/betterlite-server/src/state/cost_service.rs crates/betterlite-python/src/cost/settings.rs crates/betterlite-python/src/container_calls/stack.rs crates/betterlite-core/src/api/passthrough_call/aws.rs)"
+  - id: regressions
+    why: the settings change broke a lookup, router, cost service or python test
+    run: >-
+      grep -q 'JSONProviderRegistry::load()' crates/betterlite-core/src/cost/completion/lookup.rs
+      && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^cost::/) | test(/^api::passthrough_call::/)'
+      && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::/) | test(/^router_source::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^cost_service::/) | test(/^cost_estimate_route::/) | test(/^state::/) | test(/^shared_ports::/) | test(/^proxy_router::/)'
+      && cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^media_relay_logging::/)'
+      && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^cost::/) | test(/^container_calls::/)'
+      && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::router_boot::/) | test(/^deployment_sync::/)'
+oracle_cases:
+- tools/oracle/cases/management/model-management/json-endpoint-deprecation.yaml
+- tools/oracle/cases/management/model-management/deprecation-aliases-and-window.yaml
+- tools/oracle/cases/management/model-info-v1/unknown-provider-skipped.yaml
+- tools/oracle/cases/providers/self-hosted-route/hosted-vllm-env-chain.yaml
+- tools/oracle/cases/providers/self-hosted-route/hosted-vllm-placeholder-key.yaml
+- tools/oracle/cases/relay/assemblyai/pricing-with-exact-model.yaml
+- tools/oracle/cases/relay/assemblyai/missing-audio-duration.yaml
+- tools/oracle/cases/helpers/huggingface-config-metadata/mapped-model-never-fetches.yaml
+- tools/oracle/cases/helpers/huggingface-config-metadata/config-supplies-max-tokens.yaml
+deviations: []
+out_of_scope:
+- "The supported parameter list a JSON provider's deployment answers: B10542."
+- "Providers that read litellm_settings keys in get_llm_provider: GlobalCredentials stays default here, since no reader of the router's lookup uses a resolved key outside the four discovery providers."
+- "messages_host_binding.rs passes an empty registry to messages_api_policy only to compare the provider with DeepSeek, which reads no registry entry, so it stays."
+pitfalls:
+- "LiteLLM runs the model info refresh at startup (proxy_server.py L1549-L1560), so a hosted_vllm case with HOSTED_VLLM_API_BASE now sends its discovery request from both gateways; check the hosted-vllm cases still match."
+- "B10366 (running) reshapes RouterParts and the router builders; this task lands after it and adds the environment beside its RouterConstruction."
+- "The router lookup's environment is the map the builder already holds, never std::env: LookupSettings exists so a lookup never reads the process environment."
+- "B10411 rewrites CatalogLookup over the live store; whichever lands second keeps the loaded registry in its constructor."
+- "resolution() clones the registry for each ResolutionContext; keep it one load per lookup, not one per call."
+- "A loaded registry changes answers only for JSON providers; if an existing case moves for another provider, the change is wrong."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

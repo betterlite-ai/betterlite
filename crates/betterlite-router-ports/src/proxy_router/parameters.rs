@@ -33,6 +33,25 @@ pub struct OpenAiParameters<'call, 'resolution> {
     pub cost_map: &'call ModelCostMap,
 }
 
+impl OpenAiParameters<'_, '_> {
+    // get_supported_openai_params once the provider is known: one config answers the model and its base model hint
+    #[must_use]
+    pub fn supported(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+        base_model: Option<&str>,
+    ) -> Option<Vec<String>> {
+        openai_parameters(
+            self.resolution,
+            self.cost_map,
+            model,
+            custom_llm_provider,
+            base_model,
+        )
+    }
+}
+
 impl SupportedParameterSource for OpenAiParameters<'_, '_> {
     type Error = Infallible;
 
@@ -41,31 +60,32 @@ impl SupportedParameterSource for OpenAiParameters<'_, '_> {
         model: &str,
         custom_llm_provider: Option<&str>,
     ) -> Result<Option<Vec<String>>, Infallible> {
-        Ok(openai_parameters(
-            self.resolution,
-            self.cost_map,
-            model,
-            custom_llm_provider,
-        ))
+        Ok(self.supported(model, custom_llm_provider, None))
     }
 }
 
-// an openai model gets its family's list; every other provider's adapter answers Absent
+struct BaseProjection<'model> {
+    model: &'model str,
+    capabilities: BTreeSet<OpenAiCapability>,
+}
+
+// an openai model gets its family's list joined with an optional base model's names; every other provider's adapter answers Absent
 fn openai_parameters(
     resolution: &ResolutionContext<'_>,
     cost_map: &ModelCostMap,
     model: &str,
     provider: Option<&str>,
+    base_model: Option<&str>,
 ) -> Option<Vec<String>> {
     if !is_openai_model(resolution, model, provider) {
         return None;
     }
-    let completion = CompletionCatalog::new(resolution.catalog);
-    let catalog = CatalogCapabilities {
-        chat_models: completion.chat_models,
-        text_models: completion.text_models,
-    };
+    let catalog = openai_catalog(resolution);
     let capabilities = openai_capabilities(resolution, cost_map, model, provider, &catalog);
+    let base = base_model.map(|base_name| BaseProjection {
+        model: base_name,
+        capabilities: openai_capabilities(resolution, cost_map, base_name, provider, &catalog),
+    });
     let query = CapabilityQuery {
         provider: ProviderId::Openai,
         call_type: CallType::ChatCompletion,
@@ -74,9 +94,24 @@ fn openai_parameters(
             model,
             capabilities: &capabilities,
         },
-        base_model: None,
+        base_model: base.as_ref().map(|projected| ModelProjection {
+            model: projected.model,
+            capabilities: &projected.capabilities,
+        }),
     };
-    match supported_parameters(&query) {
+    parameter_list(&query)
+}
+
+fn openai_catalog(resolution: &ResolutionContext<'_>) -> CatalogCapabilities {
+    let completion = CompletionCatalog::new(resolution.catalog);
+    CatalogCapabilities {
+        chat_models: completion.chat_models,
+        text_models: completion.text_models,
+    }
+}
+
+fn parameter_list(query: &CapabilityQuery<'_>) -> Option<Vec<String>> {
+    match supported_parameters(query) {
         ParameterCapabilities::Listed(names) => {
             Some(names.into_iter().map(str::to_owned).collect())
         }
