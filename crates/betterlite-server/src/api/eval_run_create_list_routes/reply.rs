@@ -21,11 +21,12 @@ use crate::api::eval_call_route::EvalRouteError;
 use crate::api::response_tail::{header_cost, header_input, logging_view};
 use crate::api::vector_file_routes::failure::internal_error;
 use crate::api::vector_store_routes::projection::wire_text;
+use crate::auth::auth_headers::lowercased_headers;
 use crate::custom_headers::custom_headers;
 use crate::error_handlers::handlers::proxy_exception_response;
 use crate::error_handlers::request::{ErrorRequest, ProxyFailure};
 use crate::failure_hook::hook::FailureKey;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call_step::PreCallOutput;
@@ -40,6 +41,8 @@ use crate::sse_error_frames::exception_detail_parts;
 pub(super) enum Failure {
     #[error(transparent)]
     Admission(#[from] PreCallFailure),
+    #[error(transparent)]
+    Replacement(HttpException),
     #[error(transparent)]
     Redaction(#[from] RedactionError),
     #[error(transparent)]
@@ -56,42 +59,40 @@ pub(super) enum Failure {
 
 impl Failure {
     fn exception(self, redactor: &Redactor) -> ProxyException {
-        match self {
-            Self::Admission(PreCallFailure::Proxy(exception)) => *exception,
-            Self::Admission(PreCallFailure::Http { status, detail }) => http(status, &detail),
-            Self::Admission(PreCallFailure::RateLimited(error)) => rate_limited_exception(&error),
-            Self::Redaction(_) => http(500, &JsonValue::from("redaction is unavailable")),
+        let invalid = |field: String| {
+            let message = format!("invalid or missing {field}");
+            (400, JsonValue::String(message), Some(field))
+        };
+        let (status, detail, param) = match self {
+            Self::Admission(PreCallFailure::Proxy(exception)) => return *exception,
+            Self::Admission(PreCallFailure::Http { status, detail }) => (status, detail, None),
+            Self::Admission(PreCallFailure::RateLimited(error)) => {
+                return rate_limited_exception(&error);
+            }
+            Self::Replacement(error) => (error.status, JsonValue::String(error.detail), None),
+            Self::Redaction(_) => (500, JsonValue::from("redaction is unavailable"), None),
             Self::Routing(error) => {
                 let detail = error
                     .http_detail()
                     .unwrap_or_else(|| JsonValue::from(error.to_string()));
-                http(error.status(), &detail)
+                (error.status(), detail, None)
             }
             Self::Argument(error) => invalid(error.path().to_string()),
             Self::MissingSource => invalid("data_source".to_owned()),
             Self::Timeout(_) => invalid("timeout".to_owned()),
-            Self::Sdk(failure) => provider_exception(&failure, redactor),
-        }
+            Self::Sdk(failure) => return provider_exception(&failure, redactor),
+        };
+        let (message, fields) = exception_detail_parts(&detail);
+        ProxyException::new(ProxyExceptionInit {
+            message,
+            error_type: openai_error_type_for(status).to_owned(),
+            param,
+            code: ExceptionCode::Status(i64::from(status)),
+            headers: Headers::new(),
+            openai_code: None,
+            provider_specific_fields: fields.unwrap_or_default(),
+        })
     }
-}
-
-fn invalid(field: String) -> ProxyException {
-    let mut exception = http(400, &JsonValue::from(format!("invalid or missing {field}")));
-    exception.param = Some(field);
-    exception
-}
-
-fn http(status: u16, detail: &JsonValue) -> ProxyException {
-    let (message, fields) = exception_detail_parts(detail);
-    ProxyException::new(ProxyExceptionInit {
-        message,
-        error_type: openai_error_type_for(status).to_owned(),
-        param: None,
-        code: ExceptionCode::Status(i64::from(status)),
-        headers: Headers::new(),
-        openai_code: None,
-        provider_specific_fields: fields.unwrap_or_default(),
-    })
 }
 
 fn provider_exception(failure: &EvalRunFailure, redactor: &Redactor) -> ProxyException {
@@ -173,11 +174,7 @@ impl Call<'_> {
         input.version = Some(VERSION.to_owned());
         input.read_timing_from_logging = false;
         let headers = custom_headers(&input, server.config.sections.detailed_timing);
-        exception
-            .headers
-            .extend(headers.iter().filter_map(|(name, value)| {
-                Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
-            }));
+        exception.headers.extend(lowercased_headers(&headers));
         let request_headers = data
             .get("proxy_server_request")
             .and_then(|request| request.get("headers"))
@@ -220,7 +217,9 @@ impl Call<'_> {
             logging: None,
         };
         match post_call_failure_hook(&self.state.server.shared.proxy_logging, call).await {
-            Some(replacement) => http(replacement.status, &JsonValue::String(replacement.detail)),
+            Some(replacement) => {
+                Failure::Replacement(replacement).exception(&self.state.server.executor.redactor)
+            }
             None => exception,
         }
     }
