@@ -580,6 +580,34 @@ fn prefix_limit_counts_mcp_annotations_when_the_tool_has_an_output_text_type() {
 }
 
 #[test]
+fn prefix_tools_limit_counts_mcp_tool_annotation_maps() {
+    let prefix = prefix_with_max_items(1);
+    for at_limit in [
+        r#"[{"type":"mcp","server_label":"srv","annotations":{"A":1}}]"#,
+        r#"[{"type":"mcp","server_label":"srv","annotations":[{"A":1}]}]"#,
+    ] {
+        let tools: Vec<Json> = serde_json::from_str(at_limit).unwrap();
+        assert_eq!(prefix.tools(&tools).unwrap().len(), 1);
+    }
+    for above_limit in [
+        r#"[{"type":"mcp","server_label":"srv","annotations":{"A":1,"B":2}}]"#,
+        r#"[{"type":"mcp","server_label":"srv","annotations":[{"A":1,"B":2}]}]"#,
+        r#"[{"type":"output_text","server_label":"srv","annotations":[{"A":1,"B":2}]}]"#,
+    ] {
+        let tools: Vec<Json> = serde_json::from_str(above_limit).unwrap();
+        let error = prefix.tools(&tools).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Conversion);
+        assert!(matches!(
+            error.source,
+            Some(CompactionSource::Limit(ApiLimitError::TooManyItems {
+                observed: 2,
+                limit: 1,
+            }))
+        ));
+    }
+}
+
+#[test]
 fn prefix_limit_leaves_output_text_annotation_records_unbounded() {
     let prefix = prefix_with_max_items(1);
     let request: Json = serde_json::from_str("{}").unwrap();

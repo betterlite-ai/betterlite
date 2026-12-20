@@ -43,7 +43,8 @@ fn tool_count(tools: &[Json]) -> usize {
     count
 }
 
-const MAP_FIELDS: [&str; 8] = [
+const MAP_FIELDS: [&str; 9] = [
+    "annotations",
     "arguments",
     "attributes",
     "env",
@@ -81,19 +82,21 @@ fn check_nested_limits(value: &Json, limits: ApiLimits, in_map: bool) -> Result<
     }
 }
 
-fn check_mcp_annotations(item: &Json, limits: ApiLimits) -> Result<(), ApiLimitError> {
-    let Json::Object(fields) = item else {
-        return Ok(());
+fn check_content_limits(content: &Json, limits: ApiLimits) -> Result<(), ApiLimitError> {
+    let Json::List(blocks) = content else {
+        return check_nested_limits(content, limits, false);
     };
-    let listing = matches!(fields.get("type"), Some(Json::Text(kind)) if kind == "mcp_list_tools");
-    let Some(Json::List(tools)) = fields.get("tools").filter(|_| listing) else {
-        return Ok(());
-    };
-    for tool in tools {
-        if let Json::Object(tool_fields) = tool
-            && let Some(annotations) = tool_fields.get("annotations")
-        {
-            check_nested_limits(annotations, limits, true)?;
+    limits.check(ApiBoundariesInput::Items(ItemsBoundary {
+        known_count: blocks.len(),
+    }))?;
+    for block in blocks {
+        let Json::Object(fields) = block else {
+            check_nested_limits(block, limits, false)?;
+            continue;
+        };
+        for (name, value) in fields {
+            let mapped = name != "annotations" && MAP_FIELDS.contains(&name.as_str());
+            check_nested_limits(value, limits, mapped)?;
         }
     }
     Ok(())
@@ -104,8 +107,17 @@ fn check_items_limits(items: &[Json], limits: ApiLimits) -> Result<(), ApiLimitE
         known_count: items.len(),
     }))?;
     for item in items {
-        check_nested_limits(item, limits, false)?;
-        check_mcp_annotations(item, limits)?;
+        let Json::Object(fields) = item else {
+            check_nested_limits(item, limits, false)?;
+            continue;
+        };
+        for (name, value) in fields {
+            if name == "content" {
+                check_content_limits(value, limits)?;
+            } else {
+                check_nested_limits(value, limits, MAP_FIELDS.contains(&name.as_str()))?;
+            }
+        }
     }
     Ok(())
 }
