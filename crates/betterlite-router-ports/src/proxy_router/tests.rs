@@ -153,7 +153,7 @@ pub(crate) fn load_config() -> Config {
 }
 
 pub(crate) fn router_from_config(config: &Config, cache_enabled: bool) -> ProxyRouter {
-    let parts = RouterParts::from_config(config, cache_enabled, &SecretLookup::environment_only());
+    let parts = RouterParts::from_config(config, cache_enabled);
     ProxyRouter::build(parts).expect("the fixture router builds")
 }
 
@@ -391,36 +391,64 @@ fn from_config_reads_the_ptu_flag_through_the_lookup() {
     }
     .load(PTU_CONFIG)
     .expect("the PTU config loads");
-    let parts = RouterParts::from_config(&config, false, &lookup_answering_flag("true"));
+    let parts = RouterParts::from_shared(
+        &config,
+        false,
+        &lookup_answering_flag("true"),
+        &BTreeMap::new(),
+    );
     assert!(parts.construction.ptu_cost_attribution);
-    let environment_only =
-        RouterParts::from_config(&config, false, &SecretLookup::environment_only());
+    let environment_only = RouterParts::from_shared(
+        &config,
+        false,
+        &SecretLookup::environment_only(),
+        &BTreeMap::new(),
+    );
     assert!(!environment_only.construction.ptu_cost_attribution);
 }
 
 #[test]
 fn from_config_reads_the_environment_flag_and_prefers_the_manager() {
-    let lookup = BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "true".to_owned())]);
-    let config = ConfigLoader { lookup }
-        .load(PTU_CONFIG)
-        .expect("the PTU config loads");
-    let environment_only =
-        RouterParts::from_config(&config, false, &SecretLookup::environment_only());
+    let environment =
+        BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "true".to_owned())]);
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(PTU_CONFIG)
+    .expect("the PTU config loads");
+    let environment_only = RouterParts::from_shared(
+        &config,
+        false,
+        &SecretLookup::environment_only(),
+        &environment,
+    );
     assert!(environment_only.construction.ptu_cost_attribution);
-    let manager_false = RouterParts::from_config(&config, false, &lookup_answering_flag("false"));
+    let manager_false = RouterParts::from_shared(
+        &config,
+        false,
+        &lookup_answering_flag("false"),
+        &environment,
+    );
     assert!(!manager_false.construction.ptu_cost_attribution);
 }
 
 #[test]
 fn from_config_carries_the_configured_environment() {
-    let lookup = BTreeMap::from([(
+    let environment = BTreeMap::from([(
         LITELLM_ENVIRONMENT_ENV_VAR.to_owned(),
         "production".to_owned(),
     )]);
-    let config = ConfigLoader { lookup }
-        .load("{}")
-        .expect("the config loads");
-    let parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("{}")
+    .expect("the config loads");
+    let parts = RouterParts::from_shared(
+        &config,
+        false,
+        &SecretLookup::environment_only(),
+        &environment,
+    );
     assert_eq!(
         parts.construction.environment.as_deref(),
         Some("production")
@@ -522,7 +550,7 @@ fn build_describes_itself_with_the_settings_only() {
 #[test]
 fn parts_debug_never_prints_an_api_key() {
     let config = load_config();
-    let parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
+    let parts = RouterParts::from_config(&config, false);
     assert_eq!(
         parts.entries[0].litellm_params.get("api_key"),
         Some(&Json::Text("sk-test".to_owned()))
@@ -707,11 +735,7 @@ fn routing_group_refusal(config_text: &str) -> RoutingGroupError {
     }
     .load(config_text)
     .expect("the config loads");
-    match ProxyRouter::build(RouterParts::from_config(
-        &config,
-        false,
-        &SecretLookup::environment_only(),
-    )) {
+    match ProxyRouter::build(RouterParts::from_config(&config, false)) {
         Err(ProxyRouterError::RoutingGroups(error)) => error,
         Err(other) => panic!("the router failed for another reason: {other}"),
         Ok(_) => panic!("the router built despite the invalid routing groups"),
@@ -787,7 +811,7 @@ fn build_refuses_a_priority_group_named_after_a_deployment() {
 #[test]
 fn build_keeps_the_router_settings_and_the_shared_search_tool_list() {
     let config = load_config();
-    let mut parts = RouterParts::from_config(&config, true, &SecretLookup::environment_only());
+    let mut parts = RouterParts::from_config(&config, true);
     assert!(parts.cache_responses);
     assert_eq!(parts.entries.len(), 4);
     assert_eq!(parts.settings.num_retries, Some(2));

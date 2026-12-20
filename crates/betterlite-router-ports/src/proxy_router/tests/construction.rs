@@ -289,7 +289,7 @@ fn from_config_uses_the_host_zone_database() {
     }
     .load("{}")
     .expect("the config loads");
-    let mut parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
+    let mut parts = RouterParts::from_config(&config, false);
     parts.entries = vec![windowed_entry("UTC")];
     let router = ProxyRouter::build(parts).expect("the router builds");
     let snapshot = router.catalog_snapshot();
@@ -436,6 +436,10 @@ fn config_from(source: &str) -> Config {
     .expect("the config loads")
 }
 
+fn environment_flag(value: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), value.to_owned())])
+}
+
 fn recorded_reads(reads: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
     reads.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
@@ -448,7 +452,7 @@ fn from_config_skips_the_ptu_flag_read_without_ptu_deployments() {
         "model_list:\n  - model_name: plain\n    litellm_params:\n      model: openai/gpt-4o\n",
     );
     let (lookup, reads) = counting_lookup("true");
-    let parts = RouterParts::from_config(&config, false, &lookup);
+    let parts = RouterParts::from_shared(&config, false, &lookup, &BTreeMap::new());
     assert!(!parts.construction.ptu_cost_attribution);
     assert!(recorded_reads(&reads).is_empty());
 }
@@ -457,7 +461,7 @@ fn from_config_skips_the_ptu_flag_read_without_ptu_deployments() {
 fn from_config_reads_the_ptu_flag_once_for_a_ptu_deployment() {
     let config = config_from(PTU_DEPLOYMENT);
     let (lookup, reads) = counting_lookup("true");
-    let parts = RouterParts::from_config(&config, false, &lookup);
+    let parts = RouterParts::from_shared(&config, false, &lookup, &BTreeMap::new());
     assert!(parts.construction.ptu_cost_attribution);
     assert_eq!(
         recorded_reads(&reads),
@@ -466,53 +470,44 @@ fn from_config_reads_the_ptu_flag_once_for_a_ptu_deployment() {
 }
 
 #[test]
-fn from_config_applies_environment_variables_to_the_ptu_flag() {
-    let source = format!(
-        "environment_variables:\n  {PTU_COST_ATTRIBUTION_ENV_VAR}: \"true\"\n{PTU_DEPLOYMENT}"
-    );
-    let config = config_from(&source);
-    let parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
-    assert!(parts.construction.ptu_cost_attribution);
+fn from_shared_reads_the_effective_environment_flag() {
+    let config = config_from(PTU_DEPLOYMENT);
+    let lookup = SecretLookup::environment_only();
+    let enabled = RouterParts::from_shared(&config, false, &lookup, &environment_flag("true"));
+    assert!(enabled.construction.ptu_cost_attribution);
+    let disabled = RouterParts::from_shared(&config, false, &lookup, &environment_flag("false"));
+    assert!(!disabled.construction.ptu_cost_attribution);
 }
 
 #[test]
-fn from_config_overlays_the_yaml_flag_over_the_process_value() {
-    let enabled = format!(
-        "environment_variables:\n  {PTU_COST_ATTRIBUTION_ENV_VAR}: \"true\"\n{PTU_DEPLOYMENT}"
-    );
-    let process_false =
-        BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "false".to_owned())]);
-    let enabled_config = ConfigLoader {
-        lookup: process_false,
-    }
-    .load(&enabled)
-    .expect("the config loads");
-    let enabled_parts =
-        RouterParts::from_config(&enabled_config, false, &SecretLookup::environment_only());
-    assert!(enabled_parts.construction.ptu_cost_attribution);
-    let disabled = format!(
+fn from_shared_uses_the_effective_environment_over_the_yaml_flag() {
+    let yaml_false = config_from(&format!(
         "environment_variables:\n  {PTU_COST_ATTRIBUTION_ENV_VAR}: \"false\"\n{PTU_DEPLOYMENT}"
+    ));
+    let enabled = RouterParts::from_shared(
+        &yaml_false,
+        false,
+        &SecretLookup::environment_only(),
+        &environment_flag("true"),
     );
-    let process_true =
-        BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "true".to_owned())]);
-    let disabled_config = ConfigLoader {
-        lookup: process_true,
-    }
-    .load(&disabled)
-    .expect("the config loads");
-    let disabled_parts =
-        RouterParts::from_config(&disabled_config, false, &SecretLookup::environment_only());
-    assert!(!disabled_parts.construction.ptu_cost_attribution);
+    assert!(enabled.construction.ptu_cost_attribution);
+    let yaml_true = config_from(&format!(
+        "environment_variables:\n  {PTU_COST_ATTRIBUTION_ENV_VAR}: \"true\"\n{PTU_DEPLOYMENT}"
+    ));
+    let disabled = RouterParts::from_shared(
+        &yaml_true,
+        false,
+        &SecretLookup::environment_only(),
+        &environment_flag("false"),
+    );
+    assert!(!disabled.construction.ptu_cost_attribution);
 }
 
 #[test]
-fn from_config_prefers_the_manager_over_the_yaml_environment_flag() {
-    let source = format!(
-        "environment_variables:\n  {PTU_COST_ATTRIBUTION_ENV_VAR}: \"true\"\n{PTU_DEPLOYMENT}"
-    );
-    let config = config_from(&source);
+fn from_shared_prefers_the_manager_over_the_effective_environment_flag() {
+    let config = config_from(PTU_DEPLOYMENT);
     let (lookup, reads) = counting_lookup("false");
-    let parts = RouterParts::from_config(&config, false, &lookup);
+    let parts = RouterParts::from_shared(&config, false, &lookup, &environment_flag("true"));
     assert!(!parts.construction.ptu_cost_attribution);
     assert_eq!(
         recorded_reads(&reads),
@@ -524,10 +519,12 @@ fn from_config_prefers_the_manager_over_the_yaml_environment_flag() {
 fn from_config_entries_carry_the_ptu_fields_and_db_model() {
     let source = "model_list:\n  - model_name: ptu-deployment\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: 10\n      cost_per_ptu_per_hour: 2.5\n      ptu_effective_from: \"2026-01-01T00:00:00Z\"\n      db_model: false\n";
     let config = config_from(source);
-    let parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
+    let parts = RouterParts::from_config(&config, false);
     let info = &parts.entries[0].model_info;
-    assert_eq!(number(info, "ptu_count"), Some(10.0_f64));
-    assert_eq!(number(info, "cost_per_ptu_per_hour"), Some(2.5_f64));
+    let count: Number = "10".parse().expect("literal number");
+    let rate: Number = "2.5".parse().expect("literal number");
+    assert_eq!(info.get("ptu_count"), Some(&Json::Number(count)));
+    assert_eq!(info.get("cost_per_ptu_per_hour"), Some(&Json::Number(rate)));
     assert_eq!(
         info.get("ptu_effective_from"),
         Some(&Json::Text("2026-01-01T00:00:00Z".to_owned()))
@@ -536,16 +533,76 @@ fn from_config_entries_carry_the_ptu_fields_and_db_model() {
 }
 
 #[test]
-fn from_config_skips_an_incomplete_ptu_deployment_with_attribution_enabled() {
-    let source = format!(
-        "environment_variables:\n  {PTU_COST_ATTRIBUTION_ENV_VAR}: \"true\"\n{PTU_DEPLOYMENT}"
+fn from_shared_carries_the_configured_team_id_for_a_complete_reservation() {
+    let source = "model_list:\n  - model_name: ptu-deployment\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: ptu-id\n      team_id: team-a\n      ptu_count: 10\n      cost_per_ptu_per_hour: 2.5\n      ptu_effective_from: \"2026-01-01T00:00:00Z\"\n";
+    let config = config_from(source);
+    let parts = RouterParts::from_shared(
+        &config,
+        false,
+        &SecretLookup::environment_only(),
+        &environment_flag("true"),
     );
-    let config = config_from(&source);
-    let parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
+    assert!(parts.construction.ptu_cost_attribution);
+    assert_eq!(
+        parts.entries[0].model_info.get("team_id"),
+        Some(&Json::Text("team-a".to_owned()))
+    );
+    let router = ProxyRouter::build(parts).expect("the complete reservation registers");
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1);
+    assert_eq!(snapshot.models[0].model_name, "ptu-deployment");
+}
+
+#[test]
+fn from_config_skips_an_incomplete_ptu_deployment_with_attribution_enabled() {
+    let config = config_from(PTU_DEPLOYMENT);
+    let parts = RouterParts::from_shared(
+        &config,
+        false,
+        &SecretLookup::environment_only(),
+        &environment_flag("true"),
+    );
     assert!(parts.construction.ptu_cost_attribution);
     let router =
         ProxyRouter::build(parts).expect("the router builds while skipping the deployment");
     assert!(router.catalog_snapshot().models.is_empty());
+}
+
+#[test]
+fn from_shared_skips_out_of_bounds_ptu_fields_when_attribution_is_disabled() {
+    let source = "model_list:\n  - model_name: too-many\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: too-many\n      team_id: team-a\n      ptu_count: 1000001\n      cost_per_ptu_per_hour: 2.5\n      ptu_effective_from: \"2026-01-01T00:00:00Z\"\n  - model_name: costly\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: costly\n      team_id: team-a\n      ptu_count: 10\n      cost_per_ptu_per_hour: 1000001\n      ptu_effective_from: \"2026-01-01T00:00:00Z\"\n  - model_name: negative\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: negative\n      team_id: team-a\n      ptu_count: 10\n      cost_per_ptu_per_hour: -1\n      ptu_effective_from: \"2026-01-01T00:00:00Z\"\n  - model_name: boundary\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: boundary\n      team_id: team-a\n      ptu_count: 1000000\n      cost_per_ptu_per_hour: 1000000\n      ptu_effective_from: \"2026-01-01T00:00:00Z\"\n";
+    let config = config_from(source);
+    let parts = RouterParts::from_shared(
+        &config,
+        false,
+        &SecretLookup::environment_only(),
+        &BTreeMap::new(),
+    );
+    assert!(!parts.construction.ptu_cost_attribution);
+    assert_eq!(parts.entries.len(), 1);
+    assert_eq!(parts.entries[0].model_name, "boundary");
+    let router = ProxyRouter::build(parts).expect("the router builds with the valid deployment");
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1);
+    assert_eq!(snapshot.models[0].model_name, "boundary");
+}
+
+#[test]
+fn from_shared_skips_inverted_ptu_windows_when_attribution_is_disabled() {
+    let source = "model_list:\n  - model_name: inverted\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: inverted\n      team_id: team-a\n      ptu_count: 10\n      cost_per_ptu_per_hour: 2.5\n      ptu_effective_from: \"2026-06-01T00:00:00Z\"\n      ptu_effective_to: \"2026-01-01T00:00:00Z\"\n  - model_name: empty-window\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: empty-window\n      team_id: team-a\n      ptu_count: 10\n      cost_per_ptu_per_hour: 2.5\n      ptu_effective_from: \"2026-01-01T00:00:00Z\"\n      ptu_effective_to: \"2026-01-01T00:00:00Z\"\n  - model_name: ordered\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: ordered\n      team_id: team-a\n      ptu_count: 10\n      cost_per_ptu_per_hour: 2.5\n      ptu_effective_from: \"2026-01-01T00:00:00Z\"\n      ptu_effective_to: \"2026-01-01T00:00:01Z\"\n";
+    let config = config_from(source);
+    let parts = RouterParts::from_shared(
+        &config,
+        false,
+        &SecretLookup::environment_only(),
+        &BTreeMap::new(),
+    );
+    assert_eq!(parts.entries.len(), 1);
+    assert_eq!(parts.entries[0].model_name, "ordered");
+    let router = ProxyRouter::build(parts).expect("the router builds with the valid deployment");
+    let snapshot = router.catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 1);
+    assert_eq!(snapshot.models[0].model_name, "ordered");
 }
 
 #[test]
@@ -554,14 +611,14 @@ fn from_config_skips_the_ptu_flag_read_for_database_models_and_null_fields() {
         "model_list:\n  - model_name: db\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      db_model: true\n      ptu_count: 10\n",
     );
     let (lookup, reads) = counting_lookup("true");
-    let parts = RouterParts::from_config(&database, false, &lookup);
+    let parts = RouterParts::from_shared(&database, false, &lookup, &BTreeMap::new());
     assert!(!parts.construction.ptu_cost_attribution);
     assert!(recorded_reads(&reads).is_empty());
     let nulls = config_from(
         "model_list:\n  - model_name: nulls\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: null\n      ptu_effective_to: null\n",
     );
     let (null_lookup, null_reads) = counting_lookup("true");
-    let null_parts = RouterParts::from_config(&nulls, false, &null_lookup);
+    let null_parts = RouterParts::from_shared(&nulls, false, &null_lookup, &BTreeMap::new());
     assert!(!null_parts.construction.ptu_cost_attribution);
     assert!(recorded_reads(&null_reads).is_empty());
 }

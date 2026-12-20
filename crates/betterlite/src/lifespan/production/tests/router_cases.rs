@@ -13,7 +13,6 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::compatible_models::{MODEL_INFO_REFRESH_SECONDS, ModelList, ModelListCache};
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -127,7 +126,7 @@ fn installed_router(
     config: &Config,
     named_credential: bool,
 ) -> Arc<RouterHandle> {
-    let mut parts = RouterParts::from_config(config, false, &SecretLookup::environment_only());
+    let mut parts = RouterParts::from_config(config, false);
     if named_credential {
         parts.entries[0].litellm_params.insert(
             "litellm_credential_name".to_owned(),

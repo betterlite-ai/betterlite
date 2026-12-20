@@ -1,6 +1,10 @@
 use std::collections::BTreeMap;
 use std::error::Error as StdError;
+use std::io::{Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use betterlite_cache::disk::Clock;
@@ -330,7 +334,7 @@ pub(crate) fn redis_params(port: u16, password: Option<&str>) -> ConfigValue {
 
 pub(crate) fn existing_router() -> ProxyRouter {
     let config = config_from("{}");
-    let parts = RouterParts::from_config(&config, false, &SecretLookup::environment_only());
+    let parts = RouterParts::from_config(&config, false);
     ProxyRouter::build(parts).expect("the empty router builds")
 }
 
@@ -432,4 +436,98 @@ pub(crate) fn run_without_cache(env: &BootEnv, config: &mut Config) -> Result<()
     let disabled = config_from("{}");
     let cache = env.boot(&disabled)?;
     env.run(config, &cache, BootPlugins::default())
+}
+
+pub(crate) struct MockVault {
+    pub(crate) address: SocketAddr,
+    requests: Arc<Mutex<Vec<String>>>,
+    stopping: Arc<AtomicBool>,
+    server: Option<JoinHandle<()>>,
+}
+
+impl MockVault {
+    pub(crate) fn start(body: &'static str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let stopping = Arc::new(AtomicBool::new(false));
+        let server = {
+            let request_log = Arc::clone(&requests);
+            let stop_signal = Arc::clone(&stopping);
+            thread::Builder::new()
+                .name("b10366-mock-vault".to_owned())
+                .spawn(move || serve_vault(&listener, &request_log, &stop_signal, body))
+                .unwrap()
+        };
+        Self {
+            address,
+            requests,
+            stopping,
+            server: Some(server),
+        }
+    }
+
+    pub(crate) fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+
+    pub(crate) fn requests(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+fn serve_vault(
+    listener: &TcpListener,
+    requests: &Mutex<Vec<String>>,
+    stopping: &AtomicBool,
+    body: &'static str,
+) {
+    while !stopping.load(Ordering::Relaxed) {
+        let Ok((mut stream, _peer)) = listener.accept() else {
+            break;
+        };
+        answer_vault(&mut stream, requests, body);
+    }
+}
+
+fn answer_vault(stream: &mut TcpStream, requests: &Mutex<Vec<String>>, body: &'static str) {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let head = read_vault_request(stream);
+    requests
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(String::from_utf8(head).unwrap());
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    drop(stream.write_all(response.as_bytes()));
+}
+
+fn read_vault_request(stream: &mut TcpStream) -> Vec<u8> {
+    let mut head = Vec::new();
+    let mut chunk = [0_u8; 512];
+    while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+        let read = stream.read(&mut chunk).unwrap_or_default();
+        if read == 0 {
+            break;
+        }
+        head.extend_from_slice(&chunk[..read]);
+    }
+    head
+}
+
+impl Drop for MockVault {
+    fn drop(&mut self) {
+        self.stopping.store(true, Ordering::Relaxed);
+        drop(TcpStream::connect(self.address));
+        if let Some(server) = self.server.take() {
+            let _joined = server.join();
+        }
+    }
 }

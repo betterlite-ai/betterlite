@@ -151,7 +151,7 @@ async fn inputs_router_views_read_the_given_handle() {
     assert!(shared.router_views.current().is_none());
     assert!(
         router
-            .install_from_config(&empty_config(), false, &shared.secrets)
+            .install_from_config(&empty_config(), false, &shared.secrets, &shared.environment)
             .unwrap()
     );
     assert!(shared.router_views.current().is_some());

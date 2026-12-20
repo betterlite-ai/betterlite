@@ -436,7 +436,12 @@ pub(super) fn install_default_router(handle: &RouterHandle) -> bool {
     .load(MODEL_CONFIG)
     .expect("the router config loads");
     handle
-        .install_from_config(&config, false, &SecretLookup::environment_only())
+        .install_from_config(
+            &config,
+            false,
+            &SecretLookup::environment_only(),
+            &BTreeMap::new(),
+        )
         .expect("the router builds")
 }
 

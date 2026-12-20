@@ -14,7 +14,6 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
 use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use serde_json::Number;
 use uuid::Uuid;
 
@@ -91,7 +90,7 @@ pub(crate) fn load_config() -> Config {
 }
 
 pub(crate) fn router_from_config(config: &Config, cache_enabled: bool) -> ProxyRouter {
-    let parts = RouterParts::from_config(config, cache_enabled, &SecretLookup::environment_only());
+    let parts = RouterParts::from_config(config, cache_enabled);
     ProxyRouter::build(parts).expect("the fixture router builds")
 }
 

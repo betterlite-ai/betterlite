@@ -444,7 +444,12 @@ fn cooldown_runtime(source: &str, install: bool) -> (Runtime, Arc<RouterHandle>,
     if install {
         assert!(
             handle
-                .install_from_config(&loaded, false, &SecretLookup::environment_only())
+                .install_from_config(
+                    &loaded,
+                    false,
+                    &SecretLookup::environment_only(),
+                    &BTreeMap::new()
+                )
                 .unwrap()
         );
     }
@@ -513,7 +518,12 @@ async fn a_cooldown_written_by_the_runtime_reaches_the_shared_store() {
     let handle = Arc::new(RouterHandle::new(None));
     assert!(
         handle
-            .install_from_config(&loaded, false, &SecretLookup::environment_only())
+            .install_from_config(
+                &loaded,
+                false,
+                &SecretLookup::environment_only(),
+                &BTreeMap::new()
+            )
             .unwrap()
     );
     assert!(cool_rate_limited(&runtime, &handle).await);
