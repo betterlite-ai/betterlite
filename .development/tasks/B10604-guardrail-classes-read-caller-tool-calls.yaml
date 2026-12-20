@@ -1,0 +1,154 @@
+id: B10604
+title: The semantic guard and the Bedrock guardrail read the caller's view of the one tool-call store
+description: >-
+  LiteLLM keeps one TOOL_CALLS_CACHE for the process (responses/litellm_completion_transformation/transformation.py
+  L140). The Responses bridge writes every tool call there (L2155-L2160), and every reader that turns a Responses input
+  into chat messages reads it back (L1642-L1687), the guardrails too: CustomGuardrail.get_guardrails_messages_for_call_type
+  (custom_guardrail.py L1473-L1516) runs that transform for the semantic guard's pre_call (semantic_guard.py L107-L120)
+  and the Bedrock guardrail's pre_call and moderation hooks (bedrock_guardrails.py L2488-L2580). So a guardrail on a
+  request that sends only a function_call_output sees the assistant tool call the bridge stored. B10570 scopes that
+  cache by caller: Shared.tool_calls becomes an `Arc<ToolCallStore>` (betterlite-core
+  api/responses_tool_results/caller_store.rs), and `caller_tool_calls(store, master_key, auth)` (betterlite-server
+  proxy_logging/session_hooks/fields.rs) answers one caller's view. The guardrail classes read neither: B8613 fills
+  ClassPorts.tool_cache with a DualLocalCache of its own, so the semantic guard and the Bedrock guardrail never see a
+  stored call. That is a parity gap, not a leak. This task makes both read the caller's view of the one store. The
+  unified guardrail translation's own cache and Purview's are B10605's.
+
+
+  One store. ClassPorts is built in the lifespan (crates/betterlite/src/lifespan/guardrail_classes.rs, called from
+  lifespan/startup/guardrails.rs) before Shared exists, so the store moves to the lifespan. Start makes one
+  `Arc<ToolCallStore>` with `ToolCallStore::new(wall_clock())` before build_classes, keeps it as `Started.tool_calls`
+  (the Started literal is in lifespan/startup/handoff.rs) and hands it to StartupOutputs
+  (crates/betterlite-server/src/server/inputs.rs) through `Started::outputs` (lifespan/handoff.rs).
+  server/shared_state.rs takes `Arc::clone(&startup.tool_calls)` for Shared.tool_calls in place of building one, and
+  StartupOutputs::in_memory (server/inputs/memory.rs) builds its own and hands the same Arc to the offline
+  ClassPortInputs B8613 builds in state/shared/offline.rs. A RedactionError from
+  ToolCallStore::new stops startup through a LifespanError variant, and SharedStateError::ToolCalls goes once nothing
+  answers it.
+
+
+  The port. In guardrail_dispatch/ports.rs (betterlite-server-guardrails) add `pub trait CallerToolCalls: Send + Sync`
+  with `fn for_key(&self, auth: Option<&UserAPIKeyAuth>) -> Arc<DualLocalCache>`. ClassPortInputs and ClassPorts
+  replace `tool_cache: Arc<DualLocalCache>` with `tool_calls: Arc<dyn CallerToolCalls>`. betterlite-server implements
+  it beside caller_tool_calls in session_hooks/fields.rs: `pub struct CallerToolCallStore { pub store:
+  Arc<ToolCallStore>, pub master_key: bool }`, whose for_key calls caller_tool_calls. B10570 leaves `mod fields`
+  private in session_hooks.rs; make it `pub mod fields` so crates/betterlite can name the struct. build_classes fills the port with `CallerToolCallStore { store: Arc::clone(&tool_calls),
+  master_key: config.general_settings.master_key.is_some() }`, so the guardrails resolve a caller the way the bridge,
+  the input tokens route and the v3 limiter do. The test inputs get a port over a fresh ToolCallStore. In
+  guardrail_dispatch/tests/test_ports.rs it is a test CallerToolCalls that maps each key's api_key to its own
+  ToolCallCaller::Authenticated identity through ToolCallStore::for_caller, since betterlite-server-guardrails cannot
+  reach caller_tool_calls and the view tests must tell two keys apart. crates/betterlite
+  lifespan/guardrail_boot/tests/support.rs uses CallerToolCallStore. The ClassPorts literal in betterlite-server-ops
+  template_preview/tests/classes.rs takes a port that answers the store's Unauthenticated view, since its tests read
+  no tool call.
+
+
+  Readers.
+
+  - Semantic guard: LiveGuardrail::SemanticGuard (live.rs) holds `(SemanticGuardrail<LazyRouter>, Arc<dyn
+    CallerToolCalls>)`, vendors.rs passes the port, and pre_call hands `&port.for_key(Some(key))` to
+    async_pre_call_hook.
+
+  - Bedrock: ProductionHookRuntime (builtin_kinds/bedrock_runtime.rs) keeps the port and a `tool_cache` that is the view
+    one call reads. HookRuntime::messages_for_call_type (betterlite-bedrock guardrail_hooks/runtime.rs) takes no key,
+    so BedrockVendor's pre_call and moderation (builtin_kinds/bedrock.rs) run a clone of the runtime whose tool_cache
+    is `for_key(Some(key))`, and `for_key(key)` for moderation's optional key. The runtime built at class build holds
+    `for_key(None)`, the view of a caller with no auth.
+
+  - Bedrock's own stream registry (bedrock_stream.rs runtime_registry) runs output translations only, and those read
+    no tool call. Its RegistryConfig.cache takes the runtime's tool_cache until B10605 removes that field.
+
+
+  Tests. guardrail_dispatch/tests/tool_calls.rs (declared in guardrail_dispatch/tests.rs), names starting with
+  `tool_call_view_`: a tool call stored through B10395's store_tool_calls in key A's view reaches a semantic guard's
+  pre_call for key A as the assistant tool call before the tool message (a route that matches only the tool call's
+  arguments flags it), and the same request under key B is not flagged; a Bedrock guardrail's pre_call for key A sends
+  the replayed assistant message to the mock Bedrock endpoint and for key B sends only the tool message; moderation with
+  no key reads the no-auth view. crates/betterlite lifespan/guardrail_classes/tests.rs, names starting with
+  `handoff_tool_calls_`: Started.tool_calls is Arc::ptr_eq with the store behind ClassPorts' port and with the
+  StartupOutputs value. betterlite-server state/shared/tests.rs, names starting with `shared_tool_calls_`:
+  Shared.tool_calls is Arc::ptr_eq with the StartupOutputs value. No oracle case: LiteLLM's guardrails read the one
+  cache for every caller, so a case through the booted proxy shows the same answer for the master key on both sides,
+  and B10395's two HTTP cases keep running unchanged.
+scope:
+  paths:
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/live.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/bedrock.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/bedrock_runtime.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/bedrock_stream.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests/test_ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/tests/tool_calls.rs
+    - crates/betterlite-server-ops/src/template_preview/tests/classes.rs
+    - crates/betterlite/src/lifespan/guardrail_classes.rs
+    - crates/betterlite/src/lifespan/guardrail_classes/**
+    - crates/betterlite/src/lifespan/guardrail_boot/tests/support.rs
+    - crates/betterlite/src/lifespan/startup/guardrails.rs
+    - crates/betterlite/src/lifespan/startup/handoff.rs
+    - crates/betterlite/src/lifespan/startup/shared.rs
+    - crates/betterlite/src/lifespan/started.rs
+    - crates/betterlite/src/lifespan/handoff.rs
+    - crates/betterlite/src/lifespan/error.rs
+    - crates/betterlite-server/src/server/inputs.rs
+    - crates/betterlite-server/src/server/inputs/memory.rs
+    - crates/betterlite-server/src/state/shared/offline.rs
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/state/shared/tests.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks/fields.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks/tests.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L140-L140
+    why: TOOL_CALLS_CACHE, the one cache the bridge and the guardrails share.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L1473-L1516
+    why: get_guardrails_messages_for_call_type turns a Responses input into messages through that cache.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/semantic_guard/semantic_guard.py#L107-L120
+    why: The semantic guard's pre_call reads those messages.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/bedrock_guardrails.py#L2488-L2580
+    why: The Bedrock guardrail's pre_call and moderation hooks read them too.
+dod:
+  - text: Start makes one ToolCallStore, and Shared.tool_calls, Started.tool_calls and the store behind ClassPorts' port are the same Arc.
+    proof: [handoff-tests, shared-tests]
+  - text: The semantic guard's pre_call and the Bedrock guardrail's pre_call and moderation read the caller's view of that store, so a call stored for one key is replayed for that key and never for another.
+    proof: [view-tests]
+  - text: The guardrail dispatch, lifespan, shared state and session hook tests still pass over the port.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: view-tests
+      why: a guardrail still reads its own cache, or one key's stored call reaches another key's guardrail
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::tests::tool_calls::/)'
+    - id: handoff-tests
+      why: the lifespan builds a second store or ClassPorts reads another one
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::guardrail_classes::.*handoff_tool_calls_/)'
+    - id: shared-tests
+      why: Shared builds its own store instead of the one start made
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::tests::shared_tool_calls_/)'
+    - id: regressions
+      why: the port or the moved store broke a dispatch, lifespan, shared state or session hook test
+      run: >-
+        test -z "$(grep -n 'tool_cache: Arc<DualLocalCache>' crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs)"
+        && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::/)'
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::/) | test(/^proxy_logging::session_hooks::/)'
+        && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^template_preview::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The store, its scopes and caller_tool_calls: B10570. The writer and the reader: B10395."
+  - "The unified guardrail translation's Responses reader and its registry cache, Bedrock's stream registry cache, Purview's own cache and Gray Swan's monitoring context: B10605."
+  - "betterlite-python's guardrail cache: B10445, one SDK caller per process."
+pitfalls:
+  - "Never resolve the view from request metadata such as metadata.user_api_key_hash: the scope comes only from the authenticated key through caller_tool_calls, as B10570 rules."
+  - "ClassPorts is built before Shared, so a store built in shared_state.rs and another in the lifespan would split the cache again; Arc::ptr_eq tests catch it."
+  - "ProductionHookRuntime is Clone but carries the guardrail settings, so clone it once per hook call, never per message."
+  - "moderation's key is Option<&UserAPIKeyAuth>; pass it to for_key as given rather than inventing an empty auth."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

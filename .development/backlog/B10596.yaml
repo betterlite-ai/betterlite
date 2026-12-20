@@ -1,0 +1,13 @@
+id: B10596
+milestone: M8 platform
+title: The chat stream arms its parked success logging when post-call guardrails are active
+status: todo
+depends_on: [B8803, B10346, B10334, B8633, B6370]
+file: tasks/B10596-chat-stream-arms-parking.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

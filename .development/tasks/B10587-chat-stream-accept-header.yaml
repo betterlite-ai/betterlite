@@ -1,0 +1,183 @@
+id: B10587
+title: The wire.rs chat header builders, ChatExecutor and the M to Z hosts send the Accept their LiteLLM client sends
+description: >-
+  Every chat header builder in crates/betterlite-provider/src/prepared/body/headers/wire.rs writes Accept
+  text/event-stream on a stream, ChatExecutor::stream does the same, and the M to Z hosts send no Accept at all. No
+  LiteLLM client sends either for these transports. What reaches _complete_custom_openai without
+  EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER posts through the OpenAI SDK, whose default headers carry Accept
+  application/json on every call, streams included (openai-python 2.54.0, _base_client.py default_headers). What
+  LiteLLM posts through base_llm_http_handler (the experimental handler, hosted_vllm, lemonade, nadir, ovhcloud) gets
+  only the headers its config's validate_environment writes, which for the OpenAI-shaped configs are Authorization and
+  Content-Type (gpt_transformation.py L745-L762), so httpx's own Accept */* goes out (httpx 0.28.1 _client.py headers).
+  The provider's prepared requests go out through ProxiedClient's send path, which adds no Accept, so reqwest's default
+  */* goes out when the map has none (reqwest 0.13.5 async_impl/client.rs L285). B9230 (running) makes
+  sdk_headers_from_entries write application/json on a buffered call and leaves the stream branch; B10283's pitfall
+  left openai_headers' stream Accept for later. This task fixes every chat builder below and starts from B9230's
+  wire.rs.
+
+
+  The rule per builder, after B9230. sdk_headers_from_entries (LM Studio, Xinference, Llamafile and Docker Model Runner
+  through compatible_headers, Perplexity and NVIDIA NIM through hosted_platform_dispatch/gateway/chat_headers.rs) writes
+  application/json on every call; its stream parameter goes. openai_headers (openai_dispatch.rs chat_request, both
+  calls in legacy_dispatch/proxy.rs) sends application/json on the SDK path through sdk_defaults and nothing on the
+  experimental path, buffered calls included (they send application/json today), so its stream parameter goes,
+  deployment_source_headers loses its accept parameter (every caller then passes None: openai_dispatch/headers.rs
+  chat_headers and provider/subscription/headers.rs) and sdk_defaults writes application/json itself.
+  experimental_headers writes no Accept, so compatible_headers loses its stream parameter (callers
+  self_hosted_dispatch/gateway/chat.rs wire and regional_host_dispatch/compatible_gateway.rs authorization).
+  self_hosted_finish stops adding text/event-stream, so wire_headers loses its stream parameter (the three calls in
+  self_hosted_dispatch/gateway/chat.rs wire); hosted_vllm and lemonade then send no Accept of their own, and oobabooga
+  keeps the accept application/json its validate_environment entries carry (oobabooga/chat/transformation.py L82-L97).
+  crates/betterlite-openai/src/chat/execution.rs passes application/json from both send and stream, so `outbound`
+  loses its accept parameter; ChatExecutor serves only Provider::OpenAi, the SDK path.
+  For the hosts that build a plain Headers map, add `pub(crate) fn sdk_accept(headers: &mut Headers, deployment:
+  &Deployment)` to wire.rs and re-export it from prepared/body/headers.rs: it writes Accept application/json unless
+  an entry already spells accept in any case or deployment.regional's hosted.experimental_handler is on.
+  crates/betterlite-provider/src/compatible_providers_m_z/chat.rs headers (L180-L202) calls it for the members
+  outside NATIVE_CHAT (the openai_compatible_providers that reach _complete_custom_openai, Novita included), and
+  nothing for maritalk, nadir and ovhcloud, whose LiteLLM handlers are openai_like and base_llm_http_handler; B10588
+  calls the same function from the A to L hosts. A caller's own entry spelled Accept still
+  replaces the default in every builder, as the header sources already order it. No case or deviation stands behind
+  the stream Accept: git log -S shows it moved through B10283 from the provider framework, and no chat stream case
+  compared accept before.
+
+
+  Tests. Move B9230's sdk_defaults_accept_json_on_a_buffered_call out of prepared/tests.rs into a new
+  prepared/tests/accept.rs, declared in prepared/tests.rs as `mod accept;`, and add there:
+  sdk_headers_accept_json_on_every_call, openai_headers_accept_json_on_a_stream,
+  experimental_headers_send_no_accept_of_their_own (compatible_headers and openai_headers with the regional runtime's
+  hosted.experimental_handler on, one stream and one buffered row each), a_caller_accept_replaces_the_sdk_default,
+  sdk_accept_keeps_a_caller_accept_in_any_spelling and
+  self_hosted_streams_send_no_accept_of_their_own (wire_headers with Auth::Keyed). self_hosted_dispatch/gateway/tests.rs:
+  ChatCase gains the Accept it expects; hosted_vllm_stream expects none in the prepared map, a new lm_studio_stream case
+  expects application/json, and streamed_reply checks that the served hosted_vllm request carries accept */*.
+  provider/tests/openai.rs stream_request expects application/json. chat/execution/tests.rs: the streamed request's
+  served headers carry accept application/json. compatible_providers_m_z tests: an rstest
+  sdk_members_accept_json (morph buffered and stream application/json, morph under the experimental handler none,
+  maritalk none).
+
+
+  HTTP oracle cases, each a streamed POST /v1/chat/completions comparing upstream_headers authorization, content-type
+  and accept, every one failing on main: providers/self-hosted-route/lm-studio-chat-stream.yaml (lm_studio on api_base
+  {{upstream}}/v1 with the env of lm-studio-embedding-placeholder-key.yaml; application/json on both sides),
+  providers/self-hosted-route/lm-studio-chat-stream-experimental.yaml (the same with
+  EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER "true" in env; */*), chat/openai-stream-accept.yaml (openai/oracle-model on
+  api_base {{upstream}} as chat/openai-stream.yaml; application/json) and
+  providers/compatible-m-z/moonshot-chat-stream-accept.yaml (moonshot on api_base {{upstream}}/v1, config from
+  moonshot-tool-choice-and-reasoning.yaml; application/json). Add chat/openai-experimental-accept.yaml, a buffered
+  call to that openai deployment with EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER "true" in env (*/* on both sides, where
+  main sends application/json). Add accept to the upstream_headers of
+  providers/self-hosted-route/hosted-vllm-stream.yaml (*/* on both sides).
+scope:
+  paths:
+    - crates/betterlite-provider/src/prepared/body/headers/wire.rs
+    - crates/betterlite-provider/src/prepared/body/headers.rs
+    - crates/betterlite-provider/src/prepared/tests.rs
+    - crates/betterlite-provider/src/prepared/tests/accept.rs
+    - crates/betterlite-provider/src/openai_dispatch.rs
+    - crates/betterlite-provider/src/openai_dispatch/headers.rs
+    - crates/betterlite-provider/src/legacy_dispatch/proxy.rs
+    - crates/betterlite-provider/src/provider/subscription/headers.rs
+    - crates/betterlite-provider/src/provider/tests/openai.rs
+    - crates/betterlite-provider/src/regional_host_dispatch/compatible_gateway.rs
+    - crates/betterlite-provider/src/hosted_platform_dispatch/gateway/chat_headers.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/chat.rs
+    - crates/betterlite-provider/src/self_hosted_dispatch/gateway/tests.rs
+    - crates/betterlite-provider/src/compatible_providers_m_z/chat.rs
+    - crates/betterlite-provider/src/compatible_providers_m_z/tests.rs
+    - crates/betterlite-openai/src/chat/execution.rs
+    - crates/betterlite-openai/src/chat/execution/tests.rs
+    - tools/oracle/cases/providers/self-hosted-route/lm-studio-chat-stream.yaml
+    - tools/oracle/cases/providers/self-hosted-route/lm-studio-chat-stream-experimental.yaml
+    - tools/oracle/cases/providers/self-hosted-route/hosted-vllm-stream.yaml
+    - tools/oracle/cases/providers/compatible-m-z/moonshot-chat-stream-accept.yaml
+    - tools/oracle/cases/chat/openai-stream-accept.yaml
+    - tools/oracle/cases/chat/openai-experimental-accept.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/_base_client.py#L714-L722
+    why: The SDK's default headers send Accept application/json on every call, streams included.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2590-L2700
+    why: _complete_custom_openai picks the SDK or, under EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER, base_llm_http_handler.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/chat/gpt_transformation.py#L745-L762
+    why: The OpenAI-shaped validate_environment writes Authorization and Content-Type and no Accept.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2546-L2589
+    why: hosted_vllm posts through base_llm_http_handler; lemonade (L4822-L4861), nadir (L3521-L3547) and ovhcloud (L4862-L4908) do the same.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5930-L5956
+    why: The openai_compatible_providers, the M to Z hosts outside maritalk, nadir and ovhcloud among them, reach _complete_custom_openai.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/oobabooga/chat/transformation.py#L82-L97
+    why: Oobabooga's own headers carry accept application/json.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_client.py#L305-L316
+    why: httpx's default Accept */*, which goes out when the handler writes none.
+dod:
+  - text: >-
+      Every call through an SDK header builder in wire.rs, ChatExecutor and the M to Z hosts LiteLLM sends through the
+      OpenAI SDK sends Accept application/json, streams included, and a caller's own Accept still replaces it.
+    proof: [no-stream-accept, accept-tests, provider-tests, executor-tests, new-cases, oracle]
+  - text: >-
+      Calls through the experimental handler, the self-hosted httpx members and the M to Z native hosts send no Accept
+      of their own, so the client's */* goes out, and oobabooga keeps its own application/json.
+    proof: [no-stream-accept, accept-tests, provider-tests, new-cases, oracle]
+checks:
+  optional: []
+  commands:
+    - id: no-stream-accept
+      why: a chat header builder still writes text/event-stream
+      run: test -z "$(grep -n 'text/event-stream' crates/betterlite-provider/src/prepared/body/headers/wire.rs crates/betterlite-openai/src/chat/execution.rs)"
+    - id: accept-tests
+      why: an Accept test for the SDK, experimental or self-hosted builders is missing or fails
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^prepared::tests::accept::openai_headers_accept_json_on_a_stream$/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^prepared::tests::accept::experimental_headers_send_no_accept_of_their_own/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^prepared::tests::accept::/)'
+    - id: provider-tests
+      why: a self-hosted, M to Z, openai or other provider test still expects the old Accept, or a new case in them is missing
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^self_hosted_dispatch::gateway::tests::chat_requests::case_[0-9]+_lm_studio_stream$/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^compatible_providers_m_z::tests::sdk_members_accept_json/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^prepared::/) | test(/^self_hosted_dispatch::/) | test(/^openai_dispatch::/) | test(/^legacy_dispatch::/) | test(/^provider::/) | test(/^regional_host_dispatch::/) | test(/^hosted_platform_dispatch::/) | test(/^compatible_providers_m_z::/)'
+    - id: executor-tests
+      why: ChatExecutor still sends text/event-stream on a stream, or a chat executor test broke
+      run: >-
+        test -z "$(grep -n 'text/event-stream' crates/betterlite-openai/src/chat/execution.rs)"
+        && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::execution::/)'
+    - id: new-cases
+      why: a stream Accept case is missing
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/providers/self-hosted-route/lm-studio-chat-stream.yaml tools/oracle/cases/providers/self-hosted-route/lm-studio-chat-stream-experimental.yaml tools/oracle/cases/providers/compatible-m-z/moonshot-chat-stream-accept.yaml tools/oracle/cases/chat/openai-stream-accept.yaml tools/oracle/cases/chat/openai-experimental-accept.yaml)"
+        && test -f tools/oracle/cases/providers/self-hosted-route/lm-studio-chat-stream.yaml
+        && test -f tools/oracle/cases/providers/self-hosted-route/lm-studio-chat-stream-experimental.yaml
+        && test -f tools/oracle/cases/providers/compatible-m-z/moonshot-chat-stream-accept.yaml
+        && test -f tools/oracle/cases/chat/openai-stream-accept.yaml
+        && test -f tools/oracle/cases/chat/openai-experimental-accept.yaml
+        && grep -q 'accept' tools/oracle/cases/providers/self-hosted-route/hosted-vllm-stream.yaml
+oracle_cases:
+  - tools/oracle/cases/providers/self-hosted-route/lm-studio-chat-stream.yaml
+  - tools/oracle/cases/providers/self-hosted-route/lm-studio-chat-stream-experimental.yaml
+  - tools/oracle/cases/providers/self-hosted-route/hosted-vllm-stream.yaml
+  - tools/oracle/cases/providers/compatible-m-z/moonshot-chat-stream-accept.yaml
+  - tools/oracle/cases/chat/openai-stream-accept.yaml
+  - tools/oracle/cases/chat/openai-experimental-accept.yaml
+  - tools/oracle/cases/sdk-http/chat-response-stream/text-stream-order.yaml
+  - tools/oracle/cases/sdk-http/chat-response-stream/transport-failure-and-split.yaml
+  - tools/oracle/cases/sdk-http/messages-chat-stream/async-terminal-usage.yaml
+  - tools/oracle/cases/providers/subscription-chat/chatgpt-tool-ids-stream.yaml
+  - tools/oracle/cases/providers/subscription-chat/copilot-extra-headers-experimental.yaml
+  - tools/oracle/cases/providers/hosted-platform-route/perplexity-chat-experimental-handler.yaml
+  - tools/oracle/cases/providers/regional-chat/dashscope-cache-control.yaml
+deviations: []
+out_of_scope:
+  - "The buffered SDK Accept of sdk_headers_from_entries and the compatible gateway's buffered calls: B9230."
+  - "The stream_options these transports send: B10557 and B10586."
+  - "Header builders that set Accept for their own provider transform (chatgpt and copilot in provider/subscription, anthropic, bedrock, vertex, gigachat, nlp_cloud, xai_mistral): each follows its own LiteLLM handler, and none writes text/event-stream."
+  - "The A to L hosts' headers (compatible_providers/wire.rs headers), which call sdk_accept: B10588."
+pitfalls:
+  - "The oracle compares upstream header values, so an absent Accept must stay absent in the prepared map; never write */* by hand, since reqwest adds it when the map has none."
+  - "oobabooga's Accept comes from oobabooga::validate_environment entries, not from self_hosted_finish, so dropping the stream branch keeps it."
+  - "Novita's headers come from NovitaConfig::validate_environment in compatible_providers_m_z/chat.rs; put the SDK Accept before those entries, so an Accept they carry still wins."
+  - "B9230 changes sdk_headers_from_entries and adds the buffered test; start from its merged wire.rs and prepared/tests.rs."
+  - "B10586 edits the StreamUsage lines of self_hosted_dispatch/gateway/chat.rs, the include_usage assertion of gateway/tests.rs chat_requests, ChatExecutor::body and the stream options lines of compatible_providers_m_z/chat.rs; B10557 edits the body lines of provider/tests/openai.rs stream_request. Keep this change to the Accept lines and header calls."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
