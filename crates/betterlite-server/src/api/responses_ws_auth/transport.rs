@@ -69,13 +69,11 @@ impl Socket for Client {
     }
 
     async fn send(&self, text: &str) -> Result<(), SocketError> {
+        let message = Message::Text(Utf8Bytes::from(text));
         let mut writer = self.output.lock().await;
-        timeout(
-            WRITE_TIMEOUT,
-            writer.send(Message::Text(Utf8Bytes::from(text))),
-        )
-        .await
-        .map_err(|_elapsed| SocketError::Timeout)??;
+        timeout(WRITE_TIMEOUT, writer.send(message))
+            .await
+            .map_err(|_elapsed| SocketError::Timeout)??;
         Ok(())
     }
 
@@ -134,16 +132,10 @@ pub(super) async fn dispatch(
             }
         }
     };
-    let backend = open(deployment, &name, provider, limits)
+    let mut backend = open(deployment, &name, provider, limits)
         .await
         .map_err(|error| connect_failure(&error))?;
-    let session = Native {
-        backend,
-        provider,
-        name,
-        state,
-    };
-    session.relay(call).await
+    relay(&mut backend, provider, &name, state, call).await
 }
 
 fn connect_failure(error: &WebSocketClientError) -> Failure {
@@ -171,13 +163,9 @@ pub(super) fn target_url(
         let mut target = deployment
             .endpoint_for("responses")
             .map_err(|_invalid| WebSocketClientError::Url)?;
-        let scheme = if target.scheme() == "https" {
-            "wss"
-        } else {
-            "ws"
-        };
+        let secure = target.scheme() == "https";
         target
-            .set_scheme(scheme)
+            .set_scheme(if secure { "wss" } else { "ws" })
             .map_err(|()| WebSocketClientError::Url)?;
         if !target.query_pairs().any(|(key, _value)| key == "model") {
             target.query_pairs_mut().append_pair("model", model);
@@ -213,51 +201,48 @@ async fn open(
     Ok(Backend::from(connection))
 }
 
-struct Native<'state> {
-    backend: Backend,
+async fn relay(
+    backend: &mut Backend,
     provider: &'static str,
-    name: String,
-    state: &'state ServerState,
-}
-
-impl Native<'_> {
-    async fn relay(mut self, call: &Call<'_>) -> Result<Option<Failure>, Failure> {
-        let raw = JsonValue::Object(call.data.clone());
-        let mut fields: JsonObject = serde_json::from_value(raw).map_err(|error| Failure {
-            status: Status::Integer(500),
-            message: error.to_string(),
-        })?;
-        let text = call
-            .data
-            .get("first_message")
-            .and_then(JsonValue::as_str)
-            .unwrap_or_default();
-        let first = routed_first_frame(text, fields.get("input"));
-        self.backend.first = Some(first.clone());
-        fields.shift_remove("input");
-        fields.shift_remove("previous_response_id");
-        let defaults = request_defaults(&fields)?;
-        let client = Frontend(call.socket);
-        let relay = ResponsesWsRelay::<NoGuard, _, _>::new(RelaySetup {
-            websocket: &client,
-            backend: &self.backend,
-            logging: None,
-            user_api_key_dict: Some(call.key),
-            request_data: Some(fields),
-            first_message: Some(first),
-            guardrail_callbacks: None,
-            output_guardrail_callbacks: None,
-            quota_callbacks: None,
-            authorized_model: Some(&self.name),
-            custom_llm_provider: Some(self.provider),
-            request_defaults: defaults.as_ref(),
-            redactor: &self.state.executor.redactor,
-        });
-        Ok(relay.bidirectional_forward().await.map(|error| Failure {
-            status: Status::Integer(i64::from(error.metadata().status_code)),
-            message: class_message(&error),
-        }))
-    }
+    name: &str,
+    state: &ServerState,
+    call: &Call<'_>,
+) -> Result<Option<Failure>, Failure> {
+    let raw = JsonValue::Object(call.data.clone());
+    let mut fields: JsonObject = serde_json::from_value(raw).map_err(|error| Failure {
+        status: Status::Integer(500),
+        message: error.to_string(),
+    })?;
+    let text = call
+        .data
+        .get("first_message")
+        .and_then(JsonValue::as_str)
+        .unwrap_or_default();
+    let first = routed_first_frame(text, fields.get("input"));
+    backend.first = Some(first.clone());
+    fields.shift_remove("input");
+    fields.shift_remove("previous_response_id");
+    let defaults = request_defaults(&fields)?;
+    let client = Frontend(call.socket);
+    let relay = ResponsesWsRelay::<NoGuard, _, _>::new(RelaySetup {
+        websocket: &client,
+        backend,
+        logging: None,
+        user_api_key_dict: Some(call.key),
+        request_data: Some(fields),
+        first_message: Some(first),
+        guardrail_callbacks: None,
+        output_guardrail_callbacks: None,
+        quota_callbacks: None,
+        authorized_model: Some(name),
+        custom_llm_provider: Some(provider),
+        request_defaults: defaults.as_ref(),
+        redactor: &state.executor.redactor,
+    });
+    Ok(relay.bidirectional_forward().await.map(|error| Failure {
+        status: Status::Integer(i64::from(error.metadata().status_code)),
+        message: class_message(&error),
+    }))
 }
 
 // Proxy metadata is for the relay, never a provider request default.
@@ -270,9 +255,6 @@ pub(super) fn request_defaults(
         status: Status::Integer(500),
         message: error.to_string(),
     })?;
-    if defaults.fill_missing.is_empty() && defaults.overrides.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(defaults))
-    }
+    let empty = defaults.fill_missing.is_empty() && defaults.overrides.is_empty();
+    Ok((!empty).then_some(defaults))
 }

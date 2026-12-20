@@ -344,7 +344,7 @@ async fn turn_logging() {
             .lock()
             .unwrap()
             .iter()
-            .any(|message| message.contains("Responses WebSocket turn complete"))
+            .any(|message| message.contains("Responses WebSocket turn done"))
     );
 }
 

@@ -57,7 +57,6 @@ pub(crate) fn configure_connection_builder() -> Builder {
     builder.header_read_timeout(HEADER_READ_TIMEOUT);
     builder
 }
-
 // hyper's keep-alive switch would mark the 101 close too, so this header ends every other response's connection
 pub(crate) async fn serve_connection(
     builder: Builder,

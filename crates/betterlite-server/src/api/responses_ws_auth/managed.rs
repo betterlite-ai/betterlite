@@ -43,10 +43,7 @@ pub(super) struct TurnLogging;
 #[async_trait]
 impl StreamSuccessDispatch for TurnLogging {
     async fn dispatch_success(&self, call: StreamSuccessCall<'_>) {
-        tracing::debug!(
-            cache_hit = call.cache_hit,
-            "Responses WebSocket turn complete"
-        );
+        tracing::debug!(cache_hit = call.cache_hit, "Responses WebSocket turn done");
     }
 }
 

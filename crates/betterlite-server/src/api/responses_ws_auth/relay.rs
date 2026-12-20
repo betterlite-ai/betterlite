@@ -62,13 +62,10 @@ impl NativeWsBackend for Backend {
             } else {
                 None
             };
-        timeout(
-            Duration::from_secs(30),
-            self.sender
-                .send_text(rendered.as_deref().unwrap_or(message)),
-        )
-        .await
-        .map_err(|_elapsed| WebSocketClientError::Timeout)?
+        let text = rendered.as_deref().unwrap_or(message);
+        timeout(Duration::from_secs(30), self.sender.send_text(text))
+            .await
+            .map_err(|_elapsed| WebSocketClientError::Timeout)?
     }
 
     async fn close(&self) -> Result<(), Self::Error> {

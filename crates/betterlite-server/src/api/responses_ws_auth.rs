@@ -111,17 +111,11 @@ impl Gateway {
     }
 
     async fn reject(&self, socket: &dyn Socket, error: &AdmissionError) {
-        let reason = match error {
-            AdmissionError::First(first) => first.reason(),
-            AdmissionError::Unavailable
-            | AdmissionError::Access(_)
-            | AdmissionError::Common(_)
-            | AdmissionError::PreCall(_)
-            | AdmissionError::Json(_)
-            | AdmissionError::Request(_) => {
-                self.services.log("Responses WebSocket pre-call error");
-                "Pre-call error"
-            }
+        let reason = if let AdmissionError::First(first) = error {
+            first.reason()
+        } else {
+            self.services.log("Responses WebSocket pre-call error");
+            "Pre-call error"
         };
         let _sent = socket
             .send(&ErrorFrame::text(&error.to_string(), None))
