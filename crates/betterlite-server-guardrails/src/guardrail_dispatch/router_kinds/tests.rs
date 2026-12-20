@@ -29,7 +29,9 @@ use betterlite_guardrails::judge::initialize::initialize_guardrail;
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
 use rstest::rstest;
+use tokio::runtime::Handle;
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 use super::completion::{GuardCompletion, RouterJudge};
 use super::error::GuardCompletionError;
@@ -52,6 +54,7 @@ type Outcome = Result<GuardrailApiInputs, GuardrailFailure>;
 
 struct FakeRouter {
     router: bool,
+    hands_off: bool,
     verdict: Result<JudgeCompletionResponse, GuardCompletionError>,
     description: ImageDescriptionResponse,
     judged: Mutex<Vec<JudgeCompletionRequest>>,
@@ -76,6 +79,10 @@ impl GuardCompletion for FakeRouter {
     }
 
     fn has_router(&self) -> bool {
+        if self.hands_off {
+            // tokio refuses a nested block_on unless block_in_place handed the worker off
+            Handle::current().block_on(ready(()));
+        }
         self.router
     }
 }
@@ -86,6 +93,7 @@ fn fake(
 ) -> Arc<FakeRouter> {
     Arc::new(FakeRouter {
         router,
+        hands_off: false,
         verdict,
         description: ImageDescriptionResponse {
             choices: vec![ImageDescriptionReply {
@@ -748,8 +756,18 @@ async fn router_completion_slot_starts_empty_and_fills_through_the_classes() {
     assert_eq!(vendor(&callback.live).class_name(), "LLMAsAJudgeGuardrail");
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn router_content_filter_builds_off_the_worker_on_a_multi_thread_runtime() {
-    let (live, _base) = held(ports(), FILTER).await;
-    assert_eq!(vendor(&live).class_name(), "ContentFilterGuardrail");
+    let mut router = fake(true, verdict(100));
+    Arc::get_mut(&mut router).unwrap().hands_off = true;
+    let (registry, store) = runtime(filled(&router));
+    let classes = GuardrailClasses::new(Arc::clone(&registry), store);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { install(&registry, "router", FILTER).await });
+    tasks.join_next().await.unwrap().unwrap();
+    let callback = classes.selected("guard-router").await.unwrap();
+    assert_eq!(
+        vendor(&callback.live).class_name(),
+        "ContentFilterGuardrail"
+    );
 }
