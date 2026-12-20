@@ -1,0 +1,12 @@
+task: B8633
+deviations:
+  - what: The keepalive heartbeat on /chat/completions has no oracle case, only a Rust test against a local upstream, and that test sets litellm_settings.sse_keepalive_ping_interval_seconds instead of the deployment's keepalive_seconds.
+    why: The oracle's mock upstream sends all events at once and has no per-event delay. The config loader does not carry litellm_params.keepalive_seconds into the router's deployment view, and that view exists only after the binary's lifespan installs the router, so the global interval is the setting a booted test can reach.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9830-L10079
+  - what: A streamed chat request has no request logging object yet, so the end-of-stream success dispatch, park_assembled, the disconnect billing and the deferred stream dispatch that post-call guardrails arm do not run on the chat route; ChatRequestLogging answers every port as LiteLLM does when litellm_logging_obj is None.
+    why: The chat route never creates the request's LoggingState; B10346 hands it to ChatRequestLogging. The code that parks, dispatches and bills is in place and tested over a LoggingState, and arming needs the same state.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3808-L3864
+  - what: The x-litellm-applied-guardrails family of headers on a chat answer is read from the request data as intake left it, so a non-streamed answer does not list the post-call guardrails that ran during the call, and chat error responses carry none of these headers.
+    why: The chat route keeps no request data the dispatch's guardrail runs write back into, and its failure renderers take no request data; the streamed answer's initial headers match LiteLLM's timing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/callback_utils.py#L477-L520
+kept_bugs: []
