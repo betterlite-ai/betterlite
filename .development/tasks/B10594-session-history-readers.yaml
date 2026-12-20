@@ -65,6 +65,7 @@ description: >-
   `dual_cache_miss_answers_none`.
 scope:
   paths:
+    - "crates/betterlite-config/src/sections.rs"
     - crates/betterlite-server-spend/src/responses_session_store.rs
     - crates/betterlite-server-spend/src/responses_session_store/**
     - crates/betterlite-config/src/sections/responses_session_lookup.rs
