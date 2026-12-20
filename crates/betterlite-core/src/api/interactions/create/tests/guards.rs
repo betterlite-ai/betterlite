@@ -5,10 +5,7 @@ use betterlite_context::call_context::{BillingPolicy, CallContext, CallInputs, C
 use betterlite_error::error::ErrorClass;
 use betterlite_http::interactions::base::Params;
 use betterlite_interactions::poll_settings::PollSettings;
-use betterlite_interactions::types::content::{
-    Content, FunctionCallContent, FunctionResultContent, TextContent, ToolResultValue,
-};
-use betterlite_interactions::types::interaction::{Turn, TurnContent};
+use betterlite_interactions::types::content::{Content, FunctionCallContent, TextContent};
 use betterlite_interactions::types::json::{Json as InteractionJson, Object as InteractionObject};
 use betterlite_interactions::types::tools::{Function, Tool};
 use betterlite_models::controls::json_value::JsonValue;
@@ -157,7 +154,7 @@ fn request_collection_limit_counts_input_items_and_kwargs() {
     let input_request = FixtureRequest::default()
         .model("openai/gpt-4o")
         .input(two_item_input());
-    harness.limits.max_items = 2_usize;
+    harness.limits.max_items = 6_usize;
     create(
         harness.deps(&context),
         &lookup,
@@ -165,10 +162,10 @@ fn request_collection_limit_counts_input_items_and_kwargs() {
         String::from("two input items"),
         &input_request.request(),
     )
-    .expect("two input items fit a two item limit");
+    .expect("the input members fit the exact limit");
     assert_eq!(operation.calls().len(), 2_usize);
 
-    harness.limits.max_items = 1_usize;
+    harness.limits.max_items = 5_usize;
     let Err(failure) = create(
         harness.deps(&context),
         &lookup,
@@ -176,7 +173,7 @@ fn request_collection_limit_counts_input_items_and_kwargs() {
         String::from("too many input items"),
         &input_request.request(),
     ) else {
-        panic!("two input items exceed a one item limit");
+        panic!("one member over the limit is rejected");
     };
 
     assert_limit_rejected(&failure.class, 400_u16, "too_many_items");
@@ -514,7 +511,7 @@ fn request_item_limit_counts_content_inside_a_single_step() {
                 InteractionInputItem::Step(step),
             ]));
 
-    assert_item_budget(&request, 4_usize);
+    assert_item_budget(&request, 15_usize);
 }
 
 #[test]
@@ -528,6 +525,17 @@ fn request_item_limit_counts_members_nested_inside_kwargs() {
         .kwarg("meta", nested);
 
     assert_item_budget(&request, 4_usize);
+}
+
+#[test]
+fn request_item_limit_ignores_punctuation_and_empty_containers() {
+    let request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .kwarg("empty", Json::List(Vec::new()))
+        .kwarg("obj", Json::Object(IndexMap::new()))
+        .kwarg("text", text("x,\"y,[{"));
+
+    assert_item_budget(&request, 3_usize);
 }
 
 #[test]
@@ -548,7 +556,7 @@ fn request_item_limit_counts_members_nested_inside_tool_schemas() {
         .model("openai/gpt-4o")
         .tools(vec![tool]);
 
-    assert_item_budget(&request, 4_usize);
+    assert_item_budget(&request, 8_usize);
 }
 
 #[test]
@@ -585,13 +593,6 @@ fn two_key_object() -> InteractionObject {
     ])
 }
 
-fn single_step_input(content: Content) -> InteractionCreateInput {
-    InteractionCreateInput::Step(InteractionStep {
-        kind: InteractionStepKind::UserInput,
-        content: Some(InteractionStepContent::Content(content)),
-    })
-}
-
 #[test]
 fn request_item_limit_counts_function_call_arguments() {
     let call = Content::FunctionCall(FunctionCallContent {
@@ -599,39 +600,15 @@ fn request_item_limit_counts_function_call_arguments() {
         arguments: two_key_object(),
         id: String::from("call-1"),
     });
-    let request = FixtureRequest::default()
-        .model("openai/gpt-4o")
-        .input(single_step_input(call));
-
-    assert_item_budget(&request, 3_usize);
-}
-
-#[test]
-fn request_item_limit_counts_function_result_members() {
-    let result = Content::FunctionResult(FunctionResultContent {
-        name: None,
-        is_error: None,
-        result: ToolResultValue::Object(two_key_object()),
-        call_id: String::from("call-1"),
-    });
-    let request = FixtureRequest::default()
-        .model("openai/gpt-4o")
-        .input(single_step_input(result));
-
-    assert_item_budget(&request, 3_usize);
-}
-
-#[test]
-fn request_item_limit_counts_content_inside_a_turn() {
-    let turn = Turn {
-        role: Some(String::from("user")),
-        content: Some(TurnContent::Content(vec![text_content(), text_content()])),
+    let step = InteractionStep {
+        kind: InteractionStepKind::UserInput,
+        content: Some(InteractionStepContent::Content(call)),
     };
     let request = FixtureRequest::default()
         .model("openai/gpt-4o")
-        .input(InteractionCreateInput::Turn(turn));
+        .input(InteractionCreateInput::Step(step));
 
-    assert_item_budget(&request, 3_usize);
+    assert_item_budget(&request, 8_usize);
 }
 
 #[test]

@@ -491,7 +491,7 @@ fn async_create_error_unsupported_params_keeps_its_class() {
     assert_unsupported(error.operation_class("ignored", "ignored", &redactor()));
 }
 
-fn slow_body_fixture() -> (JoinHandle<()>, String) {
+fn body_fixture(missing: usize, pause: Duration) -> (JoinHandle<()>, String) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("the fixture binds");
     let api_base = format!(
         "http://{}",
@@ -503,11 +503,11 @@ fn slow_body_fixture() -> (JoinHandle<()>, String) {
         let _read = stream.read(&mut seen);
         let head = format!(
             "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-            INTERACTION_BODY.len()
+            INTERACTION_BODY.len().saturating_add(missing)
         );
         let _head = stream.write_all(head.as_bytes());
         let _flushed = stream.flush();
-        thread::sleep(Duration::from_millis(400));
+        thread::sleep(pause);
         let _body = stream.write_all(INTERACTION_BODY.as_bytes());
     });
     (server, api_base)
@@ -518,7 +518,7 @@ fn native_sync_response_body_timeout_is_classified_as_timeout() {
     let resolution = ResolutionFixture::new();
     let context = resolution.context();
     let mut harness = SyncHarness::new();
-    let (server, api_base) = slow_body_fixture();
+    let (server, api_base) = body_fixture(0_usize, Duration::from_millis(400));
     harness.set_endpoint(&api_base, "fixture-key");
     let lookup = Lookup::new(Some(Arc::new(Config::default())));
     let request = FixtureRequest::default()
@@ -542,32 +542,12 @@ fn native_sync_response_body_timeout_is_classified_as_timeout() {
     server.join().expect("the fixture exits");
 }
 
-fn truncated_body_fixture() -> (JoinHandle<()>, String) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("the fixture binds");
-    let api_base = format!(
-        "http://{}",
-        listener.local_addr().expect("the fixture has an address")
-    );
-    let server = thread::spawn(move || {
-        let (mut stream, _peer) = listener.accept().expect("the client connects");
-        let mut seen = [0_u8; 4096];
-        let _read = stream.read(&mut seen);
-        let head = format!(
-            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-            INTERACTION_BODY.len().saturating_add(64)
-        );
-        let _head = stream.write_all(head.as_bytes());
-        let _body = stream.write_all(INTERACTION_BODY.as_bytes());
-    });
-    (server, api_base)
-}
-
 #[test]
 fn native_sync_truncated_response_body_is_not_a_timeout() {
     let resolution = ResolutionFixture::new();
     let context = resolution.context();
     let mut harness = SyncHarness::new();
-    let (server, api_base) = truncated_body_fixture();
+    let (server, api_base) = body_fixture(64_usize, Duration::ZERO);
     harness.set_endpoint(&api_base, "fixture-key");
     let lookup = Lookup::new(Some(Arc::new(Config::default())));
     let request = FixtureRequest::default()

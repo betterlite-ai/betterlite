@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::body_timed_out;
 use std::io::{Error as IoError, ErrorKind};
 

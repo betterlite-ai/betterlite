@@ -1,5 +1,3 @@
-mod count;
-use self::count::item_count;
 use super::error::FailureContext;
 use super::request::InteractionCreateRequest;
 use crate::api::api_boundaries::{
@@ -15,13 +13,63 @@ pub(crate) enum RequestCheckError {
     Limit(ApiLimitError),
     Encode(serde_json::Error),
 }
+#[derive(Clone, Copy, Default)]
+enum Scan {
+    #[default]
+    Plain,
+    Opened,
+    Text,
+    Escaped,
+}
+// counts the encoded bytes and the members of every nested array and object, one pass over the JSON text
 #[derive(Default)]
 struct ByteSink {
     bytes: usize,
+    items: usize,
+    scan: Scan,
+}
+impl ByteSink {
+    fn advance(&mut self, byte: u8) {
+        self.scan = match self.scan {
+            Scan::Text => match byte {
+                b'"' => Scan::Plain,
+                b'\\' => Scan::Escaped,
+                _ => Scan::Text,
+            },
+            Scan::Escaped => Scan::Text,
+            Scan::Opened => match byte {
+                b'}' | b']' => Scan::Plain,
+                b'"' => {
+                    self.items = self.items.saturating_add(1);
+                    Scan::Text
+                }
+                b'{' | b'[' => {
+                    self.items = self.items.saturating_add(1);
+                    Scan::Opened
+                }
+                _ => {
+                    self.items = self.items.saturating_add(1);
+                    Scan::Plain
+                }
+            },
+            Scan::Plain => match byte {
+                b'"' => Scan::Text,
+                b',' => {
+                    self.items = self.items.saturating_add(1);
+                    Scan::Plain
+                }
+                b'{' | b'[' => Scan::Opened,
+                _ => Scan::Plain,
+            },
+        };
+    }
 }
 impl Write for ByteSink {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.bytes = self.bytes.saturating_add(buffer.len());
+        for &byte in buffer {
+            self.advance(byte);
+        }
         Ok(buffer.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -38,15 +86,15 @@ pub(crate) fn check_limits(
             known_bytes: headers,
         }))
         .map_err(RequestCheckError::Limit)?;
+    let measured = measure_payload(request)?;
     limits
         .check(ApiBoundariesInput::Items(ItemsBoundary {
-            known_count: item_count(request),
+            known_count: measured.items,
         }))
         .map_err(RequestCheckError::Limit)?;
-    let bytes = payload_bytes(request)?;
     limits
         .check(ApiBoundariesInput::Json(JsonBoundary {
-            known_bytes: bytes,
+            known_bytes: measured.bytes,
         }))
         .map_err(RequestCheckError::Limit)?;
     Ok(())
@@ -58,7 +106,7 @@ fn header_bytes(headers: &BTreeMap<String, String>) -> usize {
     }
     bytes
 }
-fn payload_bytes(request: &InteractionCreateRequest<'_>) -> Result<usize, RequestCheckError> {
+fn measure_payload(request: &InteractionCreateRequest<'_>) -> Result<ByteSink, RequestCheckError> {
     let mut sink = ByteSink::default();
     add_optional(&mut sink, request.model)?;
     add_optional(&mut sink, request.agent)?;
@@ -83,7 +131,7 @@ fn payload_bytes(request: &InteractionCreateRequest<'_>) -> Result<usize, Reques
     }
     add_optional(&mut sink, request.custom_llm_provider)?;
     serde_json::to_writer(&mut sink, request.kwargs).map_err(RequestCheckError::Encode)?;
-    Ok(sink.bytes)
+    Ok(sink)
 }
 fn add_optional<T>(sink: &mut ByteSink, value: Option<&T>) -> Result<(), RequestCheckError>
 where
