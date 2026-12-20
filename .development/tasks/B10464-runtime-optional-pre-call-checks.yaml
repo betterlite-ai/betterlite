@@ -84,6 +84,7 @@ dod:
     proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^router_runtime_settings::/) | test(/^app::inference::router_completion::/) | test(/^static_eligibility::/) | test(/^sections::deployment_affinity::/) | test(/^routing::/)'
   commands:
     - id: applied-checks-parse
       why: the list is missing from the applied value or parsed by a second parser

@@ -84,6 +84,7 @@ dod:
     proof: [wired, python-messages-cooldown]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^router_caches::tests::generic_attempts::/)'
   commands:
     - id: generic-attempts-tests
       why: a messages or generic attempt cools nothing, cools on a failure that reached no deployment, or counts a stream too early
