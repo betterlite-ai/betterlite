@@ -50,17 +50,6 @@ pub(crate) struct CursorGenerator {
 }
 
 impl CursorGenerator {
-    fn translated(&self, mut source: StreamSource, call: &Call) -> Result<StreamSource, io::Error> {
-        let hidden = transcode(&source.hidden).map_err(io::Error::other)?;
-        let context = Translation {
-            model: call.seed.model.clone(),
-            selection: Arc::clone(&call.selection),
-            server: Arc::clone(&self.server),
-        };
-        source.items = translate(source.items, context, self.limits, self.stamps, hidden);
-        Ok(source)
-    }
-
     fn cleanup(&self, call: &Call) -> Result<DisconnectCleanup<UserAPIKeyAuth>, io::Error> {
         let tracker = self.server.shared.http.tracker.clone();
         let logging = call.logging(&self.server).map_err(io::Error::other)?;
@@ -101,10 +90,17 @@ impl AsyncDataGenerator<()> for CursorGenerator {
             Ok(cleanup) => cleanup,
             Err(error) => return once(ready(Err(error))).boxed(),
         };
-        let response = match self.translated(input.response, call) {
-            Ok(source) => source,
-            Err(error) => return once(ready(Err(error))).boxed(),
+        let mut response = input.response;
+        let hidden = match transcode(&response.hidden) {
+            Ok(fields) => fields,
+            Err(error) => return once(ready(Err(io::Error::other(error)))).boxed(),
         };
+        let context = Translation {
+            model: call.seed.model.clone(),
+            selection: Arc::clone(&call.selection),
+            server: Arc::clone(&self.server),
+        };
+        response.items = translate(response.items, context, self.limits, self.stamps, hidden);
         let outgoing = GeneratorInput {
             response,
             key: call.key.clone(),
