@@ -10,6 +10,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::logging_privacy::Settings;
 use betterlite_config::tls::{TlsPolicy, Verification};
 use betterlite_config::types::ProxyTrust;
+use betterlite_context::call_context::CallState;
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_http::interactions::base::{
     ErrorClasses, Logging, Params, RequestHeaders, ResponseHeaders, UpstreamResponse,
@@ -23,8 +24,11 @@ use betterlite_http::proxy::StreamResponse;
 use betterlite_interactions::poll_settings::PollSettings;
 use betterlite_interactions::polling::host::{FetchFuture, FetchInteraction};
 use betterlite_interactions::polling::registry::BackgroundPollRegistry;
+use betterlite_interactions::types::config::GenerationConfig;
 use betterlite_interactions::types::interaction::InteractionInput;
+use betterlite_interactions::types::json::Object as InteractionObject;
 use betterlite_interactions::types::response::InteractionsApiResponse;
+use betterlite_interactions::types::tools::Tool;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::logging_interactions::completion::{
     InteractionLoggingObject, InteractionLoggingState,
@@ -52,7 +56,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use jiff::tz::TimeZone;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -63,7 +67,8 @@ use crate::api::interactions::utils::selection::InteractionsProvider;
 
 use super::super::request::{
     AsyncInteractionCreateDeps, InteractionConfigLookup, InteractionCreateDeps,
-    InteractionCreateRequest, PollingDeps,
+    InteractionCreateInput, InteractionCreateRequest, InteractionEndpoint, InteractionEnvironment,
+    PollingDeps,
 };
 
 pub(super) const INTERACTION_BODY: &str = r#"{
@@ -111,15 +116,67 @@ impl ProviderFailure for FixtureError {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct EnvironmentSeen {
+    pub(super) model: String,
+    pub(super) litellm_params: Option<Params>,
+    pub(super) headers: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct TransformSeen {
+    pub(super) model: Option<String>,
+    pub(super) agent: Option<String>,
+    pub(super) input: Option<InteractionInput>,
+    pub(super) optional_params: Params,
+    pub(super) litellm_params: Params,
+    pub(super) headers: BTreeMap<String, String>,
+}
+
 #[derive(Default)]
 pub(super) struct Config {
     calls: Mutex<Vec<Seen>>,
+    environments: Mutex<Vec<EnvironmentSeen>>,
+    transforms: Mutex<Vec<TransformSeen>>,
+}
+
+fn header_strings(headers: &RequestHeaders) -> BTreeMap<String, String> {
+    let mut output = BTreeMap::new();
+    for (name, value) in headers {
+        output.insert(name.clone(), value.expose_secret().to_owned());
+    }
+    output
+}
+
+fn json_object(params: &Params) -> JsonValue {
+    JsonValue::Object(
+        params
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect(),
+    )
 }
 
 impl Config {
     #[must_use]
     pub(super) fn calls(&self) -> Vec<Seen> {
         self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    #[must_use]
+    pub(super) fn environments(&self) -> Vec<EnvironmentSeen> {
+        self.environments
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    #[must_use]
+    pub(super) fn transforms(&self) -> Vec<TransformSeen> {
+        self.transforms
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -142,6 +199,21 @@ impl Config {
             status: response.status_code,
             input,
         });
+    }
+
+    fn record_transform(&self, request: &TransformRequest<'_>) {
+        let seen = TransformSeen {
+            model: request.model.map(str::to_owned),
+            agent: request.agent.map(str::to_owned),
+            input: request.input.cloned(),
+            optional_params: request.optional_params.clone(),
+            litellm_params: request.litellm_params.clone(),
+            headers: header_strings(request.headers),
+        };
+        self.transforms
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(seen);
     }
 }
 
@@ -166,29 +238,56 @@ impl CreateInteractionConfig for Config {
 
     fn validate_environment(
         &self,
-        _request: &EnvironmentRequest<'_>,
+        request: &EnvironmentRequest<'_>,
     ) -> Result<RequestHeaders, FixtureError> {
-        Ok(RequestHeaders::from([(
-            String::from("x-fixture"),
-            SecretString::from("config"),
-        )]))
+        let seen = EnvironmentSeen {
+            model: request.model.to_owned(),
+            litellm_params: request.litellm_params.cloned(),
+            headers: header_strings(request.headers),
+        };
+        self.environments
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(seen);
+        let mut headers = request.headers.clone();
+        headers.insert(String::from("x-fixture"), SecretString::from("config"));
+        Ok(headers)
     }
 
     fn get_complete_url(&self, request: &CompleteUrlRequest<'_>) -> Result<String, FixtureError> {
         Ok(format!("{}/v1beta/interactions", request.api_base))
     }
 
-    fn transform_request(&self, _request: &TransformRequest<'_>) -> Result<Params, FixtureError> {
-        Ok(Params::from([
-            (
-                String::from("from_transform"),
-                JsonValue::Text(String::from("yes")),
-            ),
-            (
-                String::from("overridden"),
-                JsonValue::Text(String::from("transform")),
-            ),
-        ]))
+    fn transform_request(&self, request: &TransformRequest<'_>) -> Result<Params, FixtureError> {
+        self.record_transform(request);
+        let mut params = Params::new();
+        if let Some(model) = request.model {
+            params.insert(String::from("model"), JsonValue::Text(model.to_owned()));
+        }
+        if let Some(agent) = request.agent {
+            params.insert(String::from("agent"), JsonValue::Text(agent.to_owned()));
+        }
+        if let Some(input) = request.input {
+            let encoded = serde_json::to_string(input).map_err(FixtureError::Body)?;
+            let value = serde_json::from_str(&encoded).map_err(FixtureError::Body)?;
+            params.insert(String::from("input"), value);
+        }
+        params.insert(
+            String::from("optional_params"),
+            json_object(request.optional_params),
+        );
+        params.insert(
+            String::from("from_transform"),
+            JsonValue::Text(String::from("yes")),
+        );
+        params.insert(
+            String::from("overridden"),
+            JsonValue::Text(String::from("transform")),
+        );
+        if let Some(call_id) = request.litellm_params.get("litellm_call_id") {
+            params.insert(String::from("call_id"), call_id.clone());
+        }
+        Ok(params)
     }
 
     fn transform_response(
@@ -250,6 +349,7 @@ pub(super) struct FakeAsyncStream {
 pub(super) struct LookupCall {
     pub(super) provider: InteractionsProvider,
     pub(super) model: Option<String>,
+    pub(super) call_state: Option<CallState>,
 }
 
 pub(super) struct Lookup {
@@ -259,7 +359,7 @@ pub(super) struct Lookup {
 
 impl Lookup {
     #[must_use]
-    pub(super) fn new(config: Option<Arc<Config>>) -> Self {
+    pub(super) const fn new(config: Option<Arc<Config>>) -> Self {
         Self {
             config,
             seen: Mutex::new(Vec::new()),
@@ -278,10 +378,11 @@ impl Lookup {
 impl InteractionConfigLookup for Lookup {
     type Config = Config;
 
-    fn config(
+    fn config_for_call(
         &self,
         provider: InteractionsProvider,
         model: Option<&str>,
+        call_state: Option<CallState>,
     ) -> Option<Arc<Self::Config>> {
         self.seen
             .lock()
@@ -289,6 +390,7 @@ impl InteractionConfigLookup for Lookup {
             .push(LookupCall {
                 provider,
                 model: model.map(str::to_owned),
+                call_state,
             });
         self.config.clone()
     }
@@ -513,6 +615,7 @@ struct HarnessParts {
     redactor: Redactor,
     ids: FixedIds,
     zone: TimeZone,
+    endpoint: InteractionEndpoint,
 }
 
 impl HarnessParts {
@@ -523,6 +626,7 @@ impl HarnessParts {
             redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds"),
             ids: FixedIds,
             zone: TimeZone::UTC,
+            endpoint: InteractionEndpoint::default(),
         }
     }
 
@@ -536,6 +640,7 @@ impl HarnessParts {
         &'deps ResolutionContext<'resolution>,
         &'deps FixedIds,
         &'deps TimeZone,
+        &'deps InteractionEndpoint,
     ) {
         (
             &mut self.clients,
@@ -544,6 +649,7 @@ impl HarnessParts {
             resolution,
             &self.ids,
             &self.zone,
+            &self.endpoint,
         )
     }
 
@@ -562,6 +668,7 @@ impl HarnessParts {
 pub(super) struct SyncHarness {
     parts: HarnessParts,
     pub(super) logging: LoggingState,
+    pub(super) limits: ApiLimits,
 }
 
 impl SyncHarness {
@@ -569,23 +676,34 @@ impl SyncHarness {
     pub(super) fn new() -> Self {
         let parts = HarnessParts::new();
         let logging = parts.sync_logging();
-        Self { parts, logging }
+        Self {
+            parts,
+            logging,
+            limits: ApiLimits::default(),
+        }
+    }
+
+    pub(super) fn set_endpoint(&mut self, api_base: &str, api_key: &str) {
+        self.parts.endpoint.api_base = Some(api_base.to_owned());
+        self.parts.endpoint.api_key = Some(SecretString::from(api_key));
     }
 
     pub(super) fn deps<'deps, 'resolution>(
         &'deps mut self,
         resolution: &'deps ResolutionContext<'resolution>,
     ) -> InteractionCreateDeps<'deps, 'resolution> {
-        let (clients, http, redactor, resolution_ctx, ids, zone) = self.parts.refs(resolution);
+        let (clients, http, redactor, resolution_ctx, ids, zone, endpoint) =
+            self.parts.refs(resolution);
         InteractionCreateDeps {
             clients,
             http,
             logging: &mut self.logging,
             redactor,
             resolution: resolution_ctx,
+            endpoint,
             ids,
             zone,
-            limits: ApiLimits::default(),
+            limits: self.limits,
         }
     }
 }
@@ -596,6 +714,7 @@ pub(super) struct AsyncHarness {
     pub(super) callbacks: Arc<OwnedSuccessHandler>,
     pub(super) release: FakeRelease,
     pub(super) registry: BackgroundPollRegistry<InteractionLoggingObject<FakeRelease>>,
+    pub(super) limits: ApiLimits,
 }
 
 impl AsyncHarness {
@@ -609,7 +728,13 @@ impl AsyncHarness {
             callbacks: success_handler(),
             release: FakeRelease::new(),
             registry: BackgroundPollRegistry::default(),
+            limits: ApiLimits::default(),
         }
+    }
+
+    pub(super) fn set_endpoint(&mut self, api_base: &str, api_key: &str) {
+        self.parts.endpoint.api_base = Some(api_base.to_owned());
+        self.parts.endpoint.api_key = Some(SecretString::from(api_key));
     }
 
     pub(super) fn deps<'deps, 'resolution>(
@@ -618,7 +743,8 @@ impl AsyncHarness {
         fetch: FetchInteraction<InteractionLoggingObject<FakeRelease>, FetchError>,
         settings: PollSettings,
     ) -> AsyncInteractionCreateDeps<'deps, 'resolution, FakeRelease, FetchError> {
-        let (clients, http, redactor, resolution_ctx, ids, zone) = self.parts.refs(resolution);
+        let (clients, http, redactor, resolution_ctx, ids, zone, endpoint) =
+            self.parts.refs(resolution);
         AsyncInteractionCreateDeps {
             clients,
             http,
@@ -627,9 +753,10 @@ impl AsyncHarness {
             release: self.release.clone(),
             redactor,
             resolution: resolution_ctx,
+            endpoint,
             ids,
             zone,
-            limits: ApiLimits::default(),
+            limits: self.limits,
             polling: PollingDeps {
                 registry: &mut self.registry,
                 fetch,
@@ -643,16 +770,16 @@ impl AsyncHarness {
 pub(super) struct FixtureRequest {
     pub(super) model: Option<String>,
     pub(super) agent: Option<String>,
-    pub(super) input: Option<InteractionInput>,
-    pub(super) tools: Option<JsonValue>,
+    pub(super) input: Option<InteractionCreateInput>,
+    pub(super) tools: Option<Vec<Tool>>,
     pub(super) system_instruction: Option<String>,
-    pub(super) generation_config: Option<JsonValue>,
+    pub(super) generation_config: Option<GenerationConfig>,
     pub(super) stream: Option<bool>,
     pub(super) store: Option<bool>,
     pub(super) background: Option<bool>,
-    pub(super) environment: Option<JsonValue>,
-    pub(super) response_modalities: Option<JsonValue>,
-    pub(super) response_format: Option<JsonValue>,
+    pub(super) environment: Option<InteractionEnvironment>,
+    pub(super) response_modalities: Option<Vec<String>>,
+    pub(super) response_format: Option<InteractionObject>,
     pub(super) response_mime_type: Option<String>,
     pub(super) previous_interaction_id: Option<String>,
     pub(super) extra_headers: BTreeMap<String, String>,
@@ -683,13 +810,49 @@ impl FixtureRequest {
     }
 
     #[must_use]
+    pub(super) fn input(mut self, value: InteractionCreateInput) -> Self {
+        self.input = Some(value);
+        self
+    }
+
+    #[must_use]
+    pub(super) fn tools(mut self, value: Vec<Tool>) -> Self {
+        self.tools = Some(value);
+        self
+    }
+
+    #[must_use]
+    pub(super) fn generation_config(mut self, value: GenerationConfig) -> Self {
+        self.generation_config = Some(value);
+        self
+    }
+
+    #[must_use]
+    pub(super) fn environment(mut self, value: InteractionEnvironment) -> Self {
+        self.environment = Some(value);
+        self
+    }
+
+    #[must_use]
+    pub(super) fn response_modalities(mut self, value: Vec<String>) -> Self {
+        self.response_modalities = Some(value);
+        self
+    }
+
+    #[must_use]
+    pub(super) fn response_format(mut self, value: InteractionObject) -> Self {
+        self.response_format = Some(value);
+        self
+    }
+
+    #[must_use]
     pub(super) fn kwarg(mut self, name: &str, value: Json) -> Self {
         self.kwargs.insert(name.to_owned(), value);
         self
     }
 
     #[must_use]
-    pub(super) fn request_timeout(mut self, seconds: f64) -> Self {
+    pub(super) const fn request_timeout(mut self, seconds: f64) -> Self {
         self.request_timeout = Some(RequestTimeout {
             seconds,
             explicitly_set: true,
@@ -703,14 +866,14 @@ impl FixtureRequest {
             model: self.model.as_deref(),
             agent: self.agent.as_deref(),
             input: self.input.as_ref(),
-            tools: self.tools.as_ref(),
+            tools: self.tools.as_deref(),
             system_instruction: self.system_instruction.as_deref(),
             generation_config: self.generation_config.as_ref(),
             stream: self.stream,
             store: self.store,
             background: self.background,
             environment: self.environment.as_ref(),
-            response_modalities: self.response_modalities.as_ref(),
+            response_modalities: self.response_modalities.as_deref(),
             response_format: self.response_format.as_ref(),
             response_mime_type: self.response_mime_type.as_deref(),
             previous_interaction_id: self.previous_interaction_id.as_deref(),
@@ -727,7 +890,7 @@ impl FixtureRequest {
     }
 }
 
-pub(super) fn long_poll_settings() -> PollSettings {
+pub(super) const fn long_poll_settings() -> PollSettings {
     PollSettings {
         initial_interval: Duration::from_secs(3600),
         max_interval: Duration::from_secs(3600),

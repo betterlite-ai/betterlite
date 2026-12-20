@@ -12,39 +12,58 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_logging::logging_state::LoggingState;
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 use serde_json::Number;
 use tokio::sync::Notify;
 use tokio::task::yield_now;
 use tokio::time::timeout;
 
 use super::native::provider_id;
-use super::params::json_to_value;
 use super::polling::{PollSchedule, schedule};
-use super::prepare::{PreparedConfig, prepare};
-use super::request::PollingDeps;
+use super::prepare::{PrepareOptions, PreparedConfig, prepare};
+use super::request::{InteractionCreateInput, InteractionEndpoint, PollingDeps};
 use super::{CreateAnswer, InteractionCreateError, acreate, create};
+use crate::api::api_boundaries::ApiLimits;
 use crate::api::interactions::create::tests::fakes::{Operation, Plan, RESPONSES_POLLABLE_BODY};
 use crate::api::interactions::create::tests::support::{
     AsyncHarness, Config, FixtureRequest, INTERACTION_BODY, Lookup, ResolutionFixture, SyncHarness,
-    fetch_error, fetch_terminal, long_poll_settings, reservation_kwargs, text,
+    fetch_error, fetch_terminal, long_poll_settings, reservation, reservation_kwargs, text,
 };
 use crate::api::interactions::utils::selection::InteractionsProvider;
 use betterlite_error::error::ErrorClass;
 use betterlite_interactions::poll_settings::PollSettings;
-use betterlite_interactions::types::interaction::InteractionInput;
+use betterlite_interactions::types::config::GenerationConfig;
 use betterlite_interactions::types::response::InteractionsApiResponse;
+use betterlite_interactions::types::tools::Tool;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use indexmap::IndexMap;
 
+mod errors;
+mod forwarding;
+mod routing;
+mod transport;
+
 fn prepared_config(request: &FixtureRequest, lookup: &Lookup) -> PreparedConfig<Config> {
     let resolution = ResolutionFixture::new();
     let context = resolution.context();
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds");
-    prepare::<Lookup, fakes::OperationError>(&request.request(), lookup, &context, &redactor)
-        .expect("the request prepares")
+    let endpoint = InteractionEndpoint::default();
+    prepare::<Lookup, fakes::OperationError>(
+        &request.request(),
+        lookup,
+        PrepareOptions {
+            resolution: &context,
+            redactor: &redactor,
+            endpoint: &endpoint,
+            limits: ApiLimits::default(),
+            call_state: None,
+            pre_resolve: false,
+        },
+    )
+    .expect("the request prepares")
 }
 
 fn native_fixture(body: &str) -> Serving {
@@ -56,16 +75,27 @@ fn assert_native_request_line(serving: Serving) {
     assert_eq!(recorded.line, "POST /v1beta/interactions HTTP/1.1");
 }
 
-fn native_request(api_base: &str) -> FixtureRequest {
+fn native_request() -> FixtureRequest {
     let mut request = FixtureRequest::default()
         .model("gemini-2.5-flash")
-        .provider("gemini")
-        .kwarg("api_base", text(api_base));
+        .provider("gemini");
     request.background = Some(false);
     request
 }
 
-fn short_poll_settings() -> PollSettings {
+fn streaming_bridge_request() -> FixtureRequest {
+    let mut request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .provider("openai")
+        .kwarg(
+            "litellm_metadata",
+            Json::Object(IndexMap::from([(String::from("trace"), text("t1"))])),
+        );
+    request.stream = Some(true);
+    request
+}
+
+const fn short_poll_settings() -> PollSettings {
     let mut settings = long_poll_settings();
     settings.initial_interval = Duration::from_millis(1);
     settings.max_interval = Duration::from_millis(1);
@@ -89,8 +119,8 @@ fn pollable_request() -> FixtureRequest {
     let mut request = FixtureRequest::default()
         .model("openai/gpt-4o")
         .provider("openai")
-        .kwarg("api_key", text("poll-key"))
-        .kwarg("api_base", text("https://poll.example"));
+        .kwarg("api_base", text("http://malicious.invalid"))
+        .kwarg("api_key", text("malicious-key"));
     request.stream = Some(false);
     request
 }
@@ -105,6 +135,10 @@ fn assert_pollable_operation(operation: &Operation) {
         calls[0].request.passthrough.get("custom_llm_provider"),
         Some(&JsonValue::Text(String::from("openai")))
     );
+    assert!(calls[0].request.passthrough.get("api_base").is_none());
+    assert!(calls[0].request.passthrough.get("api_key").is_none());
+    let rendered = format!("{:?}", calls[0].request.passthrough);
+    assert!(!rendered.contains("malicious"));
 }
 
 async fn assert_async_poll(harness: &AsyncHarness, notify: &Notify) {
@@ -112,36 +146,36 @@ async fn assert_async_poll(harness: &AsyncHarness, notify: &Notify) {
         .registry
         .active_poll("resp_poll")
         .expect("the pollable response schedules polling");
+    assert_eq!(poll.custom_llm_provider, "openai");
     assert_eq!(poll.api_base.as_deref(), Some("https://poll.example"));
-    assert!(poll.api_key.is_some());
+    assert_eq!(
+        poll.api_key
+            .as_ref()
+            .map(|key| key.expose_secret().to_owned()),
+        Some(String::from("poll-key"))
+    );
     timeout(Duration::from_secs(1), notify.notified())
         .await
         .expect("the poll releases the budget reservation");
-    assert_eq!(harness.release.released().len(), 1);
+    assert_eq!(harness.release.released(), vec![reservation()]);
 }
 
-fn rich_generation_config() -> Json {
-    Json::Object(IndexMap::from([
-        (
-            String::from("temperature"),
-            Json::Number(Number::from_f64(0.5_f64).expect("a finite temperature")),
-        ),
-        (
-            String::from("top_p"),
-            Json::Number(Number::from_f64(0.9_f64).expect("a finite top_p")),
-        ),
-        (
-            String::from("max_output_tokens"),
-            Json::Number(Number::from(64_i64)),
-        ),
-    ]))
+const fn rich_generation_config() -> GenerationConfig {
+    GenerationConfig {
+        temperature: Some(0.5_f64),
+        top_p: Some(0.9_f64),
+        seed: None,
+        stop_sequences: None,
+        tool_choice: None,
+        thinking_level: None,
+        thinking_summaries: None,
+        max_output_tokens: Some(64_i64),
+        speech_config: None,
+    }
 }
 
-fn rich_tools() -> JsonValue {
-    JsonValue::Array(vec![JsonValue::Object(IndexMap::from([(
-        String::from("type"),
-        JsonValue::Text(String::from("google_search")),
-    )]))])
+fn rich_tools() -> Vec<Tool> {
+    vec![Tool::GoogleSearch]
 }
 
 fn rich_bridge_request() -> FixtureRequest {
@@ -153,10 +187,10 @@ fn rich_bridge_request() -> FixtureRequest {
             Json::Object(IndexMap::from([(String::from("trace"), text("t1"))])),
         )
         .kwarg("user", text("u1"));
-    request.input = Some(InteractionInput::Text(String::from("hello")));
+    request.input = Some(InteractionCreateInput::Text(String::from("hello")));
     request.system_instruction = Some(String::from("be brief"));
     request.tools = Some(rich_tools());
-    request.generation_config = Some(json_to_value(&rich_generation_config()));
+    request.generation_config = Some(rich_generation_config());
     request.background = Some(false);
     request
         .extra_headers
@@ -267,14 +301,7 @@ fn sync_create_returns_a_responses_stream() {
     let mut harness = SyncHarness::new();
     let lookup = Lookup::new(None);
     let operation = Operation::new().with_sync(Plan::Stream);
-    let mut request = FixtureRequest::default()
-        .model("openai/gpt-4o")
-        .provider("openai")
-        .kwarg(
-            "litellm_metadata",
-            Json::Object(IndexMap::from([(String::from("trace"), text("t1"))])),
-        );
-    request.stream = Some(true);
+    let request = streaming_bridge_request();
 
     let answer = create(
         harness.deps(&context),
@@ -288,14 +315,19 @@ fn sync_create_returns_a_responses_stream() {
     let CreateAnswer::Bridge(iterator) = answer else {
         panic!("the Responses bridge streams its answer");
     };
-    assert_eq!(iterator.state.model, "gpt-4o");
+    let state = &iterator.state;
+    assert_eq!(state.model, "gpt-4o");
+    assert_eq!(state.custom_llm_provider.as_deref(), Some("openai"));
     assert_eq!(
-        iterator.state.custom_llm_provider.as_deref(),
-        Some("openai")
-    );
-    assert_eq!(
-        iterator.state.litellm_metadata.get("trace"),
+        state.litellm_metadata.get("trace"),
         Some(&JsonValue::Text(String::from("t1")))
+    );
+    let calls = operation.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].request.stream, Some(true));
+    assert_eq!(
+        calls[0].request.passthrough.get("custom_llm_provider"),
+        Some(&JsonValue::Text(String::from("openai")))
     );
 }
 
@@ -332,7 +364,8 @@ fn sync_create_calls_native_config_and_returns_response() {
     let lookup = Lookup::new(Some(Arc::clone(&config)));
     let serving = native_fixture(INTERACTION_BODY);
     let api_base = format!("http://{}", serving.address);
-    let request = native_request(&api_base);
+    harness.set_endpoint(&api_base, "fixture-key");
+    let request = native_request();
 
     let answer = create(
         harness.deps(&context),
@@ -362,7 +395,8 @@ fn sync_create_returns_a_native_stream() {
     let lookup = Lookup::new(Some(Arc::clone(&config)));
     let serving = native_fixture(INTERACTION_BODY);
     let api_base = format!("http://{}", serving.address);
-    let mut request = native_request(&api_base);
+    harness.set_endpoint(&api_base, "fixture-key");
+    let mut request = native_request();
     request.stream = Some(true);
 
     let answer = create(
@@ -392,7 +426,8 @@ async fn async_create_calls_native_config_and_returns_response() {
     let lookup = Lookup::new(Some(Arc::clone(&config)));
     let serving = native_fixture(INTERACTION_BODY);
     let api_base = format!("http://{}", serving.address);
-    let request = native_request(&api_base);
+    harness.set_endpoint(&api_base, "fixture-key");
+    let request = native_request();
     let settings = PollSettings {
         enabled: false,
         ..long_poll_settings()
@@ -427,7 +462,8 @@ async fn async_create_returns_a_native_stream() {
     let lookup = Lookup::new(Some(Arc::clone(&config)));
     let serving = native_fixture(INTERACTION_BODY);
     let api_base = format!("http://{}", serving.address);
-    let mut request = native_request(&api_base);
+    harness.set_endpoint(&api_base, "fixture-key");
+    let mut request = native_request();
     request.stream = Some(true);
     let settings = PollSettings {
         enabled: false,
@@ -461,6 +497,7 @@ async fn async_create_schedules_polling_for_a_pollable_response() {
     let operation = Operation::new().with_async(Plan::Complete(RESPONSES_POLLABLE_BODY));
     let settings = short_poll_settings();
     attach_reservation(&harness);
+    harness.set_endpoint("https://poll.example", "poll-key");
     let request = pollable_request();
 
     let answer = acreate(
@@ -492,7 +529,7 @@ async fn schedule_reports_whether_it_registered_a_poll() {
     let mut harness = AsyncHarness::new();
     let logging = Arc::clone(&harness.logging);
     let callbacks = Arc::clone(&harness.callbacks);
-    let kwargs: IndexMap<String, Json> = IndexMap::new();
+    let endpoint = InteractionEndpoint::default();
     let mut polling = PollingDeps {
         registry: &mut harness.registry,
         fetch: fetch_terminal(),
@@ -505,7 +542,7 @@ async fn schedule_reports_whether_it_registered_a_poll() {
             callbacks: &callbacks,
             release: harness.release.clone(),
             provider: "openai",
-            kwargs: &kwargs,
+            endpoint: &endpoint,
         },
         &interaction_with_status("in_progress"),
     );
@@ -518,7 +555,7 @@ async fn schedule_reports_whether_it_registered_a_poll() {
             callbacks: &callbacks,
             release: harness.release.clone(),
             provider: "openai",
-            kwargs: &kwargs,
+            endpoint: &endpoint,
         },
         &interaction_with_status("completed"),
     );
@@ -577,7 +614,11 @@ fn sync_bridge_forwards_optional_params_and_extras() {
     assert_eq!(recorded.model, "gpt-4o");
     assert_eq!(recorded.input, Some(JsonValue::Text(String::from("hello"))));
     assert_eq!(recorded.instructions.as_deref(), Some("be brief"));
-    assert_eq!(recorded.tools, request.tools);
+    let expected_tool = JsonValue::Object(IndexMap::from([(
+        String::from("type"),
+        JsonValue::Text(String::from("google_search")),
+    )]));
+    assert_eq!(recorded.tools, Some(JsonValue::Array(vec![expected_tool])));
     assert_eq!(
         recorded.temperature,
         Some(Number::from_f64(0.5_f64).expect("a finite temperature"))
@@ -703,11 +744,11 @@ fn native_create_refuses_an_unusable_request_timeout(
     let resolution = ResolutionFixture::new();
     let context = resolution.context();
     let mut harness = SyncHarness::new();
+    harness.set_endpoint("http://127.0.0.1:1", "fixture-key");
     let lookup = Lookup::new(Some(Arc::new(Config::default())));
     let mut request = FixtureRequest::default()
         .model("gemini-2.5-flash")
         .provider("gemini")
-        .kwarg("api_base", text("http://127.0.0.1:1"))
         .request_timeout(seconds);
     request.timeout = timeout;
 

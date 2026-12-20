@@ -1,12 +1,17 @@
 use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_context::call_context::CallState;
+use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
+use betterlite_error::error::ErrorClass;
 use betterlite_http::interactions::base::Params;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse as UpstreamEvent;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
+use betterlite_redact::secret::Redactor;
 use serde_json::Number;
 
+use crate::api::interactions::create::error::OperationFailure;
 use crate::api::responses_handler::operation::{AsyncResponsesOperation, ResponsesOperation};
 use crate::api::responses_handler::streams::{
     AsyncResponsesAnswer, AsyncResponsesEventStream, ResponsesAnswer, SyncResponsesAnswer,
@@ -31,12 +36,36 @@ pub(super) enum Plan {
     Complete(&'static str),
     Stream,
     Fail(&'static str),
+    Mapped(ErrorClass),
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub(super) enum OperationError {
     #[error("{0}")]
     Refused(String),
+    #[error("classified operation failure")]
+    Classified(ErrorClass),
+}
+
+impl OperationFailure for OperationError {
+    fn operation_class(&self, provider: &str, model: &str, redactor: &Redactor) -> ErrorClass {
+        match self {
+            Self::Refused(message) => {
+                let raw = RawException {
+                    model: model.to_owned(),
+                    custom_llm_provider: provider.to_owned(),
+                    error_str: message.clone(),
+                    status_code: None,
+                    status_code_is_synthesized: false,
+                    message: Some(message.clone()),
+                    body: None,
+                    exception_type: String::from("ValueError"),
+                };
+                dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
+            }
+            Self::Classified(class) => class.clone(),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -94,7 +123,7 @@ enum PlannedAnswer {
 
 impl Operation {
     #[must_use]
-    pub(super) fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             sync_plan: Mutex::new(Plan::Complete(RESPONSES_BODY)),
             async_plan: Mutex::new(Plan::Complete(RESPONSES_BODY)),
@@ -153,6 +182,7 @@ impl Operation {
             Plan::Complete(body) => Ok(PlannedAnswer::Complete(complete_response(body))),
             Plan::Stream => Ok(PlannedAnswer::Stream),
             Plan::Fail(message) => Err(OperationError::Refused(message.to_owned())),
+            Plan::Mapped(class) => Err(OperationError::Classified(class)),
         }
     }
 }
@@ -225,5 +255,56 @@ impl AsyncResponsesOperation for Operation {
                 Ok(ResponsesAnswer::Stream(stream))
             }
         }
+    }
+}
+
+pub(super) struct PinnedOperation {
+    calls: Mutex<usize>,
+}
+
+impl PinnedOperation {
+    #[must_use]
+    pub(super) const fn new() -> Self {
+        Self {
+            calls: Mutex::new(0_usize),
+        }
+    }
+
+    #[must_use]
+    pub(super) fn calls(&self) -> usize {
+        *self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn record(&self) {
+        *self.calls.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+    }
+}
+
+impl ResponsesOperation for PinnedOperation {
+    type Context = CallState;
+    type Error = OperationError;
+
+    fn responses(
+        &self,
+        _request: &ResponsesRequest,
+        _context: Self::Context,
+    ) -> Result<SyncResponsesAnswer<Self::Error>, Self::Error> {
+        self.record();
+        Ok(ResponsesAnswer::Complete(complete_response(RESPONSES_BODY)))
+    }
+}
+
+#[async_trait]
+impl AsyncResponsesOperation for PinnedOperation {
+    type Context = CallState;
+    type Error = OperationError;
+
+    async fn aresponses(
+        &self,
+        _request: &ResponsesRequest,
+        _context: Self::Context,
+    ) -> Result<AsyncResponsesAnswer<Self::Error>, Self::Error> {
+        self.record();
+        Ok(ResponsesAnswer::Complete(complete_response(RESPONSES_BODY)))
     }
 }

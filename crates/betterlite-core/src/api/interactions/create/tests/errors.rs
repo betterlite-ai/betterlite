@@ -1,0 +1,451 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_error::error::details::{RateLimitDetails, ResponseDetails, TimeoutStatus};
+use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_error::rate_limit::RateLimitCategory;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_interactions::poll_settings::PollSettings;
+use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::decisions::Json;
+use betterlite_models::resolution::ResolutionError;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use indexmap::IndexMap;
+
+use crate::api::interactions::create::error::{
+    InteractionCreateError, InteractionCreateFailure, OperationFailure,
+};
+use crate::api::interactions::create::tests::fakes::{Operation, OperationError, Plan};
+use crate::api::interactions::create::tests::support::{
+    AsyncHarness, Config, FixtureError, FixtureRequest, INTERACTION_BODY, Lookup,
+    ResolutionFixture, SyncHarness, fetch_error, long_poll_settings, text,
+};
+use crate::api::interactions::create::{acreate, create};
+use crate::api::responses_create::error::CreateError;
+use crate::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateError};
+use crate::api::responses_create_http::error::CreateError as HttpCreateError;
+use crate::api::responses_provider_selection::error::CredentialBoundaryError;
+use crate::api::vector_store_http_write::error::BaseLlmException;
+
+type TestFailure = InteractionCreateFailure<FixtureError, OperationError>;
+
+fn redactor() -> Redactor {
+    Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds")
+}
+
+fn error_context(message: &str) -> ErrorContext {
+    ErrorContext {
+        message: message.to_owned(),
+        model: Some(String::from("gpt-4o")),
+        provider: Some(String::from("openai")),
+        max_retries: None,
+        num_retries: None,
+        body_type: None,
+        body_param: None,
+        body_code: None,
+    }
+}
+
+fn authentication_class() -> ErrorClass {
+    ErrorClass::Authentication(Box::new(ResponseDetails::<401>::with_status(
+        error_context("denied"),
+        Some(401),
+    )))
+}
+
+fn rate_limit_class() -> ErrorClass {
+    ErrorClass::RateLimit(Box::new(RateLimitDetails {
+        context: error_context("denied"),
+        category: RateLimitCategory::VendorRateLimit,
+        dimension: None,
+        headers: BTreeMap::new(),
+    }))
+}
+
+fn structured_bad_request_class() -> ErrorClass {
+    let mut context = error_context("denied");
+    context.body_type = Some(String::from("invalid_request_error"));
+    context.body_param = Some(String::from("input"));
+    context.body_code = Some(String::from("provider_code"));
+    ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(
+        context,
+        Some(400),
+    )))
+}
+
+fn assert_timeout_class(class: &ErrorClass) {
+    let ErrorClass::Timeout(details) = class else {
+        panic!("the transport timeout becomes a timeout class");
+    };
+    assert_eq!(details.original_status, TimeoutStatus(408));
+    assert_eq!(details.context.message, "Connection timed out");
+    assert_eq!(details.context.model.as_deref(), Some("default-model-name"));
+    assert_eq!(
+        details.context.provider.as_deref(),
+        Some("litellm-httpx-handler")
+    );
+}
+
+pub(super) fn delayed_fixture() -> (Serving, String) {
+    let serving = serve(
+        reply("200 OK", &[], INTERACTION_BODY),
+        Duration::from_millis(400),
+    )
+    .expect("the fixture serves");
+    let api_base = format!("http://{}", serving.address);
+    (serving, api_base)
+}
+
+fn bridge_failure(request: &FixtureRequest) -> TestFailure {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = SyncHarness::new();
+    let lookup = Lookup::new(None);
+    let operation = Operation::new().with_sync(Plan::Fail("invalid_request_error: refused"));
+    let Err(failure) = create(
+        harness.deps(&context),
+        &lookup,
+        &operation,
+        String::from("redaction context"),
+        &request.request(),
+    ) else {
+        panic!("the operation error is wrapped");
+    };
+    failure
+}
+
+#[test]
+fn native_sync_transport_timeout_is_classified_as_timeout() {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = SyncHarness::new();
+    let (serving, api_base) = delayed_fixture();
+    harness.set_endpoint(&api_base, "fixture-key");
+    let lookup = Lookup::new(Some(Arc::new(Config::default())));
+    let request = FixtureRequest::default()
+        .model("gemini-2.5-flash")
+        .provider("gemini")
+        .request_timeout(0.05_f64);
+
+    let result = create(
+        harness.deps(&context),
+        &lookup,
+        &Operation::new(),
+        String::from("sync timeout"),
+        &request.request(),
+    );
+
+    let Err(failure) = result else {
+        panic!("the delayed provider times out");
+    };
+    assert!(matches!(failure.error, InteractionCreateError::Native(_)));
+    assert_timeout_class(&failure.class);
+    assert_eq!(failure.class.metadata().status_code, 408_u16);
+    assert_eq!(failure.model, "gemini-2.5-flash");
+    assert_eq!(failure.custom_llm_provider, "gemini");
+    let recorded = serving.finish().expect("the fixture exits");
+    assert_eq!(recorded.line, "POST /v1beta/interactions HTTP/1.1");
+}
+
+#[tokio::test]
+async fn native_async_transport_timeout_is_classified_as_timeout() {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = AsyncHarness::new();
+    let (serving, api_base) = delayed_fixture();
+    harness.set_endpoint(&api_base, "fixture-key");
+    let lookup = Lookup::new(Some(Arc::new(Config::default())));
+    let request = FixtureRequest::default()
+        .model("gemini-2.5-flash")
+        .provider("gemini")
+        .request_timeout(0.05_f64);
+    let settings = PollSettings {
+        enabled: false,
+        ..long_poll_settings()
+    };
+
+    let result = acreate(
+        harness.deps(&context, fetch_error(), settings),
+        &lookup,
+        &Operation::new(),
+        String::from("async timeout"),
+        &request.request(),
+    )
+    .await;
+
+    let Err(failure) = result else {
+        panic!("the delayed provider times out");
+    };
+    assert!(matches!(failure.error, InteractionCreateError::Native(_)));
+    assert_timeout_class(&failure.class);
+    assert_eq!(failure.class.metadata().status_code, 408_u16);
+    assert_eq!(failure.model, "gemini-2.5-flash");
+    assert_eq!(failure.custom_llm_provider, "gemini");
+    serving.finish().expect("the fixture exits");
+}
+
+fn assert_redacted_failure(failure: &TestFailure) {
+    assert_eq!(
+        failure.completion_kwargs.get("api_key"),
+        Some(&JsonValue::Text(String::from("REDACTED")))
+    );
+    let Some(JsonValue::Object(headers)) = failure.completion_kwargs.get("extra_headers") else {
+        panic!("the failure context preserves extra headers");
+    };
+    assert_eq!(
+        headers.get("Authorization"),
+        Some(&JsonValue::Text(String::from("REDACTED")))
+    );
+    assert_eq!(
+        failure.completion_kwargs.get("tag"),
+        Some(&JsonValue::Text(String::from("keep-me")))
+    );
+    let rendered = format!("{failure:?}");
+    assert!(!rendered.contains("sk-live-secret"));
+    assert!(!rendered.contains("Bearer auth-secret"));
+    assert!(!rendered.contains("nested-secret"));
+    assert!(rendered.contains("keep-me"));
+    assert!(rendered.contains("trace-1"));
+}
+
+#[test]
+fn failure_redacts_sensitive_kwargs_and_headers() {
+    let mut request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .provider("openai")
+        .kwarg("api_key", text("sk-live-secret"))
+        .kwarg("tag", text("keep-me"))
+        .kwarg(
+            "metadata",
+            Json::Object(IndexMap::from([
+                (String::from("token"), text("nested-secret")),
+                (String::from("trace"), text("trace-1")),
+            ])),
+        );
+    request.extra_headers.insert(
+        String::from("Authorization"),
+        String::from("Bearer auth-secret"),
+    );
+
+    let failure = bridge_failure(&request);
+
+    assert_redacted_failure(&failure);
+}
+
+#[test]
+fn failure_debug_masks_unsanitized_fields() {
+    let request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .provider("openai");
+    let mut failure = bridge_failure(&request);
+    failure.completion_kwargs.insert(
+        String::from("api_key"),
+        JsonValue::Text(String::from("sk-raw")),
+    );
+    failure.extra_kwargs.insert(
+        String::from("Authorization"),
+        JsonValue::Text(String::from("Bearer raw-secret")),
+    );
+    failure.completion_kwargs.insert(
+        String::from("visible"),
+        JsonValue::Text(String::from("shown")),
+    );
+
+    let rendered = format!("{failure:?}");
+
+    assert!(!rendered.contains("sk-raw"));
+    assert!(!rendered.contains("Bearer raw-secret"));
+    assert!(rendered.contains("shown"));
+}
+
+#[test]
+fn sync_bridge_preserves_authentication_class() {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = SyncHarness::new();
+    let lookup = Lookup::new(None);
+    let operation = Operation::new().with_sync(Plan::Mapped(authentication_class()));
+    let request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .provider("openai");
+
+    let Err(failure) = create(
+        harness.deps(&context),
+        &lookup,
+        &operation,
+        String::from("auth context"),
+        &request.request(),
+    ) else {
+        panic!("the classified failure surfaces");
+    };
+
+    assert_eq!(failure.class, authentication_class());
+    assert_eq!(operation.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn async_bridge_preserves_rate_limit_class() {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = AsyncHarness::new();
+    let lookup = Lookup::new(None);
+    let operation = Operation::new().with_async(Plan::Mapped(rate_limit_class()));
+    let request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .provider("openai");
+    let settings = PollSettings {
+        enabled: false,
+        ..long_poll_settings()
+    };
+
+    let Err(failure) = acreate(
+        harness.deps(&context, fetch_error(), settings),
+        &lookup,
+        &operation,
+        String::from("rate context"),
+        &request.request(),
+    )
+    .await
+    else {
+        panic!("the classified failure surfaces");
+    };
+
+    assert_eq!(failure.class, rate_limit_class());
+    assert_eq!(operation.calls().len(), 1);
+}
+
+#[test]
+fn bridge_preserves_structured_bad_request_fields() {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = SyncHarness::new();
+    let lookup = Lookup::new(None);
+    let operation = Operation::new().with_sync(Plan::Mapped(structured_bad_request_class()));
+    let request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .provider("openai");
+
+    let Err(failure) = create(
+        harness.deps(&context),
+        &lookup,
+        &operation,
+        String::from("structured context"),
+        &request.request(),
+    ) else {
+        panic!("the classified failure surfaces");
+    };
+
+    assert_eq!(failure.class, structured_bad_request_class());
+    let ErrorClass::BadRequest(details) = &failure.class else {
+        panic!("the structured failure stays a bad request");
+    };
+    assert_eq!(details.body_type.as_deref(), Some("invalid_request_error"));
+    assert_eq!(details.body_param.as_deref(), Some("input"));
+    assert_eq!(details.body_code.as_deref(), Some("provider_code"));
+}
+
+#[test]
+fn create_error_401_preserves_authentication_class() {
+    let error = CreateError::Request(HttpCreateError::Provider(BaseLlmException {
+        status_code: 401,
+        message: String::from("denied"),
+        headers: BTreeMap::new(),
+        status_code_is_synthesized: false,
+    }));
+
+    let class = error.operation_class("openai", "gpt-4o", &redactor());
+
+    let ErrorClass::Authentication(details) = class else {
+        panic!("a 401 provider error stays authentication");
+    };
+    assert!(details.message.contains("denied"));
+    assert_eq!(details.status.0, 401_u16);
+    assert_eq!(details.model.as_deref(), Some("gpt-4o"));
+    assert_eq!(details.provider.as_deref(), Some("openai"));
+}
+
+#[test]
+fn async_create_error_causes_keep_their_classes() {
+    let redactor = redactor();
+    let boundary = CredentialBoundaryError {
+        message: String::from("denied"),
+        model: String::from("gpt-4o"),
+        provider: String::from("openai"),
+    };
+    let expected_boundary = boundary.class();
+    let boundary_error = AsyncCreateError {
+        cause: Box::new(AsyncCreateCause::CredentialBoundary(boundary)),
+        provider: String::from("openai"),
+        model: String::from("gpt-4o"),
+    };
+    assert_eq!(
+        boundary_error.operation_class("openai", "gpt-4o", &redactor),
+        expected_boundary
+    );
+
+    let resolution = ResolutionError::MissingProvider {
+        model: String::from("custom-model"),
+    };
+    let expected_message = resolution.to_string();
+    let resolution_error = AsyncCreateError {
+        cause: Box::new(AsyncCreateCause::ProviderResolution(resolution)),
+        provider: String::from("openai"),
+        model: String::from("custom-model"),
+    };
+    let class = resolution_error.operation_class("openai", "custom-model", &redactor);
+    let ErrorClass::BadRequest(details) = class else {
+        panic!("a provider resolution failure is a bad request");
+    };
+    assert_eq!(details.message, expected_message);
+    assert_eq!(details.status.0, 400_u16);
+    assert_eq!(details.model.as_deref(), Some("custom-model"));
+    assert_eq!(details.provider.as_deref(), Some(""));
+}
+
+#[test]
+fn async_create_error_null_response_stays_a_value_error_class() {
+    let error = AsyncCreateError {
+        cause: Box::new(AsyncCreateCause::NullResponse),
+        provider: String::from("openai"),
+        model: String::from("gpt-4o"),
+    };
+
+    let class = error.operation_class("openai", "gpt-4o", &redactor());
+
+    let ErrorClass::ApiConnection(details) = class else {
+        panic!("a bare ValueError becomes an API connection error");
+    };
+    assert!(details.message.contains("unexpected None"));
+    assert_eq!(details.model.as_deref(), Some("gpt-4o"));
+    assert_eq!(details.provider.as_deref(), Some("openai"));
+}
+
+#[test]
+fn unknown_model_containing_a_timeout_phrase_stays_bad_request() {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = SyncHarness::new();
+    let lookup = Lookup::new(None);
+    let operation = Operation::new();
+    let request = FixtureRequest::default().model("Request timed out");
+
+    let Err(failure) = create(
+        harness.deps(&context),
+        &lookup,
+        &operation,
+        String::from("resolution context"),
+        &request.request(),
+    ) else {
+        panic!("the unknown model fails resolution");
+    };
+
+    let ErrorClass::BadRequest(details) = &failure.class else {
+        panic!("resolution failures are bad requests, not phrase matches");
+    };
+    assert_eq!(details.status.0, 400_u16);
+    assert_eq!(details.model.as_deref(), Some("Request timed out"));
+    assert!(details.message.contains("GetLLMProvider Exception"));
+    assert!(operation.calls().is_empty());
+}
