@@ -150,6 +150,7 @@ description: >-
   B1100 registers routes/responses_ws_auth.rs as a stub, so fill only crates/betterlite-server/src/routes/responses_ws_auth.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
+  - "crates/betterlite-server/src/server/connections.rs"
   - "tools/oracle/src/websocket_oracle.rs"
   - "tools/oracle/src/runner/websocket.rs"
   - crates/betterlite-server/Cargo.toml
