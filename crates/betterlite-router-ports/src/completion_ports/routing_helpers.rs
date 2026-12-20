@@ -170,28 +170,17 @@ pub(super) fn skipped_ids(request: &RequestMap) -> Vec<String> {
 }
 
 pub(super) fn first_choice(response: &Json) -> (bool, Option<&str>) {
-    let choices = if let Json::Object(fields) = response {
-        if let Some(Json::List(items)) = fields.get("choices") {
-            Some(items)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let Some(choices) = choices else {
+    let Json::Object(fields) = response else {
         return (false, None);
     };
-    let reason = choices.first().and_then(|choice| {
-        if let Json::Object(entry) = choice {
-            if let Some(Json::Text(reason)) = entry.get("finish_reason") {
-                Some(reason.as_str())
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    });
-    (!choices.is_empty(), reason)
+    let Some(Json::List(choices)) = fields.get("choices") else {
+        return (false, None);
+    };
+    let Some(first) = choices.first() else {
+        return (false, None);
+    };
+    let Json::Object(entry) = first else {
+        return (true, None);
+    };
+    (true, text(entry, "finish_reason"))
 }

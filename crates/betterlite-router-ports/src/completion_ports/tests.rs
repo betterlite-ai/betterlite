@@ -22,7 +22,7 @@ use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
 use betterlite_router::deployment_catalog::types::Authority;
-use betterlite_router::router_core::pipeline::{self, StrategyRoute};
+use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute};
 use betterlite_router::router_core::route::{
     PromptInputs, RouteContext, RoutePolicy, RouteRequest,
 };
@@ -67,6 +67,35 @@ fn adapter(router: Arc<ProxyRouter>) -> RoutingAdapter {
     }
 }
 
+fn prepare_pick(router: &ProxyRouter, context: &RouteContext<'_>) -> (StrategyDispatch, Resolved) {
+    let snapshot = router.catalog_snapshot();
+    let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
+    let model_alias = BTreeMap::new();
+    let view = RoutingView {
+        router,
+        snapshot: &snapshot,
+    };
+    let catalog = CatalogResolver {
+        catalog: &snapshot,
+        model_group_alias: &aliases,
+        model_alias_map: &model_alias,
+        view: &view,
+    };
+    let mut dispatch = StrategyDispatch::new(RoutingStrategy::SimpleShuffle, None).unwrap();
+    let groups = RoutingGroups::default();
+    let shadowing = BTreeSet::new();
+    let mut route = StrategyRoute {
+        dispatch: &mut dispatch,
+        override_strategy: StrategyOverride::Absent,
+        scope: RoutingScope {
+            groups: &groups,
+            shadowing: &shadowing,
+        },
+    };
+    let resolved = pipeline::prepare(&catalog, context, &mut route).unwrap();
+    (dispatch, resolved)
+}
+
 // B016's pipeline run straight over the catalog: the pick each selection adapter has to agree with.
 async fn router_pick(router: &ProxyRouter, request: &RequestMap, skipped: &[String]) -> String {
     let messages = request.get("messages").cloned().unwrap();
@@ -93,31 +122,7 @@ async fn router_pick(router: &ProxyRouter, request: &RequestMap, skipped: &[Stri
         },
         clients: None,
     };
-    let snapshot = router.catalog_snapshot();
-    let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
-    let model_alias = BTreeMap::new();
-    let view = RoutingView {
-        router,
-        snapshot: &snapshot,
-    };
-    let catalog = CatalogResolver {
-        catalog: &snapshot,
-        model_group_alias: &aliases,
-        model_alias_map: &model_alias,
-        view: &view,
-    };
-    let mut dispatch = StrategyDispatch::new(RoutingStrategy::SimpleShuffle, None).unwrap();
-    let groups = RoutingGroups::default();
-    let shadowing = BTreeSet::new();
-    let mut route = StrategyRoute {
-        dispatch: &mut dispatch,
-        override_strategy: StrategyOverride::Absent,
-        scope: RoutingScope {
-            groups: &groups,
-            shadowing: &shadowing,
-        },
-    };
-    let resolved = pipeline::prepare(&catalog, &context, &mut route).unwrap();
+    let (mut dispatch, resolved) = prepare_pick(router, &context);
     let mut random = StdRng::seed_from_u64(7);
     let attempt = pipeline::route(&context, &mut dispatch, resolved, &mut random)
         .await

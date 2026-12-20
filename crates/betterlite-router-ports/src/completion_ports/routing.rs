@@ -184,7 +184,7 @@ impl RoutingAdapter {
             &router.catalog_queries(&snapshot).lookup,
             self.config.cooldown_time,
         );
-        checked.await.map_err(|error| pre_call_error(error, model))
+        checked.await.map_err(|error| pre_call_error(&error, model))
     }
 
     fn run_sync_check(&self, deployment: &Deployment) -> Result<(), RouterError> {
@@ -196,7 +196,7 @@ impl RoutingAdapter {
             checks: &checks,
         }
         .run()
-        .map_err(|error| pre_call_error(error, model))
+        .map_err(|error| pre_call_error(&error, model))
     }
 }
 

@@ -51,6 +51,8 @@ fn gate(router: Arc<ProxyRouter>, configured: &str) -> RoutingAdapter {
     false
 )]
 #[case::no_choices(r#"[{"chat":["backup"]}]"#, "{}", None, true)]
+#[case::empty_choices(r#"[{"chat":["backup"]}]"#, r#"{"choices":[]}"#, None, true)]
+#[case::no_reason(r#"[{"chat":["backup"]}]"#, r#"{"choices":[{}]}"#, None, false)]
 #[case::request_turns_off(r#"[{"chat":["backup"]}]"#, BLOCKED, Some("null"), false)]
 #[case::request_chain("null", BLOCKED, Some(r#"[{"chat":["backup"]}]"#), true)]
 fn content_filter_needs_a_chain(

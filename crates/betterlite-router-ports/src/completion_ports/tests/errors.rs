@@ -101,7 +101,7 @@ fn other_engine_failures_stay_plain() {
     let provider = fallback_error(FallbackError::Provider(Box::new(server_error())));
     assert_eq!(provider.class, server_error());
     let failed = pre_call_error(
-        PreCallError::Failed {
+        &PreCallError::Failed {
             message: String::from("the check failed"),
         },
         "openai/gpt-4o",
@@ -141,7 +141,7 @@ fn scheduler_failures_keep_their_class() {
 }
 
 struct Chunks {
-    chunks: VecDeque<Json>,
+    items: VecDeque<Json>,
     hidden: JsonObject,
     closed: Arc<Mutex<bool>>,
 }
@@ -149,7 +149,7 @@ struct Chunks {
 #[async_trait]
 impl RouterStream for Chunks {
     async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
-        Ok(self.chunks.pop_front())
+        Ok(self.items.pop_front())
     }
 
     async fn close(&mut self) {
@@ -221,7 +221,7 @@ async fn scheduled_streams_carry_the_stamp(#[case] own: Option<JsonObject>) {
     }
     let closed = Arc::new(Mutex::new(false));
     let stream = Chunks {
-        chunks: VecDeque::from([text("chunk")]),
+        items: VecDeque::from([text("chunk")]),
         hidden,
         closed: Arc::clone(&closed),
     };

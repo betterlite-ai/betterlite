@@ -78,7 +78,7 @@ pub(super) fn routing_error(error: RoutingError) -> RouterError {
 }
 
 // the pre-call RateLimitError a deployment over its limit raises: the deployment's model, llm_provider ""
-pub(super) fn pre_call_error(error: PreCallError, model: &str) -> RouterError {
+pub(super) fn pre_call_error(error: &PreCallError, model: &str) -> RouterError {
     let message = error.to_string();
     match error {
         PreCallError::RateLimited { .. } => rate_limit(

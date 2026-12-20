@@ -31,11 +31,10 @@ pub(crate) fn list(fields: &JsonObject, key: &str) -> Vec<Json> {
     }
 }
 
+// LiteLLM also accepts booleans as integer deployment orders.
 pub(crate) fn integer(value: &Json) -> Option<i64> {
     match value {
-        Json::Number(number) => number
-            .as_i64()
-            .or_else(|| number.as_u64().and_then(|raw| i64::try_from(raw).ok())),
+        Json::Number(number) => number.as_i64(),
         Json::Bool(true) => Some(1),
         Json::Bool(false) => Some(0),
         Json::Null | Json::Text(_) | Json::List(_) | Json::Object(_) => None,

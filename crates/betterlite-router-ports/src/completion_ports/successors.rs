@@ -188,7 +188,7 @@ impl Successors {
     }
 }
 
-fn failure_of(class: &ErrorClass) -> FallbackFailure {
+const fn failure_of(class: &ErrorClass) -> FallbackFailure {
     if matches!(class, ErrorClass::ContextWindowExceeded(_)) {
         FallbackFailure::ContextWindow
     } else if matches!(class, ErrorClass::ContentPolicyViolation(_)) {

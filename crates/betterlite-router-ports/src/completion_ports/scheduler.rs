@@ -143,11 +143,9 @@ impl Schedulers for SchedulerAdapter {
         call: Arc<dyn AsyncAttempt>,
     ) -> Result<AsyncAnswer, RouterError> {
         let router = self.source.current()?;
-        let scheduler = self
-            .config
-            .scheduler
-            .as_ref()
-            .ok_or_else(|| RouterError::from("the request scheduler is not configured"))?;
+        let Some(scheduler) = &self.config.scheduler else {
+            return Err(RouterError::from("the request scheduler is not configured"));
+        };
         let priority_u8 = u8::try_from(priority).map_err(|error| {
             RouterError::from(format!(
                 "the request priority {priority} is out of range: {error}"

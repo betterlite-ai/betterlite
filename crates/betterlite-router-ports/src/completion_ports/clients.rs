@@ -165,8 +165,8 @@ impl DeploymentClients for ClientsAdapter {
         context.update(&view);
         request.insert(String::from(key), Json::Object(context.metadata.clone()));
         request.insert(String::from("model_info"), Json::Object(context.model_info));
-        if let Some(tools) = context.tools {
-            request.insert(String::from("tools"), Json::List(tools));
+        if let Some(merged) = context.tools {
+            request.insert(String::from("tools"), Json::List(merged));
         }
         if let Some(choice) = context.tool_choice {
             request.insert(String::from("tool_choice"), choice);

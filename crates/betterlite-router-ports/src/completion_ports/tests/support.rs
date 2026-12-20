@@ -320,7 +320,7 @@ pub(crate) struct Target {
 
 #[async_trait]
 impl CallTarget for Target {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "_acompletion"
     }
 
@@ -432,65 +432,74 @@ pub(crate) fn completion(
     compiler: Arc<dyn PromptCompiler>,
 ) -> RouterCompletion {
     let source: Arc<dyn RouterSource> = Arc::new(router);
-    let caller: Arc<dyn CallTarget> = target;
+    let scheduler = SchedulerAdapter {
+        source: Arc::clone(&source),
+        config: Arc::new(SchedulerConfig {
+            scheduler: None,
+            timeouts: router_timeouts(),
+        }),
+    };
     let routing: Arc<dyn Routing> = Arc::new(RoutingAdapter {
         source: Arc::clone(&source),
         config: Arc::new(routing_config(Vec::new(), Arc::new(Cooldowns::default()))),
     });
     let clients: Arc<dyn DeploymentClients> = Arc::new(clients_over(Arc::clone(&source), None));
-    let prompts = Arc::new(PromptsAdapter {
-        source: Arc::clone(&source),
-        routing: Arc::clone(&routing),
-        clients: Arc::clone(&clients),
-        compiler,
-    });
-    let parts = RouterCompletionParts {
-        api_base: Arc::new(RuntimeApiBase::bundled()),
+    let prompts = PromptsAdapter {
+        source,
         routing,
-        stamps: Arc::new(StampsAdapter {
-            source: Arc::clone(&source),
-        }),
-        helpers: Arc::new(StreamHelpersAdapter {
-            source: Arc::clone(&source),
-        }),
-        streams: Arc::new(StreamsAdapter {
-            source: Arc::clone(&source),
-            fallbacks: Arc::clone(&fallbacks),
-        }),
-        fallbacks,
-        reasoning: Arc::new(ReasoningAdapter {
-            source: Arc::clone(&source),
-            params: Arc::new(Unknown),
-        }),
-        compaction: Arc::new(CompactionAdapter {
-            source: Arc::clone(&source),
-        }),
-        scheduler: Arc::new(SchedulerAdapter {
-            source: Arc::clone(&source),
-            config: Arc::new(SchedulerConfig {
-                scheduler: None,
-                timeouts: router_timeouts(),
-            }),
-        }),
-        metrics: Arc::new(MetricsAdapter {
-            source: Arc::clone(&source),
-            counters: Arc::new(Counters::default()),
-        }),
         clients,
-        prompts,
-        silent: SilentExperiments {
-            runtime: Handle::current(),
-        },
-        clock: Arc::new(Clock),
-        bridge: Arc::new(ThreadBridge {
-            runtime: Handle::current(),
-        }),
-        async_target: Arc::clone(&caller),
-        sync_target: caller,
+        compiler,
     };
+    let parts = completion_parts(prompts, target, fallbacks, scheduler);
     RouterCompletion {
         parts: Arc::new(parts),
         settings: Arc::new(RouterSettings::default()),
         counters: Arc::new(Mutex::new(BTreeMap::new())),
+    }
+}
+
+fn completion_parts(
+    prompts: PromptsAdapter,
+    caller: Arc<dyn CallTarget>,
+    fallbacks: Arc<dyn FallbackRuns>,
+    scheduler: SchedulerAdapter,
+) -> RouterCompletionParts {
+    let source = &prompts.source;
+    let runtime = Handle::current();
+    RouterCompletionParts {
+        api_base: Arc::new(RuntimeApiBase::bundled()),
+        routing: Arc::clone(&prompts.routing),
+        stamps: Arc::new(StampsAdapter {
+            source: Arc::clone(source),
+        }),
+        helpers: Arc::new(StreamHelpersAdapter {
+            source: Arc::clone(source),
+        }),
+        streams: Arc::new(StreamsAdapter {
+            source: Arc::clone(source),
+            fallbacks: Arc::clone(&fallbacks),
+        }),
+        fallbacks,
+        reasoning: Arc::new(ReasoningAdapter {
+            source: Arc::clone(source),
+            params: Arc::new(Unknown),
+        }),
+        compaction: Arc::new(CompactionAdapter {
+            source: Arc::clone(source),
+        }),
+        scheduler: Arc::new(scheduler),
+        metrics: Arc::new(MetricsAdapter {
+            source: Arc::clone(source),
+            counters: Arc::new(Counters::default()),
+        }),
+        clients: Arc::clone(&prompts.clients),
+        prompts: Arc::new(prompts),
+        silent: SilentExperiments {
+            runtime: runtime.clone(),
+        },
+        clock: Arc::new(Clock),
+        bridge: Arc::new(ThreadBridge { runtime }),
+        async_target: Arc::clone(&caller),
+        sync_target: caller,
     }
 }
