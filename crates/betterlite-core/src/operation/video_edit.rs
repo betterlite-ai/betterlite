@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
+use betterlite_openai::videos::VideoOptions;
 use serde::Deserialize;
 
 use super::video_extension::Extension;
@@ -44,7 +45,7 @@ pub trait Calls: Send + Sync {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Arguments {
+struct Arguments {
     video_id: String,
     prompt: String,
     custom_llm_provider: Option<String>,
@@ -53,7 +54,7 @@ pub(super) struct Arguments {
     extra_body: Option<Params>,
     timeout: Option<f64>,
     #[serde(flatten)]
-    pub(super) kwargs: Params,
+    kwargs: Params,
 }
 
 #[derive(Clone, Copy)]
@@ -72,24 +73,39 @@ pub fn invalid(message: String) -> VideoRouterError {
 }
 
 impl Job {
+    fn arguments(
+        self,
+        mut fields: VideoOptions,
+    ) -> Result<(Arguments, Option<String>), VideoRouterError> {
+        let seconds = match self {
+            Self::Edit => None,
+            Self::Extension => {
+                let mut duration = VideoOptions::new();
+                if let Some(value) = fields.remove("seconds") {
+                    duration.insert("seconds".to_owned(), value);
+                }
+                let extension: Extension =
+                    serde_path_to_error::deserialize(JsonValue::Object(duration))
+                        .map_err(|error| invalid(error.to_string()))?;
+                Some(extension.seconds)
+            }
+        };
+        if let Some(JsonValue::String(raw)) = fields.get("extra_body") {
+            let body = serde_json::from_str(raw)
+                .map_err(|error| invalid(format!("extra_body: {error}")))?;
+            fields.insert("extra_body".to_owned(), body);
+        }
+        let named = serde_path_to_error::deserialize(JsonValue::Object(fields))
+            .map_err(|error| invalid(error.to_string()))?;
+        Ok((named, seconds))
+    }
+
     pub async fn direct(
         self,
         calls: &dyn Calls,
         args: VideoCallArgs,
     ) -> Result<VideoReply, VideoRouterError> {
-        let data = JsonValue::Object(args.fields);
-        let (named, seconds) = match self {
-            Self::Edit => (
-                serde_path_to_error::deserialize(data)
-                    .map_err(|error| invalid(error.to_string()))?,
-                None,
-            ),
-            Self::Extension => {
-                let extension: Extension = serde_path_to_error::deserialize(data)
-                    .map_err(|error| invalid(error.to_string()))?;
-                (extension.common, Some(extension.seconds))
-            }
-        };
+        let (named, seconds) = self.arguments(args.fields)?;
         let timeout = named.duration()?;
         let media = args
             .uploads

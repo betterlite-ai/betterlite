@@ -1,11 +1,14 @@
 #![cfg(test)]
 
 use crate::api::bfl::edit::media::SuppliedMedia;
-use crate::api::video_router_calls::calls::VideoRouterError;
-use crate::api::video_router_calls::types::{VideoCallArgs, VideoReply, VideoUpload};
+use crate::api::video_router_calls::calls::{VideoRouterCalls, VideoRouterError};
+use crate::api::video_router_calls::route::VideoRouteView;
+use crate::api::video_router_calls::types::{
+    VideoCallArgs, VideoCallKind, VideoReply, VideoUpload,
+};
 use crate::dispatch::log::TracingCallLog;
 use crate::dispatch::{Dispatch, NoRules};
-use crate::operation::video_edit::{Calls, Input, VideoEditRequest};
+use crate::operation::video_edit::{Calls, Input, Job, Routing, VideoEditRequest, invalid};
 use crate::operation::{CallResult, Operation};
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
@@ -118,4 +121,126 @@ pub(in crate::dispatch) async fn exercise(kind: &str, model: Option<&str>) {
 #[tokio::test]
 async fn video_entry_behavior(#[case] model: Option<&str>) {
     exercise("edit", model).await;
+}
+
+struct View;
+
+impl VideoRouteView for View {
+    fn is_recognized_model(&self, model: &str) -> bool {
+        model == "cinema"
+    }
+    fn map_team_model(&self, model: &str, team: &str) -> Option<String> {
+        assert_eq!(team, "team");
+        (model == "mapped").then(|| "cinema".to_owned())
+    }
+    fn team_public_model_names_has(&self, model: &str) -> bool {
+        model == "public"
+    }
+    fn model_names_has(&self, model: &str) -> bool {
+        model == "denied"
+    }
+    fn pass_through_all_models(&self) -> bool {
+        true
+    }
+    fn has_default_or_pattern(&self) -> bool {
+        false
+    }
+    fn deployment_names_has(&self, _model: &str) -> bool {
+        false
+    }
+}
+
+macro_rules! refusing_router {
+    ($($method:ident),+) => {
+        #[async_trait]
+        impl VideoRouterCalls for Recorder {
+            $(async fn $method(&self, model: &str, args: VideoCallArgs) -> Result<VideoReply, VideoRouterError> {
+                assert_eq!(args.fields.get("model").unwrap(), model);
+                assert!(!args.specific_deployment);
+                self.0.lock().unwrap().push(format!("{} {model}", stringify!($method)));
+                Err(invalid("rejected".to_owned()))
+            })+
+        }
+    };
+}
+
+refusing_router!(
+    avideo_generation,
+    avideo_list,
+    avideo_status,
+    avideo_content,
+    avideo_remix,
+    avideo_create_character,
+    avideo_get_character,
+    avideo_edit,
+    avideo_extension
+);
+
+#[rstest]
+#[case::router_edit("cinema", false, None, "avideo_edit cinema")]
+#[case::router_extension("mapped", false, Some("team"), "avideo_extension cinema")]
+#[case::admin("public", true, None, "avideo_edit public")]
+#[case::member("public", false, None, "edit")]
+#[case::team_admin("public", true, Some("team"), "edit")]
+#[case::missing("denied", false, None, "")]
+#[tokio::test]
+async fn router_choice(
+    #[case] model: &str,
+    #[case] admin: bool,
+    #[case] team: Option<&str>,
+    #[case] expected: &str,
+) {
+    let calls = Arc::new(Recorder::default());
+    let request = VideoEditRequest {
+        args: arguments("edit", Some(model)),
+        direct: Arc::<Recorder>::clone(&calls),
+        routing: Some(Routing {
+            view: Arc::new(View),
+            calls: Arc::<Recorder>::clone(&calls),
+        }),
+        user_model: None,
+        team: team.map(str::to_owned),
+        admin,
+    };
+    let result = if model == "mapped" {
+        super::route(request, Job::Extension, VideoCallKind::Extension).await
+    } else {
+        super::route(request, Job::Edit, VideoCallKind::Edit).await
+    };
+    if expected.is_empty() {
+        assert!(matches!(result, Err(VideoRouterError::NotFound(_))));
+        assert!(calls.0.lock().unwrap().is_empty());
+        return;
+    }
+    if expected == "edit" {
+        result.unwrap();
+    } else {
+        assert_eq!(result.unwrap_err().to_string(), "rejected");
+    }
+    assert_eq!(*calls.0.lock().unwrap(), [expected]);
+}
+
+#[rstest]
+#[case::api_key("api_key")]
+#[case::base("api_base")]
+#[tokio::test]
+async fn explicit_credentials(#[case] name: &str) {
+    let mut args = arguments("edit", Some("named"));
+    args.fields
+        .insert(name.to_owned(), JsonValue::from("given"));
+    let request = VideoEditRequest {
+        args,
+        direct: Arc::new(Recorder::default()),
+        routing: None,
+        user_model: None,
+        team: None,
+        admin: false,
+    };
+    let reply = super::route(request, Job::Edit, VideoCallKind::Edit)
+        .await
+        .unwrap();
+    let VideoReply::Json(value) = reply else {
+        panic!("missing JSON")
+    };
+    assert_eq!(value.get(name).unwrap(), "given");
 }

@@ -53,7 +53,8 @@ pub(super) async fn route(
                 .routing
                 .ok_or_else(|| VideoRouterError::not_found(kind, &model))?;
             args.specific_deployment = specific_deployment;
-            args.fields.remove("model");
+            args.fields
+                .insert("model".to_owned(), JsonValue::from(model.clone()));
             match job {
                 Job::Edit => ports.calls.avideo_edit(&model, args).await,
                 Job::Extension => ports.calls.avideo_extension(&model, args).await,
