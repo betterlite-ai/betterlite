@@ -115,5 +115,5 @@ pitfalls:
 - 'Call current() once per port call and keep that Arc for the call; reading the handle again mid-call can mix two routers in one attempt.'
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2250
   max_new_expects: 0
