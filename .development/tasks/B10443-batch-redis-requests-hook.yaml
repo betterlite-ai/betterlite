@@ -122,6 +122,7 @@ dod:
     proof: [deviation-rows]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^api::batch_precall::/) | test(/^sections::callback_settings::tests::/) | test(/^app::callbacks::hooks::tests::batch_redis::/) | test(/^app::inference::response_cache::/) | test(/^proxy_logging::v3_limiter::batch::/)'
   commands:
     - id: core-tests
       why: the halves are not reachable alone, or splitting them changed the Retrieve operation
