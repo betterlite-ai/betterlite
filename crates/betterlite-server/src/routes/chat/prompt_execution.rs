@@ -1,21 +1,23 @@
-use betterlite_openai::chat::deployment::ChatDeployment;
-use secrecy::SecretString;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use axum::Json;
 use axum::http::request::Parts;
-use axum::response::Response;
+use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::chat::first_message::first_message_has_content;
 use betterlite_error::envelope::EnvelopeError;
+use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_models::prompt_contracts::PromptParams;
-use betterlite_openai::chat::{ChatRequest, RequestError};
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::openai_base_config::Object;
+use secrecy::SecretString;
 use thiserror::Error;
 
-use super::failure::not_found_failure;
+use self::options::provider_request;
 use super::intake::routed_deployment;
 use super::streaming::ChatCalls;
 use super::{CallContext, ChatRouteState, ErrorLayer, PreparedChat, execute_chat};
@@ -27,7 +29,6 @@ use crate::management_effects::wrapper::default_management_auth;
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCall, PreCallInput};
-use crate::routing::router_weights::strip_untrusted_root_controls;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
 
@@ -45,15 +46,21 @@ pub(crate) enum ExecutionError {
     PreCall(#[source] Box<PreCallError>),
     #[error("could not encode the chat request")]
     Encode(#[from] serde_json::Error),
-    #[error("invalid prompt chat request")]
-    Request(#[from] RequestError),
+    #[error("invalid or unsupported prompt parameter: {name}")]
+    Parameter { name: &'static str },
+    #[error("invalid chat parameter: {name}")]
+    Request {
+        name: String,
+        #[source]
+        source: serde_json::Error,
+    },
     #[error("missing pre-call identifier")]
     MissingId,
 }
 
 impl fmt::Debug for ExecutionError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, formatter)
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
     }
 }
 
@@ -123,30 +130,54 @@ async fn send(
     let model = data.get("model").and_then(JsonValue::as_str);
     let mut deployment = match routed_deployment(chat, model, caller).await {
         Ok(deployment) => deployment,
-        Err(error) => return Ok(not_found_failure(&call, &error)),
+        Err(error) => {
+            let body = BTreeMap::from([("detail", error.detail)]);
+            return Ok((ProxyModelNotFoundError::STATUS, Json(body)).into_response());
+        }
     };
-    apply_transport(&mut deployment, &mut data);
+    apply_transport(&mut deployment, &mut data)?;
     let prepared = prepare(caller, original, &data)?;
     Ok(Box::pin(execute_chat(chat, prepared, &deployment, &call)).await)
 }
 
 // The production step returns the resolved edge settings in data, without the intermediate intake result.
-fn apply_transport(deployment: &mut ChatDeployment, data: &mut Object) {
-    if let Some(JsonValue::String(key)) = data.remove("api_key") {
+fn apply_transport(
+    deployment: &mut ChatDeployment,
+    data: &mut Object,
+) -> Result<(), ExecutionError> {
+    // The chat deployment has one deadline and no per-call retry budget.
+    for name in ["stream_timeout", "num_retries", "base_url", "api_base"] {
+        if data.get(name).is_some_and(|value| !value.is_null()) {
+            return Err(ExecutionError::Parameter { name });
+        }
+    }
+    if let Some(key) = take_text(data, "api_key")? {
         deployment.api_key = Some(SecretString::from(key));
         deployment.authorization = None;
     }
-    if let Some(JsonValue::String(organization)) = data.remove("organization") {
+    if let Some(organization) = take_text(data, "organization")? {
         deployment.organization = Some(organization);
     }
-    if let Some(seconds) = data.remove("timeout").and_then(|value| value.as_f64())
-        && let Ok(timeout) = Duration::try_from_secs_f64(seconds)
-    {
+    if let Some(value) = data.remove("timeout").filter(|item| !item.is_null()) {
+        let invalid = ExecutionError::Parameter { name: "timeout" };
+        let Some(seconds) = value.as_f64() else {
+            return Err(invalid);
+        };
+        let timeout = Duration::try_from_secs_f64(seconds).map_err(|_error| invalid)?;
         deployment.timeout = timeout;
         deployment.timeout_seconds = seconds;
     }
-    data.remove("stream_timeout");
-    data.remove("num_retries");
+    Ok(())
+}
+
+fn take_text(data: &mut Object, name: &'static str) -> Result<Option<String>, ExecutionError> {
+    match data.remove(name) {
+        Some(JsonValue::String(text)) => Ok(Some(text)),
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(
+            JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Object(_) | JsonValue::Array(_),
+        ) => Err(ExecutionError::Parameter { name }),
+    }
 }
 
 fn chat_state(state: &ServerState) -> Result<ChatRouteState, ExecutionError> {
@@ -171,15 +202,7 @@ fn prepare(
     data: &Object,
 ) -> Result<PreparedChat, ExecutionError> {
     let bytes = serde_json::to_vec(data)?;
-    let mut request = ChatRequest::parse(&bytes)?;
-    // The pre-call has already run intake. Its logging and key metadata belong only to the stream.
-    request.passthrough.retain(|name, _| {
-        original.contains_key(name)
-            || matches!(name.as_str(), "extra_headers" | "ttl" | "drop_params")
-    });
-    strip_untrusted_root_controls(&mut request.passthrough);
-    request.passthrough.shift_remove("metadata");
-    request.passthrough.shift_remove("litellm_metadata");
+    let mut request = provider_request(original, data)?;
     let client_model = Some(request_model(original).to_owned());
     let stream = stream_caller(caller, None, &bytes, client_model, &mut request);
     Ok(PreparedChat {
@@ -189,4 +212,5 @@ fn prepare(
     })
 }
 
+mod options;
 mod tests;
