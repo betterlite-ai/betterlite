@@ -30,9 +30,7 @@ pub(super) fn plan(
         model: fields.get("model").and_then(JsonValue::as_str),
         team_id: request.team_id.as_deref(),
         is_proxy_admin_without_team: request.admin_without_team,
-        has_api_key_or_base: ["api_key", "api_base"]
-            .iter()
-            .any(|key| fields.contains_key(*key)),
+        has_api_key_or_base: has_api_key_or_base(&fields),
         user_model: request.user_model.as_deref(),
     };
     let view = request
@@ -119,6 +117,14 @@ where
             }
         }
     }
+}
+
+// route_request takes the credential shortcut on key presence, even for an explicit null.
+#[must_use]
+pub fn has_api_key_or_base(fields: &VideoOptions) -> bool {
+    ["api_key", "api_base"]
+        .iter()
+        .any(|key| fields.contains_key(*key))
 }
 
 pub(crate) mod tests;

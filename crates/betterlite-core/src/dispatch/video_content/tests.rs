@@ -186,6 +186,19 @@ async fn content_failure(#[case] model: &str, #[case] expected: u16, #[case] ste
     assert_eq!(trace.steps(), steps);
 }
 
+#[rstest]
+#[tokio::test]
+async fn credential_shortcut(#[values("api_key", "api_base")] field: &str) {
+    let trace = Trace::default();
+    let mut job = request(&trace, Some("private"));
+    job.fields.insert(field.to_owned(), JsonValue::Null);
+    let result = super::execute(job, &context(None, SystemTime::UNIX_EPOCH))
+        .await
+        .unwrap();
+    assert_eq!(result, [0, 255]);
+    assert_eq!(trace.steps(), ["router-content", "private"]);
+}
+
 #[tokio::test]
 async fn missing_router_is_internal() {
     let trace = Trace::default();
