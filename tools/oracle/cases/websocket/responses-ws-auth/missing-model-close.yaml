@@ -1,0 +1,31 @@
+kind: websocket
+name: responses-ws-auth-missing-model-close
+path: /v1/responses
+headers:
+  Authorization: Bearer sk-fixed
+requested_subprotocols: []
+expected_http_status: 101
+negotiated_subprotocol: null
+config: |
+  general_settings:
+    disable_model_info_refresh: true
+    master_key: sk-fixed
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: __WEBSOCKET_PROVIDER__/v1
+        api_key: sk-provider
+no_upstream: true
+frames:
+  - direction: client_to_provider
+    action: send
+    text: "{\"type\":\"response.create\"}"
+  - direction: provider_to_client
+    action: expect
+    text: "{\"type\": \"error\", \"error\": {\"type\": \"invalid_request_error\", \"message\": \"No model provided. Supply ?model=<model> in the URL or include 'model' in the first response.create event.\"}}"
+close:
+  initiator: provider
+  code: 1008
+  reason: "No model provided"
+execution_seconds: 15

@@ -11,7 +11,9 @@ use crate::websocket_driver::{
     provider::{ProviderHandle, ProviderObservation, start},
     service::{ServiceInput, ServiceTag},
 };
-use crate::websocket_oracle::{WebSocketBounds, WebSocketCase, output_matches, upstream_matches};
+use crate::websocket_oracle::{
+    Direction, WebSocketBounds, WebSocketCase, output_matches, upstream_matches,
+};
 use crate::{OracleError, cli::Options, helpers, paths::safe_name};
 use betterlite_oracle_runner::compare::compare_helper;
 use betterlite_oracle_runner::helpers::{HelperCall, run_pair};
@@ -141,7 +143,21 @@ fn attempt(
     let (observed, upstream) = result?;
     stopped?;
     compare_transcript(case, &observed).map_err(|pointer| scenario_invalid(case, &pointer))?;
-    let Some(Err(pointer)) = upstream.map(|record| upstream_matches(case, &record)) else {
+    let Some(record) = upstream else {
+        return Ok(false);
+    };
+    let mut expected = case.clone();
+    if let Some(text) = expected.expected_upstream_first_text.take() {
+        let first = expected
+            .frames
+            .iter_mut()
+            .find(|frame| frame.direction == Direction::ClientToProvider)
+            .ok_or_else(|| {
+                scenario_invalid(case, "expected upstream text without a client frame")
+            })?;
+        first.text = Some(text);
+    }
+    let Err(pointer) = upstream_matches(&expected, &record) else {
         return Ok(false);
     };
     writeln!(io::stderr().lock(), "FAIL {}: {pointer}", case.name).map_err(OracleError::Output)?;
@@ -161,7 +177,7 @@ async fn capture(
             return Err(error);
         }
     };
-    let upstream = if observed.handshake.status == 101 {
+    let upstream = if observed.handshake.status == 101 && !case.no_upstream {
         Some(
             provider
                 .finish(Duration::from_secs(case.execution_seconds))
@@ -171,7 +187,7 @@ async fn capture(
         let connections = provider.cancel().await?;
         if connections != 0 {
             return Err(DriverError::Transport(
-                "preaccept refusal opened an upstream connection".to_owned(),
+                "unexpected upstream connection".to_owned(),
             ));
         }
         None
