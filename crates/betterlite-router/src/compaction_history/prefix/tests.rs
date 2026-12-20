@@ -4,7 +4,7 @@ use std::fmt::Debug;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
-use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::api_boundaries::{ApiLimitError, ApiLimits};
 use betterlite_core::api::responses_input_messages::error::InputMessagesError;
 use betterlite_core::api::responses_tool_namespaces::error::NamespaceToolsError;
 use betterlite_core::api::responses_tool_namespaces::records::{
@@ -18,9 +18,11 @@ use tracing::subscriber::with_default;
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
-use crate::compaction_history::compactor::{ParentInput, ResponsesInput, compactor_input};
+use crate::compaction_history::compactor::{
+    ParentInput, ResponsesInput, ResponsesPrefix as _, compactor_input,
+};
 use crate::compaction_history::contracts::{History, ResponsesPayload, SummaryTools};
-use crate::compaction_history::error::{CompactionSource, ErrorKind};
+use crate::compaction_history::error::{CompactionSource, ErrorKind, RequestValidationError};
 use crate::compaction_history::prefix::CachedPrefix;
 
 #[derive(Clone, Default)]
@@ -80,6 +82,14 @@ fn closed_history(call_id: &str) -> History {
         tail_count: 1,
         calls: vec![call_id.to_owned()],
         results: vec![call_id.to_owned()],
+    }
+}
+
+fn prefix_with_limits(limits: ApiLimits) -> CachedPrefix {
+    let cache = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    CachedPrefix {
+        cache: Arc::new(cache),
+        limits,
     }
 }
 
@@ -223,8 +233,10 @@ fn prefix_keeps_reasoning_as_inspection_text() {
         cache: Arc::new(cache),
         limits: ApiLimits::default(),
     };
-    let items: Vec<Json> =
-        serde_json::from_str(r#"[{"type":"reasoning","content":"thought"}]"#).unwrap();
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"thought"}]}]"#,
+    )
+    .unwrap();
     let request: Json = serde_json::from_str("{}").unwrap();
     let messages = prefix.messages(&items, &request).unwrap();
     let expected: Vec<ChatMessage> =
@@ -306,6 +318,211 @@ fn prefix_unreadable_tool_is_a_conversion_error() {
     let error = prefix.tools(&tools).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Conversion);
     assert!(matches!(error.source, Some(CompactionSource::Json(_))));
+}
+
+#[test]
+fn prefix_direct_function_call_keeps_null_content() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[
+            {"type":"function_call","call_id":"call_direct","name":"lookup","arguments":"{}"},
+            {"type":"function_call_output","call_id":"call_direct","output":"42"}
+        ]"#,
+    )
+    .unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let messages = prefix.messages(&items, &request).unwrap();
+    let wire: Vec<Json> = serde_json::from_value(serde_json::to_value(&messages).unwrap()).unwrap();
+    let expected: Vec<Json> = serde_json::from_str(
+        r#"[
+            {"role":"assistant","content":null,"tool_calls":[{"id":"call_direct","type":"function","function":{"name":"lookup","arguments":"{}"},"index":0}]},
+            {"role":"tool","content":"42","tool_call_id":"call_direct"}
+        ]"#,
+    )
+    .unwrap();
+    assert_eq!(wire, expected);
+}
+
+#[test]
+fn prefix_rejects_incomplete_function_call_output() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[
+            {"type":"function_call","call_id":"call_incomplete","name":"lookup","arguments":"{}"},
+            {"type":"function_call_output","call_id":"call_incomplete"}
+        ]"#,
+    )
+    .unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let error = prefix.messages(&items, &request).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert_eq!(error.model, "");
+    assert_eq!(
+        error.reason,
+        "input item 1 of type function_call_output is missing required field output"
+    );
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Validation(
+            RequestValidationError::MissingField {
+                position: 1,
+                kind: "function_call_output",
+                field: "output",
+            }
+        ))
+    ));
+}
+
+#[test]
+fn prefix_rejects_unknown_item_type() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> =
+        serde_json::from_str(r#"[{"type":"mystery","role":"user","content":"hi"}]"#).unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let error = prefix.messages(&items, &request).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert_eq!(error.reason, "input item 0 has unsupported type mystery");
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Validation(
+            RequestValidationError::UnknownType { position: 0, kind }
+        )) if kind == "mystery"
+    ));
+}
+
+#[test]
+fn prefix_rejects_non_text_item_type() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> =
+        serde_json::from_str(r#"[{"type":7,"role":"user","content":"hi"}]"#).unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let error = prefix.messages(&items, &request).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert_eq!(error.reason, "input item 0 must have a string type");
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Validation(
+            RequestValidationError::TypeNotText { position: 0 }
+        ))
+    ));
+}
+
+#[test]
+fn prefix_accepts_an_item_reference() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> = serde_json::from_str(r#"[{"id":"item_1"}]"#).unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    assert!(prefix.messages(&items, &request).unwrap().is_empty());
+}
+
+#[test]
+fn prefix_messages_limit_checks_before_validation_and_copy() {
+    let prefix = prefix_with_limits(ApiLimits {
+        max_items: 2,
+        ..ApiLimits::default()
+    });
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let at_limit: Vec<Json> =
+        serde_json::from_str(r#"[{"role":"user","content":"a"},{"role":"user","content":"b"}]"#)
+            .unwrap();
+    assert_eq!(prefix.messages(&at_limit, &request).unwrap().len(), 2);
+    let above_limit: Vec<Json> = serde_json::from_str(
+        r#"[
+            {"role":"user","content":"a"},
+            {"role":"user","content":"b"},
+            {"type":"function_call_output","call_id":"call_limit"}
+        ]"#,
+    )
+    .unwrap();
+    let error = prefix.messages(&above_limit, &request).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert_eq!(
+        error.reason,
+        "the request collected 3 items; the maximum is 2"
+    );
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Input(InputMessagesError::Limit(
+            ApiLimitError::TooManyItems {
+                observed: 3,
+                limit: 2,
+            }
+        )))
+    ));
+}
+
+#[test]
+fn prefix_tools_limit_counts_ordinary_tools() {
+    let prefix = prefix_with_limits(ApiLimits {
+        max_items: 2,
+        ..ApiLimits::default()
+    });
+    let at_limit: Vec<Json> =
+        serde_json::from_str(r#"[{"type":"function","name":"a"},{"type":"function","name":"b"}]"#)
+            .unwrap();
+    assert_eq!(prefix.tools(&at_limit).unwrap().len(), 2);
+    let above_limit: Vec<Json> = serde_json::from_str(
+        r#"[
+            {"type":"function","name":"a"},
+            {"type":"function","name":"b"},
+            {"type":"function","name":"c"}
+        ]"#,
+    )
+    .unwrap();
+    let error = prefix.tools(&above_limit).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert_eq!(
+        error.reason,
+        "the request collected 3 items; the maximum is 2"
+    );
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Limit(ApiLimitError::TooManyItems {
+            observed: 3,
+            limit: 2,
+        }))
+    ));
+}
+
+#[test]
+fn prefix_tools_limit_counts_namespace_members() {
+    let prefix = prefix_with_limits(ApiLimits {
+        max_items: 3,
+        ..ApiLimits::default()
+    });
+    let at_limit: Vec<Json> = serde_json::from_str(
+        r#"[
+            {"type":"namespace","name":"crm","tools":[
+                {"type":"function","name":"lookup"},
+                {"type":"function","name":"create"}
+            ]}
+        ]"#,
+    )
+    .unwrap();
+    assert_eq!(prefix.tools(&at_limit).unwrap().len(), 2);
+    let above_limit: Vec<Json> = serde_json::from_str(
+        r#"[
+            {"type":"namespace","name":"crm","tools":[
+                {"type":"function","name":"lookup"},
+                {"type":"function","name":"create"}
+            ]},
+            {"type":"function","name":"crm__lookup"}
+        ]"#,
+    )
+    .unwrap();
+    let error = prefix.tools(&above_limit).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert_eq!(
+        error.reason,
+        "the request collected 4 items; the maximum is 3"
+    );
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Limit(ApiLimitError::TooManyItems {
+            observed: 4,
+            limit: 3,
+        }))
+    ));
 }
 
 #[test]

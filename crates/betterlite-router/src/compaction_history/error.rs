@@ -1,3 +1,4 @@
+use betterlite_core::api::api_boundaries::ApiLimitError;
 use betterlite_core::api::responses_input_messages::error::InputMessagesError;
 use betterlite_core::api::responses_tool_namespaces::error::NamespaceToolsError;
 use thiserror::Error;
@@ -10,6 +11,20 @@ pub enum ErrorKind {
 }
 
 #[derive(Debug, Error)]
+pub enum RequestValidationError {
+    #[error("input item {position} must have a string type")]
+    TypeNotText { position: usize },
+    #[error("input item {position} has unsupported type {kind}")]
+    UnknownType { position: usize, kind: String },
+    #[error("input item {position} of type {kind} is missing required field {field}")]
+    MissingField {
+        position: usize,
+        kind: &'static str,
+        field: &'static str,
+    },
+}
+
+#[derive(Debug, Error)]
 pub enum CompactionSource {
     #[error(transparent)]
     Json(#[from] serde_json::Error),
@@ -17,6 +32,10 @@ pub enum CompactionSource {
     Input(#[from] InputMessagesError),
     #[error(transparent)]
     Tools(#[from] NamespaceToolsError),
+    #[error(transparent)]
+    Limit(#[from] ApiLimitError),
+    #[error(transparent)]
+    Validation(#[from] RequestValidationError),
 }
 
 #[derive(Debug, Error)]
