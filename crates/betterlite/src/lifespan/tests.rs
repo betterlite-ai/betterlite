@@ -14,11 +14,13 @@ use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
+use secrecy::ExposeSecret as _;
 use tokio::time::Instant;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
+use crate::config_boot::test_support::{managed_state, secret_lookup};
 use crate::job_scheduler::BoxFuture;
 use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::error::{LifespanError, StepError};
@@ -27,7 +29,8 @@ use crate::lifespan::ports::{
     AgentGrantMigration, ProxyServe, ServeAddress, ServeApp, ServeError, ShutdownSteps,
     StartupSteps,
 };
-use crate::lifespan::startup::{filter, migrations};
+use crate::lifespan::shutdown::{self, ShutdownInputs};
+use crate::lifespan::startup::{self, filter, migrations};
 use crate::lifespan::{
     LifespanInputs, SemanticFilterStartup, StartupHookError, StartupHooks, run_proxy,
 };
@@ -873,4 +876,47 @@ async fn config_file_path_errors_keep_the_config_text_out_of_the_error_and_logs(
     );
     assert!(!contents.contains(secret), "{contents}");
     assert!(!outcome.stderr.contains(secret), "{}", outcome.stderr);
+}
+
+#[tokio::test]
+async fn startup_reuses_the_load_lookup() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_file(
+        &directory,
+        "managed.yaml",
+        "general_settings:\n  master_key: os.environ/LOAD_LOOKUP_SECRET\n",
+    );
+    let mut prepared = base_harness().prepare();
+    prepared
+        .inputs
+        .environment
+        .insert("CONFIG_FILE_PATH".to_owned(), path);
+    let lookup = Arc::new(secret_lookup(Some(managed_state(Some("sk-managed")))));
+    let started = startup::start_with_secrets(&mut prepared.inputs, Arc::clone(&lookup))
+        .await
+        .unwrap()
+        .started;
+    assert!(Arc::ptr_eq(&started.secrets, &lookup));
+    assert_eq!(
+        prepared
+            .inputs
+            .config
+            .general_settings
+            .master_key
+            .as_ref()
+            .map(|secret| secret.expose_secret().to_owned()),
+        Some("sk-managed".to_owned())
+    );
+    assert!(
+        !prepared
+            .inputs
+            .environment
+            .contains_key("LOAD_LOOKUP_SECRET")
+    );
+    let inputs = ShutdownInputs {
+        steps: prepared.inputs.shutdown.as_ref(),
+        python_hooks: prepared.inputs.python_hooks.as_ref(),
+    };
+    let stopped = shutdown::stop(inputs, started).await;
+    finish_run(&prepared.recording, stopped).await.unwrap();
 }
