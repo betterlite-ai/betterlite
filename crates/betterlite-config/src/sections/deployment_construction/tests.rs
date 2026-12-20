@@ -205,6 +205,17 @@ fn missing_or_empty_environment_reference_leaves_the_field_unset(
     assert!(settings.deployments[0].entry_fields().is_empty());
 }
 
+#[test]
+fn blank_environment_reference_leaves_the_bound_unset() {
+    let settings = load_source(
+        &model_source("ptu_effective_from: os.environ/PTU_FROM"),
+        &[("PTU_FROM", " ")],
+    )
+    .expect("a blank reference loads");
+    assert_eq!(settings.deployments, vec![super::Deployment::default()]);
+    assert!(settings.deployments[0].entry_fields().is_empty());
+}
+
 #[rstest]
 #[case::null_count("ptu_count: null")]
 #[case::null_rate("cost_per_ptu_per_hour: null")]
