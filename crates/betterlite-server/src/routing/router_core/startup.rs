@@ -143,14 +143,14 @@ impl IoTokenReservationHook for RuntimeIoHook {
         let mut refund = Box::pin(async move {
             settle(counter.as_ref(), &mut body, Outcome::Failure).await;
         });
-        // A local refund completes synchronously. A Redis write outlives a cancelled transport.
+        // A local refund settles now; an unfinished remote write rides the runtime's refund tracker.
         if refund.as_mut().now_or_never().is_none() {
-            match Handle::try_current() {
-                Ok(runtime) => {
+            Handle::try_current().map_or_else(
+                |error| tracing::warn!(%error, "no runtime to finish the token refund"),
+                |runtime| {
                     self.tasks.spawn_on(refund, &runtime);
-                }
-                Err(error) => tracing::warn!(%error, "no runtime to finish the token refund"),
-            }
+                },
+            );
         }
     }
 
