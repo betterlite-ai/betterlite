@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
+use std::io::{Read as _, Write as _};
+use std::net::TcpListener;
 use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use betterlite_error::error::details::{RateLimitDetails, ResponseDetails, TimeoutStatus};
@@ -26,6 +29,7 @@ use crate::api::interactions::create::{acreate, create};
 use crate::api::responses_create::error::CreateError;
 use crate::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateError};
 use crate::api::responses_create_http::error::CreateError as HttpCreateError;
+use crate::api::responses_parameters::error::ResponsesParametersError;
 use crate::api::responses_provider_selection::error::CredentialBoundaryError;
 use crate::api::vector_store_http_write::error::BaseLlmException;
 
@@ -448,4 +452,121 @@ fn unknown_model_containing_a_timeout_phrase_stays_bad_request() {
     assert_eq!(details.model.as_deref(), Some("Request timed out"));
     assert!(details.message.contains("GetLLMProvider Exception"));
     assert!(operation.calls().is_empty());
+}
+
+fn unsupported_params() -> CreateError {
+    CreateError::Param(ResponsesParametersError::UnsupportedParams {
+        provider: String::from("openai"),
+        model: String::from("gpt-4o"),
+        params: String::from("temperature"),
+    })
+}
+
+fn assert_unsupported(class: ErrorClass) {
+    let ErrorClass::UnsupportedParams(details) = class else {
+        panic!("unsupported parameters keep their own class");
+    };
+    assert!(
+        details
+            .message
+            .contains("does not support parameters: temperature")
+    );
+    assert_eq!(details.model.as_deref(), Some("gpt-4o"));
+    assert_eq!(details.provider.as_deref(), Some("openai"));
+}
+
+#[test]
+fn create_error_unsupported_params_keeps_its_class() {
+    assert_unsupported(unsupported_params().operation_class("openai", "gpt-4o", &redactor()));
+}
+
+#[test]
+fn async_create_error_unsupported_params_keeps_its_class() {
+    let error = AsyncCreateError {
+        cause: Box::new(AsyncCreateCause::Create(unsupported_params())),
+        provider: String::from("openai"),
+        model: String::from("gpt-4o"),
+    };
+
+    assert_unsupported(error.operation_class("ignored", "ignored", &redactor()));
+}
+
+fn slow_body_fixture() -> (JoinHandle<()>, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("the fixture binds");
+    let api_base = format!(
+        "http://{}",
+        listener.local_addr().expect("the fixture has an address")
+    );
+    let server = thread::spawn(move || {
+        let (mut stream, _peer) = listener.accept().expect("the client connects");
+        let mut seen = [0_u8; 4096];
+        let _read = stream.read(&mut seen);
+        let head = format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            INTERACTION_BODY.len()
+        );
+        let _head = stream.write_all(head.as_bytes());
+        let _flushed = stream.flush();
+        thread::sleep(Duration::from_millis(400));
+        let _body = stream.write_all(INTERACTION_BODY.as_bytes());
+    });
+    (server, api_base)
+}
+
+#[test]
+fn native_sync_response_body_timeout_is_classified_as_timeout() {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = SyncHarness::new();
+    let (server, api_base) = slow_body_fixture();
+    harness.set_endpoint(&api_base, "fixture-key");
+    let lookup = Lookup::new(Some(Arc::new(Config::default())));
+    let request = FixtureRequest::default()
+        .model("gemini-2.5-flash")
+        .provider("gemini")
+        .request_timeout(0.1_f64);
+
+    let result = create(
+        harness.deps(&context),
+        &lookup,
+        &Operation::new(),
+        String::from("slow body"),
+        &request.request(),
+    );
+
+    let Err(failure) = result else {
+        panic!("the delayed body times out");
+    };
+    assert_timeout_class(&failure.class);
+    assert_eq!(failure.class.metadata().status_code, 408_u16);
+    server.join().expect("the fixture exits");
+}
+
+#[test]
+fn failure_text_hides_a_credential_echoed_by_the_operation() {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = SyncHarness::new();
+    let lookup = Lookup::new(None);
+    let operation = Operation::new().with_sync(Plan::Fail(
+        "rejected Bearer abcdefghij1234567890 by upstream",
+    ));
+    let request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .provider("openai");
+
+    let Err(failure) = create(
+        harness.deps(&context),
+        &lookup,
+        &operation,
+        String::from("echoed credential"),
+        &request.request(),
+    ) else {
+        panic!("the operation error is wrapped");
+    };
+
+    assert!(!failure.to_string().contains("abcdefghij1234567890"));
+    assert!(!format!("{failure:?}").contains("abcdefghij1234567890"));
+    assert!(failure.error.to_string().contains("abcdefghij1234567890"));
+    assert!(failure.to_string().contains("rejected"));
 }

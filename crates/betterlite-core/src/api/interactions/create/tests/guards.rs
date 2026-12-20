@@ -4,7 +4,11 @@ use std::time::{Duration, SystemTime};
 use betterlite_context::call_context::{BillingPolicy, CallContext, CallInputs, CallState, Phase};
 use betterlite_error::error::ErrorClass;
 use betterlite_interactions::poll_settings::PollSettings;
+use betterlite_interactions::types::content::{Content, TextContent};
+use betterlite_interactions::types::json::{Json as InteractionJson, Object as InteractionObject};
+use betterlite_interactions::types::tools::{Function, Tool};
 use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use uuid::Uuid;
 
 use crate::api::interactions::create::error::InteractionCreateError;
@@ -365,4 +369,206 @@ async fn native_async_dispatch_propagates_call_context_state() {
     assert_eq!(seen[0].call_state, Some(expected));
     super::assert_native_response_seen(&config);
     super::assert_native_request_line(serving);
+}
+
+fn expired_call_state(now: SystemTime) -> CallState {
+    CallState {
+        id: Uuid::from_u128(45_u128),
+        deadline: Some(now - Duration::from_secs(50)),
+        parent_id: None,
+        billing: BillingPolicy::Include,
+        privacy: false,
+        phase: Phase::Request,
+        billing_time: now - Duration::from_secs(100),
+    }
+}
+
+fn assert_deadline_rejected(class: &ErrorClass) {
+    assert!(matches!(class, ErrorClass::Timeout(_)));
+    assert_eq!(class.metadata().status_code, 408_u16);
+}
+
+#[test]
+fn native_sync_dispatch_rejects_a_call_whose_deadline_already_passed() {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = SyncHarness::new();
+    let now = SystemTime::now();
+    harness.clock = Box::new(move || now);
+    let config = Arc::new(Config::default());
+    let lookup = Lookup::new(Some(Arc::clone(&config)));
+    let request = FixtureRequest::default()
+        .model("gemini-2.5-flash")
+        .provider("gemini");
+
+    let result = create(
+        harness.deps(&context),
+        &lookup,
+        &PinnedOperation::new(),
+        expired_call_state(now),
+        &request.request(),
+    );
+
+    let Err(failure) = result else {
+        panic!("an expired deadline never reaches the provider");
+    };
+    assert!(matches!(
+        failure.error,
+        InteractionCreateError::DeadlineExceeded
+    ));
+    assert_deadline_rejected(&failure.class);
+    assert!(config.transforms().is_empty());
+}
+
+#[tokio::test]
+async fn native_async_dispatch_rejects_a_call_whose_deadline_already_passed() {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = AsyncHarness::new();
+    let now = SystemTime::now();
+    harness.clock = Box::new(move || now);
+    let config = Arc::new(Config::default());
+    let lookup = Lookup::new(Some(Arc::clone(&config)));
+    let request = FixtureRequest::default()
+        .model("gemini-2.5-flash")
+        .provider("gemini");
+
+    let result = acreate(
+        harness.deps(&context, fetch_error(), long_poll_settings()),
+        &lookup,
+        &PinnedOperation::new(),
+        expired_call_state(now),
+        &request.request(),
+    )
+    .await;
+
+    let Err(failure) = result else {
+        panic!("an expired deadline never reaches the provider");
+    };
+    assert!(matches!(
+        failure.error,
+        InteractionCreateError::DeadlineExceeded
+    ));
+    assert_deadline_rejected(&failure.class);
+    assert!(config.transforms().is_empty());
+}
+
+fn assert_item_budget(request: &FixtureRequest, exact: usize) {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = SyncHarness::new();
+    let lookup = Lookup::new(None);
+    let operation = Operation::new();
+    harness.limits.max_items = exact;
+
+    create(
+        harness.deps(&context),
+        &lookup,
+        &operation,
+        String::from("exact nested items"),
+        &request.request(),
+    )
+    .expect("the exact nested item count is accepted");
+    assert_eq!(operation.calls().len(), 1_usize);
+
+    harness.limits.max_items = exact.saturating_sub(1);
+    let Err(failure) = create(
+        harness.deps(&context),
+        &lookup,
+        &operation,
+        String::from("one nested item too many"),
+        &request.request(),
+    ) else {
+        panic!("one nested item over the limit is rejected");
+    };
+    assert_limit_rejected(&failure.class, 400_u16, "too_many_items");
+    assert_eq!(operation.calls().len(), 1_usize);
+}
+
+fn text_content() -> Content {
+    Content::Text(TextContent {
+        text: Some(String::from("part")),
+        annotations: None,
+    })
+}
+
+#[test]
+fn request_item_limit_counts_content_inside_a_single_step() {
+    let step = InteractionStep {
+        kind: InteractionStepKind::UserInput,
+        content: Some(InteractionStepContent::ContentList(vec![
+            text_content(),
+            text_content(),
+            text_content(),
+        ])),
+    };
+    let request =
+        FixtureRequest::default()
+            .model("openai/gpt-4o")
+            .input(InteractionCreateInput::List(vec![
+                InteractionInputItem::Step(step),
+            ]));
+
+    assert_item_budget(&request, 4_usize);
+}
+
+#[test]
+fn request_item_limit_counts_members_nested_inside_kwargs() {
+    let nested = Json::Object(IndexMap::from([(
+        String::from("list"),
+        Json::List(vec![Json::Bool(true), Json::Bool(false)]),
+    )]));
+    let request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .kwarg("meta", nested);
+
+    assert_item_budget(&request, 4_usize);
+}
+
+#[test]
+fn request_item_limit_counts_members_nested_inside_tool_schemas() {
+    let schema = InteractionJson::Object(InteractionObject::from([(
+        String::from("outer"),
+        InteractionJson::Object(InteractionObject::from([(
+            String::from("inner"),
+            InteractionJson::Null,
+        )])),
+    )]));
+    let tool = Tool::Function(Function {
+        name: Some(String::from("lookup")),
+        description: None,
+        parameters: Some(schema),
+    });
+    let request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .tools(vec![tool]);
+
+    assert_item_budget(&request, 3_usize);
+}
+
+#[test]
+fn oversized_model_and_provider_are_not_copied_into_a_limit_failure() {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = SyncHarness::new();
+    harness.limits.max_json_bytes = 0_usize;
+    let lookup = Lookup::new(None);
+    let model = "m".repeat(8192);
+    let provider = "p".repeat(8192);
+    let request = FixtureRequest::default().model(&model).provider(&provider);
+
+    let Err(failure) = create(
+        harness.deps(&context),
+        &lookup,
+        &Operation::new(),
+        String::from("oversized identifiers"),
+        &request.request(),
+    ) else {
+        panic!("the oversized request is rejected");
+    };
+
+    assert!(failure.model.is_empty());
+    assert!(failure.custom_llm_provider.is_empty());
+    assert!(!format!("{failure:?}").contains(&model));
+    assert!(!format!("{failure:?}").contains(&provider));
 }

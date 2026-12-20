@@ -18,6 +18,7 @@ use tokio::sync::Notify;
 use tokio::task::yield_now;
 use tokio::time::timeout;
 
+use super::error::InteractionCreateError;
 use super::native::provider_id;
 use super::polling::{PollSchedule, schedule};
 use super::prepare::{PrepareOptions, PreparedConfig, prepare};
@@ -25,7 +26,7 @@ use super::request::{
     InteractionCreateInput, InteractionEndpoint, InteractionInputItem, InteractionStep,
     InteractionStepContent, InteractionStepKind, PollingDeps,
 };
-use super::{CreateAnswer, InteractionCreateError, acreate, create};
+use super::{CreateAnswer, acreate, create};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::interactions::create::tests::fakes::{Operation, Plan, RESPONSES_POLLABLE_BODY};
 use crate::api::interactions::create::tests::support::{
@@ -35,9 +36,9 @@ use crate::api::interactions::create::tests::support::{
 use crate::api::interactions::utils::selection::InteractionsProvider;
 use betterlite_error::error::ErrorClass;
 use betterlite_interactions::poll_settings::PollSettings;
-use betterlite_interactions::types::config::GenerationConfig;
 use betterlite_interactions::types::content::{Content, TextContent};
 use betterlite_interactions::types::interaction::{InteractionInput, Turn, TurnContent};
+use betterlite_interactions::types::json::{Json as InteractionJson, Object as InteractionObject};
 use betterlite_interactions::types::response::InteractionsApiResponse;
 use betterlite_interactions::types::tools::Tool;
 use betterlite_models::controls::json_value::JsonValue;
@@ -49,6 +50,7 @@ use indexmap::IndexMap;
 mod errors;
 mod forwarding;
 mod guards;
+mod limits;
 mod routing;
 mod transport;
 
@@ -167,18 +169,21 @@ async fn assert_async_poll(harness: &AsyncHarness, notify: &Notify) {
     assert_eq!(harness.release.released(), vec![reservation()]);
 }
 
-const fn rich_generation_config() -> GenerationConfig {
-    GenerationConfig {
-        temperature: Some(0.5_f64),
-        top_p: Some(0.9_f64),
-        seed: None,
-        stop_sequences: None,
-        tool_choice: None,
-        thinking_level: None,
-        thinking_summaries: None,
-        max_output_tokens: Some(64_i64),
-        speech_config: None,
-    }
+fn rich_generation_config() -> InteractionObject {
+    InteractionObject::from([
+        (
+            String::from("temperature"),
+            InteractionJson::Number(Number::from_f64(0.5_f64).expect("a finite temperature")),
+        ),
+        (
+            String::from("top_p"),
+            InteractionJson::Number(Number::from_f64(0.9_f64).expect("a finite top_p")),
+        ),
+        (
+            String::from("max_output_tokens"),
+            InteractionJson::Number(Number::from(64_i64)),
+        ),
+    ])
 }
 
 fn rich_tools() -> Vec<Tool> {

@@ -4,7 +4,6 @@ use super::request::{InteractionCreateRequest, InteractionEndpoint};
 use crate::api::agents::item::error::ProviderFailure;
 use crate::api::interactions::utils::selection::InteractionsProvider;
 use crate::api::transcription_call::decisions_json;
-use betterlite_context::call_context::CallState;
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_http::interactions::base::{Logging, Params, RequestHeaders};
 use betterlite_http::interactions::create::asynchronous::async_create_interaction;
@@ -21,7 +20,7 @@ use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::error::Error as StdError;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 mod sync;
 pub(crate) use self::sync::call_sync;
 pub(crate) struct NativeSyncDeps<'deps> {
@@ -29,12 +28,14 @@ pub(crate) struct NativeSyncDeps<'deps> {
     pub(crate) http: &'deps mut Logging,
     pub(crate) logging: &'deps mut LoggingState,
     pub(crate) endpoint: &'deps InteractionEndpoint,
+    pub(crate) now: &'deps (dyn Fn() -> SystemTime + Send + Sync),
 }
 pub(crate) struct NativeAsyncDeps<'deps> {
     pub(crate) clients: &'deps mut HttpClients,
     pub(crate) http: &'deps mut Logging,
     pub(crate) logging: &'deps Arc<Mutex<Option<InteractionLoggingState>>>,
     pub(crate) endpoint: &'deps InteractionEndpoint,
+    pub(crate) now: &'deps (dyn Fn() -> SystemTime + Send + Sync),
 }
 pub(crate) async fn call_async<Config, Call>(
     config: &Config,
@@ -61,6 +62,7 @@ where
             prepared,
             kind,
             endpoint: deps.endpoint,
+            now: deps.now,
         },
     )
     .await
@@ -87,6 +89,7 @@ struct NativeSend<'call, 'request> {
     prepared: &'call Prepared,
     kind: InteractionsProvider,
     endpoint: &'call InteractionEndpoint,
+    now: &'call (dyn Fn() -> SystemTime + Send + Sync),
 }
 async fn send_async<Config, Call>(
     config: &Config,
@@ -107,8 +110,9 @@ where
         prepared,
         kind,
         endpoint,
+        now,
     } = send;
-    let native = PreparedNative::new::<Config, Call>(request, prepared, endpoint)?;
+    let native = PreparedNative::new::<Config, Call>(request, prepared, endpoint, now())?;
     let sent = native.sent(request, prepared, kind);
     async_create_interaction(config, clients, http, None, &sent)
         .await
@@ -124,13 +128,20 @@ impl PreparedNative {
         request: &InteractionCreateRequest<'_>,
         prepared: &Prepared,
         endpoint: &InteractionEndpoint,
+        now: SystemTime,
     ) -> Result<Self, InteractionCreateError<Config::Error, Call>>
     where
         Config: CreateInteractionConfig,
         Config::Error: ProviderFailure,
         Call: StdError + Send + Sync + 'static,
     {
-        let remaining = deadline_remaining(prepared.call_state);
+        let remaining = match prepared.call_state.and_then(|state| state.deadline) {
+            Some(deadline) => match deadline.duration_since(now) {
+                Ok(left) if !left.is_zero() => Some(left),
+                Ok(_) | Err(_) => return Err(InteractionCreateError::DeadlineExceeded),
+            },
+            None => None,
+        };
         let base = if request.timeout.is_some() {
             Duration::ZERO
         } else {
@@ -175,7 +186,8 @@ impl PreparedNative {
         }
     }
 }
-fn native_params(extras: &Params, endpoint: &InteractionEndpoint) -> Params {
+
+pub(crate) fn native_params(extras: &Params, endpoint: &InteractionEndpoint) -> Params {
     let mut params = extras.clone();
     if let Some(api_base) = &endpoint.api_base {
         params.insert(String::from("api_base"), JsonValue::Text(api_base.clone()));
@@ -188,30 +200,18 @@ fn native_params(extras: &Params, endpoint: &InteractionEndpoint) -> Params {
     }
     params
 }
-fn deadline_remaining(state: Option<CallState>) -> Option<Duration> {
-    let state = state?;
-    let deadline = state.deadline?;
-    Some(
-        deadline
-            .duration_since(state.billing_time)
-            .unwrap_or(Duration::ZERO),
-    )
-}
+
 fn bounded_timeout(timeout: Duration, remaining: Option<Duration>) -> Duration {
     let Some(remaining) = remaining else {
         return timeout;
     };
-    let floor = if remaining.is_zero() {
-        Duration::from_nanos(1)
-    } else {
-        remaining
-    };
     if timeout.is_zero() {
-        floor
+        remaining
     } else {
-        timeout.min(floor)
+        timeout.min(remaining)
     }
 }
+
 pub(crate) fn provider_id(kind: InteractionsProvider, provider: &str) -> ProviderId {
     match kind {
         InteractionsProvider::GoogleAiStudio => ProviderId::Gemini,

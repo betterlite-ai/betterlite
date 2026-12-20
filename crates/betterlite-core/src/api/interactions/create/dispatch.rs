@@ -22,24 +22,9 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 pub(super) struct DispatchOps<'request, 'data, 'prepared, Lookup, Operation, Release, FetchError> {
-    request: &'request InteractionCreateRequest<'data>,
-    prepared: &'prepared Prepared,
-    marker: PhantomData<fn() -> (Lookup, Operation, Release, FetchError)>,
-}
-impl<'request, 'data, 'prepared, Lookup, Operation, Release, FetchError>
-    DispatchOps<'request, 'data, 'prepared, Lookup, Operation, Release, FetchError>
-{
-    #[must_use]
-    pub(super) const fn new(
-        request: &'request InteractionCreateRequest<'data>,
-        prepared: &'prepared Prepared,
-    ) -> Self {
-        Self {
-            request,
-            prepared,
-            marker: PhantomData,
-        }
-    }
+    pub(super) request: &'request InteractionCreateRequest<'data>,
+    pub(super) prepared: &'prepared Prepared,
+    pub(super) marker: PhantomData<fn() -> (Lookup, Operation, Release, FetchError)>,
 }
 impl<'request, 'data, 'prepared, Lookup, Operation>
     DispatchOps<'request, 'data, 'prepared, Lookup, Operation, (), ()>
@@ -61,6 +46,7 @@ where
             http: deps.http,
             logging: deps.logging,
             endpoint: deps.endpoint,
+            now: deps.now,
         };
         let outcome = native::call_sync::<Lookup::Config, Operation::Error>(
             config.as_ref(),
@@ -85,6 +71,7 @@ where
         let call = BridgeCall::new(
             self.prepared,
             self.request,
+            deps.endpoint,
             deps.ids,
             deps.zone,
             deps.limits,
@@ -142,6 +129,7 @@ where
             http: &mut *deps.http,
             logging: deps.logging,
             endpoint: deps.endpoint,
+            now: deps.now,
         };
         native::call_async::<Lookup::Config, Operation::Error>(
             config,
@@ -166,6 +154,7 @@ where
         let call = BridgeCall::new(
             self.prepared,
             self.request,
+            deps.endpoint,
             deps.ids,
             deps.zone,
             deps.limits,

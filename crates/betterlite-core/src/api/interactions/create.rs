@@ -29,6 +29,7 @@ use betterlite_interactions::types::response::InteractionsApiResponse;
 use betterlite_logging::logging_interactions::reservation::ReservationRelease;
 use std::error::Error as StdError;
 use std::fmt::Display;
+use std::marker::PhantomData;
 pub enum CreateAnswer<NativeStream, BridgeStream> {
     Complete(Box<InteractionsApiResponse>),
     Native(NativeStream),
@@ -73,7 +74,11 @@ where
     };
     let PreparedConfig { prepared, selected } =
         prepare::<Lookup, Operation::Error>(request, lookup, options)?;
-    let ops = DispatchOps::<Lookup, Operation, (), ()>::new(request, &prepared);
+    let ops: DispatchOps<'_, '_, '_, Lookup, Operation, (), ()> = DispatchOps {
+        request,
+        prepared: &prepared,
+        marker: PhantomData,
+    };
     match selected {
         Some((kind, config)) => ops.native(deps, kind, config),
         None => ops.bridge(deps, operation, context),
@@ -128,7 +133,11 @@ where
     let options = async_prepare_options(&deps, context.call_state(), true);
     let PreparedConfig { prepared, selected } =
         prepare::<Lookup, Operation::Error>(request, lookup, options)?;
-    let ops = DispatchOps::<Lookup, Operation, Release, FetchError>::new(request, &prepared);
+    let ops: DispatchOps<'_, '_, '_, Lookup, Operation, Release, FetchError> = DispatchOps {
+        request,
+        prepared: &prepared,
+        marker: PhantomData,
+    };
     let outcome = match selected {
         Some((kind, config)) => {
             AsyncOutcome::Native(ops.native_async(&mut deps, kind, config.as_ref()).await?)

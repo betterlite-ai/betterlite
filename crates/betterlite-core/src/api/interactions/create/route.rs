@@ -24,12 +24,12 @@ pub(crate) fn pre_resolve_provider(
     requested: Option<&str>,
     endpoint: &InteractionEndpoint,
     resolution: &ResolutionContext<'_>,
-) -> Result<Option<String>, ResolutionError> {
-    if requested.is_some() {
-        return Ok(requested.map(str::to_owned));
+) -> Result<String, ResolutionError> {
+    if let Some(provider) = requested {
+        return Ok(provider.to_owned());
     }
     let Some(model) = request.model else {
-        return Ok(Some(DEFAULT_PROVIDER.to_owned()));
+        return Ok(DEFAULT_PROVIDER.to_owned());
     };
     let resolved = resolve(
         &ResolutionRequest {
@@ -40,7 +40,7 @@ pub(crate) fn pre_resolve_provider(
         },
         resolution,
     )?;
-    Ok(Some(resolved.provider.slug().to_owned()))
+    Ok(resolved.provider.slug().to_owned())
 }
 pub(crate) fn route(
     request: &InteractionCreateRequest<'_>,

@@ -5,12 +5,10 @@ use betterlite_error::error::ErrorClass;
 use betterlite_http::interactions::base::Params;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
-use betterlite_interactions::poll_settings::PollSettings;
-use betterlite_interactions::types::config::GenerationConfig;
-use betterlite_interactions::types::content::{Content, TextContent};
+use betterlite_interactions::types::content::{Content, FunctionCallContent, TextContent};
 use betterlite_interactions::types::interaction::{InteractionInput, Turn, TurnContent};
 use betterlite_interactions::types::json::{Json as InteractionJson, Object as InteractionObject};
-use betterlite_interactions::types::tools::Tool;
+use betterlite_interactions::types::tools::{Function, Tool};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
@@ -23,10 +21,10 @@ use crate::api::interactions::create::request::{
 };
 use crate::api::interactions::create::tests::fakes::Operation;
 use crate::api::interactions::create::tests::support::{
-    AsyncHarness, Config, FixtureRequest, INTERACTION_BODY, Lookup, ResolutionFixture, SyncHarness,
-    TransformSeen, fetch_error, long_poll_settings, text,
+    Config, FixtureRequest, INTERACTION_BODY, Lookup, ResolutionFixture, SyncHarness,
+    TransformSeen, text,
 };
-use crate::api::interactions::create::{CreateAnswer, acreate, create};
+use crate::api::interactions::create::{CreateAnswer, create};
 
 fn rich_step_input() -> InteractionCreateInput {
     InteractionCreateInput::List(vec![
@@ -46,18 +44,30 @@ fn rich_step_input() -> InteractionCreateInput {
     ])
 }
 
-fn rich_generation_config() -> GenerationConfig {
-    GenerationConfig {
-        temperature: Some(0.25_f64),
-        top_p: Some(0.75_f64),
-        seed: None,
-        stop_sequences: Some(vec![String::from("STOP")]),
-        tool_choice: None,
-        thinking_level: None,
-        thinking_summaries: None,
-        max_output_tokens: Some(128_i64),
-        speech_config: None,
-    }
+fn interaction_number(value: f64) -> InteractionJson {
+    InteractionJson::Number(serde_json::Number::from_f64(value).expect("a finite number"))
+}
+
+fn rich_generation_config() -> InteractionObject {
+    InteractionObject::from([
+        (String::from("temperature"), interaction_number(0.25_f64)),
+        (String::from("top_p"), interaction_number(0.75_f64)),
+        (
+            String::from("stop_sequences"),
+            InteractionJson::List(vec![InteractionJson::Text(String::from("STOP"))]),
+        ),
+        (
+            String::from("max_output_tokens"),
+            InteractionJson::Number(serde_json::Number::from(128_i64)),
+        ),
+        (
+            String::from("image_config"),
+            InteractionJson::Object(InteractionObject::from([(
+                String::from("aspect_ratio"),
+                InteractionJson::Text(String::from("16:9")),
+            )])),
+        ),
+    ])
 }
 
 fn rich_native_request() -> FixtureRequest {
@@ -201,6 +211,13 @@ fn assert_rich_generation_config(optional: &Params) {
         ))]))
     );
     assert!(!config.contains_key("seed"));
+    assert_eq!(
+        config.get("image_config"),
+        Some(&JsonValue::Object(IndexMap::from([(
+            String::from("aspect_ratio"),
+            JsonValue::Text(String::from("16:9")),
+        )])))
+    );
 }
 
 fn assert_rich_optional_fields(optional: &Params) {
@@ -323,6 +340,15 @@ fn assert_rich_body(body: &str) {
 }
 
 #[test]
+fn native_create_forwards_image_config_inside_generation_config() {
+    let request = rich_native_request();
+
+    let optional = prepared_optional(&request);
+
+    assert_rich_generation_config(&optional);
+}
+
+#[test]
 fn native_create_forwards_rich_request_to_provider() {
     let resolution = ResolutionFixture::new();
     let context = resolution.context();
@@ -425,6 +451,64 @@ fn prepared_optional(request: &FixtureRequest) -> Params {
     super::prepared_config(request, &Lookup::new(None))
         .prepared
         .optional_params
+}
+
+fn wire_object<const COUNT: usize>(entries: [(&str, JsonValue); COUNT]) -> JsonValue {
+    JsonValue::Object(
+        entries
+            .into_iter()
+            .map(|(name, value)| (String::from(name), value))
+            .collect(),
+    )
+}
+
+#[test]
+fn null_schema_default_and_null_function_argument_are_forwarded() {
+    let schema = InteractionJson::Object(InteractionObject::from([(
+        String::from("properties"),
+        InteractionJson::Object(InteractionObject::from([(
+            String::from("mode"),
+            InteractionJson::Object(InteractionObject::from([(
+                String::from("default"),
+                InteractionJson::Null,
+            )])),
+        )])),
+    )]));
+    let tool = Tool::Function(Function {
+        name: Some(String::from("lookup")),
+        description: None,
+        parameters: Some(schema),
+    });
+    let call = Content::FunctionCall(FunctionCallContent {
+        name: String::from("lookup"),
+        arguments: InteractionObject::from([(String::from("mode"), InteractionJson::Null)]),
+        id: String::from("call_1"),
+    });
+    let request = FixtureRequest::default()
+        .model("gemini-2.5-flash")
+        .provider("gemini")
+        .tools(vec![tool])
+        .input(InteractionCreateInput::Content(call));
+
+    let prepared = super::prepared_config(&request, &Lookup::new(None)).prepared;
+
+    let expected_schema = wire_object([(
+        "properties",
+        wire_object([("mode", wire_object([("default", JsonValue::Null)]))]),
+    )]);
+    let expected_tools = JsonValue::Array(vec![wire_object([
+        ("type", JsonValue::Text(String::from("function"))),
+        ("name", JsonValue::Text(String::from("lookup"))),
+        ("parameters", expected_schema),
+    ])]);
+    assert_eq!(prepared.optional_params.get("tools"), Some(&expected_tools));
+    let expected_input = wire_object([
+        ("type", JsonValue::Text(String::from("function_call"))),
+        ("name", JsonValue::Text(String::from("lookup"))),
+        ("arguments", wire_object([("mode", JsonValue::Null)])),
+        ("id", JsonValue::Text(String::from("call_1"))),
+    ]);
+    assert_eq!(prepared.input_json, Some(expected_input));
 }
 
 #[test]
@@ -618,7 +702,7 @@ fn assert_duplicate_rejected(
     };
     assert_eq!(
         details.message,
-        format!("{field} was supplied both as a named argument and in kwargs")
+        format!("{field} is a named argument and cannot be passed in kwargs")
     );
     assert_eq!(details.status.0, 400_u16);
     assert_eq!(details.body_param.as_deref(), Some(field));
@@ -651,227 +735,55 @@ fn duplicate_model_argument_is_rejected_before_overlay() {
     assert_duplicate_rejected(&request, "model", &operation, &lookup);
 }
 
-fn assert_limit_class(class: &ErrorClass, status: u16, kind: &str, param: &str, code: &str) {
-    let ErrorClass::Api(details) = class else {
-        panic!("a collection limit is an API error");
-    };
-    assert_eq!(details.status, status);
-    assert_eq!(details.context.body_type.as_deref(), Some(kind));
-    assert_eq!(details.context.body_param.as_deref(), Some(param));
-    assert_eq!(details.context.body_code.as_deref(), Some(code));
-}
-
-#[test]
-fn request_json_limit_accepts_exact_size_and_rejects_one_more_byte() {
-    let resolution = ResolutionFixture::new();
-    let context = resolution.context();
-    let mut harness = SyncHarness::new();
+#[rstest]
+#[case::tools("tools", Json::Bool(true))]
+#[case::response_modalities("response_modalities", Json::List(vec![text("TEXT")]))]
+#[case::model("model", text("other-model"))]
+#[case::stream("stream", Json::Bool(true))]
+fn modeled_argument_passed_only_through_kwargs_is_rejected(
+    #[case] field: &'static str,
+    #[case] value: Json,
+) {
+    let request = FixtureRequest::default().kwarg(field, value);
+    let operation = Operation::new();
     let lookup = Lookup::new(None);
-    let operation = Operation::new();
-    let request = FixtureRequest::default().model("openai/gpt-4o");
-    harness.limits.max_json_bytes = 19_usize;
 
-    create(
-        harness.deps(&context),
-        &lookup,
-        &operation,
-        String::from("exact bytes"),
-        &request.request(),
-    )
-    .expect("the exact payload size is accepted");
-    assert_eq!(operation.calls().len(), 1_usize);
-
-    harness.limits.max_json_bytes = 18_usize;
-    let Err(failure) = create(
-        harness.deps(&context),
-        &lookup,
-        &operation,
-        String::from("too many bytes"),
-        &request.request(),
-    ) else {
-        panic!("one byte over the limit is rejected");
-    };
-
-    assert_limit_class(
-        &failure.class,
-        413,
-        "invalid_request_error",
-        "body",
-        "request_too_large",
-    );
-    assert_eq!(operation.calls().len(), 1_usize);
-    assert!(lookup.seen().is_empty());
-}
-
-fn header_request() -> FixtureRequest {
-    let mut request = FixtureRequest::default().model("openai/gpt-4o");
-    request
-        .extra_headers
-        .insert(String::from("x-test"), String::from("abcdef"));
-    request
-}
-
-fn single_item_request() -> FixtureRequest {
-    FixtureRequest::default()
-        .model("openai/gpt-4o")
-        .kwarg("tag", text("x"))
+    assert_duplicate_rejected(&request, field, &operation, &lookup);
 }
 
 #[test]
-fn request_header_limit_accepts_exact_size_and_rejects_one_more_byte() {
-    let resolution = ResolutionFixture::new();
-    let context = resolution.context();
-    let mut harness = SyncHarness::new();
-    let lookup = Lookup::new(None);
-    let operation = Operation::new();
-    let request = header_request();
-    harness.limits.max_event_bytes = 12_usize;
-
-    create(
-        harness.deps(&context),
-        &lookup,
-        &operation,
-        String::from("exact headers"),
-        &request.request(),
-    )
-    .expect("the exact header size is accepted");
-    assert_eq!(operation.calls().len(), 1_usize);
-
-    harness.limits.max_event_bytes = 11_usize;
-    let Err(failure) = create(
-        harness.deps(&context),
-        &lookup,
-        &operation,
-        String::from("too many header bytes"),
-        &request.request(),
-    ) else {
-        panic!("one header byte over the limit is rejected");
-    };
-
-    assert_limit_class(
-        &failure.class,
-        502,
-        "bad_gateway",
-        "stream",
-        "event_too_large",
-    );
-    assert_eq!(operation.calls().len(), 1_usize);
-}
-
-#[test]
-fn request_collection_limit_accepts_exact_count_and_rejects_overflow() {
-    let resolution = ResolutionFixture::new();
-    let context = resolution.context();
-    let mut harness = SyncHarness::new();
-    let lookup = Lookup::new(None);
-    let operation = Operation::new();
-    let request = single_item_request();
-    harness.limits.max_items = 1_usize;
-
-    create(
-        harness.deps(&context),
-        &lookup,
-        &operation,
-        String::from("exact items"),
-        &request.request(),
-    )
-    .expect("the exact item count is accepted");
-    assert_eq!(operation.calls().len(), 1_usize);
-
-    harness.limits.max_items = 0_usize;
-    let Err(failure) = create(
-        harness.deps(&context),
-        &lookup,
-        &operation,
-        String::from("too many items"),
-        &request.request(),
-    ) else {
-        panic!("one item over the limit is rejected");
-    };
-
-    assert_limit_class(
-        &failure.class,
-        400,
-        "invalid_request_error",
-        "input",
-        "too_many_items",
-    );
-    assert_eq!(operation.calls().len(), 1_usize);
-}
-
-#[test]
-fn native_request_limit_rejects_before_lookup_or_transform() {
-    let resolution = ResolutionFixture::new();
-    let context = resolution.context();
-    let mut harness = SyncHarness::new();
-    harness.limits.max_json_bytes = 0_usize;
-    let config = Arc::new(Config::default());
-    let lookup = Lookup::new(Some(Arc::clone(&config)));
-    let operation = Operation::new();
+fn custom_llm_provider_in_kwargs_still_names_the_provider() {
     let request = FixtureRequest::default()
         .model("gemini-2.5-flash")
-        .provider("gemini");
+        .kwarg("custom_llm_provider", text("openai"));
+    let operation = Operation::new();
+    let lookup = Lookup::new(None);
+    let mut harness = SyncHarness::new();
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
 
-    let Err(failure) = create(
+    create(
         harness.deps(&context),
         &lookup,
         &operation,
-        String::from("native limit context"),
-        &request.request(),
-    ) else {
-        panic!("the oversized native request is rejected");
-    };
-
-    assert_limit_class(
-        &failure.class,
-        413,
-        "invalid_request_error",
-        "body",
-        "request_too_large",
-    );
-    assert!(lookup.seen().is_empty());
-    assert!(config.environments().is_empty());
-    assert!(config.transforms().is_empty());
-    assert!(config.calls().is_empty());
-    assert!(operation.calls().is_empty());
-}
-
-#[tokio::test]
-async fn async_bridge_limit_rejects_before_dispatch() {
-    let resolution = ResolutionFixture::new();
-    let context = resolution.context();
-    let mut harness = AsyncHarness::new();
-    harness.limits.max_items = 0_usize;
-    let lookup = Lookup::new(None);
-    let operation = Operation::new();
-    let request = FixtureRequest::default()
-        .model("openai/gpt-4o")
-        .kwarg("tag", text("x"));
-    let settings = PollSettings {
-        enabled: false,
-        ..long_poll_settings()
-    };
-
-    let Err(failure) = acreate(
-        harness.deps(&context, fetch_error(), settings),
-        &lookup,
-        &operation,
-        String::from("async limit context"),
+        String::from("provider in kwargs"),
         &request.request(),
     )
-    .await
-    else {
-        panic!("the oversized async request is rejected");
-    };
+    .expect("a provider named in kwargs routes the call");
 
-    assert_limit_class(
-        &failure.class,
-        400,
-        "invalid_request_error",
-        "input",
-        "too_many_items",
-    );
-    assert!(operation.calls().is_empty());
+    assert_eq!(operation.calls().len(), 1_usize);
+}
+
+#[test]
+fn custom_llm_provider_in_both_places_is_rejected() {
+    let request = FixtureRequest::default()
+        .model("gemini-2.5-flash")
+        .provider("openai")
+        .kwarg("custom_llm_provider", text("openai"));
+    let operation = Operation::new();
+    let lookup = Lookup::new(None);
+
+    assert_duplicate_rejected(&request, "custom_llm_provider", &operation, &lookup);
 }
 
 #[test]

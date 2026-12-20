@@ -9,7 +9,6 @@ use betterlite_http::interactions::create::CreateInteractionConfig;
 use betterlite_interactions::poll_settings::PollSettings;
 use betterlite_interactions::polling::host::FetchInteraction;
 use betterlite_interactions::polling::registry::BackgroundPollRegistry;
-use betterlite_interactions::types::config::GenerationConfig;
 use betterlite_interactions::types::content::Content;
 use betterlite_interactions::types::interaction::{InteractionInput, Turn, TurnContent};
 use betterlite_interactions::types::json::Object;
@@ -29,7 +28,7 @@ use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InteractionStepKind {
@@ -128,12 +127,6 @@ impl InteractionCreateInput {
             }
         }
     }
-    pub(crate) const fn item_count(&self) -> usize {
-        match self {
-            Self::Text(_) | Self::Content(_) | Self::Step(_) | Self::Turn(_) => 1,
-            Self::List(items) => items.len(),
-        }
-    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(untagged)]
@@ -186,7 +179,7 @@ pub struct InteractionCreateRequest<'request> {
     pub input: Option<&'request InteractionCreateInput>,
     pub tools: Option<&'request [Tool]>,
     pub system_instruction: Option<&'request str>,
-    pub generation_config: Option<&'request GenerationConfig>,
+    pub generation_config: Option<&'request Object>,
     pub stream: Option<bool>,
     pub store: Option<bool>,
     pub background: Option<bool>,
@@ -209,6 +202,7 @@ pub struct InteractionCreateDeps<'deps, 'resolution> {
     pub redactor: &'deps Redactor,
     pub resolution: &'deps ResolutionContext<'resolution>,
     pub endpoint: &'deps InteractionEndpoint,
+    pub now: &'deps (dyn Fn() -> SystemTime + Send + Sync),
     pub ids: &'deps dyn IdSource,
     pub zone: &'deps TimeZone,
     pub limits: ApiLimits,
@@ -227,6 +221,7 @@ pub struct AsyncInteractionCreateDeps<'deps, 'resolution, Release, FetchError> {
     pub redactor: &'deps Redactor,
     pub resolution: &'deps ResolutionContext<'resolution>,
     pub endpoint: &'deps InteractionEndpoint,
+    pub now: &'deps (dyn Fn() -> SystemTime + Send + Sync),
     pub ids: &'deps dyn IdSource,
     pub zone: &'deps TimeZone,
     pub limits: ApiLimits,

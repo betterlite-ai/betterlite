@@ -1,5 +1,7 @@
+mod count;
+use self::count::item_count;
 use super::error::FailureContext;
-use super::request::{InteractionCreateRequest, InteractionEnvironment};
+use super::request::InteractionCreateRequest;
 use crate::api::api_boundaries::{
     ApiBoundariesInput, ApiLimitError, ApiLimits, EventBoundary, ItemsBoundary, JsonBoundary,
 };
@@ -55,37 +57,6 @@ fn header_bytes(headers: &BTreeMap<String, String>) -> usize {
         bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
     }
     bytes
-}
-fn item_count(request: &InteractionCreateRequest<'_>) -> usize {
-    let mut count = request.kwargs.len();
-    count = count.saturating_add(request.extra_headers.len());
-    if let Some(body) = request.extra_body {
-        count = count.saturating_add(body.len());
-    }
-    if let Some(tools) = request.tools {
-        count = count.saturating_add(tools.len());
-    }
-    if let Some(modalities) = request.response_modalities {
-        count = count.saturating_add(modalities.len());
-    }
-    if let Some(format) = request.response_format {
-        count = count.saturating_add(format.len());
-    }
-    if let Some(input) = request.input {
-        count = count.saturating_add(input.item_count());
-    }
-    if let Some(InteractionEnvironment::Config(object)) = request.environment {
-        count = count.saturating_add(object.len());
-    }
-    if let Some(config) = request.generation_config {
-        if let Some(stops) = &config.stop_sequences {
-            count = count.saturating_add(stops.len());
-        }
-        if let Some(speech) = &config.speech_config {
-            count = count.saturating_add(speech.len());
-        }
-    }
-    count
 }
 fn payload_bytes(request: &InteractionCreateRequest<'_>) -> Result<usize, RequestCheckError> {
     let mut sink = ByteSink::default();

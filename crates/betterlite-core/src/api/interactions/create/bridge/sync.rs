@@ -20,7 +20,7 @@ where
     let request = HandlerRequest {
         setup,
         stream: call.stream,
-        extras: call.extras,
+        extras: &call.extras,
         zone: call.zone,
     };
     interactions_api_handler::<Operation::Context, Operation::Error>(operation, &request, context)

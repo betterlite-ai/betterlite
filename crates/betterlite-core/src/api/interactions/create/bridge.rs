@@ -1,6 +1,7 @@
+use super::native::native_params;
 use super::params::litellm_metadata;
 use super::prepare::Prepared;
-use super::request::InteractionCreateRequest;
+use super::request::{InteractionCreateRequest, InteractionEndpoint};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::responses_handler::async_iterator::InteractionsAsyncIterator;
 use crate::api::responses_handler::dispatch::{
@@ -20,7 +21,7 @@ pub(crate) struct BridgeCall<'call> {
     pub(crate) model: &'call str,
     pub(crate) input_json: Option<&'call JsonValue>,
     pub(crate) optional_params: &'call Params,
-    pub(crate) extras: &'call Params,
+    pub(crate) extras: Params,
     pub(crate) provider: &'call str,
     pub(crate) stream: Option<bool>,
     pub(crate) metadata: Params,
@@ -32,6 +33,7 @@ impl<'call> BridgeCall<'call> {
     pub(crate) fn new(
         prepared: &'call Prepared,
         request: &'call InteractionCreateRequest<'_>,
+        endpoint: &InteractionEndpoint,
         ids: &'call dyn IdSource,
         zone: &'call TimeZone,
         limits: ApiLimits,
@@ -40,7 +42,7 @@ impl<'call> BridgeCall<'call> {
             model: prepared.routed.model.as_deref().unwrap_or_default(),
             input_json: prepared.input_json.as_ref(),
             optional_params: &prepared.optional_params,
-            extras: &prepared.extras,
+            extras: native_params(&prepared.extras, endpoint),
             provider: &prepared.routed.provider,
             stream: request.stream,
             metadata: litellm_metadata(&prepared.extras),

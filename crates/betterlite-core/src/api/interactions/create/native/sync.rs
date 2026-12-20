@@ -27,9 +27,10 @@ where
         http,
         logging,
         endpoint,
+        now,
     } = deps;
     record_call(logging, prepared)?;
-    let native = PreparedNative::new::<Config, Call>(request, prepared, endpoint)?;
+    let native = PreparedNative::new::<Config, Call>(request, prepared, endpoint, now())?;
     let sent = native.sent(request, prepared, kind);
     create_interaction(config, clients, http, None, &sent)
         .map_err(|error| InteractionCreateError::Native(Box::new(error)))

@@ -22,7 +22,10 @@ pub(crate) fn encode_request(
     Ok(EncodedRequest {
         input: encoded_typed(request.input)?,
         tools: encoded_typed(request.tools)?,
-        generation_config: encoded_typed(request.generation_config)?,
+        generation_config: match request.generation_config {
+            Some(config) => Some(encode_json(config)?),
+            None => None,
+        },
         environment: match request.environment {
             Some(environment) => Some(encode_json(environment)?),
             None => None,
@@ -69,9 +72,22 @@ fn prune_nulls(value: &mut JsonValue) {
             }
         }
         JsonValue::Object(fields) => {
+            let kind = if let Some(JsonValue::Text(tag)) = fields.get("type") {
+                tag.clone()
+            } else {
+                String::new()
+            };
             fields.retain(|_, item| !matches!(item, JsonValue::Null));
-            for item in fields.values_mut() {
-                prune_nulls(item);
+            for (name, item) in fields.iter_mut() {
+                let free_form = matches!(
+                    (kind.as_str(), name.as_str()),
+                    ("function", "parameters")
+                        | ("function_call" | "mcp_server_tool_call", "arguments")
+                        | ("function_result" | "mcp_server_tool_result", "result")
+                );
+                if !free_form {
+                    prune_nulls(item);
+                }
             }
         }
         JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Text(_) => {}

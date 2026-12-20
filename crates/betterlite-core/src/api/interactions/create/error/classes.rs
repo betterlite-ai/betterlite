@@ -14,6 +14,8 @@ use betterlite_http::interactions::create::CreateInteractionError;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_redact::secret::Redactor;
 use std::error::Error as StdError;
+use std::io::{Error as IoError, ErrorKind};
+const REQWEST_TIMEOUT_MARKER: &str = "operation timed out";
 fn error_context<'fields>(
     message: &str,
     context: &FailureContext,
@@ -121,10 +123,31 @@ where
         {
             timeout_class(redactor)
         }
+        CreateInteractionError::Transport(RequestFailure::Body(source))
+            if body_timed_out(source) =>
+        {
+            timeout_class(redactor)
+        }
         CreateInteractionError::Input(_) | CreateInteractionError::Transport(_) => {
             value_class(error.to_string(), context, redactor)
         }
     }
+}
+// reqwest's blocking body reader reports its deadline as an io::Error wrapping a reqwest error whose source is a private "operation timed out" marker
+fn body_timed_out(source: &IoError) -> bool {
+    if source.kind() == ErrorKind::TimedOut {
+        return true;
+    }
+    let mut cause = source
+        .get_ref()
+        .map(|inner| -> &(dyn StdError + 'static) { inner });
+    while let Some(found) = cause {
+        if found.to_string() == REQWEST_TIMEOUT_MARKER {
+            return true;
+        }
+        cause = found.source();
+    }
+    false
 }
 fn raw_exception(
     message: String,
@@ -142,7 +165,7 @@ fn raw_exception(
         exception_type: String::new(),
     }
 }
-fn timeout_class(redactor: &Redactor) -> ErrorClass {
+pub(super) fn timeout_class(redactor: &Redactor) -> ErrorClass {
     let context = ErrorContext {
         message: redactor.redact_string("Connection timed out"),
         model: Some(String::from("default-model-name")),

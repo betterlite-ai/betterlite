@@ -67,7 +67,7 @@ where
                 RequestCheckError::Limit(cause) => InteractionCreateError::Limit(cause),
                 RequestCheckError::Encode(cause) => InteractionCreateError::Input(cause),
             };
-            failure(error, early_context(self.0), self.1.redactor)
+            failure(error, FailureContext::default(), self.1.redactor)
         })
     }
     fn encoded_request(
@@ -116,13 +116,15 @@ where
     ) -> Result<Routed, PrepareFailure<Lookup, Call>> {
         let requested = self.requested_or_fail(context, stripped_kwargs)?;
         let provider = if self.1.pre_resolve {
-            pre_resolve_provider(
-                self.0,
-                requested.as_deref(),
-                self.1.endpoint,
-                self.1.resolution,
+            Some(
+                pre_resolve_provider(
+                    self.0,
+                    requested.as_deref(),
+                    self.1.endpoint,
+                    self.1.resolution,
+                )
+                .map_err(|source| self.route_failure(context, requested.as_deref(), source))?,
             )
-            .map_err(|source| self.route_failure(context, requested.as_deref(), source))?
         } else {
             requested
         };
@@ -189,7 +191,7 @@ where
     CreateProviderError<Lookup>: ProviderFailure,
     Call: OperationFailure,
 {
-    let stage = Preparer(request, options, PhantomData);
+    let stage = Preparer::<Lookup, Call>(request, options, PhantomData);
     stage.checked_limits()?;
     let mut stripped_kwargs = request.kwargs.clone();
     let _flag = stripped_kwargs.shift_remove(ASYNC_FLAG);
@@ -215,14 +217,6 @@ where
         },
         selected,
     })
-}
-fn early_context(request: &InteractionCreateRequest<'_>) -> FailureContext {
-    FailureContext {
-        model: request.model.map(str::to_owned),
-        provider: request.custom_llm_provider.unwrap_or_default().to_owned(),
-        completion_kwargs: Params::new(),
-        extra_kwargs: Params::new(),
-    }
 }
 fn stage_context(
     request: &InteractionCreateRequest<'_>,

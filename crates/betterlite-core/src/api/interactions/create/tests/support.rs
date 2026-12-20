@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::ready;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use betterlite_anthropic::stream_state::state::IdSource;
 use betterlite_config::env_integer::timeout::RequestTimeout;
@@ -24,7 +24,6 @@ use betterlite_http::proxy::StreamResponse;
 use betterlite_interactions::poll_settings::PollSettings;
 use betterlite_interactions::polling::host::{FetchFuture, FetchInteraction};
 use betterlite_interactions::polling::registry::BackgroundPollRegistry;
-use betterlite_interactions::types::config::GenerationConfig;
 use betterlite_interactions::types::interaction::InteractionInput;
 use betterlite_interactions::types::json::Object as InteractionObject;
 use betterlite_interactions::types::response::InteractionsApiResponse;
@@ -116,7 +115,7 @@ impl ProviderFailure for FixtureError {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct EnvironmentSeen {
     pub(super) model: String,
     pub(super) litellm_params: Option<Params>,
@@ -669,6 +668,7 @@ pub(super) struct SyncHarness {
     parts: HarnessParts,
     pub(super) logging: LoggingState,
     pub(super) limits: ApiLimits,
+    pub(super) clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
 }
 
 impl SyncHarness {
@@ -684,6 +684,7 @@ impl SyncHarness {
             parts,
             logging,
             limits: ApiLimits::default(),
+            clock: Box::new(SystemTime::now),
         }
     }
 
@@ -705,6 +706,7 @@ impl SyncHarness {
             redactor,
             resolution: resolution_ctx,
             endpoint,
+            now: self.clock.as_ref(),
             ids,
             zone,
             limits: self.limits,
@@ -719,6 +721,7 @@ pub(super) struct AsyncHarness {
     pub(super) release: FakeRelease,
     pub(super) registry: BackgroundPollRegistry<InteractionLoggingObject<FakeRelease>>,
     pub(super) limits: ApiLimits,
+    pub(super) clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
 }
 
 impl AsyncHarness {
@@ -733,6 +736,7 @@ impl AsyncHarness {
             release: FakeRelease::new(),
             registry: BackgroundPollRegistry::default(),
             limits: ApiLimits::default(),
+            clock: Box::new(SystemTime::now),
         }
     }
 
@@ -758,6 +762,7 @@ impl AsyncHarness {
             redactor,
             resolution: resolution_ctx,
             endpoint,
+            now: self.clock.as_ref(),
             ids,
             zone,
             limits: self.limits,
@@ -777,7 +782,7 @@ pub(super) struct FixtureRequest {
     pub(super) input: Option<InteractionCreateInput>,
     pub(super) tools: Option<Vec<Tool>>,
     pub(super) system_instruction: Option<String>,
-    pub(super) generation_config: Option<GenerationConfig>,
+    pub(super) generation_config: Option<InteractionObject>,
     pub(super) stream: Option<bool>,
     pub(super) store: Option<bool>,
     pub(super) background: Option<bool>,
@@ -826,7 +831,7 @@ impl FixtureRequest {
     }
 
     #[must_use]
-    pub(super) fn generation_config(mut self, value: GenerationConfig) -> Self {
+    pub(super) fn generation_config(mut self, value: InteractionObject) -> Self {
         self.generation_config = Some(value);
         self
     }

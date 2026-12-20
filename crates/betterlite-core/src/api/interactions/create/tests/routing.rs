@@ -176,3 +176,64 @@ async fn async_create_returns_a_responses_stream() {
     );
     assert!(iterator.next_event().await.is_none());
 }
+
+fn assert_bridge_endpoint(operation: &Operation, asynchronous: bool) {
+    let calls = operation.calls();
+    assert_eq!(calls.len(), 1_usize);
+    assert_eq!(calls[0].asynchronous, asynchronous);
+    assert_eq!(
+        calls[0].request.passthrough.get("api_base"),
+        Some(&JsonValue::Text(String::from(
+            "http://127.0.0.1:9/configured"
+        )))
+    );
+    assert_eq!(
+        calls[0].request.passthrough.get("api_key"),
+        Some(&JsonValue::Text(String::from("configured-key")))
+    );
+}
+
+#[test]
+fn sync_bridge_receives_the_configured_endpoint() {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = SyncHarness::new();
+    harness.set_endpoint("http://127.0.0.1:9/configured", "configured-key");
+    let lookup = Lookup::new(None);
+    let operation = Operation::new();
+    let request = FixtureRequest::default().model("openai/gpt-4o");
+
+    create(
+        harness.deps(&context),
+        &lookup,
+        &operation,
+        String::from("sync endpoint context"),
+        &request.request(),
+    )
+    .expect("the bridge returns a response");
+
+    assert_bridge_endpoint(&operation, false);
+}
+
+#[tokio::test]
+async fn async_bridge_receives_the_configured_endpoint() {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = AsyncHarness::new();
+    harness.set_endpoint("http://127.0.0.1:9/configured", "configured-key");
+    let lookup = Lookup::new(None);
+    let operation = Operation::new();
+    let request = FixtureRequest::default().model("openai/gpt-4o");
+
+    acreate(
+        harness.deps(&context, fetch_error(), disabled_polling()),
+        &lookup,
+        &operation,
+        String::from("async endpoint context"),
+        &request.request(),
+    )
+    .await
+    .expect("the bridge returns a response");
+
+    assert_bridge_endpoint(&operation, true);
+}

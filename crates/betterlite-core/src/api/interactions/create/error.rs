@@ -3,7 +3,7 @@ mod operation;
 mod sanitize;
 use self::classes::{
     bridge_class, client_class, field_class, native_class, optional_class, resolution_class,
-    value_class,
+    timeout_class, value_class,
 };
 pub use self::operation::OperationFailure;
 use super::limits::limit_class;
@@ -36,7 +36,7 @@ where
     Affinity(#[from] AffinityError),
     #[error(transparent)]
     Limit(#[from] ApiLimitError),
-    #[error("{field} was supplied both as a named argument and in kwargs")]
+    #[error("{field} is a named argument and cannot be passed in kwargs")]
     DuplicateArgument { field: &'static str },
     #[error(transparent)]
     Client(Box<ClientError>),
@@ -50,6 +50,8 @@ where
         #[source]
         source: TryFromFloatSecsError,
     },
+    #[error("the call deadline has passed before the request was sent")]
+    DeadlineExceeded,
     #[error("the interaction input could not be serialized")]
     Input(#[source] serde_json::Error),
     #[error("{0}")]
@@ -57,7 +59,7 @@ where
     #[error("{0}")]
     Bridge(#[source] Box<InteractionsHandlerError<Call>>),
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct FailureContext {
     pub(crate) model: Option<String>,
     pub(crate) provider: String,
@@ -65,7 +67,7 @@ pub(crate) struct FailureContext {
     pub(crate) extra_kwargs: Params,
 }
 #[derive(Error)]
-#[error("{error}")]
+#[error("{message}")]
 pub struct InteractionCreateFailure<Provider, Call = std::convert::Infallible>
 where
     Provider: ProviderFailure,
@@ -73,6 +75,7 @@ where
 {
     #[source]
     pub error: InteractionCreateError<Provider, Call>,
+    pub message: String,
     pub class: ErrorClass,
     pub model: String,
     pub custom_llm_provider: String,
@@ -87,7 +90,7 @@ where
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("InteractionCreateFailure")
-            .field("error", &self.error)
+            .field("message", &self.message)
             .field("class", &self.class)
             .field("model", &self.model)
             .field("custom_llm_provider", &self.custom_llm_provider)
@@ -110,10 +113,12 @@ where
     Call: OperationFailure,
 {
     let class = failure_class(&error, &context, redactor);
+    let message = redactor.redact_string(&error.to_string());
     let completion_kwargs = sanitize::params(&context.completion_kwargs, redactor);
     let extra_kwargs = sanitize::params(&context.extra_kwargs, redactor);
     InteractionCreateFailure {
         error,
+        message,
         class,
         model: context.model.unwrap_or_default(),
         custom_llm_provider: context.provider,
@@ -142,7 +147,7 @@ where
         ),
         InteractionCreateError::Limit(carried) => limit_class(*carried, context, redactor),
         InteractionCreateError::DuplicateArgument { field } => {
-            let message = format!("{field} was supplied both as a named argument and in kwargs");
+            let message = format!("{field} is a named argument and cannot be passed in kwargs");
             field_class(message, *field, &context.provider)
         }
         InteractionCreateError::Client(carried) => {
@@ -152,6 +157,7 @@ where
             native_class(error, carried.as_ref(), context, redactor)
         }
         InteractionCreateError::Bridge(carried) => bridge_class(carried, context, redactor),
+        InteractionCreateError::DeadlineExceeded => timeout_class(redactor),
         InteractionCreateError::LoggingMissing
         | InteractionCreateError::Logging(_)
         | InteractionCreateError::Timeout { .. }

@@ -35,7 +35,7 @@ pub(crate) fn duplicate_field(
         ("custom_llm_provider", request.custom_llm_provider.is_some()),
     ];
     for (field, present) in named {
-        if present && kwargs.contains_key(field) {
+        if kwargs.contains_key(field) && (present || field != "custom_llm_provider") {
             return Some(field);
         }
     }
