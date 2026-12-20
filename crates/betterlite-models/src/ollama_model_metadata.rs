@@ -202,7 +202,10 @@ where
     Keys::Item: AsRef<str>,
 {
     let folded = name.to_lowercase();
-    keys.any(|key| key.as_ref().to_lowercase() == folded)
+    keys.any(|key| {
+        let candidate = key.as_ref().to_lowercase();
+        candidate == folded
+    })
 }
 
 // get_server_api_base: the passed base, OLLAMA_API_BASE, the local server, without a known endpoint suffix

@@ -65,45 +65,6 @@ pub struct SelfHostedMetadata<'call> {
     pub known: &'call dyn KnownModelNames,
 }
 
-impl SelfHostedMetadata<'_> {
-    fn ollama_model_info(
-        &self,
-        model: &str,
-        api_base: Option<&str>,
-        api_key: Option<&SecretString>,
-    ) -> Result<Option<Box<RawValue>>, SelfHostedMetadataError> {
-        let resolver = OllamaModelInfo {
-            settings: &self.credentials.ollama,
-            globals: &self.credentials.globals,
-            known: self.known,
-            transport: self.client,
-        };
-        let Some(info) = resolver.get_model_info(model, api_base, api_key)? else {
-            return Ok(None);
-        };
-        Ok(Some(to_raw_value(&info)?))
-    }
-
-    fn lemonade_model_info(
-        &self,
-        model: &str,
-        api_base: Option<&str>,
-        api_key: Option<&SecretString>,
-    ) -> Result<Option<Box<RawValue>>, SelfHostedMetadataError> {
-        let deployment = DeploymentCredentials { api_base, api_key };
-        let info = block_in_place(|| {
-            Handle::current().block_on(lemonade_model_metadata::get_model_info(
-                self.client,
-                &self.credentials.lemonade,
-                model,
-                deployment,
-                MODEL_INFO_TIMEOUT,
-            ))
-        })?;
-        Ok(Some(to_raw_value(&info)?))
-    }
-}
-
 impl DynamicMetadataSource for SelfHostedMetadata<'_> {
     type Error = SelfHostedMetadataError;
 
@@ -116,8 +77,31 @@ impl DynamicMetadataSource for SelfHostedMetadata<'_> {
     ) -> impl Future<Output = Result<Option<Box<RawValue>>, SelfHostedMetadataError>> + Send {
         async move {
             match adapter {
-                DynamicModelInfo::Ollama => self.ollama_model_info(model, api_base, api_key),
-                DynamicModelInfo::Lemonade => self.lemonade_model_info(model, api_base, api_key),
+                DynamicModelInfo::Ollama => {
+                    let resolver = OllamaModelInfo {
+                        settings: &self.credentials.ollama,
+                        globals: &self.credentials.globals,
+                        known: self.known,
+                        transport: self.client,
+                    };
+                    let Some(info) = resolver.get_model_info(model, api_base, api_key)? else {
+                        return Ok(None);
+                    };
+                    Ok(Some(to_raw_value(&info)?))
+                }
+                DynamicModelInfo::Lemonade => {
+                    let deployment = DeploymentCredentials { api_base, api_key };
+                    let info = block_in_place(|| {
+                        Handle::current().block_on(lemonade_model_metadata::get_model_info(
+                            self.client,
+                            &self.credentials.lemonade,
+                            model,
+                            deployment,
+                            MODEL_INFO_TIMEOUT,
+                        ))
+                    })?;
+                    Ok(Some(to_raw_value(&info)?))
+                }
             }
         }
     }

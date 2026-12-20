@@ -21,6 +21,7 @@ use betterlite_models::ollama_model_metadata::reply::OllamaMetadataError;
 use betterlite_models::provider_metadata_factory::adapters::DynamicModelInfo;
 use betterlite_models::resolution::CatalogTables;
 use futures_util::FutureExt as _;
+use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -312,22 +313,20 @@ async fn dynamic_ollama_litellm_api_key_is_sent() {
     assert!(has_bearer(&head, "sk-global"), "{head}");
 }
 
+#[rstest]
+#[case::ollama_prefix("ollama/known-model")]
+#[case::bare_model("KNOWN-MODEL")]
+#[case::ollama_chat_prefix("ollama_chat/Known-Model")]
 #[tokio::test(flavor = "multi_thread")]
-async fn dynamic_ollama_known_model_skips_request() {
+async fn dynamic_ollama_known_model_skips_request(#[case] model: &str) {
     let server = serve(json_reply("200 OK", "{}"), Duration::ZERO).await;
     let base = base_url(&server);
     let credentials = credentials_for("", &[("OLLAMA_API_BASE", base.as_str())]);
     let known = ModelCostMap::parse(br#"{"OLLAMA/KNOWN-MODEL":{}}"#).unwrap();
     let client = default_client();
     let source = metadata_source(&client, &credentials, &known);
-    for model in [
-        "ollama/known-model",
-        "KNOWN-MODEL",
-        "ollama_chat/Known-Model",
-    ] {
-        let info = dynamic(&source, DynamicModelInfo::Ollama, model).unwrap();
-        assert!(info.is_none(), "{model}");
-    }
+    let info = dynamic(&source, DynamicModelInfo::Ollama, model).unwrap();
+    assert!(info.is_none(), "{model}");
     assert_no_request(&server);
 }
 

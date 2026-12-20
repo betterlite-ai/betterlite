@@ -137,9 +137,9 @@ async fn invalid_inputs_never_send() {
     assert!(server.heads.lock().unwrap().is_empty());
 }
 
-fn show_request(server: &Server) -> ShowRequest {
+fn show_request(base: &str) -> ShowRequest {
     ShowRequest {
-        url: server.base.join("api/show").unwrap().to_string(),
+        url: format!("{base}api/show"),
         body: ShowBody {
             name: "test-runtime".to_owned(),
         },
@@ -155,7 +155,9 @@ async fn post_show_sends_json_and_reads_response() {
     )
     .await;
     let client = default_client();
-    let response = client.post_show(&show_request(&server)).unwrap();
+    let response = client
+        .post_show(&show_request(server.base.as_str()))
+        .unwrap();
     assert_eq!(response.status, 200);
     assert_eq!(response.body, b"{}");
     let head = server.heads.lock().unwrap().pop().unwrap();
@@ -173,7 +175,9 @@ async fn post_show_follows_a_redirect() {
     )
     .await;
     let client = default_client();
-    let error = client.post_show(&show_request(&server)).unwrap_err();
+    let error = client
+        .post_show(&show_request(server.base.as_str()))
+        .unwrap_err();
     assert!(matches!(
         error,
         ModelInfoFetchError::Transport(TransportError::TooManyRedirects { .. })
@@ -198,7 +202,9 @@ async fn post_show_bounds_the_body() {
     .await;
     let mut client = default_client();
     client.limits.body_bytes = 1;
-    let error = client.post_show(&show_request(&server)).unwrap_err();
+    let error = client
+        .post_show(&show_request(server.base.as_str()))
+        .unwrap_err();
     assert!(matches!(
         error,
         ModelInfoFetchError::Transport(TransportError::BodyTooLarge { limit: 1 })
@@ -209,7 +215,7 @@ async fn post_show_bounds_the_body() {
 async fn post_show_invalid_inputs_never_send() {
     let server = serve(Vec::new(), Duration::ZERO).await;
     let client = default_client();
-    let mut query = show_request(&server);
+    let mut query = show_request(server.base.as_str());
     query
         .headers
         .push(("bad name", SecretString::from("example")));

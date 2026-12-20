@@ -52,25 +52,6 @@ impl ProviderEndpointListing {
         }
         .get_models(credentials.api_base, credentials.api_key)
     }
-
-    // LemonadeChatConfig.get_models is async and ModelListing is synchronous, so the call bridges into the runtime
-    fn lemonade_models(
-        &self,
-        credentials: ListingCredentials<'_>,
-    ) -> Result<Vec<String>, LemonadeError> {
-        let deployment = DeploymentCredentials {
-            api_base: credentials.api_base,
-            api_key: credentials.api_key,
-        };
-        block_in_place(|| {
-            Handle::current().block_on(lemonade::get_models(
-                &self.client,
-                &self.credentials.lemonade,
-                deployment,
-                LEMONADE_TIMEOUT,
-            ))
-        })
-    }
 }
 
 impl ModelListing for ProviderEndpointListing {
@@ -83,7 +64,21 @@ impl ModelListing for ProviderEndpointListing {
     ) -> Result<Vec<String>, Self::Error> {
         match adapter {
             ProviderModelMetadata::Ollama => Ok(self.ollama_models(credentials)),
-            ProviderModelMetadata::Lemonade(_) => self.lemonade_models(credentials),
+            ProviderModelMetadata::Lemonade(_) => {
+                let deployment = DeploymentCredentials {
+                    api_base: credentials.api_base,
+                    api_key: credentials.api_key,
+                };
+                // LemonadeChatConfig.get_models is async and ModelListing is synchronous, so the call bridges into the runtime
+                block_in_place(|| {
+                    Handle::current().block_on(lemonade::get_models(
+                        &self.client,
+                        &self.credentials.lemonade,
+                        deployment,
+                        LEMONADE_TIMEOUT,
+                    ))
+                })
+            }
             ProviderModelMetadata::FireworksAi(_)
             | ProviderModelMetadata::Xai
             | ProviderModelMetadata::AzureAi(_)
