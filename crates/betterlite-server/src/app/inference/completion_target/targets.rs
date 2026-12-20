@@ -39,7 +39,9 @@ fn resolve_deployment(client: &Client, request: &RequestMap) -> Result<ChatDeplo
     let Some(Json::Text(model)) = request.get("model") else {
         return Err(field_error("model", "a string"));
     };
-    client.deployment(model).map_err(CallError::from)
+    client
+        .deployment(model)
+        .map_err(|error| client.deployment_error(model, error))
 }
 
 async fn dispatch<T: CallTarget>(

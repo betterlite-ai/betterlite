@@ -19,9 +19,11 @@ use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
 use betterlite_sdk::call_wrapper::error::{CallError, plain_error};
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_sdk::completion_call::bridge_facts::ModelBridgeFacts;
+use betterlite_sdk::completion_call::error::{CompletionCallError, into_call_error};
 use betterlite_sdk::completion_call::ports::NoFoundryRules;
 use betterlite_sdk::completion_call::target::CompletionTarget;
 use betterlite_sdk::completion_call::target_async::AsyncCompletionTarget;
+use betterlite_sdk::completion_request::error::CompletionRequestError;
 use betterlite_sdk::completion_request::ports::{ModelMetadata as _, ProviderLookup};
 use betterlite_server_ops::policy_catalog_routes::sdk::SdkSuggestModel;
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
@@ -77,6 +79,7 @@ pub(crate) struct Client {
     credentials: Credentials,
     defaults: OpenAiDefaults,
     runtime: Arc<Runtime>,
+    redactor: Redactor,
 }
 
 impl Client {
@@ -105,7 +108,18 @@ impl Client {
             runtime: Arc::new(Runtime {
                 start: Instant::now(),
             }),
+            redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
         })
+    }
+
+    pub(crate) fn deployment_error(&self, model: &str, error: CompletionError) -> CallError {
+        let source = match error {
+            CompletionError::Resolve(source) => source,
+            CompletionError::Deployment(DeploymentError::Resolution { source }) => source,
+            other => return CallError::from(other),
+        };
+        let failure = CompletionCallError::Request(CompletionRequestError::Resolution(source));
+        into_call_error(&failure, model, "", &self.redactor)
     }
 
     pub(crate) fn deployment(&self, model: &str) -> Result<ChatDeployment, CompletionError> {
