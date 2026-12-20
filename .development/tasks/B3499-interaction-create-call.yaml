@@ -32,6 +32,7 @@ description: >-
 
 scope:
   paths:
+    - "crates/betterlite-core/src/api/responses_transform/request.rs"
     - "crates/betterlite-server/src/app/spend/budget/tests.rs"
     - crates/betterlite-core/src/api/interactions/create.rs
     - crates/betterlite-core/src/api/interactions/create/**
