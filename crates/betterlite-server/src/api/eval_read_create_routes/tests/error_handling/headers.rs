@@ -46,8 +46,12 @@ impl ProxyHooks for HeaderProbe {
 
     fn post_call_failure_hook<'call>(
         &'call self,
-        _input: FailureHookInput<'call>,
+        input: FailureHookInput<'call>,
     ) -> BoxFuture<'call, Option<HttpException>> {
+        assert!(matches!(
+            input.error,
+            ProxyHookError::Other(message) if message.contains("the eval reply does not match its model")
+        ));
         Box::pin(async { None })
     }
 
@@ -64,10 +68,11 @@ impl ProxyHooks for HeaderProbe {
 
 #[rstest]
 #[case::success("200 OK", RESULT, StatusCode::OK, "inbound")]
+// B9370 passes GET responses through to the Eval decoder even on a 404.
 #[case::failure(
     "404 Not Found",
     r#"{"error":{"message":"missing"}}"#,
-    StatusCode::NOT_FOUND,
+    StatusCode::INTERNAL_SERVER_ERROR,
     "snapshot"
 )]
 #[tokio::test]
