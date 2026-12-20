@@ -1,0 +1,77 @@
+name: ui-users-viewer-and-unrelated-user-denials
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-users-viewer-and-unrelated-user-denials}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: operator}
+      - {user_id: viewer}
+      - {user_id: unrelated}
+      - {user_id: ann, user_email: ann@example.org}
+    keys:
+      - {token: sk-operator, user_id: operator, role: proxy_admin}
+      - {token: sk-viewer, user_id: viewer, role: proxy_admin_viewer}
+      - {token: sk-unrelated, user_id: unrelated, role: internal_user}
+    teams: [{team_id: core, team_alias: Core}]
+    scim:
+      teams: [{team_id: core, members_with_roles: []}]
+      users:
+        - {user_id: unrelated, created_at: '2025-01-03T00:00:00', updated_at: &updated '2025-01-04T00:00:00'}
+        - {user_id: ann, user_alias: Annie, created_at: '2025-01-02T00:00:00', updated_at: *updated}
+steps:
+  - request: {method: GET, path: &list "/user/list?user_ids=ann&page=1&page_size=1",
+      headers: &viewer {authorization: Bearer sk-viewer, content-type: application/json}, body: null}
+    captures: [{name: listed, source: {body: {pointer: /users/0/user_id}}}]
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: &detail "/v2/user/info?user_id={{capture:listed:query}}", headers: *viewer, body: null}
+    captures: [{name: visible, source: {body: {pointer: /user_email}}}]
+    compare: *json
+  - request: {method: GET, path: /v2/user/info, headers: &other {authorization: Bearer sk-unrelated, content-type: application/json}, body: null}
+    captures: [{name: self, source: {body: {pointer: /user_id}}}]
+    compare: *json
+  - request: {method: GET, path: *list, headers: *other, body: null}
+    compare: *json
+  - request: {method: GET, path: *detail, headers: *other, body: null}
+    compare: &denial {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /error/message, why: betterlite writes its own error message}]}
+  - request: {method: GET, path: "/v2/user/info?user_id=missing", headers: *other, body: null}
+    compare: *denial
+  - request: {method: POST, path: /user/new, headers: *viewer,
+      body: &new {user_id: rejected, user_email: rejected@example.org, user_role: internal_user, send_invite_email: false, auto_create_key: false}}
+    compare: *denial
+  - request: {method: POST, path: /user/new, headers: *other, body: *new}
+    compare: *denial
+  - request: {method: POST, path: /user/update, headers: *viewer, body: &edit {user_id: ann, user_alias: Changed}}
+    compare: *denial
+  - request: {method: POST, path: /user/update, headers: *other, body: *edit}
+    compare: *denial
+  - request: {method: POST, path: /user/bulk_update, headers: *viewer, body: &bulk {users: [{user_id: ann, max_budget: 1.5}]}}
+    compare: *denial
+  - request: {method: POST, path: /user/bulk_update, headers: *other, body: *bulk}
+    compare: *denial
+  - request: {method: POST, path: /team/bulk_member_add, headers: *viewer, body: &team {team_id: core, members: [{user_id: ann, role: user}]}}
+    compare: *denial
+  - request: {method: POST, path: /team/bulk_member_add, headers: *other, body: *team}
+    compare: *denial
+  - request: {method: POST, path: /invitation/new, headers: *viewer, body: &invite {user_id: ann}}
+    compare: *denial
+  - request: {method: POST, path: /invitation/new, headers: *other, body: *invite}
+    compare: *denial
+  - request: {method: POST, path: /user/delete, headers: *viewer, body: &remove {user_ids: [ann]}}
+    compare: *denial
+  - request: {method: POST, path: /user/delete, headers: *other, body: *remove}
+    compare: *denial
+  - request: {method: GET, path: *detail, headers: &admin {authorization: Bearer sk-operator, content-type: application/json}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [],
+      expected_difference: [
+        {pointer: /user_alias, reference: Annie, rust: Annie, why: The target still exists and retains its alias,
+          link: &read "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1148"},
+        {pointer: /max_budget, reference: null, rust: null, why: The bulk update did not persist, link: *read},
+        {pointer: /teams, reference: [], rust: [], why: The user was not enrolled, link: *read}]}
+  - request: {method: GET, path: "/user/list?user_ids=rejected&page=1&page_size=1", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [],
+      expected_difference: [{pointer: /total, reference: 0, rust: 0, why: Neither caller could create a user,
+        link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2382"}]}
