@@ -93,6 +93,9 @@ description: >-
   B8383 declares a SemanticFilterReload port for its database reload and waits for no B138 type. Implement it here over SemanticFilterSlot: is_ready is true when current() holds a hook whose filter has a built tool router, and rebuild(enabled, router) calls remove_all(), then, when enabled, B8201's initialize_from_config against that router and add() with the hook it returns, answering whether one was registered. Install the implementation where B8383's SettingsReloader is built, so a stored mcp_semantic_tool_filter stops logging the missing filter error.
 scope:
   paths:
+    - "crates/betterlite/src/lifespan/sync_wiring/object_store.rs"
+    - "crates/betterlite/src/db_object_sync/settings_reloads.rs"
+    - "crates/betterlite-server/src/server/shared_state.rs"
     - crates/betterlite-server-ops/src/hooks/semantic_filter_proxy.rs
     - crates/betterlite-server-ops/src/hooks/semantic_filter_proxy/**
     - tools/oracle/cases/helpers/semantic-filter-startup/**
