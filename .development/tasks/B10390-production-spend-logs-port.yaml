@@ -112,6 +112,7 @@ description: >-
   `spend_logs_port_answers_empty_without_flush_parts` (0, 0, Ok, Ok, and a queued row still queued).
 scope:
   paths:
+    - "crates/betterlite/src/background_jobs/adapters/fallback_stats/tests.rs"
     - crates/betterlite-db/src/guardrail_usage_rollups/postgres.rs
     - crates/betterlite-db/src/guardrail_usage_rollups/postgres/**
     - crates/betterlite-db/src/spend_log_storage/rows.rs

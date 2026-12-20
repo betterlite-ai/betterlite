@@ -82,7 +82,7 @@ checks:
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::agent_discovery::/)'
     - id: discovery-regression
       why: The production wrapper must preserve the completed discovery service's fallback and error behavior.
-      run: rg -q 'LiveDiscovery' crates/betterlite-server/src/routes/agent_discovery.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::a2a_discover::/)'
+      run: grep -q 'LiveDiscovery' crates/betterlite-server/src/routes/agent_discovery.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::a2a_discover::/)'
     - id: discovery-http-cases
       why: B8202's helper oracle does not send a request through authentication and the application router.
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/ui/agent-discovery)"
