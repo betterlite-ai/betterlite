@@ -60,6 +60,7 @@ dod:
   proof: [caller-check-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^routing::fallback_attempts::tests::/) | test(/^fallback_attempts::/) | test(/^router_completion::tests::/)'
   commands:
   - id: caller-check-tests
     why: a check still trusts a key from the request body or refuses a request without a caller

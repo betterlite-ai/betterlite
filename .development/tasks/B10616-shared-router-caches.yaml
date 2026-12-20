@@ -133,6 +133,7 @@ dod:
     proof: [one-home, server-regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^cooldown_decisions::tests::config::/) | test(/^routing_value_store::tests::local_store::/) | test(/^router_caches::/) | test(/^routing::io_token_limits::/) | test(/^routing::router_core::/) | test(/^routing::request_scheduler::/) | test(/^routing::least_busy::/) | test(/^proxy_logging::v3_limiter::/)'
   commands:
     - id: config-mappings
       why: a config mapping did not move next to its type, or lost a case on the way

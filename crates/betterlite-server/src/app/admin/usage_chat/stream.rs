@@ -13,10 +13,11 @@ use futures_util::{FutureExt as _, Stream, StreamExt as _};
 use serde::{Deserialize, de::IgnoredAny};
 use tokio::sync::mpsc;
 
+use crate::app::inference::completion_target::CompletionError;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::usage_ai_chat::model::ModelRequest;
 
-use super::model::{CompletionError, SdkUsageChatModel};
+use super::model::SdkUsageChatModel;
 use super::wire;
 
 type DeltaResult = Result<String, CompletionError>;
