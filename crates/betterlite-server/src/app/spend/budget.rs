@@ -159,8 +159,8 @@ fn entry(path: &str, value: &Json) -> PayloadResult<ReservationEntry> {
         required(fields, "entity_type", entity_type_path.clone())?,
         entity_type_path.clone(),
     )?;
-    let kind = entity_type(&name)
-        .ok_or_else(|| ReservationPayloadError::EntityType(entity_type_path, name))?;
+    let kind =
+        entity_type(&name).ok_or(ReservationPayloadError::EntityType(entity_type_path, name))?;
     let entity_id_path = format!("{path}.entity_id");
     let entity_id = text_value(
         required(fields, "entity_id", entity_id_path.clone())?,
@@ -186,12 +186,15 @@ fn text_value(value: &Json, path: String) -> PayloadResult<String> {
     Ok(text.clone())
 }
 
-fn optional_field<T, Parse: FnOnce(&Json, String) -> PayloadResult<T>>(
+fn optional_field<T, Parse>(
     fields: &MetadataMap,
     parent: &str,
     key: &str,
     parse: Parse,
-) -> PayloadResult<Option<T>> {
+) -> PayloadResult<Option<T>>
+where
+    Parse: FnOnce(&Json, String) -> PayloadResult<T>,
+{
     let path = format!("{parent}.{key}");
     match fields.get(key) {
         None | Some(Json::Null) => Ok(None),
@@ -202,7 +205,7 @@ fn optional_field<T, Parse: FnOnce(&Json, String) -> PayloadResult<T>>(
 fn required<'map>(fields: &'map MetadataMap, key: &str, path: String) -> PayloadResult<&'map Json> {
     fields
         .get(key)
-        .ok_or_else(|| ReservationPayloadError::Missing(path))
+        .ok_or(ReservationPayloadError::Missing(path))
 }
 
 fn decimal_value(value: &Json, path: String) -> PayloadResult<Decimal> {
