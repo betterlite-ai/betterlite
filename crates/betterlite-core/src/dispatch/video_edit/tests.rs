@@ -103,7 +103,17 @@ pub(in crate::dispatch) async fn exercise(kind: &str, model: Option<&str>) {
     });
     let dispatch = Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog));
     let reply = dispatch.execute(op, &context).await.unwrap();
-    let body = if kind == "edit" {
+    let body = json_reply(reply, kind);
+    assert_eq!(body.get("model").and_then(JsonValue::as_str), model);
+    assert_eq!(
+        body.as_object().unwrap().len(),
+        if model.is_some() { 3 } else { 2 }
+    );
+    assert_eq!(*recorder.0.lock().unwrap(), [kind]);
+}
+
+fn json_reply(reply: CallResult, kind: &str) -> JsonValue {
+    if kind == "edit" {
         let CallResult::VideoEdit(VideoReply::Json(value)) = reply else {
             panic!("expected a JSON video edit reply");
         };
@@ -113,13 +123,7 @@ pub(in crate::dispatch) async fn exercise(kind: &str, model: Option<&str>) {
             panic!("expected a JSON video extension reply");
         };
         value
-    };
-    assert_eq!(body.get("model").and_then(JsonValue::as_str), model);
-    assert_eq!(
-        body.as_object().unwrap().len(),
-        if model.is_some() { 3 } else { 2 }
-    );
-    assert_eq!(*recorder.0.lock().unwrap(), [kind]);
+    }
 }
 
 #[rstest]

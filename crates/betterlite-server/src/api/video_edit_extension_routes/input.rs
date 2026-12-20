@@ -83,7 +83,7 @@ pub(super) fn prepare(
         Some(name) => name,
         None => get_custom_provider_from_data(&transcode(data)?)?
             .filter(present)
-            .or(decoded.custom_llm_provider.filter(present))
+            .or_else(|| decoded.custom_llm_provider.filter(present))
             .unwrap_or_else(|| "openai".to_owned()),
     };
     data.insert(

@@ -117,15 +117,17 @@ async fn failure_headers(call: &Call<'_>, mut failure: ProxyException, data: &Ob
     let id = data
         .get("litellm_call_id")
         .and_then(JsonValue::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            resolve_call_id(
-                call.parts
-                    .headers
-                    .get("x-litellm-call-id")
-                    .and_then(|value| value.to_str().ok()),
-            )
-        });
+        .map_or_else(
+            || {
+                resolve_call_id(
+                    call.parts
+                        .headers
+                        .get("x-litellm-call-id")
+                        .and_then(|value| value.to_str().ok()),
+                )
+            },
+            str::to_owned,
+        );
     let key = KeyHeaderView::from_key(call.key).unwrap_or_default();
     let mut input = header_input(
         key,
@@ -136,10 +138,8 @@ async fn failure_headers(call: &Call<'_>, mut failure: ProxyException, data: &Ob
     );
     input.read_timing_from_logging = false;
     input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
-    failure.headers.extend(lowercased_headers(&custom_headers(
-        &input,
-        server.config.sections.detailed_timing,
-    )));
+    let headers = custom_headers(&input, server.config.sections.detailed_timing);
+    failure.headers.extend(lowercased_headers(&headers));
     failure
         .headers
         .extend(extras(call, data, &JsonValue::Null).await);

@@ -67,7 +67,7 @@ impl BaseVideoConfig for Session {
         context: VideoRequestContext<'_>,
     ) -> Result<(String, Params, Option<RequestFiles>), BoxError> {
         let bytes = match input.video_file {
-            Some(SuppliedMedia::Bytes(content)) => Some(content),
+            Some(SuppliedMedia::Bytes(payload)) => Some(payload),
             None => None,
             Some(SuppliedMedia::File(_) | SuppliedMedia::List(_) | SuppliedMedia::Text(_)) => {
                 return Err(Box::new(FieldTypeError {
@@ -88,11 +88,11 @@ impl BaseVideoConfig for Session {
             extra_body: input.extra_body.cloned(),
             prefetched_source_data: None,
         });
-        let files = edit.files.zip(bytes).map(|(file, content)| {
+        let files = edit.files.zip(bytes).map(|(file, payload)| {
             vec![RequestFile {
                 field: file.field,
                 filename: Some(file.filename),
-                content: content.clone(),
+                content: payload.clone(),
                 content_type: Some(file.content_type.to_owned()),
             }]
         });
