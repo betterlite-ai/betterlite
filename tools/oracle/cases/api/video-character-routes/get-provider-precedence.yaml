@@ -1,0 +1,74 @@
+kind: http_scenario
+name: get-provider-precedence
+config: |-
+  model_list:
+    - model_name: m1
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}/v1"
+        api_key: sk-upstream
+      model_info: {id: dep1}
+  general_settings: {master_key: sk-test, completion_model: m1}
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: header
+    request:
+      method: GET
+      path: /v1/videos/characters/character_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOmdlbWluaTttb2RlbF9pZDpkZXAxO2NoYXJhY3Rlcl9pZDpjaGFyX2FiYw==?custom_llm_provider=vertex_ai
+      headers: {authorization: Bearer sk-test, custom-llm-provider: azure}
+      body: {custom_llm_provider: anthropic}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: char_abc, object: character, created_at: 12, name: hero}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: query
+    request:
+      method: GET
+      path: /v1/videos/characters/character_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOmdlbWluaTttb2RlbF9pZDpkZXAxO2NoYXJhY3Rlcl9pZDpjaGFyX2FiYw==?custom_llm_provider=vertex_ai
+      headers: {authorization: Bearer sk-test}
+      body: {custom_llm_provider: anthropic}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: char_abc, object: character, created_at: 12, name: hero}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: body
+    request:
+      method: GET
+      path: /v1/videos/characters/character_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOmdlbWluaTttb2RlbF9pZDpkZXAxO2NoYXJhY3Rlcl9pZDpjaGFyX2FiYw==
+      headers: {authorization: Bearer sk-test}
+      body: {custom_llm_provider: anthropic}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: char_abc, object: character, created_at: 12, name: hero}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: decoded-provider
+    request:
+      method: GET
+      path: /v1/videos/characters/character_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOmdlbWluaTttb2RlbF9pZDpkZXAxO2NoYXJhY3Rlcl9pZDpjaGFyX2FiYw==
+      headers: {authorization: Bearer sk-test}
+      body: null
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: char_abc, object: character, created_at: 12, name: hero}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []
