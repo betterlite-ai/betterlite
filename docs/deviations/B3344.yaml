@@ -3,6 +3,9 @@ deviations:
   - what: Non-object remix JSON returns 400 invalid_request_error with param request_body.
     why: B1100 rejects invalid request shapes before processing. The pinned proxy assumes a dictionary and fails with 500.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L461-L462
+  - what: A remix request without prompt returns 400 invalid_request_error with null param and code "400". The message names prompt.
+    why: The SDK adapter identifies the missing required input. LiteLLM raises TypeError before entering avideo_remix and reports 500 internal_server_error with null param and code "500".
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L454-L456
   - what: A direct request with an unknown provider returns 400 invalid_request_error.
     why: B3339 and B3340 treat an unsupported provider as bad input. The pinned SDK maps the provider lookup failure to 500.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L331-L335

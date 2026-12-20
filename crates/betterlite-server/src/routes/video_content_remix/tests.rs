@@ -8,11 +8,12 @@ use axum::http::{HeaderMap, Request};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_remix_list_transport::{
-    config::VideoRemixListConfig as _, records as remix,
+    config::VideoRemixListConfig, records as remix,
 };
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
-use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply};
+use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
 use betterlite_core::api::videos_http_transport::video_config::{
     Headers, Params, VideoHttpConfig as _, VideoLogging, VideoReply as HttpReply,
     VideoRequestContext,
@@ -22,7 +23,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
 use betterlite_openai::videos::VideoOptions;
 
-use super::{bind, caller};
+use super::{bind, caller, deployments::DeploymentCalls};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::PreCallInput;
@@ -31,7 +32,7 @@ use crate::state::ServerState;
 
 fn configured(name: &str) -> Arc<ServerState> {
     let source = format!(
-        "model_list:\n  - model_name: '{name}'\n    litellm_params: {{model: openai/sora-2, api_key: deployed}}\n    model_info: {{id: fixed, team_id: studio, team_public_model_name: public}}\n"
+        "model_list:\n  - model_name: '{name}'\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: https://deployment.test, timeout: 120}}\n    model_info: {{id: fixed, team_id: studio, team_public_model_name: public}}\n"
     );
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
@@ -78,7 +79,6 @@ async fn job(name: &str) -> VideoContentRequest {
         output,
         &identity,
     )
-    .unwrap()
 }
 
 #[tokio::test]
@@ -119,6 +119,50 @@ async fn deployment_team_boundary() {
     assert!(matches!(selected, Err(VideoRouterError::NotFound(_))));
     let by_id = calls.avideo_remix("fixed", args(false)).await;
     assert!(matches!(by_id, Err(VideoRouterError::NotFound(_))));
+}
+
+#[tokio::test]
+async fn null_base_selects_default() {
+    let server = configured("cinema");
+    let runtime = caller(&server).unwrap();
+    let calls = DeploymentCalls {
+        router: server.shared.router.get().unwrap(),
+        direct: job("cinema").await.direct,
+        team: Some("studio".to_owned()),
+    };
+    let mut request = args(false);
+    request.fields = serde_json::from_str(
+        r#"{"model":"cinema","custom_llm_provider":"other","api_key":"sk-client","api_base":null,"timeout":5}"#,
+    ).unwrap();
+    let fields = calls
+        .fields(VideoCallKind::Remix, "cinema", request)
+        .unwrap();
+    assert_eq!(fields.get("model").unwrap(), "openai/sora-2");
+    assert_eq!(fields.get("custom_llm_provider").unwrap(), "openai");
+    assert_eq!(fields.get("timeout").unwrap(), &JsonValue::from(5_u64));
+    let base = fields.get("api_base").unwrap();
+    assert!(base.is_null());
+    let params: Params = transcode(&fields).unwrap();
+    let provider: &dyn VideoRemixListConfig = &runtime.providers;
+    let headers = provider.validate_environment(remix::VideoEnvironment {
+        headers: &Headers::new(),
+        model: "",
+        api_key: None,
+        litellm_params: Some(&params),
+    });
+    assert_eq!(headers.get("Authorization").unwrap(), "Bearer sk-client");
+    let api_base = provider
+        .get_complete_url("", base.as_str(), &params)
+        .unwrap();
+    let context = remix::VideoRequestContext {
+        api_base: &api_base,
+        litellm_params: &params,
+        headers: &headers,
+    };
+    let (url, _) = provider
+        .transform_video_remix_request("video_123", "new", None, context)
+        .unwrap();
+    assert_eq!(url, "https://api.openai.com/v1/videos/video_123/remix");
 }
 
 #[tokio::test]

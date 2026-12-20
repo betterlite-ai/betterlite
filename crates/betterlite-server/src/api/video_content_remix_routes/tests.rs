@@ -37,7 +37,7 @@ const PROMPT: &str = r#"{"prompt":"new"}"#;
 
 fn state(base: &str, defaults: &str) -> Arc<ServerState> {
     let yaml = format!(
-        "general_settings:\n  master_key: sk-master\n{defaults}model_list:\n  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: '{base}'}}\n    model_info: {{id: fixed}}\n"
+        "general_settings:\n  master_key: sk-master\n{defaults}model_list:\n  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: '{base}', timeout: 120, extra_headers: {{x-deploy: one}}}}\n    model_info: {{id: fixed}}\n"
     );
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
@@ -281,13 +281,16 @@ async fn bad_body(#[case] method: Method, #[case] path: &str, #[case] body: &str
         Router::new(),
     );
     let (_, bytes) = send(app, request(method, path, body), StatusCode::BAD_REQUEST).await;
-    error_fields(&bytes, "invalid_request_error", "request_body", "400");
+    error_fields(&bytes, "invalid_request_error", Some("request_body"), "400");
 }
 
-fn error_fields(bytes: &[u8], kind: &str, param: &str, code: &str) {
+fn error_fields(bytes: &[u8], kind: &str, param: Option<&str>, code: &str) {
     let document: JsonValue = serde_json::from_slice(bytes).unwrap();
     assert_eq!(document.pointer("/error/type").unwrap(), kind);
-    assert_eq!(document.pointer("/error/param").unwrap(), param);
+    assert_eq!(
+        document.pointer("/error/param").unwrap(),
+        &JsonValue::from(param)
+    );
     assert_eq!(document.pointer("/error/code").unwrap(), code);
 }
 
@@ -316,13 +319,7 @@ async fn remix_provider_not_found() {
         StatusCode::NOT_FOUND,
     )
     .await;
-    let document: JsonValue = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(
-        document.pointer("/error/type").unwrap(),
-        "invalid_request_error"
-    );
-    assert_eq!(document.pointer("/error/code").unwrap(), "404");
-    assert!(document.pointer("/error/param").unwrap().is_null());
+    error_fields(&bytes, "invalid_request_error", None, "404");
     assert!(captured(server).await.unwrap().line.contains("video_123"));
 }
 
@@ -339,12 +336,7 @@ async fn unknown_provider(#[case] method: Method, #[case] suffix: &str) {
     let id = encode_video_id_with_provider("video_123", "unknown", None);
     let path = format!("/videos/{id}/{suffix}");
     let (_, bytes) = send(app, request(method, &path, PROMPT), StatusCode::BAD_REQUEST).await;
-    let document: JsonValue = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(
-        document.pointer("/error/type").unwrap(),
-        "invalid_request_error"
-    );
-    assert_eq!(document.pointer("/error/code").unwrap(), "400");
+    error_fields(&bytes, "invalid_request_error", None, "400");
 }
 
 #[rstest]
@@ -371,13 +363,10 @@ async fn rejects_credentials(
     if key.is_some() {
         // With no DB a non-master key reaches the same no_db_connection error as image routes.
         let (_, bytes) = send(app, request, StatusCode::BAD_REQUEST).await;
-        let document: JsonValue = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(document.pointer("/error/type").unwrap(), "no_db_connection");
-        assert_eq!(document.pointer("/error/code").unwrap(), "400");
-        assert!(document.pointer("/error/param").unwrap().is_null());
+        error_fields(&bytes, "no_db_connection", None, "400");
     } else {
         let (_, bytes) = send(app, request, StatusCode::UNAUTHORIZED).await;
-        error_fields(&bytes, "auth_error", "None", "401");
+        error_fields(&bytes, "auth_error", Some("None"), "401");
     }
 }
 
@@ -449,11 +438,27 @@ fn direct_app(call_type: &'static str) -> Router {
 #[tokio::test]
 async fn skips_unused_get_body(#[case] header: &str, #[case] query: &str) {
     let path = format!("{CONTENT}?custom_llm_provider={query}&variant=thumbnail&extra_query=x");
-    let mut input = request(Method::GET, &path, "{");
-    input
-        .headers_mut()
-        .insert("custom-llm-provider", header.parse().unwrap());
-    let (_, bytes) = send(direct_app("avideo_content"), input, StatusCode::OK).await;
+    let app = direct_app("avideo_content");
+    let with_hint = |body: &str| {
+        let mut input = request(Method::GET, &path, body);
+        input
+            .headers_mut()
+            .insert("custom-llm-provider", header.parse().unwrap());
+        input
+    };
+    let (_, failure) = send(app.clone(), with_hint("{"), StatusCode::BAD_REQUEST).await;
+    error_fields(
+        &failure,
+        "invalid_request_error",
+        Some("request_body"),
+        "400",
+    );
+    let (_, bytes) = send(
+        app,
+        with_hint(r#"{"custom_llm_provider":"ignored"}"#),
+        StatusCode::OK,
+    )
+    .await;
     assert_eq!(bytes.as_ref(), &[0, 255, 0]);
 }
 
@@ -478,38 +483,100 @@ async fn invalid_disposition() {
     );
     let (headers, bytes) = send(direct_app("avideo_content"), input, StatusCode::BAD_REQUEST).await;
     assert!(!headers.contains_key("content-disposition"));
-    error_fields(&bytes, "invalid_request_error", "video_id", "400");
-}
-
-#[tokio::test]
-async fn rejects_client_base() {
-    let app = router(
-        state("http://127.0.0.1:9", ""),
-        Router::new(),
-        Router::new(),
-    );
-    let body = r#"{"model":"cinema","prompt":"new","api_base":"http://127.0.0.1:8"}"#;
-    let (_, bytes) = send(
-        app,
-        request(Method::POST, REMIX, body),
-        StatusCode::BAD_REQUEST,
-    )
-    .await;
-    assert!(from_utf8(&bytes).unwrap().contains("api_base"));
+    error_fields(&bytes, "invalid_request_error", Some("video_id"), "400");
 }
 
 #[rstest]
-#[case::active(false, StatusCode::OK)]
-#[case::paused(true, StatusCode::BAD_REQUEST)]
+#[case::missing_prompt(REMIX, "{}", "prompt")]
+#[case::versioned("/v1/videos/video_123/remix", "{}", "prompt")]
+#[case::disabled_mock(
+    REMIX,
+    r#"{"model":"cinema","prompt":"new","mock_delay":1}"#,
+    "mock_delay"
+)]
+#[case::rejects_client_base(
+    REMIX,
+    r#"{"model":"cinema","prompt":"new","api_base":"http://127.0.0.1:8"}"#,
+    "api_base"
+)]
 #[tokio::test]
-async fn specific_deployment(#[case] blocked: bool, #[case] status: StatusCode) {
+async fn remix_rejection(#[case] path: &str, #[case] body: &str, #[case] field: &str) {
+    let (app, server) = fixture("200 OK", VIDEO, "");
+    let (_, bytes) = send(
+        app,
+        request(Method::POST, path, body),
+        StatusCode::BAD_REQUEST,
+    )
+    .await;
+    error_fields(&bytes, "invalid_request_error", None, "400");
+    assert!(from_utf8(&bytes).unwrap().contains(field));
+    assert!(matches!(
+        captured(server).await,
+        Err(FixtureError::NoRequest)
+    ));
+}
+
+#[tokio::test]
+async fn caller_credentials() {
+    let (app, server) = fixture("200 OK", VIDEO, "");
+    let body = r#"{"prompt":"new","model":"cinema","custom_llm_provider":"other","api_key":"sk-client","timeout":5,"extra_headers":{"x-caller":"two"}}"#;
+    send(app, request(Method::POST, REMIX, body), StatusCode::OK).await;
+    let upstream = captured(server).await.unwrap();
+    assert_eq!(upstream.line, "POST /videos/video_123/remix HTTP/1.1");
+    let headers = upstream.head.to_lowercase();
+    assert!(headers.contains("authorization: bearer sk-client"));
+    assert!(headers.contains("x-caller: two"));
+    assert!(!headers.contains("x-deploy"));
+}
+
+#[tokio::test]
+async fn null_base_is_admitted() {
+    // Exercise admission without connecting to the default OpenAI endpoint.
+    let (app, server) = fixture("200 OK", VIDEO, "");
+    let body =
+        format!(r#"{{"model":"cinema","prompt":"new","api_base":null,"mock_response":{VIDEO}}}"#);
+    let (_, bytes) = send(app, request(Method::POST, REMIX, &body), StatusCode::OK).await;
+    let document: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(document.get("id").unwrap(), "video_new");
+    assert!(matches!(
+        captured(server).await,
+        Err(FixtureError::NoRequest)
+    ));
+}
+
+#[rstest]
+#[case::active("openai/sora-2", StatusCode::OK, None)]
+#[case::partially_paused("cinema", StatusCode::OK, None)]
+#[case::paused(
+    "openai/sora-2",
+    StatusCode::TOO_MANY_REQUESTS,
+    Some("rate_limit_error")
+)]
+#[case::group("cinema", StatusCode::FORBIDDEN, Some("permission_error"))]
+#[case::id(
+    "fixed",
+    StatusCode::SERVICE_UNAVAILABLE,
+    Some("internal_server_error")
+)]
+#[tokio::test]
+async fn specific_deployment(
+    #[case] model: &str,
+    #[case] status: StatusCode,
+    #[case] error: Option<&str>,
+) {
+    let blocked = error.is_some();
     let mock = serve(
         reply("200 OK", &[("content-type", "application/json")], VIDEO),
         Duration::ZERO,
     )
     .unwrap();
+    let paused = if model == "cinema" && !blocked {
+        "  - model_name: cinema\n    litellm_params: {model: openai/paused, api_key: paused, api_base: 'http://127.0.0.1:9'}\n    model_info: {id: paused, blocked: true}\n"
+    } else {
+        ""
+    };
     let source = format!(
-        "general_settings: {{master_key: sk-master}}\nmodel_list:\n  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: 'http://{}'}}\n    model_info: {{id: fixed, blocked: {blocked}}}\n",
+        "general_settings: {{master_key: sk-master}}\nmodel_list:\n{paused}  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: 'http://{}'}}\n    model_info: {{id: fixed, blocked: {blocked}}}\n",
         mock.address
     );
     let config = ConfigLoader {
@@ -518,12 +585,11 @@ async fn specific_deployment(#[case] blocked: bool, #[case] status: StatusCode) 
     .load(&source)
     .unwrap();
     let app = router(state_for(&config), Router::new(), Router::new());
-    let body = r#"{"model":"openai/sora-2","prompt":"new"}"#;
-    let (_, bytes) = send(app, request(Method::POST, REMIX, body), status).await;
-    if blocked {
+    let body = format!(r#"{{"model":"{model}","prompt":"new"}}"#);
+    let (_, bytes) = send(app, request(Method::POST, REMIX, &body), status).await;
+    if let Some(kind) = error {
         assert!(matches!(captured(mock).await, Err(FixtureError::NoRequest)));
-        let doc: JsonValue = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(doc.pointer("/error/code").unwrap(), "400");
+        error_fields(&bytes, kind, None, status.as_str());
     } else {
         assert_eq!(captured(mock).await.unwrap().body, PROMPT);
     }

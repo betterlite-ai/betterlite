@@ -7,11 +7,14 @@ use betterlite_core::api::video_router_calls::calls::{VideoRouterCalls, VideoRou
 use betterlite_core::api::video_router_calls::route::VideoRouteView;
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
 use betterlite_core::operation::video_content::Direct;
+use betterlite_error::error::{ErrorClass, ErrorContext, details::ApiDetails};
 use betterlite_openai::videos::VideoOptions;
+use betterlite_router::cooldown_state::filter::all_blocked;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_credentials::selection::{
-    credential_deployment, deployment_usable_by_team, is_deployment_blocked,
+    deployment_by_id, deployment_usable_by_team, is_deployment_blocked,
 };
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 
 use super::sdk::rejected;
 use crate::proxy_router::router::ProxyRouter;
@@ -29,11 +32,11 @@ impl VideoRouteView for DeploymentCalls {
             .catalog_queries(&snapshot)
             .is_recognized_model(model)
     }
-    fn map_team_model(&self, model: &str, team: &str) -> Option<String> {
+    fn map_team_model(&self, model: &str, team_id: &str) -> Option<String> {
         let snapshot = self.router.catalog_snapshot();
         self.router
             .catalog_queries(&snapshot)
-            .map_team_model(Some(model), team)
+            .map_team_model(Some(model), team_id)
             .inspect_err(|error| tracing::warn!(%error,"video team model lookup failed"))
             .ok()
             .flatten()
@@ -66,40 +69,89 @@ impl VideoRouteView for DeploymentCalls {
     }
 }
 
+fn paused(model: &str, status: u16) -> VideoRouterError {
+    let message = format!("No active deployment for {model}");
+    let context = ErrorContext {
+        message: message.clone(),
+        model: Some(model.to_owned()),
+        provider: None,
+        max_retries: None,
+        num_retries: None,
+        body_type: None,
+        body_param: None,
+        body_code: None,
+    };
+    VideoRouterError::Mapped {
+        class: ErrorClass::Api(Box::new(ApiDetails { context, status })),
+        message,
+    }
+}
+
 impl DeploymentCalls {
-    fn fields(
+    fn select(
+        &self,
+        kind: VideoCallKind,
+        model: &str,
+        specific: bool,
+    ) -> Result<DeploymentSpec, VideoRouterError> {
+        let snapshot = self.router.catalog_snapshot();
+        let team = self.team.as_deref();
+        // Keep paused rows until the lookup mode and team scope are known.
+        let (mut rows, status) = if specific {
+            let named = snapshot
+                .models
+                .iter()
+                .filter(|row| litellm_model(row) == model)
+                .cloned()
+                .collect();
+            (named, 429)
+        } else if let Some(found) =
+            deployment_by_id(&snapshot, model).map_err(|error| rejected(error.to_string()))?
+        {
+            (vec![found.deployment], 503)
+        } else {
+            let group = self
+                .router
+                .catalog_queries(&snapshot)
+                .lookup
+                .get_model_list(Some(model), team)
+                .map_err(|error| rejected(error.to_string()))?;
+            (group, 403)
+        };
+        rows.retain(|row| deployment_usable_by_team(row, team));
+        if all_blocked(&rows) {
+            return Err(paused(model, status));
+        }
+        rows.into_iter()
+            .find(|row| !is_deployment_blocked(row))
+            .ok_or_else(|| VideoRouterError::not_found(kind, model))
+    }
+
+    pub(super) fn fields(
         &self,
         kind: VideoCallKind,
         model: &str,
         args: VideoCallArgs,
     ) -> Result<VideoOptions, VideoRouterError> {
-        let snapshot = self.router.catalog_snapshot();
-        let team = self.team.as_deref();
-        let selected = if args.specific_deployment {
-            snapshot
-                .models
-                .iter()
-                .find(|row| litellm_model(row) == model && !is_deployment_blocked(row))
-                .cloned()
-        } else {
-            credential_deployment(&snapshot, model, team)
-                .map_err(|error| rejected(error.to_string()))?
-                .map(|found| found.deployment)
-        };
-        // A deployment id can name a row outside the caller's team.
-        let row = selected
-            .as_ref()
-            .filter(|row| deployment_usable_by_team(row, team))
-            .ok_or_else(|| VideoRouterError::not_found(kind, model))?;
-        let params: VideoOptions =
+        let row = self.select(kind, model, args.specific_deployment)?;
+        let mut fields: VideoOptions =
             transcode(&row.litellm_params).map_err(|error| rejected(error.to_string()))?;
-        let mut fields = args.fields;
-        fields.remove("client");
-        let provider = litellm_model(row)
-            .split_once('/')
-            .map_or("openai", |(name, _)| name);
-        fields.insert("custom_llm_provider".to_owned(), JsonValue::from(provider));
-        fields.extend(params);
+        // Only the deployment selects the provider and upstream model.
+        let mut overrides = args.fields;
+        for key in ["client", "model", "custom_llm_provider"] {
+            overrides.remove(key);
+        }
+        fields.extend(overrides);
+        if fields
+            .get("custom_llm_provider")
+            .and_then(JsonValue::as_str)
+            .is_none_or(str::is_empty)
+        {
+            let provider = litellm_model(&row)
+                .split_once('/')
+                .map_or("openai", |(name, _)| name);
+            fields.insert("custom_llm_provider".to_owned(), JsonValue::from(provider));
+        }
         Ok(fields)
     }
 }

@@ -24,6 +24,7 @@ use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::KeyHeaderView;
 use crate::error_handlers::handlers::proxy_exception_response;
 use crate::error_handlers::request::{ErrorRequest, ProxyFailure};
+use crate::messages_call::steps::mock_params_disallowed;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::{PreCallInput, PreCallOutput};
 
@@ -53,6 +54,21 @@ pub(super) async fn run(
     let Some(headers) = headers(routes, key, &prepared) else {
         return internal_error();
     };
+    let allowed = routes.server.config.sections.mock_testing_params.allowed;
+    if let Err(error) = mock_params_disallowed(&prepared.data, allowed) {
+        return failure(routes, request, &headers, invalid(error.to_string(), None));
+    }
+    if prepared
+        .data
+        .get("api_base")
+        .is_some_and(|base| !base.is_null())
+    {
+        let error = invalid(
+            "video api_base must come from the deployment".to_owned(),
+            None,
+        );
+        return failure(routes, request, &headers, error);
+    }
     let context = CallContext::start(CallInputs {
         now: || SystemTime::from(routes.server.virtual_key_auth.clock.now()),
         id: || Uuid::parse_str(&prepared.logging.litellm_call_id).unwrap_or_default(),
@@ -92,15 +108,19 @@ fn headers(routes: &Routes, key: &UserAPIKeyAuth, prepared: &PreCallOutput) -> O
     ))
 }
 
+fn invalid(message: String, param: Option<String>) -> DispatchError {
+    DispatchError::Rejected {
+        status: 400,
+        error_type: "invalid_request_error".to_owned(),
+        param,
+        code: "400".to_owned(),
+        message,
+    }
+}
+
 fn download(id: &str, bytes: Vec<u8>) -> Result<Response, DispatchError> {
     let disposition = HeaderValue::from_str(&format!("attachment; filename=video_{id}.mp4"))
-        .map_err(|error| DispatchError::Rejected {
-            status: 400,
-            error_type: "invalid_request_error".to_owned(),
-            param: Some("video_id".to_owned()),
-            code: "400".to_owned(),
-            message: error.to_string(),
-        })?;
+        .map_err(|error| invalid(error.to_string(), Some("video_id".to_owned())))?;
     Ok((
         [
             (CONTENT_TYPE, HeaderValue::from_static("video/mp4")),

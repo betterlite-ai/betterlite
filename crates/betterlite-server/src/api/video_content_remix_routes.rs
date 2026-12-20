@@ -79,8 +79,8 @@ fn hint(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
         .or_else(|| provider_from_query(query).filter(|name| !name.is_empty()))
 }
 
-// B052 parses the body too, so skip an unused content body before either reader can reject it.
-pub(crate) async fn admit(route: Endpoint, mut request: Request, next: Next) -> Response {
+// Authentication parses the body before the endpoint considers any provider hint.
+pub(crate) async fn admit(route: Endpoint, request: Request, next: Next) -> Response {
     let method = match route {
         Endpoint::Content => Method::GET,
         Endpoint::Remix => Method::POST,
@@ -91,9 +91,6 @@ pub(crate) async fn admit(route: Endpoint, mut request: Request, next: Next) -> 
             detail_response(405, "Method Not Allowed"),
         )
             .into_response();
-    }
-    if route == Endpoint::Content && hint(request.headers(), request.uri().query()).is_some() {
-        *request.body_mut() = Body::empty();
     }
     let Some(server) = request.extensions().get::<Arc<ServerState>>().cloned() else {
         return next.run(request).await;

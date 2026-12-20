@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
-use axum::response::Response;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
@@ -22,10 +21,9 @@ use self::deployments::DeploymentCalls;
 use self::openai::OpenAi;
 use self::sdk::Calls;
 use super::with_request_timeout;
-use crate::api::vector_file_routes::failure::{detail_response, internal_error};
+use crate::api::vector_file_routes::failure::internal_error;
 use crate::api::video_content_remix_routes::{Routes, mount};
 use crate::app::inference::pre_call::pre_call_step;
-use crate::messages_call::steps::mock_params_disallowed;
 use crate::pre_call_step::PreCallOutput;
 use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
@@ -64,7 +62,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             let Some(caller) = sdk.as_ref() else {
                 return Err(Box::new(internal_error()));
             };
-            bind(&server, caller, for_calls(), output, key)
+            Ok(bind(&server, caller, for_calls(), output, key))
         }),
     }))
 }
@@ -108,17 +106,7 @@ fn bind(
     router: Option<Arc<ProxyRouter>>,
     output: PreCallOutput,
     key: &UserAPIKeyAuth,
-) -> Result<VideoContentRequest, Box<Response>> {
-    let fields = output.data;
-    let allowed = state.config.sections.mock_testing_params.allowed;
-    mock_params_disallowed(&fields, allowed)
-        .map_err(|error| Box::new(detail_response(400, &error.to_string())))?;
-    if fields.get("api_base").is_some_and(|base| !base.is_null()) {
-        return Err(Box::new(detail_response(
-            400,
-            "video api_base must come from the deployment",
-        )));
-    }
+) -> VideoContentRequest {
     let direct = Arc::new(Calls {
         caller: Arc::clone(caller),
         logging: Mutex::new(Some(Box::new(output.logging))),
@@ -127,7 +115,7 @@ fn bind(
     let sdk_calls = Arc::clone(&direct);
     let team = team_id(key).map(str::to_owned);
     let mut request = VideoContentRequest {
-        fields,
+        fields: output.data,
         admin_without_team: team.is_none() && auth_is_proxy_admin(key),
         team_id: team.clone(),
         user_model: None,
@@ -145,7 +133,7 @@ fn bind(
         request.view = Some(view);
         request.router = Some(calls);
     }
-    Ok(request)
+    request
 }
 
 mod tests;

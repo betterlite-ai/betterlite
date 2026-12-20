@@ -50,7 +50,7 @@ steps:
       headers:
         authorization: Bearer oracle-master
       body_kind: bytes
-      body: {fixture: binary-response.bin, content_type: application/json}
+      body: {fixture: nlp-cloud-stream.bin, content_type: application/json}
     upstream: []
     compare:
       ignore: [{pointer: /error/message, why: each proxy writes its own error message}]
@@ -61,7 +61,7 @@ steps:
       headers:
         authorization: Bearer oracle-master
       body_kind: bytes
-      body: {fixture: binary-response.bin, content_type: application/json}
+      body: {fixture: nlp-cloud-stream.bin, content_type: application/json}
     upstream: []
     compare:
       ignore: [{pointer: /error/message, why: each proxy writes its own error message}]
