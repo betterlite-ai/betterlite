@@ -22,7 +22,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 
 use crate::api::interactions::create::error::{
-    InteractionCreateError, InteractionCreateFailure, OperationFailure,
+    ClassScope, InteractionCreateError, InteractionCreateFailure, OperationFailure,
 };
 use crate::api::interactions::create::tests::fakes::{Operation, OperationError, Plan};
 use crate::api::interactions::create::tests::native_request;
@@ -365,7 +365,12 @@ fn create_error_401_preserves_authentication_class() {
         status_code_is_synthesized: false,
     }));
 
-    let class = error.operation_class("openai", "gpt-4o", &redactor(), None);
+    let class = error.operation_class(&ClassScope {
+        provider: "openai",
+        model: "gpt-4o",
+        redactor: &redactor(),
+        credential: None,
+    });
 
     let ErrorClass::Authentication(details) = class else {
         panic!("a 401 provider error stays authentication");
@@ -391,7 +396,12 @@ fn async_create_error_causes_keep_their_classes() {
         model: String::from("gpt-4o"),
     };
     assert_eq!(
-        boundary_error.operation_class("openai", "gpt-4o", &redactor, None),
+        boundary_error.operation_class(&ClassScope {
+            provider: "openai",
+            model: "gpt-4o",
+            redactor: &redactor,
+            credential: None,
+        }),
         expected_boundary
     );
 
@@ -404,7 +414,12 @@ fn async_create_error_causes_keep_their_classes() {
         provider: String::from("openai"),
         model: String::from("custom-model"),
     };
-    let class = resolution_error.operation_class("openai", "custom-model", &redactor, None);
+    let class = resolution_error.operation_class(&ClassScope {
+        provider: "openai",
+        model: "custom-model",
+        redactor: &redactor,
+        credential: None,
+    });
     let ErrorClass::BadRequest(details) = class else {
         panic!("a provider resolution failure is a bad request");
     };
@@ -422,7 +437,12 @@ fn async_create_error_null_response_stays_a_value_error_class() {
         model: String::from("gpt-4o"),
     };
 
-    let class = error.operation_class("openai", "gpt-4o", &redactor(), None);
+    let class = error.operation_class(&ClassScope {
+        provider: "openai",
+        model: "gpt-4o",
+        redactor: &redactor(),
+        credential: None,
+    });
 
     let ErrorClass::ApiConnection(details) = class else {
         panic!("a bare ValueError becomes an API connection error");
@@ -483,7 +503,12 @@ fn assert_unsupported(class: ErrorClass) {
 
 #[test]
 fn create_error_unsupported_params_keeps_its_class() {
-    assert_unsupported(unsupported_params().operation_class("openai", "gpt-4o", &redactor(), None));
+    assert_unsupported(unsupported_params().operation_class(&ClassScope {
+        provider: "openai",
+        model: "gpt-4o",
+        redactor: &redactor(),
+        credential: None,
+    }));
 }
 
 #[test]
@@ -494,7 +519,12 @@ fn async_create_error_unsupported_params_keeps_its_class() {
         model: String::from("gpt-4o"),
     };
 
-    assert_unsupported(error.operation_class("ignored", "ignored", &redactor(), None));
+    assert_unsupported(error.operation_class(&ClassScope {
+        provider: "ignored",
+        model: "ignored",
+        redactor: &redactor(),
+        credential: None,
+    }));
 }
 
 // polls a nonblocking listener so a client that never connects cannot hold the fixture thread forever
@@ -781,7 +811,12 @@ fn create_error_scrubs_an_echoed_key_that_crosses_the_error_text_limit() {
     }));
     let key = SecretString::from("plainkey42");
 
-    let class = error.operation_class("openai", "gpt-4o", &redactor(), Some(&key));
+    let class = error.operation_class(&ClassScope {
+        provider: "openai",
+        model: "gpt-4o",
+        redactor: &redactor(),
+        credential: Some(&key),
+    });
 
     let rendered = format!("{class:?}");
     assert!(rendered.contains("xxxxx"));

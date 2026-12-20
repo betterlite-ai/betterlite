@@ -5,7 +5,7 @@ use self::classes::{
     bridge_class, client_class, field_class, native_class, optional_class, resolution_class,
     timeout_class, value_class,
 };
-pub use self::operation::OperationFailure;
+pub use self::operation::{ClassScope, OperationFailure};
 use super::limits::limit_class;
 use crate::api::agents::item::error::ProviderFailure;
 use crate::api::api_boundaries::ApiLimitError;

@@ -8,11 +8,10 @@ use betterlite_http::interactions::base::Params;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse as UpstreamEvent;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
-use betterlite_redact::secret::Redactor;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
-use crate::api::interactions::create::error::OperationFailure;
+use crate::api::interactions::create::error::{ClassScope, OperationFailure};
 use crate::api::responses_handler::operation::{AsyncResponsesOperation, ResponsesOperation};
 use crate::api::responses_handler::streams::{
     AsyncResponsesAnswer, AsyncResponsesEventStream, ResponsesAnswer, SyncResponsesAnswer,
@@ -49,18 +48,12 @@ pub(super) enum OperationError {
 }
 
 impl OperationFailure for OperationError {
-    fn operation_class(
-        &self,
-        provider: &str,
-        model: &str,
-        redactor: &Redactor,
-        _credential: Option<&SecretString>,
-    ) -> ErrorClass {
+    fn operation_class(&self, scope: &ClassScope<'_>) -> ErrorClass {
         match self {
             Self::Refused(message) => {
                 let raw = RawException {
-                    model: model.to_owned(),
-                    custom_llm_provider: provider.to_owned(),
+                    model: scope.model.to_owned(),
+                    custom_llm_provider: scope.provider.to_owned(),
                     error_str: message.clone(),
                     status_code: None,
                     status_code_is_synthesized: false,
@@ -68,7 +61,7 @@ impl OperationFailure for OperationError {
                     body: None,
                     exception_type: String::from("ValueError"),
                 };
-                dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
+                dispatch(&DispatchInput::Raw(Box::new(raw)), scope.redactor)
             }
             Self::Classified(class) => class.clone(),
         }
