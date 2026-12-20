@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+use futures_executor::block_on;
+use futures_util::FutureExt as _;
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -27,14 +30,16 @@ impl Direct for Unused {
     }
 }
 
-#[tokio::test]
-async fn no_router_or_user_model() {
+#[test]
+fn no_router_or_user_model() {
+    let local = Cell::new(0_u8);
     let context = CallContext::start(CallInputs {
         now: || SystemTime::UNIX_EPOCH,
         id: Uuid::nil,
         deadline: None,
         privacy: false,
-    });
+    })
+    .with_dispatch(Some(&local), Some(&local));
     let request = VideoCreateCharacterRequest {
         args: VideoCallArgs {
             fields: VideoOptions::new(),
@@ -47,7 +52,7 @@ async fn no_router_or_user_model() {
         direct: Arc::new(Unused),
         routing: None,
     };
-    let error = super::execute(request, &context).await.unwrap_err();
+    let error = block_on(super::execute(request, &context).boxed()).unwrap_err();
     let DispatchError::Rejected {
         status, message, ..
     } = error
@@ -161,4 +166,17 @@ async fn router_failure_never_retries_sdk() {
     });
     let error = super::execute(request, &context).await.unwrap_err();
     assert!(matches!(error, DispatchError::Rejected{message,..} if message.contains("team-model")));
+}
+
+#[tokio::test]
+async fn non_character_route_is_rejected() {
+    let request = private_request();
+    let plan = VideoRoute::Router {
+        model: "team-model".to_owned(),
+        specific_deployment: false,
+    };
+    let error = super::dispatch(request, plan, VideoCallKind::List)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, VideoRouterError::NotFound(_)));
 }

@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+use futures_executor::block_on;
+use futures_util::FutureExt as _;
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -22,14 +25,16 @@ impl Direct for Echo {
     }
 }
 
-#[tokio::test]
-async fn user_model_selects_sdk() {
+#[test]
+fn user_model_selects_sdk() {
+    let local = Cell::new(0_u8);
     let context = CallContext::start(CallInputs {
         now: || SystemTime::UNIX_EPOCH,
         id: Uuid::nil,
         deadline: None,
         privacy: false,
-    });
+    })
+    .with_dispatch(Some(&local), Some(&local));
     let mut fields = VideoOptions::new();
     fields.insert("character_id".to_owned(), JsonValue::from("char_9"));
     let request = VideoGetCharacterRequest {
@@ -44,6 +49,6 @@ async fn user_model_selects_sdk() {
         direct: Arc::new(Echo),
         routing: None,
     };
-    let result = super::execute(request, &context).await.unwrap();
+    let result = block_on(super::execute(request, &context).boxed()).unwrap();
     assert_eq!(result, VideoReply::Json(JsonValue::Object(fields)));
 }
