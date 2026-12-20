@@ -89,12 +89,12 @@ fn paused(model: &str, status: u16) -> VideoRouterError {
 }
 
 impl DeploymentCalls {
-    fn select(
+    // Return the candidate rows and the status for a fully paused selection.
+    fn candidates(
         &self,
-        kind: VideoCallKind,
         model: &str,
         args: &VideoCallArgs,
-    ) -> Result<DeploymentSpec, VideoRouterError> {
+    ) -> Result<(Vec<DeploymentSpec>, u16), VideoRouterError> {
         let snapshot = self.router.catalog_snapshot();
         let team = self.team.as_deref();
         let listed = snapshot.model_names.contains(model);
@@ -107,36 +107,31 @@ impl DeploymentCalls {
                 .collect::<Vec<_>>()
         };
         // A group name takes precedence over a deployment with the same id.
-        let (mut rows, status) = if args.specific_deployment {
-            (upstream(), 429)
-        } else if !listed
+        if args.specific_deployment {
+            return Ok((upstream(), 429));
+        }
+        if !listed
             && let Some(found) =
                 deployment_by_id(&snapshot, model).map_err(|error| rejected(error.to_string()))?
         {
-            (vec![found.deployment], 503)
-        } else {
-            let group = self
-                .router
-                .catalog_queries(&snapshot)
-                .lookup
-                .get_model_list(Some(model), team)
-                .map_err(|error| rejected(error.to_string()))?;
-            if group.is_empty() && !listed {
-                (upstream(), 429)
-            } else if has_api_key_or_base(&args.fields) {
-                // The credential shortcut bypasses the proxy's fully blocked group check.
-                (group, 429)
-            } else {
-                (group, 403)
-            }
-        };
-        rows.retain(|row| deployment_usable_by_team(row, team));
-        if all_blocked(&rows) {
-            return Err(paused(model, status));
+            return Ok((vec![found.deployment], 503));
         }
-        rows.into_iter()
-            .find(|row| !is_deployment_blocked(row))
-            .ok_or_else(|| VideoRouterError::not_found(kind, model))
+        let group = self
+            .router
+            .catalog_queries(&snapshot)
+            .lookup
+            .get_model_list(Some(model), team)
+            .map_err(|error| rejected(error.to_string()))?;
+        if group.is_empty() && !listed {
+            return Ok((upstream(), 429));
+        }
+        // The credential shortcut bypasses the proxy's fully blocked group check.
+        let status = if has_api_key_or_base(&args.fields) {
+            429
+        } else {
+            403
+        };
+        Ok((group, status))
     }
 
     pub(super) fn fields(
@@ -145,7 +140,15 @@ impl DeploymentCalls {
         model: &str,
         args: VideoCallArgs,
     ) -> Result<VideoOptions, VideoRouterError> {
-        let row = self.select(kind, model, &args)?;
+        let (mut rows, status) = self.candidates(model, &args)?;
+        rows.retain(|row| deployment_usable_by_team(row, self.team.as_deref()));
+        if all_blocked(&rows) {
+            return Err(paused(model, status));
+        }
+        let row = rows
+            .into_iter()
+            .find(|row| !is_deployment_blocked(row))
+            .ok_or_else(|| VideoRouterError::not_found(kind, model))?;
         let mut fields: VideoOptions =
             transcode(&row.litellm_params).map_err(|error| rejected(error.to_string()))?;
         // Only the deployment selects the provider and upstream model.

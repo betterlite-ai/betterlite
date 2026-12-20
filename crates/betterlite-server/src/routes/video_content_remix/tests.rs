@@ -4,25 +4,32 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{HeaderMap, Request};
+use axum::http::{HeaderMap, Method, Request};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_core::api::vector_store_http_write::service::WriteRequest;
+use betterlite_core::api::video_remix_call::config::VideoConfigLookup as _;
 use betterlite_core::api::video_remix_list_transport::{
-    config::VideoRemixListConfig, records as remix,
+    client::{VideoClientSource as _, VideoSyncClient as _},
+    config::VideoRemixListConfig,
+    records as remix,
 };
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
+use betterlite_core::api::video_selection::VideoConfigTag;
 use betterlite_core::api::videos_http_transport::video_config::{
     Headers, Params, VideoHttpConfig, VideoLogging, VideoReply as HttpReply, VideoRequestContext,
 };
 use betterlite_core::operation::video_content::VideoContentRequest;
-use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::{
+    UpstreamResponse, outbound::RequestBody, transport_error::TransportError,
+};
 use betterlite_models::decisions::Json;
 use betterlite_openai::videos::VideoOptions;
 
-use super::{bind, caller, deployments::DeploymentCalls};
+use super::{bind, caller, deployments::DeploymentCalls, openai::Failure, sdk::NoBlockingClient};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::pre_call::route_type::RouteType;
 use crate::pre_call_step::PreCallInput;
@@ -139,10 +146,13 @@ async fn null_base_selects_default() {
     assert_eq!(fields.get("model").unwrap(), "openai/sora-2");
     assert_eq!(fields.get("custom_llm_provider").unwrap(), "openai");
     assert_eq!(fields.get("timeout").unwrap(), &JsonValue::from(5_u64));
+    assert_default_destination(&runtime.providers, &fields);
+}
+
+fn assert_default_destination(provider: &dyn VideoRemixListConfig, fields: &VideoOptions) {
     let base = fields.get("api_base").unwrap();
     assert!(base.is_null());
-    let params: Params = transcode(&fields).unwrap();
-    let provider: &dyn VideoRemixListConfig = &runtime.providers;
+    let params: Params = transcode(fields).unwrap();
     let headers = provider.validate_environment(remix::VideoEnvironment {
         headers: &Headers::new(),
         model: "",
@@ -162,6 +172,32 @@ async fn null_base_selects_default() {
         .transform_video_remix_request("video_123", "new", None, context)
         .unwrap();
     assert_eq!(url, "https://api.openai.com/v1/videos/video_123/remix");
+}
+
+#[tokio::test]
+async fn async_only_provider() {
+    let runtime = caller(&configured("cinema")).unwrap();
+    let provider = &runtime.providers;
+    assert!(provider.video_config(&VideoConfigTag::OpenAi).is_some());
+    assert!(provider.video_config(&VideoConfigTag::Azure).is_none());
+    assert!(matches!(
+        provider.sync_client(None),
+        Err(Failure::Operation)
+    ));
+    let request = WriteRequest {
+        method: Method::POST,
+        url: "https://example.test/videos/video_123/remix"
+            .parse()
+            .unwrap(),
+        query: Vec::new(),
+        headers: HeaderMap::new(),
+        body: RequestBody::Empty,
+        timeout: None,
+    };
+    assert!(matches!(
+        NoBlockingClient.send(request),
+        Err(TransportError::Closed)
+    ));
 }
 
 #[tokio::test]

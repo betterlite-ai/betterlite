@@ -46,11 +46,11 @@ impl ClientSource for OpenAi {
     }
 }
 
-pub(super) enum NoBlockingClient {}
+pub(super) struct NoBlockingClient;
 
 impl VideoSyncClient for NoBlockingClient {
     fn send(&self, _request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
-        match *self {}
+        Err(TransportError::Closed)
     }
 }
 

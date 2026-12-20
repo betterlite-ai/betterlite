@@ -88,11 +88,7 @@ impl VideoContentProviders for OpenAi {
 
 impl VideoConfigLookup for OpenAi {
     fn video_config(&self, tag: &VideoConfigTag) -> Option<&dyn VideoRemixListConfig> {
-        if matches!(tag, VideoConfigTag::OpenAi) {
-            Some(self)
-        } else {
-            None
-        }
+        matches!(tag, VideoConfigTag::OpenAi).then_some(self)
     }
 }
 
