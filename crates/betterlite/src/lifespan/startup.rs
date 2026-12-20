@@ -45,8 +45,11 @@ pub struct Startup {
 }
 
 pub async fn start(inputs: &mut LifespanInputs) -> Result<Startup, LifespanError> {
-    let secrets = Arc::new(production_secret_lookup(&inputs.environment));
-    start_with_secrets(inputs, secrets).await
+    start_with_secrets(
+        inputs,
+        Arc::new(production_secret_lookup(&inputs.environment)),
+    )
+    .await
 }
 
 pub(super) async fn start_with_secrets(
