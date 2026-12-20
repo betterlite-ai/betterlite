@@ -34,9 +34,8 @@ impl SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> for SemanticFilterSlot
             top_k: config.top_k,
             similarity_threshold: config.similarity_threshold,
         };
-        match SemanticToolFilterHook::initialize_from_config(Some(&block), router).await {
-            Some(hook) => self.add(hook),
-            None => false,
-        }
+        SemanticToolFilterHook::initialize_from_config(Some(&block), router)
+            .await
+            .is_some_and(|hook| self.add(hook))
     }
 }

@@ -50,10 +50,9 @@ impl SemanticToolIndex for FakeIndex {
         _query: &str,
         _available: &[JsonValue],
     ) -> Result<Vec<String>, SemanticFilterError> {
-        match &self.failure {
-            Some(error) => Err(error.clone()),
-            None => Ok(self.kept.clone()),
-        }
+        self.failure
+            .as_ref()
+            .map_or_else(|| Ok(self.kept.clone()), |error| Err(error.clone()))
     }
 
     async fn indexes_tool(&self, name: &str) -> bool {
@@ -190,12 +189,12 @@ impl Captured {
 }
 
 impl io::Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
+            .extend_from_slice(buf);
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
