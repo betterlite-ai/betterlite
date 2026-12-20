@@ -49,36 +49,11 @@ request:
   headers: {authorization: Bearer sk-usage-viewer, content-type: application/json}
   body:
     messages: [{role: user, content: "How much did everyone spend on January 1 and 2, 2026?"}]
-upstream:
-  - status: 200
-    headers: {content-type: application/json}
-    body:
-      id: chatcmpl-viewer
-      object: chat.completion
-      created: 1767398400
-      model: gpt-4o-mini
-      choices:
-        - index: 0
-          finish_reason: tool_calls
-          message:
-            role: assistant
-            content: null
-            tool_calls:
-              - id: call_global
-                type: function
-                function:
-                  name: get_usage_data
-                  arguments: '{"start_date":"2026-01-01","end_date":"2026-01-02"}'
-      usage: {prompt_tokens: 120, completion_tokens: 15, total_tokens: 135}
-  - status: 200
-    headers: {content-type: text/event-stream}
-    events:
-      - '{"id":"chatcmpl-viewer-final","object":"chat.completion.chunk","created":1767398401,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-viewer-final","object":"chat.completion.chunk","created":1767398401,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"Global spend was $94.00."},"finish_reason":null}]}'
-      - '{"id":"chatcmpl-viewer-final","object":"chat.completion.chunk","created":1767398401,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
-      - '[DONE]'
+# The viewer POST allowlist denies this route before the handler can select the admin tools.
+upstream: []
 compare:
   headers: [content-type, cache-control, x-accel-buffering]
-  headers_present: [content-type, cache-control, x-accel-buffering]
+  headers_present: [content-type]
   upstream_headers: [authorization]
-  ignore: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}
