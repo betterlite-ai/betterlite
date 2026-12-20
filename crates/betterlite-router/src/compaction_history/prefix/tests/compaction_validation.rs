@@ -715,20 +715,20 @@ fn prefix_strips_web_search_action_extra_fields() {
         r#"[{"type":"web_search_call","id":"ws_search","action":{"type":"search","query":"q","queries":["q","r"],"sources":[{"type":"url","url":"https://a.test","extra":"drop"}],"extra":"drop"},"status":"completed"}]"#,
     )
     .unwrap();
-    let messages = prefix.messages(&search, &request).unwrap();
-    assert_eq!(messages.len(), 1);
+    let search_messages = prefix.messages(&search, &request).unwrap();
+    assert_eq!(search_messages.len(), 1);
     assert_hosted_search(
-        &messages[0],
+        &search_messages[0],
         r#"{"id":"ws_search","action":{"type":"search","query":"q","queries":["q","r"],"sources":[{"type":"url","url":"https://a.test"}]},"status":"completed","type":"web_search_call"}"#,
     );
     let open: Vec<Json> = serde_json::from_str(
         r#"[{"type":"web_search_call","id":"ws_open","action":{"type":"open_page","url":"https://example.com","extra":"drop"},"status":"completed"}]"#,
     )
     .unwrap();
-    let messages = prefix.messages(&open, &request).unwrap();
-    assert_eq!(messages.len(), 1);
+    let open_messages = prefix.messages(&open, &request).unwrap();
+    assert_eq!(open_messages.len(), 1);
     assert_hosted_search(
-        &messages[0],
+        &open_messages[0],
         r#"{"id":"ws_open","action":{"type":"open_page","url":"https://example.com"},"status":"completed","type":"web_search_call"}"#,
     );
 }
