@@ -3,13 +3,14 @@ use std::sync::Arc;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_sdk::call_setup::correlation::{CallOutcome, ChatStream};
+use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::ports::Routing as _;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use rstest::rstest;
 
 use super::support::{
     Cooldowns, Target, chat_request, completion, fallbacks_adapter, lock, routing_config, text,
-    two_deployments,
+    two_deployments, with_backup,
 };
 use crate::completion_ports::prompts::UnmanagedPrompts;
 use crate::completion_ports::routing::RoutingAdapter;
@@ -22,7 +23,7 @@ const BLOCKED: &str = r#"{"choices":[{"index":0,"finish_reason":"content_filter"
 
 #[rstest]
 #[case::listed_group(r#"[{"chat":["backup"]}]"#, BLOCKED, None, true)]
-#[case::object_chain(r#"{"chat":"backup"}"#, BLOCKED, None, true)]
+#[case::not_a_list(r#"{"chat":"backup"}"#, BLOCKED, None, false)]
 #[case::wildcard(r#"[{"*":["backup"]}]"#, BLOCKED, None, true)]
 #[case::model_entry(r#"[{"model":"backup"}]"#, BLOCKED, None, true)]
 #[case::other_group(r#"[{"other":["backup"]}]"#, BLOCKED, None, false)]
@@ -53,6 +54,27 @@ fn content_filter_needs_a_chain(
         request.insert(String::from("content_policy_fallbacks"), json(chain));
     }
     assert_eq!(routing.blocks("chat", &json(response), &request), blocked);
+}
+
+// has_unattempted_fallback_target: a hop the walk stamped is gated only while the chain still has an untried target
+#[rstest]
+#[case::not_stamped(None, true)]
+#[case::nothing_tried(Some(Vec::new()), true)]
+#[case::backup_tried(Some(vec!["backup"]), false)]
+#[case::other_tried(Some(vec!["other"]), true)]
+fn stamped_attempts_gate_the_chain(#[case] attempted: Option<Vec<&str>>, #[case] blocked: bool) {
+    let mut config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
+    config.content_policy_fallbacks = json(r#"[{"chat":["backup"]}]"#);
+    let routing = RoutingAdapter {
+        source: Arc::new(with_backup()),
+        config: Arc::new(config),
+    };
+    let mut request = chat_request("chat");
+    if let Some(keys) = attempted {
+        let stamp = keys.into_iter().map(text).collect();
+        request.insert(String::from(ATTEMPTED_TARGETS), Json::List(stamp));
+    }
+    assert_eq!(routing.blocks("chat", &json(BLOCKED), &request), blocked);
 }
 
 fn hidden_of(body: &Json) -> JsonObject {

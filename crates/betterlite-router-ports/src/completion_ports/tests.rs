@@ -1,12 +1,17 @@
 #![cfg(test)]
 
+mod errors;
 mod flows;
+mod routes;
 pub(crate) mod support;
+mod walks;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_error::envelope::WireField;
+use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
@@ -40,7 +45,7 @@ use self::support::{
 use super::compaction::CompactionAdapter;
 use super::errors::{RETRY_SKIPPED, sdk_deployment};
 use super::routing::RoutingAdapter;
-use super::routing_helpers::{RoutingView, facts_for, resolved_aliases};
+use super::routing_helpers::{RoutingView, facts_for};
 use super::stamps::StampsAdapter;
 use crate::proxy_router::router::ProxyRouter;
 
@@ -84,9 +89,12 @@ async fn router_pick(router: &ProxyRouter, request: &RequestMap, skipped: &[Stri
         clients: None,
     };
     let snapshot = router.catalog_snapshot();
-    let aliases = resolved_aliases(&router.aliases);
+    let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
     let model_alias = BTreeMap::new();
-    let view = RoutingView { router };
+    let view = RoutingView {
+        router,
+        snapshot: &snapshot,
+    };
     let resolver = CatalogResolver {
         catalog: &snapshot,
         model_group_alias: &aliases,
@@ -293,6 +301,21 @@ async fn pre_call_limit_cools_once() {
     assert_eq!(error.to_string(), refused);
     let blocking = routing.check_sync(&deployment, &request).await.unwrap_err();
     assert_eq!(blocking.to_string(), refused);
+    for refusal in [error, blocking] {
+        let metadata = refusal.class.metadata();
+        assert_eq!(metadata.status_code, 429);
+        assert_eq!(
+            metadata.error_type,
+            WireField::Text(String::from("throttling_error"))
+        );
+        assert_eq!(metadata.openai_code.as_deref(), Some("429"));
+        assert_eq!(
+            metadata.rate_limit_category,
+            Some(RateLimitCategory::VendorRateLimit)
+        );
+        assert_eq!(metadata.model.as_deref(), Some("openai/gpt-4o"));
+        assert_eq!(metadata.provider.as_deref(), Some(""));
+    }
     let expected = vec![(String::from("dep-a"), Some(COOLDOWN))];
     assert_eq!(*lock(&cooldowns.0), expected);
     let passing = adapter(two_deployments());

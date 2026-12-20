@@ -148,8 +148,10 @@ impl Schedulers for SchedulerAdapter {
             .scheduler
             .as_ref()
             .ok_or_else(|| RouterError::from("the request scheduler is not configured"))?;
-        let priority_u8 = u8::try_from(priority).map_err(|_| {
-            RouterError::from(format!("the request priority {priority} is out of range"))
+        let priority_u8 = u8::try_from(priority).map_err(|error| {
+            RouterError::from(format!(
+                "the request priority {priority} is out of range: {error}"
+            ))
         })?;
         let request_id = scheduler.next_request_id().map_err(scheduler_error)?;
         let model = request_model(&request)?;

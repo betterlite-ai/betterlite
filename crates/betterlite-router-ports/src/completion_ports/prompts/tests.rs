@@ -3,18 +3,26 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::prompt_dispatch::ports::{CompilePromptCall, CompiledPrompt};
-use betterlite_sdk::router_completion::ports::FallbackRuns;
+use betterlite_router::prompt_dispatch::ports::{
+    CompilePromptCall, CompiledPrompt, PromptPorts as _,
+};
+use betterlite_sdk::router_completion::ports::{FallbackRuns, PromptManagement as _};
 use betterlite_sdk::router_completion::types::{AsyncAnswer, PromptCalls, RouterError};
+use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Number;
 
-use super::{PromptCompiler, UnmanagedPrompts};
+use super::{AdapterPorts, PromptCompiler, PromptsAdapter, UnmanagedPrompts};
+use crate::completion_ports::routing::RoutingAdapter;
 use crate::completion_ports::tests::support::{
-    Target, Walks, chat_request, completion, lock, text, two_deployments,
+    Cooldowns, Target, Walks, chat_request, clients_over, completion, entry, lock, parts,
+    routing_config, text, two_deployments,
 };
+use crate::proxy_router::router::ProxyRouter;
+use crate::router_source::RouterSource;
 
 // A prompt backend that renames the model, so a case picks the leg the factory ends in.
 struct Renamed(&'static str);
@@ -119,4 +127,121 @@ async fn plain_groups_are_unmanaged() {
     );
     assert!(!router.parts.prompts.is_prompt_management_model("chat"));
     assert!(!router.parts.prompts.is_prompt_management_model("missing"));
+}
+
+fn prompts_over(router: Arc<ProxyRouter>) -> PromptsAdapter {
+    let source: Arc<dyn RouterSource> = Arc::new(router);
+    PromptsAdapter {
+        source: Arc::clone(&source),
+        routing: Arc::new(RoutingAdapter {
+            source: Arc::clone(&source),
+            config: Arc::new(routing_config(Vec::new(), Arc::new(Cooldowns::default()))),
+        }),
+        clients: Arc::new(clients_over(Arc::clone(&source), None)),
+        compiler: Arc::new(UnmanagedPrompts),
+    }
+}
+
+// a group named like a provider model, next to the chat deployment whose litellm model it is
+fn named_like_a_model() -> Arc<ProxyRouter> {
+    let entries = vec![
+        entry("openai/gpt-4o", "dep-z", "azure/x"),
+        entry("chat", "dep-a", "openai/gpt-4o"),
+    ];
+    Arc::new(ProxyRouter::build(parts(entries)).unwrap())
+}
+
+// _prompt_management_factory: specific_deployment is bool | None, and True picks the deployment by its litellm model
+#[rstest]
+#[case::absent(None, Some("dep-z"))]
+#[case::null(Some(Json::Null), Some("dep-z"))]
+#[case::off(Some(Json::Bool(false)), Some("dep-z"))]
+#[case::on(Some(Json::Bool(true)), Some("dep-a"))]
+#[case::text(Some(text("yes")), None)]
+#[tokio::test]
+async fn specific_deployment_is_a_boolean(
+    #[case] specific: Option<Json>,
+    #[case] expected: Option<&str>,
+) {
+    let router = named_like_a_model();
+    let adapter = prompts_over(Arc::clone(&router));
+    let routed = completion(
+        Arc::clone(&router),
+        Arc::new(Target::default()),
+        Arc::new(Walks::default()),
+        Arc::new(UnmanagedPrompts),
+    );
+    let ports = AdapterPorts {
+        adapter: &adapter,
+        router,
+        calls: PromptCalls(&routed),
+    };
+    let messages = vec![text("hi")];
+    let picked = ports
+        .select_deployment(
+            "openai/gpt-4o",
+            &messages,
+            specific.as_ref(),
+            &JsonObject::new(),
+        )
+        .await;
+    match (picked, expected) {
+        (Ok(deployment), Some(id)) => assert_eq!(deployment.id(), Some(id)),
+        (Err(error), None) => {
+            assert_eq!(error.to_string(), "specific_deployment must be a boolean");
+            assert_eq!(error.class.metadata().status_code, 400);
+        }
+        (Ok(_), None) | (Err(_), Some(_)) => panic!("the pick does not match the case"),
+    }
+}
+
+// _is_prompt_management_model reads get_model_list, which follows model_group_alias to the group
+#[tokio::test]
+async fn aliases_reach_prompt_deployments() {
+    let mut settings = parts(vec![entry("prompts", "dep-p", "langfuse/greeting")]);
+    let alias = GroupAlias {
+        model: String::from("prompts"),
+        hidden: false,
+    };
+    settings.model_group_alias = IndexMap::from([(String::from("pm"), alias)]);
+    let router = Arc::new(ProxyRouter::build(settings).unwrap());
+    let adapter = prompts_over(Arc::clone(&router));
+    assert!(adapter.is_prompt_management_model("pm"));
+    assert!(adapter.is_prompt_management_model("prompts"));
+    assert!(!adapter.is_prompt_management_model("missing"));
+    let routed = completion(
+        Arc::clone(&router),
+        Arc::new(Target::default()),
+        Arc::new(Walks::default()),
+        Arc::new(UnmanagedPrompts),
+    );
+    let ports = AdapterPorts {
+        adapter: &adapter,
+        router,
+        calls: PromptCalls(&routed),
+    };
+    assert!(ports.has_deployments("pm"));
+    assert!(!ports.has_deployments("missing"));
+}
+
+// the factory's own deployment pick keeps the router's 400 for a model with no deployments
+#[tokio::test]
+async fn factory_keeps_the_routing_class() {
+    let router = completion(
+        two_deployments(),
+        Arc::new(Target::default()),
+        Arc::new(Walks::default()),
+        Arc::new(UnmanagedPrompts),
+    );
+    let mut request = chat_request("missing");
+    request.insert(String::from("prompt_id"), text("greeting"));
+    let calls = PromptCalls(&router);
+    let Err(error) = router.parts.prompts.factory(calls, request).await else {
+        panic!("a model without deployments has nothing to compile against");
+    };
+    assert_eq!(error.class.metadata().status_code, 400);
+    assert_eq!(
+        error.to_string(),
+        "You passed in model=missing. There are no healthy deployments for this model"
+    );
 }

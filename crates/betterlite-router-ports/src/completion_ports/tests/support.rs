@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::future::ready;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -19,7 +20,7 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::retry_policy::backoff::BackoffSettings;
 use betterlite_router::retry_policy::policy::RetryPolicies;
-use betterlite_router::router_core::services::RouteServices;
+use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::router_observations::counter::{CounterError, CounterSink, Increment};
 use betterlite_router::router_predicates::params::{ParamSupport, ResolvedProvider};
 use betterlite_router::routing_timeouts::plan::RouterTimeouts;
@@ -84,9 +85,9 @@ pub(crate) fn chat_request(model: &str) -> RequestMap {
     ])
 }
 
-fn entry(id: &str, model: &str) -> ModelEntry {
+pub(crate) fn entry(group: &str, id: &str, model: &str) -> ModelEntry {
     ModelEntry {
-        model_name: String::from("chat"),
+        model_name: group.to_owned(),
         litellm_params: JsonObject::from([
             (String::from("model"), text(model)),
             (String::from("api_key"), text("sk-test")),
@@ -96,13 +97,10 @@ fn entry(id: &str, model: &str) -> ModelEntry {
     }
 }
 
-// Two deployments of one model group, the shape every adapter case routes over.
-pub(crate) fn two_deployments() -> Arc<ProxyRouter> {
-    let parts = RouterParts {
-        entries: vec![
-            entry("dep-a", "openai/gpt-4o"),
-            entry("dep-b", "openai/gpt-4o-mini"),
-        ],
+// The parts one router case builds from: its deployments, then the settings a case changes.
+pub(crate) fn parts(entries: Vec<ModelEntry>) -> RouterParts {
+    RouterParts {
+        entries,
         settings: ConfigSettings::default(),
         model_group_alias: IndexMap::new(),
         routing_groups: None,
@@ -110,8 +108,26 @@ pub(crate) fn two_deployments() -> Arc<ProxyRouter> {
         cache_responses: false,
         construction: ConstructionSettings::default(),
         timezones: TimeZoneDatabase::from_env(),
-    };
-    Arc::new(ProxyRouter::build(parts).unwrap())
+    }
+}
+
+// Two deployments of one model group, the shape every adapter case routes over.
+pub(crate) fn two_deployments() -> Arc<ProxyRouter> {
+    let entries = vec![
+        entry("chat", "dep-a", "openai/gpt-4o"),
+        entry("chat", "dep-b", "openai/gpt-4o-mini"),
+    ];
+    Arc::new(ProxyRouter::build(parts(entries)).unwrap())
+}
+
+// The chat group plus a backup group, the shape every fallback case walks.
+pub(crate) fn with_backup() -> Arc<ProxyRouter> {
+    let entries = vec![
+        entry("chat", "dep-a", "openai/gpt-4o"),
+        entry("chat", "dep-b", "openai/gpt-4o-mini"),
+        entry("backup", "dep-c", "openai/gpt-4.1"),
+    ];
+    Arc::new(ProxyRouter::build(parts(entries)).unwrap())
 }
 
 pub(crate) struct Absent;
@@ -125,6 +141,22 @@ impl RouterSource for Absent {
 pub(crate) struct Services;
 
 impl RouteServices for Services {}
+
+// Every candidate is cooling down; the list the no-deployment error reads names only the given ids.
+pub(crate) struct Cooling(pub Vec<String>);
+
+impl RouteServices for Cooling {
+    fn cooldown_list(&self) -> Vec<String> {
+        self.0.clone()
+    }
+
+    fn cooling_deployments<'read>(
+        &'read self,
+        model_ids: &'read [String],
+    ) -> CoolingDeploymentsFuture<'read> {
+        Box::pin(ready(model_ids.to_vec()))
+    }
+}
 
 pub(crate) struct Unlimited;
 
@@ -338,6 +370,13 @@ impl FallbackRuns for Walks {
 
 // B310's walk with one retry and no backoff, so a failed pick moves straight to the next deployment.
 pub(crate) fn fallbacks_adapter(router: Arc<ProxyRouter>) -> FallbacksAdapter {
+    cooled_walk(router, Arc::new(Services))
+}
+
+pub(crate) fn cooled_walk(
+    router: Arc<ProxyRouter>,
+    services: Arc<dyn RouteServices>,
+) -> FallbacksAdapter {
     FallbacksAdapter {
         source: Arc::new(router),
         config: Arc::new(FallbacksConfig {
@@ -358,7 +397,21 @@ pub(crate) fn fallbacks_adapter(router: Arc<ProxyRouter>) -> FallbacksAdapter {
             max_fallbacks: 5,
             access: None,
             budget: None,
-            services: Arc::new(Services),
+            services,
+        }),
+    }
+}
+
+// B303's cached clients over one router source, with the given default max_parallel_requests.
+pub(crate) fn clients_over(source: Arc<dyn RouterSource>, limit: Option<i64>) -> ClientsAdapter {
+    ClientsAdapter {
+        source,
+        config: Arc::new(ClientsConfig {
+            clients: Arc::new(CachedClients::new(
+                Duration::from_secs(3600),
+                Arc::new(|| SystemTime::UNIX_EPOCH),
+            )),
+            default_max_parallel_requests: limit,
         }),
     }
 }
@@ -376,16 +429,7 @@ pub(crate) fn completion(
         source: Arc::clone(&source),
         config: Arc::new(routing_config(Vec::new(), Arc::new(Cooldowns::default()))),
     });
-    let clients: Arc<dyn DeploymentClients> = Arc::new(ClientsAdapter {
-        source: Arc::clone(&source),
-        config: Arc::new(ClientsConfig {
-            clients: Arc::new(CachedClients::new(
-                Duration::from_secs(3600),
-                Arc::new(|| SystemTime::UNIX_EPOCH),
-            )),
-            default_max_parallel_requests: None,
-        }),
-    });
+    let clients: Arc<dyn DeploymentClients> = Arc::new(clients_over(Arc::clone(&source), None));
     let prompts = Arc::new(PromptsAdapter {
         source: Arc::clone(&source),
         routing: Arc::clone(&routing),
