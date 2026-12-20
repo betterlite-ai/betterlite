@@ -13,13 +13,13 @@ use serde::de::DeserializeOwned;
 #[case::multipart(test_snapshot::<ChatRequest>, r#"{"messages":[{"role":"user","content":[{"type":"text","text":"private sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}"#)]
 #[case::logprob_credentials(test_logprobs, r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"logprobs":{"content":[{"token":"sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","logprob":0,"bytes":[115],"top_logprobs":[{"token":"sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","logprob":0,"bytes":[115]}]}]}}]}"#)]
 #[case::request(test_snapshot::<ChatRequest>, r#"{"messages":[{"role":"user","content":"private sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],"metadata":{"input":"campaign","api_key":"private"}}"#)]
-#[case::response(test_response, r#"{"id":"c","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"private sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tool_calls":[{"id":"t","type":"function","function":{"name":"tool","arguments":"private"}}],"audio":{"data":"private"},"annotations":["private"]},"logprobs":{"content":"private"}}]}"#)]
-#[case::chunk(test_chunk, r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"private sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","refusal":"private","tool_calls":[{"index":0,"function":{"arguments":"private"}}],"function_call":{"arguments":"private"}}}]}"#)]
+#[case::response(test_response, r#"{"id":"c","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"private sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reasoning_content":"private sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tool_calls":[{"id":"t","type":"function","function":{"name":"tool","arguments":"private"}}],"audio":{"data":"private"},"annotations":["private"]},"logprobs":{"content":"private"}}]}"#)]
+#[case::chunk(test_chunk, r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"private sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reasoning_content":"private sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","refusal":"private","tool_calls":[{"index":0,"function":{"arguments":"private"}}],"function_call":{"arguments":"private"}}}]}"#)]
 #[case::embedding(test_snapshot::<EmbeddingResponse>, r#"{"object":"list","model":"m","data":[{"object":"embedding","index":0,"embedding":"private"}],"usage":{"prompt_tokens":1,"total_tokens":1}}"#)]
 #[case::request_credentials(test_credentials::<ChatRequest>, r#"{"model":"$secret","user":"$secret","service_tier":"$secret","reasoning_effort":"$secret","stop":["$secret"],"tool_choice":{"type":"$secret","function":{"name":"$secret"}},"tools":[{"type":"$secret","function":{"name":"$secret","description":"$secret","parameters":{"description":"$secret"}},"custom":"$secret"}],"response_format":{"type":"$secret","json_schema":{"description":"$secret"}},"messages":[{"role":"assistant","name":"$secret","tool_call_id":"$secret","tool_calls":[{"id":"$secret","type":"$secret","function":{"name":"$secret","arguments":"$secret"}}],"content":[{"type":"$secret","text":"$secret"}]}]}"#)]
 #[case::request_modes(test_credentials::<ChatRequest>, r#"{"messages":[],"stop":"$secret","tool_choice":"$secret"}"#)]
-#[case::response_credentials(test_credentials::<ChatResponse>, r#"{"id":"$secret","object":"$secret","model":"$secret","created":1,"system_fingerprint":"$secret","service_tier":"$secret","choices":[{"index":0,"finish_reason":"$secret","message":{"role":"$secret","content":"$secret","tool_calls":[{"id":"$secret","type":"$secret","function":{"name":"$secret","arguments":"$secret"}}]}}]}"#)]
-#[case::chunk_credentials(test_credentials::<Chunk>, r#"{"id":"$secret","object":"$secret","model":"$secret","created":1,"system_fingerprint":"$secret","service_tier":"$secret","choices":[{"index":0,"finish_reason":"$secret","delta":{"role":"$secret","content":"$secret","refusal":"$secret","tool_calls":[{"index":0,"id":"$secret","type":"$secret","function":{"name":"$secret","arguments":"$secret"}}],"function_call":{"name":"$secret","arguments":"$secret"}}}]}"#)]
+#[case::response_credentials(test_credentials::<ChatResponse>, r#"{"id":"$secret","object":"$secret","model":"$secret","created":1,"system_fingerprint":"$secret","service_tier":"$secret","choices":[{"index":0,"finish_reason":"$secret","message":{"role":"$secret","content":"$secret","reasoning_content":"$secret","tool_calls":[{"id":"$secret","type":"$secret","function":{"name":"$secret","arguments":"$secret"}}]}}]}"#)]
+#[case::chunk_credentials(test_credentials::<Chunk>, r#"{"id":"$secret","object":"$secret","model":"$secret","created":1,"system_fingerprint":"$secret","service_tier":"$secret","choices":[{"index":0,"finish_reason":"$secret","delta":{"role":"$secret","content":"$secret","reasoning_content":"$secret","refusal":"$secret","tool_calls":[{"index":0,"id":"$secret","type":"$secret","function":{"name":"$secret","arguments":"$secret"}}],"function_call":{"name":"$secret","arguments":"$secret"}}}]}"#)]
 #[case::embedding_credentials(test_credentials::<EmbeddingResponse>, r#"{"object":"$secret","model":"$secret","data":[{"object":"$secret","index":0,"embedding":"$secret"}],"usage":{"prompt_tokens":1,"total_tokens":1}}"#)]
 fn logging_privacy_tests_behavior(#[case] check: fn(&str), #[case] input: &str) {
     check(input);
@@ -68,6 +68,17 @@ fn test_response(input: &str) {
         Some("redacted-by-litellm")
     );
     assert_eq!(
+        private.choices[0].message.reasoning_content.as_deref(),
+        Some("redacted-by-litellm")
+    );
+    let safe_reasoning = public.choices[0]
+        .message
+        .reasoning_content
+        .as_deref()
+        .unwrap();
+    assert!(safe_reasoning.contains("private"));
+    assert!(!safe_reasoning.contains("sk-aaaa"));
+    assert_eq!(
         private.choices[0].message.tool_calls.as_ref().unwrap()[0]
             .function
             .arguments,
@@ -96,6 +107,13 @@ fn test_chunk(input: &str) {
         private_delta.content.as_deref(),
         Some("redacted-by-litellm")
     );
+    assert_eq!(
+        private_delta.reasoning_content.as_deref(),
+        Some("redacted-by-litellm")
+    );
+    let safe_chunk_reasoning = public_delta.reasoning_content.as_deref().unwrap();
+    assert!(safe_chunk_reasoning.contains("private"));
+    assert!(!safe_chunk_reasoning.contains("sk-aaaa"));
     assert_eq!(
         private_delta.function_call.as_ref().unwrap().arguments,
         "redacted-by-litellm"
