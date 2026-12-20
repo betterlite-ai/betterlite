@@ -1,0 +1,16 @@
+kind: helper
+name: success-cost-provider-headers
+call:
+  b10453:
+    kind: chat
+    hidden_params:
+      headers:
+        x-request-id: req-1
+        x-provider: openai
+    cache_hit: null
+    existing_cost: null
+    response_headers: null
+    metadata: null
+    calculator_cost: 0.5
+env: {}
+compare: {ignore: []}

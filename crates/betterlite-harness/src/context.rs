@@ -14,12 +14,20 @@ pub struct GatewayTarget {
     pub api_base: String,
     pub api_key: SecretString,
 }
+#[derive(Clone, Debug)]
+pub struct EndpointAccess {
+    pub url: String,
+    pub port: u16,
+    pub token: SecretString,
+    pub model: Option<String>,
+}
 pub struct SessionContext<S> {
     pub harness: Harness,
     pub sandbox: S,
     pub session_id: String,
     pub settings: SessionSettings,
     pub outcome: TurnOutcome,
+    pub endpoint: Option<EndpointAccess>,
 }
 #[derive(Clone, Default)]
 pub struct SessionSettings {

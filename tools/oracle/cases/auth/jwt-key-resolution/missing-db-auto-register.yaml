@@ -1,0 +1,22 @@
+kind: helper
+name: auth-jwt-key-resolution-missing-db-auto-register
+call:
+  jwt_key_resolution:
+    fields:
+      virtual_key_claim_field: role
+      virtual_key_mapping_cache_ttl: 1.5
+      unregistered_jwt_client_behavior: auto_register
+    claims: {role: admin}
+    database: false
+calls:
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: auto_register
+      claims: {role: admin}
+      database: false
+      cache:
+        "jwt_key_mapping:role:admin": __NO_MAPPING__
+env: {}
+compare: {ignore: []}

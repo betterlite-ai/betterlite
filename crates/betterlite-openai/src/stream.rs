@@ -1,4 +1,5 @@
 pub mod chunk;
+pub mod event;
 
 use std::mem;
 use std::num::NonZeroUsize;

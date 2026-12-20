@@ -1,0 +1,17 @@
+kind: helper
+name: pipeline-modify-response-message-fallback
+call:
+  b3247:
+    function: execute_steps
+    mode: post_call
+    steps:
+      - {guardrail: replacer, on_fail: modify_response}
+    data:
+      messages: []
+    guardrails:
+      - name: replacer
+        scan_raw_request: false
+        pre: {kind: none}
+        post: {kind: modify, message: you may not ask that}
+env: {}
+compare: {ignore: []}

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthError, AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_server::model_visibility::healthy::RouterHealth;
+use betterlite_server_management::model_visibility::healthy::RouterHealth;
 use tracing::field::{Field, Visit};
 use tracing::subscriber::with_default;
 use tracing::{Event, Level, Subscriber};

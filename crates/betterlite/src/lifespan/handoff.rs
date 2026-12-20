@@ -1,0 +1,65 @@
+mod tests;
+
+use std::sync::Arc;
+
+use betterlite_server::server::inputs::{ServerInputs, StartupOutputs};
+use betterlite_server::state::shared::SharedRedis;
+
+use crate::lifespan::ports::{ServeAddress, ServeApp};
+use crate::lifespan::started::Started;
+
+impl Started {
+    // the server clones each instance start made, so stop still holds its own after run returns
+    #[must_use]
+    pub fn outputs(&self) -> StartupOutputs {
+        StartupOutputs {
+            db: self
+                .database
+                .as_ref()
+                .map(|handle| Arc::clone(&handle.store)),
+            redis: SharedRedis {
+                factory: Arc::clone(&self.redis_factory),
+                usage: self.usage_redis.clone(),
+                buffer: self.buffer_redis.clone(),
+            },
+            auth_cache: Arc::clone(&self.auth_cache.cache),
+            response_cache: Arc::clone(&self.cache.slot),
+            cache_reinit: Arc::clone(&self.cache.reinit),
+            cache_settings: Arc::clone(&self.cache.settings),
+            cache_writes: Arc::clone(&self.cache_writes),
+            secrets: Arc::clone(&self.secrets),
+            plugins: Arc::clone(&self.plugins),
+            jwt_signer: Arc::clone(&self.jwt_signer),
+            proxy_logging: Arc::clone(&self.proxy_logging),
+            router: Arc::clone(&self.router),
+            credentials: Arc::clone(&self.credentials),
+            periodic_reloads: Arc::clone(&self.periodic_reloads),
+            model_reconcile_lock: self.model_reconcile_lock.clone(),
+            gateway_requests: Arc::clone(&self.gateway_requests),
+            vantage_loggers: Arc::clone(&self.vantage_loggers),
+            spend_producer: Arc::clone(&self.spend_producer),
+            failure_alerts: Arc::clone(&self.failure_alerts),
+            spend_counter_cache: Arc::clone(&self.spend_counter_cache),
+            proxy_config: Arc::clone(&self.proxy_config),
+            prompts: Arc::clone(&self.prompts),
+            agents: Arc::clone(&self.agents),
+            python_hooks: Arc::clone(&self.python_hooks),
+            prometheus_registry: Arc::clone(&self.prometheus_registry),
+            in_flight: Arc::clone(&self.in_flight),
+            shutdown: Arc::clone(&self.shutdown),
+            environment: Arc::clone(&self.environment),
+        }
+    }
+}
+
+impl ServeApp {
+    pub(super) fn inputs(self, address: ServeAddress<'_>) -> ServerInputs {
+        ServerInputs {
+            config: self.config,
+            chat: self.chat,
+            host: address.host.to_owned(),
+            port: address.port,
+            startup: self.startup,
+        }
+    }
+}

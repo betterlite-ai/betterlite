@@ -167,6 +167,7 @@ async fn apply_guardrail_blocks_an_attack_with_a_400() {
         | GuardrailFailure::BlockedPii { .. }
         | GuardrailFailure::SensitiveDataRoute(_)
         | GuardrailFailure::Http { .. }
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_)) => {
             panic!("expected an object detail, got {other:?}")
         }

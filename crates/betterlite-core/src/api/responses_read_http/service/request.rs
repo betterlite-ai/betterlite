@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_http::selected_client::Selected;
 use betterlite_models::decisions::Json;
 use http::HeaderMap as HttpHeaders;
 use http::header::{HeaderName, HeaderValue};
@@ -7,7 +8,8 @@ use indexmap::IndexMap;
 
 use super::super::config::{ReadConfig, ReadOperation, ReadResource};
 use super::super::error::ReadError;
-use super::{ClientKind, ClientSource, Operation, ReadCall, ReadDeps, Selected};
+use super::{ClientSource, Operation, ReadCall, ReadDeps};
+use betterlite_http::client_kind::ClientKind;
 
 pub(super) fn select_client<'borrow, 'deps, C, S>(
     deps: &'borrow ReadDeps<'deps, C, S>,

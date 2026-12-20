@@ -1,0 +1,25 @@
+kind: helper
+name: jwt-db-teams-db-membership-header-denied
+call:
+  jwt_db_teams:
+    scenarios:
+      # the provisional header team is one of the user's stored ids
+      - function: header_membership
+        team_id: team-a
+        header_value: header-a
+        user_teams: [team-a, team-b]
+      # the check keys on the resolved team id, not on the header text
+      - function: header_membership
+        team_id: team-a
+        header_value: alias-a
+        user_teams: [team-a]
+      # another stored id is denied, and the denial names the value the caller sent
+      - function: header_membership
+        team_id: team-z
+        header_value: my-alias
+        user_teams: [team-a, team-b]
+      # no stored teams and no header value: the denial names the empty value
+      - function: header_membership
+        user_teams: []
+env: {}
+compare: {ignore: []}

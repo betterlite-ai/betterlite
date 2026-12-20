@@ -1,0 +1,66 @@
+task: B321
+deviations:
+  - what: >-
+      The B016 TagRouting stage applies the pinned TagPolicy default (enable_tag_filtering unset, match_any true,
+      no routing prefix), so router_settings.enable_tag_filtering, tag_filtering_match_any and tag_routing_prefix
+      never reach it and a router-wide enable does not switch filtering on in the pipeline. A request-level
+      enable_tag_filtering true and a model_info.enable_tag_filtering override on a healthy deployment still apply.
+    why: >-
+      RoutePolicy (router_core/route.rs) carries only enable_pre_call_checks, drop_params and the prompt inputs,
+      and RouteServices exposes no router settings; both files are outside this task's scope.
+      crates/betterlite-server/src/routing/tag_routing.rs maps the resolved betterlite-config settings into
+      TagPolicy for the caller that wires them in, and the stage reads everything else from RoutePolicy today.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/tag_based_routing.py#L504-L512
+  - what: >-
+      The chain override and the known-tag check read the healthy candidate pool, because the stage passes no
+      separate group; LiteLLM walks every deployment of the model group, cooling or unhealthy ones included.
+      When a group's only deployment carrying the override is unhealthy, betterlite falls back to the policy
+      default where LiteLLM keeps the override.
+    why: >-
+      The B016 stage receives only the narrowed CandidateSet, and RouteRequest and RouteServices carry no
+      all-deployments lookup; catalog access there is outside this task's scope. Both reads stay on the pool the
+      stage actually sees, which is the same set while every deployment is healthy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/tag_based_routing.py#L380-L410
+  - what: >-
+      The selection returns TagDiagnostic (matched_deployment, matched_via, matched_value, request_tags,
+      user_agent) as typed output and never writes metadata["tag_routing"] into the caller's metadata; LiteLLM
+      writes that object into the request metadata, and a later hop skips rewriting an existing one.
+    why: >-
+      RoutePolicy.prompt.request_kwargs is an immutable &Object and the stage's only output is CandidateSet, so
+      the B016 pipeline has nowhere to record per-request metadata; the typed diagnostic goes to the caller that
+      owns the metadata dict. Metadata::has_tag_routing still honors the once-only rule for callers that record it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/tag_based_routing.py#L587-L594
+  - what: >-
+      _consumed_request_tags crosses the boundary as the JSON object {"model_group": str, "tags": [str]} on
+      request metadata; LiteLLM recognizes only its in-process ConsumedRequestTagsStamp dataclass there, and its
+      proxy deletes caller-supplied copies of the key before routing. Stripping forged copies therefore belongs to
+      the proxy boundary in betterlite too, not to this router stage.
+    why: >-
+      The stage reads request kwargs as JSON and has no in-process channel to carry a stamp, so the wire object is
+      the only carrier; the typed reader requires a string model_group and reads tags the way _tags_in_metadata does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/tag_based_routing.py#L453-L474
+  - what: >-
+      A metadata bucket (metadata or litellm_metadata) that is not a JSON object reads as untagged and takes the
+      default-tagged or healthy fallback. LiteLLM enters the metadata branch whenever the key is present and then
+      calls .get on the value, so a string, list or number bucket raises AttributeError and becomes a 500.
+    why: >-
+      A caller controls the shape of its metadata, and a crash on it is a bug no working setup can rely on; the
+      rule that makes tags of a wrong shape carry no tags applies to the bucket as well.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/tag_based_routing.py#L514-L524
+  - what: >-
+      A metadata.user_agent that is not a string builds no header string and reads as an empty diagnostic value;
+      LiteLLM interpolates any JSON scalar into "User-Agent: {value}" and records the raw value in the diagnostic.
+    why: >-
+      Python's f-string of an arbitrary value is str formatting, which docs/compatibility.md leaves to Python's
+      runtime; only a string user agent names a header, and the proxy writes a string.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/tag_based_routing.py#L521-L524
+  - what: >-
+      When a matching consumed stamp merges inherited_tags, LiteLLM builds the request tags as a tuple, so a tag
+      error raised on that path prints tags=('&ghost',); betterlite renders the same value as a Python list,
+      tags=['&ghost']. The error prefix, model and proxy status (401) are identical.
+    why: >-
+      The Rust constraint set is a Vec<String> and the message keeps one rendering for every path; callers match
+      the RouterErrors prefix, which does not change. The boundary case a_consumed_stamp_error_renders_a_list
+      pins the betterlite form.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/tag_based_routing.py#L347-L349
+kept_bugs: []

@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Error;
 use std::path::Path;
 
 use serde::Serialize;
 
+use super::files::GatewayFiles;
 use crate::OracleError;
 use crate::case::Case;
 
@@ -22,11 +24,21 @@ pub(super) fn child_environment(
     case: &Case,
     litellm_child: bool,
     upstream: &str,
-) -> BTreeMap<String, String> {
+    files_directory: &Path,
+) -> Result<BTreeMap<String, String>, OracleError> {
+    let files_text = files_directory
+        .to_str()
+        .ok_or_else(|| OracleError::Filesystem {
+            path: files_directory.to_owned(),
+            source: Error::other("the files directory is not UTF-8"),
+        })?;
     let mut environment = case
         .env
         .iter()
-        .map(|(name, value)| (name.clone(), value.replace("{{upstream}}", upstream)))
+        .map(|(name, value)| {
+            let upstream_text = value.replace("{{upstream}}", upstream);
+            (name.clone(), upstream_text.replace("{{files}}", files_text))
+        })
         .collect::<BTreeMap<_, _>>();
     if case.native_feature_eligibility && litellm_child {
         environment.insert(
@@ -35,7 +47,27 @@ pub(super) fn child_environment(
         );
         environment.insert("PYTHONPATH".to_owned(), FIXTURE_DIRECTORY.to_owned());
     }
-    environment
+    Ok(environment)
+}
+
+pub(super) struct GatewayEnvironments {
+    pub(super) litellm: BTreeMap<String, String>,
+    pub(super) betterlite: BTreeMap<String, String>,
+}
+
+// Both pipelines hand each gateway its own environment, one value per files tree.
+pub(super) fn gateway_environments(
+    case: &Case,
+    self_check: bool,
+    upstream: &str,
+    gateway_files: &GatewayFiles,
+) -> Result<GatewayEnvironments, OracleError> {
+    let litellm = child_environment(case, true, upstream, &gateway_files.litellm)?;
+    let betterlite = child_environment(case, self_check, upstream, &gateway_files.betterlite)?;
+    Ok(GatewayEnvironments {
+        litellm,
+        betterlite,
+    })
 }
 
 pub(crate) fn write_marker(directory: &Path, eligible: bool) -> Result<(), OracleError> {

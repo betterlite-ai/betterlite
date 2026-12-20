@@ -1,0 +1,22 @@
+kind: helper
+name: pipeline-restore-guardrails-branches
+call:
+  b3247:
+    function: restore_request_guardrails
+    working: {metadata: {guardrails: [step], keep: true}, model: test}
+    request: {metadata: {guardrails: [pii]}, model: test}
+calls:
+  - b3247:
+      function: restore_request_guardrails
+      working: {metadata: {guardrails: [step]}, model: test}
+      request: {model: test}
+  - b3247:
+      function: restore_request_guardrails
+      working: {metadata: {guardrails: [step], keep: true}, model: test}
+      request: {metadata: {team: alpha}, model: test}
+  - b3247:
+      function: restore_request_guardrails
+      working: {model: test}
+      request: {metadata: {guardrails: [pii]}, model: test}
+env: {}
+compare: {ignore: []}

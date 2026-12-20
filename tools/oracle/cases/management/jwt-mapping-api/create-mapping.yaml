@@ -1,0 +1,48 @@
+kind: helper
+name: create-mapping
+call:
+  b767:
+    calls:
+      # a global mapping stores "" but answers issuer null, and the caller records both owner columns
+      - route: create
+        body: {jwt_claim_name: role, jwt_claim_value: admin, key: sk-plain-key}
+        query: {}
+        rows: []
+        caller: &admin {user_id: admin-user, user_role: proxy_admin}
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # a scoped mapping keeps the issuer, stores the given hash and evicts the scoped identity
+      - route: create
+        body: {jwt_claim_name: team, jwt_claim_value: t1, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", jwt_issuer: "https://issuer.example", description: seeded}
+        query: {}
+        rows: []
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # a second create in a fresh call starts from the same store clock
+      - route: create
+        body: {jwt_claim_name: dept, jwt_claim_value: eng, key: sk-second}
+        query: {}
+        rows: []
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # an explicit null description is not written, and an empty issuer is the global scope
+      - route: create
+        body: {jwt_claim_name: dept, jwt_claim_value: ops, key: sk-third, jwt_issuer: "", description: null}
+        query: {}
+        rows: []
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+env: {}
+compare:
+  ignore:
+    - {pointer: /value/0/body/id, why: betterlite stores a fresh UUID and LiteLLM's fake table a fixed id}
+    - {pointer: /value/1/body/id, why: betterlite stores a fresh UUID and LiteLLM's fake table a fixed id}
+    - {pointer: /value/2/body/id, why: betterlite stores a fresh UUID and LiteLLM's fake table a fixed id}
+    - {pointer: /value/3/body/id, why: betterlite stores a fresh UUID and LiteLLM's fake table a fixed id}

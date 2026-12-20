@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::url_path::encode_segment;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::batches::records::BatchObject;
 use http::Method;
 use http::header::HeaderMap;
@@ -19,7 +20,7 @@ use crate::vertex_batch_records::response::to_batch_object;
 use crate::vertex_batch_records::types::VertexBatchPredictionResponse;
 
 use super::error::VertexBatchLifecycleError;
-use super::execution::{BatchLifecycleRequest, body_text, resolve, send_get};
+use super::execution::{BatchLifecycleRequest, resolve, send_get};
 use super::target::proxy_url;
 
 // LiteLLM posts json.dumps({}) to the cancel endpoint
@@ -114,7 +115,7 @@ where
     )
     .await?;
     if reply.status != 200 {
-        let message = body_text(&reply.body);
+        let message = decode_replacing_invalid(&reply.body);
         tracing::error!(
             "Vertex AI batch retrieve-after-cancel failed: status={}, body={}",
             reply.status,
@@ -153,7 +154,7 @@ where
     if (200..300).contains(&reply.status) {
         return Ok(());
     }
-    let message = body_text(&reply.body);
+    let message = decode_replacing_invalid(&reply.body);
     tracing::error!(
         "Vertex AI batch cancel failed: status={}, body={}",
         reply.status,

@@ -1,0 +1,47 @@
+# A request that sets guardrails is denied when the key's team metadata forbids modifying them.
+name: auth-policy-support-guardrail-modify-denied
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: policy-tool-model
+      litellm_params:
+        model: openai/policy-tool-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {ORACLE_CASE_GROUP: auth-policy-support-guardrail-modify-denied}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer sk-policy-guardrail-token
+  body:
+    model: policy-tool-model
+    messages:
+      - {role: user, content: Say hello.}
+    metadata:
+      guardrails: []
+    stream: false
+database:
+  seed:
+    users: [{user_id: policy-guardrail-owner}]
+    teams:
+      - team_id: policy-guardrail-team
+        metadata:
+          guardrails:
+            modify_guardrails: false
+    memberships:
+      - {user_id: policy-guardrail-owner, team_id: policy-guardrail-team, budget_id: policy-guardrail-member-budget}
+    budgets:
+      - {budget_id: policy-guardrail-member-budget, user_id: policy-guardrail-owner}
+    keys:
+      - {token: sk-policy-guardrail-token, user_id: policy-guardrail-owner, team_id: policy-guardrail-team, role: internal_user}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /detail, why: "LiteLLM raises HTTPException for the guardrail denial, so its body holds only the detail"}
+    - {pointer: /error, why: "betterlite answers the same denial with its proxy error envelope; the 403 status, the content type and the empty upstream list are this case's contract"}

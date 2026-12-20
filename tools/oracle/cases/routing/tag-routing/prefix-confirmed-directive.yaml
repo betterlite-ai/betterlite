@@ -1,0 +1,17 @@
+kind: probe
+name: prefix-confirmed-directive
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      tag_routing:
+        model: group
+        deployments:
+          - {id: a, tags: [alpha]}
+          - {id: b, tags: [beta]}
+        policy: {enable_tag_filtering: true, routing_prefix: "group:"}
+        request:
+          metadata:
+            tags: ["group:alpha"]
+            user_agent: "claude-code/1.0"
+compare: {ignore: []}

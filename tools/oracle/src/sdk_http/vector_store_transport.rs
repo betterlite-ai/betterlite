@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use betterlite_core::api::vector_store_http_write::params::UpdateParams;
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -21,29 +21,12 @@ pub enum Operation {
     Delete,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
-}
-
-impl Mode {
-    const fn client_kind(self) -> ClientKind {
-        match self {
-            Self::Sync => ClientKind::Sync,
-            Self::Asynchronous => ClientKind::Asynchronous,
-        }
-    }
-}
-
 // The four handlers' inputs: the operation and its mode, the id, the typed optional params and the three overrides
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Call {
     pub operation: Operation,
-    pub mode: Mode,
+    pub mode: ClientKind,
     pub vector_store_id: String,
     #[serde(default)]
     pub optional_params: UpdateParams,

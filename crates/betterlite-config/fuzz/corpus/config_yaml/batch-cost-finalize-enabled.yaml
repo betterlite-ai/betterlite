@@ -1,0 +1,2 @@
+litellm_settings:
+  disable_vertex_batch_output_transformation: true

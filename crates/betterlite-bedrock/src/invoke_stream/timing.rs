@@ -4,7 +4,7 @@ use betterlite_logging::logging_streams::duration::record_call_duration;
 use betterlite_streaming::stream_chunk_shaping::creation::StreamInstant;
 use chrono::{DateTime, FixedOffset, Utc};
 
-use crate::image_call::plan::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 const ASYNC_CALL_TYPE: &str = "get_async_custom_stream_wrapper <- track_llm_api_timing";
 const SYNC_CALL_TYPE: &str = "get_sync_custom_stream_wrapper <- track_llm_api_timing";

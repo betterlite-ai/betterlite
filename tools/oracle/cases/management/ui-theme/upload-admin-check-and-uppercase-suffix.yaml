@@ -1,0 +1,60 @@
+kind: helper
+name: ui-theme-upload-admin-check-and-uppercase-suffix
+call:
+  b1662:
+    operation: upload
+    config: {}
+    environment: {}
+    store_model_in_db: false
+    role: proxy_admin_viewer
+    filename: BRAND.PNG
+    content_size: 3
+    content_byte: 1
+calls:
+  - b1662:
+      operation: upload
+      config: {}
+      environment: {}
+      store_model_in_db: false
+      role: internal_user
+      filename: BRAND.PNG
+      content_size: 3
+      content_byte: 1
+  - b1662:
+      operation: upload
+      config: {}
+      environment: {}
+      store_model_in_db: true
+      role: proxy_admin
+      filename: BRAND.PNG
+      content_size: 3
+      content_byte: 1
+  - b1662:
+      operation: upload
+      config: {}
+      environment: {}
+      store_model_in_db: true
+      role: proxy_admin
+      filename: Logo.JpEg
+      content_size: 5
+      content_byte: 2
+  - b1662:
+      operation: upload
+      config: {}
+      environment: {}
+      store_model_in_db: true
+      role: proxy_admin
+      filename: mark.SVG
+      content_size: 4
+      content_byte: 3
+  - b1662:
+      operation: upload
+      config: {}
+      environment: {}
+      store_model_in_db: true
+      role: proxy_admin
+      filename: dir/../icon.png
+      content_size: 6
+      content_byte: 4
+env: {}
+compare: {ignore: []}

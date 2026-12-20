@@ -1,0 +1,10 @@
+kind: helper
+name: refinement-prompt
+call:
+  b3252:
+    function: refinement_prompt
+    instruction: add 5 low-cost carriers from Asia
+    existing_competitors: [Delta, "1. United"]
+    brand_name: Acme Air
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,66 @@
+kind: http_scenario
+name: assistant-thread-routes-require-auth
+config: |-
+  model_list:
+    - model_name: gpt-4o-mini
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: sk-upstream
+  assistant_settings:
+    custom_llm_provider: openai
+    litellm_params:
+      api_base: "{{upstream}}/v1"
+      api_key: sk-assistant
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: create-thread-v1-without-a-key
+    request:
+      method: POST
+      path: /v1/threads
+    upstream: []
+  - name: create-thread-unversioned-without-a-key
+    request:
+      method: POST
+      path: /threads
+    upstream: []
+  - name: get-thread-v1-without-a-key
+    request:
+      method: GET
+      path: /v1/threads/thread-x
+    upstream: []
+  - name: get-thread-unversioned-without-a-key
+    request:
+      method: GET
+      path: /threads/thread-x
+    upstream: []
+  - name: add-message-v1-without-a-key
+    request:
+      method: POST
+      path: /v1/threads/thread-x/messages
+      body:
+        role: user
+        content: hello
+    upstream: []
+  - name: add-message-unversioned-without-a-key
+    request:
+      method: POST
+      path: /threads/thread-x/messages
+      body:
+        role: user
+        content: hello
+    upstream: []
+  - name: list-messages-v1-without-a-key
+    request:
+      method: GET
+      path: /v1/threads/thread-x/messages
+    upstream: []
+  - name: list-messages-unversioned-without-a-key
+    request:
+      method: GET
+      path: /threads/thread-x/messages
+    upstream: []

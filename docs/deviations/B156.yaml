@@ -1,0 +1,94 @@
+task: B156
+deviations:
+  - what: >-
+      The extension identifies itself to the gateway as vendor betterlite and sends the user agent
+      betterlite-vscode/0.1.0. LiteLLM's own extension registers vendor litellm and sends
+      litellm-vscode/<version>.
+    why: >-
+      B7770 rebrands the package, and the gateway treats the user agent as opaque. The oracle cases
+      pin the betterlite value so the wire request in each case matches what the extension sends.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/vscode-extension/src/gateway.ts#L31-L31
+  - what: >-
+      A wrong virtual key on a database-backed proxy answers 401 with the message "betterlite
+      Virtual Key expected. Received=exam****-key, expected to start with 'sk-'." LiteLLM answers
+      "LiteLLM Virtual Key expected. ..." in the same envelope, with type auth_error, param "None"
+      and code "401".
+    why: >-
+      The same rebrand applies to the gateway's key hint. The extension shows the message from
+      error.message, so the text is user visible; the rest of the envelope matches LiteLLM, and
+      both bad-key oracle cases ignore only /error/message.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2143-L2152
+  - what: >-
+      The final streamed usage event carries no cost. LiteLLM's proxy computes the request cost and
+      adds it to the usage object of the last chat.completion.chunk for a priced model.
+    why: >-
+      betterlite's streamed usage has no cost field, and a client reads the token counts; the
+      extension ignores the usage event. chat-stream-effort ignores /3/usage/cost for this reason.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L4241-L4272
+  - what: >-
+      A tool-call continuation fragment the upstream provider streams without a type member
+      reaches the extension as sent, so its delta's tool_calls entry has no type. LiteLLM's Delta
+      sets type "function" on any tool-call dict that omits it, so every continuation fragment it
+      relays carries type "function".
+    why: >-
+      betterlite forwards the provider's chunk as parsed. vscode-chat-stream-tool-call now sends
+      type "function" on its continuation fragments, so both gateways answer the same chunk and
+      the case still compares every streamed member; the extension reads id, index and function,
+      so the member does not change what it parses. An upstream that omits type on later
+      fragments still makes the two gateways differ on that member.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L1571-L1571
+  - what: >-
+      A tool-call stream whose provider usage chunk omits completion_tokens_details reaches the
+      extension with a details object betterlite fills in as reasoning_tokens 0 and text_tokens
+      equal to completion_tokens. LiteLLM relays the assembled usage without a details object on
+      a tool-call stream, and adds one only for a simple text stream.
+    why: >-
+      betterlite's usage parse inserts the empty reasoning/text split whenever the provider sent
+      none. LiteLLM fills the same split only on the simple-text fast path in its stream
+      assembler, where reasoning_tokens is pinned to 0; a stream with tool calls takes the general
+      path and keeps no details. vscode-chat-stream-tool-call now sends the split in its upstream
+      usage, so both gateways relay the same usage object, and a provider tool-call stream that
+      omits it still makes the two gateways differ on that member.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L9054-L9066
+  - what: >-
+      The discovery cases configure catalog-mapped models (openai/gpt-4o, openai/text-embedding-3-small,
+      openai/chat-latest) and read mode, limits, prices, capabilities and reasoning levels from the
+      model cost map. LiteLLM also accepts those fields in a model_info block and reports them, and
+      the task text asked for such a block.
+    why: >-
+      betterlite's config loader treats every model_info key no section reads as unsupported and
+      exits before it answers, while LiteLLM registers the block as custom pricing under the
+      deployment id. The mapped models give both gateways the same row bodies from the bundled
+      cost map, and the config side of model_info is another task's work.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10844-L10853
+  - what: >-
+      A deployment mapped to a gpt-5 family model (openai/gpt-5-mini is one) answers
+      /model_group/info with a supported_openai_params list that leaves out tool_choice, and
+      LiteLLM reports it for the same deployment.
+    why: >-
+      LiteLLM's row carries the supported_openai_params its get_model_info computed from the
+      model's capability flags. betterlite reads those flags from the deployment's registered
+      cost-map entry, and registration writes a projection whose absent list fields are explicit
+      nulls over the bundled entry; the model-field decode rejects those nulls, the
+      capability set comes back empty, and the gpt-5 parameter rule then drops tool_choice (and
+      logprobs, top_logprobs and top_p where the entry allows none reasoning effort). The bundled
+      map says supports_tool_choice true for gpt-5-mini, so the flag itself is present. Fixing the
+      parse is a router change outside this task, so vscode-model-group-info-efforts uses
+      openai/chat-latest, whose parameter list does not depend on that lookup.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11104-L11107
+kept_bugs:
+  - what: >-
+      The error envelope's code is a string, so a wrong key answers "code": "401" instead of the
+      number 401.
+    why: >-
+      LiteLLM's ProxyException stringifies the status on the way out, and the bad-key cases compare
+      LiteLLM's whole envelope, so betterlite keeps the string a working LiteLLM client reads.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L4343-L4346
+  - what: >-
+      An authentication error with no param writes the literal string "None" in param rather than
+      null.
+    why: >-
+      LiteLLM's auth exception conversion defaults param to the string "None", and the bad-key
+      cases compare the envelope apart from the message, so the extension sees the same body as it
+      does from LiteLLM.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L64-L70

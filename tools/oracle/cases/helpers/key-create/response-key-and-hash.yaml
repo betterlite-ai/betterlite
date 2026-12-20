@@ -1,0 +1,21 @@
+kind: helper
+name: key-create-response-key-and-hash
+call:
+  key_create:
+    calls:
+      - body: {key: sk-oracle-custom-key-123456}
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults: null
+        organization: null
+        memberships: []
+        fail: null
+      - body: {key: sk-oracle-custom-key-123456, max_budget: 12.5, budget_id: budget-requested}
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults: null
+        organization: null
+        memberships: []
+        fail: null
+env: {}
+compare: {ignore: []}

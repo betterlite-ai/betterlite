@@ -4,17 +4,17 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_mcp::credential_contracts::errors::CredError;
-use betterlite_server::mcp::outbound_credentials::distributed_lock::{
+use betterlite_server_mcp::mcp::outbound_credentials::distributed_lock::{
     DistributedLock, LockAcquisition,
 };
-use betterlite_server::mcp::outbound_credentials::refresh_coordinator::{
+use betterlite_server_mcp::mcp::outbound_credentials::refresh_coordinator::{
     DEFAULT_KEY_PREFIX, DEFAULT_LOCK_TTL, DEFAULT_REFRESH_BUDGET, DEFAULT_WAIT_TIMEOUT,
     RedisRefreshCoordinator, RedisTunables,
 };
-use betterlite_server::mcp::outbound_credentials::token_endpoint::ExchangedToken;
-use betterlite_server::mcp::outbound_credentials::token_endpoint::cache::ExchangedTokenCache;
-use betterlite_server::mcp::outbound_credentials::token_exchange_provider::TokenExchangeTunables;
-use betterlite_server::mcp::outbound_credentials::{
+use betterlite_server_mcp::mcp::outbound_credentials::token_endpoint::ExchangedToken;
+use betterlite_server_mcp::mcp::outbound_credentials::token_endpoint::cache::ExchangedTokenCache;
+use betterlite_server_mcp::mcp::outbound_credentials::token_exchange_provider::TokenExchangeTunables;
+use betterlite_server_mcp::mcp::outbound_credentials::{
     RefreshCoordinator as _, RefreshFuture, RefreshStep, SystemWallClock, TokenKey,
 };
 use serde::Deserialize;

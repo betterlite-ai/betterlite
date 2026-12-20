@@ -1,0 +1,6 @@
+task: B8389
+deviations:
+  - what: GET /alerting/settings reports 43200 as daily_report_frequency's field_default_value even when SLACK_DAILY_REPORT_FREQUENCY is set, while LiteLLM's pydantic field default is that env value read at import time.
+    why: betterlite's SlackAlertingArgs::default() is the fixed DEFAULT_DAILY_REPORT_FREQUENCY constant and this route reads no environment (configuration enters through the config crate only); B8399's runtime applies the env var to the live alerting args, so field_value matches and only the reported default does not.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/integrations/slack_alerting.py#L54-L62
+kept_bugs: []

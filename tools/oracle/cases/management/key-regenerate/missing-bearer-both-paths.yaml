@@ -1,0 +1,31 @@
+name: missing_bearer
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /key/regenerate
+      headers: {}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: ""
+          why: both proxy servers answer the generic internal-server-error body for a missing key; the status is the contract
+  - request:
+      method: POST
+      path: /key/sk-any/regenerate
+      headers: {}
+      body: null
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: ""
+          why: both proxy servers answer the generic internal-server-error body for a missing key; the status is the contract

@@ -1,0 +1,11 @@
+kind: helper
+name: passthrough-relays-join-url-base-path-kept
+call:
+  b3628:
+    function: join_url
+    base: "http://localhost:9000/proxy"
+    path: /models
+    provider: openai
+env: {}
+compare:
+  ignore: []

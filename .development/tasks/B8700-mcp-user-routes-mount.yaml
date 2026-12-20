@@ -14,10 +14,10 @@ description: >-
   credentials.rs. B4723's state with each port its module declares, over the tasks its text names: B4713 for the
   stored per-user credentials, the registry in `shared.mcp_registry` for server lookups, and McpState's
   tokens.user_caches (B4715's UserTokenCaches, built by B8622) for the cache drop after a write or delete, so a
-  revoked token is not served from the per-user token cache afterwards.
+  revoked token is not served from the per-user token cache afterwards. A BYOK credential store or delete also drops its entry through B8195's `invalidate_byok` over `shared.mcp_registry.byok_credentials` (B10392's one BYOK credential cache), as LiteLLM's _invalidate_byok_cred_cache does, so the next tool call reads the database.
 
 
-  env.rs. B4724's state: B4714's merge_user_env_vars and delete for the stored values, McpIdentity's ServerAccessCheck (B8621), the registry for each server's
+  env.rs. B4724's state: B4714's merge_user_env_vars and delete for the stored values, McpIdentity's ServerAccessCheck and AccessibleServerSources (B8621), B10135's ManagementMode (config.sections.mcp_management_mode.mode), the registry for each server's
   declared names, proxy_base_url from McpCore's normalized PROXY_BASE_URL, and a UserEnvVarsCache whose invalidate
   drops the gateway's per-user env var cache entry for (user_id, server_id) (LiteLLM's
   invalidate_user_env_vars_cache): call B8461's invalidate_user_env on McpState's upstream.clients, the one UpstreamClients that B9654 builds.

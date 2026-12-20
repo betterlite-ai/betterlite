@@ -23,6 +23,7 @@ use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
 
+pub(crate) mod collected;
 mod tests;
 
 const SSE_DATA_PREFIX: &str = "data: ";

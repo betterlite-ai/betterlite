@@ -2,7 +2,7 @@ id: B9200
 milestone: M3 providers
 title: Native self-hosted inference and metadata HTTP parity
 status: todo
-depends_on: [B001, B007, B851, B900, B2328, B8157]
+depends_on: [B001, B007, B851, B900, B2328, B8157, B8635, B10234]
 file: tasks/B9200-native-self-hosted-http.yaml
 covers:
   - "litellm/llms/{ollama,triton,petals}/**"

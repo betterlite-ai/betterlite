@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -48,6 +49,7 @@ pub fn transform_response(
             provider_specific_fields: BTreeMap::new(),
         }],
         usage: ChatUsage {
+            passthrough: BTreeMap::new(),
             prompt_tokens,
             completion_tokens,
             total_tokens: prompt_tokens.saturating_add(completion_tokens),
@@ -56,6 +58,7 @@ pub fn transform_response(
         },
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     })
 }
 

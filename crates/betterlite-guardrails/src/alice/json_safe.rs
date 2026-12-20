@@ -28,7 +28,7 @@ pub(crate) fn json_safe(
         | GuardrailValue::Decimal(_)
         | GuardrailValue::Text(_) => value.clone(),
         GuardrailValue::Array(items) => {
-            if depth >= MAX_DEPTH || seen.iter().any(|entry| ptr::eq(*entry, value)) {
+            if depth >= MAX_DEPTH || seen.iter().any(|entry| ptr::addr_eq(*entry, value)) {
                 return GuardrailValue::Null;
             }
             seen.push(ptr::from_ref(value));
@@ -41,7 +41,7 @@ pub(crate) fn json_safe(
             GuardrailValue::Array(kept)
         }
         GuardrailValue::Object(map) => {
-            if depth >= MAX_DEPTH || seen.iter().any(|entry| ptr::eq(*entry, value)) {
+            if depth >= MAX_DEPTH || seen.iter().any(|entry| ptr::addr_eq(*entry, value)) {
                 return GuardrailValue::Null;
             }
             seen.push(ptr::from_ref(value));

@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
+use betterlite_core::api::file_http_content::service::ClientSource;
+use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_http_fixture::reply::reply as http_reply;
@@ -36,15 +38,15 @@ use serde_json::Number;
 use thiserror::Error;
 use url::Url;
 
-use super::client::{
-    ClientKind, ClientSource, RerankHttpRequest, RerankSendError, RerankTransport, SuppliedClient,
-};
-use super::error::{ClientError, RerankHttpError};
-use super::{RerankCall, RerankDeps, RerankLogContext, rerank};
+use super::client::{RerankHttpRequest, RerankSendError, RerankTransport};
+use super::error::RerankHttpError;
+use super::{RerankCall, RerankDeps, rerank};
 use crate::api::rerank_contracts::{
     BaseLlmException, BaseRerankConfig, EnvironmentRequest, HeaderMap, Headers,
     MapCohereRerankParams, Params, RerankLogging, RerankProviderResponse, ResponseTransform,
 };
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 const INIT: &str = r#"{"model":"rerank-test","call_type":"rerank","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"fn-1","litellm_trace_id":"trace-1"}"#;
 const REPLY: &str = r#"{"id":"r","results":[{"index":0,"relevance_score":0.5}]}"#;
@@ -140,7 +142,7 @@ impl Fixture {
     ) -> Result<RerankResponse, RerankHttpError<C::Error>>
     where
         C: BaseRerankConfig,
-        S: ClientSource,
+        S: ClientSource<Client: RerankTransport>,
     {
         let logger = |_details: &Json| -> Result<(), PrePostError> {
             events.push("pre_call");
@@ -163,7 +165,7 @@ impl Fixture {
         rerank(
             call,
             deps,
-            &mut RerankLogContext {
+            &mut LogContext {
                 state: &mut self.state,
                 env: &env,
             },

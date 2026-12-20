@@ -604,7 +604,7 @@ dependencies = [
  "http-body-util",
  "md-5",
  "pin-project-lite",
- "sha1",
+ "sha1 0.11.0",
  "sha2 0.11.1",
  "tracing",
 ]
@@ -823,6 +823,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "31b698c5f9a010f6573133b09e0de5408834d0c82f8d7475a89fc1867a71cd90"
 dependencies = [
  "axum-core",
+ "base64 0.22.1",
  "bytes",
  "form_urlencoded",
  "futures-util",
@@ -841,8 +842,10 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "serde_urlencoded",
+ "sha1 0.10.7",
  "sync_wrapper",
  "tokio",
+ "tokio-tungstenite 0.29.0",
  "tower",
  "tower-layer",
  "tower-service",
@@ -977,28 +980,78 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 name = "betterlite"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
  "betterlite-auth",
+ "betterlite-bedrock",
+ "betterlite-billing",
+ "betterlite-cache",
  "betterlite-config",
+ "betterlite-context",
+ "betterlite-core",
+ "betterlite-db",
  "betterlite-env",
+ "betterlite-error",
+ "betterlite-guardrails",
  "betterlite-http",
+ "betterlite-logging",
  "betterlite-models",
+ "betterlite-openai",
+ "betterlite-policy",
+ "betterlite-postgres-fixture",
+ "betterlite-prometheus",
+ "betterlite-prompts",
+ "betterlite-provider",
+ "betterlite-pyhost",
+ "betterlite-redact",
+ "betterlite-redis",
+ "betterlite-redis-fixture",
+ "betterlite-reporting",
  "betterlite-router",
+ "betterlite-router-ports",
+ "betterlite-sdk",
  "betterlite-secret-managers",
+ "betterlite-secrets",
  "betterlite-server",
+ "betterlite-server-base",
+ "betterlite-server-guardrails",
+ "betterlite-server-inference",
+ "betterlite-server-management",
+ "betterlite-server-mcp",
+ "betterlite-server-ops",
+ "betterlite-server-passthrough",
+ "betterlite-server-spend",
+ "betterlite-test-ports",
+ "betterlite-vertex",
+ "betterlite-websearch",
  "chrono",
  "clap",
  "croner",
+ "deadpool-postgres",
+ "futures-util",
+ "hyper-util",
+ "indexmap 2.14.2",
+ "jiff",
+ "jiff-tzdb",
+ "mutants",
  "nix",
  "rand 0.10.3",
+ "rcgen",
  "regex",
  "rstest",
+ "rust_decimal",
  "secrecy",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "sha2 0.11.1",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-postgres",
+ "tokio-rustls",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -1020,6 +1073,7 @@ dependencies = [
  "betterlite-logging",
  "betterlite-models",
  "betterlite-redact",
+ "betterlite-test-ports",
  "betterlite-tokenizer",
  "chrono",
  "futures-core",
@@ -1095,6 +1149,7 @@ dependencies = [
  "betterlite-prompts",
  "betterlite-redact",
  "betterlite-streaming",
+ "betterlite-test-ports",
  "betterlite-tokenizer",
  "chrono",
  "futures-util",
@@ -1138,6 +1193,7 @@ name = "betterlite-auth"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "base64 0.23.1",
  "betterlite-cache",
  "betterlite-config",
@@ -1154,38 +1210,51 @@ dependencies = [
  "betterlite-redis",
  "betterlite-routes",
  "betterlite-secrets",
+ "betterlite-test-ports",
  "chrono",
  "clap",
  "deadpool-postgres",
+ "flate2",
  "futures-util",
  "hex",
  "http 1.5.0",
  "indexmap 2.14.2",
+ "ipnet",
+ "jsonwebtoken",
  "lru",
  "mutants",
+ "opentelemetry",
  "pcre2",
+ "pem",
+ "percent-encoding",
+ "quick-xml",
  "redis",
  "regex",
  "regex-syntax",
  "rstest",
  "rust_decimal",
+ "samael",
  "secrecy",
  "serde",
  "serde_json",
  "serde_path_to_error",
  "serde_with",
+ "sha1 0.11.0",
  "sha2 0.11.1",
  "speedate",
  "strum",
+ "subtle",
  "thiserror",
  "tokio",
  "tokio-postgres",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "unicode-general-category",
  "unicode-normalization",
  "url",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]
@@ -1193,15 +1262,18 @@ name = "betterlite-auth-fuzz"
 version = "0.0.0"
 dependencies = [
  "betterlite-auth",
+ "betterlite-db",
  "betterlite-secrets",
  "libfuzzer-sys",
  "secrecy",
+ "serde_json",
 ]
 
 [[package]]
 name = "betterlite-azure"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "base64 0.23.1",
  "betterlite-config",
  "betterlite-context",
@@ -1231,10 +1303,11 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
- "sha1",
+ "sha1 0.11.0",
  "sha2 0.11.1",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -1253,6 +1326,7 @@ dependencies = [
 name = "betterlite-backend"
 version = "0.1.0"
 dependencies = [
+ "betterlite",
  "betterlite-routes",
  "betterlite-server",
  "clap",
@@ -1273,7 +1347,6 @@ dependencies = [
  "aws-credential-types",
  "aws-sdk-bedrockruntime",
  "aws-sdk-sts",
- "aws-sigv4",
  "aws-smithy-async",
  "aws-smithy-eventstream",
  "aws-smithy-http",
@@ -1296,6 +1369,7 @@ dependencies = [
  "betterlite-redact",
  "betterlite-sdk",
  "betterlite-secret-managers",
+ "betterlite-sigv4",
  "betterlite-streaming",
  "betterlite-tokenizer",
  "bytes",
@@ -1311,6 +1385,7 @@ dependencies = [
  "mutants",
  "num-traits",
  "percent-encoding",
+ "quick-xml",
  "rstest",
  "rust_decimal",
  "secrecy",
@@ -1334,12 +1409,19 @@ name = "betterlite-bedrock-fuzz"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "betterlite-anthropic",
  "betterlite-bedrock",
+ "betterlite-logging",
+ "betterlite-models",
  "betterlite-openai",
  "betterlite-prompts",
+ "betterlite-redact",
  "betterlite-tokenizer",
  "bytes",
+ "chrono",
+ "indexmap 2.14.2",
  "libfuzzer-sys",
+ "serde_json",
  "tokio",
 ]
 
@@ -1408,6 +1490,7 @@ dependencies = [
  "betterlite-models",
  "betterlite-redact",
  "betterlite-redis",
+ "betterlite-test-ports",
  "chrono",
  "futures-util",
  "hex",
@@ -1456,6 +1539,7 @@ dependencies = [
  "betterlite-models",
  "betterlite-redact",
  "betterlite-secrets",
+ "betterlite-test-ports",
  "chrono",
  "clap",
  "comfy-table",
@@ -1482,7 +1566,7 @@ dependencies = [
  "serde_path_to_error",
  "serde_with",
  "sha2 0.11.1",
- "shlex",
+ "shlex 2.0.1",
  "signal-hook",
  "socket2",
  "soft-canonicalize",
@@ -1534,21 +1618,25 @@ name = "betterlite-config"
 version = "0.1.0"
 dependencies = [
  "aws-credential-types",
- "aws-sigv4",
- "aws-smithy-runtime-api",
  "betterlite-db",
  "betterlite-env",
+ "betterlite-error",
+ "betterlite-interactions",
  "betterlite-models",
  "betterlite-postgres-fixture",
+ "betterlite-redact",
  "betterlite-redis",
+ "betterlite-reporting",
  "betterlite-secret-managers",
  "betterlite-secrets",
+ "betterlite-sigv4",
  "chrono",
  "deadpool-postgres",
  "derive_more",
  "fancy-regex 0.19.2",
  "indexmap 2.14.2",
  "insta",
+ "mutants",
  "netrc-rs",
  "percent-encoding",
  "regex",
@@ -1655,9 +1743,13 @@ dependencies = [
  "betterlite-pyhost",
  "betterlite-redact",
  "betterlite-redis",
+ "betterlite-secrets",
  "betterlite-semantic",
+ "betterlite-sigv4",
  "betterlite-streaming",
+ "betterlite-test-ports",
  "betterlite-tokenizer",
+ "bytes",
  "caseless",
  "chrono",
  "clap",
@@ -1666,7 +1758,6 @@ dependencies = [
  "futures-util",
  "hex",
  "http 1.5.0",
- "httpdate",
  "indexmap 2.14.2",
  "jiff",
  "jsonschema",
@@ -1677,6 +1768,7 @@ dependencies = [
  "num-traits",
  "percent-encoding",
  "pyo3",
+ "rand 0.10.3",
  "regex",
  "rmcp",
  "rstest",
@@ -1690,10 +1782,12 @@ dependencies = [
  "sha2 0.11.1",
  "stats_alloc",
  "strum",
+ "subtle",
  "tempfile",
  "thiserror",
  "tokio",
  "tokio-postgres",
+ "tokio-tungstenite 0.30.0",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
@@ -1712,10 +1806,13 @@ dependencies = [
  "betterlite-http",
  "betterlite-models",
  "betterlite-openai",
+ "betterlite-pyhost",
+ "betterlite-secrets",
  "chrono",
  "http 1.5.0",
  "jiff",
  "libfuzzer-sys",
+ "secrecy",
  "serde_json",
  "uuid",
 ]
@@ -1746,24 +1843,27 @@ dependencies = [
  "aws-credential-types",
  "aws-runtime",
  "aws-sdk-sts",
- "aws-sigv4",
  "aws-smithy-async",
  "aws-smithy-runtime-api",
  "aws-smithy-types",
  "aws-types",
  "base64 0.23.1",
  "betterlite-env",
+ "betterlite-error",
  "betterlite-lens",
  "betterlite-models",
  "betterlite-openai",
  "betterlite-policy",
  "betterlite-postgres-fixture",
+ "betterlite-prometheus",
  "betterlite-redact",
  "betterlite-redis",
  "betterlite-redis-fixture",
  "betterlite-roi",
  "betterlite-secret-managers",
  "betterlite-secrets",
+ "betterlite-sigv4",
+ "betterlite-test-ports",
  "blake2",
  "bytes",
  "chrono",
@@ -1773,6 +1873,7 @@ dependencies = [
  "futures-util",
  "hex",
  "indexmap 2.14.2",
+ "jiff",
  "mutants",
  "num-traits",
  "opentelemetry",
@@ -1844,8 +1945,10 @@ name = "betterlite-deepagents-harness"
 version = "0.1.0"
 dependencies = [
  "async-stream",
+ "async-trait",
  "base64 0.23.1",
  "betterlite-harness",
+ "betterlite-sdk",
  "brace-expansion",
  "futures-core",
  "futures-util",
@@ -1884,6 +1987,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "betterlite-redact",
+ "chrono",
  "regex",
  "rstest",
  "rust_decimal",
@@ -1929,6 +2033,7 @@ dependencies = [
  "jiff",
  "mutants",
  "percent-encoding",
+ "regex",
  "rstest",
  "rust_decimal",
  "secrecy",
@@ -1964,6 +2069,7 @@ name = "betterlite-gateway"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "betterlite",
  "betterlite-routes",
  "betterlite-server",
  "clap",
@@ -1986,22 +2092,31 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "betterlite-anthropic",
+ "betterlite-auth",
+ "betterlite-bedrock",
+ "betterlite-bedrock-guardrails",
  "betterlite-compression",
  "betterlite-config",
  "betterlite-context",
  "betterlite-core",
  "betterlite-db",
  "betterlite-env",
+ "betterlite-error",
  "betterlite-http",
  "betterlite-logging",
  "betterlite-models",
  "betterlite-openai",
+ "betterlite-postgres-fixture",
  "betterlite-prompts",
+ "betterlite-pyhost",
  "betterlite-redact",
  "betterlite-redis",
  "betterlite-streaming",
+ "betterlite-test-ports",
  "betterlite-tokenizer",
  "chrono",
+ "clap",
+ "deadpool-postgres",
  "fancy-regex 0.19.2",
  "futures-util",
  "hex",
@@ -2015,6 +2130,7 @@ dependencies = [
  "pem",
  "percent-encoding",
  "pkcs8",
+ "pyo3",
  "rand 0.10.3",
  "rcgen",
  "regex",
@@ -2035,7 +2151,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-rustls",
- "tokio-tungstenite",
+ "tokio-tungstenite 0.30.0",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
@@ -2064,9 +2180,15 @@ name = "betterlite-harness"
 version = "0.1.0"
 dependencies = [
  "async-stream",
+ "async-trait",
+ "axum",
  "base64 0.23.1",
+ "betterlite-config",
  "betterlite-core",
+ "betterlite-http",
  "betterlite-models",
+ "betterlite-sdk",
+ "bytes",
  "chrono",
  "futures-core",
  "futures-util",
@@ -2090,6 +2212,7 @@ dependencies = [
  "tokio",
  "tracing",
  "unicode-general-category",
+ "url",
  "uuid",
  "which",
 ]
@@ -2112,23 +2235,30 @@ dependencies = [
  "aws-config",
  "aws-credential-types",
  "aws-sdk-sts",
- "aws-sigv4",
  "aws-smithy-async",
  "aws-smithy-runtime-api",
  "aws-smithy-types",
  "aws-types",
+ "axum",
  "base64 0.23.1",
  "betterlite-config",
  "betterlite-http-fixture",
  "betterlite-interactions",
  "betterlite-models",
+ "betterlite-prometheus",
+ "betterlite-sigv4",
+ "betterlite-test-ports",
  "bytes",
  "crc32fast",
+ "encoding_rs",
  "futures-util",
  "h2",
  "hex",
  "http 1.5.0",
  "http-body 1.1.0",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "idna",
  "indexmap 2.14.2",
  "ipnet",
@@ -2150,13 +2280,16 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
  "tokio-util",
+ "tower-service",
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",
  "url",
  "uuid",
  "webpki-roots",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
@@ -2247,10 +2380,8 @@ dependencies = [
 name = "betterlite-logging"
 version = "0.1.0"
 dependencies = [
+ "async-stream",
  "async-trait",
- "aws-credential-types",
- "aws-sigv4",
- "aws-smithy-runtime-api",
  "axum",
  "base64 0.23.1",
  "betterlite-config",
@@ -2268,6 +2399,8 @@ dependencies = [
  "betterlite-redact",
  "betterlite-secret-managers",
  "betterlite-secrets",
+ "betterlite-sigv4",
+ "betterlite-test-ports",
  "chrono",
  "clap",
  "csv",
@@ -2316,6 +2449,7 @@ dependencies = [
  "sha2 0.11.1",
  "strum",
  "subtle",
+ "sysinfo",
  "temp-env",
  "tempfile",
  "thiserror",
@@ -2329,6 +2463,7 @@ dependencies = [
  "unicode-properties",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2346,6 +2481,7 @@ dependencies = [
 name = "betterlite-mcp"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "aws-credential-types",
  "aws-lc-rs",
  "aws-smithy-async",
@@ -2355,11 +2491,15 @@ dependencies = [
  "betterlite-config",
  "betterlite-db",
  "betterlite-env",
+ "betterlite-error",
  "betterlite-http",
+ "betterlite-models",
  "betterlite-openai",
  "betterlite-prompts",
+ "betterlite-redact",
  "betterlite-secrets",
  "bytes",
+ "caseless",
  "chrono",
  "derive_more",
  "futures-util",
@@ -2367,9 +2507,11 @@ dependencies = [
  "http 1.5.0",
  "indexmap 2.14.2",
  "jsonschema",
+ "jsonwebtoken",
  "mutants",
  "pem",
  "percent-encoding",
+ "process-wrap",
  "regex",
  "rmcp",
  "rstest",
@@ -2390,6 +2532,9 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
+ "which",
+ "windows",
 ]
 
 [[package]]
@@ -2398,7 +2543,10 @@ version = "0.0.0"
 dependencies = [
  "betterlite-auth",
  "betterlite-config",
+ "betterlite-db",
  "betterlite-mcp",
+ "betterlite-models",
+ "betterlite-secrets",
  "chrono",
  "libfuzzer-sys",
  "secrecy",
@@ -2412,6 +2560,7 @@ dependencies = [
  "betterlite-context",
  "betterlite-env",
  "betterlite-error",
+ "betterlite-test-ports",
  "chrono",
  "fancy-regex 0.19.2",
  "futures-util",
@@ -2428,7 +2577,7 @@ dependencies = [
  "serde_path_to_error",
  "serde_repr",
  "serde_with",
- "sha1",
+ "sha1 0.11.0",
  "sha2 0.11.1",
  "speedate",
  "strum",
@@ -2459,6 +2608,7 @@ dependencies = [
  "base64 0.23.1",
  "betterlite-config",
  "betterlite-env",
+ "betterlite-error",
  "betterlite-http",
  "data-url",
  "http 1.5.0",
@@ -2485,9 +2635,6 @@ name = "betterlite-openai"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "aws-credential-types",
- "aws-sigv4",
- "aws-smithy-runtime-api",
  "base64 0.23.1",
  "betterlite-config",
  "betterlite-context",
@@ -2499,7 +2646,9 @@ dependencies = [
  "betterlite-prompts",
  "betterlite-redact",
  "betterlite-secret-managers",
+ "betterlite-sigv4",
  "betterlite-streaming",
+ "betterlite-test-ports",
  "betterlite-tokenizer",
  "chrono",
  "encoding_rs",
@@ -2528,6 +2677,7 @@ dependencies = [
  "sha2 0.11.1",
  "speedate",
  "subtle",
+ "sysinfo",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2570,6 +2720,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.23.1",
  "betterlite",
  "betterlite-a2a",
  "betterlite-anthropic",
@@ -2589,20 +2740,29 @@ dependencies = [
  "betterlite-logging",
  "betterlite-models",
  "betterlite-openai",
+ "betterlite-oracle-core-ops",
  "betterlite-oracle-groups",
  "betterlite-oracle-helper-api",
  "betterlite-oracle-runner",
  "betterlite-oracle-tokenizer",
  "betterlite-postgres-fixture",
+ "betterlite-prometheus",
  "betterlite-prompts",
  "betterlite-provider",
+ "betterlite-rate-limit",
  "betterlite-redact",
  "betterlite-redis",
  "betterlite-router",
  "betterlite-sdk",
  "betterlite-secret-managers",
  "betterlite-server",
+ "betterlite-server-base",
+ "betterlite-server-guardrails",
+ "betterlite-server-inference",
+ "betterlite-server-management",
+ "betterlite-server-ops",
  "betterlite-streaming",
+ "betterlite-test-ports",
  "betterlite-tokenizer",
  "betterlite-transcribe",
  "betterlite-vertex",
@@ -2611,6 +2771,7 @@ dependencies = [
  "chrono",
  "clap",
  "cookie_store",
+ "flate2",
  "futures-executor",
  "futures-util",
  "hex",
@@ -2618,6 +2779,7 @@ dependencies = [
  "indexmap 2.14.2",
  "jiff",
  "percent-encoding",
+ "quick-xml",
  "rand 0.10.3",
  "redis",
  "reqwest",
@@ -2634,7 +2796,7 @@ dependencies = [
  "tl",
  "tokio",
  "tokio-postgres",
- "tokio-tungstenite",
+ "tokio-tungstenite 0.30.0",
  "tokio-util",
  "tower",
  "tracing",
@@ -2724,14 +2886,21 @@ dependencies = [
  "betterlite-core",
  "betterlite-db",
  "betterlite-error",
+ "betterlite-http",
+ "betterlite-logging",
+ "betterlite-mcp",
  "betterlite-models",
  "betterlite-oracle-helper-api",
  "betterlite-oracle-runner",
+ "betterlite-paths",
  "betterlite-redact",
  "betterlite-redis",
  "betterlite-secrets",
+ "betterlite-server",
+ "betterlite-server-mcp",
  "chrono",
  "hex",
+ "http 1.5.0",
  "indexmap 2.14.2",
  "jiff",
  "redis",
@@ -2753,10 +2922,12 @@ dependencies = [
 name = "betterlite-oracle-azure"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "base64 0.23.1",
  "betterlite-azure",
  "betterlite-config",
  "betterlite-context",
+ "betterlite-core",
  "betterlite-http",
  "betterlite-logging",
  "betterlite-models",
@@ -2776,6 +2947,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -2794,10 +2966,12 @@ dependencies = [
  "base64 0.23.1",
  "betterlite-anthropic",
  "betterlite-bedrock",
+ "betterlite-bedrock-guardrails",
  "betterlite-config",
  "betterlite-context",
  "betterlite-core",
  "betterlite-error",
+ "betterlite-guardrails",
  "betterlite-http",
  "betterlite-logging",
  "betterlite-models",
@@ -2934,7 +3108,9 @@ dependencies = [
  "betterlite-context",
  "betterlite-core",
  "betterlite-db",
+ "betterlite-env",
  "betterlite-error",
+ "betterlite-foundry",
  "betterlite-guardrails",
  "betterlite-http",
  "betterlite-http-fixture",
@@ -2948,9 +3124,13 @@ dependencies = [
  "betterlite-policy",
  "betterlite-prompts",
  "betterlite-provider",
+ "betterlite-pyhost",
+ "betterlite-rate-limit",
  "betterlite-redact",
  "betterlite-secret-managers",
+ "betterlite-secrets",
  "betterlite-semantic",
+ "betterlite-sigv4",
  "betterlite-streaming",
  "betterlite-tokenizer",
  "betterlite-transcribe",
@@ -2961,6 +3141,7 @@ dependencies = [
  "http 1.5.0",
  "indexmap 2.14.2",
  "jiff",
+ "pyo3",
  "rand 0.10.3",
  "reqwest",
  "rstest",
@@ -2969,9 +3150,10 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
+ "serde_with",
  "thiserror",
  "tokio",
- "tokio-tungstenite",
+ "tokio-tungstenite 0.30.0",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
@@ -2999,6 +3181,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "betterlite-config",
+ "betterlite-core",
  "betterlite-db",
  "betterlite-env",
  "betterlite-lens",
@@ -3010,6 +3193,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "hex",
+ "jiff",
  "rust_decimal",
  "secrecy",
  "serde",
@@ -3078,9 +3262,7 @@ dependencies = [
  "betterlite-logging",
  "betterlite-oracle",
  "betterlite-oracle-runner",
- "chrono",
  "libfuzzer-sys",
- "quick-xml",
  "serde",
  "serde-saphyr",
  "thiserror",
@@ -3147,19 +3329,25 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "betterlite-anthropic",
+ "betterlite-auth",
+ "betterlite-bedrock",
+ "betterlite-bedrock-guardrails",
  "betterlite-config",
  "betterlite-context",
  "betterlite-core",
+ "betterlite-db",
  "betterlite-guardrails",
  "betterlite-http",
  "betterlite-logging",
+ "betterlite-mcp",
  "betterlite-models",
  "betterlite-oracle-helper-api",
  "betterlite-oracle-runner",
  "betterlite-prompts",
  "betterlite-redact",
- "betterlite-server",
+ "betterlite-server-guardrails",
  "betterlite-streaming",
+ "betterlite-test-ports",
  "betterlite-tokenizer",
  "chrono",
  "futures-util",
@@ -3252,14 +3440,18 @@ dependencies = [
  "betterlite-models",
  "betterlite-oracle-helper-api",
  "betterlite-oracle-runner",
+ "betterlite-prometheus",
  "betterlite-prompts",
  "betterlite-provider",
  "betterlite-redact",
  "betterlite-server",
+ "betterlite-server-base",
+ "betterlite-server-management",
  "betterlite-streaming",
  "betterlite-tokenizer",
  "chrono",
  "flate2",
+ "futures-util",
  "http 1.5.0",
  "indexmap 2.14.2",
  "jiff",
@@ -3288,8 +3480,11 @@ dependencies = [
 name = "betterlite-oracle-mcp"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "aws-lc-rs",
  "betterlite-auth",
  "betterlite-config",
+ "betterlite-core",
  "betterlite-db",
  "betterlite-http",
  "betterlite-mcp",
@@ -3299,11 +3494,15 @@ dependencies = [
  "betterlite-prompts",
  "betterlite-redact",
  "betterlite-secrets",
+ "betterlite-semantic",
  "betterlite-server",
+ "betterlite-server-mcp",
+ "betterlite-server-ops",
  "chrono",
  "hex",
  "http 1.5.0",
  "rstest",
+ "rust_decimal",
  "secrecy",
  "serde",
  "serde-saphyr",
@@ -3313,6 +3512,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
@@ -3330,7 +3530,7 @@ dependencies = [
  "betterlite-oracle-runner",
  "betterlite-prompts",
  "betterlite-provider",
- "betterlite-server",
+ "betterlite-server-inference",
  "betterlite-tokenizer",
  "chrono",
  "futures-util",
@@ -3416,7 +3616,7 @@ version = "0.1.0"
 dependencies = [
  "betterlite-openapi",
  "betterlite-oracle-helper-api",
- "betterlite-server",
+ "betterlite-server-base",
  "serde",
  "serde_json",
 ]
@@ -3439,6 +3639,7 @@ dependencies = [
  "betterlite-oracle-helper-api",
  "betterlite-oracle-runner",
  "betterlite-policy",
+ "indexmap 2.14.2",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -3453,7 +3654,12 @@ name = "betterlite-oracle-prometheus"
 version = "0.1.0"
 dependencies = [
  "betterlite-oracle-helper-api",
+ "betterlite-prometheus",
+ "flate2",
+ "rust_decimal",
+ "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -3493,6 +3699,7 @@ dependencies = [
  "async-trait",
  "aws-smithy-async",
  "betterlite-anthropic",
+ "betterlite-azure",
  "betterlite-bedrock",
  "betterlite-config",
  "betterlite-context",
@@ -3525,6 +3732,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "url",
  "uuid",
 ]
 
@@ -3560,10 +3768,12 @@ name = "betterlite-oracle-rate-limit"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
  "betterlite-auth",
  "betterlite-config",
  "betterlite-core",
  "betterlite-db",
+ "betterlite-logging",
  "betterlite-models",
  "betterlite-openai",
  "betterlite-oracle-helper-api",
@@ -3572,6 +3782,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -3607,6 +3819,7 @@ name = "betterlite-oracle-reporting"
 version = "0.1.0"
 dependencies = [
  "betterlite-oracle-helper-api",
+ "betterlite-reporting",
  "serde_json",
 ]
 
@@ -3617,7 +3830,7 @@ dependencies = [
  "betterlite-models",
  "betterlite-oracle-helper-api",
  "betterlite-roi",
- "betterlite-server",
+ "betterlite-server-spend",
  "indexmap 2.14.2",
  "secrecy",
  "serde",
@@ -3651,14 +3864,17 @@ dependencies = [
  "async-trait",
  "betterlite-config",
  "betterlite-core",
+ "betterlite-error",
  "betterlite-http",
  "betterlite-logging",
  "betterlite-models",
+ "betterlite-openai",
  "betterlite-oracle-helper-api",
  "betterlite-redact",
  "betterlite-sdk",
  "chrono",
  "indexmap 2.14.2",
+ "rust_decimal",
  "secrecy",
  "serde",
  "serde_json",
@@ -3671,10 +3887,11 @@ dependencies = [
 name = "betterlite-oracle-secret-store"
 version = "0.1.0"
 dependencies = [
- "aws-credential-types",
+ "async-trait",
  "betterlite-context",
  "betterlite-oracle-helper-api",
  "betterlite-secret-managers",
+ "betterlite-sigv4",
  "http 1.5.0",
  "secrecy",
  "serde",
@@ -3713,6 +3930,8 @@ dependencies = [
  "betterlite-analytics",
  "betterlite-auth",
  "betterlite-backend",
+ "betterlite-bedrock",
+ "betterlite-cache",
  "betterlite-config",
  "betterlite-context",
  "betterlite-core",
@@ -3721,30 +3940,53 @@ dependencies = [
  "betterlite-gateway",
  "betterlite-guardrails",
  "betterlite-http",
+ "betterlite-lens",
  "betterlite-logging",
  "betterlite-mcp",
  "betterlite-models",
  "betterlite-ocr",
+ "betterlite-openai",
  "betterlite-oracle-helper-api",
  "betterlite-oracle-runner",
+ "betterlite-paths",
+ "betterlite-policy",
+ "betterlite-prometheus",
+ "betterlite-rag",
  "betterlite-redact",
  "betterlite-redis",
+ "betterlite-reporting",
  "betterlite-roi",
+ "betterlite-router",
+ "betterlite-router-ports",
  "betterlite-routes",
+ "betterlite-sdk",
+ "betterlite-secret-managers",
  "betterlite-secrets",
  "betterlite-semantic",
  "betterlite-server",
+ "betterlite-server-base",
+ "betterlite-server-guardrails",
+ "betterlite-server-inference",
+ "betterlite-server-management",
+ "betterlite-server-mcp",
+ "betterlite-server-ops",
+ "betterlite-server-passthrough",
+ "betterlite-server-spend",
+ "betterlite-streaming",
+ "betterlite-tokenizer",
  "betterlite-tracing",
  "betterlite-transcribe",
  "betterlite-vertex",
  "chrono",
  "flate2",
  "futures-util",
+ "getrandom 0.4.3",
  "hex",
  "http 1.5.0",
  "indexmap 2.14.2",
  "jiff",
- "quick-xml",
+ "jsonwebtoken",
+ "opentelemetry",
  "rand 0.10.3",
  "rmcp",
  "rstest",
@@ -3762,6 +4004,8 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -3890,6 +4134,7 @@ dependencies = [
  "indexmap 2.14.2",
  "mutants",
  "rstest",
+ "rust_decimal",
  "serde",
  "serde_json",
  "serde_with",
@@ -3944,10 +4189,28 @@ dependencies = [
 name = "betterlite-prometheus"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "flate2",
+ "futures-util",
+ "indexmap 2.14.2",
  "rstest",
  "rust_decimal",
+ "serde",
+ "serde_json",
+ "tempfile",
  "thiserror",
+ "tokio",
+ "tower",
  "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "betterlite-prometheus-fuzz"
+version = "0.0.0"
+dependencies = [
+ "betterlite-prometheus",
+ "libfuzzer-sys",
 ]
 
 [[package]]
@@ -3962,6 +4225,7 @@ dependencies = [
  "betterlite-logging",
  "betterlite-models",
  "betterlite-redis",
+ "betterlite-test-ports",
  "chrono",
  "fancy-regex 0.19.2",
  "futures-util",
@@ -3997,6 +4261,7 @@ dependencies = [
  "async-trait",
  "betterlite-config",
  "betterlite-http",
+ "betterlite-models",
  "betterlite-prompts",
  "chrono",
  "indexmap 2.14.2",
@@ -4009,6 +4274,7 @@ dependencies = [
 name = "betterlite-provider"
 version = "0.1.0"
 dependencies = [
+ "async-stream",
  "async-trait",
  "aws-lc-rs",
  "aws-smithy-async",
@@ -4016,6 +4282,7 @@ dependencies = [
  "betterlite-a2a",
  "betterlite-anthropic",
  "betterlite-auth",
+ "betterlite-azure",
  "betterlite-bedrock",
  "betterlite-config",
  "betterlite-context",
@@ -4028,20 +4295,27 @@ dependencies = [
  "betterlite-logging",
  "betterlite-models",
  "betterlite-openai",
+ "betterlite-paths",
  "betterlite-prompts",
  "betterlite-redact",
+ "betterlite-reporting",
+ "betterlite-sdk",
  "betterlite-secret-managers",
  "betterlite-streaming",
+ "betterlite-test-ports",
  "betterlite-tokenizer",
  "betterlite-vertex",
  "chrono",
+ "futures-executor",
  "futures-util",
+ "google-cloud-speech-v2",
  "hex",
  "http 1.5.0",
  "image",
  "indexmap 2.14.2",
  "jiff",
  "jsonwebtoken",
+ "mime_guess",
  "mutants",
  "pem",
  "regex",
@@ -4054,8 +4328,12 @@ dependencies = [
  "serde_path_to_error",
  "serde_repr",
  "serde_with",
+ "sha2 0.11.1",
+ "subtle",
+ "tempfile",
  "thiserror",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
@@ -4069,6 +4347,7 @@ name = "betterlite-provider-fuzz"
 version = "0.0.0"
 dependencies = [
  "betterlite-anthropic",
+ "betterlite-models",
  "betterlite-openai",
  "betterlite-provider",
  "libfuzzer-sys",
@@ -4079,10 +4358,15 @@ dependencies = [
 name = "betterlite-proxy"
 version = "0.1.0"
 dependencies = [
+ "async-stream",
  "base64 0.23.1",
+ "betterlite-a2a",
  "betterlite-config",
  "betterlite-context",
+ "betterlite-core",
  "betterlite-http",
+ "betterlite-models",
+ "futures-util",
  "hex",
  "http 1.5.0",
  "rstest",
@@ -4095,6 +4379,14 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "betterlite-proxy-fuzz"
+version = "0.0.0"
+dependencies = [
+ "betterlite-proxy",
+ "libfuzzer-sys",
 ]
 
 [[package]]
@@ -4124,21 +4416,71 @@ dependencies = [
 name = "betterlite-python"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "aws-smithy-async",
+ "aws-smithy-runtime-api",
+ "aws-types",
+ "betterlite-a2a",
+ "betterlite-anthropic",
+ "betterlite-azure",
+ "betterlite-bedrock",
+ "betterlite-cache",
  "betterlite-config",
  "betterlite-context",
+ "betterlite-core",
+ "betterlite-cost",
+ "betterlite-env",
+ "betterlite-error",
+ "betterlite-foundry",
  "betterlite-guardrails",
+ "betterlite-http",
+ "betterlite-http-fixture",
+ "betterlite-logging",
+ "betterlite-mcp",
  "betterlite-models",
+ "betterlite-ocr",
+ "betterlite-openai",
+ "betterlite-prompts",
+ "betterlite-provider",
+ "betterlite-rag",
  "betterlite-redact",
+ "betterlite-redis",
+ "betterlite-router",
+ "betterlite-sdk",
+ "betterlite-secret-managers",
  "betterlite-secrets",
+ "betterlite-sigv4",
+ "betterlite-streaming",
+ "betterlite-test-ports",
+ "betterlite-tokenizer",
+ "betterlite-vertex",
+ "bytes",
+ "chrono",
+ "futures-util",
+ "hex",
+ "http 1.5.0",
+ "indexmap 2.14.2",
+ "jiff",
+ "mime_guess",
+ "mutants",
  "pyo3",
+ "pyo3-async-runtimes",
+ "rand 0.10.3",
+ "rmcp",
  "rstest",
  "rust_decimal",
  "secrecy",
  "serde",
  "serde_json",
+ "serde_with",
+ "sha2 0.11.1",
  "temp-env",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tokio-util",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -4149,18 +4491,31 @@ dependencies = [
  "aws-smithy-async",
  "aws-smithy-runtime-api",
  "aws-types",
+ "axum",
+ "base64 0.23.1",
  "betterlite-bedrock",
  "betterlite-config",
  "betterlite-context",
+ "betterlite-core",
+ "betterlite-env",
+ "betterlite-error",
+ "betterlite-http",
  "betterlite-models",
+ "betterlite-ocr",
  "betterlite-openai",
  "betterlite-provider",
  "betterlite-redact",
  "betterlite-redis",
+ "betterlite-sdk",
  "betterlite-secret-managers",
+ "betterlite-sigv4",
+ "betterlite-test-ports",
+ "betterlite-vertex",
  "hex",
+ "http 1.5.0",
  "indexmap 2.14.2",
  "percent-encoding",
+ "quick-xml",
  "redis",
  "rstest",
  "rust_decimal",
@@ -4171,6 +4526,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 
@@ -4187,18 +4543,23 @@ name = "betterlite-rate-limit"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
  "betterlite-auth",
+ "betterlite-cache",
  "betterlite-config",
  "betterlite-context",
  "betterlite-core",
  "betterlite-db",
+ "betterlite-error",
  "betterlite-http",
+ "betterlite-logging",
  "betterlite-models",
  "betterlite-openai",
  "betterlite-prompts",
  "betterlite-redact",
  "betterlite-redis",
  "betterlite-tokenizer",
+ "chrono",
  "crc16",
  "indexmap 2.14.2",
  "num-traits",
@@ -4208,6 +4569,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -4239,6 +4601,7 @@ version = "0.1.0"
 dependencies = [
  "betterlite-env",
  "betterlite-redact",
+ "betterlite-test-ports",
  "crc16",
  "futures-util",
  "hex",
@@ -4291,6 +4654,7 @@ dependencies = [
 name = "betterlite-reporting"
 version = "0.1.0"
 dependencies = [
+ "indexmap 2.14.2",
  "percent-encoding",
  "rstest",
  "serde",
@@ -4335,6 +4699,7 @@ dependencies = [
  "async-trait",
  "betterlite-anthropic",
  "betterlite-auth",
+ "betterlite-cache",
  "betterlite-config",
  "betterlite-context",
  "betterlite-core",
@@ -4346,14 +4711,17 @@ dependencies = [
  "betterlite-prompts",
  "betterlite-redact",
  "betterlite-redis",
+ "betterlite-test-ports",
  "betterlite-tokenizer",
  "caseless",
  "chrono",
  "fancy-regex 0.19.2",
+ "futures-util",
  "hex",
  "http 1.5.0",
  "indexmap 2.14.2",
  "jiff",
+ "lru",
  "prometheus-client",
  "rand 0.10.3",
  "rand_distr",
@@ -4368,6 +4736,7 @@ dependencies = [
  "serde_with",
  "sha2 0.11.1",
  "strum",
+ "subtle",
  "thiserror",
  "tokio",
  "tokio-util",
@@ -4375,6 +4744,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-general-category",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -4383,6 +4753,34 @@ version = "0.0.0"
 dependencies = [
  "betterlite-router",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "betterlite-router-ports"
+version = "0.1.0"
+dependencies = [
+ "betterlite-bedrock",
+ "betterlite-config",
+ "betterlite-context",
+ "betterlite-core",
+ "betterlite-models",
+ "betterlite-openai",
+ "betterlite-redis",
+ "betterlite-router",
+ "futures-util",
+ "indexmap 2.14.2",
+ "jiff",
+ "jiff-tzdb",
+ "mutants",
+ "rstest",
+ "secrecy",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -4397,45 +4795,54 @@ name = "betterlite-sdk"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "betterlite-auth",
  "betterlite-config",
  "betterlite-context",
  "betterlite-core",
  "betterlite-error",
  "betterlite-http",
  "betterlite-logging",
+ "betterlite-mcp",
  "betterlite-models",
  "betterlite-openai",
  "betterlite-prompts",
  "betterlite-redact",
  "betterlite-streaming",
+ "bytes",
  "chrono",
+ "futures-util",
  "hex",
  "http 1.5.0",
  "indexmap 2.14.2",
+ "mutants",
  "rstest",
+ "rust_decimal",
  "secrecy",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
 ]
 
 [[package]]
 name = "betterlite-secret-managers"
 version = "0.1.0"
 dependencies = [
- "aws-credential-types",
+ "async-trait",
  "aws-sdk-kms",
- "aws-sigv4",
  "aws-smithy-http-client",
- "aws-smithy-runtime-api",
  "axum",
  "base64 0.23.1",
  "betterlite-env",
+ "betterlite-sigv4",
  "http 1.5.0",
  "num-traits",
  "percent-encoding",
@@ -4511,26 +4918,568 @@ dependencies = [
 name = "betterlite-server"
 version = "0.1.0"
 dependencies = [
- "aes 0.9.3",
- "aho-corasick",
  "async-stream",
  "async-trait",
- "aws-config",
- "aws-credential-types",
- "aws-smithy-async",
- "aws-smithy-eventstream",
- "aws-smithy-http-client",
- "aws-smithy-types",
- "aws-types",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
- "betterlite-a2a",
  "betterlite-analytics",
  "betterlite-anthropic",
  "betterlite-auth",
  "betterlite-azure",
  "betterlite-bedrock",
  "betterlite-billing",
+ "betterlite-cache",
+ "betterlite-config",
+ "betterlite-context",
+ "betterlite-core",
+ "betterlite-db",
+ "betterlite-env",
+ "betterlite-error",
+ "betterlite-foundry",
+ "betterlite-guardrails",
+ "betterlite-http",
+ "betterlite-http-fixture",
+ "betterlite-interactions",
+ "betterlite-lens",
+ "betterlite-logging",
+ "betterlite-mcp",
+ "betterlite-models",
+ "betterlite-ocr",
+ "betterlite-openai",
+ "betterlite-openapi",
+ "betterlite-paths",
+ "betterlite-policy",
+ "betterlite-postgres-fixture",
+ "betterlite-prometheus",
+ "betterlite-prompts",
+ "betterlite-provider",
+ "betterlite-pyhost",
+ "betterlite-rag",
+ "betterlite-rate-limit",
+ "betterlite-redact",
+ "betterlite-redis",
+ "betterlite-redis-fixture",
+ "betterlite-reporting",
+ "betterlite-roi",
+ "betterlite-router",
+ "betterlite-router-ports",
+ "betterlite-sdk",
+ "betterlite-secret-managers",
+ "betterlite-secrets",
+ "betterlite-server-base",
+ "betterlite-server-guardrails",
+ "betterlite-server-inference",
+ "betterlite-server-management",
+ "betterlite-server-mcp",
+ "betterlite-server-ops",
+ "betterlite-server-passthrough",
+ "betterlite-server-spend",
+ "betterlite-streaming",
+ "betterlite-test-ports",
+ "betterlite-tokenizer",
+ "betterlite-tracing",
+ "betterlite-transcribe",
+ "betterlite-vertex",
+ "bytes",
+ "caseless",
+ "chrono",
+ "clap",
+ "cookie",
+ "deadpool-postgres",
+ "fancy-regex 0.19.2",
+ "form_urlencoded",
+ "futures-util",
+ "garde",
+ "hex",
+ "http 1.5.0",
+ "http-body 1.1.0",
+ "hyper-util",
+ "indexmap 2.14.2",
+ "jiff",
+ "jsonwebtoken",
+ "multipart-rs",
+ "mutants",
+ "num-traits",
+ "opentelemetry",
+ "opentelemetry-http",
+ "opentelemetry_sdk",
+ "percent-encoding",
+ "phf",
+ "pyo3",
+ "rand 0.10.3",
+ "rcgen",
+ "redis",
+ "rstest",
+ "rust_decimal",
+ "rustls",
+ "secrecy",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "serde_path_to_error",
+ "serde_with",
+ "sha2 0.11.1",
+ "signal-hook",
+ "speedate",
+ "strum",
+ "subtle",
+ "temp-env",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-rustls",
+ "tokio-util",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "zip",
+]
+
+[[package]]
+name = "betterlite-server-base"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "betterlite-auth",
+ "betterlite-billing",
+ "betterlite-cache",
+ "betterlite-config",
+ "betterlite-core",
+ "betterlite-db",
+ "betterlite-error",
+ "betterlite-guardrails",
+ "betterlite-http",
+ "betterlite-logging",
+ "betterlite-mcp",
+ "betterlite-models",
+ "betterlite-openapi",
+ "betterlite-postgres-fixture",
+ "betterlite-redact",
+ "betterlite-redis",
+ "betterlite-router",
+ "betterlite-test-ports",
+ "bytes",
+ "chrono",
+ "clap",
+ "deadpool-postgres",
+ "encoding_rs",
+ "flate2",
+ "form_urlencoded",
+ "futures-util",
+ "hex",
+ "http-body 1.1.0",
+ "jiff",
+ "multipart-rs",
+ "num-traits",
+ "percent-encoding",
+ "regex",
+ "rstest",
+ "rust_decimal",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "serde_with",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-util",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "betterlite-server-base-fuzz"
+version = "0.0.0"
+dependencies = [
+ "betterlite-core",
+ "betterlite-server-base",
+ "libfuzzer-sys",
+]
+
+[[package]]
+name = "betterlite-server-fuzz"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "betterlite-auth",
+ "betterlite-core",
+ "betterlite-db",
+ "betterlite-server",
+ "betterlite-server-management",
+ "betterlite-server-ops",
+ "form_urlencoded",
+ "libfuzzer-sys",
+ "serde_json",
+]
+
+[[package]]
+name = "betterlite-server-guardrails"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "aws-smithy-eventstream",
+ "aws-smithy-types",
+ "axum",
+ "betterlite-a2a",
+ "betterlite-anthropic",
+ "betterlite-auth",
+ "betterlite-bedrock",
+ "betterlite-bedrock-guardrails",
+ "betterlite-cache",
+ "betterlite-config",
+ "betterlite-context",
+ "betterlite-core",
+ "betterlite-db",
+ "betterlite-env",
+ "betterlite-error",
+ "betterlite-guardrails",
+ "betterlite-http",
+ "betterlite-logging",
+ "betterlite-models",
+ "betterlite-openai",
+ "betterlite-policy",
+ "betterlite-postgres-fixture",
+ "betterlite-prompts",
+ "betterlite-pyhost",
+ "betterlite-redact",
+ "betterlite-redis",
+ "betterlite-router",
+ "betterlite-secret-managers",
+ "betterlite-semantic",
+ "betterlite-server-base",
+ "betterlite-streaming",
+ "betterlite-test-ports",
+ "betterlite-tokenizer",
+ "betterlite-vertex",
+ "bytes",
+ "chrono",
+ "clap",
+ "crc32fast",
+ "deadpool-postgres",
+ "futures-util",
+ "http 1.5.0",
+ "indexmap 2.14.2",
+ "mutants",
+ "num-traits",
+ "rand 0.10.3",
+ "rstest",
+ "rust_decimal",
+ "secrecy",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "serde_path_to_error",
+ "serde_with",
+ "soft-canonicalize",
+ "strum",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-util",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "betterlite-server-guardrails-fuzz"
+version = "0.0.0"
+dependencies = [
+ "betterlite-server-guardrails",
+ "libfuzzer-sys",
+]
+
+[[package]]
+name = "betterlite-server-inference"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "betterlite-anthropic",
+ "betterlite-auth",
+ "betterlite-config",
+ "betterlite-context",
+ "betterlite-core",
+ "betterlite-db",
+ "betterlite-logging",
+ "betterlite-models",
+ "betterlite-postgres-fixture",
+ "betterlite-pyhost",
+ "betterlite-router",
+ "betterlite-secret-managers",
+ "betterlite-secrets",
+ "betterlite-server-base",
+ "betterlite-server-management",
+ "chrono",
+ "clap",
+ "deadpool-postgres",
+ "indexmap 2.14.2",
+ "num-traits",
+ "pyo3",
+ "rand 0.10.3",
+ "rstest",
+ "rust_decimal",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "serde_with",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-util",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "betterlite-server-inference-fuzz"
+version = "0.0.0"
+dependencies = [
+ "betterlite-server-inference",
+ "libfuzzer-sys",
+]
+
+[[package]]
+name = "betterlite-server-management"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "betterlite-analytics",
+ "betterlite-anthropic",
+ "betterlite-auth",
+ "betterlite-azure",
+ "betterlite-bedrock",
+ "betterlite-cache",
+ "betterlite-config",
+ "betterlite-context",
+ "betterlite-core",
+ "betterlite-db",
+ "betterlite-env",
+ "betterlite-error",
+ "betterlite-http",
+ "betterlite-http-fixture",
+ "betterlite-logging",
+ "betterlite-mcp",
+ "betterlite-models",
+ "betterlite-ocr",
+ "betterlite-openai",
+ "betterlite-postgres-fixture",
+ "betterlite-prometheus",
+ "betterlite-pyhost",
+ "betterlite-redact",
+ "betterlite-redis",
+ "betterlite-redis-fixture",
+ "betterlite-router",
+ "betterlite-secret-managers",
+ "betterlite-secrets",
+ "betterlite-server-base",
+ "betterlite-server-guardrails",
+ "betterlite-sigv4",
+ "betterlite-test-ports",
+ "betterlite-tokenizer",
+ "bytes",
+ "caseless",
+ "chrono",
+ "clap",
+ "cookie",
+ "deadpool-postgres",
+ "email_address",
+ "encoding_rs",
+ "flate2",
+ "form_urlencoded",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hex",
+ "http 1.5.0",
+ "httpdate",
+ "icu_properties",
+ "indexmap 2.14.2",
+ "ipnet",
+ "jiff",
+ "jsonwebtoken",
+ "mutants",
+ "num-traits",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "percent-encoding",
+ "pyo3",
+ "rand 0.10.3",
+ "redis",
+ "regex",
+ "rquickjs",
+ "rstest",
+ "rust_decimal",
+ "scrypt 0.11.0",
+ "secrecy",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "serde_path_to_error",
+ "serde_with",
+ "sha1 0.11.0",
+ "sha2 0.11.1",
+ "speedate",
+ "strum",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-util",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "betterlite-server-management-fuzz"
+version = "0.0.0"
+dependencies = [
+ "betterlite-config",
+ "betterlite-models",
+ "betterlite-server-management",
+ "libfuzzer-sys",
+ "serde_json",
+]
+
+[[package]]
+name = "betterlite-server-mcp"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "async-trait",
+ "aws-lc-rs",
+ "axum",
+ "base64 0.23.1",
+ "betterlite-a2a",
+ "betterlite-auth",
+ "betterlite-cache",
+ "betterlite-config",
+ "betterlite-context",
+ "betterlite-core",
+ "betterlite-db",
+ "betterlite-error",
+ "betterlite-guardrails",
+ "betterlite-http",
+ "betterlite-lens",
+ "betterlite-logging",
+ "betterlite-mcp",
+ "betterlite-models",
+ "betterlite-openai",
+ "betterlite-policy",
+ "betterlite-postgres-fixture",
+ "betterlite-prompts",
+ "betterlite-pyhost",
+ "betterlite-redact",
+ "betterlite-redis",
+ "betterlite-router",
+ "betterlite-secrets",
+ "betterlite-semantic",
+ "betterlite-server-base",
+ "betterlite-server-guardrails",
+ "betterlite-server-management",
+ "betterlite-test-ports",
+ "bytes",
+ "caseless",
+ "chrono",
+ "clap",
+ "deadpool-postgres",
+ "form_urlencoded",
+ "futures-channel",
+ "futures-util",
+ "hex",
+ "http 1.5.0",
+ "indexmap 2.14.2",
+ "jsonwebtoken",
+ "mutants",
+ "num-traits",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "pem",
+ "percent-encoding",
+ "pkcs8",
+ "redis",
+ "regex",
+ "rmcp",
+ "rstest",
+ "rust_decimal",
+ "secrecy",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "serde_path_to_error",
+ "serde_with",
+ "sha2 0.11.1",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-util",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "zip",
+]
+
+[[package]]
+name = "betterlite-server-mcp-fuzz"
+version = "0.0.0"
+dependencies = [
+ "betterlite-db",
+ "betterlite-models",
+ "betterlite-server-base",
+ "betterlite-server-mcp",
+ "chrono",
+ "libfuzzer-sys",
+ "secrecy",
+ "serde_json",
+]
+
+[[package]]
+name = "betterlite-server-ops"
+version = "0.1.0"
+dependencies = [
+ "aes 0.9.3",
+ "async-stream",
+ "async-trait",
+ "aws-config",
+ "aws-credential-types",
+ "aws-smithy-async",
+ "aws-smithy-runtime-api",
+ "aws-types",
+ "axum",
+ "base64 0.23.1",
+ "betterlite-anthropic",
+ "betterlite-auth",
+ "betterlite-azure",
+ "betterlite-bedrock",
  "betterlite-cache",
  "betterlite-config",
  "betterlite-context",
@@ -4545,77 +5494,53 @@ dependencies = [
  "betterlite-models",
  "betterlite-ocr",
  "betterlite-openai",
- "betterlite-openapi",
  "betterlite-policy",
  "betterlite-postgres-fixture",
- "betterlite-prompts",
+ "betterlite-prometheus",
  "betterlite-provider",
  "betterlite-pyhost",
+ "betterlite-rate-limit",
  "betterlite-redact",
  "betterlite-redis",
- "betterlite-roi",
  "betterlite-router",
+ "betterlite-routes",
+ "betterlite-sdk",
  "betterlite-secret-managers",
  "betterlite-secrets",
- "betterlite-semantic",
- "betterlite-streaming",
- "betterlite-tokenizer",
- "betterlite-tracing",
- "betterlite-transcribe",
+ "betterlite-server-base",
+ "betterlite-server-guardrails",
+ "betterlite-server-management",
+ "betterlite-server-mcp",
+ "betterlite-server-spend",
+ "betterlite-test-ports",
  "betterlite-vertex",
- "bytes",
- "caseless",
  "cbc 0.2.1",
  "chrono",
  "clap",
- "crc32fast",
  "deadpool-postgres",
- "email_address",
- "encoding_rs",
- "flate2",
  "form_urlencoded",
- "futures-channel",
  "futures-util",
- "getrandom 0.4.3",
  "hex",
  "hmac 0.13.0",
  "http 1.5.0",
- "http-body 1.1.0",
- "hyper-util",
- "icu_properties",
  "indexmap 2.14.2",
  "jiff",
- "jsonwebtoken",
- "mime_guess",
- "multipart-rs",
  "mutants",
- "num-traits",
  "opentelemetry",
+ "opentelemetry-http",
  "opentelemetry_sdk",
- "pem",
- "percent-encoding",
- "phf",
- "pkcs8",
- "pyo3",
- "rand 0.10.3",
- "rcgen",
+ "quick-xml",
  "redis",
  "regex",
- "rmcp",
- "rquickjs",
  "rstest",
  "rust_decimal",
- "rustls",
- "scrypt 0.11.0",
+ "rustix",
  "secrecy",
  "serde",
- "serde-saphyr",
  "serde_json",
  "serde_path_to_error",
  "serde_with",
- "sha1",
  "sha2 0.11.1",
- "signal-hook",
  "soft-canonicalize",
  "speedate",
  "strum",
@@ -4625,28 +5550,179 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-postgres",
- "tokio-rustls",
+ "tokio-util",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "betterlite-server-ops-fuzz"
+version = "0.0.0"
+dependencies = [
+ "betterlite-server-ops",
+ "libfuzzer-sys",
+ "serde_json",
+]
+
+[[package]]
+name = "betterlite-server-passthrough"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "betterlite-anthropic",
+ "betterlite-auth",
+ "betterlite-azure",
+ "betterlite-bedrock",
+ "betterlite-config",
+ "betterlite-context",
+ "betterlite-core",
+ "betterlite-db",
+ "betterlite-error",
+ "betterlite-guardrails",
+ "betterlite-http",
+ "betterlite-logging",
+ "betterlite-models",
+ "betterlite-openai",
+ "betterlite-prompts",
+ "betterlite-provider",
+ "betterlite-redact",
+ "betterlite-router",
+ "betterlite-secret-managers",
+ "betterlite-server-base",
+ "betterlite-server-guardrails",
+ "betterlite-streaming",
+ "betterlite-tokenizer",
+ "betterlite-transcribe",
+ "betterlite-vertex",
+ "bytes",
+ "chrono",
+ "futures-util",
+ "http 1.5.0",
+ "icu_properties",
+ "indexmap 2.14.2",
+ "jiff",
+ "mime_guess",
+ "mutants",
+ "opentelemetry",
+ "percent-encoding",
+ "rstest",
+ "rust_decimal",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "serde_with",
+ "tempfile",
+ "thiserror",
+ "tokio",
  "tokio-util",
  "tower",
  "tracing",
  "tracing-subscriber",
  "url",
  "uuid",
- "zip",
 ]
 
 [[package]]
-name = "betterlite-server-fuzz"
+name = "betterlite-server-passthrough-fuzz"
 version = "0.0.0"
 dependencies = [
+ "axum",
+ "betterlite-core",
+ "betterlite-server-passthrough",
+ "libfuzzer-sys",
+]
+
+[[package]]
+name = "betterlite-server-spend"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "axum",
+ "betterlite-analytics",
+ "betterlite-anthropic",
  "betterlite-auth",
+ "betterlite-cache",
+ "betterlite-config",
+ "betterlite-context",
  "betterlite-core",
  "betterlite-db",
+ "betterlite-env",
+ "betterlite-error",
+ "betterlite-http",
+ "betterlite-logging",
  "betterlite-models",
- "betterlite-server",
+ "betterlite-openai",
+ "betterlite-postgres-fixture",
+ "betterlite-prometheus",
+ "betterlite-redact",
+ "betterlite-redis",
+ "betterlite-roi",
+ "betterlite-secrets",
+ "betterlite-server-base",
+ "betterlite-server-guardrails",
+ "betterlite-server-management",
+ "betterlite-test-ports",
+ "caseless",
+ "chrono",
+ "clap",
+ "deadpool-postgres",
  "form_urlencoded",
- "libfuzzer-sys",
+ "futures-util",
+ "hex",
+ "http 1.5.0",
+ "indexmap 2.14.2",
+ "jiff",
+ "mutants",
+ "num-traits",
+ "percent-encoding",
+ "rstest",
+ "rust_decimal",
+ "secrecy",
+ "serde",
  "serde_json",
+ "serde_path_to_error",
+ "sha2 0.11.1",
+ "speedate",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-util",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "betterlite-server-spend-fuzz"
+version = "0.0.0"
+dependencies = [
+ "betterlite-server-spend",
+ "libfuzzer-sys",
+ "rust_decimal",
+]
+
+[[package]]
+name = "betterlite-sigv4"
+version = "0.1.0"
+dependencies = [
+ "aws-credential-types",
+ "aws-sigv4",
+ "aws-smithy-runtime-api",
+ "http 1.5.0",
+ "rstest",
+ "secrecy",
+ "thiserror",
 ]
 
 [[package]]
@@ -4663,6 +5739,8 @@ dependencies = [
  "betterlite-models",
  "betterlite-redact",
  "betterlite-tokenizer",
+ "futures-util",
+ "mutants",
  "rstest",
  "rust_decimal",
  "serde",
@@ -4681,6 +5759,13 @@ version = "0.0.0"
 dependencies = [
  "betterlite-streaming",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "betterlite-test-ports"
+version = "0.1.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]
@@ -4706,7 +5791,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
- "sha1",
+ "sha1 0.11.0",
  "sha2 0.11.1",
  "temp-env",
  "tempfile",
@@ -4770,6 +5855,7 @@ dependencies = [
  "betterlite-openai",
  "betterlite-provider",
  "betterlite-redact",
+ "betterlite-sigv4",
  "chrono",
  "claxon",
  "futures-util",
@@ -4819,12 +5905,16 @@ dependencies = [
  "betterlite-core",
  "betterlite-error",
  "betterlite-http",
+ "betterlite-http-fixture",
  "betterlite-logging",
  "betterlite-models",
  "betterlite-openai",
  "betterlite-prompts",
  "betterlite-redact",
+ "betterlite-secret-managers",
+ "betterlite-sigv4",
  "betterlite-streaming",
+ "betterlite-test-ports",
  "betterlite-tokenizer",
  "chrono",
  "data-encoding",
@@ -4908,6 +5998,26 @@ dependencies = [
  "betterlite-websearch",
  "libfuzzer-sys",
  "serde_json",
+]
+
+[[package]]
+name = "bindgen"
+version = "0.72.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
+dependencies = [
+ "bitflags 2.13.2",
+ "cexpr",
+ "clang-sys",
+ "itertools 0.13.0",
+ "log",
+ "prettyplease 0.2.37",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "rustc-hash",
+ "shlex 1.3.0",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -5021,7 +6131,7 @@ checksum = "93833e97ac7c46ba97045afcf247238c27057538fcf2f06344662ddd5f567be6"
 dependencies = [
  "darling 0.24.1",
  "ident_case",
- "prettyplease",
+ "prettyplease 0.3.0",
  "proc-macro2",
  "quote",
  "syn 3.0.9",
@@ -5196,7 +6306,16 @@ dependencies = [
  "find-msvc-tools",
  "jobserver",
  "libc",
- "shlex",
+ "shlex 2.0.1",
+]
+
+[[package]]
+name = "cexpr"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
+dependencies = [
+ "nom 7.1.3",
 ]
 
 [[package]]
@@ -5256,6 +6375,17 @@ dependencies = [
  "block-buffer 0.12.1",
  "crypto-common 0.2.2",
  "inout 0.2.5",
+]
+
+[[package]]
+name = "clang-sys"
+version = "1.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a"
+dependencies = [
+ "glob",
+ "libc",
+ "libloading",
 ]
 
 [[package]]
@@ -5465,9 +6595,9 @@ dependencies = [
 
 [[package]]
 name = "cookie"
-version = "0.18.2"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a373e3602691c3cdea496d2f0ee5935151e6168fe87739483c463db1b2f2f87"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "percent-encoding",
  "time",
@@ -6357,9 +7487,9 @@ checksum = "00b0228411908ca8685dba7fc2cdd70ec9990a6e753e89b6ac91a84c40fbaf4b"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -7113,6 +8243,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "http-range-header"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9171a2ea8a68358193d15dd5d70c1c10a2afc3e7e4c5bc92bc9f025cebd7359c"
+
+[[package]]
 name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7448,6 +8584,15 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "itertools"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
+dependencies = [
+ "either",
+]
+
+[[package]]
+name = "itertools"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285"
@@ -7479,6 +8624,7 @@ dependencies = [
  "defmt",
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb",
  "jiff-tzdb-platform",
  "log",
  "portable-atomic",
@@ -7608,10 +8754,8 @@ dependencies = [
  "fraction",
  "getrandom 0.3.4",
  "itoa",
- "jsonschema-macros",
  "jsonschema-regex",
  "jsonschema-value",
- "num-bigint",
  "num-cmp",
  "num-traits",
  "percent-encoding",
@@ -7622,35 +8766,6 @@ dependencies = [
  "strum",
  "unicode-general-category",
  "uuid-simd",
-]
-
-[[package]]
-name = "jsonschema-macros"
-version = "0.60.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b70c94dc0ea54d4a8f4b42becc5356a33dc203a421f99fdc551f72b6b8b8457"
-dependencies = [
- "jsonschema-macros-core",
- "proc-macro2",
-]
-
-[[package]]
-name = "jsonschema-macros-core"
-version = "0.60.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20fd89a50cb8da14c3a7be6bb6ba6b79e439723381008dece905b72412176b52"
-dependencies = [
- "fancy-regex 0.19.2",
- "indexmap 2.14.2",
- "jsonschema-regex",
- "percent-encoding",
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "referencing",
- "regex",
- "serde_json",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -7673,7 +8788,6 @@ dependencies = [
  "fraction",
  "getrandom 0.3.4",
  "memchr",
- "num-bigint",
  "num-cmp",
  "num-traits",
  "serde_json",
@@ -7752,9 +8866,9 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "lettre"
-version = "0.11.24"
+version = "0.11.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f294f3d7cdb313e578acef7d7727d4e8d897e0fcd0d6d58c19959cec95073f19"
+checksum = "35263186e88019728d6587ceb8f70b0ce8fd1b9eb53de5b0707fbf9aecff237e"
 dependencies = [
  "base64 0.23.1",
  "email_address",
@@ -7838,6 +8952,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "libloading"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+dependencies = [
+ "cfg-if",
+ "windows-link",
+]
+
+[[package]]
 name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7859,6 +8983,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "14a5f01b87b92705d07b433c06f96cbc764637d81a0bffb5734ce17cf0f9a2b3"
 dependencies = [
  "cc",
+ "pkg-config",
+ "vcpkg",
+]
+
+[[package]]
+name = "libxml"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5fe73cdec2bcb36d25a9fe3f607ffcd44bb8907ca0100c4098d1aa342d1e7bec"
+dependencies = [
+ "libc",
  "pkg-config",
  "vcpkg",
 ]
@@ -8508,6 +9643,12 @@ dependencies = [
 
 [[package]]
 name = "openssl-probe"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d05e27ee213611ffe7d6348b942e8f942b37114c00cc03cec254295a4a17852e"
+
+[[package]]
+name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
@@ -8674,7 +9815,7 @@ dependencies = [
  "pkcs8",
  "rand 0.10.3",
  "rc2",
- "sha1",
+ "sha1 0.11.0",
  "sha2 0.11.1",
  "thiserror",
  "x509-parser",
@@ -8942,9 +10083,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pin-utils"
@@ -9110,6 +10251,16 @@ dependencies = [
 
 [[package]]
 name = "prettyplease"
+version = "0.2.37"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "prettyplease"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
@@ -9140,6 +10291,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "process-wrap"
+version = "10.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f21b97672d2dc848e7b25701ab4535618b92f4861c13cc3f7f7bed52ad3c8da"
+dependencies = [
+ "futures",
+ "indexmap 2.14.2",
+ "nix",
+ "tokio",
+ "windows",
 ]
 
 [[package]]
@@ -9269,6 +10433,20 @@ dependencies = [
  "pyo3-build-config",
  "pyo3-ffi",
  "pyo3-macros",
+]
+
+[[package]]
+name = "pyo3-async-runtimes"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b877331c7817ccb6379e9d19a06993160141f1d0a386e55276128717df85e3fc"
+dependencies = [
+ "futures-channel",
+ "futures-util",
+ "once_cell",
+ "pin-project-lite",
+ "pyo3",
+ "tokio",
 ]
 
 [[package]]
@@ -9981,7 +11159,7 @@ version = "0.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a073f5dc7469f984c52ad2752b63b0807745133b6de880b7b64c1ac4c48aec4"
 dependencies = [
- "openssl-probe",
+ "openssl-probe 0.2.2",
  "rustls-pki-types",
  "schannel",
  "security-framework",
@@ -10071,6 +11249,33 @@ checksum = "2f874456e72520ff1375a06c588eaf074b0f01f9e9e1aada45bd9b7954a6e42c"
 dependencies = [
  "cfg-if",
  "cipher 0.5.2",
+]
+
+[[package]]
+name = "samael"
+version = "0.0.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3507857cc308877abafd0db18e30b2852623db961006ba38b402e0eff048ee7f"
+dependencies = [
+ "base64 0.22.1",
+ "bindgen",
+ "chrono",
+ "data-encoding",
+ "derive_builder",
+ "flate2",
+ "lazy_static",
+ "libc",
+ "libxml",
+ "openssl",
+ "openssl-probe 0.1.6",
+ "openssl-sys",
+ "pkg-config",
+ "quick-xml",
+ "rand 0.9.5",
+ "serde",
+ "thiserror",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -10214,9 +11419,9 @@ checksum = "1bc711410fbe7399f390ca1c3b60ad0f53f80e95c5eb935e52268a0e2cd49acc"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -10252,18 +11457,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -10293,9 +11498,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "foldhash",
  "indexmap 2.14.2",
@@ -10375,6 +11580,17 @@ dependencies = [
 
 [[package]]
 name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
+]
+
+[[package]]
+name = "sha1"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
@@ -10431,6 +11647,12 @@ dependencies = [
  "dirs",
  "os_str_bytes",
 ]
+
+[[package]]
+name = "shlex"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "shlex"
@@ -11110,6 +12332,18 @@ dependencies = [
 
 [[package]]
 name = "tokio-tungstenite"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f72a05e828585856dacd553fba484c242c46e391fb0e58917c942ee9202915c"
+dependencies = [
+ "futures-util",
+ "log",
+ "tokio",
+ "tungstenite 0.29.0",
+]
+
+[[package]]
+name = "tokio-tungstenite"
 version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71"
@@ -11121,7 +12355,7 @@ dependencies = [
  "rustls-pki-types",
  "tokio",
  "tokio-rustls",
- "tungstenite",
+ "tungstenite 0.30.0",
 ]
 
 [[package]]
@@ -11285,12 +12519,18 @@ dependencies = [
  "http 1.5.0",
  "http-body 1.1.0",
  "http-body-util",
+ "http-range-header",
+ "httpdate",
+ "mime",
+ "mime_guess",
+ "percent-encoding",
  "pin-project-lite",
  "tokio",
  "tokio-util",
  "tower",
  "tower-layer",
  "tower-service",
+ "tracing",
  "url",
 ]
 
@@ -11444,6 +12684,22 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "tungstenite"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c01152af293afb9c7c2a57e4b559c5620b421f6d133261c60dd2d0cdb38e6b8"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http 1.5.0",
+ "httparse",
+ "log",
+ "rand 0.9.5",
+ "sha1 0.10.7",
+ "thiserror",
+]
+
+[[package]]
+name = "tungstenite"
 version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22"
@@ -11456,7 +12712,7 @@ dependencies = [
  "rand 0.10.3",
  "rustls",
  "rustls-pki-types",
- "sha1",
+ "sha1 0.11.0",
  "thiserror",
 ]
 
@@ -11675,9 +12931,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",

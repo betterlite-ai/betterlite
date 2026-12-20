@@ -17,12 +17,13 @@ use betterlite_openai::openai_base_config::Object;
 use indexmap::IndexMap;
 
 use crate::aws_settings::AuthError;
-use crate::aws_settings::sources::{Credentials, SourceError};
+use crate::aws_settings::sources::Credentials;
 use crate::credentials::error::CredentialError;
 use crate::mantle_inputs::records::MantleGlobals;
 use crate::mantle_settings::auth::{SignRequest, sign_request};
 use crate::mantle_settings::error::{AUTH_FAILURE_MESSAGE, MantleSettingsError};
 use crate::signing::error::SigningError;
+use betterlite_http::aws_sources::SourceError;
 
 use super::support;
 

@@ -1,0 +1,11 @@
+kind: helper
+name: mcp-tool-precheck-order
+call:
+  b8464: {"scenarios": [
+    {"server": {"server_id": "srv-1", "name": "srv", "allowed_tools": ["only"], "pinned_tools": ["p1"], "allowed_params": {"x": ["city"]}}, "tool_name": "x", "arguments": {"unit": "c"}, "auth": true, "granted_tools": []},
+    {"server": {"server_id": "srv-1", "name": "srv", "pinned_tools": ["p1"], "allowed_params": {"x": ["city"]}}, "tool_name": "x", "arguments": {"unit": "c"}, "auth": true, "granted_tools": []},
+    {"server": {"server_id": "srv-1", "name": "srv", "allowed_params": {"x": ["city"]}}, "tool_name": "x", "arguments": {"unit": "c"}, "auth": true, "granted_tools": []}
+  ]}
+env: {}
+compare:
+  ignore: []

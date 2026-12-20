@@ -23,7 +23,7 @@ description: >-
   merge incoming fields over it and upsert the whole JSON-string row. Existing unknown keys
   survive this write and appear in PATCH's returned settings even though GET hides them.
   Apply runtime flags after DB persistence, set the sanitized cache, and only then submit the
-  B8594 audit record through B065. Do not reject config-owned fields here: the DB write can
+  B10137 audit record through B065. Do not reject config-owned fields here: the DB write can
   succeed while the configured effective value still wins on GET. Cache/application failures
   after upsert do not roll the row back. Native tests exercise those boundaries and GET's
   refresh side effects; multi-step HTTP oracle cases prove partial patches, unchanged derived
@@ -32,17 +32,22 @@ description: >-
   routes/validation, 230 state tests and 210 HTTP/fuzz material within 725 changed lines.
 scope:
   paths:
-    - crates/betterlite-server/src/ui_settings_routes.rs
-    - crates/betterlite-server/src/ui_settings_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/ui_settings_patch.rs
-    - crates/betterlite-server/fuzz/corpus/ui_settings_patch/**
+    - "crates/betterlite-server-base/src/caller_identity/tests.rs"
+    - crates/betterlite-server-management/src/ui_settings_routes.rs
+    - crates/betterlite-server-management/src/ui_settings_routes/**
+    - crates/betterlite-server-management/fuzz/Cargo.toml
+    - crates/betterlite-server-management/fuzz/fuzz_targets/ui_settings_patch.rs
+    - crates/betterlite-server-management/fuzz/corpus/ui_settings_patch/**
     - tools/oracle/cases/management/ui-settings/**
     - tools/oracle/fuzz/corpus/http_case/ui-settings-*
     - tools/oracle/helpers/b1660.py
     - tools/oracle/helpers/b1660/**
     - tools/oracle/src/helpers/server/b1660.rs
     - tools/oracle/src/helpers/server/b1660/**
+    - crates/betterlite-server-base/src/caller_identity.rs
+    - crates/betterlite-server/src/config_update/route.rs
+    - crates/betterlite-server/src/config_fields/ports.rs
+    - crates/betterlite-server/src/callback_config/delete.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1745-L1961
@@ -61,10 +66,10 @@ checks:
   commands:
     - id: ui-routes-tests
       why: Effective UI settings or administrator patches bypass provenance and write-order rules.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^ui_settings_routes::/) - test(replays_the_ui_settings_patch_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^ui_settings_routes::/) - test(replays_the_ui_settings_patch_corpus)'
     - id: ui-patch-corpus
       why: UI patch parsing has no adversarial object/derived-value replay cases.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/ui_settings_patch)" && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(replays_the_ui_settings_patch_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-management/fuzz/corpus/ui_settings_patch)" && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(replays_the_ui_settings_patch_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/ui-settings/public-get-and-admin-only-patch.yaml
   - tools/oracle/cases/management/ui-settings/config-wins-over-successfully-written-db-flag.yaml
@@ -87,6 +92,6 @@ pitfalls:
   - PATCH returns stored unknown keys that GET intentionally removes, so sharing one final response sanitizer would change behavior.
   - A configured flag can shadow a successful DB patch; this endpoint does not perform the allowed-IP API's config-owned-write rejection.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1650
   max_new_expects: 0
 review_level: security

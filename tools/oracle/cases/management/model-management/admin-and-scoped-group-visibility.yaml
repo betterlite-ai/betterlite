@@ -1,0 +1,44 @@
+kind: http_scenario
+name: admin-and-scoped-group-visibility
+config: |-
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_key: sk-openai
+    - model_name: text-embedding-3-small
+      litellm_params:
+        model: openai/text-embedding-3-small
+        api_key: sk-openai
+  general_settings:
+    master_key: sk-test
+env: {}
+setup:
+  users:
+    - user_id: user-1
+  teams:
+    - team_id: team-1
+  memberships:
+    - user_id: user-1
+      team_id: team-1
+  keys:
+    - token: sk-team-key
+      user_id: user-1
+      team_id: team-1
+steps:
+  - name: admin-lists-every-group
+    request:
+      method: GET
+      path: /model_group/info
+      headers:
+        authorization: Bearer sk-test
+    compare:
+      body: whole
+  - name: team-key-lists-the-same-groups
+    request:
+      method: GET
+      path: /model_group/info
+      headers:
+        authorization: Bearer sk-team-key
+    compare:
+      body: whole

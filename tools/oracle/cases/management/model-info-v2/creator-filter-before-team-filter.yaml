@@ -1,0 +1,49 @@
+name: creator-filter-before-team-filter
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: first
+      litellm_params:
+        model: openai/first-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-first}
+    - model_name: second
+      litellm_params:
+        model: openai/second-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-second}
+env: {}
+database: {seed: {}}
+upstream: []
+steps:
+  # user_models_only empties the list when no stored deployment names the caller
+  - request:
+      method: GET
+      path: /v2/model/info?user_models_only=true
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # include_team_models runs after it, so it annotates nothing
+  - request:
+      method: GET
+      path: /v2/model/info?user_models_only=true&include_team_models=true
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # alone, include_team_models annotates direct_access and access_via_team_ids
+  - request:
+      method: GET
+      path: /v2/model/info?include_team_models=true
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  # the teamId filter runs after both and keeps only the named team's models
+  - request:
+      method: GET
+      path: /v2/model/info?include_team_models=true&teamId=team-a
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}

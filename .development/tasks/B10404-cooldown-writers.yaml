@@ -1,0 +1,200 @@
+id: B10404
+title: Failed and served calls feed the cooldown service and the minute counters through request logging
+description: >-
+  LiteLLM's Router registers four callbacks when it is built (router.py L1164-L1183): deployment_callback_on_failure
+  in litellm.failure_callback, async_deployment_callback_on_failure in the async failure list,
+  deployment_callback_on_success in the async success list and sync_deployment_callback_on_success in the success
+  list. The logging object runs them for every call: the @client wrapper's except branch runs failure_handler and
+  then awaits async_failure_handler (utils.py L2207-L2224), and failure_handler calls each callable failure callback
+  with model_call_details as kwargs, the exception under "exception" (litellm_logging.py L3784-L3795). After B10402
+  and B10403 the server holds one CooldownPolicyService and one RouterCounters (io_token_limits::Runtime), but
+  nothing in production calls either from request logging: no failure feeds cool_deployment, no minute failure
+  reaches the {id}:fails counter the v3 limiter's health port reads, and no minute success reaches the {id}:successes
+  counter the cooldown decision's failure ratio reads. B10353 runs failure_handler and async_failure_handler on a
+  failed chat call over B10344's FailureDeps, and B10346 runs the success handlers over the one callback registry
+  (B10376). This task hooks the router's callbacks into those two paths. Paths without a crate are under
+  crates/betterlite-server/src/.
+
+
+  Why a listener for failures. A CallbackLogger's failure methods get a LoggerEvent built from the standard logging
+  payload, which carries neither the exception's class nor its response headers, and the cooldown needs both: the
+  class picks the allowed-fails policy entry and the retry-after header sets the cooldown time. The typed exception
+  only reaches FailureReport. In betterlite-logging add logging_failure/deployment.rs (declare `pub mod deployment;` in
+  logging_failure.rs) with `DeploymentFailureEvent<'event> { exception: &ExceptionFacts, state: &LoggingState }` and
+  an async_trait `DeploymentFailureListener: Send + Sync` with one method, `deployment_failed`, that returns nothing:
+  a listener logs its own errors, as LiteLLM's callback loop does. FailureDeps gains `deployment_listeners:
+  &'deps [Arc<dyn DeploymentFailureListener>]` and LoggingLifecycleConfig and LoggingLifecycle gain `deployment_listeners:
+  Vec<Arc<dyn DeploymentFailureListener>>`, passed through as special_listeners is. run_async_failure
+  (logging_failure/handlers.rs) awaits every listener once prepare_failure has answered true for the async failure
+  event and before the async loggers run, so each request feeds the router once, after the payload and the merged
+  exception headers exist. B10353 awaits async_failure_handler inline right after failure_handler, so the cooldown is
+  written before the route goes on, which is the order LiteLLM's "DO NOT MAKE THREADED" comment asks for. Every other
+  builder of FailureDeps or LoggingLifecycleConfig passes an empty list: the callback replay route
+  (routes/callback_replay/build.rs) replays a stored record, betterlite-python's realtime session has no router, and
+  the tests, the server-ops replayer tests, core's realtime_session_logging tests and the oracle's logging failure
+  fixtures build their own.
+
+
+  Failure facts. In crates/betterlite-router/src/cooldown_policy/failed_call.rs (declare it in cooldown_policy.rs)
+  write `FailedCall`, the owned values one CooldownAttempt borrows, and `FailedCall::from_logging(state, exception,
+  now_unix_millis) -> Option<FailedCall>`, the reads deployment_callback_on_failure makes (router.py L8242-L8341):
+  the deployment id is litellm_params.model_info.id as text, and None when model_info is not an object or has no id,
+  so a proxy-only failure without a picked deployment cools nothing; the requested model group is the model_group of
+  the metadata `metadata_from_litellm_params` answers (get_litellm_metadata_from_kwargs); the status is
+  ExceptionFacts.status_code as ErrorStatus::Code, else `ErrorStatus::Text("")` as getattr(exception, "status_code",
+  ""); the class maps ExceptionFacts.class (betterlite_error::normalize::class::Class), else the class_name text, to
+  FailureClass by LiteLLM's exception hierarchy (litellm/exceptions.py), and Unclassified for anything else;
+  wrapped_exception is Some(ApiConnection) when the exception message contains "APIConnectionError";
+  background_response_cost_poll is true when metadata or litellm_metadata has internal_call_origin
+  "background_response_cost_poll" (cooldown_handlers.py L67-L72); caller_timeout comes from litellm_params
+  client_side_timeout and timeout and the call's api_call_start_time (else start_time) and end_time
+  (cooldown_handlers.py L654-L671); advisor_orchestration is false, since no betterlite code tags an exception the way
+  mark_advisor_orchestration_failure does. The header cooldown follows _get_response_headers (headers, then
+  response_headers, then litellm_response_headers, the first that is set; exception_mapping_utils.py L193-L210) and
+  reads its retry-after case-insensitively through retry_policy::retry_after::parse_retry_after and seconds_until, a
+  value that does not parse reading as -1 (utils.py L7197-L7228). The exception text is the ExceptionFacts message.
+
+
+  Success and rpm facts. In crates/betterlite-router/src/router_observations/logged.rs (declare it in
+  router_observations.rs) build B397's SuccessEvent and ObservationMetadata from a success call's model_call_details
+  (call_type, standard_logging_object.total_tokens, litellm_params.metadata model_group and deployment,
+  litellm_params.model_info.id and the counted-tokens marker get_counted_usage_tokens reads), AsyncFailureEvent from
+  a failure's LoggingState, and `DeploymentUsage` from a DeploymentSpec: the deployment's tpm and rpm, its
+  litellm_params tpm and rpm, its model_info tpm and rpm and whether it has io token limits (router.py
+  L8145-L8180), the reads _increment_deployment_usage makes.
+
+
+  Server adapters. In routing/cooldown_policy/listener.rs write `RouterFailures`, built from the routing Runtime
+  (B10403's cooldowns and counters) and `state.shared.router`, implementing DeploymentFailureListener: while the
+  handle holds a router it takes one catalog snapshot and its lookup, builds FailedCall, awaits cool_deployment with
+  CooldownSource::Callback (a CooldownPolicyError is logged at error level, as LiteLLM's callback loop logs it), then
+  runs router_observations::failure::on_async_failure over the same counters (async_deployment_callback_on_failure,
+  router.py L8343-L8373). In routing/router_observations.rs write `RouterSuccesses`, a CallbackLogger named
+  "deployment_callback_on_success" that reads call details and runs B397's on_success over the Runtime's counters
+  with the picked deployment's DeploymentUsage from the live catalog. Register it once in CallbackList::Success in
+  B10376's fill_registry (server/logging_start.rs). Hand `RouterFailures` to every production FailureDeps: B10344's
+  proxy_logging/failure_ports and B10353's app/inference/failure_logging build it, and if both use one function, the
+  listener goes there once. With no routing Runtime (state.token_limits None) there are no listeners and no logger,
+  and B10374 already stops application() in that case.
+
+
+  One success per call. The sync success handler runs a callable success callback only for a sync request
+  (litellm_logging.py L3161-L3173, `is_sync_request`), so for the proxy's async calls sync_deployment_callback_on_success
+  never runs and deployment_callback_on_success counts the minute success once. The gateway serves only async calls,
+  so the server registers no sync twin. The failure side differs on purpose: failure_handler's callable branch has no
+  such gate (litellm_logging.py L3784-L3795), which is why the cooldown runs for async calls.
+
+
+  Tests. betterlite-logging logging_failure tests (names start with `deployment_listener_`): a failure with a
+  recording listener reaches it once with the report's exception and the state, a second dispatch on the same state
+  reaches it no more, and a dispatch whose payload cannot be built reaches it never. Router tests in
+  cooldown_policy/tests/failed_call.rs and router_observations/tests/logged.rs cover each read above, the header
+  precedence, a retry-after date, a missing model_info and the class mapping table. Server tests in
+  routing/cooldown_policy/tests and routing/router_observations/tests: over a server state with a router of two
+  deployments in one group, a 429 failure through async_failure_handler with the production FailureDeps counts one
+  {id}:fails in the Runtime's counters (the instance HookPortInputs.failure_counters holds) and cools the deployment;
+  a 401 with a "retry-after: 30" response header cools it for 30 seconds; a served call through B10346's success path
+  counts one {id}:successes and its tpm and rpm; fill_registry lists the success logger once.
+scope:
+  paths:
+    - crates/betterlite-logging/src/logging_failure.rs
+    - crates/betterlite-logging/src/logging_failure/**
+    - crates/betterlite-logging/src/payload/lifecycle.rs
+    - crates/betterlite-logging/src/payload/tests.rs
+    - crates/betterlite-router/src/cooldown_policy.rs
+    - crates/betterlite-router/src/cooldown_policy/failed_call.rs
+    - crates/betterlite-router/src/cooldown_policy/tests.rs
+    - crates/betterlite-router/src/cooldown_policy/tests/**
+    - crates/betterlite-router/src/router_observations.rs
+    - crates/betterlite-router/src/router_observations/logged.rs
+    - crates/betterlite-router/src/router_observations/tests.rs
+    - crates/betterlite-router/src/router_observations/tests/**
+    - crates/betterlite-server/src/routing/cooldown_policy.rs
+    - crates/betterlite-server/src/routing/cooldown_policy/**
+    - crates/betterlite-server/src/routing/router_observations.rs
+    - crates/betterlite-server/src/routing/router_observations/**
+    - crates/betterlite-server/src/server/logging_start.rs
+    - crates/betterlite-server/src/proxy_logging/failure_ports.rs
+    - crates/betterlite-server/src/proxy_logging/failure_ports/**
+    - crates/betterlite-server/src/app/inference/failure_logging.rs
+    - crates/betterlite-server/src/app/inference/failure_logging/**
+    - crates/betterlite-server/src/routes/callback_replay/build.rs
+    - crates/betterlite-server-ops/src/callback_replay/tests.rs
+    - crates/betterlite-python/src/realtime_calls/wiring.rs
+    - crates/betterlite-core/src/api/realtime_session_logging/tests.rs
+    - tools/oracle/src/helpers/logging/failure/fixtures.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1164-L1183
+    why: The four router callbacks and the lists they join.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8242-L8373
+    why: deployment_callback_on_failure's reads and async_deployment_callback_on_failure's rpm count.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8057-L8240
+    why: deployment_callback_on_success, _increment_deployment_usage and sync_deployment_callback_on_success.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L3703-L3800
+    why: failure_handler runs callable failure callbacks with model_call_details as kwargs.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2207-L2224
+    why: The wrapper runs failure_handler and then awaits async_failure_handler before it retries or raises.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L193-L210
+    why: The header source order for the cooldown time.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L7197-L7228
+    why: The retry-after parse, -1 for anything that is neither whole seconds nor a date.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_handlers.py#L48-L88
+    why: The advisor tag and the background cost poll 404 guard.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_handlers.py#L654-L671
+    why: The caller timeout 408 guard and the details it reads.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L3155-L3173
+    why: The sync success handler runs a callable success callback only for a sync request.
+dod:
+  - text: >-
+      betterlite-logging's failure dispatch awaits every DeploymentFailureListener once per request, after the
+      failure details are prepared and before the async loggers, and every builder of FailureDeps or
+      LoggingLifecycleConfig passes its list.
+    proof: [listener-dispatch-tests, listener-builders]
+  - text: >-
+      FailedCall reads the deployment id, model group, status, class, guards and header cooldown time the way
+      deployment_callback_on_failure does, and the success and rpm facts the way the success and async failure
+      callbacks do.
+    proof: [failure-facts-tests, success-facts-tests]
+  - text: >-
+      In the server a failed call with a picked deployment counts one minute failure in the routing Runtime's counters
+      and reaches the cooldown service, a served call counts one minute success and its usage, and fill_registry
+      registers the success logger once.
+    proof: [server-writer-tests]
+checks:
+  mutants_tests: 'test(/^logging_failure::/) | test(/^payload::/) | test(/^callback_replay::/) | test(/^api::realtime_session_logging::/) | test(/^realtime_calls::/) | test(/^cooldown_policy::tests::/) | test(/^router_observations::tests::/) | test(/^routing::cooldown_policy::/) | test(/^routing::router_observations::/) | test(/^proxy_logging::failure_ports::/) | test(/^app::inference::failure_logging::/) | test(/^routes::callback_replay::/) | test(/^server::logging_start::/)'
+  optional: [mutants]
+  commands:
+    - id: listener-dispatch-tests
+      why: the failure dispatch does not reach the router listener, reaches it twice or before the details exist
+      run: grep -q 'trait DeploymentFailureListener' crates/betterlite-logging/src/logging_failure/deployment.rs && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_failure::/) | test(/^payload::/)'
+    - id: listener-builders
+      why: a builder of the failure dependencies outside the logging crate no longer compiles or lost its tests
+      run: grep -q 'deployment_listeners' crates/betterlite-server/src/routes/callback_replay/build.rs && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^callback_replay::/)' && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::realtime_session_logging::/)' && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^realtime_calls::/)'
+    - id: failure-facts-tests
+      why: a failure fact is read from the wrong place or the header cooldown time is wrong
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^cooldown_policy::tests::failed_call::/)'
+    - id: success-facts-tests
+      why: the success, usage or rpm facts are read from the wrong place
+      run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^router_observations::tests::logged::/)'
+    - id: server-writer-tests
+      why: production logging does not reach the cooldown service or the minute counters, or the success logger is not registered
+      run: grep -q 'DeploymentFailureListener for RouterFailures' crates/betterlite-server/src/routing/cooldown_policy/listener.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::cooldown_policy::/) | test(/^routing::router_observations::/) | test(/^proxy_logging::failure_ports::/) | test(/^app::inference::failure_logging::/) | test(/^routes::callback_replay::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Stamping the picked deployment (model_info, model_group, deployment) on the request's logging state, the router's _update_kwargs_with_deployment half: B9946's router target, once per attempt through the request's logging handle. Until it lands no production state carries model_info, so this task proves the writers over states its tests stamp by hand."
+  - "The routes' pick that skips cooling deployments (with_cooldowns on the router's selection): B10405. The HTTP cases that show a cooldown end to end: B10418."
+  - "Running failure_handler for chat failures and the FailureDeps parts: B10353 and B10344. Running the success handlers on a served chat call: B10346."
+  - "Per-attempt failure logging inside RouterCompletion's retry and fallback walk, where LiteLLM's inner wrapper logs each failed deployment: B9946, whose router target gets the request's logging handle on every attempt and runs B10353's call step when the dispatch fails. The gateway routes make one attempt until B10418 moves chat onto RouterCompletion."
+  - "The fallback trigger (_trigger_cooldown_for_failed_deployment): the fallback walk."
+pitfalls:
+  - "Read the deployment id only from litellm_params.model_info, which the server stamps when it picks; never from request metadata a caller controls."
+  - "There is no From<normalize::class::Class> for FailureClass; write the table in failed_call.rs from litellm/exceptions.py's hierarchy, ContentPolicyViolationError before BadRequestError."
+  - "status_code None is ErrorStatus::Text(\"\"), which never cools (cast_exception_status_to_int and _is_cooldown_required), not a 500."
+  - "on_success returns early without a standard_logging_object total; read it from model_call_details, where failure_handler_helper_fn and the success path store it."
+  - "The listener must not hold the catalog snapshot's lock across the cool_deployment await; take the Arc snapshot first."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

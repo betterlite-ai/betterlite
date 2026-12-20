@@ -1,0 +1,39 @@
+kind: helper
+name: list-wire-and-status
+call:
+  b7970: {"operation": "outcome", "fault": null, "tool_count": 0}
+calls:
+  - b7970: {"operation": "outcome", "fault": null, "tool_count": 7}
+  - b7970: {"operation": "outcome", "fault": {"tag": "auth_required", "status_code": null}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "auth_required", "status_code": 0}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "auth_required", "status_code": 401}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "auth_required", "status_code": 403}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "auth_required", "status_code": 503}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "forbidden", "status_code": null}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "forbidden", "status_code": 0}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "forbidden", "status_code": 401}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "forbidden", "status_code": 403}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "forbidden", "status_code": 503}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "timeout", "status_code": null}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "timeout", "status_code": 0}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "timeout", "status_code": 401}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "timeout", "status_code": 403}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "timeout", "status_code": 503}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "unreachable", "status_code": null}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "unreachable", "status_code": 0}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "unreachable", "status_code": 401}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "unreachable", "status_code": 403}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "unreachable", "status_code": 503}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "upstream_error", "status_code": null}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "upstream_error", "status_code": 0}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "upstream_error", "status_code": 401}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "upstream_error", "status_code": 403}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "upstream_error", "status_code": 503}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "internal", "status_code": null}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "internal", "status_code": 0}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "internal", "status_code": 401}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "internal", "status_code": 403}, "tool_count": 0}
+  - b7970: {"operation": "outcome", "fault": {"tag": "internal", "status_code": 503}, "tool_count": 0}
+env: {}
+compare:
+  ignore: []

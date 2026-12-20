@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
+use betterlite_http::selected_client::Selected;
 use betterlite_openai::files::records::{FileDeleted, FileObject};
 use http::Method;
 
@@ -11,9 +12,9 @@ use self::listing::{Listing, list_pages};
 use self::wire::{file_response, query_pairs, request_url, send_once, status_facts, wire_headers};
 use super::config::{FileParams, Headers, MetadataConfig, ReplyContext};
 use super::error::{MetadataError, provider_error};
-use crate::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, LogContext, SuppliedClient, WriteRequest,
-};
+use crate::api::vector_store_http_write::service::{ClientSource, WriteRequest, WriteTransport};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 mod endpoints;
 mod listing;
@@ -84,20 +85,6 @@ pub struct MetadataDeps<'deps, C: MetadataConfig, S: ClientSource> {
     pub supplied: Option<SuppliedClient<'deps, S::Client>>,
 }
 
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
-}
-
 pub struct PreparedMetadata<'deps, C: MetadataConfig, S: ClientSource> {
     config: &'deps C,
     client: Selected<'deps, S::Client>,
@@ -146,6 +133,7 @@ where
                 Operation::Delete => Method::DELETE,
             },
             url: request_url(&base, &query_pairs(&query)?)?,
+            query: Vec::new(),
             headers: wire_headers(&validated)?,
             body: RequestBody::Empty,
             timeout,
@@ -161,7 +149,7 @@ pub async fn send<C, S>(
 ) -> Result<MetadataValue, MetadataError>
 where
     C: MetadataConfig,
-    S: ClientSource,
+    S: ClientSource<Client: WriteTransport>,
 {
     let PreparedMetadata {
         config,

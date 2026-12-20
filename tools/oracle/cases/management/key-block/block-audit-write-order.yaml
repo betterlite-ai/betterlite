@@ -1,0 +1,58 @@
+# With audit logging enabled, block and unblock still answer their plain contract: the
+# whole updated row, and no extra field from the audit record. The audit is scheduled
+# before the row update and must not change the caller-visible result; the ordering
+# itself is pinned by the native block_audit_before_write test. The changed-by header is
+# supplied, and the proxy admin's own user id takes precedence because the header is only
+# honoured for keys that opt in.
+name: key-block-block-audit-write-order
+config: |
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+  general_settings:
+    master_key: oracle-master-key-block-block-audit-write-order
+  litellm_settings:
+    store_audit_logs: true
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: audit-admin}
+      - {user_id: audit-owner}
+    keys:
+      - {token: sk-audit-admin, user_id: audit-admin, role: proxy_admin}
+      - {token: sk-audit-target, user_id: audit-owner}
+steps:
+  - request:
+      method: POST
+      path: /key/block
+      headers:
+        authorization: Bearer sk-audit-admin
+        content-type: application/json
+        litellm-changed-by: oracle-actor
+      body: {key: sk-audit-target}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each peer's fixture stamps the seeded row from its own clock}
+        - {pointer: /updated_at, why: each peer stamps the row from its own clock}
+        - {pointer: /settings_updated_at, why: each peer stamps the row from its own clock}
+  - request:
+      method: POST
+      path: /key/unblock
+      headers:
+        authorization: Bearer sk-audit-admin
+        content-type: application/json
+        litellm-changed-by: oracle-actor
+      body: {key: sk-audit-target}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each peer's fixture stamps the seeded row from its own clock}
+        - {pointer: /updated_at, why: each peer stamps the row from its own clock}
+        - {pointer: /settings_updated_at, why: each peer stamps the row from its own clock}

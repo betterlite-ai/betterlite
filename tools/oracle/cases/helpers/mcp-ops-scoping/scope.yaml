@@ -1,0 +1,22 @@
+kind: helper
+name: mcp-ops-scoping-server-names
+call:
+  b8195:
+    calls:
+      - function: scope
+        servers: &servers
+          - {server_id: first, name: first, transport: http, alias: my-server, server_name: Full Name, access_groups: [team]}
+          - {server_id: second, name: second, transport: http, alias: hidden, access_groups: [team]}
+        allowed_ids: [first]
+        requested: null
+        client_ip: null
+      - {function: scope, servers: *servers, allowed_ids: [first], requested: [], client_ip: null}
+      - {function: scope, servers: *servers, allowed_ids: [first], requested: [FIRST], client_ip: null}
+      - {function: scope, servers: *servers, allowed_ids: [first], requested: [MY-SERVER], client_ip: null}
+      - {function: scope, servers: *servers, allowed_ids: [first], requested: [full name], client_ip: null}
+      - {function: scope, servers: *servers, allowed_ids: [first], requested: [team], client_ip: null}
+      - {function: scope, servers: *servers, allowed_ids: [first], requested: [hidden], client_ip: null}
+      - {function: scope, servers: *servers, allowed_ids: [first], requested: [unknown], client_ip: null}
+      - {function: scope, servers: *servers, allowed_ids: [first], requested: [unknown, first, team], client_ip: null}
+env: {}
+compare: {ignore: []}

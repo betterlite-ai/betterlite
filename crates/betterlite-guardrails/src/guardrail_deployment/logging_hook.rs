@@ -11,8 +11,9 @@ use serde::de::value::{Error as TextError, StrDeserializer};
 use thiserror::Error;
 
 use crate::guardrail_base::GuardrailBase;
+use crate::guardrail_base::contract::GuardrailContract;
 use crate::guardrail_selection::gate::GuardrailSelection as _;
-use crate::guardrail_translation::{BaseTranslation, TranslationCall};
+use crate::guardrail_translation::{BaseTranslation, GuardrailToApply, TranslationCall};
 use crate::unified_dispatch::registry::{TranslationEntry, TranslationRegistry};
 
 type Data = BTreeMap<String, GuardrailValue>;
@@ -54,10 +55,10 @@ enum ScanFailure<F> {
     Translation(F),
 }
 
-struct LoggedScan<'scan, T: BaseTranslation> {
+struct LoggedScan<'scan, T: BaseTranslation, G> {
     input: &'scan T,
     output: &'scan T,
-    guardrail: &'scan T::Guardrail,
+    guardrail: &'scan GuardrailToApply<G>,
     response: Option<GuardrailValue>,
 }
 
@@ -137,10 +138,10 @@ fn scratch_request(kwargs: &Data, tools: GuardrailValue, metadata: Data) -> Data
     ])
 }
 
-async fn run_scan<T>(scan: LoggedScan<'_, T>, request: &mut Data) -> Result<(), T::Failure>
+async fn run_scan<T, G>(scan: LoggedScan<'_, T, G>, request: &mut Data) -> Result<(), T::Failure>
 where
     T: BaseTranslation + Sync,
-    T::Guardrail: Sync,
+    G: GuardrailContract + Send + Sync,
 {
     scan.input
         .process_input_messages(request, scan.guardrail, None)
@@ -161,14 +162,14 @@ where
 }
 
 // LiteLLM's _scan_logged_call; whatever the scan recorded is left in metadata, also when it fails part way
-async fn scan_logged_call<T>(
-    scan: LoggedScan<'_, T>,
+async fn scan_logged_call<T, G>(
+    scan: LoggedScan<'_, T, G>,
     kwargs: &Data,
     metadata: &mut Data,
 ) -> Result<(), ScanFailure<T::Failure>>
 where
     T: BaseTranslation + Sync,
-    T::Guardrail: Sync,
+    G: GuardrailContract + Send + Sync,
 {
     let tools = logged_inner(kwargs, "optional_params", "tools")
         .map_err(ScanFailure::Request)?
@@ -216,28 +217,28 @@ fn with_recorded(
 
 // The crate keeps one inherent impl block per type, so this method hangs off a trait
 pub trait LoggingHook {
-    fn logging_hook<T>(
+    fn logging_hook<T, G>(
         &self,
-        guardrail: &T::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         registry: &TranslationRegistry<T>,
         call: LoggedCall<'_>,
     ) -> impl Future<Output = Result<Data, LoggingHookError>> + Send
     where
         T: BaseTranslation + Sync,
-        T::Guardrail: Sync;
+        G: GuardrailContract + Send + Sync;
 }
 
 impl LoggingHook for GuardrailBase {
     // LiteLLM's async_logging_hook: runs a logging_only guardrail on copies of the logged call and records its verdict
-    async fn logging_hook<T>(
+    async fn logging_hook<T, G>(
         &self,
-        guardrail: &T::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         registry: &TranslationRegistry<T>,
         call: LoggedCall<'_>,
     ) -> Result<Data, LoggingHookError>
     where
         T: BaseTranslation + Sync,
-        T::Guardrail: Sync,
+        G: GuardrailContract + Send + Sync,
     {
         if !self.settings.switches.uses_apply_guardrail_interface
             || !self.event_hook_is_event_type(GuardrailEventHooks::LoggingOnly)

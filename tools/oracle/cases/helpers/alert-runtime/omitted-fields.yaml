@@ -1,0 +1,15 @@
+kind: helper
+name: alert-runtime-omitted-fields
+call:
+  b8890:
+    settings:
+      alerting: ["slack", "webhook"]
+      alerting_threshold_seconds: 42.0
+      alert_types: ["llm_exceptions", "budget_alerts"]
+      alerting_args: {budget_alert_ttl: 90, log_to_console: true}
+      alert_type_config: {llm_too_slow: {digest: true, digest_interval: 30}}
+      alert_to_webhook_url: {llm_exceptions: "http://hook.test/a"}
+    update: {}
+    environment: {}
+env: {}
+compare: {ignore: []}

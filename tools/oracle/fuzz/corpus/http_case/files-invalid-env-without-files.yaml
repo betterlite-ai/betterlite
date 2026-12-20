@@ -1,0 +1,12 @@
+name: files-invalid-env-without-files
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  CHATGPT_TOKEN_DIR: "{{files}}/chatgpt"
+request:
+  method: GET
+  path: /health/liveliness
+  headers: {}
+  body: null
+upstream: []

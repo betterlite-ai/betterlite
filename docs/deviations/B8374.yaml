@@ -1,0 +1,18 @@
+task: B8374
+deviations:
+  - what: "No shared aiohttp session is created or closed."
+    why: "LiteLLM's _initialize_shared_aiohttp_session builds a Python aiohttp pool; betterlite's outbound pool is betterlite-http's client, drained by server::run."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1593-L1599
+  - what: "Until B138 fills its port, an enabled litellm_settings.mcp_semantic_tool_filter fails startup with LifespanError::NotBuilt, where LiteLLM boots with the filter."
+    why: "The MCP semantic filter waits on the MCP gateway; failing at boot keeps a configured feature from being dropped without a word."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1461-L1474
+  - what: "A config source that reads the object through LITELLM_CONFIG_BUCKET_NAME fails startup with LifespanError::NotBuilt { feature: \"LITELLM_CONFIG_BUCKET_NAME\" }, where LiteLLM loads the worker config from the bucket."
+    why: "Bucket objects are read by the BucketObjectReader that db_config_overlay builds where the cloud clients live; LifespanInputs carries no reader, so naming the missing feature beats booting with the config silently unresolved."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6032-L6049
+  - what: "The password migration and the legacy agent grant id migration are awaited before startup continues; LiteLLM drops both into asyncio.create_task and moves on."
+    why: "The grant migration retries three times five seconds apart and both log their outcome, so awaiting keeps their warnings inside startup instead of racing the first request; a working setup sees the same rows migrated, only later in boot."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1355-L1395
+  - what: "Shutdown closes the agent tracing session, then calls PythonHooks::shutdown, then marks the Prometheus worker dead; LiteLLM marks the worker dead inside proxy_shutdown_event and closes tracing afterwards, when manage_tracing exits its async context."
+    why: "The task fixes this order so the Python interpreter pool outlives every step that can call a hook; the Prometheus exit mark only has to run before the process exits."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1644-L1646
+kept_bugs: []

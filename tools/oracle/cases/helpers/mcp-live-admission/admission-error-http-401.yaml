@@ -1,0 +1,14 @@
+{
+  "kind": "helper",
+  "name": "admission-error-http-401",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "error",
+      "status": 401
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}

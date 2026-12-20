@@ -1,0 +1,53 @@
+# A global upsert creates the row with the untrusted output default, and each later partial update keeps the policy it omits.
+name: tool-policy-global-create-and-partial-update
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: tool-policy-global-create-and-partial-update}
+upstream: []
+database:
+  seed: {}
+steps:
+  - request:
+      method: POST
+      path: /v1/tool/policy
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        tool_name: get_weather
+        input_policy: blocked
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/tool/policy
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        tool_name: get_weather
+        output_policy: trusted
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/tool/policy
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        tool_name: get_weather
+        input_policy: untrusted
+        output_policy: untrusted
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

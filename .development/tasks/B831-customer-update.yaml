@@ -62,8 +62,17 @@ description: >-
   B1100 registers routes/customer_update.rs as a stub, so fill only crates/betterlite-server/src/routes/customer_update.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/customer_update.rs
-    - crates/betterlite-server/src/customer_update/**
+    - "crates/betterlite-server/src/routes/customer_validation.rs"
+    - "crates/betterlite-server/src/routes/customer_create.rs"
+    - "crates/betterlite-server/src/routes/customer_create/http.rs"
+    - "crates/betterlite-server/src/routes/customer_create/error.rs"
+    - "crates/betterlite-server-management/src/proxy_request_contracts/tests.rs"
+    - "crates/betterlite-server-management/src/customer_create/store.rs"
+    - "crates/betterlite-server/src/routes.rs"
+    - "crates/betterlite-server/src/auth/route_match/tests.rs"
+    - "crates/betterlite-server/src/auth/route_match.rs"
+    - crates/betterlite-server-management/src/customer_update.rs
+    - crates/betterlite-server-management/src/customer_update/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/customer_update.rs
     - crates/betterlite-server/src/routes/customer_update/**
@@ -98,10 +107,10 @@ checks:
   commands:
     - id: behavior-tests
       why: Require customer patch behavior, not merely a route registration.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^customer_update::tests::/) - test(/replays_the_/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^customer_update::tests::/) - test(/replays_the_/)'
     - id: postgres-tests
       why: Verify persisted rows and effects when a later operation fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^customer_update::tests::postgres_patch_rows$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^customer_update::tests::postgres_patch_failures$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^customer_update::tests::postgres_patch_rows$/)' && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^customer_update::tests::postgres_patch_failures$/)'
 oracle_cases:
   - tools/oracle/cases/management/customer-update/update-fields.yaml
   - tools/oracle/cases/management/customer-update/end-user-update-alias.yaml
@@ -134,6 +143,7 @@ out_of_scope:
   - B830 owns customer_endpoints.py L98-L492 helpers/create/block/unblock and the response types, including shared permission/cache behavior.
   - B059 owns resolve_customer_daily_activity_scope L500-L512, customer_daily_activity_is_admin L515-L519, end_user_info L521-L577, list_end_user L837-L891 and get_customer_daily_activity L894-L958 in customer_endpoints.py.
 pitfalls:
+  - "Pass B10218's `&*state.proxy_diagnostics.notices` as handle_exception_on_proxy's diagnostics and set a Failure's location with Location::caller() where it builds one; never write another ProxyDiagnostics impl."
   - The numeric-zero filter prevents max_budget=0 from clearing or replacing a customer's existing cap.
   - Updating max_budget and budget_id together can change the old shared budget before the customer is relinked.
 budget:

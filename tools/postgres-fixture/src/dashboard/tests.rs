@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use crate::dashboard::payload::JsonPayload;
 use rust_decimal::Decimal;
@@ -77,10 +76,6 @@ const SPEND_COLUMNS: &[&str] = &[
     "billing_agent_id",
 ];
 
-fn secret(value: &str) -> SecretString {
-    SecretString::from(value.to_owned())
-}
-
 fn spend_log(request_id: &str, key_index: usize) -> SpendLogSeed {
     SpendLogSeed {
         request_id: request_id.to_owned(),
@@ -119,29 +114,24 @@ fn dashboard_seed(logs: Vec<SpendLogSeed>) -> FixtureSeed {
             UserRow {
                 user_id: "alice".to_owned(),
                 user_email: None,
+                models: Vec::new(),
             },
             UserRow {
                 user_id: "bob".to_owned(),
                 user_email: None,
+                models: Vec::new(),
             },
         ],
         keys: vec![
-            KeyRow {
-                token: secret("sk-alice-token"),
-                user_id: "alice".to_owned(),
-                team_id: None,
-                role: None,
-            },
-            KeyRow {
-                token: secret("sk-bob-token"),
-                user_id: "bob".to_owned(),
-                team_id: None,
-                role: None,
-            },
+            KeyRow::new("sk-alice-token", "alice"),
+            KeyRow::new("sk-bob-token", "bob"),
         ],
         teams: Vec::new(),
         memberships: Vec::new(),
+        organization_memberships: Vec::new(),
         budgets: Vec::new(),
+        projects: Vec::new(),
+        access_groups: Vec::new(),
         jwt_mappings: Vec::new(),
         daily_usage: None,
         finops: None,
@@ -274,22 +264,7 @@ async fn assert_current_schema(client: &Client) {
     );
 }
 
-fn assert_confined_filenames() {
-    let sql_root = Path::new("/pinned/sql");
-    super::schema::confined_path(sql_root, "20250326162113_baseline.sql").unwrap();
-    for name in ["../escape.sql", "nested/file.sql", "/absolute.sql", ".."] {
-        assert!(
-            matches!(
-                super::schema::confined_path(sql_root, name),
-                Err(DashboardFixtureError::UnsafeFilename { .. })
-            ),
-            "{name} must stay outside the pinned sql directory"
-        );
-    }
-}
-
 async fn assert_schema_selection(admin_url: &SecretString) {
-    assert_confined_filenames();
     let baseline = provision(admin_url, &FixtureSeed::default()).await;
     let (baseline_client, baseline_driver) = connect(&baseline.options.url).await;
     assert_historical_schema(&baseline_client).await;

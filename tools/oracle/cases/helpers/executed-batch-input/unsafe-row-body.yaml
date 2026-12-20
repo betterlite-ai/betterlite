@@ -1,0 +1,96 @@
+kind: helper
+name: executed-batch-input-unsafe-row-body
+call:
+  executed_batch_input:
+    call:
+      op: parse
+      content: '{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"m","workspace_id":"ws-1"}}'
+      endpoint: /v1/chat/completions
+      model: m
+      allow_client_side_credentials: false
+    env: {}
+    probes: []
+    router_credentials: []
+calls:
+  - executed_batch_input:
+      call:
+        op: parse
+        content: '{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"m","workspace_id":"ws-1"}}'
+        endpoint: /v1/chat/completions
+        model: m
+        allow_client_side_credentials: true
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: '{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"m","api_base":"http://evil.test"}}'
+        endpoint: /v1/chat/completions
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: '{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"m","extra_body":{"api_base":"http://evil.test"}}}'
+        endpoint: /v1/chat/completions
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: '{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"m","litellm_embedding_config":{"api_base":"http://evil.test"}}}'
+        endpoint: /v1/chat/completions
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: '{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"m","model_list":[]}}'
+        endpoint: /v1/chat/completions
+        model: m
+        allow_client_side_credentials: true
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: '{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"m","stream":true}}'
+        endpoint: /v1/chat/completions
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: '{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"m","stream":0}}'
+        endpoint: /v1/chat/completions
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: '{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"m","messages":[{"role":"user","content":"hi"}]}}'
+        endpoint: /v1/chat/completions
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+env: {}
+compare: {ignore: []}

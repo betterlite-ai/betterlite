@@ -1,0 +1,48 @@
+kind: helper
+name: ui-theme-save-only-owned-environment-names
+call:
+  b1662:
+    operation: update
+    config:
+      general_settings:
+        master_key: oracle-master
+      litellm_settings:
+        num_retries: 2
+        request_timeout: 30
+        ui_theme_config:
+          logo_url: https://old.example/logo.png
+    environment:
+      UI_LOGO_PATH: https://old.example/logo.png
+      UNRELATED_THEME_FLAG: kept
+    store_model_in_db: true
+    role: proxy_admin
+    body:
+      logo_url: https://cdn.example/logo.png
+      logo_url_dark: https://cdn.example/dark.png
+      favicon_url: https://cdn.example/favicon.ico
+calls:
+  - b1662:
+      operation: update
+      config:
+        litellm_settings:
+          ui_theme_config:
+            favicon_url: https://old.example/favicon.ico
+      environment:
+        UI_LOGO_PATH: https://old.example/logo.png
+        UNRELATED_THEME_FLAG: kept
+      store_model_in_db: true
+      role: proxy_admin
+      body:
+        logo_url: ""
+  - b1662:
+      operation: update
+      config: {}
+      environment:
+        UNRELATED_THEME_FLAG: kept
+      store_model_in_db: true
+      role: proxy_admin
+      body:
+        logo_url: https://cdn.example/logo.png
+        favicon_url: https://cdn.example/favicon.ico
+env: {}
+compare: {ignore: []}

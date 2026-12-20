@@ -1,0 +1,40 @@
+kind: probe
+name: adaptive-persistence-queue-full-warning
+probes:
+  - clock: {unix_millis: 1000000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      adaptive_persistence:
+        router_name: probe
+        available_models: [fast, smart]
+        steps:
+          - {kind: add_state_bulk, prefix: m, count: 1024, request_type: general, delta_alpha: "1.0", delta_beta: "0.0"}
+          - {kind: add_state, request_type: general, model_name: overflow, delta_alpha: "1.0", delta_beta: "0.0"}
+compare:
+  ignore: []
+  expected_difference:
+    - pointer: /output/adaptive_persistence/steps/1/state_pending
+      reference: 1025
+      rust: 0
+      why: LiteLLM's unbounded aggregator accepts the 1025th distinct cell; betterlite flushes the full batch once and drops the new observation
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/adaptive_router/update_queue.py#L50-L72
+    - pointer: /output/adaptive_persistence/steps/1/max_state_seen
+      reference: 1025
+      rust: 1024
+      why: the high-water mark follows the accepted cell in LiteLLM, and stays at the cap in betterlite
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/adaptive_router/update_queue.py#L50-L72
+    - pointer: /output/adaptive_persistence/steps/1/state_writes
+      reference: 0
+      rust: 1024
+      why: betterlite's overflow flush writes the 1024 pending rows before dropping the new cell; LiteLLM never flushes on an add
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/adaptive_router/update_queue.py#L95-L149
+    - pointer: /output/adaptive_persistence/steps/1/db_state_count
+      reference: 0
+      rust: 1024
+      why: the overflow flush leaves the 1024 drained rows in the table, while LiteLLM's aggregator still holds all 1025
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/adaptive_router/update_queue.py#L95-L149
+    - pointer: /output/adaptive_persistence/steps/1/flushed
+      reference: 0
+      rust: 1024
+      why: the flush inside the overflow add is the write the step reports, and LiteLLM performs none
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/adaptive_router/update_queue.py#L95-L149

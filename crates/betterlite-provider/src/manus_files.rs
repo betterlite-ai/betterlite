@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use async_trait::async_trait;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::files::records::{
@@ -80,8 +81,9 @@ impl ManusFilesConfig {
     }
 }
 
+#[async_trait]
 impl BaseConfig for ManusFilesConfig {
-    fn get_complete_url(
+    async fn get_complete_url(
         &self,
         request: CompleteUrlRequest<'_>,
     ) -> Result<String, FileContractError> {
@@ -110,17 +112,6 @@ macro_rules! manus_files_ops {
         }
 
         // ast-grep-ignore: no-long-names
-        fn transform_retrieve_file_request(
-            &self,
-            file_id: &str,
-            _optional_params: &FileParams,
-            litellm_params: &FileParams,
-        ) -> Result<(String, FileParams), FileContractError> {
-            let url = self.file_url_from_params(file_id, litellm_params)?;
-            Ok((url, FileParams::new()))
-        }
-
-        // ast-grep-ignore: no-long-names
         fn transform_retrieve_file_response(
             &self,
             raw_response: &FileResponse,
@@ -129,16 +120,6 @@ macro_rules! manus_files_ops {
         ) -> Result<FileObject, FileContractError> {
             let file = reply::create_file_object(raw_response, litellm_params, (self.clock)())?;
             Ok(file)
-        }
-
-        fn transform_delete_file_request(
-            &self,
-            file_id: &str,
-            _optional_params: &FileParams,
-            litellm_params: &FileParams,
-        ) -> Result<(String, FileParams), FileContractError> {
-            let url = self.file_url_from_params(file_id, litellm_params)?;
-            Ok((url, FileParams::new()))
         }
 
         fn transform_delete_file_response(
@@ -159,22 +140,6 @@ macro_rules! manus_files_ops {
         ) -> Result<Vec<FileObject>, FileContractError> {
             let files = reply::decode_file_list(&raw_response.body, (self.clock)())?;
             Ok(files)
-        }
-
-        fn transform_file_content_request(
-            &self,
-            file_content_request: &FileContentRequest,
-            _optional_params: &FileParams,
-            litellm_params: &FileParams,
-        ) -> Result<(String, FileParams), FileContractError> {
-            let base = url::litellm_files_url(
-                litellm_params,
-                &self.globals,
-                &self.secrets,
-                &self.environment,
-            )?;
-            let encoded = url::encoded_file_id(&file_content_request.file_id)?;
-            Ok((format!("{base}/{encoded}/content"), FileParams::new()))
         }
 
         // ast-grep-ignore: no-long-names
@@ -198,6 +163,7 @@ macro_rules! manus_files_ops {
     };
 }
 
+#[async_trait]
 impl BaseFilesConfig for ManusFilesConfig {
     fn custom_llm_provider(&self) -> ProviderId {
         ProviderId::Manus
@@ -207,7 +173,7 @@ impl BaseFilesConfig for ManusFilesConfig {
         vec![FileOpenAiParam::Purpose]
     }
 
-    fn transform_create_file_request(
+    async fn transform_create_file_request(
         &self,
         _model: &str,
         create_file_data: &FileCreate,
@@ -218,7 +184,7 @@ impl BaseFilesConfig for ManusFilesConfig {
         Ok(CreateFileBody::TwoStep(Box::new(plan)))
     }
 
-    fn transform_list_files_request(
+    async fn transform_list_files_request(
         &self,
         purpose: Option<&str>,
         _optional_params: &FileParams,
@@ -235,6 +201,26 @@ impl BaseFilesConfig for ManusFilesConfig {
             params.insert(String::from("purpose"), serde_json::json!(sent_purpose));
         }
         Ok((base, params))
+    }
+
+    #[rustfmt::skip]
+    // ast-grep-ignore: no-long-names
+    async fn transform_retrieve_file_request(&self, file_id: &str, _optional_params: &FileParams, litellm_params: &FileParams) -> Result<(String, FileParams), FileContractError> {
+        let url = self.file_url_from_params(file_id, litellm_params)?;
+        Ok((url, FileParams::new()))
+    }
+
+    #[rustfmt::skip]
+    async fn transform_delete_file_request(&self, file_id: &str, _optional_params: &FileParams, litellm_params: &FileParams) -> Result<(String, FileParams), FileContractError> {
+        let url = self.file_url_from_params(file_id, litellm_params)?;
+        Ok((url, FileParams::new()))
+    }
+
+    #[rustfmt::skip]
+    async fn transform_file_content_request(&self, file_content_request: &FileContentRequest, _optional_params: &FileParams, litellm_params: &FileParams) -> Result<(String, FileParams), FileContractError> {
+        let base = url::litellm_files_url(litellm_params, &self.globals, &self.secrets, &self.environment)?;
+        let encoded = url::encoded_file_id(&file_content_request.file_id)?;
+        Ok((format!("{base}/{encoded}/content"), FileParams::new()))
     }
 
     manus_files_ops!();

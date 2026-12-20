@@ -3,7 +3,7 @@ title: Pass-through Azure Speech and Transcribe routes
 description: >-
   Register LiteLLM's two speech pass-through families as the module passthrough_speech_routes in crates/betterlite-server: the Azure AI Speech relay under /azure_speech and the Amazon Transcribe relay under /transcribe.
   Every route needs a valid virtual key (LiteLLM's user_api_key_auth, which the server's authentication middleware runs) and takes the authenticated key as B2314's UserAPIKeyAuth. Each route ends by building B3615's create_pass_through_route handler, calling it with the request, the response and the authenticated key, and returning its result unchanged.
-  Values come from injected parts, never from globals or the process environment: the secret reader of B002 (LiteLLM's get_secret_str), B3602's get_credentials, the general_settings map, B594's credential resolver, B595's signer, B198's get_aws_dns_suffix, B3645's TranscribeJobLookup and B3615's handler factory. The module declares one small trait, `SpeechRates`, with `cost_per_second() -> Option<Decimal>`; B8931's CatalogSpeechRates implements it with B3644's transcribe_cost_per_second over the model cost catalog (the same split B3646 uses). Every name below is at most 30 characters; LiteLLM's longer names are renamed on purpose.
+  Values come from injected parts, never from globals or the process environment: the secret reader of B002 (LiteLLM's get_secret_str), B3602's get_credentials, the general_settings map, B594's credential resolution (in production B10175's `AwsCredentialChain` from `state.shared.aws_credentials`, taken as an argument; never a resolver, cache or NativeSources built here), B595's signer, B198's get_aws_dns_suffix, B3645's TranscribeJobLookup and B3615's handler factory. The module declares one small trait, `SpeechRates`, with `cost_per_second() -> Option<Decimal>`; B8931's CatalogSpeechRates implements it with B3644's transcribe_cost_per_second over the model cost catalog (the same split B3646 uses). Every name below is at most 30 characters; LiteLLM's longer names are renamed on purpose.
 
   Routes. `/azure_speech/{*endpoint}` takes GET, POST, PUT, DELETE and PATCH, and `/azure_speech/` (empty endpoint) is registered for the same five methods. `/transcribe/{operation}` and `/transcribe` take POST only; any other method is axum's 405. There is no /v1 or other alias. Expose them as one axum router; B8607 merges it into the app once. The architect also adds betterlite-transcribe to betterlite-server's dependencies.
 
@@ -48,8 +48,8 @@ description: >-
   Mounting and runtime. B8607 mounts only B3621's routes and B8931's PassThroughRuntime has no speech_rates, so this task finishes both after its own routes: add the speech_rates field to PassThroughRuntime with a SpeechRates implementation on B8931's CatalogSpeechRates (the same transcribe_cost_per_second lookup its TranscribeRates uses), merge this router into crates/betterlite-server/src/app/pass_through/routes/aws_speech.rs inside the auth layers (a bare /azure_speech without the slash stays unregistered and reaches the configured endpoint fallback), and add the 13 HTTP cases under tools/oracle/cases/server/passthrough-speech-routes. The Transcribe cases stop at a 400 because the upstream host is fixed; the Azure Speech forward cases use the mock upstream.
 scope:
   paths:
-    - crates/betterlite-server/src/passthrough_speech_routes.rs
-    - crates/betterlite-server/src/passthrough_speech_routes/**
+    - crates/betterlite-server-passthrough/src/passthrough_speech_routes.rs
+    - crates/betterlite-server-passthrough/src/passthrough_speech_routes/**
     - crates/betterlite-server/fuzz/Cargo.toml
     - crates/betterlite-server/fuzz/fuzz_targets/azure_speech_clean_path.rs
     - crates/betterlite-server/fuzz/corpus/azure_speech_clean_path/**
@@ -130,34 +130,34 @@ checks:
   commands:
     - id: route-table-tests
       why: a route path or method is missing, or a Transcribe route accepts a method other than POST
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::route_table(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::route_table(::|$)/)'
     - id: azure-path-tests
       why: the path cut, decode, dot-segment or slash rules are missing
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::azure_path(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::azure_path(::|$)/)'
     - id: azure-base-tests
       why: the family choice, api_base precedence or region host is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::azure_base_url(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::azure_base_url(::|$)/)'
     - id: azure-guard-tests
       why: a 400 or 403 check is missing, out of order or has another text
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::azure_guard(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::azure_guard(::|$)/)'
     - id: azure-forward-tests
       why: the target, the forwarded headers, the factory arguments or the raw body state value are wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::azure_forward(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::azure_forward(::|$)/)'
     - id: path-corpus
       why: azure_speech_clean_path has no fuzz target, no new seed or a failing replay
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/azure_speech_clean_path)" && test -f crates/betterlite-server/fuzz/fuzz_targets/azure_speech_clean_path.rs && grep -qF "azure_speech_clean_path" crates/betterlite-server/fuzz/fuzz_targets/azure_speech_clean_path.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::replays_corpus$/)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/azure_speech_clean_path)" && test -f crates/betterlite-server/fuzz/fuzz_targets/azure_speech_clean_path.rs && grep -qF "azure_speech_clean_path" crates/betterlite-server/fuzz/fuzz_targets/azure_speech_clean_path.rs && cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::replays_corpus$/)'
     - id: transcribe-checks-tests
       why: a Transcribe validation step is missing, out of order or has the wrong text
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::transcribe_checks(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::transcribe_checks(::|$)/)'
     - id: transcribe-policy-tests
       why: a B3644 policy call is missing, runs for the wrong operation or loses its status and detail
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::transcribe_policy(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::transcribe_policy(::|$)/)'
     - id: transcribe-signing-tests
       why: the signing inputs, signed bytes, forwarded headers, provider name or state values are wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::transcribe_signing(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::transcribe_signing(::|$)/)'
     - id: transcribe-sdk-tests
       why: the SDK route reads the wrong header, splits at the wrong dot or has the wrong 400 text
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::transcribe_sdk(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_speech_routes::tests::transcribe_sdk(::|$)/)'
 oracle_cases:
   - tools/oracle/cases/server/passthrough-speech-routes/azure-batch-admin-forward.yaml
   - tools/oracle/cases/server/passthrough-speech-routes/azure-no-credentials.yaml

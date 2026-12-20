@@ -1,0 +1,13 @@
+id: B10285
+milestone: M8 platform
+title: Guardrail read-through over the runtime, with owned callback lookups
+status: done
+depends_on: [B8665, B8231, B3683, B3682, B8612, B3687]
+file: tasks/B10285-guardrail-read-through.yaml
+covers: []
+parent: B8665
+split_from: B8665
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4066

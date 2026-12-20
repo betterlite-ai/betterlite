@@ -1,0 +1,32 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-auth-oauth2_token_exchange",
+  "call": {
+    "b8196": {
+      "operation": "headers",
+      "server": {
+        "server_id": "one",
+        "name": "one",
+        "alias": "first",
+        "transport": "http",
+        "auth_type": "oauth2_token_exchange"
+      },
+      "servers": [],
+      "per_server": null,
+      "fallback": null,
+      "oauth": {
+        "Authorization": "Bearer upstream",
+        "X-OAuth": "value"
+      },
+      "raw": {
+        "x-litellm-api-key": "proxy"
+      },
+      "credential": null,
+      "user": null
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

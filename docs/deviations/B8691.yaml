@@ -1,0 +1,6 @@
+task: B8691
+deviations:
+  - what: Request bytes (content and uploads) cross the generic engine as base64 text in the request map.
+    why: B10154's GenericRequest is a JSON map; the bytes sent upstream are the same.
+    link: ''
+kept_bugs: []

@@ -1,0 +1,9 @@
+kind: helper
+name: bedrock-provider-mantle-provider-route
+env: {}
+call: {"bedrock_provider": {"model": "openai.gpt-oss-20b", "provider": "bedrock_mantle", "drops": [], "params": {}}}
+calls:
+  - {"bedrock_provider": {"model": "us-west-2/openai.gpt-oss-20b", "provider": "bedrock_mantle", "drops": [], "params": {}}}
+  - {"bedrock_provider": {"model": "us-west-2/openai.gpt-oss-20b", "provider": "bedrock_mantle", "drops": [], "params": {"aws_region_name": "eu-central-1"}}}
+  - {"bedrock_provider": {"model": "openai.gpt-oss-20b", "provider": "bedrock_mantle", "drops": [], "params": {"api_base": "https://custom.example/v1"}}}
+compare: {ignore: []}

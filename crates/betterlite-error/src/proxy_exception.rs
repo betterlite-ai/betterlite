@@ -106,3 +106,15 @@ fn openai_code_from(code: &ExceptionCode) -> Option<String> {
         ExceptionCode::Text(text) => Some(text.clone()),
     }
 }
+
+// LiteLLM's openai_error_type fallback: the type a status stands for when the exception carries none
+#[must_use]
+pub const fn openai_error_type_for(status: u16) -> &'static str {
+    match status {
+        401 => "authentication_error",
+        403 => "permission_error",
+        429 => "rate_limit_error",
+        below_five_hundred if below_five_hundred < 500 => "invalid_request_error",
+        _ => "internal_server_error",
+    }
+}

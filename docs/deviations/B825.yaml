@@ -1,0 +1,30 @@
+task: B825
+deviations:
+  - what: >-
+      The budget routes evict the model_access_group:<name> and model_access_group_registry auth-cache
+      keys through a no-op cache, because ServerState carries no access-group auth cache yet, so a
+      budget write or delete drops no cached entry.
+    why: >-
+      The eviction call, its two keys and its position after the committed link write match LiteLLM,
+      and the row_then_registry_eviction and cache_failure_keeps_link tests pin them; the auth cache
+      the eviction must reach is not wired into ServerState, and B825 cannot edit state.rs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_access_group_management_endpoints.py#L192-L204
+  - what: >-
+      A PUT body that is not valid JSON answers 422 with pydantic's json_invalid type and message but
+      loc ["body"], where FastAPI reports loc ["body", <byte offset>] into the body.
+    why: >-
+      Request-byte decoding belongs to B003/B832; this route decodes its four fields locally because
+      no shared budget request decoder exists yet, and serde_json's error carries a line and column
+      rather than the byte offset pydantic's parser puts in loc.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_access_group_management_endpoints.py#L1128-L1139
+kept_bugs:
+  - what: >-
+      A PUT that supplies budget_id for a group whose row already links a budget answers the generic
+      JSON 500 (message "Internal server error", type "internal_server_error", no param or code)
+      before any write, because BudgetNewRequest receives budget_id twice; the same id fails the
+      same way.
+    why: >-
+      LiteLLM reaches its read-then-update path through that TypeError for every supplied budget_id
+      on a linked group, so a working setup can observe only the 500 and no successful relink, and
+      the task forbids implementing the helper's unreachable relink intent.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/utils.py#L253-L257

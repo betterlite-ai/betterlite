@@ -1,12 +1,12 @@
+use crate::aws_credentials::{BoundCredentials, CredentialRequest};
 use crate::s3_batch::logger::{InitError, S3BatchDeps};
 use crate::s3_batch::upload_bounded::UploadLimiter;
-use crate::s3_transport::signing::{Credentials, StaticCredentials};
 use crate::s3_transport::transport::{S3Transport, ThrottleSink};
 use crate::s3_transport::url_construction::{EndpointInputs, resolve_endpoint};
 use crate::s3_v2::connection::Credentials as ConnectionCredentials;
 use crate::s3_v2::{Feature, S3Parameters};
 use betterlite_config::loader::EnvironmentLookup;
-use secrecy::SecretString;
+use betterlite_config::sections::bedrock_settings::AwsSettings;
 use std::sync::Arc;
 use std::time::Duration;
 const BATCH_SIZE_VARIABLE: &str = "DEFAULT_S3_BATCH_SIZE";
@@ -26,70 +26,24 @@ impl ThrottleSink for LimiterSink {
         }
     }
 }
-// the profile, AssumeRole and web-identity flows need a credential chain no logging task has
-#[must_use]
-pub(super) fn unsupported_flow(credentials: &ConnectionCredentials) -> Option<&'static str> {
-    [
-        (
-            "s3_aws_profile_name",
-            credentials.aws_profile_name.is_some(),
-        ),
-        ("s3_aws_role_name", credentials.aws_role_name.is_some()),
-        (
-            "s3_aws_web_identity_token",
-            credentials.aws_web_identity_token.is_some(),
-        ),
-        (
-            "s3_aws_sts_endpoint",
-            credentials.aws_sts_endpoint.is_some(),
-        ),
-    ]
-    .into_iter()
-    .find_map(|(setting, configured)| configured.then_some(setting))
-}
-fn secret(
-    configured: Option<&SecretString>,
-    environment: &dyn EnvironmentLookup,
-    variable: &str,
-) -> Option<SecretString> {
-    configured.cloned().or_else(|| {
-        environment
-            .lookup(variable)
-            .filter(|value| !value.is_empty())
-            .map(SecretString::from)
-    })
-}
-// the boto default chain (shared credentials file, instance and container roles) is not built
-fn configured_credentials(
-    source: &ConnectionCredentials,
-    environment: &dyn EnvironmentLookup,
-) -> Result<Arc<StaticCredentials>, InitError> {
-    let pair = (
-        secret(
-            source.aws_access_key_id.as_ref(),
-            environment,
-            "AWS_ACCESS_KEY_ID",
-        ),
-        secret(
-            source.aws_secret_access_key.as_ref(),
-            environment,
-            "AWS_SECRET_ACCESS_KEY",
-        ),
-    );
-    let (Some(access_key_id), Some(secret_access_key)) = pair else {
-        return Err(InitError::MissingCredentials);
-    };
-    Ok(Arc::new(StaticCredentials {
-        credentials: Credentials {
-            access_key_id,
-            secret_access_key,
-            session_token: secret(
-                source.aws_session_token.as_ref(),
-                environment,
-                "AWS_SESSION_TOKEN",
-            ),
-        },
-    }))
+// the s3_aws_* values and s3_region_name, as S3Logger v2 hands them to get_credentials for each signed PUT
+fn aws_settings(credentials: &ConnectionCredentials, region: Option<String>) -> AwsSettings {
+    AwsSettings {
+        access_key_id: credentials.aws_access_key_id.clone(),
+        secret_access_key: credentials.aws_secret_access_key.clone(),
+        session_token: credentials.aws_session_token.clone(),
+        region_name: region,
+        session_name: credentials.aws_session_name.clone(),
+        profile_name: credentials.aws_profile_name.clone(),
+        role_name: credentials.aws_role_name.clone(),
+        web_identity_token: credentials.aws_web_identity_token.clone(),
+        sts_endpoint: credentials.aws_sts_endpoint.clone(),
+        external_id: None,
+        session_tags: None,
+        role_arn: None,
+        web_identity_token_file: None,
+        bearer_token: None,
+    }
 }
 
 pub(super) fn schedule(environment: &dyn EnvironmentLookup) -> (usize, Duration) {
@@ -146,10 +100,13 @@ pub(super) fn transport(
             },
             deps.environment.as_ref(),
         )?,
-        credentials: configured_credentials(
-            &parameters.connection.credentials,
-            deps.environment.as_ref(),
-        )?,
+        credentials: Arc::new(BoundCredentials {
+            aws: Arc::clone(&deps.aws),
+            request: CredentialRequest::GetCredentials(Box::new(aws_settings(
+                &parameters.connection.credentials,
+                parameters.connection.region_name.clone(),
+            ))),
+        }),
         encryption: parameters.encryption.clone(),
         drop_on_terminal_error: parameters.features.contains(&Feature::DropOnTerminalError),
         throttle,

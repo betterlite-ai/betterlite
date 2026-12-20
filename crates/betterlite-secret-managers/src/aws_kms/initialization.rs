@@ -31,7 +31,7 @@ pub fn load_aws_kms(
     store_client(client)
 }
 
-pub(crate) fn build_client(
+pub fn build_client(
     environment: &BTreeMap<String, String>,
     transport: SharedHttpClient,
     credentials: Option<SharedCredentialsProvider>,

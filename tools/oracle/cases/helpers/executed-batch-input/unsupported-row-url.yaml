@@ -1,0 +1,134 @@
+kind: helper
+name: executed-batch-input-unsupported-row-url
+call:
+  executed_batch_input:
+    call:
+      op: parse
+      content: |-
+
+        {"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"m"}}
+
+        {"custom_id":"b","method":"POST","url":"/v1/embeddings","body":{"model":"m"}}
+      endpoint: /v1/chat/completions
+      model: m
+      allow_client_side_credentials: false
+    env: {}
+    probes: []
+    router_credentials: []
+calls:
+  - executed_batch_input:
+      call:
+        op: parse
+        content: "{\"custom_id\":\"a\",\"method\":\"POST\",\"url\":\"/v1/chat/completions\",\"body\":{\"model\":\"m\"}}\r\n{\"custom_id\":\"b\",\"method\":\"POST\",\"url\":\"/v1/embeddings\",\"body\":{\"model\":\"m\"}}"
+        endpoint: /v1/chat/completions
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: |-
+          {"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"m"}}
+          {"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"m"}}
+        endpoint: /v1/chat/completions
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: "\n \r\n\t\n"
+        endpoint: /v1/chat/completions
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: ''
+        endpoint: /v1/chat/completions
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: |-
+          {"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"m"}}
+          {"custom_id":"b","method":"POST","url":"/v1/chat/completions","body":{"model":"m","messages":[]}}
+        endpoint: /v1/chat/completions
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: '{"custom_id":"a","method":"POST","url":"/v1/embeddings","body":{"model":"m","input":"hello"}}'
+        endpoint: /v1/embeddings
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: '{"custom_id":"a","method":"POST","url":"/v1/completions","body":{"model":"m","prompt":"hi"}}'
+        endpoint: /v1/completions
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: '{"custom_id":"a","method":"POST","url":"/v1/responses","body":{"model":"m","input":"hi"}}'
+        endpoint: /v1/responses
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: "{\"custom_id\":\"a\",\"method\":\"POST\",\"url\":\"/v1/chat/completions\",\"body\":{\"model\":\"m\"}}\u000b{\"custom_id\":\"b\",\"method\":\"POST\",\"url\":\"/v1/chat/completions\",\"body\":{\"model\":\"m\"}}"
+        endpoint: /v1/chat/completions
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: "{\"custom_id\":\"a\",\"method\":\"POST\",\"url\":\"/v1/chat/completions\",\"body\":{\"model\":\"m\"}}\u001c{\"custom_id\":\"b\",\"method\":\"POST\",\"url\":\"/v1/chat/completions\",\"body\":{\"model\":\"m\"}}"
+        endpoint: /v1/chat/completions
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call:
+        op: parse
+        content: "{\"custom_id\":\"a\",\"method\":\"POST\",\"url\":\"/v1/chat/completions\",\"body\":{\"model\":\"m\"}}\n\u000b\n{\"custom_id\":\"b\",\"method\":\"POST\",\"url\":\"/v1/chat/completions\",\"body\":{\"model\":\"m\"}}"
+        endpoint: /v1/chat/completions
+        model: m
+        allow_client_side_credentials: false
+      env: {}
+      probes: []
+      router_credentials: []
+env: {}
+compare: {ignore: []}

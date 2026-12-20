@@ -1,0 +1,124 @@
+kind: helper
+name: messages-public-context
+call:
+  messages_dispatch:
+    call:
+      request:
+        model: anthropic/claude-sonnet-4-5
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 128
+        stream: true
+        api_base: http://caller.example
+        custom_llm_provider: anthropic
+        presanitized: true
+      forwarded:
+        user: u-1
+        timeout: 30
+    resolution:
+      provider: anthropic
+calls:
+- messages_dispatch:
+    call:
+      request:
+        model: anthropic/claude-sonnet-4-5
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 64
+        stream: false
+    resolution:
+      provider: anthropic
+- messages_dispatch:
+    call:
+      request:
+        model: claude-sonnet-4-5
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 32
+        stream: false
+        custom_llm_provider: vendorx
+    resolution:
+      provider: null
+- messages_dispatch:
+    call:
+      request:
+        model: vendorx/unlisted-model
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 16
+        stream: false
+    resolution:
+      provider: null
+- messages_dispatch:
+    call:
+      request: null
+    resolution:
+      provider: null
+- messages_dispatch:
+    call:
+      request:
+        model: anthropic/claude-sonnet-4-5
+        messages:
+        - role: user
+          content: hi
+        max_tokens: null
+        stream: false
+    resolution:
+      provider: anthropic
+- messages_dispatch:
+    call:
+      request:
+        model: anthropic/claude-sonnet-4-5
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 32
+        stream: false
+      forwarded:
+        is_async: true
+    resolution:
+      provider: anthropic
+- messages_dispatch:
+    call:
+      request:
+        model: anthropic/claude-sonnet-4-5
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 32
+        stream: false
+      forwarded:
+        is_async: false
+    resolution:
+      provider: anthropic
+- messages_dispatch:
+    call:
+      request:
+        model: anthropic/claude-sonnet-4-5
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 32
+        stream: false
+      forwarded:
+        is_async: "true"
+    resolution:
+      provider: anthropic
+- messages_dispatch:
+    call:
+      request:
+        model: claude-sonnet-4-5
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 32
+        stream: false
+        custom_llm_provider: anthropic
+    resolution:
+      provider: anthropic
+env: {}
+compare: {ignore: []}

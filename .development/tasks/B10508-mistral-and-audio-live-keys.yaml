@@ -1,0 +1,208 @@
+id: B10508
+title: Mistral's chat and embedding fallback, the audio attempts and the Grok and Voxtral arms read their provider variables per call through LiveSecrets
+description: >-
+  Three groups of reads still come from startup copies where LiteLLM reads per call through get_secret or
+  get_secret_str, which ask the configured secret manager first when it is consulted (access_mode read_only or
+  read_and_write, hosted_keys unset or listing the name, secret_managers/main.py L316-L395) and the live os.environ
+  otherwise. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Mistral chat and embedding. _complete_mistral reads `api_key or litellm.api_key or get_secret("MISTRAL_API_KEY")`
+  and `api_base or litellm.api_base or get_secret("MISTRAL_API_BASE") or "https://api.mistral.ai/v1"` (main.py
+  L2749-L2750), and the mistral embedding arm reads `api_key or litellm.api_key or get_secret_str("MISTRAL_API_KEY")`
+  with the base as passed (L6972-L6973). betterlite-provider xai_mistral/target.rs's mistral arm instead converts the
+  mistral_credentials section over the self-hosted runtime's startup environment map inside the sync prepare. B10496
+  overrides B10493's credentials stage for XaiMistral and resolves the xai and codestral arms in
+  `target::resolve_live` over the regional runtime's LiveSecrets; extend both to mistral. The override also runs for a
+  mistral Chat, Stream or Embedding request (never a native XaiMistral request), and resolve_live gets a mistral arm
+  that takes the litellm api_base and api_key from the self-hosted runtime's settings as target::resolve does today.
+  Chat and Stream: when the deployment's api_base is empty, litellm api_base, then
+  `secrets.secret_text("MISTRAL_API_BASE")`, then the public base; when it carries no key (an empty one counts as
+  unset), litellm api_key, then `secrets.secret_text("MISTRAL_API_KEY")`. Embedding: the key the same way through
+  `secret_str("MISTRAL_API_KEY")`, and an empty base gets the public base with no name read, since the embedding arm
+  reads no MISTRAL_API_BASE. A read error answers B10493's read_failure. target::resolve's mistral arm stops converting
+  mistral_credentials: for a caller that never runs the stage it fills only an empty base with the public base and the
+  endpoint and leaves the key as it came, as B10496 does for xai and codestral. mistral_credentials then has no reader and
+  is deleted: crates/betterlite-config/src/sections/mistral_credentials.rs goes, with, in
+  crates/betterlite-config/src/sections.rs, its `pub mod mistral_credentials;` line and its entry in the sections!
+  list, this task's only change to sections.rs, which it adds nothing to and rustfmts afterwards; and
+  tests/xai_mistral_settings.rs loses its mistral_credentials rows. Its Raw parses litellm_settings' api_base,
+  api_version, api_key, openai_key, azure_key, organization, vertex_project and vertex_location through
+  resource_sdk_settings::Raw. Those are YAML keys LiteLLM accepts, but the loader refuses a key only when every
+  section view ignores it (betterlite-config loader.rs unknown_paths), and the resource_sdk_settings section, which stays
+  registered and which no task deletes, parses all eight, so deleting mistral_credentials makes no key unknown.
+  tests/xai_mistral_settings.rs keeps a case that loads litellm_settings api_base and api_key with no unknown-key error. body.rs's
+  DEFAULT_MAX_RECURSE_DEPTH read stays: LiteLLM reads it with os.getenv once at import (constants.py L85), which the
+  startup map matches.
+
+
+  The audio attempts. LiteLLM's transcription() and speech() run get_llm_provider per call (main.py L7981-L7988,
+  L8266-L8268), so an xai row's key is `api_key or litellm.xai_key or get_secret_str("XAI_API_KEY")` and its base
+  `api_base or get_secret_str("XAI_API_BASE") or "https://api.x.ai/v1"` before the transcription config runs
+  (xai/chat/transformation.py L46-L51, xai/common_utils.py L54-L75), and a mistral row's key comes from
+  MISTRAL_AZURE_API_KEY or MISTRAL_API_KEY (mistral/chat/transformation.py L209-L225). B10429's aspeech and
+  atranscription executors (app/inference/router_calls/audio_executors.rs) find their ChatDeployment with B9946's
+  resolution over the startup map, so a key in both the startup environment and the manager sends the startup one
+  and a rotated key never arrives. Give B10471's step (app/inference/default_keys.rs) a fourth variant,
+  `AttemptCall::Audio`, and have both executors, and any other place B10429 left that finds an audio call's
+  ChatDeployment, call `attempt_deployment(state, arguments, AttemptCall::Audio)` instead. Audio withholds nothing, as
+  Completion and Embedding do: an OpenAI audio row's request takes its key, base and organization only from the
+  deployment (api/audio_routes/production.rs connection_base, production/openai.rs speech_connection and
+  transcription_connection), so the attempt has to fill them from the OpenAI chain live, as the chat attempt does,
+  where today the startup resolution fills them from the startup map.
+
+
+  The Grok and Voxtral arms. xai_mistral/audio.rs reads the xai_identity section's XAI_API_BASE and XAI_API_KEY
+  copies (`grok`) and the mistral_resources section's MISTRAL_API_KEY copy (`speak`, `voxtral`), all loaded at startup.
+  LiteLLM's configs read those names again per call when the call still has no value: XAIModelInfo.get_api_base and
+  get_api_key in the xAI transcription config (xai/audio_transcription/transformation.py L176-L202), `api_key or
+  get_secret_str("MISTRAL_API_KEY")` in the Mistral speech config (mistral/audio_speech/transformation.py L93-L109) and
+  `if api_key is None: api_key = get_secret_str("MISTRAL_API_KEY")` in the Mistral transcription config
+  (mistral/audio_transcription/transformation.py L70-L81). Audio::bind takes a fifth argument, `secrets:
+  &'call LiveSecrets`, and api/audio_routes/production.rs passes `&server.shared.live_secrets` where it binds Audio
+  (after B10429 moves those calls, wherever the moved functions bind it). grok builds a per-call copy of
+  config.sections.xai_identity whose api_base is `secrets.secret_str("XAI_API_BASE")` only when the deployment's base
+  is empty and None otherwise, and whose environment_key is `secrets.secret_str("XAI_API_KEY")` only when neither the
+  deployment's key nor xai_key is set and None otherwise, then hands it to xai_stt::stt_url and authorization_headers as
+  today, as B10496's xAI batch list does. speak and voxtral build a per-call copy of config.sections.mistral_resources
+  whose api_key is `secrets.secret_str("MISTRAL_API_KEY")` when the deployment carries no key (speak: none or empty;
+  voxtral: none) and None otherwise. A read error is a new AudioError::Secret variant naming the variable, answered as a
+  500 through `failure`.
+
+
+  The recording reader in the tests below is B10470's RecordingReader with live_with_reader; write no fake of your own.
+  betterlite-provider xai_mistral/tests/live_mistral.rs (declared in xai_mistral/tests.rs), names starting
+  `live_mistral_`, calling Provider::prepare_with_secrets over a deployment whose regional runtime carries a
+  live_with_reader LiveSecrets: a mistral chat with no key and hosted_keys [MISTRAL_API_KEY] sends the reader's Bearer
+  and a changed answer reaches the next call; litellm_settings api_key set leaves MISTRAL_API_KEY unasked; an empty
+  api_base with MISTRAL_API_BASE only in the map sends there and the reader records no read of it; MISTRAL_API_KEY held
+  as "true" answers an error naming it on a chat; a mistral embedding with an empty base sends to the public base and
+  the reader records no MISTRAL_API_BASE read. xai_mistral/tests/live_audio.rs, names starting `live_audio_`, binding
+  Audio with a live_with_reader LiveSecrets against a local listener: a Grok transcription with no key and hosted_keys
+  [XAI_API_KEY] sends the reader's Bearer; xai_key set leaves XAI_API_KEY unasked; an empty base with XAI_API_BASE in
+  the map sends to that base's /v1/stt; a Voxtral transcription and a Voxtral speech with no key send the reader's
+  MISTRAL_API_KEY, and a deployment key leaves it unasked. default_keys/tests.rs, names starting `default_key_audio_`:
+  with hosted_keys [XAI_API_KEY] an xai/grok-stt row with no api_key answers the reader's key and a changed answer
+  reaches the next attempt; an openai/whisper-1 row with no api_key and hosted_keys [OPENAI_API_KEY] answers the
+  reader's key. api/audio_routes/tests/live_attempts.rs (declared in api/audio_routes/tests.rs; B10502 owns
+  tests/live_secrets.rs), names starting `live_attempt_`, over a ServerState from a config.yaml against a
+  betterlite_http_fixture mock upstream, with a recording reader installed as a Vault client in Shared.secrets' cell and
+  access_mode read_only, as B10471's executor tests do: with XAI_API_KEY set to one value in the startup environment
+  and hosted_keys [XAI_API_KEY] answered by the reader with another, POST /v1/audio/transcriptions for an xai/grok-stt
+  row with no api_key sends the reader's Bearer, and a changed reader answer reaches the next request; the same with
+  OPENAI_API_KEY for an openai/whisper-1 row; with XAI_API_KEY outside hosted_keys a value written into the live map
+  after startup reaches the next request. The existing audio route, executor (B10429's `audio_executors_` tests in
+  app/inference/router_calls/tests.rs) and xai_mistral tests that build Audio or set these names in a config
+  environment pass a LiveSecrets over the same map.
+
+
+  HTTP case tools/oracle/cases/secret-managers/audio/vault-held-xai-transcription-key.yaml, modeled on
+  providers/xai-mistral/audio-multipart-and-binary.yaml's grok-transcription step and B10493's Vault case:
+  `native_feature_eligibility: true`; general_settings master_key oracle-master; one model_list row hear with model
+  xai/grok-stt, api_base "{{upstream}}/v1" and no api_key; router_settings num_retries 0;
+  general_settings.key_management_system hashicorp_vault and key_management_settings.hosted_keys [XAI_API_KEY]; env
+  HCP_VAULT_ADDR "{{upstream}}" and HCP_VAULT_TOKEN oracle-vault-token, with no XAI_API_KEY; the upstream answers the
+  KV v2 read (/v1/secret/data/XAI_API_KEY) with {"data": {"data": {"key": "vault-xai-key"}}} and then the STT reply;
+  the multipart POST /v1/audio/transcriptions compares content-type and the upstream authorization header, "Bearer
+  vault-xai-key" on both sides.
+scope:
+  paths:
+    - crates/betterlite-provider/src/xai_mistral.rs
+    - crates/betterlite-provider/src/xai_mistral/target.rs
+    - crates/betterlite-provider/src/xai_mistral/audio.rs
+    - crates/betterlite-provider/src/xai_mistral/tests.rs
+    - crates/betterlite-provider/src/xai_mistral/tests/**
+    - crates/betterlite-config/src/sections.rs
+    - crates/betterlite-config/src/sections/mistral_credentials.rs
+    - crates/betterlite-config/tests/xai_mistral_settings.rs
+    - crates/betterlite-server/src/app/inference/default_keys.rs
+    - crates/betterlite-server/src/app/inference/default_keys/**
+    - crates/betterlite-server/src/app/inference/router_calls/audio_executors.rs
+    - crates/betterlite-server/src/app/inference/router_calls/audio_executors/**
+    - crates/betterlite-server/src/api/audio_routes.rs
+    - crates/betterlite-server/src/api/audio_routes/**
+    - crates/betterlite-server/src/app/inference/router_calls/tests.rs
+    - tools/oracle/cases/secret-managers/audio/vault-held-xai-transcription-key.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2731-L2750
+    why: _complete_mistral's key and base chains through get_secret, after litellm.api_key and litellm.api_base.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6972-L6973
+    why: The mistral embedding arm reads only the key, through get_secret_str.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7981-L7988
+    why: transcription() runs get_llm_provider per call and takes its dynamic key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/xai/common_utils.py#L54-L75
+    why: The xAI base and chat-order key, XAI_API_KEY after litellm.xai_key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/xai/audio_transcription/transformation.py#L176-L202
+    why: The xAI transcription URL and Authorization read the base and key again when the call has none.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/mistral/audio_speech/transformation.py#L93-L109
+    why: Mistral speech reads MISTRAL_API_KEY when the key is empty or missing.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/mistral/audio_transcription/transformation.py#L70-L81
+    why: Mistral transcription reads MISTRAL_API_KEY only when the key is None.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L85
+    why: DEFAULT_MAX_RECURSE_DEPTH is read with os.getenv once at import, so body.rs's startup read matches.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L316-L395
+    why: get_secret's manager branch, the hosted_keys allowlist and the access_mode gate.
+dod:
+  - text: >-
+      A mistral chat or embedding deployment with an empty base or no key reads the missing names in the credential
+      stage through LiveSecrets, in chain order, and the mistral_credentials section is deleted.
+    proof: [mistral-live-tests, settings]
+  - text: >-
+      The audio executors resolve each attempt's deployment through B10471's step, so get_llm_provider's names are read
+      per attempt through LiveSecrets, and a manager-held or rotated key reaches the audio route.
+    proof: [audio-attempt-tests, audio-route-tests, oracle]
+  - text: The Grok and Voxtral arms read XAI_API_BASE, XAI_API_KEY and MISTRAL_API_KEY per call through LiveSecrets only when the call has no value.
+    proof: [audio-live-tests]
+  - text: The xai_mistral, default key, audio route and settings tests still pass.
+    proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+    - id: mistral-live-tests
+      why: the mistral fallback still converts the section over the startup map, or reads a name the chain does not reach
+      run: "! grep -q 'mistral_credentials' crates/betterlite-provider/src/xai_mistral/target.rs && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^xai_mistral::tests::live_mistral::live_mistral_/)'"
+    - id: audio-live-tests
+      why: a Grok or Voxtral arm still sends a startup copy, or reads a key when the call has one
+      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^xai_mistral::tests::live_audio::live_audio_/)'
+    - id: audio-attempt-tests
+      why: an audio attempt still resolves over the startup map, or reads a name the audio transport owns
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::default_keys::tests::default_key_audio_/)'
+    - id: audio-route-tests
+      why: the audio executors still resolve over the startup map, so a startup key beats the manager on the route
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::audio_routes::tests::live_attempts::live_attempt_/)'
+    - id: settings
+      why: the mistral_credentials section still exists or is still registered in sections.rs
+      run: "test ! -e crates/betterlite-config/src/sections/mistral_credentials.rs && ! grep -qw 'mistral_credentials' crates/betterlite-config/src/sections.rs && cargo nextest run --locked -p betterlite-config --test xai_mistral_settings --no-tests=fail"
+    - id: regressions
+      why: the stage, the Audio binding or the new attempt variant broke an xai_mistral, default key, router call or audio route test
+      run: >-
+        grep -q 'Audio' crates/betterlite-server/src/app/inference/default_keys.rs
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^xai_mistral::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::default_keys::/) | test(/^app::inference::router_calls::/) | test(/^api::audio_routes::/)'
+oracle_cases:
+  - tools/oracle/cases/secret-managers/audio/vault-held-xai-transcription-key.yaml
+  - tools/oracle/cases/providers/xai-mistral/audio-multipart-and-binary.yaml
+  - tools/oracle/cases/providers/xai-mistral/chat-and-embedding-aliases.yaml
+  - tools/oracle/cases/providers/xai-mistral/auth-and-provider-errors.yaml
+deviations: []
+out_of_scope:
+  - "The XaiMistral credentials override, resolve_live and its xai and codestral arms: B10496. The credential stage and read_failure: B10493. attempt_deployment, AttemptCall and ManagedEnvironment: B10471. The audio executors and the move of the routes' provider calls: B10429. LiveSecrets and Shared.live_secrets: B10470."
+  - "The OpenAI speech and transcription transports' OPENAI_* and AZURE_* reads: B10502."
+  - "The ElevenLabs, Deepgram and Soniox provider keys, Polly's region and the hosted_vllm and Riva leaves in speech_providers and the audio routes: B10509. The Azure AVA, MiniMax and RunwayML speech keys (B10502's out_of_scope), the OVHCloud and Scaleway transcription keys (B10507), and Mistral's native files, batches and OCR reads of mistral_resources in betterlite-core: unowned or owned elsewhere."
+  - "body.rs's DEFAULT_MAX_RECURSE_DEPTH: LiteLLM reads it with os.getenv at import, so the startup read is LiteLLM's."
+  - "xai_identity's own fields stay for B10282's account and the Python binding."
+pitfalls:
+  - "MISTRAL_API_KEY and MISTRAL_API_BASE are get_secret reads on the chat arm, so \"true\" is a bool there and an error; the embedding arm and both audio configs read MISTRAL_API_KEY through get_secret_str, where \"true\" counts as unset."
+  - "get_llm_provider always gives a mistral row a base (MISTRAL_AZURE_API_BASE or the public one), so the chat arm's MISTRAL_API_BASE read is reached only by a deployment whose base is empty; the live test sets an empty api_base on purpose."
+  - "Do not withhold any OpenAI name for audio: speech_connection and transcription_connection send only the deployment's key, base and organization, so a withheld OPENAI_API_KEY would leave an openai audio row with no key."
+  - "B10502 and B10509 also edit api/audio_routes/production and its tests (B10502 adds tests/live_secrets.rs, B10509 tests/provider_reads.rs); add only the LiveSecrets argument where Audio is bound and your own test file, and merge with whichever lands first."
+  - "Mistral speech's key gate is `or` (an empty key falls through) and transcription's is `is None` (an empty key is kept); keep them apart."
+  - "Handle::block_on panics on a runtime worker; the audio attempt runs its resolution inside the spawn_blocking task B10471's step already uses."
+  - "LiteLLM's HashicorpSecretManager refuses a proxy without premium_user (hashicorp_secret_manager.py L122-L124), so the Vault case sets `native_feature_eligibility: true`; check the case's child environment carries no XAI_API_KEY."
+  - "sections.rs is the shared section registry other tasks add lines to; delete only `pub mod mistral_credentials;` and its sections! entry, add nothing, and rustfmt the file."
+  - "Never put a key or a manager answer in an error message or a log line; name the variable only."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

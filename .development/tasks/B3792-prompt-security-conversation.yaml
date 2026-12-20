@@ -38,8 +38,11 @@ description: >-
   prompt_security_conversation/initialize.rs (tests in initialize/tests.rs) copies api_base, api_key, the guardrail name ("" when absent), mode as the event
   hook, default_on, streaming_transform_mode, file_sanitization_fail_open, block_on_file_modify and timeout, each None
   when the params leave it out, and registers nothing. B8521's hook registry answers prompt_security with
-  HookRegistryError::NotBuilt until this task lands. B8666's LiveGuardrail::build has no prompt_security arm either, so
-  also add the `LiveGuardrail` variant and arm in crates/betterlite-server/src/guardrail_dispatch/live.rs. Put the prompt_security arm in its place in hook_registry/kinds.rs,
+  HookRegistryError::NotBuilt until this task lands. B8666's dispatcher has no prompt_security arm
+  either, and live.rs is full, so the class runs over B10300's vendor hook seam: a `VendorHook` in a new
+  crates/betterlite-server-guardrails/src/guardrail_dispatch/prompt_security.rs (declared in guardrail_dispatch.rs, its
+  build error a `PromptSecurity(#[from] ...)` variant of DispatchError in error.rs) reports the hooks LiteLLM's
+  PromptSecurityGuardrail defines and forwards each one, and the new HookKind variant's arm in vendors.rs builds it. Put the prompt_security arm in its place in hook_registry/kinds.rs,
   keeping the args as `HookSpec::PromptSecurity(PromptSecurityArgs)` in spec.rs with its settings arm, and give
   supported_event_hooks("prompt_security") in hooks.rs the list get_supported_event_hooks returns. Swap B8521's
   `unbuilt_prompt_security` test for `prompt_security_arm`, and drop prompt_security from the not-built row of
@@ -47,6 +50,8 @@ description: >-
   skips_startup arm from hook_registry/error.rs, the NotBuilt half of `hook_errors_at_startup` and the row as well.
 scope:
   paths:
+    - "crates/betterlite-guardrails/src/hook_registry/kind.rs"
+    - "crates/betterlite-guardrails/src/guardrail_registry/classes.rs"
     - crates/betterlite-guardrails/src/prompt_security_conversation.rs
     - crates/betterlite-guardrails/src/prompt_security_conversation/**
     - crates/betterlite-guardrails/src/hook_registry/kinds.rs
@@ -55,7 +60,10 @@ scope:
     - crates/betterlite-guardrails/src/hook_registry/error.rs
     - crates/betterlite-guardrails/src/hook_registry/tests.rs
     - docs/deviations/B8521.yaml
-    - crates/betterlite-server/src/guardrail_dispatch/live.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/prompt_security.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/error.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/prompt_security/prompt_security.py#L41-L66

@@ -28,8 +28,8 @@ use crate::batches::handler::{
 };
 use crate::batches::timestamps::Clock;
 use crate::credentials::{ANTHROPIC_VERSION, AnthropicSettings};
-use crate::response::Logging;
 use crate::usage::ReasoningTokenCounter;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_openai::batches::records::BatchObject;
 
 pub(super) const NOW: i64 = 1_704_067_200;
@@ -218,7 +218,7 @@ where
     let silent = Silent;
     let pending = {
         let env = logging_env(&masker, &silent);
-        handler.retrieve_batch(request, Logging { state, env: &env })
+        handler.retrieve_batch(request, LogContext { state, env: &env })
     };
     pending.await
 }

@@ -1,0 +1,543 @@
+#![cfg(test)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use betterlite_auth::reservation_settlement::adjust::AdjustmentMode;
+use betterlite_auth::reservation_settlement::counters::ScopeHold;
+use betterlite_auth::reservation_settlement::error::SettlementError;
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
+use betterlite_auth::reservation_settlement::reconcile::ReservationFinality;
+use betterlite_auth::spend_increments::SpendIncrementInput;
+use betterlite_auth::spend_increments::error::SpendIncrementError;
+use betterlite_config::collector::TracebackPolicy;
+use betterlite_config::spend_storage::SpendUpdates;
+use betterlite_db::postgres_store::errors::DbError;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::shadow_tables::rows::{
+    AttemptOutcome, FunnelCounters, FunnelStage, ShadowAttemptRow, ShadowTables as _,
+};
+use betterlite_logging::collector_producer::PublishOutcome;
+use betterlite_logging::end_user::EndUserCostTrackingSettings;
+use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_models::decisions::Json;
+use betterlite_redis::request_batch::batches::RequestRedisBatches;
+use betterlite_server_inference::shadow_calls::{ShadowRouter, ShadowRouterProvider};
+use betterlite_server_inference::shadow_eval_job_loading::attempt::SpendCounter as _;
+use betterlite_server_inference::shadow_eval_logger::logger::SHADOW_EVAL_CALLBACK_NAME;
+use betterlite_server_inference::shadow_eval_logger::traits::{
+    ShadowEvaluation, ShadowEvaluationCall, ShadowRouterAliases,
+};
+use betterlite_server_inference::shadow_evaluation::pipeline::FunnelRecorder;
+use chrono::Utc;
+use rust_decimal::Decimal;
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+use super::shadow::{
+    ShadowReadFuture, ShadowSpend, ShadowSpendCounter, ShadowWrite, ShadowWriteFuture,
+    StoreShadowTables,
+};
+use super::{ShadowEvalStartup, SpendSettings, SpendStartup, SpendTrackerParts, start};
+use crate::alerting::budget_alerts::CustomerSpend;
+use crate::judge_targets::router::JudgeRouter;
+use crate::spend::callbacks::logger::CALLBACK_NAME;
+use crate::spend::callbacks::ports::{
+    CallbackAlerts, CallbackCounters, CallbackSpend, CallbackSpendWrite,
+};
+use crate::spend::estimates::ports::SystemClock;
+use crate::spend::settlement::ports::{CounterBatchScope, ReservationSettlement};
+use crate::spend_cache_update::SpendCacheUpdateError;
+use crate::spend_cache_update::cache::{ArmedSpendRead, SpendCache};
+
+struct FakeWrite;
+
+#[async_trait]
+impl CallbackSpendWrite for FakeWrite {
+    async fn write(&self, _spend: &CallbackSpend<'_>) -> bool {
+        true
+    }
+}
+
+struct FakeCounters;
+
+impl CallbackCounters for FakeCounters {
+    fn increment<'call>(
+        &'call self,
+        _input: &'call SpendIncrementInput<'call>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), SpendIncrementError>> + Send + 'call>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct FakeCache;
+
+#[async_trait]
+impl SpendCache for FakeCache {
+    fn management_ttl(&self) -> f64 {
+        60.0
+    }
+
+    fn declare(
+        &self,
+        _keys: &[String],
+        _batches: &RequestRedisBatches,
+    ) -> Result<Option<ArmedSpendRead>, SpendCacheUpdateError> {
+        Ok(None)
+    }
+
+    async fn read(
+        &self,
+        keys: &[String],
+        _local_only: bool,
+    ) -> Result<Vec<Option<Json>>, SpendCacheUpdateError> {
+        Ok(vec![None; keys.len()])
+    }
+
+    async fn resolve(
+        &self,
+        _armed: ArmedSpendRead,
+    ) -> Result<Vec<Option<Json>>, SpendCacheUpdateError> {
+        Ok(Vec::new())
+    }
+
+    async fn cached_key(&self, _key: &str) -> Option<Json> {
+        None
+    }
+
+    async fn write(&self, _entries: &[(String, Json)], _ttl: f64, _local_only: bool) {}
+}
+
+struct Hold;
+
+impl ScopeHold for Hold {}
+
+struct FakeBatch;
+
+impl CounterBatchScope for FakeBatch {
+    fn open(&self, _counter_keys: &BTreeSet<String>) -> Box<dyn ScopeHold + Send + '_> {
+        Box::new(Hold)
+    }
+}
+
+struct FakeAlerts;
+
+#[async_trait]
+impl CallbackAlerts for FakeAlerts {
+    async fn customer_spend(&self, _spend: CustomerSpend<'_>) {}
+
+    async fn failed_tracking(&self, _error_message: &str, _failing_model: &str) {}
+}
+
+struct FakeSettlement;
+
+#[async_trait]
+impl ReservationSettlement for FakeSettlement {
+    async fn reconcile(
+        &self,
+        _reservation: &ReservationHandle,
+        _actual_cost: Decimal,
+        _finality: ReservationFinality,
+        _mode: AdjustmentMode,
+    ) -> Result<(), SettlementError> {
+        Ok(())
+    }
+
+    async fn release(&self, _reservation: &ReservationHandle) -> Result<(), SettlementError> {
+        Ok(())
+    }
+
+    async fn invalidate(&self, _reservation: &ReservationHandle) -> Result<(), SettlementError> {
+        Ok(())
+    }
+}
+
+fn shadow_spend() -> ShadowSpend {
+    ShadowSpend {
+        read_spend: Arc::new(
+            |_key: String, fallback: Decimal, _max: Decimal| -> ShadowReadFuture {
+                Box::pin(async move { Ok(fallback) })
+            },
+        ),
+        write_spend: Arc::new(|_key: String, _cost: Decimal| -> ShadowWriteFuture {
+            Box::pin(async { Ok(()) })
+        }),
+    }
+}
+
+struct NoShadowRouter;
+
+impl ShadowRouterProvider for NoShadowRouter {
+    fn shadow_router(&self) -> Option<Arc<dyn ShadowRouter>> {
+        None
+    }
+
+    fn judge_router(&self) -> Option<Arc<dyn JudgeRouter>> {
+        None
+    }
+}
+
+impl ShadowRouterAliases for NoShadowRouter {
+    fn model_group_aliases(&self) -> BTreeMap<String, String> {
+        BTreeMap::new()
+    }
+}
+
+struct NoFunnel;
+
+impl FunnelRecorder for NoFunnel {
+    fn record(&self, _job_id: &str, _stage: FunnelStage) {}
+}
+
+struct NoEvaluation;
+
+#[async_trait]
+impl ShadowEvaluation for NoEvaluation {
+    async fn evaluate(&self, _call: ShadowEvaluationCall) {}
+}
+
+fn shadow_eval() -> ShadowEvalStartup {
+    ShadowEvalStartup {
+        router: Arc::new(NoShadowRouter),
+        funnel: Arc::new(NoFunnel),
+        evaluation: Arc::new(NoEvaluation),
+    }
+}
+
+fn parts() -> SpendTrackerParts {
+    SpendTrackerParts {
+        write: Arc::new(FakeWrite),
+        counters: Arc::new(FakeCounters),
+        cache: Arc::new(FakeCache),
+        batch: Arc::new(FakeBatch),
+        updates: None,
+        alerts: Arc::new(FakeAlerts),
+        identity: None,
+        deployments: None,
+        cache_configured: true,
+    }
+}
+
+fn database() -> Arc<PostgresStore> {
+    Arc::new(PostgresStore { pool: None })
+}
+
+fn environment() -> BTreeMap<String, String> {
+    BTreeMap::new()
+}
+
+fn names(registry: &CallbackRegistry, list: CallbackList) -> Vec<String> {
+    registry
+        .list_identities(list)
+        .iter()
+        .map(|identity| identity.class_name.clone())
+        .collect()
+}
+
+struct Harness {
+    registry: CallbackRegistry,
+    tasks: TaskTracker,
+}
+
+fn harness() -> Harness {
+    Harness {
+        registry: CallbackRegistry::new(10),
+        tasks: TaskTracker::new(),
+    }
+}
+
+async fn run(
+    harness: &mut Harness,
+    database: Option<Arc<PostgresStore>>,
+    parts: Option<SpendTrackerParts>,
+    environment: &BTreeMap<String, String>,
+) -> Option<super::SpendProducerHandle> {
+    run_with_shadow(harness, database, parts, environment, None).await
+}
+
+async fn run_with_shadow(
+    harness: &mut Harness,
+    database: Option<Arc<PostgresStore>>,
+    parts: Option<SpendTrackerParts>,
+    environment: &BTreeMap<String, String>,
+    shadow_eval: Option<ShadowEvalStartup>,
+) -> Option<super::SpendProducerHandle> {
+    let (_, tracebacks) = watch::channel(TracebackPolicy::default());
+    start(SpendStartup {
+        database,
+        settlement: Arc::new(FakeSettlement),
+        shadow_spend: shadow_spend(),
+        shadow_eval,
+        parts,
+        picker: SpendSettings {
+            registry: &mut harness.registry,
+            environment,
+            spend_updates: SpendUpdates::Allowed,
+            store_bodies: false,
+            end_user: EndUserCostTrackingSettings::default(),
+            tasks: harness.tasks.clone(),
+            clock: Arc::new(SystemClock),
+            tracebacks,
+        },
+    })
+    .await
+}
+
+async fn finish(harness: Harness) {
+    harness.tasks.close();
+    harness.tasks.wait().await;
+}
+
+#[tokio::test]
+async fn without_a_database_nothing_registers() {
+    let mut harness = harness();
+    let handle = run(&mut harness, None, Some(parts()), &environment()).await;
+    assert!(handle.is_none());
+    assert!(names(&harness.registry, CallbackList::Callbacks).is_empty());
+    assert!(names(&harness.registry, CallbackList::Success).is_empty());
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn without_parts_nothing_registers() {
+    let mut harness = harness();
+    let handle = run(&mut harness, Some(database()), None, &environment()).await;
+    assert!(handle.is_none());
+    assert!(names(&harness.registry, CallbackList::Callbacks).is_empty());
+    assert!(names(&harness.registry, CallbackList::Success).is_empty());
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn with_parts_the_logger_registers_in_the_callback_and_success_lists_once() {
+    let mut harness = harness();
+    let handle = run(
+        &mut harness,
+        Some(database()),
+        Some(parts()),
+        &environment(),
+    )
+    .await;
+    assert!(handle.is_none());
+    assert_eq!(
+        names(&harness.registry, CallbackList::Callbacks),
+        vec![CALLBACK_NAME.to_owned()]
+    );
+    assert_eq!(
+        names(&harness.registry, CallbackList::Success),
+        vec![CALLBACK_NAME.to_owned()]
+    );
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn an_enabled_collector_returns_a_handle_that_drains_and_keeps_the_registration() {
+    let mut harness = harness();
+    let mut environment = BTreeMap::new();
+    environment.insert("LITELLM_COLLECTOR_ENABLED".to_owned(), "true".to_owned());
+    environment.insert(
+        "LITELLM_COLLECTOR_ADDRESS".to_owned(),
+        format!("unix://{}/b069-collector.sock", env::temp_dir().display()),
+    );
+    environment.insert(
+        "LITELLM_COLLECTOR_DRAIN_TIMEOUT_SECONDS".to_owned(),
+        "0.2".to_owned(),
+    );
+    let started = run(&mut harness, Some(database()), Some(parts()), &environment).await;
+    let handle = started.expect("an enabled collector builds a producer");
+    assert_eq!(
+        names(&harness.registry, CallbackList::Success),
+        vec![CALLBACK_NAME.to_owned()]
+    );
+    handle.drain().await;
+    let outcome = handle
+        .producer
+        .lock()
+        .await
+        .publish(b"{}".to_vec(), &CancellationToken::new())
+        .await
+        .expect("a publish after the drain is answered");
+    assert_ne!(outcome, PublishOutcome::Queued);
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn a_bad_polling_setting_keeps_the_callback_unregistered() {
+    let mut harness = harness();
+    let mut environment = BTreeMap::new();
+    environment.insert(
+        "BACKGROUND_INTERACTION_COST_POLL_INITIAL_INTERVAL_SECONDS".to_owned(),
+        "not-a-number".to_owned(),
+    );
+    let handle = run(&mut harness, Some(database()), Some(parts()), &environment).await;
+    assert!(handle.is_none());
+    assert!(names(&harness.registry, CallbackList::Callbacks).is_empty());
+    assert!(names(&harness.registry, CallbackList::Success).is_empty());
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn a_remote_collector_address_keeps_the_callback_in_process() {
+    let mut harness = harness();
+    let mut environment = BTreeMap::new();
+    environment.insert("LITELLM_COLLECTOR_ENABLED".to_owned(), "true".to_owned());
+    environment.insert(
+        "LITELLM_COLLECTOR_ADDRESS".to_owned(),
+        "tcp://10.0.0.1:4000".to_owned(),
+    );
+    let handle = run(&mut harness, Some(database()), Some(parts()), &environment).await;
+    assert!(handle.is_none());
+    assert_eq!(
+        names(&harness.registry, CallbackList::Callbacks),
+        vec![CALLBACK_NAME.to_owned()]
+    );
+    assert_eq!(
+        names(&harness.registry, CallbackList::Success),
+        vec![CALLBACK_NAME.to_owned()]
+    );
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn with_shadow_ports_and_a_database_the_shadow_logger_registers() {
+    let mut harness = harness();
+    let handle = run_with_shadow(
+        &mut harness,
+        Some(database()),
+        Some(parts()),
+        &environment(),
+        Some(shadow_eval()),
+    )
+    .await;
+    assert!(handle.is_none());
+    assert_eq!(
+        names(&harness.registry, CallbackList::Success),
+        vec![
+            SHADOW_EVAL_CALLBACK_NAME.to_owned(),
+            CALLBACK_NAME.to_owned()
+        ]
+    );
+    assert_eq!(
+        names(&harness.registry, CallbackList::Callbacks),
+        vec![CALLBACK_NAME.to_owned()]
+    );
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn with_shadow_ports_but_no_database_nothing_registers() {
+    let mut harness = harness();
+    let handle = run_with_shadow(
+        &mut harness,
+        None,
+        Some(parts()),
+        &environment(),
+        Some(shadow_eval()),
+    )
+    .await;
+    assert!(handle.is_none());
+    assert!(names(&harness.registry, CallbackList::Success).is_empty());
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn without_shadow_ports_only_the_spend_logger_registers() {
+    let mut harness = harness();
+    let handle = run_with_shadow(
+        &mut harness,
+        Some(database()),
+        Some(parts()),
+        &environment(),
+        None,
+    )
+    .await;
+    assert!(handle.is_none());
+    assert_eq!(
+        names(&harness.registry, CallbackList::Success),
+        vec![CALLBACK_NAME.to_owned()]
+    );
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn without_parts_the_shadow_logger_still_registers() {
+    let mut harness = harness();
+    let handle = run_with_shadow(
+        &mut harness,
+        Some(database()),
+        None,
+        &environment(),
+        Some(shadow_eval()),
+    )
+    .await;
+    assert!(handle.is_none());
+    assert_eq!(
+        names(&harness.registry, CallbackList::Success),
+        vec![SHADOW_EVAL_CALLBACK_NAME.to_owned()]
+    );
+    finish(harness).await;
+}
+
+#[tokio::test]
+async fn the_store_adapter_reports_a_missing_pool_per_call() {
+    let tables = StoreShadowTables { store: database() };
+    let error = tables.find_active_jobs(Utc::now()).await.unwrap_err();
+    assert!(matches!(error, DbError::NoDbConnected));
+}
+
+fn attempt_row() -> ShadowAttemptRow {
+    ShadowAttemptRow {
+        job_id: "job-1".to_owned(),
+        request_id: "request-1".to_owned(),
+        router_name: "arm-a".to_owned(),
+        outcome: AttemptOutcome::Shadow,
+        tier: None,
+        real_model: None,
+        shadow_model: None,
+        confidence: None,
+        judge_cost: Decimal::ZERO,
+        shadow_cost: Decimal::ZERO,
+        shadow_classifier_cost: Decimal::ZERO,
+        real_cost: None,
+        real_classifier_cost: Decimal::ZERO,
+        real_cache_hit: false,
+        error: None,
+    }
+}
+
+#[tokio::test]
+async fn every_store_adapter_call_errors_without_a_pool() {
+    let tables = StoreShadowTables { store: database() };
+    let job_ids = ["job-1".to_owned()];
+    let stats_error = tables.attempt_stats(&job_ids).await.unwrap_err();
+    assert!(matches!(stats_error, DbError::NoDbConnected));
+    let attempt_error = tables.insert_attempt(&attempt_row()).await.unwrap_err();
+    assert!(matches!(attempt_error, DbError::NoDbConnected));
+    let funnel_error = tables
+        .upsert_funnel("job-1", FunnelCounters::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(funnel_error, DbError::NoDbConnected));
+}
+
+#[tokio::test]
+async fn the_spend_counter_adapter_forwards_the_key_and_cost() {
+    let write: ShadowWrite = Arc::new(|key: String, cost: Decimal| -> ShadowWriteFuture {
+        Box::pin(async move {
+            assert_eq!(key, "spend:shadow_eval:job-1");
+            assert_eq!(cost, Decimal::new(5, 2));
+            Ok(())
+        })
+    });
+    let counter = ShadowSpendCounter { write };
+    counter
+        .add_spend("spend:shadow_eval:job-1", Decimal::new(5, 2))
+        .await
+        .unwrap();
+}

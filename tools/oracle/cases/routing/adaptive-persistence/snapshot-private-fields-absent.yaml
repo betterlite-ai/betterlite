@@ -1,0 +1,30 @@
+kind: probe
+name: adaptive-persistence-snapshot-private-fields-absent
+probes:
+  - clock: {unix_millis: 1000000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      adaptive_persistence:
+        router_name: probe
+        available_models: [fast, smart]
+        steps:
+          - kind: add_session
+            snapshot:
+              session_id: s1
+              router_name: probe
+              model_name: fast
+              classified_type: general
+              misalignment_count: 1
+              stagnation_count: 2
+              disengagement_count: 3
+              satisfaction_count: 4
+              failure_count: 5
+              loop_count: 6
+              exhaustion_count: 7
+              turn_count: 8
+              last_processed_turn: 7
+              clean_credit_awarded: true
+              terminal_status: 200
+          - kind: flush_sessions
+          - kind: dump
+compare: {ignore: []}

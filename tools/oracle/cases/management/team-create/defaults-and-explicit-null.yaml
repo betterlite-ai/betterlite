@@ -1,0 +1,54 @@
+# default_team_params fills null fields; an explicit null budget_duration suppresses its default.
+# The amounts are quoted because a database case's config is rewritten through serde_saphyr, and a
+# YAML number there goes out as serde_json's arbitrary-precision map, which LiteLLM reads as a dict.
+name: team-create-defaults-and-explicit-null
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    default_team_params:
+      max_budget: '5'
+      budget_duration: 1d
+      tpm_limit: '100'
+      rpm_limit: '50'
+    default_team_settings:
+      - team_id: legacy-team
+        max_budget: '7'
+env: {}
+request:
+  method: POST
+  path: /team/new
+  headers:
+    authorization: Bearer sk-admin
+    content-type: application/json
+  body:
+    team_alias: defaults-team
+    budget_duration: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  numeric:
+    - pointer: /max_budget
+      absolute_tolerance: 0
+      why: pydantic dumps the float 5.0 and betterlite reads its decimal column as 5
+  expected_difference:
+    - pointer: /spend
+      reference: 0.0
+      rust: 0
+      why: PostgreSQL returns spend as the float 0.0 and betterlite reads the column as a decimal
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191
+  ignore:
+    - pointer: /team_id
+      why: both sides mint a fresh uuid for the created team
+    - pointer: /created_at
+      why: each server stamps the row with its own clock
+    - pointer: /updated_at
+      why: each server stamps the row with its own clock
+database:
+  seed:
+    users:
+      - {user_id: admin-user}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}

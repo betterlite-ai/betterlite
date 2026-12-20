@@ -61,7 +61,10 @@ fn trace_selects_each_reply_and_stops_at_its_bound() {
     })
     .take(MAX_TRACE + 1)
     .collect::<Vec<_>>();
-    let exhausted = Err("provider answer sequence exhausted".to_owned());
+    let exhausted = Err(
+        "provider answer sequence exhausted: POST / came after all 256 answers of the case"
+            .to_owned(),
+    );
     assert_eq!(
         [&admitted[255], &admitted[256], &admitted[MAX_TRACE - 1]],
         [&Ok(255), &exhausted, &exhausted]

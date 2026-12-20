@@ -1,0 +1,30 @@
+{
+  "kind": "helper",
+  "name": "mcp-semantic-hook-expand-without-query-keeps-all-expanded",
+  "call": {
+    "b8201": {
+      "operation": "pre_call",
+      "enabled": true,
+      "embedding_model": "replay-embedding",
+      "top_k": 10,
+      "similarity_threshold": 0.3,
+      "vectors": {},
+      "seed_tools": [],
+      "expanded": [
+        {"type": "function", "name": "weather", "description": "get the weather forecast"},
+        {"type": "function", "name": "stocks", "description": "get stock quotes"}
+      ],
+      "request": {
+        "tools": [
+          {"type": "mcp", "server_url": "litellm_proxy"}
+        ]
+      },
+      "call_type": "acompletion"
+    }
+  },
+  "calls": [],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

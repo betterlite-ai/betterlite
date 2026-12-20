@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::future::{Future, IntoFuture as _};
 use std::io;
-use std::net::TcpListener as StdTcpListener;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,6 +22,7 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_core::agents::json::AgentJson;
 use betterlite_core::agents::provider::a2a::JsonRpcId;
 use betterlite_http::proxy::{ProxiedClient, base_builder, limits::TransportLimits};
+use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::StreamExt as _;
 use rstest::rstest;
 use secrecy::{ExposeSecret, SecretString};
@@ -199,11 +199,6 @@ where
     drained.unwrap();
     let seen = state.seen.lock().unwrap().clone();
     (outcome, seen)
-}
-
-fn unused_base() -> String {
-    let listener = StdTcpListener::bind("127.0.0.1:0").unwrap();
-    format!("http://{}", listener.local_addr().unwrap())
 }
 
 fn pooled_client() -> ProxiedClient {
@@ -545,13 +540,15 @@ enum RetryOutcome {
 #[tokio::test]
 async fn native_send_retry(#[case] scenario: &str) {
     let (listener, base) = start_agent().await;
-    let dead = unused_base();
-    let other = unused_base();
+    let dead = RefusedPort::bind().unwrap();
+    let other = RefusedPort::bind().unwrap();
+    let dead_url = format!("http://{}", dead.address);
+    let other_url = format!("http://{}", other.address);
     let streaming = scenario.starts_with("stream");
     let card_url = if scenario == "stream-propagate" {
         base.clone()
     } else {
-        dead
+        dead_url
     };
     let reply = if scenario == "stream-propagate" {
         Reply::Sse(vec![status_frame(), String::from("data: not-json\n\n")])
@@ -567,7 +564,7 @@ async fn native_send_retry(#[case] scenario: &str) {
     };
     let pool = pooled_client();
     let api_base = if scenario.ends_with("give-up") {
-        other
+        other_url
     } else {
         base.clone()
     };

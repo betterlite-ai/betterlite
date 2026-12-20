@@ -1,0 +1,9 @@
+kind: helper
+name: daily-activity-entities-customer-denial-seed
+call:
+  b3095:
+    function: dispatch_customer
+    caller: {user_id: alice, user_role: internal_user}
+    query: {end_user_ids: null, start_date: null, end_date: null, model: null, api_key: null, exclude_end_user_ids: null, timezone: null}
+env: {}
+compare: {ignore: []}

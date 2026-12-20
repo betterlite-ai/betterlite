@@ -1,0 +1,13 @@
+kind: helper
+name: member-row-write-defaults-seed
+call:
+  member_row_write:
+    user_id: seed-user
+    user_email: seed@example.com
+    default_internal_user_params:
+      models: [gpt-4o]
+      max_budget: 12.5
+    max_internal_user_budget: 10.0
+    internal_user_budget_duration: 1d
+env: {}
+compare: {ignore: []}

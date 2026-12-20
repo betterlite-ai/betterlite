@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 
-use betterlite_core::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::vector_store_records::records::vector::{
     VectorStoreChunkingStrategy, VectorStoreExpirationPolicy,
@@ -25,29 +25,12 @@ pub enum Operation {
     List,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
-}
-
-impl Mode {
-    const fn client_kind(self) -> ClientKind {
-        match self {
-            Self::Sync => ClientKind::Sync,
-            Self::Asynchronous => ClientKind::Asynchronous,
-        }
-    }
-}
-
 // The six handlers' inputs: the operation and its mode, the id, the typed optional params, the overrides and the list query
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Call {
     pub operation: Operation,
-    pub mode: Mode,
+    pub mode: ClientKind,
     #[serde(default)]
     pub vector_store_id: Option<String>,
     #[serde(default)]

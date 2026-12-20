@@ -630,6 +630,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "perplexity_replies"
+path = "fuzz_targets/perplexity_replies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "fireworks_ai_rerank_response"
 path = "fuzz_targets/fireworks_ai_rerank_response.rs"
 test = false
@@ -730,6 +737,20 @@ bench = false
 [[bin]]
 name = "speech_audio"
 path = "fuzz_targets/speech_audio.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "edenai_cost_reply"
+path = "fuzz_targets/edenai_cost_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nadir_cost_reply"
+path = "fuzz_targets/nadir_cost_reply.rs"
 test = false
 doc = false
 bench = false

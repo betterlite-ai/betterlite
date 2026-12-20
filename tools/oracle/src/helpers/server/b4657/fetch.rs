@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use betterlite_mcp::credential_contracts::auth_config::id_jag::{
     ClientAuth, ClientSecretAuth, PrivateKeyJwtAuth,
 };
-use betterlite_server::mcp::outbound_credentials::token_endpoint::TokenEndpointClient;
-use betterlite_server::mcp::outbound_credentials::token_endpoint::post::{
+use betterlite_server_mcp::mcp::outbound_credentials::token_endpoint::TokenEndpointClient;
+use betterlite_server_mcp::mcp::outbound_credentials::token_endpoint::post::{
     PostedForm, TokenEndpointPost,
 };
 use secrecy::{ExposeSecret as _, SecretString};

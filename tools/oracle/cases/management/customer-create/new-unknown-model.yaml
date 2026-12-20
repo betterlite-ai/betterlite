@@ -1,0 +1,30 @@
+name: customer-create-new-unknown-model
+config: |
+  model_list:
+    - model_name: known-model
+      litellm_params:
+        model: openai/oracle-gpt
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-key
+  general_settings:
+    master_key: oracle-master-unknown-model
+env: {}
+request:
+  method: POST
+  path: /customer/new
+  headers:
+    Authorization: Bearer oracle-master-unknown-model
+  body:
+    user_id: unknown-model-customer
+    default_model: other-model
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: the diagnostic names the configured model set, which each runtime spells differently

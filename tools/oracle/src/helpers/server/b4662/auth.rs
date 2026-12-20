@@ -7,11 +7,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use betterlite_oracle_helper_api::error::HelperError;
-use betterlite_server::mcp::oauth_caches::MCPOAuth2TokenCache;
-use betterlite_server::mcp::oauth_caches::auth::{McpAuthOverride, McpAuthValue};
-use betterlite_server::mcp::oauth_caches::resolve_mcp_auth;
-use betterlite_server::mcp::oauth_caches::resolved_token_header;
-use betterlite_server::mcp::outbound_credentials::client_credentials::token_post::M2mTokenEndpointPost;
+use betterlite_server_mcp::mcp::oauth_caches::MCPOAuth2TokenCache;
+use betterlite_server_mcp::mcp::oauth_caches::auth::{McpAuthOverride, McpAuthValue};
+use betterlite_server_mcp::mcp::oauth_caches::resolve_mcp_auth;
+use betterlite_server_mcp::mcp::oauth_caches::resolved_token_header;
+use betterlite_server_mcp::mcp::outbound_credentials::client_credentials::token_post::M2mTokenEndpointPost;
 
 use super::support::{self, FixedClock, OutcomeSpec, ScriptedPost, ServerSpec};
 

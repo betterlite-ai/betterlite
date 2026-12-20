@@ -5,13 +5,11 @@ use betterlite_azure::passthrough::config::AzurePassthroughConfig;
 use betterlite_azure::passthrough::logging::{
     ChatReplyProjection, ChatStreamAssembly, NoChatReplyProjection, NoChatStreamAssembly,
 };
-use betterlite_logging::passthrough_logging_state::response::PassThroughResponseObject;
-use betterlite_models::decisions::Json as DecisionsJson;
 use betterlite_ocr::response::OCRResponse;
 use betterlite_openai::chat_choices::reply::ResponseReply;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::passthrough::transformation::types::{
-    PassthroughLogging, PassthroughTarget, PassthroughUrlRequest, RelayedBody, RelayedResponse,
+    PassthroughLogging, PassthroughTarget, PassthroughUrlRequest, RelayedResponse,
 };
 use betterlite_openai::passthrough::transformation::{
     BasePassthroughConfig, logged_relay_shape, model_group_from, relayed_body,
@@ -155,7 +153,10 @@ impl<Reply, Stream> FoundryPassthroughPlan<Reply, Stream> {
         if let Some(shaped_log) = shaped {
             return Some(FoundryRelayedLog::Relay(shaped_log));
         }
-        standard_response(relayed.reply.body).map(FoundryRelayedLog::Standard)
+        relayed_body(relayed.reply.body)
+            .ok()?
+            .into_standard_response()
+            .map(FoundryRelayedLog::Standard)
     }
 }
 
@@ -234,13 +235,4 @@ where
             .handle_collected_chunks(all_chunks, logging_obj, target)
             .map(FoundryRelayedLog::Azure)
     }
-}
-
-// StandardPassThroughResponseObject(response=relayed_body(httpx_response))
-fn standard_response(body: &[u8]) -> Option<PassThroughResponseObject> {
-    let response: DecisionsJson = match relayed_body(body).ok()? {
-        RelayedBody::Json(object) => serde_json::from_value(serde_json::json!(object)).ok()?,
-        RelayedBody::Text(text) => DecisionsJson::Text(text),
-    };
-    Some(PassThroughResponseObject { response })
 }

@@ -1,9 +1,15 @@
-use crate::state::ServerState;
-use axum::Router;
 use std::sync::Arc;
 
-#[cfg_attr(test, mutants::skip)]
-pub(crate) fn routes(_state: &Arc<ServerState>) -> Router {
-    // the route owner fills this router
-    Router::new()
+use axum::Router;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::claude_gateway_policy::ClaudeGatewayPolicyInput;
+
+use crate::api::claude_gateway_settings::{self, ClaudeGatewaySettingsState};
+use crate::state::ServerState;
+
+pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    claude_gateway_settings::mount(ClaudeGatewaySettingsState {
+        policy: ClaudeGatewayPolicyInput::from(&state.config.sections.claude_gateway_policy),
+        limits: ApiLimits::default(),
+    })
 }

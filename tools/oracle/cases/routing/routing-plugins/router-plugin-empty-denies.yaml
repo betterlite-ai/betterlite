@@ -1,0 +1,24 @@
+kind: probe
+name: routing-plugins-router-plugin-empty-denies
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      routing_plugins:
+        stage: router
+        models: [openai/a, openai/b]
+        plugins:
+          - {keep: [], signal: policy}
+        messages:
+          - {role: user, content: hello}
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      routing_plugins:
+        stage: router
+        models: [openai/a, openai/b]
+        plugins:
+          - {keep: [openai/a], signal: tenant}
+          - {keep: [openai/b], signal: budget}
+        messages:
+          - {role: user, content: hello}

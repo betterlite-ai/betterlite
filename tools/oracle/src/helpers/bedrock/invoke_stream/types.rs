@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use betterlite_bedrock::agentcore_stream::transport::HandlerKind;
 use betterlite_models::decisions::Json;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use indexmap::IndexMap;
 use serde::Deserialize;
 
@@ -15,7 +16,7 @@ pub(crate) enum Input {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Run {
-    pub(crate) wrapper: Wrapper,
+    pub(crate) wrapper: EntryPoint,
     pub(crate) client: Client,
     pub(crate) model: String,
     pub(crate) api_base: String,
@@ -38,13 +39,6 @@ pub(crate) struct Run {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Wrapper {
-    Async,
-    Sync,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub(crate) enum Client {
     None,
     Async,
@@ -55,9 +49,9 @@ impl Run {
     // A real POST needs a fixture of the wrapper's own kind, the pair LiteLLM's typed client argument allows.
     pub(crate) const fn identity_kind(&self) -> Result<HandlerKind, &'static str> {
         match (self.wrapper, self.client) {
-            (Wrapper::Async, Client::Async) => Ok(HandlerKind::Async),
-            (Wrapper::Sync, Client::Sync) => Ok(HandlerKind::Sync),
-            (Wrapper::Async | Wrapper::Sync, Client::None | Client::Async | Client::Sync) => {
+            (EntryPoint::Async, Client::Async) => Ok(HandlerKind::Async),
+            (EntryPoint::Sync, Client::Sync) => Ok(HandlerKind::Sync),
+            (EntryPoint::Async | EntryPoint::Sync, Client::None | Client::Async | Client::Sync) => {
                 Err("a wrapper identity run needs a client of the wrapper's kind")
             }
         }

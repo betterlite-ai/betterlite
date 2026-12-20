@@ -26,7 +26,9 @@ pub(crate) struct StepsCompareInput<'input> {
 }
 
 // The transcript compares once more through compare::compare with a sentinel response pair.
-pub(crate) fn compare_case_steps(input: StepsCompareInput<'_>) -> Result<bool, OracleError> {
+pub(crate) fn compare_case_steps(
+    input: StepsCompareInput<'_>,
+) -> Result<Option<Difference>, OracleError> {
     let result = compare_steps(input.steps, input.first, input.second).and_then(|()| {
         compare_transcript(input.steps, input.first_requests, input.second_requests)
     });
@@ -54,7 +56,7 @@ pub(crate) fn compare_case_steps(input: StepsCompareInput<'_>) -> Result<bool, O
         &artifact_directory,
         input.case.native_feature_eligibility,
     )?;
-    Ok(result.is_err())
+    Ok(result.err())
 }
 
 pub(crate) fn compare_steps(

@@ -1,0 +1,12 @@
+task: B10260
+deviations:
+- what: 'ProxyRouter::model_info is a method of the RouterModelInfoLookup trait in crates/betterlite-router-ports/src/proxy_router/model_info.rs, not an inherent method on ProxyRouter.'
+  why: The workspace denies clippy::multiple_inherent_impl and ProxyRouter's one inherent impl block lives in router.rs, outside this task's scope; the method name, arguments and answer are unchanged.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6416-L6500
+- what: 'The full model info read, full_model_info in model_info.rs, builds each record per call from disabled per-call caches, where litellm.get_model_info returns the record cached under (model, custom_llm_provider, api_base) when no api_key is given (utils.py L6407-L6413).'
+  why: 'B2225''s get_model_info reads records from a MetadataCaches, which owns two ModelInfoCache values; ModelInfoCache has no Clone and keeps get and put private to betterlite-models, so router-ports cannot share ProxyRouter''s model_info_cache with it, and that field and its construction live in router.rs outside this task''s scope. The disabled caches keep out every record built during construction, and the record content is the same.'
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6407-L6413
+- what: 'The fireworks_ai provider overlay catalog is built by fireworks_catalog in proxy_router/model_info.rs, a third copy of the filter-and-parse builders at crates/betterlite-server/src/utility_routes/metadata.rs:72 and crates/betterlite-python/src/model_info/lookup.rs:174.'
+  why: 'The shared home next to Catalog and MODEL_COST_KEY_PREFIX, betterlite-models, and both other call sites are outside this task''s scope.paths, so this task cannot add the shared builder and switch them to it. betterlite-router-ports cannot call the server copy because betterlite-server depends on betterlite-router-ports, and the python copy is private while betterlite-python depends on betterlite-router-ports, so the dependency cannot point back. A task that owns betterlite-models and those two files should add one catalog builder there and call it from all three.'
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6395-L6399
+kept_bugs: []

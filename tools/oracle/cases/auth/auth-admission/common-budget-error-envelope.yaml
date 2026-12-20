@@ -1,0 +1,34 @@
+# A request that authenticates and then names no configured deployment gets the same public error
+# on both proxies. The 429 budget_exceeded envelope the common checks raise needs a key whose
+# budget row is over its limit, which the booted server does not authenticate yet; that
+# translation is pinned by betterlite-auth's
+# auth_errors::tests::conversion::budget_details_exception_message_and_status and
+# conversion_order_budget_default_422_and_absent_status_429, and the stage forwarding is proven by
+# auth::central_auth_checks::tests::failure_stops_downstream.
+name: auth-admission-common-budget-error-envelope
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: budget-model
+      litellm_params:
+        model: openai/budget-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: missing-budget-model
+    messages:
+      - {role: user, content: Say hello.}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

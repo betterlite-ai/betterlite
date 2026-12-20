@@ -8,7 +8,7 @@ use super::super::{
     BUILD_DEADLINE, MAX_MESSAGE_BYTES, OPERATION_DEADLINE, ProbeReply, ProbeRequest, ProbeSample,
     parse_message, probe,
 };
-use super::{REQUEST, assert_gone, read_pid, request, scratch, shell};
+use super::{REQUEST, exited_within, read_pid, request, scratch, shell};
 use crate::OracleError;
 
 #[rstest]
@@ -106,6 +106,7 @@ async fn the_child_dies_with_its_probe(
     let timed_out =
         matches!(&outcome, Ok(Err(OracleError::ProbeTimeout(elapsed))) if *elapsed == deadline);
     assert!(timed_out || (outcome.is_err() && deadline == OPERATION_DEADLINE));
-    assert_gone(&read_pid(&pid_path).await).await;
+    let pid = read_pid(&pid_path).await.parse::<u32>().unwrap();
+    assert!(exited_within(pid, Duration::from_secs(2)).await);
     fs::remove_file(pid_path).await.unwrap();
 }

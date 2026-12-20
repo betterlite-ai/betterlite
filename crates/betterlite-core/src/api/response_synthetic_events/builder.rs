@@ -43,7 +43,7 @@ pub(super) struct PartContext<'part> {
 }
 
 // ast-grep-ignore: no-long-names
-pub fn build_synthetic_response_events<C>(
+pub async fn build_synthetic_response_events<C>(
     transformed: &mut ResponsesApiResponse,
     calculator: Option<&C>,
     chunk_size: i64,
@@ -51,7 +51,14 @@ pub fn build_synthetic_response_events<C>(
 where
     C: ResponsesCostCalculator,
 {
-    stamping::stamp_usage_cost(transformed, calculator);
+    stamping::stamp_usage_cost(transformed, calculator).await;
+    build_unstamped_events(transformed, chunk_size)
+}
+
+pub fn build_unstamped_events(
+    transformed: &mut ResponsesApiResponse,
+    chunk_size: i64,
+) -> Result<Vec<ResponsesAPIStreamingResponse>, SyntheticEventsError> {
     let mut build = BuildContext {
         chunk_size,
         sequence_number: 0,

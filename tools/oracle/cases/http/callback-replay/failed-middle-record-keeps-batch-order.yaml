@@ -1,0 +1,77 @@
+kind: http_scenario
+name: callback-replay-failed-middle-record-keeps-batch-order
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: the-middle-record-fails-and-the-batch-continues
+    request:
+      method: POST
+      path: /v1/rust_control_plane/logs
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-test
+      body:
+        records:
+          - status: success
+            standard_logging_payload:
+              id: chatcmpl-first
+              call_type: acompletion
+              stream: false
+              response_cost: 0.001
+              status: success
+              model: gpt-4
+              custom_llm_provider: openai
+              startTime: 1700000000.0
+              endTime: 1700000001.0
+              prompt_tokens: 3
+              completion_tokens: 4
+              total_tokens: 7
+              cache_hit: false
+              messages:
+                - {role: user, content: first}
+              response:
+                id: chatcmpl-first
+              metadata:
+                user_api_key_hash: hash-first
+          - status: success
+            standard_logging_payload:
+              id: chatcmpl-second
+              call_type: acompletion
+              stream: false
+              response_cost: 0.001
+              status: success
+              model: gpt-4
+              custom_llm_provider: openai
+              startTime: 253402300800
+              endTime: 1700000001.0
+              prompt_tokens: 3
+              completion_tokens: 4
+              total_tokens: 7
+              cache_hit: false
+              messages:
+                - {role: user, content: second}
+              response:
+                id: chatcmpl-second
+              metadata:
+                user_api_key_hash: hash-second
+          - status: failure
+            error: third record failed
+            standard_logging_payload:
+              id: chatcmpl-third
+              call_type: acompletion
+              stream: false
+              response_cost: 0.0
+              status: failure
+              model: gpt-4
+              custom_llm_provider: openai
+              startTime: 1700000000.0
+              endTime: 1700000001.0
+              messages:
+                - {role: user, content: third}
+              metadata:
+                user_api_key_hash: hash-third
+    compare:
+      body: whole

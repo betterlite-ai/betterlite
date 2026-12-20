@@ -1,0 +1,177 @@
+[package]
+name = "betterlite-server-ops-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata]
+cargo-fuzz = true
+[dependencies]
+betterlite-server-ops = { path = "..", features = ["testing"] }
+libfuzzer-sys = "0.4.9"
+serde_json = "1.0.154"
+
+[[bin]]
+name = "autorouter_presets"
+path = "fuzz_targets/autorouter_presets.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "blog_feed"
+path = "fuzz_targets/blog_feed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cache_settings_parser"
+path = "fuzz_targets/cache_settings_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "callback_config_body"
+path = "fuzz_targets/callback_config_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compliance_request"
+path = "fuzz_targets/compliance_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_field_body"
+path = "fuzz_targets/config_field_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_update"
+path = "fuzz_targets/config_update.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "coordination_settings"
+path = "fuzz_targets/coordination_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "enrich_request"
+path = "fuzz_targets/enrich_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gcp_iam_token"
+path = "fuzz_targets/gcp_iam_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "inspect_request"
+path = "fuzz_targets/inspect_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plugin_registry"
+path = "fuzz_targets/plugin_registry.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plugin_session_claim"
+path = "fuzz_targets/plugin_session_claim.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "policy_crud_request"
+path = "fuzz_targets/policy_crud_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "policy_version_request"
+path = "fuzz_targets/policy_version_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "search_call_body"
+path = "fuzz_targets/search_call_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spend_ingress"
+path = "fuzz_targets/spend_ingress.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tool_policy_request"
+path = "fuzz_targets/tool_policy_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tool_report"
+path = "fuzz_targets/tool_report.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signup_defaults"
+path = "fuzz_targets/signup_defaults.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "search_settings"
+path = "fuzz_targets/search_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "caching_requests_query"
+path = "fuzz_targets/caching_requests_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "suggest_request"
+path = "fuzz_targets/suggest_request.rs"
+test = false
+doc = false
+bench = false

@@ -165,7 +165,7 @@ fn an_unsupported_provider_prepares_no_rerank() {
 #[test]
 fn a_cohere_rerank_reply_is_decoded() {
     let prepared = RerankFixture::new(ProviderId::Cohere, "rerank-v3.5").prepared();
-    let answer = embedding_result(decode(&prepared, 200, RERANK_REPLY).unwrap());
+    let answer = rerank_result(decode(&prepared, 200, RERANK_REPLY).unwrap());
     let EmbeddingRerankResult::Rerank(reply) = answer else {
         panic!("the rerank answer");
     };
@@ -179,7 +179,7 @@ fn a_cohere_rerank_reply_is_decoded() {
 fn a_jina_rerank_reply_is_decoded() {
     let prepared = RerankFixture::new(ProviderId::JinaAi, "jina-reranker-v2").prepared();
     let reply = r#"{"id":"r-1","results":[{"index":0,"relevance_score":0.5,"document":{"text":"doc"}}],"usage":{"total_tokens":2}}"#;
-    let answer = embedding_result(decode(&prepared, 200, reply).unwrap());
+    let answer = rerank_result(decode(&prepared, 200, reply).unwrap());
     let EmbeddingRerankResult::Rerank(decoded) = answer else {
         panic!("the rerank answer");
     };
@@ -193,7 +193,7 @@ fn an_infinity_rerank_reply_is_decoded() {
     fixture.setup.api_base = Some(String::from("https://infinity.test"));
     let prepared = fixture.prepared();
     let reply = r#"{"id":"r-1","results":[{"index":0,"relevance_score":0.5}]}"#;
-    let answer = embedding_result(decode(&prepared, 200, reply).unwrap());
+    let answer = rerank_result(decode(&prepared, 200, reply).unwrap());
     let EmbeddingRerankResult::Rerank(decoded) = answer else {
         panic!("the rerank answer");
     };
@@ -205,7 +205,7 @@ fn an_infinity_rerank_reply_is_decoded() {
 #[test]
 fn a_voyage_rerank_reply_is_rewritten() {
     let prepared = RerankFixture::new(ProviderId::Voyage, "rerank-2").prepared();
-    let answer = embedding_result(decode(&prepared, 200, VOYAGE_RERANK_REPLY).unwrap());
+    let answer = rerank_result(decode(&prepared, 200, VOYAGE_RERANK_REPLY).unwrap());
     let EmbeddingRerankResult::Rerank(reply) = answer else {
         panic!("the rerank answer");
     };

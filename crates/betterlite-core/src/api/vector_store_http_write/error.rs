@@ -4,6 +4,7 @@ use std::str::from_utf8;
 use std::time::Duration;
 
 use betterlite_config::tls::TlsPolicyError;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::pool::PoolError;
@@ -14,7 +15,6 @@ use serde_json::Number;
 use thiserror::Error;
 
 use super::config::WriteConfig;
-use super::service::ClientKind;
 
 pub type HeaderMap = BTreeMap<String, Json>;
 

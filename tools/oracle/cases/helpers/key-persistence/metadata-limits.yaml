@@ -1,0 +1,26 @@
+kind: helper
+name: key-persistence-metadata-limits
+call:
+  key_persistence:
+    salt_key: b893-salt
+    metadata:
+      logging:
+        - callback_name: custom
+          callback_vars:
+            api_key: sk-callback-secret
+            endpoint: https://example.test
+      callback_settings:
+        callback_vars:
+          api_key: sk-settings-secret
+      team: t1
+      model_rpm_limit: {old-model: 5}
+    model_rpm_limit: {gpt-4o: 10, claude: 20}
+    model_tpm_limit: {gpt-4o: 100}
+    mcp_rpm_limit: {server-1: 3}
+    tag_rpm_limit: {fast: 7}
+    guardrails: [guard-1]
+    policies: []
+    prompts: null
+env:
+  LITELLM_SALT_KEY: b893-salt
+compare: {ignore: []}

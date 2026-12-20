@@ -126,8 +126,13 @@ description: >-
   B1100 registers routes/user_info.rs as a stub, so fill only crates/betterlite-server/src/routes/user_info.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/user_info.rs
-    - crates/betterlite-server/src/user_info/**
+    - "crates/betterlite-server/src/state.rs"
+    - "crates/betterlite-server/src/state/callback_loggers.rs"
+    - "crates/betterlite-server/src/budget_services.rs"
+    - "crates/betterlite-server/src/budget_services/**"
+    - "crates/betterlite-server/src/app/callbacks/telemetry.rs"
+    - crates/betterlite-server-management/src/user_info.rs
+    - crates/betterlite-server-management/src/user_info/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/user_info.rs
     - crates/betterlite-server/src/routes/user_info/**
@@ -203,7 +208,7 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^user_info::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^user_info::tests::/)
         - test(/replays_the_/)'
     - id: config-tests
       why: The actual configuration loader rejects, ignores or misresolves a new setting.
@@ -252,20 +257,21 @@ out_of_scope:
   - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B796 owns get_user_key_counts (L2067-L2101),
     _validate_sort_params (L2104-L2133), _authorize_user_list_request (L2136-L2199), get_users (L2224-L2388).'
   - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B797 owns delete_user (L2397-L2604).'
-  - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B798 owns resolve_user_daily_activity_entity_ids
-    (L2866-L2875), _resolve_user_email_metadata (L2878-L2889), get_user_daily_activity (L2899-L3004).'
+  - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B10158 owns resolve_user_daily_activity_entity_ids
+    (L2866-L2875); B798 owns _resolve_user_email_metadata (L2878-L2889), get_user_daily_activity (L2899-L3004).'
   - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B1203 owns _resolve_org_filter_for_user_search
-    (L2653-L2716), _resolve_team_org_filter (L2719-L2754), ui_view_users (L2766-L2860), _user_search_where
-    (L2205-L2215).'
+    (L2653-L2716), _resolve_team_org_filter (L2719-L2754), ui_view_users (L2766-L2860).'
+  - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B10149 owns _user_search_where (L2205-L2215).'
   - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B1226 owns check_if_default_team_set
     (L413-L434), add_new_user_to_default_team (L437-L467).'
   - 'litellm/proxy/management_endpoints/internal_user_endpoints.py::add_internal_user_to_organization:
     no production caller at the pinned commit; repository-wide identifier search finds only this definition.'
   - No new untyped byte boundary; shared config/HTTP/row decoders remain with their named owners.
 pitfalls:
+  - "Pass B10218's `&*state.proxy_diagnostics.notices` as handle_exception_on_proxy's diagnostics and set a Failure's location with Location::caller() where it builds one; never write another ProxyDiagnostics impl."
   - Admin V1 without an ID omits directory redaction; explicit-ID V1 and V2 apply it.
   - V2 denies unrelated org admins with 404 and has no pagination; V1 other-user denial is 403.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2900
   max_new_expects: 0
 review_level: security

@@ -45,6 +45,7 @@ pub fn build_audit_logger(
             clock: Arc::new(SystemClock),
             monotonic: Arc::new(SystemMonotonic::default()),
             environment: Arc::clone(&inputs.env),
+            aws: Arc::clone(&inputs.aws),
             throttle_observer: None,
             cold_storage_logger: None,
             tasks: Some(inputs.tracker.clone()),

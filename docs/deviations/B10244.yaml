@@ -1,0 +1,15 @@
+task: B10244
+deviations:
+  - what: On Windows, metrics_cleanup::is_running answers whether a process with the pid exists. LiteLLM's os.kill(pid, 0) calls GenerateConsoleCtrlEvent(CTRL_C_EVENT, pid) there, which raises an uncaught OSError for a pid outside the console's process groups, so mark_dead_workers fails the worker's startup, and a live pid inside those groups gets Ctrl+C.
+    why: No working setup relies on a startup failure or on interrupting a live worker, and Python's os.kill has no portable way to ask a pid whether it is alive.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prometheus_cleanup.py#L46-L53
+  - what: On Windows a unix:// collector address fails to connect with an Unsupported error naming the path, so the producer warns, backs off and applies its on_unavailable policy. LiteLLM's asyncio.open_unix_connection does not exist on Windows, the AttributeError escapes _connect's except clause, the writer task ends and the spend event is lost without the fallback.
+    why: A lost spend event is lost data, which the owned-behavior rule fixes rather than copies.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_event_producer.py#L104-L111
+  - what: Folders created with mode 0o700 (private_json, the Hugging Face token folder, the xAI token folder and the billing PEM folder) inherit their parent's ACL on Windows. Python 3.13 and newer give a 0o700 os.mkdir an owner-only ACL on Windows while Python 3.12 and older do not, so LiteLLM's outcome depends on its Python version.
+    why: Setting an ACL needs Win32 security calls that only unsafe code reaches, and the rules forbid unsafe; under the user profile and its Temp folder the inherited ACL already admits only the user, SYSTEM and Administrators.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/private_json.py#L12-L16
+  - what: The ChatGPT user agent's OS release on Windows is "11" from build 22000 and "10" below it, Python 3.12's client release table, for client and server Windows alike. Python 3.12 and newer name server releases ("2019Server", "2022Server", "2025Server") and Python 3.11 and older say "10" on Windows 11.
+    why: The release differs across LiteLLM's own Python versions; a server name needs the product type, and no safe API in the wheel's dependency tree reads it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/chatgpt/common_utils.py#L213-L224
+kept_bugs: []

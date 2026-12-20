@@ -1,0 +1,12 @@
+task: B3623
+deviations:
+  - what: The two aiplatform path entries and their OpenAPI tags ("Vertex AI Pass-through", "pass-through") are not reproduced, and the hyphen alias has no include_in_schema marker because nothing is generated.
+    why: betterlite builds its schema from the typed routes B8608 mounts; no client behavior depends on the tags, and LiteLLM hides the hyphen alias from the schema too.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2890-L2900
+  - what: A request whose endpoint tail is empty, /vertex_ai/ or /vertex_ai, answers 404, while LiteLLM's Starlette path converter matches the empty tail and its slash redirect answers /vertex_ai with a 307 to /vertex_ai/.
+    why: axum's {*endpoint} wildcard does not match an empty tail, and matchit does not redirect a missing trailing slash.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2891-L2897
+  - what: An invalid vertex_location is answered with LiteLLM's generic 500 (the proxy's internal-server-error body) instead of a typed 400 that names the bad location.
+    why: LiteLLM's get_vertex_base_url raises ValueError, which its unhandled-exception handler turns into that same 500, so a client sees no difference; the notes ask the architect whether to return a typed 400 instead.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2351-L2352
+kept_bugs: []

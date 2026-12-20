@@ -12,6 +12,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::cold_storage_key::{ColdStorageLocator as _, ColdStorageTarget};
 use crate::cold_storage_locator::CatalogColdStorage;
 use crate::registry::catalog::{CatalogInputs, LoggerCatalog};
@@ -65,6 +66,7 @@ fn inputs(source_text: &str, environment: Arc<MutableEnvironment>) -> CatalogInp
             .expect("the proxy policy resolves"),
     );
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(config),
         http: ProxiedClient::outbound(&policy).expect("the HTTP client builds"),
         env: environment,

@@ -1,0 +1,21 @@
+kind: helper
+name: team-member-resets-own-budget-allowed
+call:
+  b809:
+    endpoint: budget
+    caller: {user_id: u1, user_role: internal_user}
+    team_id: t1
+    user_id: u1
+    team: {}
+    membership: {spend: 3.0, budget_id: b1}
+calls:
+  - b809:
+      endpoint: spend
+      caller: {user_id: u1, user_role: internal_user}
+      team_id: t1
+      user_id: u1
+      team: {}
+      membership: {spend: 3.0, budget_id: b1}
+      body: {reset_to: 0}
+env: {}
+compare: {ignore: []}

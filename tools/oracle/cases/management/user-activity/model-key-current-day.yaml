@@ -1,0 +1,28 @@
+name: user-activity-model-key-current-day
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: user-activity-model-key-current-day}
+request:
+  method: GET
+  path: /user/daily/activity?start_date=2024-01-01&end_date=2024-01-31&model=gpt-4o&api_key=0fbf84fa8f19a72bde4f7d26b0b11b54ab1734bb687134b046680d68190fbaee&timezone=480&include_current_utc_day=true
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}, {user_id: bob}]
+    keys:
+      - {token: sk-alice-token, user_id: alice}
+      - {token: sk-bob-token, user_id: bob}
+    daily_usage:
+      - {table: user, id: row-a, entity_id: null, date: "2024-01-15", key_index: 0, model: gpt-4o, model_group: gpt-4o, custom_llm_provider: openai, spend: "1.5", prompt_tokens: 100, completion_tokens: 50, api_requests: 2, successful_requests: 2}
+      - {table: user, id: row-b, entity_id: null, date: "2024-01-15", key_index: 0, model: claude-3, model_group: claude-3, custom_llm_provider: anthropic, spend: "0.5", prompt_tokens: 10, completion_tokens: 5, api_requests: 1, successful_requests: 1}
+      - {table: user, id: row-c, entity_id: null, date: "2024-01-16", key_index: 1, model: gpt-4o, model_group: gpt-4o, custom_llm_provider: openai, spend: "2.0", prompt_tokens: 20, completion_tokens: 10, api_requests: 1, successful_requests: 1}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

@@ -1,0 +1,18 @@
+kind: helper
+name: pipeline-execution-block-generic-pipeline-error
+call:
+  b10160:
+    result:
+      terminal_action: block
+      step_results:
+        - {guardrail_name: pii, outcome: fail, action_taken: block}
+      modified_data:
+        metadata: {applied_guardrails: [from_step], guardrails: [pii]}
+      modify_response_message: null
+      original_exception: null
+    data:
+      model: gpt
+    policy_name: policy
+    original_response: null
+env: {}
+compare: {ignore: []}

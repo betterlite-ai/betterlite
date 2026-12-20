@@ -1,0 +1,8 @@
+model_list:
+  - model_name: claude-code
+    litellm_params:
+      model: openai/gpt-4o
+router_settings:
+  enable_tag_filtering: true
+  tag_filtering_match_any: false
+  tag_routing_prefix: "group:"

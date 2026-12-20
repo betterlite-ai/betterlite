@@ -1,0 +1,35 @@
+# The admin key asks for the seeded user fixture-seeded, which both gateways find in their own
+# fixture rows. They answer the same duplicate-user status, error type, param and code; each
+# words the message itself.
+name: postgres-fixture-seeded-user-duplicate
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /user/new
+  headers:
+    authorization: Bearer sk-fixture-admin
+    content-type: application/json
+  body:
+    user_id: fixture-seeded
+    user_role: internal_user
+    auto_create_key: false
+database:
+  seed:
+    users:
+      - {user_id: fixture-admin}
+      - {user_id: fixture-internal}
+      - {user_id: fixture-seeded}
+    keys:
+      - {token: sk-fixture-admin, user_id: fixture-admin, role: proxy_admin}
+      - {token: sk-fixture-internal, user_id: fixture-internal, role: internal_user}
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own duplicate-user message.

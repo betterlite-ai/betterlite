@@ -21,15 +21,20 @@ description: >-
   first duplicate form value. Fuzz them through cli_login_input. The 205 source lines yield
   approximately 260 product, 200 behavior/HTTP tests and 130 config/fuzz lines, budget 700.
 
-  Mount and login entry arm. B1628 and B063 land first. B1628 answers GET /sso/key/generate with source=litellm-cli with 501 "the CLI SSO login is not installed"; replace that arm in crates/betterlite-server/src/sso_login_entry with this task's CLI login session check and CLI state, so the entry checks the CLI session first as LiteLLM does (ui_sso.py L1051-L1059), and drop B1628's 501 deviation there. Add this task's router to B063's public routes in crates/betterlite-server/src/sso.rs with no auth layer, and write tools/oracle/cases/sso/login-entry/invalid-cli-session.yaml through the booted proxy.
+  Mount and login entry arm. B1628 and B063 land first. B1628 answers GET /sso/key/generate with source=litellm-cli with 501 "the CLI SSO login is not installed"; replace that arm in crates/betterlite-server-management/src/sso_login_entry with this task's CLI login session check and CLI state, so the entry checks the CLI session first as LiteLLM does (ui_sso.py L1051-L1059), and drop B1628's 501 deviation there. Add this task's router to B063's public routes in crates/betterlite-server-management/src/sso.rs with no auth layer, and write tools/oracle/cases/sso/login-entry/invalid-cli-session.yaml through the booted proxy.
+
+  B8770 mounts the public SSO router, and only that mount lets the booted proxy reach the login entry, so B8770 runs the invalid CLI session case. Keep tools/oracle/cases/sso/login-entry/invalid-cli-session.yaml in this change without running it here. Register the cli_login_flow section in crates/betterlite-config/src/sections.rs, turn the 404 expectations for both CLI routes in crates/betterlite-server-management/src/sso/tests.rs into the new answers, and drop the 501 row from docs/deviations/B1628.yaml.
 scope:
   paths:
-    - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/cli_login_flow.rs
-    - crates/betterlite-server/src/cli_login_flow/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/cli_login_input.rs
-    - crates/betterlite-server/fuzz/corpus/cli_login_input/**
+    - crates/betterlite-config/src/sections.rs
+    - crates/betterlite-server-management/src/sso/tests.rs
+    - docs/deviations/B1628.yaml
+    - crates/betterlite-server-management/Cargo.toml
+    - crates/betterlite-server-management/src/cli_login_flow.rs
+    - crates/betterlite-server-management/src/cli_login_flow/**
+    - crates/betterlite-server-management/fuzz/Cargo.toml
+    - crates/betterlite-server-management/fuzz/fuzz_targets/cli_login_input.rs
+    - crates/betterlite-server-management/fuzz/corpus/cli_login_input/**
     - crates/betterlite-config/src/cli_login_flow.rs
     - crates/betterlite-config/src/cli_login_flow/**
     - crates/betterlite-config/fuzz/corpus/config_yaml/cli-login-flow-*
@@ -37,9 +42,9 @@ scope:
     - tools/oracle/helpers/b1613/**
     - tools/oracle/src/helpers/server/b1613.rs
     - tools/oracle/src/helpers/server/b1613/**
-    - crates/betterlite-server/src/sso_login_entry.rs
-    - crates/betterlite-server/src/sso_login_entry/**
-    - crates/betterlite-server/src/sso.rs
+    - crates/betterlite-server-management/src/sso_login_entry.rs
+    - crates/betterlite-server-management/src/sso_login_entry/**
+    - crates/betterlite-server-management/src/sso.rs
     - tools/oracle/cases/sso/login-entry/invalid-cli-session.yaml
   lint_tables: false
 references:
@@ -60,22 +65,21 @@ dod:
     proof: [flow-tests]
   - text: The two general settings load with false defaults and new form/cache inputs survive corpus replay.
     proof: [flow-config, flow-corpora]
-  - text: "A CLI login with an invalid session answers like LiteLLM through the booted proxy, and the login entry checks the CLI session before the browser branches."
-    proof: [oracle]
+  - text: The login entry checks the CLI session before the browser branches; B8770 runs the invalid CLI session case through the booted proxy.
+    proof: [flow-tests]
 checks:
   optional: [mutants]
   commands:
     - id: flow-tests
       why: CLI secrets, replay state, IP throttling or the public route boundary is incorrect.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^cli_login_flow::/) - test(replays_the_cli_login_input_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^cli_login_flow::/) - test(replays_the_cli_login_input_corpus)'
     - id: flow-config
       why: The production loader ignores the optional complete-URI setting or forwarded-IP policy.
       run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^cli_login_flow::tests::loads_flow_settings/)'
     - id: flow-corpora
       why: CLI cache/form bytes or their config seed have no branch-added regression inputs.
-      run: test -f crates/betterlite-server/fuzz/fuzz_targets/cli_login_input.rs && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/cli_login_input)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-config/fuzz/corpus/config_yaml/cli-login-flow-*')" && cargo nextest run --locked -p betterlite-server -p betterlite-config --no-tests=fail -E 'test(replays_the_cli_login_input_corpus) | test(replays_the_config_yaml_corpus)'
-oracle_cases:
-- tools/oracle/cases/sso/login-entry/invalid-cli-session.yaml
+      run: test -f crates/betterlite-server-management/fuzz/fuzz_targets/cli_login_input.rs && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-management/fuzz/corpus/cli_login_input)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-config/fuzz/corpus/config_yaml/cli-login-flow-*')" && cargo nextest run --locked -p betterlite-server-management -p betterlite-config --no-tests=fail -E 'test(replays_the_cli_login_input_corpus) | test(replays_the_config_yaml_corpus)'
+oracle_cases: []
 deviations: []
 out_of_scope:
   - Browser identity completion and its browser token are created by B1615; B1614 consumes verified flows to issue a CLI JWT.

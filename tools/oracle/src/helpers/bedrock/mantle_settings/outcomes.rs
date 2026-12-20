@@ -1,7 +1,7 @@
 use std::time::{Duration, SystemTime};
 
 use aws_credential_types::provider::error::CredentialsError;
-use betterlite_bedrock::aws_settings::sources::{Credentials, SourceError};
+use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::credentials::error::CredentialError;
 use betterlite_bedrock::mantle_settings::auth::{SignRequest, sign_request};
 use betterlite_bedrock::mantle_settings::error::{AUTH_FAILURE_MESSAGE, MantleSettingsError};
@@ -14,6 +14,7 @@ use betterlite_bedrock::mantle_settings::passthrough::{
 };
 use betterlite_bedrock::passthrough::error::PassthroughFailure;
 use betterlite_bedrock::signing::request::AwsSignedRequest;
+use betterlite_http::aws_sources::SourceError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::passthrough::transformation::types::{PassthroughTarget, RelayedResponse};

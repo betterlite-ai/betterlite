@@ -1,55 +1,20 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::Extension;
 use axum::http::{Request, StatusCode, header};
 use axum::routing::get;
-use secrecy::SecretString;
 use tower::ServiceExt as _;
 
-use betterlite_auth::auth_identity::errors::AuthError;
 use betterlite_config::loader::ConfigLoader;
 
 use crate::routes;
 use crate::routes::tests::state_for;
 
-use super::{
-    AdmissionLease, AuthBackend, AuthContext, BudgetAdmission, INSTALLED_STAGES, RequestScope,
-    StageInput, dispatch,
-};
-
-struct AlwaysAdmits;
-
-impl BudgetAdmission for AlwaysAdmits {
-    fn admit(
-        &self,
-        _context: &AuthContext,
-        _scope: &RequestScope,
-    ) -> Result<AdmissionLease, AuthError> {
-        Ok(AdmissionLease)
-    }
-}
-
-#[test]
-fn budget_admission_port_is_implementable() {
-    let master_key = SecretString::from("secret-master-key".to_owned());
-    let input = StageInput::MasterKey(Some(master_key.clone()));
-    let Ok(context) = dispatch(AuthBackend::MasterKey, &input, &master_key) else {
-        panic!("master key dispatch should succeed");
-    };
-    let scope = RequestScope {
-        route: "/v1/models".to_owned(),
-    };
-    assert!(matches!(
-        AlwaysAdmits.admit(&context, &scope),
-        Ok(AdmissionLease)
-    ));
-}
+use super::{AuthBackend, AuthContext, INSTALLED_STAGES};
 
 #[test]
 fn stage_is_registered() {
@@ -66,12 +31,7 @@ fn protected_server_with_chat(master_key: &str, chat: Router) -> Router {
     }
     .load(&format!("general_settings:\n  master_key: {master_key}\n"))
     .unwrap();
-    routes::router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        chat,
-        Router::new(),
-    )
+    routes::router(state_for(&config), chat, Router::new())
 }
 
 async fn echo_principal_subject(Extension(context): Extension<AuthContext>) -> String {
@@ -97,7 +57,13 @@ async fn default_stages_keep_master_key_behavior() {
         .oneshot(request_with_key(None))
         .await
         .unwrap();
-    assert_eq!(missing.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+    let missing_body = to_bytes(missing.into_body(), usize::MAX).await.unwrap();
+    let missing_text = String::from_utf8(missing_body.to_vec()).unwrap();
+    assert!(
+        missing_text.contains("Authentication Error, No api key passed in."),
+        "{missing_text}"
+    );
 
     let wrong = protected_server("secret-master-key")
         .oneshot(request_with_key(Some("wrong-key")))

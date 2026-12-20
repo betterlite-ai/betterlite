@@ -1,0 +1,107 @@
+id: B10353
+title: Failed chat calls log their failure on the request's state and run the proxy failure hook, through one shared failure exit
+description: >-
+  LiteLLM logs a failed call in two places. The @client wrapper's except branch (utils.py L2208-L2224) stamps the
+  budget reservation unbound, runs the logging object's failure_handler and then awaits its async_failure_handler,
+  with end_time the moment the deployment call failed. The v3 limiter releases its slot and refunds TPM from that
+  log, and Prometheus counts the failed LLM request and the deployment failure there. Then the route's except branch
+  runs ProxyLogging.post_call_failure_hook with the request data, which still holds the logging object
+  (_handle_llm_api_exception, common_request_processing.py L3625-L3720; the chat handler's ModifyResponseException and
+  RejectedRequestError branches, proxy_server.py L12025-L12104). That hook sets the request status to "fail", sends
+  the failure alert, logs a proxy-only error on the request's own object, and runs every callback's
+  async_post_call_failure_hook; the first HTTPException a callback raises replaces the error, and the failure headers
+  come from post_call_response_headers_hook. A stream that breaks after it started recovers the partial usage from
+  its chunks and dispatches the failure handlers (streaming_handler.py L2208-L2250). The chat route does none of
+  this: B8803 maps a PreCallError straight to the failure response, a failed call only renders its error, and
+  B8633's stream logs nothing on an upstream error. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Shared exit, in app/inference/failure_logging.rs and failure_logging/. `FailureExit` sits beside B10346's
+  SuccessExit and is built the same way, once per route, from B8742's callback registry slot, the parts B10344's
+  FailureDeps takes and `state.shared.http.tracker`. It has three steps. The call step takes the request's state
+  Arc, the error and the call's start and end times: it calls betterlite-logging's
+  reservation_binding::stamp_callback_bound with false on the state's litellm_params, then runs failure_handler and
+  async_failure_handler (logging_failure/handlers.rs) on the state in that order, as the wrapper does. Their own
+  should_run_logging check keeps each to once per request. The hook step calls route_hooks::post_call_failure_hook
+  with a clone of the request data and `logging: Some` of B10344's FailureLogging over the same Arc, and answers the
+  hook's replacement error when it returns one. The route step is _handle_llm_api_exception, which B10178 ports once
+  as api::llm_api_exception::handle_llm_api_exception: it runs post_call_failure_hook, takes the replacement, layers
+  the post_call_response_headers_hook headers and maps the failure to the client's answer. So the route step calls
+  that port with the request data and the failure and answers what it returns, and its failure hook gets the hook
+  step's `logging: Some` value so the proxy-only log stays on the request's state. Write no hook pass, header merge or
+  error mapping beside it, so the exception mapping has one home; if the merged port has no place for the logging
+  value, report that as a blocker instead. B10418 wires the chat route's router failures through the same call. The
+  stream step records the partial usage of the chunks seen so far with
+  logging_failure::partial_usage::record_assembled_response_for_failure over the proxy's cost service, then runs
+  the call step.
+
+
+  Chat route (routes/chat.rs, routes/chat/ and app/inference/chat_stream/). A PreCallError runs the route step with
+  its data and no logging object, so the hook builds one as LiteLLM's no-object branch does. A failed call (upstream
+  error, router failure, timeout) runs the call step, then the route step. A during-call or post-call hook error runs
+  the route step only, since the call itself already logged success. An upstream error inside B8633's stream runs the
+  stream step over ChunkLog's chunks; B8632's stream hooks already run post_call_failure_hook for it, so the stream
+  runs no hook step of its own.
+
+
+  Tests. In app/inference/failure_logging/tests.rs (names start with `failure_log_`), over a test ServerState whose
+  callback registry holds a recording CallbackLogger: the call step reaches the logger's failure event once with the
+  state's litellm_call_id, and a second call step on the same state reaches it never; the reservation is stamped
+  unbound; the hook step hands the hook the request's state, so the proxy-only log carries the same call id; a
+  callback's HTTP error comes back as the replacement; the stream step writes the partial usage and its cost. In
+  routes/chat/tests/ (names start with `chat_failure_log_`): a booted chat request whose upstream answers 500 reaches
+  the recording failure logger once and a recording proxy callback's async_post_call_failure_hook once; a pre-call
+  rejection reaches that hook once; a stream cut by an upstream error after two chunks logs one failure with those
+  chunks' usage; a served call logs no failure.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/inference/failure_logging.rs
+    - crates/betterlite-server/src/app/inference/failure_logging/**
+    - crates/betterlite-server/src/app/inference/chat_stream.rs
+    - crates/betterlite-server/src/app/inference/chat_stream/**
+    - crates/betterlite-server/src/routes/chat.rs
+    - crates/betterlite-server/src/routes/chat/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2208-L2224
+    why: The wrapper's failure exit, its reservation unbind and the two failure handlers in order.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3625-L3720
+    why: The route's failure step, the hook's replacement and the failure headers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L3197-L3320
+    why: post_call_failure_hook and its proxy-only logging on the request's object.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12025-L12104
+    why: The chat handler's three failure branches.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2208-L2250
+    why: A broken stream records its partial usage and dispatches the failure handlers.
+dod:
+  - text: A failed chat call logs its failure once on the request's own state and runs post_call_failure_hook with that state.
+    proof: [failure-log-tests, chat-failure-tests]
+  - text: A chat stream cut by an upstream error logs one failure that carries the partial usage.
+    proof: [failure-log-tests, chat-failure-tests]
+  - text: A pre-call rejection runs post_call_failure_hook once.
+    proof: [chat-failure-tests]
+checks:
+  optional: []
+  commands:
+    - id: failure-log-tests
+      why: the failure exit logs twice, skips the reservation unbind, or hands the hook a fresh logging object
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::failure_logging::/)'
+    - id: chat-failure-tests
+      why: a failed chat call or stream logs no failure, or the proxy failure hook never runs
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::tests::.*chat_failure_log_/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Text completion and embeddings failures: B10350. /v1/responses failures: B10354. /v1/messages failures: B10355."
+  - "The FailureLogging over an existing request state and the failure hook's ports: B10344. Installing the hook in the hooks service: B10341."
+  - "handle_llm_api_exception, the one port of _handle_llm_api_exception the route step calls: B10178. Routing the chat route's router failures through it: B10418."
+  - "The post_call_failure_hook a mid-stream error runs from the stream generator: B8632."
+  - "The HTTP cases that read these logs: B071, B072 and B111."
+pitfalls:
+  - "A std MutexGuard cannot cross an await; hold the state the way B10346's exit does."
+  - "Take end_time when the call failed, before any hook runs."
+  - "Await the failure handlers before the route answers, as the wrapper does; B072 and B111 read the limiter and counters right after the response."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

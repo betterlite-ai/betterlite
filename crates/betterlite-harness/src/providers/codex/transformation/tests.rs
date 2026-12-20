@@ -4,14 +4,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::stream::Item;
 use super::{CodexHarnessConfig, CodexStreamState};
-use crate::context::{GatewayTarget, SessionContext, SessionSettings, TurnOutcome};
+use crate::context::{EndpointAccess, SessionContext, SessionSettings, TurnOutcome};
 use crate::errors::HarnessError;
 use crate::events::Event;
 use crate::options::{ClaudeCodeOptions, CodexOptions, HarnessOptions, ReasoningEffort};
 use crate::payloads::DEFAULT_MAX_RECURSE_DEPTH;
 use crate::sandbox::local::LocalSandbox;
 use crate::sandbox::local::process::PROCESS_KILL_GRACE;
-use crate::transformation::{BaseCLIHarnessConfig as _, BaseHarnessConfig as _};
+use crate::transformation::{
+    BaseCLIHarnessConfig as _, BaseHarnessConfig as _, HarnessSessionSetup, TurnInput,
+};
 use crate::types::{Capabilities, Capability, Harness, JsonObject, PermissionMode};
 
 #[test]
@@ -248,6 +250,7 @@ fn reasoning_effort_sets_model_reasoning(#[case] effort: ReasoningEffort, #[case
         session_id: "session-1".to_owned(),
         settings: SessionSettings::default(),
         outcome: TurnOutcome::default(),
+        endpoint: None,
     };
     let options = CodexOptions {
         reasoning_effort: Some(effort),
@@ -277,6 +280,7 @@ fn web_search_flag_is_translated(#[case] web_search: bool, #[case] expected: &st
         session_id: "session-1".to_owned(),
         settings: SessionSettings::default(),
         outcome: TurnOutcome::default(),
+        endpoint: None,
     };
     let options = CodexOptions {
         reasoning_effort: None,
@@ -298,6 +302,7 @@ fn instructions_become_developer_instructions() {
         session_id: "session-1".to_owned(),
         settings: SessionSettings::default(),
         outcome: TurnOutcome::default(),
+        endpoint: None,
     };
     context.settings.instructions = Some("be terse".to_owned());
     let options = CodexOptions::default();
@@ -425,21 +430,10 @@ fn capabilities_match_litellm() {
     );
 }
 
-fn session_context() -> (tempfile::TempDir, SessionContext<LocalSandbox>) {
-    let root = tempfile::tempdir().unwrap();
-    let sandbox = LocalSandbox::new(
-        root.path(),
-        &BTreeMap::new(),
-        root.path().to_path_buf(),
-        PROCESS_KILL_GRACE,
-    )
-    .unwrap();
-    let settings = SessionSettings {
+fn settings() -> SessionSettings {
+    SessionSettings {
         model: Some("gpt-test".to_owned()),
-        gateway: Some(GatewayTarget {
-            api_base: "http://localhost:1234/".to_owned(),
-            api_key: secrecy::SecretString::from("private-token"),
-        }),
+        gateway: None,
         api_key: None,
         api_base: None,
         instructions: None,
@@ -452,13 +446,34 @@ fn session_context() -> (tempfile::TempDir, SessionContext<LocalSandbox>) {
         timeout: None,
         metadata: JsonObject::new(),
         options: None,
-    };
+    }
+}
+
+fn endpoint() -> EndpointAccess {
+    EndpointAccess {
+        url: "http://127.0.0.1:4321".to_owned(),
+        port: 4321,
+        token: secrecy::SecretString::from("private-token"),
+        model: None,
+    }
+}
+
+fn session_context() -> (tempfile::TempDir, SessionContext<LocalSandbox>) {
+    let root = tempfile::tempdir().unwrap();
+    let sandbox = LocalSandbox::new(
+        root.path(),
+        &BTreeMap::new(),
+        root.path().to_path_buf(),
+        PROCESS_KILL_GRACE,
+    )
+    .unwrap();
     let context = SessionContext {
         harness: Harness::Codex,
         sandbox,
         session_id: "session-1".to_owned(),
-        settings,
+        settings: settings(),
         outcome: TurnOutcome::default(),
+        endpoint: Some(endpoint()),
     };
     (root, context)
 }
@@ -551,7 +566,7 @@ fn turn_is_private(#[case] native_session_id: Option<&str>) {
     let request = CodexHarnessConfig
         .transform_turn_request(
             &context,
-            crate::transformation::TurnInput {
+            TurnInput {
                 setup: &setup,
                 private_dir: "/private",
                 prompt: "do work",
@@ -572,7 +587,7 @@ fn turn_is_private(#[case] native_session_id: Option<&str>) {
         request
             .argv
             .iter()
-            .any(|arg| arg == "model_providers.litellm.base_url=\"http://localhost:1234/v1\"")
+            .any(|arg| arg == "model_providers.litellm.base_url=\"http://127.0.0.1:4321/v1\"")
     );
     assert_eq!(request.cwd.as_deref(), Some(context.sandbox.workdir()));
     if native_session_id.is_some() {
@@ -593,6 +608,110 @@ fn turn_is_private(#[case] native_session_id: Option<&str>) {
         assert!(request.argv.iter().any(|arg| arg == "--sandbox"));
         assert!(request.argv.iter().any(|arg| arg == "-C"));
     }
+}
+
+#[test]
+fn endpoint_base_url_and_token() {
+    use secrecy::ExposeSecret as _;
+
+    let (_root, context) = session_context();
+    let setup = CodexHarnessConfig
+        .transform_session_setup(&context, "/private")
+        .unwrap();
+    assert_eq!(
+        setup.env["LITELLM_HARNESS_TOKEN"].expose_secret(),
+        "private-token"
+    );
+    let request = CodexHarnessConfig
+        .transform_turn_request(
+            &context,
+            TurnInput {
+                setup: &setup,
+                private_dir: "/private",
+                prompt: "do work",
+                native_session_id: None,
+            },
+        )
+        .unwrap();
+    assert!(
+        request
+            .argv
+            .iter()
+            .any(|arg| arg == "model_providers.litellm.base_url=\"http://127.0.0.1:4321/v1\"")
+    );
+    assert!(!request.argv.iter().any(|arg| arg.contains("private-token")));
+}
+
+#[test]
+fn endpoint_docker_host() {
+    use crate::sandbox::docker::DockerSandbox;
+    use secrecy::ExposeSecret as _;
+
+    let sandbox =
+        DockerSandbox::new("python:3.12".to_owned(), Vec::new(), None, Vec::new(), None).unwrap();
+    let context = SessionContext {
+        harness: Harness::Codex,
+        sandbox,
+        session_id: "session-1".to_owned(),
+        settings: settings(),
+        outcome: TurnOutcome::default(),
+        endpoint: Some(endpoint()),
+    };
+    let setup = CodexHarnessConfig
+        .transform_session_setup(&context, "/private")
+        .unwrap();
+    assert_eq!(
+        setup.env["LITELLM_HARNESS_TOKEN"].expose_secret(),
+        "private-token"
+    );
+    let request = CodexHarnessConfig
+        .transform_turn_request(
+            &context,
+            TurnInput {
+                setup: &setup,
+                private_dir: "/private",
+                prompt: "do work",
+                native_session_id: None,
+            },
+        )
+        .unwrap();
+    assert!(request.argv.iter().any(
+        |arg| arg == "model_providers.litellm.base_url=\"http://host.docker.internal:4321/v1\""
+    ));
+}
+
+#[test]
+fn endpoint_missing_fails() {
+    let (_root, mut context) = session_context();
+    context.endpoint = None;
+    let setup_error = CodexHarnessConfig
+        .transform_session_setup(&context, "/private")
+        .unwrap_err();
+    assert_eq!(
+        setup_error.to_string(),
+        "Codex needs the session model endpoint"
+    );
+    let setup = HarnessSessionSetup {
+        files: BTreeMap::new(),
+        persisted_dirs: Vec::new(),
+        skills_dir: None,
+        env: BTreeMap::new(),
+    };
+    let turn_error = CodexHarnessConfig
+        .transform_turn_request(
+            &context,
+            TurnInput {
+                setup: &setup,
+                private_dir: "/private",
+                prompt: "do work",
+                native_session_id: None,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(
+        turn_error.to_string(),
+        "Codex needs the session model endpoint"
+    );
 }
 
 #[test]

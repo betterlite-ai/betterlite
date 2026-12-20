@@ -1,0 +1,13 @@
+id: B10445
+milestone: M8 platform
+title: The Python package keeps one tool-call cache that its Responses bridge writes and its guardrails and router read
+status: todo
+depends_on: [B10395, B6022]
+file: tasks/B10445-python-one-tool-calls-cache.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

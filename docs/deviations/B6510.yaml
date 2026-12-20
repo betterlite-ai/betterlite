@@ -1,0 +1,24 @@
+task: B6510
+deviations:
+  - what: The logging object is a separate field of PreCallInput, not a "litellm_logging_obj" key in the body map.
+    why: A Rust body is plain JSON and must stay serializable; the hook and guardrails still reach the object and it never reaches the upstream request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1179-L1182
+  - what: A repeated default or merged query value is written as repeated key=value pairs.
+    why: Python's urlencode without doseq writes the list's repr text, which no upstream can read and nobody relies on.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/passthrough/utils.py#L33-L56
+  - what: The enterprise managed-id input rewrite and the database list shortcut are not built.
+    why: At the pin they run only when an enterprise hook is registered, and open-source LiteLLM never registers one.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1227-L1355
+  - what: cost_per_request is a rust_decimal::Decimal on PassThroughArgs and the payload, where LiteLLM carries a float.
+    why: B3600's PassthroughLogPayload types it as Decimal with arbitrary precision so a cost never drifts; the JSON text is the same number.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1197-L1202
+  - what: A signed raw body with no forwarded content-type goes upstream as application/octet-stream.
+    why: B173's RequestBody::Bytes needs a content type and httpx sends raw content with none; a forwarded content-type still wins.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1483-L1493
+  - what: A forwarded header value with a byte above 0x7F keeps its bytes, where LiteLLM's httpx send raises a UnicodeEncodeError.
+    why: Starlette decodes the header bytes as latin-1 and httpx encodes header values as ASCII, so LiteLLM fails the whole request; betterlite keeps one character per byte, forwards the original bytes and logs the latin-1 text.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1091-L1096
+kept_bugs:
+  - what: logging_url joins the requested query as raw k=v pairs with no percent-encoding.
+    why: LiteLLM builds the pre_call api_base from str(url) plus the raw pairs, and a working setup reads that text in its logs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1357-L1366

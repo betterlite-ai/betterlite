@@ -1,276 +1,277 @@
 id: B8610
-title: Shared state, server inputs, the area mount aggregator and the WebSocket auth pass
+title: The lifespan hands its values to the server, Shared carries them, and every binary runs through the lifespan
 description: >-
-  On main, server::run(config, chat, host, port) gets only the Config and the chat executor, so nothing the lifespan
-  builds (database, Redis, caches, guardrails, plugins, router, registries) reaches a route. B1100 declares an empty
-  `Shared` in crates/betterlite-server/src/state/shared.rs that application() builds once and puts into ServerState as
-  `shared: Arc<Shared>`, so every Slot::new(config, shared) and every handler can read it. This task fills Shared,
-  widens the server inputs to carry what the lifespan made (B8613's Started), adds the area mount aggregator with its
-  startup step, and lets WebSocket upgrades reach their own auth. Area wiring parts read `state.shared.<field>` or
-  `shared.<field>` and never edit these files.
+  This is the last part of B8610 before B10314. B10310 to B10313 did the work that needs nothing from the lifespan: the
+  WebSocket key stage and with_key_auth, the production BudgetServices assembly, the live config field runtime, and
+  the server-made Shared values (http, stream_assembler, python_hooks, prometheus_registry, in_flight, shutdown), with
+  run building Shared once, `application(config, chat, Arc<Shared>, &tasks)` installing the logging wiring, and the
+  health area holding B003's handlers. B10298 makes `Started` (crates/betterlite/src/lifespan/started.rs) with every
+  shared value and splits run_proxy into start and stop. Two things are left, and they go together because
+  server::run cannot take the lifespan's values while main.rs still calls it without them: the server takes what
+  Started holds, and the betterlite, gateway and backend binaries run through the lifespan. Area wiring parts read
+  `state.shared.<field>` or `shared.<field>` and never edit these files.
 
 
-  Shared fields, with exactly these names (wave 17 parts already use them). Each Arc is the one instance B8613 made or
-  application() derives; nothing builds a second.
-
-  `db: Option<Arc<PostgresStore>>`: betterlite-db's store from B051's startup, None without DATABASE_URL (if B051
-  returns a wrapper around the store, hold that wrapper). `redis: SharedRedis`, a struct in shared.rs with `factory:
-  Arc<LiveClientFactory>` (B5220's one factory, made by B8613 with B8501's cloud Redis credential source), `usage` and
-  `buffer`, each an Option of B5630's RedisCache built through that factory (the usage client B8377 selected or
-  init_cache returned, and the transaction buffer client). A part that needs the shared usage connection reads
-  `redis.usage`; a part that must open its own client builds it with `redis.factory`, never with a fresh factory.
-  `http: ProxiedClient`: betterlite-http's client, the clone of `chat.client`. Its task tracker is the server's
-  TaskTracker (B8633, B4444, B4445, B1303 and B2318 spawn on it), and server::run keeps draining that same client at
-  shutdown with OUTBOUND_DRAIN_TIMEOUT, as it does today. `auth_cache: Arc<UserApiKeyCache>` (B733). `cache:
-  Arc<DualCache>`: B4293's memory and Redis cache over `redis.usage` with LiteLLM's default TTLs, built here once
-  (DualCache(redis_cache=redis_usage_cache)). `response_cache: Arc<ResponseCacheSlot>`, `cache_reinit:
-  Arc<ResponseCacheReinit>` and `cache_settings: Arc<CacheSettingsManager>` (B8612's CacheRuntime, B8502's manager).
-  `cache_writes: Arc<CacheWriteTracker>` (B4304). `secrets: Arc<SecretLookup>` (B8500 values from B8612's builder, with
-  the manager B8590 installed). `guardrails: SharedGuardrails`, a struct in shared.rs with `runtime:
-  Arc<GuardrailRuntime<PostgresGuardrailRows>>` (B3683, wrapping B3682's handler; without a database the rows value answers a database error, as LiteLLM with prisma None does), `router_list: Arc<Vec<RouterGuardrail>>` (the list start_from_config returned, for B8399's GuardrailBalancer) and `classes: Arc<GuardrailClasses<PostgresGuardrailRows>>` (B8666's pub module guardrail_dispatch, the one value B8613 built over the same runtime; B8790 fills its embedder slot at start and the policy routes reuse it). `policy_registry: Arc<Mutex<PolicyRegistry>>` and `attachment_registry: Arc<Mutex<AttachmentRegistry>>` (B3241's two live registries in betterlite-policy, the handles B8613 built and carried through Started and StartupOutputs and B3243's persistence locks), not a policy runtime of its own. `plugins:
-  Arc<PluginRegistry>` (B8230). `agents: Arc<SharedAgents>` (B8612: B4776's registry and the one B8231 read-through,
-  built here with SharedAgents::new over the registry B8613 made, `db` and `proxy_config`). `jwt_signer:
-  Arc<JwtSignerSlot>` (B8254). `general_settings: Arc<ProxySettingsStore>` (B8612, built here over `db`,
-  `proxy_config`, `plugins` and `config_overlay`). `proxy_logging: Arc<ProxyLogging>` (B8399). `router: Arc<RouterHandle>` and
-  `router_views: Arc<RouterViews>` (B8611; router_views is built here over the same handle).
-  `model_read_through: Option<Arc<dyn ModelReadThrough>>` (B9949's trait): the B9948 instance from B8613's Started.
-  The routes read it through the model_read_through state slot: B9947 made that slot answer None, and this task changes
-  its Slot::new in state/model_read_through.rs to clone this field. `credentials: Arc<CredentialRegistry>` (B1601's
-  one registry, so B097, B7171 and B2306 share it and a credential added through POST /credentials is seen by all) and
-  `pass_through: Arc<PassThroughState>` (B8614; the pass-through credential router, Vertex token state and route table
-  that startup, B8384 and B8640 share). Shared holds no MCP or vector store registry yet: those features are deferred
-  until the core is done, and B9997 adds `mcp_registry: Arc<McpRegistry>` and B9998 `vector_stores:
-  Arc<VectorStores>`, each with its StartupOutputs field, when they build them.
-  `pass_through_logging: std::sync::OnceLock<Arc<PassThroughRuntime>>` (B8931), created empty here: B8640 fills it once
-  when it builds PassThroughState. Shared also carries B012's existing logging-worker handle, which B012 exposes as a
-  reusable handle while keeping its shutdown ownership, so B8931 starts no second worker.
-  Shared has no semantic filter slot: B138 adds that field and its add_proxy_callbacks hand-off later, and until then
-  B8374 refuses to start with an enabled mcp_semantic_tool_filter. `stream_assembler: Arc<dyn StreamAssembler>` (B250's port), built once in
-  application() as Arc::new(ChatStreamAssembler) (B252, the value main's server.rs passes today; B9840 later swaps in its
-  LoggedStreamAssembler on this one line). This is
-  the swap: B012's chat and embeddings logging, B8931's pass-through runtime (RuntimeInputs, which B8640 fills from
-  this Arc) and the production builder of B4301's cache-hit OwnedSuccessHandler all take this one Arc, so none of them
-  builds an assembler of its own.
-  `proxy_config: Arc<ProxyConfigState>` (B8380). `python_hooks: Arc<PythonHooks>` (B165): the one service B8375 built
-  and B8613's Started carries. Server code that loads or calls a config-named Python hook at request time reads
-  `shared.python_hooks` and never calls PythonHooks::new.
-  `mcp_area: std::sync::OnceLock<Arc<crate::app::mcp::state::McpState>>`,
-  created empty here: app::mcp's mount, mount_public and start need the same McpState, and B8620 fills the cell on first
-  use (the skeleton stubs `pub struct McpState` in app/mcp/state.rs, so this field compiles before B8620).
-
-  `budget: Arc<BudgetServices>` (B8481), built here once with `BudgetServices::new` over the inputs its merged
-  constructor lists: the spend counter cache, made once here as LiteLLM's module-level spend_counter_cache, and the
-  Shared values it asks for. The auth slots (B753, B755), B1225's admission slot and the edge's release layer all read
-  this one value, so they share one limiter and one counter cache. The constructor fails when reservations are enabled
-  without a settlement backend; application() returns that error and run stops before it binds. `prompts`: B4059's
-  one InMemoryPromptRegistry (betterlite-prompts) that B8613 made and config load filled, read by chat and by B8672's
-  prompt routes. B8293's init_prompts and B4060's mutations take &mut, so it is an Arc of a RwLock: use the lock type
-  the merged prompt route modules (B4061, B4062) take. `periodic_reloads: Arc<PeriodicReloads>` (B8385, a
-  betterlite-server type): the one reload state the lifespan timer checks write and B8586's routes read.
-  `deployment_sync: Arc<dyn DeploymentSyncPort>` (B8611's port; B8613 implements it over B8381's DeploymentSync, which
-  lives in crates/betterlite) for the add_deployment call of B8594 and B8596, and `auto_router_catalog: Arc<dyn
-  AutoRouterCatalog>` (B10021's trait, backed by the same DeploymentSync) for B379's availability route. `config_overlay: Arc<dyn
-  ConfigOverlayPort>` (B8379's port in betterlite-server's config_overlay_port; B8379's OverlayPortAdapter implements it
-  in crates/betterlite and B8613 makes the one value) for B8595's pass-through re-serve and the config reads of B1656,
-  B1657 and the other settings routes. `gateway_requests:
-  Arc<GatewayRequestAccumulator>` (B3102, betterlite-db): the one accumulator B8680's billable sink records into, the
-  B8372's periodic flush job drains and B8613's stop drains last. `vantage_loggers: Arc<VantageLoggers>` (B3067): the one live store of concrete Vantage exporters that B8613 made. B8372 populates and schedules from it, B3077's delete route edits it and B073's export routes read it. B8749's no-op BaseLogger named vantage cannot serve as the exporter. `prometheus_registry: Arc<CollectorRegistry>` (B3875,
-  betterlite-prometheus collector_registry; this task adds betterlite-prometheus to betterlite-server's dependencies): the one registry B8613 made at startup; B8655 registers its collectors into it and B3886's
-  metrics_router renders it. `spend_producer: Arc<std::sync::OnceLock<P>>`, where P is the drainable producer
-  value B069's `spend::startup::start` returns (read its merged signature): B8613 makes the slot empty and keeps a
-  clone, B8662 sets it from what start returns in app::spend::start, and B8613's stop drains it at L1625. It stays
-  empty without a database or collector.
+  Server inputs. crates/betterlite-server/src/server/inputs.rs (declared in server.rs) holds `StartupOutputs`, one
+  public field per lifespan value listed below with the Started field it comes from, and `ServerInputs { config, chat,
+  host, port, startup: StartupOutputs }`. `server::run(inputs: ServerInputs)` replaces the five-argument run, and
+  run_with_listener takes the same inputs with its listener. run builds Shared once from `startup` (shared_state's
+  production constructor takes StartupOutputs in place of the process environment and the python hooks) and passes it
+  to application() unchanged from B10313. Once the ServerState exists, run awaits `app::start(&state)` before the listener serves, as B10082 assigned to this task (nothing on main calls app::start), so the lines B8891, B8742, B10341 and B9821 add to app::callbacks::start run in production. run keeps its own TaskTracker for the request tasks it drains at shutdown;
+  Started.tasks stays the lifespan's, since stop drains it after run returns.
 
 
-  Server inputs. crates/betterlite-server/src/server/inputs.rs (declared in server.rs) holds `StartupOutputs`, one public
-  field per value B8613 made (every field above except http, cache, router_views, agents, general_settings, mcp_area
-  and budget, which application() derives; agents arrives as the bare AgentRegistry) plus `shutdown:
-  Arc<ShutdownState>` and `in_flight` (B022's in-flight source that ShutdownState reads), and `ServerInputs { config, chat, host, port, startup: StartupOutputs }`. `server::run(inputs:
-  ServerInputs)` replaces the four-argument run. `application(config, chat, startup)` builds Shared once, puts it into
-  ServerState as B1100 does, keeps the RootPaths wrap (and B100's native_compaction::install after it as the last call, when
-  B100 has landed) and returns the router and the Arc<ServerState>. run then awaits `app::start(&state)` once, before it binds the listener,
-  so no request arrives before every area finished its startup work. In crates/betterlite/src/lifespan.rs, run_proxy
-  turns B8613's `Started` into StartupOutputs (cloning the Arcs, so stop still holds its own) and calls the new run. If
-  main.rs still calls server::run itself, change that call too. B4471's gateway and backend binaries call server::run
-  through the shared serve function B4471 put beside run_with in server.rs (each binary's main.rs calls it), so run them through the same lifespan as well, B051's database startup included. Update the callers of application() in server/tests.rs
-  to pass StartupOutputs built from in-memory values.
-
-  Shutdown state and the health slot. ServerState (crates/betterlite-server/src/state.rs) holds `shutdown:
-  Arc<ShutdownState>`, B4448's value from StartupOutputs (B8613 made it; B8374's teardown calls start_shutdown and
-  wait_for_drain on it), in place of the Arc<AtomicBool> application() takes today. run keeps its local accept-loop flag
-  and its signal task; when the signal fires it also calls start_shutdown on that ShutdownState, so the health routes
-  answer 503 from SIGTERM on as they do today. state.rs also declares `pub mod health;` and gives ServerState `health:
-  health::HealthSlot`, built with `HealthSlot::new(&config, &shared)` like every B1100 slot. This task writes
-  state/health.rs with an empty HealthSlot and that constructor, since Shared comes from this task. B8540 fills it. The in-flight
-  layer B022 installs counts with `startup.in_flight`, the source ShutdownState reads, never a fresh one.
-
-  The health area. B003's three handlers (GET /health/liveliness, /health/liveness and /health/readiness) move out of
-  routes.rs into the app/health.rs stub's mount_public, with the same bodies (liveliness and liveness 200 "I'm alive!",
-  readiness 200 {"status": "healthy"}, all three 503 {"status": "shutting_down"} once shutdown started), now reading
-  `state.shutdown.is_shutting_down()`. They keep answering
-  without a key until B8540 replaces the stub, and routes.rs registers none of them, so no health path is registered
-  twice.
+  Budget limiter registration. LiteLLM adds model_max_budget_limiter to litellm.callbacks when proxy_server imports
+  (proxy_server.py L2616-L2617), before load_config adds any configured callback. In application()'s logging step
+  (server.rs, see below), make B10313's registry binding `let mut registry` and call
+  `shared.budget.register(&mut registry)` on the next line, so
+  the limiter is first in CallbackList::Callbacks before B8742 adds the configured, limiter and builtin loggers. Log
+  the Registration at debug, as register_service_callbacks does (betterlite-logging
+  logging_service_events/wiring.rs L98-L103); register already warns on SkippedCapacity.
 
 
-  Area aggregator. crates/betterlite-server/src/app.rs declares `pub mod <area>;` (pub, not pub(crate), so a part whose
-  ports nothing calls yet passes its own dead_code lint) for mcp, inference, pass_through, agents, cache_secrets,
-  callbacks, spend, guardrails, management, admin, health and edge, in that order. The skeleton leaves each app/<area>.rs empty, since ServerState comes from B1100, and this task stubs each with
-  `mount(router, state)`, `mount_public(router, state)` and `async fn start(state)`, all returning at once or the router
-  unchanged, and app/edge.rs also with `wrap(router, state)`. app.rs has four functions, each calling every area once
-  in that order: `pub fn mount(router: Router, state: &Arc<ServerState>) -> Router` (routes that need a key),
-  `pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router` (routes LiteLLM serves with no key check),
-  `pub fn wrap(router: Router, state: &Arc<ServerState>) -> Router`, which calls only edge::wrap, and `pub async fn
-  start(state: &Arc<ServerState>)`.
-
-  routes.rs router() changes in three places. It calls app::mount after it merges chat, embeddings and B1100's route
-  modules and before the two auth layers, so area routes pass the same auth stages as every other route. After the auth
-  layers it merges app::mount_public, so public routes skip them. Then it calls app::wrap as the last step of router(), so
-  edge's outer layers (CORS preflight, the outer 500 handler of B789 and B8591) sit outside every route and auth layer.
-  application() still wraps router() in request_stack, admission and RootPaths, and B100's native_compaction::install is
-  the last call of application(), outside all of them. Fallback: axum keeps one fallback,
-  and Router::merge panics when both routers carry one. routes.rs keeps setting its Not Found fallback before app::mount,
-  the pass-through area's mount replaces it with B8643's configured_fallback (same 404 body when nothing matches), and
-  nothing after app::mount sets a fallback: mount_public and wrap must merge only routers without one.
+  Application steps. application() in crates/betterlite-server/src/server.rs has 37 of clippy's 40 counted lines, and
+  this task, B10374 (the v3 limiter install), B8742 (the callback logger registrations) and B10376 (one callback
+  registry) each add lines there. So split it into named steps with no change in behavior, in crates/betterlite-server/src/server/steps.rs (`mod steps;` in server.rs, since server.rs has 296 of its 300 lines), the state step first. `build_state` is an async fn: it runs the two Vertex runtimes, wraps the
+  executor in its Arc, builds the ServerState and installs the audit sink slot, and it answers the state, the executor
+  Arc and the Vertex embedding calls. `build_logging` makes the callback registry, registers the budget limiter as
+  above, and starts and installs the logging wiring; it answers the service event state and the intake recorder built
+  from that wiring. application() calls each once with `?` and keeps the shared key cache, ChatCalls and route lines.
+  B10374's moved ChatCalls::new line and its limiter install go in application() between the two calls, since its
+  check reads `&state` and `&calls.counter` there. The body ends at 30 counted lines or fewer (blank and comment lines
+  don't count, as in clippy's too_many_lines), so this task's lines and the later tasks' land inside the steps.
 
 
-  WebSocket auth. LiteLLM's WebSocket routes authenticate with user_api_key_auth_websocket (user_api_key_auth.py L644,
-  B052), which also reads the key from the WebSocket subprotocol, so the global HTTP master key stage must not reject
-  their upgrade first. In routes.rs, the auth_route_patterns stage layer is replaced by `http_auth_stage`, which calls
-  `next` directly when the request is a GET whose `upgrade` header equals "websocket" (ASCII case-insensitive) and whose
-  path is one LiteLLM serves as a WebSocket: /v1/realtime, /realtime, /openai/v1/realtime, /v1/responses, /responses,
-  /vertex_ai/live, /deepgram/v1/listen, /deepgram/listen, or a path under /openai/ or /openai_passthrough/. Every other
-  request goes through auth_route_patterns::stage unchanged, and the route_match stage still runs for all.
+  Shared fields, with exactly these names. Each is the one instance Started holds, cloned, unless marked derived:
 
-  Reusable key auth. Some public routers key only some of their paths (B4720's CatalogViews keys every path but
-  /v1/mcp/registry.json; B7321's OauthRoot keys only /introspect). So routes.rs exposes `pub fn with_key_auth(router:
-  Router, state: &Arc<ServerState>) -> Router`, which applies exactly the auth layers router() applies to keyed routes
-  (http_auth_stage over the key auth stage router() runs today, auth_route_patterns::stage, then the route_match stage), and router() itself uses it for those layers. An
-  area builds the keyed part of a public router, passes it through with_key_auth, merges the unkeyed part, and returns
-  the result from mount_public.
+  `db: Option<Arc<PostgresStore>>` (Started.database's store; None without DATABASE_URL). `redis: SharedRedis`, a
+  struct in shared.rs with `factory: Arc<LiveClientFactory>` (redis_factory), `usage: Option<Arc<RedisCache>>`
+  (usage_redis) and `buffer: Option<Arc<RedisCache>>` (buffer_redis); a part that needs its own client builds it with
+  `redis.factory`, never a fresh factory. `auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>` (Started.auth_cache's
+  `cache`, the Arc ProxyLogging holds). `cache: Arc<DualCache<LocalMemoryOps>>`, derived: B4293's memory and Redis
+  cache over `redis.usage` with LiteLLM's default TTLs (DualCache(redis_cache=redis_usage_cache)). `response_cache`,
+  `cache_reinit` and `cache_settings` (Started.cache's slot, reinit and settings). `cache_writes`, `secrets`,
+  `plugins`, `jwt_signer`, `proxy_logging`, `router`, `credentials`, `periodic_reloads`,
+  `model_reconcile_lock`, `gateway_requests`,
+  `vantage_loggers`, `spend_producer`, `failure_alerts` (B10364's DbFailureAlerts) and
+  `spend_counter_cache` (the cache start attached the usage Redis to), each with Started's type and name.
+  `proxy_config: Arc<ProxyConfigState>`, Started's read-only value built from the loaded config. `prompts:
+  Arc<tokio::sync::RwLock<InMemoryPromptRegistry>>` (B8672 adapts the prompt writer that takes a Mutex).
+  `guardrails` (runtime, router list and classes), `policy_registry` and `attachment_registry` come with B8613, which
+  fills their Started values after this task. B10313's `python_hooks`,
+  `prometheus_registry`, `in_flight` and `shutdown` now come from Started, so the admission and in-flight layers,
+  ShutdownState and /metrics use the lifespan's registry (multiprocess when PROMETHEUS_MULTIPROC_DIR is set) and the
+  lifespan's stop drains the counter the in-flight layer fills. `environment` becomes a snapshot of Started.environment
+  taken at hand-off, so `aws_credentials` (B10175's chain, still one instance) is built over `secrets` in place of the
+  environment-only lookup.
+
+  Derived here once: `router_views: Arc<RouterViews>` over the same `router` handle; `agents: Arc<SharedAgents>`
+  (SharedAgents::new over Started.agents, `db` and `proxy_config`); `budget: Arc<BudgetServices>` from B10311's
+  `budget_services::production::build` over `db`, `spend_counter_cache`, `auth_cache`, `bundled_catalog`,
+  the server's tracker and `!config.sections.budget_admission_handoff.disable_budget_reservation`; when it fails
+  (reservations on without a database) run stops with the error before it binds. `pass_through_logging:
+  OnceLock<Arc<PassThroughRuntime>>` (B8931) and `mcp_area: OnceLock<Arc<crate::app::mcp::state::McpState>>` start
+  empty; B8640 and B8620 fill them once.
+
+  Not in Shared: general_settings (B10314 builds the ProxySettingsStore over the overlay's live ProxyConfigState and
+  the audit sink); audit, spend_runtime, callbacks and tool_policies, which no dependent reads from
+  Shared yet (a later reader adds its field and its StartupOutputs member, as B9997 and B9998 do for the MCP and vector
+  store registries and B10376 for callbacks). Nor pass_through, config_overlay, runtime_overrides, deployment_sync,
+  auto_router_catalog and model_read_through, since B10298's start no longer builds them (cut 12-17). B10372 builds
+  pass_through, config_overlay and runtime_overrides into Started.config_sync, and B10377 adds that group to
+  StartupOutputs and Shared. B10375, through its parts B10378 to B10380, builds deployment_sync, auto_router_catalog and
+  model_read_through and adds them to Started, StartupOutputs and Shared itself.
 
 
-  Tests in state/shared/tests.rs (names start with `shared_`) build Shared from StartupOutputs with in-memory values and
-  assert that http is the chat client clone, cache uses the usage Redis when one is given and memory only when not,
-  router_views reads the same RouterHandle (installing a router makes current() answer), agents and
-  general_settings use the given registry and database, config_overlay is Arc::ptr_eq with the ConfigOverlayPort passed
-  in StartupOutputs, python_hooks is Arc::ptr_eq with the PythonHooks passed in StartupOutputs, budget is built once (two reads give the same Arc), and
-  spend_producer is the slot passed in StartupOutputs and starts empty. Tests
-  in server/tests.rs (names start with `inputs_`) boot application() and assert the health routes and the Not Found
-  fallback still answer, start_shutdown on the ShutdownState passed in StartupOutputs turns the three health routes to
-  503 shutting_down, app::start ran before the first request, a route merged through mount_public answers without a key while one merged through mount answers 401, and
-  for WebSocket: an upgrade GET on /v1/realtime without a key reaches a test handler at that path, the same GET without
-  the upgrade header gets 401, and an upgrade GET on /key/info without a key gets 401; a router passed through with_key_auth and merged through mount_public answers 401 without a key on its keyed path and 200 on its unkeyed one. Every existing server, routes and
-  lifespan test stays green. No new oracle case: the area parts add cases for the routes they mount, and the realtime
-  route task adds the WebSocket ones.
+  model_read_through. B9947's slot in state/model_read_through.rs keeps answering None until B10375 hands it the read-through its parts build.
+
+
+  failure_alerts. The lifespan made it before the database opened and gave it to database_setup as the health
+  reporter. `virtual_key_auth::Slot::new` (state/virtual_key_auth.rs) builds `PortsInstall::default()` and then sets
+  its `alerts` field to `Arc::clone(&shared.failure_alerts.alerts)`. The key read hook compose.rs builds over that
+  field, the health reporter and the central checks' budget alerts then read one slot, and B8891 fills it
+  during startup, right after apply_alerting, and refills it in install.
+
+
+  Hand-off. In crates/betterlite/src/lifespan/handoff.rs (the skeleton declares `mod handoff;` in lifespan.rs) write
+  `impl Started { pub fn outputs(&self) -> StartupOutputs }`, a struct literal that clones each Arc, so stop keeps its
+  own. B10298's `ProxyServe::run(config, chat, environment, address, python_hooks)` (lifespan/ports.rs) takes the
+  StartupOutputs in place of python_hooks (which now travels inside it), run_proxy passes `started.outputs()`, and
+  RealProxyServe builds ServerInputs and calls server::run. Update FakeServe (lifespan/tests.rs, already at the line
+  cap, so change its signature without adding lines) and RecordingServe (proxy_cli/tests/doubles.rs).
+
+
+  Binaries. main.rs runs the proxy through `proxy_cli::run_cli` with the process arguments and environment and a
+  `CliParts` whose startup, shutdown and serve are B10294's ProductionStartup and ProductionShutdown and
+  RealProxyServe and whose tokens are B10361's `EnvironmentTokens` (crates/betterlite/src/startup_checks/database_tokens.rs); ProductionShutdown's three spend ports (redis_pass, memory_pass, spend_logs) have no production implementation yet and only act on an installed spend runtime (flush_spend and drain_logs in lifespan/production/shutdown_ports.rs return at once when there is none), and no production start installs one today, so make them one `Option<SpendStopPorts>` field of ProductionShutdown (a pub struct of the three Arcs in shutdown.rs) and pass None from production_parts; a None skips flush_spend_counters and drain_spend_logs the way an empty runtime does now. B10388 installs the spend runtime with B10381's passes and the spend logs job, and passes Some. the tracing subscriber gets a reload layer whose handle ProductionStartup takes for
+  apply_verbose_levels. Build those parts in one `pub fn production_parts(serve: Arc<dyn ProxyServe>) -> CliParts` in
+  proxy_cli/deps.rs. The collector subcommand B10297 added replaces collector::Cli's: main.rs no longer parses
+  collector::Cli, and the collector keeps B1709's PendingHandler. Remove `serve` and its direct server::run call. B4471's
+  gateway and backend binaries (crates/betterlite-gateway/src/main.rs and crates/betterlite-backend/src/main.rs) call
+  server::component::serve_component without a lifespan today. Add `betterlite` to both crates' [dependencies]; write
+  `ComponentServe { routes: ComponentRoutes }` beside RealProxyServe in lifespan/ports.rs, which runs
+  serve_component with the ServerInputs and its routes; each main.rs passes its --config, --host and --port to
+  run_cli as proxy CLI arguments over `production_parts(Arc::new(ComponentServe { routes }))`. serve_component becomes an
+  async fn over ServerInputs and its routes that returns Result<(), ServerError>, with no runtime or config load of its
+  own, since ComponentServe already runs inside the lifespan's runtime and a block_on there would panic; each
+  component main.rs exits with status 2 when run_cli reports a startup failure.
+
+
+  Test builder. `StartupOutputs::in_memory()` in server/inputs.rs, gated `#[cfg(any(test, feature = "testing"))]` as
+  the crate's other test helpers are, builds every field from in-memory values (no database, no Redis, empty
+  registries, a fresh RouterHandle, a default ShutdownState over its own in-flight counter, PythonHooks with no config
+  path, an empty DbFailureAlerts), so area tests and the dependents build a ServerState without the lifespan. The v3 limiter is not installed here; B10374 installs it in application(). shared_state::shared keeps its
+  three arguments for its 32 test callers and fills the lifespan fields from `StartupOutputs::in_memory()`, building
+  budget with reservations off, since it has no database.
+
+
+  Callers. Update the callers of run and run_with_listener listed in scope (src/tests.rs, server/tests.rs,
+  auth/auth_route_patterns/tests.rs, api/request_intake/tests/startup.rs and routes/key_update/tests.rs) to pass
+  ServerInputs over `StartupOutputs::in_memory()`. The integration test binary tests/logging_integration builds the
+  library without the testing feature (only server.rs's test_support and the in_memory builder need it), and all nine of
+  its tests start the server through one run_with_listener helper. Move the suite with git mv to
+  server/tests/logging_pipeline.rs (declared from server/tests.rs), change only the imports (`crate::` for
+  `betterlite_server::`) and the inputs, and drop the logging_integration [[test]] target with its two module files.
+  The tests raise SIGTERM, which is safe because nextest runs each test in its own process. Update the ProxyServe doubles in B10298's
+  lifespan/handoff_tests.rs too.
+
+
+  Tests in server/inputs/tests.rs (names start with `inputs_`): a Shared built from StartupOutputs holds the same Arcs
+  (Arc::ptr_eq) for db, auth_cache, spend_counter_cache, router, proxy_logging, python_hooks,
+  prometheus_registry, failure_alerts and shutdown; a ServerState over that Shared has `virtual_key_auth.central_ports.alerts` Arc::ptr_eq
+  with `shared.failure_alerts.alerts`; router_views reads the given handle (installing a router makes current() answer); cache uses the usage
+  Redis when given and memory only when not; budget is built once; spend_producer is the given slot and starts empty;
+  application() over in_memory outputs answers the health and Not Found routes, and the registry
+  its LoggingWiring holds (`success.registry`) lists the budget limiter's identity first and once in
+  CallbackList::Callbacks; a failing budget build stops run_with_listener before it accepts. Tests in lifespan/handoff/tests.rs (names start with `handoff_outputs_`):
+  outputs() clones Started's Arcs (Arc::ptr_eq) and run_proxy hands them to the ProxyServe it was given. Component
+  tests in crates/betterlite-gateway/tests/component.rs and crates/betterlite-backend/tests/component.rs (names contain
+  `database_startup_failure`): a config with an unreachable DATABASE_URL makes each binary exit with status 2. No new
+  oracle case: the corpus replays through the lifespan once main.rs runs it, and the area parts add cases for what they
+  mount.
 scope:
   paths:
+    - "crates/betterlite/tests/tests.rs"
+    - "crates/betterlite-server/src/budget_services.rs"
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/state/shared.rs
     - crates/betterlite-server/src/state/shared/**
     - crates/betterlite-server/src/server.rs
     - crates/betterlite-server/src/server/inputs.rs
     - crates/betterlite-server/src/server/inputs/**
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/server/component.rs
     - crates/betterlite-server/src/server/tests.rs
-    - crates/betterlite-server/src/app.rs
-    - crates/betterlite-server/src/app/health.rs
-    - crates/betterlite-server/src/app/mcp.rs
-    - crates/betterlite-server/src/app/inference.rs
-    - crates/betterlite-server/src/app/pass_through.rs
-    - crates/betterlite-server/src/app/agents.rs
-    - crates/betterlite-server/src/app/cache_secrets.rs
-    - crates/betterlite-server/src/app/callbacks.rs
-    - crates/betterlite-server/src/app/spend.rs
-    - crates/betterlite-server/src/app/guardrails.rs
-    - crates/betterlite-server/src/app/management.rs
-    - crates/betterlite-server/src/app/admin.rs
-    - crates/betterlite-server/src/app/edge.rs
-    - crates/betterlite-server/src/state.rs
     - crates/betterlite-server/src/state/model_read_through.rs
-    - crates/betterlite-server/src/state/health.rs
-    - crates/betterlite-server/src/cost_service/tests.rs
-    - crates/betterlite-server/src/routes.rs
-    - crates/betterlite-server/src/routes/tests.rs
+    - crates/betterlite-server/src/state/virtual_key_auth.rs
+    - crates/betterlite-server/src/tests.rs
+    - crates/betterlite-server/src/auth/auth_route_patterns/tests.rs
+    - crates/betterlite-server/src/api/request_intake/tests/startup.rs
+    - crates/betterlite-server/src/routes/key_update/tests.rs
+    - crates/betterlite-server/tests/logging_integration.rs
+    - crates/betterlite-server/tests/logging_integration/**
+    - crates/betterlite-server/src/server/tests/logging_pipeline.rs
     - crates/betterlite/Cargo.toml
-    - crates/betterlite/src/lifespan.rs
-    - crates/betterlite/src/lifespan/**
     - crates/betterlite/src/main.rs
+    - crates/betterlite/src/lifespan.rs
+    - crates/betterlite/src/lifespan/ports.rs
+    - crates/betterlite/src/lifespan/tests.rs
+    - crates/betterlite/src/lifespan/handoff.rs
+    - crates/betterlite/src/lifespan/handoff/**
+    - crates/betterlite/src/lifespan/handoff_tests.rs
+    - crates/betterlite/src/lifespan/handoff_tests/**
+    - crates/betterlite/src/proxy_cli/tests/collector.rs
+    - crates/betterlite/src/proxy_cli/deps.rs
+    - crates/betterlite/src/proxy_cli/tests/doubles.rs
+    - crates/betterlite/src/proxy_cli/tests/launch.rs
+    - crates/betterlite-gateway/Cargo.toml
     - crates/betterlite-gateway/src/main.rs
+    - crates/betterlite-gateway/tests/component.rs
+    - crates/betterlite-backend/Cargo.toml
     - crates/betterlite-backend/src/main.rs
+    - crates/betterlite-backend/tests/component.rs
+    - crates/betterlite-server/src/server/steps.rs
+    - crates/betterlite/src/lifespan/production/shutdown.rs
+    - crates/betterlite/src/lifespan/production/shutdown_ports.rs
+    - crates/betterlite/src/lifespan/production/tests/doubles.rs
+    - crates/betterlite-server/src/virtual_key_auth/tests/oracle_support.rs
+    - crates/betterlite-server/src/virtual_key_auth/tests/oracle/error.rs
+    - crates/betterlite/src/proxy_cli/database.rs
+    - crates/betterlite/src/lifespan/initialize.rs
+    - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/proxy_cli/launch/lifespan.rs
+    - crates/betterlite/src/collector/lifespan/tests.rs
+    - crates/betterlite/src/lifespan/production/tests/lifespan_cases.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2584-L2661
     why: The proxy_server module globals that Shared replaces.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12908-L12910
-    why: The realtime WebSocket paths.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L12813
-    why: The /vertex_ai/live WebSocket path.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L1474-L1475
-    why: The Responses API WebSocket paths.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3105-L3106
-    why: The OpenAI pass-through WebSocket paths.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L3188-L3189
-    why: The Deepgram WebSocket paths.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L644-L650
-    why: user_api_key_auth_websocket, the auth those paths use instead of the HTTP dependency.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2614-L2617
+    why: spend_counter_cache and the one model_max_budget_limiter, built once.
 dod:
-  - text: Shared carries every listed field under its fixed name, pass_through, an empty mcp_area and an empty spend_producer slot included, built once in application() from StartupOutputs plus the derived http, cache, router_views, agents, general_settings, mcp_area and budget, and a failing budget build stops run before it binds.
-    proof: [shared-tests]
-  - text: server::run takes ServerInputs, awaits app::start before it listens, drains the chat client at shutdown, the lifespan hands over its values without building a second copy, and the health routes and fallback still answer.
-    proof: [inputs-tests, server-regression]
-  - text: app.rs declares every area as pub mod and calls each area's mount, mount_public and start once, and edge's wrap once; router() calls app::mount inside the auth layers, app::mount_public outside them and app::wrap last, and sets no fallback after app::mount.
-    proof: [app-mount, inputs-tests]
-  - text: ServerState holds the ShutdownState from StartupOutputs and the HealthSlot, the signal calls start_shutdown while the accept loop still stops only on the signal, and the three health routes answer from app::health mount_public, read ShutdownState and are not registered in routes.rs.
-    proof: [inputs-tests, app-mount]
-  - text: A WebSocket upgrade GET on a LiteLLM WebSocket path skips the HTTP master key stage, any other request, an upgrade on another path included, still needs a key, and with_key_auth gives a public router the same key check on the paths an area chooses.
+  - text: server::run awaits app::start on the ServerState before the listener serves requests.
+    proof: [start-awaited]
+  - text: Shared carries every listed field under its fixed name, each the Started instance or derived once here, with pass_through_logging, mcp_area and spend_producer starting empty, and a failing budget build stops run before it binds.
     proof: [inputs-tests]
-  - text: The gateway and backend binaries run the same lifespan as betterlite, B051's database startup included, so a database startup failure makes each exit with status 2.
-    proof: [component-database-startup]
+  - text: The central checks' alerts slot is the one inside Started's failure_alerts, so the slot B8891 fills during startup is the one the key read hook and the database health reporter read.
+    proof: [inputs-tests]
+  - text: application() registers the one BudgetServices limiter first in the success registry, once, before any configured logger.
+    proof: [budget-registration]
+  - text: application() runs through build_state and build_logging in server/steps.rs with no change in behavior, and its body has 30 counted lines or fewer, so the later tasks' lines fit under clippy's 40.
+    proof: [application-steps, server-regression]
+  - text: server::run takes ServerInputs and the lifespan hands Started's values over through ProxyServe without a second copy.
+    proof: [inputs-tests, handoff-tests, server-regression]
+  - text: main.rs runs the proxy and the collector through run_cli with the production lifespan steps, and the gateway and backend binaries run the same lifespan and exit with status 2 when database startup fails.
+    proof: [binary-lifespan, component-database-startup]
 checks:
   optional: []
   commands:
-    - id: shared-tests
-      why: a Shared field is missing, built twice or derived from the wrong value
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::shared::/)'
+    - id: start-awaited
+      why: nothing awaits app::start, so the callback start lines never run in production
+      run: grep -rq "app::start(" crates/betterlite-server/src/server.rs crates/betterlite-server/src/server
     - id: inputs-tests
-      why: the server ignores its startup inputs, skips app::start, puts a public route behind auth or a keyed route outside it, or lets an upgrade header skip auth on a path that is not a WebSocket route
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::tests::inputs_/)'
-    - id: app-mount
-      why: an area is not declared or not called exactly once in one of the aggregator functions, or router() calls an aggregator twice
-      run: |-
-        for call in 'app::mount(' 'app::mount_public(' 'app::wrap('; do
-          test "$(grep -cF "$call" crates/betterlite-server/src/routes.rs)" = 1 || { echo "routes.rs must call $call once"; exit 1; }
-        done
-        test "$(grep -cF 'edge::wrap(' crates/betterlite-server/src/app.rs)" = 1 || exit 1
-        if grep -qF '.route("/health/' crates/betterlite-server/src/routes.rs; then echo "routes.rs still registers a health route"; exit 1; fi
-        for area in mcp inference pass_through agents cache_secrets callbacks spend guardrails management admin health edge; do
-          grep -qE "^pub mod $area;" crates/betterlite-server/src/app.rs || { echo "area $area is not declared pub"; exit 1; }
-          for f in mount mount_public start; do
-            test "$(grep -cF "$area::$f(" crates/betterlite-server/src/app.rs)" = 1 || { echo "area $area $f is not called once"; exit 1; }
-          done
-        done
+      why: a Shared field is missing, built twice or taken from the wrong value, or a budget error lets run bind
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::inputs::/)'
+    - id: budget-registration
+      why: the model max budget limiter is missing from the registry the success handler reads, registered twice, or after a configured logger
+      run: grep -q 'budget.register(&mut registry)' crates/betterlite-server/src/server/steps.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::inputs::/)'
+    - id: application-steps
+      why: application() still holds the state and logging lines itself, so B10374, B8742 and B10376 push it past clippy's 40 lines
+      run: >-
+        grep -q 'fn build_state(' crates/betterlite-server/src/server/steps.rs &&
+        grep -q 'fn build_logging(' crates/betterlite-server/src/server/steps.rs &&
+        awk '/^pub\(crate\) async fn application\(/ {sig=1; next} sig && /\{$/ && !body {body=1; next} body && /^}/ {done=1; exit} body && NF && $1 !~ /^\/\// {count++} END {exit !(done && count <= 30)}' crates/betterlite-server/src/server.rs
+    - id: handoff-tests
+      why: run_proxy builds a second copy of a Started value or never hands it to ProxyServe
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff::/)'
     - id: server-regression
       why: the wider inputs broke the existing server, route or lifespan tests
-      run: grep -q 'pub struct StartupOutputs' crates/betterlite-server/src/server/inputs.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routes::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/)'
+      run: grep -q 'pub struct StartupOutputs' crates/betterlite-server/src/server/inputs.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::/) | test(/^routes::/) | test(/^state::/) | test(/^tests::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/)'
+    - id: binary-lifespan
+      why: main.rs still calls server::run directly or run_cli with production parts answers Unavailable
+      run: grep -q 'run_cli' crates/betterlite/src/main.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^proxy_cli::/)'
     - id: component-database-startup
-      why: a component binary skips the lifespan's database startup or exits with another status when it fails
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::tests::component_database_startup_failure/)'
+      why: a component binary skips the lifespan's database startup or exits with another status when it fails, or the main.rs switch broke a component test that spawns the binary
+      run: >-
+        cargo nextest run --locked -p betterlite-gateway -p betterlite-backend --no-tests=fail -E 'binary(component) & test(/database_startup_failure/)' &&
+        cargo nextest run --locked -p betterlite-gateway -p betterlite-backend --no-tests=fail -E 'binary(component)'
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "The router, router views, shared port and registry types: B8611, B8612 and B8614. The mcp_registry and vector_stores fields: B9997 and B9998. The values made during startup: B8613."
-  - "Each area's mount, mount_public, start and edge's wrap: the area wiring parts, in app/<area>.rs and app/<area>/**."
-  - "The route and state registry, ServerState and the stub modules: B1100. user_api_key_auth_websocket: B052."
-  - "HealthSlot's contents and the five health routers: B8540. ShutdownState and its drain: B4448. The in-flight counter and the admission layer: B022."
-  - "A router embedder field: not in Shared; the router's embedding call is built by the inference part from ServerState (see the report notes)."
+  - "Everything Started holds and how it is made: B10286 to B10299. The guardrail runtime, router list, classes and policy registries in Started and in Shared: B8613."
+  - "general_settings in Shared: B10314. The MCP and vector store registries: B9997 and B9998."
+  - "The WebSocket key stage and with_key_auth: B10310. The server-made Shared values, application()'s signature, the logging wiring slot and the health move: B10313. The budget and config field assemblies: B10311 and B10312."
+  - "The pass-through stream logging worker: B8640 builds it with PassThroughRuntime when it fills pass_through_logging."
+  - "The DbFailureAlerts type and its two trait impls: B10364. Building the ProxyAlerts and filling its alerts slot during startup: B8891."
+  - "A router embedder field: not in Shared; the inference part builds the router's embedding call from ServerState."
 pitfalls:
-  - crates/betterlite-server/src/cost_service/tests.rs (Slot::new(&config, &Shared)) and crates/betterlite-server/src/routes/tests.rs (Arc::new(Shared)) build the unit Shared main has today. Once Shared has fields, give both a Shared built from test parts and keep what they assert.
-  - axum applies a layer only to routes added before it, so an area route merged after the auth layers would skip authentication, and a public route merged before them would need a key.
-  - Router::merge panics when both routers have a fallback, so a mount_public router or the wrap step that sets one crashes the server at boot.
-  - The WebSocket pass must check both the upgrade header and the path; an upgrade header alone would let any GET skip the master key stage.
-  - The usage Redis in Shared must be the client B8613 attached to the router, not a fresh one built from REDIS_*, or rate limits and router cooldowns count in different places.
-  - The http field is the chat client's clone because run drains that client on shutdown and other tasks spawn on its tracker; a second ProxiedClient would leave its requests undrained.
-  - The accept loop must keep stopping on the signal only. B4448's /health/drain also calls start_shutdown, and a loop that stopped on ShutdownState would refuse new connections after a preStop drain.
-  - ShutdownState counts in-flight requests through B022's source, so the in-flight layer in routes.rs must count with that same source; a second one leaves wait_for_drain at zero and the drain returns at once.
+  - "The usage Redis in Shared must be the client Started attached to the router, not one built from REDIS_*, or rate limits and router cooldowns count in different places."
+  - "run's TaskTracker and Started.tasks differ on purpose: run waits for its tracker at shutdown, and the lifespan's scheduled jobs on Started.tasks end only in stop, so one shared tracker would hang run."
+  - "Building a second in-flight counter or registry in the server leaves ShutdownState.wait_for_drain at zero and /metrics without the admission series."
+  - "lifespan/tests.rs is at the 1000-line cap; new lifespan tests go in lifespan/handoff/tests.rs."
+  - "The component binaries must not build their own CliParts; a second construction lets their startup steps drift from the proxy's."
+  - "server.rs counts 296 of its 300 lines (the file-size check skips `mod x;` and `pub mod x;` lines only); run and run_with_listener shrink once they take ServerInputs, and build_state and build_logging must fit in what that frees, so never pack lines, and report a blocker if they don't fit."
+  - "Keep the bindings named `state`, `calls`, `tasks`, `registry` and `shared` in the split, and keep build_logging below application(): budget-registration greps `budget.register(&mut registry)`, and B10374's install-order check needs `parallel_limiter::install(&state, &calls.counter, tasks)` above the first `CallbackRegistry::new` in server.rs."
 review_level: security
 budget:
   max_changed_lines: 1500

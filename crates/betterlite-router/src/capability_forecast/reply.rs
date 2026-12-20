@@ -1,5 +1,6 @@
 use std::str;
 
+use serde::de::DeserializeOwned;
 use serde_json::Deserializer;
 use serde_json::value::RawValue;
 
@@ -7,7 +8,7 @@ use super::error::ForecastError;
 use super::verdict::Verdict;
 
 pub const MAX_REPLY_BYTES: usize = 0x0010_0000;
-pub(super) const SCAN_BUDGET: usize = MAX_REPLY_BYTES.saturating_mul(16);
+pub(crate) const SCAN_BUDGET: usize = MAX_REPLY_BYTES.saturating_mul(16);
 
 // same-length stand-ins so the decoder locates the object Python's raw_decode would have accepted
 const MASKED_CONSTANTS: [(&[u8], &[u8]); 3] = [
@@ -15,6 +16,22 @@ const MASKED_CONSTANTS: [(&[u8], &[u8]); 3] = [
     (b"Infinity", b"1e000000"),
     (b"-Infinity", b"-1e000000"),
 ];
+
+// what the shared scan and decode can fail with, before each classifier maps it to its own error
+#[derive(Debug)]
+pub enum ScanError {
+    NoVerdictObject,
+    VerdictSchema(serde_json::Error),
+}
+
+// the one bounded scan and NaN/Infinity masker both classifier replies decode
+pub(crate) fn parse_object<T>(content: &str, budget: usize) -> Result<T, ScanError>
+where
+    T: DeserializeOwned,
+{
+    serde_json::from_str(first_object(content, budget).ok_or(ScanError::NoVerdictObject)?)
+        .map_err(ScanError::VerdictSchema)
+}
 
 pub fn parse_cap_reply(reply: &[u8]) -> Result<Verdict, ForecastError> {
     if reply.len() > MAX_REPLY_BYTES {
@@ -24,13 +41,20 @@ pub fn parse_cap_reply(reply: &[u8]) -> Result<Verdict, ForecastError> {
         });
     }
     let content = str::from_utf8(reply).map_err(|source| ForecastError::ReplyNotText { source })?;
-    let object = first_object(content, SCAN_BUDGET).ok_or(ForecastError::NoVerdictObject)?;
-    let verdict: Verdict =
-        serde_json::from_str(object).map_err(|source| ForecastError::VerdictSchema { source })?;
+    let verdict: Verdict = parse_object(content, SCAN_BUDGET)?;
     verdict.validate()
 }
 
-pub(super) fn first_object(content: &str, budget: usize) -> Option<&str> {
+impl From<ScanError> for ForecastError {
+    fn from(error: ScanError) -> Self {
+        match error {
+            ScanError::NoVerdictObject => Self::NoVerdictObject,
+            ScanError::VerdictSchema(source) => Self::VerdictSchema { source },
+        }
+    }
+}
+
+pub(crate) fn first_object(content: &str, budget: usize) -> Option<&str> {
     let masked = mask_constants(content);
     let mut remaining = budget;
     for (start, _) in content.match_indices('{') {

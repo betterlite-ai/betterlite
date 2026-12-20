@@ -1,0 +1,25 @@
+{
+  "kind": "helper",
+  "name": "mcp-tool-listing-http-401-false",
+  "call": {
+    "b8462": {
+      "kind": "http",
+      "server": {
+        "server_id": "s",
+        "name": "sample",
+        "transport": "http",
+        "url": "https://upstream.test/mcp",
+        "auth_type": "true_passthrough",
+        "dcr_bridge": false
+      },
+      "add_prefix": true,
+      "status": 401,
+      "challenge": "Bearer realm=\"upstream\"",
+      "header": "WWW-Authenticate"
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

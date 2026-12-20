@@ -1,0 +1,23 @@
+{
+  "kind": "helper",
+  "name": "mcp-tool-listing-connection",
+  "call": {
+    "b8462": {
+      "kind": "connection",
+      "server": {
+        "server_id": "s",
+        "name": "sample",
+        "transport": "http",
+        "url": "https://upstream.test/mcp"
+      },
+      "add_prefix": true,
+      "status": 401,
+      "challenge": "Bearer realm=\"upstream\"",
+      "header": "WWW-Authenticate"
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

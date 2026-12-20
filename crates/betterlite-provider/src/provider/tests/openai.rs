@@ -34,8 +34,14 @@ fn deployment() -> Deployment {
         timeout: Duration::from_secs(30),
         max_retries: None,
         drop_params: None,
+        additional_drop_params: Vec::new(),
+        global_drop_params: false,
         provider_affinity_header: None,
         anthropic: None,
+        regional: None,
+        self_hosted: None,
+        subscription: None,
+        model_id: None,
     }
 }
 

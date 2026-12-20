@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use betterlite_config::sections::Section as _;
 use betterlite_config::sections::login_form::Raw;
-use betterlite_server::login_form::{LoginForm, LoginPageOptions, should_hide_credentials_hint};
+use betterlite_server_management::login_form::{
+    LoginForm, LoginPageOptions, should_hide_credentials_hint,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

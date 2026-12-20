@@ -1,0 +1,1 @@
+{"name":"alpha","description":"every field","models":["model-1"],"model_info":{"model-1":"gpt-4o"},"budget_id":"budget-1","max_budget":12.5,"soft_budget":6,"max_parallel_requests":4,"tpm_limit":100,"rpm_limit":50,"model_max_budget":{"gpt-4o":3},"budget_duration":"1h"}

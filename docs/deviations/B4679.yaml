@@ -1,0 +1,12 @@
+task: B4679
+deviations:
+  - what: An unreadable expiry is inactive and produces 401.
+    why: LiteLLM raises an unhandled parsing error; no working admission relies on that 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/user_api_key_auth_mcp.py#L1343
+  - what: A bare date followed by Z parses as midnight UTC.
+    why: The shared timestamp decoder normalizes Z before parsing; stored DateTime columns cannot contain this spelling.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/user_api_key_auth_mcp.py#L1343
+  - what: Proxy codes containing underscores or non-ASCII digits do not match 401.
+    why: Rust parses decimal ASCII codes; LiteLLM does not construct these unusual codes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/auth/user_api_key_auth_mcp.py#L181
+kept_bugs: []

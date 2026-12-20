@@ -5,27 +5,35 @@ use betterlite_core::budget_reset::ResetClocks;
 use betterlite_db::{budget_permission_rows::JsonData, team_rows::member::Member};
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::team_request_contracts::TeamContractError;
-use betterlite_server::team_request_contracts::bulk_add::{
+use betterlite_server_management::team_request_contracts::TeamContractError;
+use betterlite_server_management::team_request_contracts::bulk_add::{
     BulkTeamMemberAddRequest, BulkTeamMemberAddResponse,
 };
-use betterlite_server::team_request_contracts::bulk_members::{
+use betterlite_server_management::team_request_contracts::bulk_members::{
     BulkBudgetUpdateRequest, BulkTeamMemberDeleteRequest, TeamMemberBudgetPatch,
     TeamMemberBudgetUpdateResult, TeamMemberDeleteResult, TeamMemberRef,
 };
-use betterlite_server::team_request_contracts::create::NewTeamRequest;
-use betterlite_server::team_request_contracts::membership::TeamMemberInfoResponse;
-use betterlite_server::team_request_contracts::metadata::{
+use betterlite_server_management::team_request_contracts::create::NewTeamRequest;
+use betterlite_server_management::team_request_contracts::membership::TeamMemberInfoResponse;
+use betterlite_server_management::team_request_contracts::metadata::{
     TeamMetadataFieldSchema, TeamMetadataSchemaResponse,
 };
-use betterlite_server::team_request_contracts::permissions::{
+use betterlite_server_management::team_request_contracts::permissions::{
     BulkPermissionUpdateRequest, BulkPermissionUpdateResponse, PermissionGetRequest,
     PermissionGetResponse, PermissionUpdateRequest,
 };
-use betterlite_server::team_request_contracts::shared::{RequestProjection, decode_request};
-use betterlite_server::team_request_contracts::spend::{TeamUserSpendResponse, TeamUserSpendRow};
-use betterlite_server::team_request_contracts::team_list::{TeamListEntry, TeamListResponse};
-use betterlite_server::team_request_contracts::update::{PatchTeamRequest, UpdateTeamRequest};
+use betterlite_server_management::team_request_contracts::shared::{
+    RequestProjection, decode_request,
+};
+use betterlite_server_management::team_request_contracts::spend::{
+    TeamUserSpendResponse, TeamUserSpendRow,
+};
+use betterlite_server_management::team_request_contracts::team_list::{
+    TeamListEntry, TeamListResponse,
+};
+use betterlite_server_management::team_request_contracts::update::{
+    PatchTeamRequest, UpdateTeamRequest,
+};
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use serde::{Deserialize, Serialize};

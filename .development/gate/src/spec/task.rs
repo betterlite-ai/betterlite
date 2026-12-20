@@ -100,6 +100,11 @@ pub(crate) struct TaskChecks {
     pub(crate) optional: Vec<String>,
     #[schemars(description = "Commands only this task runs.")]
     pub(crate) commands: Vec<Command>,
+    #[schemars(
+        length(min = 1),
+        description = "A nextest filterset the mutants check runs for each mutant instead of the mutated package's whole suite. A mutant that no selected test fails counts as missed."
+    )]
+    pub(crate) mutants_tests: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

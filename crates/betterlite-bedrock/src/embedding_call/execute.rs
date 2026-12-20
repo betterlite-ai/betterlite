@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_openai::cohere_legacy_embedding::SYNC_CLIENT_TIMEOUT;
 use betterlite_openai::cohere_legacy_embedding::execute::LegacyEmbeddingTransport;
 use betterlite_prompts::arguments::json::{Json, Object};
@@ -10,14 +11,14 @@ use super::error::EmbeddingCallError;
 use super::hooks::{Event, Input, replay};
 use super::plan::EmbeddingPlan;
 use super::sign::{AsyncSigningInput, sign_owned};
-use super::{
-    Clock, CredentialSource, Dependencies, EmbeddingCall, EmbeddingCallResponse, LogContext,
-};
+use super::{Clock, Dependencies, EmbeddingCall, EmbeddingCallResponse};
 use crate::bedrock_embedding_io::response::{EmbeddingReply, transform_response};
 use crate::bedrock_embedding_io::transport::{
-    ClientFactory, ClientKind, EmbeddingCall as IoCall, SuppliedClient, Timeout, post_embedding,
+    ClientFactory, EmbeddingCall as IoCall, Timeout, post_embedding,
 };
+use crate::credentials::CredentialSource;
 use crate::signing::executor::AwsSigningExecutor;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 mod bridge;
 
@@ -51,7 +52,7 @@ pub fn execute<'run, Source, Factory, Transport>(
     log: &'run mut LogContext<'_, '_>,
 ) -> BoxFuture<'run, Result<EmbeddingCallResponse, EmbeddingCallError>>
 where
-    Source: CredentialSource + Sync,
+    Source: CredentialSource,
     Factory: ClientFactory + Sync,
     Factory::Client: LegacyEmbeddingTransport,
     Transport: LegacyEmbeddingTransport,

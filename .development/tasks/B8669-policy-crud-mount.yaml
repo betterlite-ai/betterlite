@@ -1,7 +1,7 @@
 id: B8669
 title: Mount the policy CRUD, attachment and version routes
 description: >-
-  B3244 (crates/betterlite-server/src/policy_version_routes) and B3248 (policy_crud_routes) build the policy and
+  B3244 (crates/betterlite-server-ops/src/policy_version_routes) and B3248 (policy_crud_routes) build the policy and
   attachment CRUD routes and the policy version lifecycle, and nothing mounts them, so /policies answers 404. LiteLLM
   serves them under the policy_engine lazy feature (path prefix /policies), behind user_api_key_auth. This task fills
   crates/betterlite-server/src/app/guardrails/policy_mount.rs, whose `mount(router, state, routes: &GuardrailRouteState)`

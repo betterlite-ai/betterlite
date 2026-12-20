@@ -1,0 +1,9 @@
+task: B052
+deviations:
+  - what: A dev-mode request, one with no master key and no JWT or OAuth2 flags, still resolves as the trusted internal user but carries no projected caller, so the chat intake handoff does not run and logs no proxy_pre_call event for it.
+    why: The logging contract in crates/betterlite-server/tests/logging_integration expects one pre-call and one terminal event per chat call, while the intake handoff records a second pre-call; the auth stage before this pipeline also left dev-mode requests unauthenticated, and leaving the principal unprojected keeps that behavior.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L2569-L2578
+  - what: A dev-mode request to a route that requires the projected caller is refused with betterlite's 401 "the API key is not valid" by that route, as /global/activity/cache_hits shows; LiteLLM's dependency returns an internal-user auth object for the same keyless request, so its cache-activity route runs and answers its missing-dates 422.
+    why: Dev mode projects no caller, so a consumer that must deny when the principal is absent denies; the request still reaches the mounted route, whose 401 replaces the 404 an unmounted path answers and stops the handler's query check from running.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/analytics_endpoints/analytics_endpoints.py#L28
+kept_bugs: []

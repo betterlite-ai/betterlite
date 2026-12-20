@@ -139,6 +139,59 @@ fn bedrock_settings_config_cases(
     );
 }
 
+#[rstest::rstest]
+#[case::access_key_id("AWS_ACCESS_KEY_ID", |settings: &AwsSettings| settings.access_key_id.as_ref().map(exposed))]
+#[case::secret_access_key("AWS_SECRET_ACCESS_KEY", |settings: &AwsSettings| settings.secret_access_key.as_ref().map(exposed))]
+#[case::session_token("AWS_SESSION_TOKEN", |settings: &AwsSettings| settings.session_token.as_ref().map(exposed))]
+#[case::region_name("AWS_REGION_NAME", |settings: &AwsSettings| settings.region_name.clone())]
+#[case::session_name("AWS_SESSION_NAME", |settings: &AwsSettings| settings.session_name.clone())]
+#[case::profile_name("AWS_PROFILE_NAME", |settings: &AwsSettings| settings.profile_name.clone())]
+#[case::role_name("AWS_ROLE_NAME", |settings: &AwsSettings| settings.role_name.clone())]
+#[case::web_identity_token("AWS_WEB_IDENTITY_TOKEN", |settings: &AwsSettings| settings.web_identity_token.as_ref().map(exposed))]
+#[case::sts_endpoint("AWS_STS_ENDPOINT", |settings: &AwsSettings| settings.sts_endpoint.clone())]
+#[case::external_id("AWS_EXTERNAL_ID", |settings: &AwsSettings| settings.external_id.clone())]
+fn with_environment_fills_an_unset_field(#[case] variable: &str, #[case] read: Read) {
+    let environment = BTreeMap::from([(variable.to_owned(), "from-env".to_owned())]);
+    let filled = AwsSettings::default().with_environment(&environment);
+    assert_eq!(read(&filled).as_deref(), Some("from-env"), "{variable}");
+}
+
+#[test]
+fn with_environment_keeps_set_and_untouched_fields() {
+    let environment = BTreeMap::from([
+        ("AWS_ACCESS_KEY_ID".to_owned(), "from-env".to_owned()),
+        ("AWS_ROLE_NAME".to_owned(), String::new()),
+        ("AWS_ROLE_ARN".to_owned(), "from-env-arn".to_owned()),
+        ("AWS_SESSION_TAGS".to_owned(), "from-env-tags".to_owned()),
+    ]);
+    let settings = AwsSettings {
+        access_key_id: Some(SecretString::from("literal".to_owned())),
+        secret_access_key: None,
+        session_token: None,
+        region_name: None,
+        session_name: None,
+        profile_name: None,
+        role_name: None,
+        web_identity_token: None,
+        sts_endpoint: None,
+        external_id: None,
+        session_tags: None,
+        role_arn: Some("literal-arn".to_owned()),
+        web_identity_token_file: None,
+        bearer_token: None,
+    };
+    let filled = settings.with_environment(&environment);
+    assert_eq!(
+        filled.access_key_id.as_ref().map(exposed).as_deref(),
+        Some("literal")
+    );
+    assert_eq!(filled.role_name.as_deref(), Some(""));
+    assert_eq!(filled.role_arn.as_deref(), Some("literal-arn"));
+    assert!(filled.session_tags.is_none());
+    assert!(filled.web_identity_token_file.is_none());
+    assert!(filled.bearer_token.is_none());
+}
+
 #[test]
 fn raw_configuration_debug_redacts_credentials() {
     let (raw, _) = parse_view::<super::Raw>(

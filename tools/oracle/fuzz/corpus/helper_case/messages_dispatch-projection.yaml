@@ -1,0 +1,16 @@
+kind: helper
+name: messages_dispatch-projection
+call:
+  messages_dispatch:
+    call:
+      request:
+        model: anthropic/claude-sonnet-4-5
+        messages:
+        - role: user
+          content: hi
+        max_tokens: 32
+        stream: false
+    resolution:
+      provider: anthropic
+env: {}
+compare: {ignore: []}

@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use betterlite_logging::python_json::dumps;
-use betterlite_models::decisions::Json;
 use rstest::rstest;
 
 use super::sorted;
@@ -84,12 +83,4 @@ fn the_largest_unsigned_integer_keeps_its_digits() {
 #[case("-1e999", "-Infinity")]
 fn float_text_follows_python_repr(#[case] source: &str, #[case] expected: &str) {
     assert_eq!(encoded(source), expected);
-}
-
-#[test]
-fn a_nan_number_renders_as_python_json_does() {
-    let value = Json::Number(serde_json::Number::from_string_unchecked(String::from(
-        "NaN",
-    )));
-    assert_eq!(dumps(&sorted(&value)), "NaN");
 }

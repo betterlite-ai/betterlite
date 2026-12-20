@@ -3,11 +3,14 @@
 use std::sync::Mutex;
 
 use async_trait::async_trait;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use betterlite_streaming::stream_chunk_shaping::records::GenericChunk;
+use betterlite_streaming::streamed_response_assembly::response::ChatResponse as StreamedChatResponse;
 use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
 
 use super::{
-    GigachatPassthroughConfig, GigachatPassthroughError, GigachatPassthroughLogged,
+    GigachatPassthroughConfig, GigachatPassthroughError, GigachatPassthroughLogged, parsed_chunks,
     validate_environment,
 };
 use crate::gigachat_chat::config::GigachatBearer;
@@ -77,6 +80,10 @@ impl GigachatBearer for ScriptedBearer {
     }
 }
 
+fn counter() -> CollectedCounter {
+    CollectedCounter::bundled().expect("the bundled cl100k vocabulary loads")
+}
+
 fn passthrough_config(
     api_base_env: Option<&str>,
     api_key_env: Option<&str>,
@@ -84,6 +91,7 @@ fn passthrough_config(
     GigachatPassthroughConfig {
         api_base_env: api_base_env.map(str::to_owned),
         api_key_env: api_key_env.map(SecretString::from),
+        counter: Some(counter()),
     }
 }
 
@@ -139,10 +147,19 @@ fn collected(
     config.handle_collected_chunks(&owned, &mut NoopLogging, &target)
 }
 
-fn chunk_texts(logged: Option<GigachatPassthroughLogged>) -> Vec<String> {
-    let Some(GigachatPassthroughLogged::Chunks(chunks)) = logged else {
-        panic!("expected collected chunks");
+fn streamed_chat(logged: Option<GigachatPassthroughLogged>) -> StreamedChatResponse {
+    let Some(GigachatPassthroughLogged::Streamed(response)) = logged else {
+        panic!("expected an assembled chat response");
     };
+    *response
+}
+
+fn parsed(chunks: &[&str]) -> Vec<GenericChunk> {
+    let owned: Vec<String> = chunks.iter().map(|chunk| (*chunk).to_owned()).collect();
+    parsed_chunks(&owned)
+}
+
+fn chunk_texts(chunks: &[GenericChunk]) -> Vec<String> {
     chunks.iter().map(|chunk| chunk.text.clone()).collect()
 }
 
@@ -444,96 +461,64 @@ fn another_endpoint_gives_none() {
 
 #[test]
 fn collected_chunks_keep_their_order() {
-    let chunks = collected(
-        &passthrough_config(None, None),
-        &[
-            r#"data: {"choices":[{"index":0,"delta":{"content":"one"}}]}"#,
-            r#"data: {"choices":[{"index":0,"delta":{"content":"two"}}]}"#,
-        ],
-    );
-    assert_eq!(chunk_texts(chunks), vec!["one", "two"]);
+    let chunks = parsed(&[
+        r#"data: {"choices":[{"index":0,"delta":{"content":"one"}}]}"#,
+        r#"data: {"choices":[{"index":0,"delta":{"content":"two"}}]}"#,
+    ]);
+    assert_eq!(chunk_texts(&chunks), vec!["one", "two"]);
 }
 
 #[test]
 fn an_empty_chunk_is_skipped() {
-    let chunks = collected(
-        &passthrough_config(None, None),
-        &[
-            "",
-            "   ",
-            r#"data: {"choices":[{"index":0,"delta":{"content":"x"}}]}"#,
-        ],
-    );
-    assert_eq!(chunk_texts(chunks), vec!["x"]);
+    let chunks = parsed(&[
+        "",
+        "   ",
+        r#"data: {"choices":[{"index":0,"delta":{"content":"x"}}]}"#,
+    ]);
+    assert_eq!(chunk_texts(&chunks), vec!["x"]);
 }
 
 #[test]
 fn the_done_marker_is_skipped() {
-    let chunks = collected(
-        &passthrough_config(None, None),
-        &[
-            "[DONE]",
-            " data: [DONE]",
-            r#"{"choices":[{"index":0,"delta":{"content":"x"}}]}"#,
-        ],
-    );
-    assert_eq!(chunk_texts(chunks), vec!["x"]);
+    let chunks = parsed(&[
+        "[DONE]",
+        " data: [DONE]",
+        r#"{"choices":[{"index":0,"delta":{"content":"x"}}]}"#,
+    ]);
+    assert_eq!(chunk_texts(&chunks), vec!["x"]);
 }
 
 #[test]
 fn a_whitespace_padded_chunk_is_trimmed() {
-    let chunks = collected(
-        &passthrough_config(None, None),
-        &[r#"  data: {"choices":[{"index":0,"delta":{"content":"x"}}]}  "#],
-    );
-    assert_eq!(chunk_texts(chunks), vec!["x"]);
+    let chunks = parsed(&[r#"  data: {"choices":[{"index":0,"delta":{"content":"x"}}]}  "#]);
+    assert_eq!(chunk_texts(&chunks), vec!["x"]);
 }
 
 #[test]
 fn a_chunk_without_the_data_space_is_skipped() {
-    assert!(
-        collected(
-            &passthrough_config(None, None),
-            &[r#"data:{"choices":[{"index":0,"delta":{"content":"x"}}]}"#]
-        )
-        .is_none()
-    );
+    assert!(parsed(&[r#"data:{"choices":[{"index":0,"delta":{"content":"x"}}]}"#]).is_empty());
 }
 
 #[test]
 fn a_non_json_chunk_is_skipped() {
-    assert!(
-        collected(
-            &passthrough_config(None, None),
-            &["not json", "data: {oops}", r#"{"choices":[{"index":0}]}"#]
-        )
-        .is_some()
+    assert_eq!(
+        parsed(&["not json", "data: {oops}", r#"{"choices":[{"index":0}]}"#]).len(),
+        1
     );
-    assert!(collected(&passthrough_config(None, None), &["not json"]).is_none());
+    assert!(parsed(&["not json"]).is_empty());
 }
 
 #[test]
 fn a_json_chunk_that_is_not_an_object_is_skipped() {
-    assert!(collected(&passthrough_config(None, None), &["[1, 2]"]).is_none());
-}
-
-#[test]
-fn no_chunks_gives_none() {
-    assert!(collected(&passthrough_config(None, None), &[]).is_none());
+    assert!(parsed(&["[1, 2]"]).is_empty());
 }
 
 #[test]
 fn a_chunk_keeps_its_usage() {
-    let chunks = collected(
-        &passthrough_config(None, None),
-        &[
-            r#"data: {"choices":[{"index":0,"delta":{"content":"x"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#,
-        ],
-    );
-    let Some(GigachatPassthroughLogged::Chunks(parsed)) = chunks else {
-        panic!("expected collected chunks");
-    };
-    let chunk = parsed.first().expect("one chunk");
+    let chunks = parsed(&[
+        r#"data: {"choices":[{"index":0,"delta":{"content":"x"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#,
+    ]);
+    let chunk = chunks.first().expect("one chunk");
     assert!(chunk.is_finished);
     assert_eq!(chunk.finish_reason, "stop");
     let usage = chunk.usage.as_ref().expect("a usage");
@@ -544,14 +529,9 @@ fn a_chunk_keeps_its_usage() {
 
 #[test]
 fn a_usage_only_chunk_has_no_usage() {
-    let chunks = collected(
-        &passthrough_config(None, None),
-        &[r#"data: {"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#],
-    );
-    let Some(GigachatPassthroughLogged::Chunks(parsed)) = chunks else {
-        panic!("expected collected chunks");
-    };
-    let chunk = parsed.first().expect("one chunk");
+    let chunks =
+        parsed(&[r#"data: {"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#]);
+    let chunk = chunks.first().expect("one chunk");
     assert!(chunk.usage.is_none());
     assert!(!chunk.is_finished);
     assert_eq!(chunk.text, "");
@@ -560,7 +540,59 @@ fn a_usage_only_chunk_has_no_usage() {
 #[test]
 fn a_chunk_the_parser_cannot_decode_is_skipped() {
     assert!(
-        collected(&passthrough_config(None, None), &[r#"{"choices":"wrong"}"#]).is_none(),
+        parsed(&[r#"{"choices":"wrong"}"#]).is_empty(),
         "a chunk with a wrong field type is not a logged chunk"
+    );
+}
+
+#[test]
+fn collected_chunks_assemble_into_a_chat_response() {
+    let response = streamed_chat(collected(
+        &passthrough_config(None, None),
+        &[
+            r#"data: {"choices":[{"index":0,"delta":{"content":"one"}}]}"#,
+            r#"data: {"choices":[{"index":0,"delta":{"content":"two"}}]}"#,
+            r#"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#,
+        ],
+    ));
+    assert_eq!(response.object, "chat.completion");
+    let choice = response.choices.first().expect("one choice");
+    assert_eq!(choice.message.content.as_deref(), Some("onetwo"));
+    assert_eq!(choice.finish_reason, "stop");
+    assert_eq!(response.usage.prompt_tokens, 3);
+    assert_eq!(response.usage.completion_tokens, 2);
+    assert_eq!(response.usage.total_tokens, 5);
+}
+
+#[test]
+fn collected_chunks_without_usage_count_the_completion() {
+    let response = streamed_chat(collected(
+        &passthrough_config(None, None),
+        &[
+            r#"data: {"choices":[{"index":0,"delta":{"content":"Hello"}}]}"#,
+            r#"data: {"choices":[{"index":0,"delta":{"content":" world"}}]}"#,
+        ],
+    ));
+    assert_eq!(response.usage.prompt_tokens, 0);
+    // cl100k_base counts the assembled "Hello world" as two tokens
+    assert_eq!(response.usage.completion_tokens, 2);
+    assert_eq!(response.usage.total_tokens, 2);
+}
+
+#[test]
+fn collected_chunks_without_a_chunk_log_nothing() {
+    assert!(collected(&passthrough_config(None, None), &[]).is_none());
+    assert!(collected(&passthrough_config(None, None), &["not json", "[DONE]"]).is_none());
+}
+
+#[test]
+fn collected_chunks_without_a_counter_log_nothing() {
+    let config = GigachatPassthroughConfig::default();
+    assert!(
+        collected(
+            &config,
+            &[r#"data: {"choices":[{"index":0,"delta":{"content":"x"}}]}"#]
+        )
+        .is_none()
     );
 }

@@ -1,0 +1,58 @@
+name: team-lists-database-status-differences
+config: |
+  # B813 each route answers a missing database with its own status and message
+  general_settings:
+    master_key: oracle-b813-no-db
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /v2/team/list
+      headers: {authorization: Bearer oracle-b813-no-db}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /team/list
+      headers: {authorization: Bearer oracle-b813-no-db}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /team/filter/ui
+      headers: {authorization: Bearer oracle-b813-no-db}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /v2/team/list?page=0
+      headers: {authorization: Bearer oracle-b813-no-db}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /team/filter/ui?page_size=101
+      headers: {authorization: Bearer oracle-b813-no-db}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

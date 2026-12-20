@@ -2,11 +2,12 @@ pub(crate) mod headers;
 pub(crate) mod prompt_execution;
 pub(crate) mod streaming;
 
-use streaming::{ChatCalls, render_stream};
+use streaming::ChatCalls;
+use streaming::render::render_stream;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Path, State};
 use axum::http::header::{CONTENT_TYPE, HeaderValue};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
@@ -15,12 +16,12 @@ use betterlite_context::call_context::{CallContext as DispatchContext, CallInput
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
-use betterlite_core::operation::chat::first_message::first_message_has_content;
-use betterlite_core::operation::chat::{ChatCall, ChatRequest as DispatchChatRequest, ChatResult};
+use betterlite_core::operation::chat::{
+    ChatCall, ChatCompletionAnswer, ChatRequest as DispatchChatRequest, ChatResult,
+};
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_error::envelope::EnvelopeError;
 use betterlite_error::normalize::{ErrorFacts, Normalizer, class::Class, provider::provider_facts};
-use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::{ChatRequest, RequestError};
@@ -29,33 +30,23 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 use uuid::Uuid;
 
+use crate::api::request_intake::{IntakeCaller, apply_edge_overrides};
+use crate::app::inference::chat_stream::{StreamCaller, guardrail_headers};
 use crate::pre_call::rewrites::resolve_call_id;
-use crate::route_read_through::route_with_read_through;
-use crate::routing::simple_shuffle::pick_deployment;
 use crate::server::failure;
 use crate::server::render::{FailureShape, plain_failure};
-use crate::state::ServerState;
 
 use self::failure::{chat_failure, internal_failure, not_found_failure};
 use headers::success_headers;
-
-// LiteLLM's MAX_LITELLM_CALL_ID_LENGTH, the longest client-supplied call id the routes accept
-pub(super) const MAX_CALL_ID_LENGTH: usize = 256;
+use intake::{intake_failure, intake_for, routed_deployment};
 
 pub(crate) fn chat_routes_with_call_id(
-    executor: Arc<ChatExecutor>,
+    calls: Arc<ChatCalls>,
     include_call_id: bool,
 ) -> Result<Router, EnvelopeError> {
     let errors = Arc::new(ErrorLayer::new()?);
-    let calls: Arc<dyn ChatCall> = Arc::new(ChatCalls {
-        executor: Arc::clone(&executor),
-    });
-    let log = Arc::new(TracingCallLog);
-    let dispatch = Arc::new(Dispatch::new(
-        executor.deployments.clone(),
-        Arc::new(NoRules),
-        log,
-    ));
+    let executor = Arc::clone(&calls.executor);
+    let call_port: Arc<dyn ChatCall> = calls;
     let router = Router::new()
         .route("/chat/completions", post(chat_completion))
         .route("/v1/chat/completions", post(chat_completion))
@@ -66,8 +57,7 @@ pub(crate) fn chat_routes_with_call_id(
         );
     Ok(router.with_state(ChatRouteState {
         executor,
-        calls,
-        dispatch,
+        calls: call_port,
         include_call_id,
         errors,
     }))
@@ -94,6 +84,7 @@ impl ErrorLayer {
                 ChatError::Timeout => Class::Timeout,
                 ChatError::Http { .. } => Class::APIConnectionError,
                 ChatError::UnknownModel { .. }
+                | ChatError::UnknownProvider { .. }
                 | ChatError::Request { .. }
                 | ChatError::Streaming
                 | ChatError::UnsupportedProvider { .. }
@@ -120,7 +111,6 @@ impl ErrorLayer {
 struct ChatRouteState {
     executor: Arc<ChatExecutor>,
     calls: Arc<dyn ChatCall>,
-    dispatch: Arc<Dispatch>,
     include_call_id: bool,
     errors: Arc<ErrorLayer>,
 }
@@ -150,7 +140,7 @@ fn parse_chat_request(body: &Bytes, call: &mut CallContext<'_>) -> Result<ChatRe
 async fn chat_completion(
     State(state): State<ChatRouteState>,
     path_model: Option<Path<String>>,
-    server: Option<Extension<Arc<ServerState>>>,
+    caller: IntakeCaller,
     request_headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -175,53 +165,44 @@ async fn chat_completion(
             return failure(&error, &call, None);
         }
     };
+    let (prepared, intake) = match intake_for(&caller, request, &body) {
+        Ok(applied) => applied,
+        Err(error) => return intake_failure(&error, &call),
+    };
     let model = path_model
         .map(|Path(model)| model)
-        .or_else(|| request.model.clone());
-    let deployment = match routed_deployment(&state, model.as_deref(), server).await {
+        .or_else(|| prepared.request.model.clone());
+    let mut deployment = match routed_deployment(&state, model.as_deref(), &caller).await {
         Ok(deployment) => deployment,
         Err(error) => return not_found_failure(&call, &error),
     };
-    let has_content = first_message_has_content(&body);
-    execute_chat(&state, &request, has_content, &deployment, &call).await
+    if let Some(result) = &intake {
+        deployment = apply_edge_overrides(deployment, result);
+    }
+    Box::pin(execute_chat(&state, prepared, &deployment, &call)).await
 }
 
-async fn routed_deployment(
-    state: &ChatRouteState,
-    model: Option<&str>,
-    server: Option<Extension<Arc<ServerState>>>,
-) -> Result<ChatDeployment, ProxyModelNotFoundError> {
-    let model_text = model.map(str::to_owned);
-    let read_through = server
-        .and_then(|Extension(server_state)| server_state.model_read_through.read_through.clone());
-    let executor = Arc::clone(&state.executor);
-    // the AsyncFn bound cannot prove Send for a captured reference, so the attempt owns its reads
-    let attempt = move || {
-        let shared_executor = Arc::clone(&executor);
-        let shared_model = model_text.clone();
-        async move {
-            let text = shared_model.as_deref().unwrap_or("None");
-            let route = route_endpoint("acompletion").unwrap_or("acompletion");
-            let deployment = pick_deployment(&shared_executor, text)
-                .map_err(|_error| ProxyModelNotFoundError::new(route, text, true))?;
-            Ok(deployment.clone())
-        }
-    };
-    route_with_read_through(model, read_through.as_deref(), attempt).await
+// the request as intake left it, and what its stream hands the SSE data generator
+pub(crate) struct PreparedChat {
+    pub(crate) request: ChatRequest,
+    pub(crate) has_content: bool,
+    pub(crate) stream: Option<StreamCaller>,
 }
 
 async fn execute_chat(
     state: &ChatRouteState,
-    request: &ChatRequest,
-    has_content: bool,
+    prepared: PreparedChat,
     deployment: &ChatDeployment,
     call: &CallContext<'_>,
 ) -> Response {
+    // Dispatch must resolve the request's routed deployment, including intake overrides.
+    let log = Arc::new(TracingCallLog);
+    let dispatch = Dispatch::new(vec![deployment.clone()], Arc::new(NoRules), log);
     let operation = Operation::Chat(DispatchChatRequest {
         call_id: call.id.to_owned(),
         model_id: deployment.model_id.clone(),
-        request: Box::new(request.clone()),
-        first_message_has_content: has_content,
+        request: Box::new(prepared.request.clone()),
+        first_message_has_content: prepared.has_content,
         calls: Arc::clone(&state.calls),
     });
     let context = DispatchContext::start(CallInputs {
@@ -230,20 +211,13 @@ async fn execute_chat(
         deadline: None,
         privacy: false,
     });
-    match state.dispatch.execute(operation, &context).await {
+    match dispatch.execute(operation, &context).await {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
-            let response_headers = success_headers(
-                &answer.upstream_headers,
-                deployment,
-                call.id,
-                answer.upstream_time,
-                call.started.elapsed(),
-            );
-            let json = [(CONTENT_TYPE, HeaderValue::from_static("application/json"))];
-            (response_headers, json, answer.body).into_response()
+            completion_response(answer, deployment, call, prepared.stream.as_ref())
         }
         Ok(CallResult::Chat(ChatResult::Stream(answer))) => {
-            render_stream(answer, deployment, request, call)
+            let rendered = render_stream(answer, deployment, call, &state.executor, prepared);
+            Box::pin(rendered).await
         }
         Ok(_) => dispatch_failure(
             DispatchError::NotBuilt { entry: "chat" },
@@ -252,6 +226,25 @@ async fn execute_chat(
         ),
         Err(error) => dispatch_failure(error, call, Some(deployment)),
     }
+}
+
+// the JSON answer with the deployment's success headers and the guardrail headers from the request data
+fn completion_response(
+    answer: ChatCompletionAnswer,
+    deployment: &ChatDeployment,
+    call: &CallContext<'_>,
+    stream: Option<&StreamCaller>,
+) -> Response {
+    let mut response_headers = success_headers(
+        &answer.upstream_headers,
+        deployment,
+        call.id,
+        answer.upstream_time,
+        call.started.elapsed(),
+    );
+    guardrail_headers(&mut response_headers, stream);
+    let json = [(CONTENT_TYPE, HeaderValue::from_static("application/json"))];
+    (response_headers, json, answer.body).into_response()
 }
 
 fn dispatch_failure(
@@ -295,4 +288,5 @@ fn dispatch_failure(
 }
 
 mod failure;
+mod intake;
 mod tests;

@@ -1,7 +1,7 @@
-use async_trait::async_trait;
+use crate::api::request_intake::IntakeCaller;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -13,27 +13,28 @@ use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::CallResult;
 use betterlite_core::operation::Operation;
 use betterlite_core::operation::embedding::{
-    EmbeddingCall, EmbeddingCallInput, EmbeddingFailure,
-    EmbeddingRequest as DispatchEmbeddingRequest, EmbeddingResult, EmbeddingRoute, route_error,
+    EmbeddingCall, EmbeddingFailure, EmbeddingRequest as DispatchEmbeddingRequest, EmbeddingRoute,
+    route_error,
 };
 use betterlite_http::error::HttpError;
 use betterlite_openai::chat::client_mock;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_openai::embedding::{self, EmbeddingError, EmbeddingRequest, EmbeddingResponse};
+use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_redact::secret::Redactor;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 use uuid::Uuid;
 
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::route_read_through::ModelReadThrough;
-use crate::server::chat_setup::provider_call::CallError;
-use crate::server::chat_setup::provider_call::embedding::provider_embedding;
+use crate::routing::router_weights::strip_untrusted_root_controls;
+use crate::server::chat_setup::provider_call::{CallError, Runtimes};
 use crate::server::{ErrorBody, ErrorObject, RouterErrorFields};
 
 use super::chat::headers::{failure_headers, success_headers};
 
+mod provider_route;
 mod read_through;
 mod tests;
 mod vertex;
@@ -42,8 +43,9 @@ pub(crate) fn embedding_routes(
     executor: Arc<ChatExecutor>,
     vertex: Option<Arc<dyn EmbeddingCall>>,
     read_through: Option<Arc<dyn ModelReadThrough>>,
+    runtimes: Runtimes<'_>,
 ) -> Router {
-    let calls = vertex::calls(Arc::clone(&executor), vertex);
+    let calls = vertex::calls(Arc::clone(&executor), vertex, runtimes);
     let log = Arc::new(TracingCallLog);
     let dispatch = Arc::new(Dispatch::new(
         executor.deployments.clone(),
@@ -71,11 +73,6 @@ struct EmbeddingState {
     read_through: Option<Arc<dyn ModelReadThrough>>,
 }
 
-// the existing embedding implementation, reached through the dispatch pipeline's port
-struct EmbeddingCalls {
-    executor: Arc<ChatExecutor>,
-}
-
 fn embedding_port_failure(error: CallError<EmbeddingError>) -> EmbeddingFailure {
     match error {
         CallError::Route(route) => EmbeddingFailure::Route(route),
@@ -86,37 +83,20 @@ fn embedding_port_failure(error: CallError<EmbeddingError>) -> EmbeddingFailure 
     }
 }
 
-#[async_trait]
-impl EmbeddingCall for EmbeddingCalls {
-    async fn embed(
-        &self,
-        call: EmbeddingCallInput<'_>,
-    ) -> Result<EmbeddingResult, EmbeddingFailure> {
-        let (response, upstream_headers, upstream_time) =
-            embed(&self.executor, &call.deployment, call.request)
-                .await
-                .map_err(embedding_port_failure)?;
-        Ok(EmbeddingResult {
-            response,
-            upstream_headers,
-            upstream_time,
-        })
-    }
-}
-
 async fn embeddings(
     State(state): State<EmbeddingState>,
     path_model: Option<Path<String>>,
-    headers: HeaderMap,
+    caller: IntakeCaller,
     body: Bytes,
 ) -> Response {
     let started = Instant::now();
     let call_id = resolve_call_id(
-        headers
+        caller
+            .headers
             .get("x-litellm-call-id")
             .and_then(|value| value.to_str().ok()),
     );
-    let request = match EmbeddingRequest::parse(&body) {
+    let mut request = match EmbeddingRequest::parse(&body) {
         Ok(request) => request,
         Err(error) => {
             return render(
@@ -127,10 +107,11 @@ async fn embeddings(
             );
         }
     };
+    strip_untrusted_root_controls(&mut request.passthrough);
     let model = path_model
         .map(|Path(model)| model)
         .or_else(|| request.model.clone());
-    let deployment = match read_through::deployment_or_answer(&state, model.as_deref()).await {
+    let deployment = match read_through::route(&state, model.as_deref(), &caller).await {
         Ok(deployment) => deployment,
         Err(not_found) => return read_through::not_found_response(not_found, &call_id),
     };
@@ -144,6 +125,7 @@ async fn execute(
     call_id: &str,
     started: Instant,
 ) -> Response {
+    let requested = request.model.clone();
     let operation = Operation::Embedding(DispatchEmbeddingRequest {
         call_id: call_id.to_owned(),
         model_id: deployment.model_id.clone(),
@@ -158,7 +140,11 @@ async fn execute(
     });
     let redactor = &state.executor.redactor;
     match state.dispatch.execute(operation, &context).await {
-        Ok(CallResult::Embedding(result)) => {
+        Ok(CallResult::Embedding(mut result)) => {
+            // common_request_processing._override_openai_response_model answers the model the client named, whichever path answered
+            if let Some(model) = requested.as_deref() {
+                model.clone_into(&mut result.response.model);
+            }
             let response_headers = success_headers(
                 &result.upstream_headers,
                 deployment,
@@ -262,22 +248,6 @@ fn internal_message(
         deployment,
         None,
     )
-}
-
-async fn embed(
-    executor: &ChatExecutor,
-    deployment: &ChatDeployment,
-    request: &EmbeddingRequest,
-) -> Result<(EmbeddingResponse, HeaderMap, Duration), CallError<EmbeddingError>> {
-    if embedding_mocks_resolve(executor, deployment, request)? {
-        let outcome = embedding::send(executor, deployment, request).await?;
-        return Ok((
-            outcome.response,
-            outcome.upstream.headers,
-            outcome.upstream_time,
-        ));
-    }
-    provider_embedding(executor, deployment, request).await
 }
 
 fn embedding_mocks_resolve(

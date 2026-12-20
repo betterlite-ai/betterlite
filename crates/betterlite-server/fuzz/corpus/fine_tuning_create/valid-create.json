@@ -1,0 +1,1 @@
+{"model":"gpt-4o-mini","training_file":"file-abc","custom_llm_provider":"openai","hyperparameters":{"n_epochs":3}}

@@ -1,0 +1,23 @@
+kind: helper
+name: iterable-and-noniterable-teams
+call:
+  default_user_teams:
+    defaults:
+      teams: abc
+calls:
+  - default_user_teams:
+      defaults:
+        teams:
+          team-a: 1
+          team-b: 2
+  - default_user_teams:
+      defaults:
+        teams: 5
+  - default_user_teams:
+      defaults:
+        teams: true
+  - default_user_teams:
+      defaults:
+        teams: 1.5
+env: {}
+compare: {ignore: []}

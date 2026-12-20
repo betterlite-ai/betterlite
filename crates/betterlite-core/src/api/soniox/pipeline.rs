@@ -1,5 +1,4 @@
 pub mod audio;
-pub mod client;
 pub mod error;
 pub mod exchange;
 pub mod hidden;
@@ -15,12 +14,12 @@ use std::time::Duration;
 use betterlite_openai::api::audio_file_input::AuthorizedAudioFiles;
 use betterlite_openai::openai_base_config::{Headers, Object};
 
-use self::client::{ClientKind, SuppliedClient};
 use self::error::PipelineError;
-use self::job::{PipelineTarget, begin, finish};
+use self::job::{PipelineInput, begin, finish};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::soniox::prepare::{PrepareInput, Prepared, prepare};
 use crate::api::soniox::remote::transport::{RemoteTransport, Sleeper};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 pub struct PipelineCall<'call> {
     pub model: &'call str,
@@ -55,7 +54,7 @@ where
     pub fn transcribe<'run, T>(
         &'run self,
         call: &'run PipelineCall<'_>,
-        target: PipelineTarget<'run, '_>,
+        target: PipelineInput<'run, '_, '_>,
         supplied: Option<SuppliedClient<'run, T>>,
     ) -> JobFuture<'run>
     where
@@ -72,7 +71,7 @@ where
             Err(error) => return Box::pin(ready(Err(PipelineError::from(error)))),
         };
         let expected = if call.atranscription {
-            ClientKind::Async
+            ClientKind::Asynchronous
         } else {
             ClientKind::Sync
         };
@@ -87,7 +86,7 @@ fn start<'run, P, S, T>(
     pipeline: &'run SonioxPipeline<'_, P, S>,
     call: &'run PipelineCall<'_>,
     prepared: Prepared,
-    target: PipelineTarget<'run, '_>,
+    target: PipelineInput<'run, '_, '_>,
     transport: &'run T,
 ) -> JobFuture<'run>
 where

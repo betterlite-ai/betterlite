@@ -1,4 +1,4 @@
-use betterlite_server::model_visibility::testing::{Row as SnapshotRow, Snapshot};
+use betterlite_server_management::model_visibility::testing::{Row as SnapshotRow, Snapshot};
 
 use super::error::Failure;
 use super::input::{Input, RouterCall};

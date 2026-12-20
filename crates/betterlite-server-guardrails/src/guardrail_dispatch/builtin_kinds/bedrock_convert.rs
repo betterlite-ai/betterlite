@@ -1,0 +1,142 @@
+use crate::guardrails::unified_stream::error::StreamLoopError;
+use crate::guardrails::unified_stream_hook::error::StreamHookError;
+use betterlite_bedrock::guardrail_hooks::{
+    chunks::StreamChunk,
+    errors::{HookFailure, ModifyFailure, detail_message},
+};
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_guardrails::guardrail_base::GuardrailBase;
+use betterlite_guardrails::guardrail_base::failure::{GuardrailFailure, ModifyResponseFailure};
+use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::time::{SystemTime, UNIX_EPOCH};
+pub(super) fn guardrail_to_hook(raised: GuardrailFailure) -> HookFailure {
+    if let GuardrailFailure::ModifyResponse(block) = raised {
+        return modify_to_hook(*block);
+    }
+    let (status, detail) = match raised {
+        GuardrailFailure::Http { status, detail } => (status, GuardrailValue::Text(detail)),
+        GuardrailFailure::HttpObject { status, detail } => {
+            (status, GuardrailValue::Object(detail.into_iter().collect()))
+        }
+        other @ (GuardrailFailure::ModifyResponse(_)
+        | GuardrailFailure::GuardrailRaised { .. }
+        | GuardrailFailure::BlockedPii { .. }
+        | GuardrailFailure::SensitiveDataRoute(_)
+        | GuardrailFailure::Undeliverable(_)
+        | GuardrailFailure::Other(_)) => return failed(&other.to_string()),
+    };
+    HookFailure::Rejected { status, detail }
+}
+pub(super) fn hook_to_guardrail(
+    failure: HookFailure,
+    base: &GuardrailBase,
+    data: &Object,
+) -> GuardrailFailure {
+    match failure {
+        HookFailure::ModifyResponse(modify) => modify_to_guardrail(*modify, base, data),
+        HookFailure::Rejected { status, detail } => rejected_guardrail(status, detail),
+        HookFailure::Failed { message } => rejected_guardrail(500, GuardrailValue::Text(message)),
+    }
+}
+
+fn modify_to_hook(modify: ModifyResponseFailure) -> HookFailure {
+    HookFailure::ModifyResponse(Box::new(ModifyFailure {
+        message: modify.message,
+        model: Some(modify.model),
+        original_response: modify.original_response,
+    }))
+}
+
+fn modify_to_guardrail(
+    modify: ModifyFailure,
+    base: &GuardrailBase,
+    data: &Object,
+) -> GuardrailFailure {
+    let model = modify.model.unwrap_or_else(|| model_of(data));
+    GuardrailFailure::ModifyResponse(Box::new(ModifyResponseFailure {
+        message: modify.message,
+        model,
+        request_data: data.clone(),
+        guardrail_name: base.settings.guardrail_name.clone(),
+        detection_info: BTreeMap::new(),
+        original_response: modify.original_response,
+    }))
+}
+
+fn rejected_guardrail(status: u16, detail: GuardrailValue) -> GuardrailFailure {
+    match detail {
+        GuardrailValue::Object(fields) => GuardrailFailure::HttpObject {
+            status,
+            detail: fields.into_iter().collect(),
+        },
+        other @ (GuardrailValue::Null
+        | GuardrailValue::Boolean(_)
+        | GuardrailValue::SignedInteger(_)
+        | GuardrailValue::UnsignedInteger(_)
+        | GuardrailValue::Decimal(_)
+        | GuardrailValue::Text(_)
+        | GuardrailValue::Array(_)) => GuardrailFailure::Http {
+            status,
+            detail: detail_message(&other),
+        },
+    }
+}
+fn model_of(data: &Object) -> String {
+    if let Some(GuardrailValue::Text(model)) = data.get("model")
+        && !model.is_empty()
+    {
+        return model.clone();
+    }
+    "bedrock-guardrail".to_owned()
+}
+pub(super) fn convert<T, S>(value: &S) -> Option<T>
+where
+    S: Serialize + ?Sized,
+    T: DeserializeOwned,
+{
+    match serde_json::to_value(value) {
+        Ok(encoded) => serde_json::from_value(encoded).ok(),
+        Err(_error) => None,
+    }
+}
+pub(super) fn chunk_item(chunk: StreamChunk) -> StreamItem {
+    match chunk {
+        StreamChunk::Json(value) => StreamItem::Json(value),
+        StreamChunk::Bytes(bytes) => StreamItem::Bytes(bytes),
+    }
+}
+pub(super) fn item_chunk(item: StreamItem) -> StreamChunk {
+    match item {
+        StreamItem::Json(value) => StreamChunk::Json(value),
+        StreamItem::Bytes(bytes) => StreamChunk::Bytes(bytes),
+    }
+}
+pub(super) fn stream_error(error: StreamHookError<Infallible>) -> HookFailure {
+    match error {
+        StreamHookError::InvalidFlag(invalid) => failed(&format!(
+            "the guardrail streaming flag {} is invalid",
+            invalid.name
+        )),
+        StreamHookError::Gate { source } => guardrail_to_hook(GuardrailFailure::from(source)),
+        StreamHookError::Loop(
+            StreamLoopError::Guardrail { source } | StreamLoopError::Block { source },
+        ) => guardrail_to_hook(source),
+        StreamHookError::Loop(StreamLoopError::Http { source }) => failed(&source.to_string()),
+        StreamHookError::Loop(StreamLoopError::Source { source }) => match source {},
+    }
+}
+pub(super) fn failed(message: &str) -> HookFailure {
+    HookFailure::Failed {
+        message: message.to_owned(),
+    }
+}
+pub(super) fn epoch_seconds(now: SystemTime) -> i64 {
+    match now.duration_since(UNIX_EPOCH) {
+        Ok(duration) => i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),
+        Err(_before_epoch) => 0_i64,
+    }
+}

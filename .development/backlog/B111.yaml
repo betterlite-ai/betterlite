@@ -2,7 +2,7 @@ id: B111
 milestone: M7 observability
 title: Prometheus metrics
 status: todo
-depends_on: [B9480, B8561, B8655, B8742, B8399, B8680, B8390, B8610, B3880, B3881, B308, B398]
+depends_on: [B9480, B8561, B8655, B8742, B8399, B8680, B8390, B8610, B3880, B3881, B308, B398, B10341, B10346, B10353, B10414, B10403]
 file: tasks/B111-prometheus-composition.yaml
 covers:
   - "litellm/integrations/prometheus.py"

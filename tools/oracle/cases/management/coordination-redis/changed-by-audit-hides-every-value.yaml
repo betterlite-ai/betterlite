@@ -1,0 +1,28 @@
+kind: helper
+name: changed-by-audit-hides-every-value
+call:
+  b1653:
+    calls:
+      - method: save
+        changed_by: alice
+        body:
+          settings:
+            host: redis
+            port: 6379
+            password: audit-secret
+            url: "redis://:audit-secret@redis:6379"
+      - method: save
+        persisted_row:
+          coordination_redis: {host: old}
+        body:
+          settings: {host: new}
+      - method: save
+        changed_by: ""
+        body:
+          settings: {host: new}
+      - method: save
+        audit: false
+        body:
+          settings: {host: new}
+env: {}
+compare: {ignore: []}

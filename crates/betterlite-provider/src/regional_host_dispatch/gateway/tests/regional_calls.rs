@@ -1,0 +1,702 @@
+use std::collections::BTreeMap;
+use std::io;
+use std::str::from_utf8;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::regional_host_keys::Environment;
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_prompts::arguments::json::Object;
+use futures_util::StreamExt as _;
+use http::{HeaderMap, HeaderValue};
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+use tracing::Level;
+use tracing::subscriber::{DefaultGuard, set_default};
+use tracing_subscriber::fmt::MakeWriter;
+
+use crate::hosted_platform_dispatch::call::CompletionCall;
+use crate::operation::{
+    ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
+};
+use crate::prepared::deployment::Deployment;
+use crate::prepared::{PreparedChat, PreparedRequest, Upstream};
+use crate::provider::Provider;
+use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
+
+use super::super::execute::upload_credentials;
+use super::super::prepare::TEXT_COMPLETION_STREAM_ABSENT;
+use super::super::{Call, Regional, RegionalResult};
+use super::{catalog, client, config, deployment};
+
+fn built_runtime() -> Arc<RegionalRuntime> {
+    Arc::new(
+        RegionalRuntime::new(&config(), &client(), Arc::new(ModelCatalog::default()))
+            .expect("the runtime"),
+    )
+}
+
+fn token_runtime() -> Arc<RegionalRuntime> {
+    let loaded = ConfigLoader {
+        lookup: BTreeMap::from([(
+            String::from("GIGACHAT_ACCESS_TOKEN"),
+            String::from("route-token"),
+        )]),
+    }
+    .load("model_list: []\n")
+    .expect("the config");
+    Arc::new(
+        RegionalRuntime::new(&loaded, &client(), Arc::new(ModelCatalog::default()))
+            .expect("the runtime"),
+    )
+}
+
+fn regional_entry(model: &str, api_base: &str, runtime: Arc<RegionalRuntime>) -> Deployment {
+    let mut entry = deployment();
+    entry.model = String::from(model);
+    entry.api_base = String::from(api_base);
+    entry.api_key = Some(SecretString::from("route-key"));
+    entry.regional = Some(runtime);
+    entry.model_id = Some(String::from("dep-regional"));
+    entry
+}
+
+const CHAT: &[u8] =
+    br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"temperature":0.2}"#;
+const STREAM_CHAT: &[u8] =
+    br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
+
+fn chat_request(body: &'static [u8], stream: bool) -> OperationRequest {
+    let operation = Box::new(ChatOperation {
+        model: String::from("up"),
+        request: ChatRequest::parse(body).expect("a chat request"),
+        control: ControlOptions::default(),
+    });
+    if stream {
+        return OperationRequest::Stream(operation);
+    }
+    OperationRequest::Chat(operation)
+}
+
+fn prepared_call(prepared: &PreparedRequest) -> &Call {
+    let PreparedRequest::Regional(regional) = prepared else {
+        panic!("a regional prepared request");
+    };
+    &regional.call
+}
+
+fn sent_body(chat: &PreparedChat) -> String {
+    String::from_utf8(chat.http.body.clone()).expect("the sent body")
+}
+
+// GigaChat's OpenAI names run through map_openai_params, and the call keeps the deployment's own base.
+#[test]
+fn a_gigachat_call_maps_its_options_and_keeps_the_deployment_base() {
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime());
+    let prepared = Provider::Regional(Regional::Gigachat)
+        .prepare(&chat_request(CHAT, false), &entry, &catalog())
+        .expect("the prepared GigaChat call");
+    let Call::Gigachat(call) = prepared_call(&prepared) else {
+        panic!("a GigaChat call");
+    };
+    assert_eq!(call.call.api_base.as_deref(), Some("https://host"));
+    let options = serde_json::to_string(&call.call.optional_params).expect("the options text");
+    assert!(options.contains("\"temperature\":0.2"), "{options}");
+    assert!(options.contains("\"stream\":false"), "{options}");
+}
+
+#[test]
+fn gigachat_prepared_debug_redacts_supplied_authorization() {
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime());
+    let prepared = Provider::Regional(Regional::Gigachat)
+        .prepare(
+            &chat_request(
+                br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"headers":{"Authorization":"Bearer gigachat-sentinel"}}"#,
+                false,
+            ),
+            &entry,
+            &catalog(),
+        )
+        .expect("the prepared GigaChat call");
+    let Call::Gigachat(call) = prepared_call(&prepared) else {
+        panic!("a GigaChat call");
+    };
+    assert_eq!(
+        call.call
+            .headers
+            .as_ref()
+            .unwrap()
+            .get("Authorization")
+            .map(String::as_str),
+        Some("Bearer gigachat-sentinel")
+    );
+    let printed = format!("{prepared:?}");
+    assert!(printed.contains("GigachatCall"));
+    assert!(printed.contains("Chat([REDACTED])"));
+    assert!(!printed.contains("gigachat-sentinel"), "{printed}");
+}
+
+#[test]
+fn nlp_cloud_prepared_debug_redacts_the_deployment_token() {
+    let entry = regional_entry("chatdolphin", "https://host/", built_runtime());
+    let prepared = Provider::Regional(Regional::NlpCloud)
+        .prepare(&chat_request(CHAT, false), &entry, &catalog())
+        .expect("the prepared NLP Cloud call");
+    let Call::NlpCloud(call) = prepared_call(&prepared) else {
+        panic!("an NLP Cloud call");
+    };
+    let authorization = call.chat.http.headers.get("authorization").unwrap();
+    assert_eq!(authorization, "Token route-key");
+    assert!(authorization.is_sensitive());
+    let printed = format!("{prepared:?}");
+    assert!(!printed.contains("route-key"), "{printed}");
+}
+
+// A buffered MiniMax body carries the router's stream flag and gains no usage options.
+#[test]
+fn a_buffered_minimax_call_carries_the_stream_flag_and_no_options() {
+    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime());
+    let prepared = Provider::Regional(Regional::Minimax)
+        .prepare(&chat_request(CHAT, false), &entry, &catalog())
+        .expect("the prepared MiniMax call");
+    let Call::Minimax(chat) = prepared_call(&prepared) else {
+        panic!("a MiniMax call");
+    };
+    assert_eq!(chat.http.url.as_str(), "https://host/v1/chat/completions");
+    let body = sent_body(chat);
+    assert!(body.contains("\"temperature\":0.2"), "{body}");
+    assert!(body.contains("\"stream\":false"), "{body}");
+    assert!(!body.contains("stream_options"), "{body}");
+}
+
+// A streaming MiniMax body adds the usage options its config asks for.
+#[test]
+fn a_streaming_minimax_call_adds_usage_to_its_stream_options() {
+    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime());
+    let prepared = Provider::Regional(Regional::Minimax)
+        .prepare(&chat_request(STREAM_CHAT, true), &entry, &catalog())
+        .expect("the prepared MiniMax stream");
+    let Call::Minimax(chat) = prepared_call(&prepared) else {
+        panic!("a MiniMax stream");
+    };
+    let body = sent_body(chat);
+    assert!(body.contains("\"stream\":true"), "{body}");
+    assert!(
+        body.contains("\"stream_options\":{\"include_usage\":true}"),
+        "{body}"
+    );
+}
+
+fn credentials_call(api_key: Option<&str>) -> CompletionCall {
+    CompletionCall {
+        model: String::from("GigaChat-2"),
+        stream: None,
+        acompletion: true,
+        api_base: None,
+        api_key: api_key.map(SecretString::from),
+        custom_llm_provider: String::from("gigachat"),
+        headers: None,
+        litellm_params: Object::new(),
+        optional_params: Object::new(),
+        messages: Vec::new(),
+        timeout: None,
+        provider_config: None,
+    }
+}
+
+// validate_environment's chain gives the uploader the first credential that is not empty.
+#[test]
+fn the_first_non_empty_gigachat_credential_is_the_uploader_credential() {
+    let keys = Environment {
+        gigachat_api_key: Some(SecretString::from("api-key")),
+        gigachat_credentials: Some(SecretString::from("credential")),
+        nlp_cloud_api_key: None,
+        nlp_cloud_api_base: None,
+        minimax_api_key: None,
+        minimax_api_base: None,
+        ark_api_key: None,
+        volcengine_api_key: None,
+        volcengine_api_base: None,
+        ark_api_base: None,
+        dashscope_api_key: None,
+        dashscope_base: None,
+        dashscope_rerank_base: None,
+        dashscope_image_base: None,
+        qwencloud_key: None,
+        qwencloud_base: None,
+        qwencloud_rerank_base: None,
+        qwencloud_image_base: None,
+        qwen_ai_platform_key: None,
+        qwen_ai_platform_base: None,
+        qwen_ai_platform_rerank_base: None,
+        qwen_ai_platform_image_base: None,
+        modelscope_api_base: None,
+        modelscope_api_key: None,
+        tencent_api_base: None,
+        tencent_api_key: None,
+    };
+    let call = credentials_call(Some("call-key"));
+    let chosen = upload_credentials(&call, &keys).expect("the call credential");
+    assert_eq!(chosen.expose_secret(), "call-key");
+    let empty = credentials_call(Some(""));
+    let fallback = upload_credentials(&empty, &keys).expect("the environment credential");
+    assert_eq!(fallback.expose_secret(), "credential");
+}
+
+async fn loopback() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener");
+    let address = listener.local_addr().expect("the address");
+    (listener, format!("http://{address}"))
+}
+
+async fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(stream.read_u8().await.expect("the request head"));
+    }
+    let text = String::from_utf8(head).expect("the request head text");
+    let length = text
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = vec![0_u8; length];
+    stream
+        .read_exact(&mut body)
+        .await
+        .expect("the request body");
+    (text, body)
+}
+
+async fn serve_once(listener: TcpListener, response: &str) -> (String, Vec<u8>) {
+    let (mut stream, _peer) = timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .expect("the connection wait")
+        .expect("the connection");
+    let (head, body) = read_request(&mut stream).await;
+    stream
+        .write_all(response.as_bytes())
+        .await
+        .expect("the reply");
+    (head, body)
+}
+
+fn reply(status: u16, content_type: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status} X\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Captured {
+    fn install(&self) -> DefaultGuard {
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(Level::DEBUG)
+            .with_writer(self.clone())
+            .finish();
+        set_default(subscriber)
+    }
+
+    fn has(&self, needle: &str) -> bool {
+        let log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        from_utf8(&log).is_ok_and(|text| text.contains(needle))
+    }
+
+    fn count(&self, needle: &str) -> usize {
+        let log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        from_utf8(&log).map_or(0, |text| text.matches(needle).count())
+    }
+}
+
+impl io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut log = self
+            .0
+            .lock()
+            .map_err(|_error| io::Error::other("the captured log lock"))?;
+        log.extend_from_slice(buf);
+        drop(log);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl MakeWriter<'_> for Captured {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+const GIGACHAT_ERROR: &str = r#"{"message":"the model is overloaded","status":500}"#;
+
+// A GigaChat error answers its own status and body, and the arm posts the raw response only then.
+#[tokio::test]
+async fn gigachat_answers_an_upstream_error_with_its_status_and_posts_it() {
+    let (listener, api_base) = loopback().await;
+    let entry = regional_entry("GigaChat-2", &api_base, token_runtime());
+    let prepared = Provider::Regional(Regional::Gigachat)
+        .prepare(&chat_request(CHAT, false), &entry, &catalog())
+        .expect("the prepared GigaChat call");
+    let captured = Captured::default();
+    let _guard = captured.install();
+    let provider = Provider::Regional(Regional::Gigachat);
+    let client = client();
+    let raw_reply = reply(500, "application/json", GIGACHAT_ERROR);
+    let (result, _sent) = tokio::join!(
+        provider.execute(&client, &prepared, &entry),
+        serve_once(listener, &raw_reply),
+    );
+    let Err(OperationError::Provider { response }) = result else {
+        panic!("the provider error");
+    };
+    assert_eq!(response.status, 500);
+    assert_eq!(response.body, GIGACHAT_ERROR.as_bytes());
+    assert!(captured.has("RAW RESPONSE"));
+    assert!(captured.has("the model is overloaded"));
+}
+
+const GIGACHAT_STREAM: &str = concat!(
+    r#"data: {"choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}],"created":1700000000,"model":"GigaChat-2"}"#,
+    "\n\n",
+    r#"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"created":1700000000,"model":"GigaChat-2","usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}"#,
+    "\n\n",
+    "data: [DONE]\n\n",
+);
+
+// GigaChat's native SSE events become the data frames the route relays.
+#[tokio::test]
+async fn gigachat_streams_the_frames_of_its_native_reply() {
+    let (listener, api_base) = loopback().await;
+    let entry = regional_entry("GigaChat-2", &api_base, token_runtime());
+    let prepared = Provider::Regional(Regional::Gigachat)
+        .prepare(&chat_request(STREAM_CHAT, true), &entry, &catalog())
+        .expect("the prepared GigaChat stream");
+    let provider = Provider::Regional(Regional::Gigachat);
+    let client = client();
+    let response = reply(200, "text/event-stream", GIGACHAT_STREAM);
+    let (upstream, _sent) = tokio::join!(
+        provider.execute(&client, &prepared, &entry),
+        serve_once(listener, &response),
+    );
+    let stream = upstream.expect("the upstream stream");
+    let OperationResult::Regional(RegionalResult::Stream(mut frames)) = provider
+        .decode(&prepared, stream)
+        .expect("the regional stream")
+    else {
+        panic!("a regional stream");
+    };
+    let written = timeout(Duration::from_secs(5), async {
+        let mut written = Vec::new();
+        while let Some(frame) = frames.next().await {
+            written.extend_from_slice(&frame.expect("a frame"));
+        }
+        written
+    })
+    .await
+    .expect("the stream ends");
+    let text = String::from_utf8(written).expect("the frame text");
+    assert!(text.contains("hello"), "{text}");
+}
+
+const DASHSCOPE_ERROR: &str = r#"{"error":{"message":"the model is overloaded","code":500}}"#;
+const DASHSCOPE_REPLY: &str = r#"{"id":"chat-1","object":"chat.completion","created":1700000000,"model":"qwen-max","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+const STREAM_USAGE_CHAT: &[u8] = br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
+
+// The posted headers keep every readable value and drop one HTTP cannot write as text.
+#[test]
+fn header_map_keeps_readable_values_and_drops_binary_ones() {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-request-id", HeaderValue::from_static("req-1"));
+    let binary = HeaderValue::from_bytes(b"\xff\xfe").expect("the header value");
+    headers.insert("x-binary", binary);
+    let mapped = super::super::execute::header_map(&headers);
+    assert_eq!(
+        mapped.get("x-request-id").map(String::as_str),
+        Some("req-1")
+    );
+    assert!(!mapped.contains_key("x-binary"));
+}
+
+// The compatible arm posts a provider error's raw response and posts nothing after a success.
+#[tokio::test]
+async fn a_compatible_call_posts_the_raw_response_only_on_an_error() {
+    let (failed_listener, failed_base) = loopback().await;
+    let failed_entry = regional_entry("qwen-plus", &failed_base, built_runtime());
+    let provider = Provider::Regional(Regional::Dashscope);
+    let failed_prepared = provider
+        .prepare(&chat_request(CHAT, false), &failed_entry, &catalog())
+        .expect("the prepared DashScope call");
+    let captured = Captured::default();
+    let _guard = captured.install();
+    let client = client();
+    let error_reply = reply(500, "application/json", DASHSCOPE_ERROR);
+    let (error_result, _error_sent) = tokio::join!(
+        provider.execute(&client, &failed_prepared, &failed_entry),
+        serve_once(failed_listener, &error_reply),
+    );
+    let failed_upstream = error_result.expect("the upstream");
+    let Err(error) = provider.decode(&failed_prepared, failed_upstream) else {
+        panic!("the provider error");
+    };
+    assert!(
+        matches!(error, OperationError::Provider { .. }),
+        "{error:?}"
+    );
+    assert!(captured.has("RAW RESPONSE"));
+    assert!(captured.has("the model is overloaded"));
+    let posts = captured.count("RAW RESPONSE");
+
+    let (answered_listener, answered_base) = loopback().await;
+    let answered_entry = regional_entry("qwen-plus", &answered_base, built_runtime());
+    let answered_prepared = provider
+        .prepare(&chat_request(CHAT, false), &answered_entry, &catalog())
+        .expect("the prepared DashScope call");
+    let answered = reply(200, "application/json", DASHSCOPE_REPLY);
+    let (reply_result, _answered_sent) = tokio::join!(
+        provider.execute(&client, &answered_prepared, &answered_entry),
+        serve_once(answered_listener, &answered),
+    );
+    let replied = reply_result.expect("the upstream");
+    provider
+        .decode(&answered_prepared, replied)
+        .expect("the chat reply");
+    assert_eq!(captured.count("RAW RESPONSE"), posts);
+}
+
+// The client's include_usage reaches the frames writer, so the closing GigaChat chunk carries the usage.
+#[tokio::test]
+async fn gigachat_frames_carry_usage_when_the_client_asks() {
+    let (listener, api_base) = loopback().await;
+    let entry = regional_entry("GigaChat-2", &api_base, token_runtime());
+    let provider = Provider::Regional(Regional::Gigachat);
+    let prepared = provider
+        .prepare(&chat_request(STREAM_USAGE_CHAT, true), &entry, &catalog())
+        .expect("the prepared GigaChat stream");
+    let client = client();
+    let response = reply(200, "text/event-stream", GIGACHAT_STREAM);
+    let (upstream, _sent) = tokio::join!(
+        provider.execute(&client, &prepared, &entry),
+        serve_once(listener, &response),
+    );
+    let stream = upstream.expect("the upstream stream");
+    let OperationResult::Regional(RegionalResult::Stream(mut frames)) = provider
+        .decode(&prepared, stream)
+        .expect("the regional stream")
+    else {
+        panic!("a regional stream");
+    };
+    let written = timeout(Duration::from_secs(5), async {
+        let mut written = Vec::new();
+        while let Some(frame) = frames.next().await {
+            written.extend_from_slice(&frame.expect("a frame"));
+        }
+        written
+    })
+    .await
+    .expect("the stream ends");
+    let text = String::from_utf8(written).expect("the frame text");
+    assert!(text.contains("\"usage\":{"), "{text}");
+    assert!(text.contains("\"prompt_tokens\""), "{text}");
+}
+
+const GIGACHAT_REPLY: &str = r#"{"id":"reply-1","created":123,"choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
+
+// The buffered reply is named for the model the client asked for, not for the deployment's provider model.
+#[test]
+fn a_buffered_gigachat_reply_is_named_for_the_model_the_client_asked_for() {
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime());
+    let provider = Provider::Regional(Regional::Gigachat);
+    let prepared = provider
+        .prepare(&chat_request(CHAT, false), &entry, &catalog())
+        .expect("the prepared GigaChat call");
+    let upstream = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: GIGACHAT_REPLY.as_bytes().to_vec(),
+    };
+    let OperationResult::Chat(ChatCompletion::AiohttpOpenAi(reply)) = provider
+        .decode(&prepared, Upstream::Buffered(upstream))
+        .expect("the decoded reply")
+    else {
+        panic!("an aiohttp OpenAI chat reply");
+    };
+    assert_eq!(reply.model.as_deref(), Some("g"));
+    assert_eq!(reply.choices[0].message.content.as_deref(), Some("hello"));
+}
+
+// The text route's marker keeps an unnamed stream out of a buffered call and never reaches the provider's options.
+#[test]
+fn the_text_route_marker_keeps_a_buffered_stream_absent() {
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime());
+    let OperationRequest::Chat(mut operation) = chat_request(CHAT, false) else {
+        panic!("a chat operation");
+    };
+    operation.request.passthrough.insert(
+        String::from(TEXT_COMPLETION_STREAM_ABSENT),
+        serde_json::Value::Bool(true),
+    );
+    let prepared = Provider::Regional(Regional::Gigachat)
+        .prepare(&OperationRequest::Chat(operation), &entry, &catalog())
+        .expect("the prepared marked call");
+    let PreparedRequest::Regional(regional) = &prepared else {
+        panic!("a regional prepared request");
+    };
+    assert!(!regional.stream);
+    let Call::Gigachat(call) = &regional.call else {
+        panic!("a GigaChat call");
+    };
+    let options = serde_json::to_string(&call.call.optional_params).expect("the options text");
+    assert!(!options.contains("\"stream\""), "{options}");
+    assert!(
+        !options.contains(TEXT_COMPLETION_STREAM_ABSENT),
+        "{options}"
+    );
+}
+
+// A chat client that sends the bridge's marker by hand never turns its stream buffered.
+#[test]
+fn a_chat_client_marker_never_turns_a_gigachat_stream_buffered() {
+    let entry = regional_entry("GigaChat-2", "https://host", built_runtime());
+    let OperationRequest::Stream(mut streamed) = chat_request(STREAM_CHAT, true) else {
+        panic!("a stream operation");
+    };
+    streamed.request.passthrough.insert(
+        String::from(TEXT_COMPLETION_STREAM_ABSENT),
+        serde_json::Value::Bool(true),
+    );
+    let prepared = Provider::Regional(Regional::Gigachat)
+        .prepare(&OperationRequest::Stream(streamed), &entry, &catalog())
+        .expect("the prepared marked stream");
+    let PreparedRequest::Regional(regional) = &prepared else {
+        panic!("a regional prepared request");
+    };
+    assert!(regional.stream);
+}
+
+#[test]
+fn minimax_chat_keeps_the_key_over_extra_headers() {
+    let entry = regional_entry("MiniMax-M2", "https://host", built_runtime());
+    let request = chat_request(
+        br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","Authorization":"Bearer caller","content-type":"text/plain"}}"#,
+        false,
+    );
+    let prepared = Provider::Regional(Regional::Minimax)
+        .prepare(&request, &entry, &catalog())
+        .expect("the prepared MiniMax call");
+    let Call::Minimax(chat) = prepared_call(&prepared) else {
+        panic!("a MiniMax call");
+    };
+    assert_eq!(chat.http.headers.get("x-body").unwrap(), "one");
+    assert_eq!(chat.http.headers.get("x-shared").unwrap(), "extra");
+    assert_eq!(chat.http.headers.get("x-extra").unwrap(), "two");
+    assert_eq!(chat.http.headers.get("content-type").unwrap(), "text/plain");
+    assert_eq!(
+        chat.http.headers.get("authorization").unwrap(),
+        "Bearer route-key",
+        "the config sets its key over the caller's map"
+    );
+    let body = sent_body(chat);
+    assert!(!body.contains("\"headers\""), "{body}");
+    assert!(!body.contains("\"extra_headers\""), "{body}");
+}
+
+const COMPATIBLE_HEADERS_CHAT: &[u8] = br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-shared":"extra","x-extra":"two","Authorization":"Bearer caller","content-type":"text/plain"}}"#;
+
+#[test]
+fn dashscope_chat_sends_the_supplied_headers_and_keeps_the_caller_authorization() {
+    let entry = regional_entry("qwen-plus", "https://host", built_runtime());
+    let prepared = Provider::Regional(Regional::Dashscope)
+        .prepare(
+            &chat_request(COMPATIBLE_HEADERS_CHAT, false),
+            &entry,
+            &catalog(),
+        )
+        .expect("the prepared DashScope call");
+    let Call::Compatible(wrapper) = prepared_call(&prepared) else {
+        panic!("a compatible call");
+    };
+    let headers = &wrapper.chat.http.headers;
+    assert_eq!(headers.get("x-body").unwrap(), "one");
+    assert_eq!(headers.get("x-shared").unwrap(), "extra");
+    assert_eq!(headers.get("x-extra").unwrap(), "two");
+    let content_types: Vec<&str> = headers
+        .get_all("content-type")
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(content_types, ["application/json", "text/plain"]);
+    assert_eq!(
+        headers.get("authorization").unwrap(),
+        "Bearer caller",
+        "the SDK path merges the caller's headers over the default bearer"
+    );
+    let body = sent_body(&wrapper.chat);
+    assert!(!body.contains("\"headers\""), "{body}");
+    assert!(!body.contains("\"extra_headers\""), "{body}");
+}
+
+#[test]
+fn dashscope_url_userinfo_authorization_is_applied_after_caller_headers() {
+    let mut entry = regional_entry("qwen-plus", "https://user:password@host", built_runtime());
+    entry.authorization = Some(SecretString::from("Basic dXNlcjpwYXNzd29yZA=="));
+    let prepared = Provider::Regional(Regional::Dashscope)
+        .prepare(
+            &chat_request(COMPATIBLE_HEADERS_CHAT, false),
+            &entry,
+            &catalog(),
+        )
+        .expect("the prepared DashScope call");
+    let Call::Compatible(wrapper) = prepared_call(&prepared) else {
+        panic!("a compatible call");
+    };
+    let authorization = wrapper.chat.http.headers.get("authorization").unwrap();
+    assert_eq!(authorization, "Basic dXNlcjpwYXNzd29yZA==");
+    assert!(authorization.is_sensitive());
+}
+
+#[test]
+fn dashscope_chat_keeps_the_route_key_over_the_caller_in_the_base_handler() {
+    let mut entry = regional_entry("qwen-plus", "https://host", built_runtime());
+    Arc::get_mut(entry.regional.as_mut().unwrap())
+        .unwrap()
+        .hosted
+        .experimental_handler = true;
+    let prepared = Provider::Regional(Regional::Dashscope)
+        .prepare(
+            &chat_request(COMPATIBLE_HEADERS_CHAT, false),
+            &entry,
+            &catalog(),
+        )
+        .expect("the prepared DashScope call");
+    let Call::Compatible(wrapper) = prepared_call(&prepared) else {
+        panic!("a compatible call");
+    };
+    let headers = &wrapper.chat.http.headers;
+    assert_eq!(headers.get("x-body").unwrap(), "one");
+    assert_eq!(
+        headers.get("authorization").unwrap(),
+        "Bearer route-key",
+        "the base handler writes its key over the caller's map"
+    );
+    assert_eq!(headers.get("content-type").unwrap(), "text/plain");
+    let body = sent_body(&wrapper.chat);
+    assert!(!body.contains("\"headers\""), "{body}");
+    assert!(!body.contains("\"extra_headers\""), "{body}");
+}

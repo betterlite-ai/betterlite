@@ -1,0 +1,95 @@
+use axum::Json as AxumJson;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse as _, Response};
+use betterlite_models::decisions::Json;
+use betterlite_server_management::member_request_contracts::team::DeleteTeamRequest;
+use serde::Serialize;
+#[derive(Serialize)]
+struct ValidationBody {
+    detail: Vec<ValidationIssue>,
+}
+#[derive(Serialize)]
+struct ValidationIssue {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    loc: Vec<Location>,
+    msg: &'static str,
+    input: Json,
+}
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+enum Location {
+    Field(&'static str),
+    Index(usize),
+}
+const BODY: &[Location] = &[Location::Field("body")];
+const BODY_TEAM_IDS: &[Location] = &[Location::Field("body"), Location::Field("team_ids")];
+fn issue(kind: &'static str, loc: &[Location], msg: &'static str, input: Json) -> ValidationIssue {
+    ValidationIssue {
+        kind,
+        loc: loc.to_vec(),
+        msg,
+        input,
+    }
+}
+fn unprocessable(problem: ValidationIssue) -> Response {
+    let body = ValidationBody {
+        detail: vec![problem],
+    };
+    (StatusCode::UNPROCESSABLE_ENTITY, AxumJson(body)).into_response()
+}
+pub(super) fn decode(body: &[u8]) -> Result<DeleteTeamRequest, Box<Response>> {
+    let value: Json =
+        serde_json::from_slice(body).map_err(|_source| Box::new(unprocessable(invalid_json())))?;
+    DeleteTeamRequest::from_value(&value)
+        .map_or_else(|_| Err(Box::new(unprocessable(issue_for(&value)))), Ok)
+}
+fn issue_for(value: &Json) -> ValidationIssue {
+    let Json::Object(fields) = value else {
+        return issue(
+            "model_attributes_type",
+            BODY,
+            "Input should be a valid dictionary or object to extract fields from",
+            value.clone(),
+        );
+    };
+    let Some(raw) = fields.get("team_ids") else {
+        return issue("missing", BODY_TEAM_IDS, "Field required", value.clone());
+    };
+    let Json::List(items) = raw else {
+        return issue(
+            "list_type",
+            BODY_TEAM_IDS,
+            "Input should be a valid list",
+            raw.clone(),
+        );
+    };
+    let Some((index, item)) = items
+        .iter()
+        .enumerate()
+        .find(|(_, item)| !matches!(item, Json::Text(_)))
+    else {
+        return issue(
+            "model_attributes_type",
+            BODY,
+            "Input should be a valid dictionary or object to extract fields from",
+            value.clone(),
+        );
+    };
+    let mut loc = BODY_TEAM_IDS.to_vec();
+    loc.push(Location::Index(index));
+    issue(
+        "string_type",
+        &loc,
+        "Input should be a valid string",
+        item.clone(),
+    )
+}
+fn invalid_json() -> ValidationIssue {
+    issue(
+        "json_invalid",
+        &[Location::Field("body"), Location::Index(0)],
+        "JSON decode error",
+        Json::Null,
+    )
+}

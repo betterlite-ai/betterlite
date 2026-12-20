@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -10,7 +9,9 @@ use axum::http::{Request, StatusCode};
 use betterlite_auth::auth_model_lists::access_groups::AccessGroupScope;
 use betterlite_auth::auth_model_lists::complete_list::{ListingFlags, ListingRequest};
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::types::Config;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::{Config, ProxyTrust};
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use indexmap::IndexMap;
@@ -18,8 +19,8 @@ use tower::ServiceExt as _;
 
 use crate::routes;
 use crate::routes::tests::state_for;
+use crate::server::shared_state::shared;
 use crate::state::auth_model_lists::Slot;
-use crate::state::shared::Shared;
 
 const CONFIG: &str = "model_list:
   - {model_name: oracle-shared, litellm_params: {model: openai/oracle-first}}
@@ -117,12 +118,7 @@ async fn listing_reads_authorized_models() {
         authorized,
         ["oracle-shared", "oracle-azure", "oracle-bare"].map(str::to_owned)
     );
-    let application = routes::router(
-        Arc::clone(&state),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let application = routes::router(Arc::clone(&state), Router::new(), Router::new());
     let response = application
         .oneshot(
             Request::get("/v1/models")
@@ -235,9 +231,12 @@ fn listing_has_no_deployment_rows() {
     let config = loaded(REDIRECT_CONFIG);
     let slot = Slot::new(
         &config,
-        &Shared {
-            bundled_catalog: BundledCatalog::default().get(),
-        },
+        &shared(
+            BundledCatalog::default().get(),
+            transport(),
+            BTreeMap::new(),
+        )
+        .unwrap(),
     );
     let groups = IndexMap::new();
     let granted_wildcard = strings(&["*"]);
@@ -252,4 +251,9 @@ fn listing_has_no_deployment_rows() {
         expanded.is_empty(),
         "the slot hands the listing no deployment rows, so a row's provider wildcard is never expanded"
     );
+}
+
+fn transport() -> ProxiedClient {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    ProxiedClient::outbound(&Arc::new(policy)).unwrap()
 }

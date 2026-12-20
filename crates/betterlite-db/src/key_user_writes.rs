@@ -17,6 +17,7 @@ use tokio_postgres::error::SqlState;
 use crate::identity_rows::key::LiteLLMVerificationToken;
 use crate::identity_rows::user::LiteLLMUserTable;
 use crate::key_repository::decode::TokenDecodeError;
+use crate::key_repository::record::DbRecord;
 use crate::migration_ledger::lock::JitterSource;
 use crate::postgres_store::errors::DbError;
 use crate::tool_spend::RetryPause;
@@ -98,6 +99,8 @@ pub struct UserUpdate {
 pub struct KeyUpdateResult {
     pub token: SecretString,
     pub data: Option<LiteLLMVerificationToken>,
+    // The row dump preserves columns and JSON-string storage that the typed key model normalizes.
+    pub stored: Option<DbRecord>,
 }
 
 #[derive(Debug)]

@@ -108,6 +108,7 @@ fn empty_response(ids: &dyn IdSource) -> ChatResponse {
         usage: ChatUsage::default(),
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     }
 }
 

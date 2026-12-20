@@ -3,11 +3,12 @@ title: Cloud provider guardrails over HTTP and the legacy Azure Content Safety c
 description: >-
   Finish the cloud guardrail umbrella. Its parts built the Bedrock, Azure, OpenAI moderation, Model Armor, IBM,
   Purview and Agent 365 classes (B3720 to B3742), B8290 built their initializers, B8521 registers their wire names and
-  B8666 runs a held guardrail through its class. Two things are left. First, the legacy `azure_content_safety` arm of
+  B8666 runs a held guardrail through its class, with the Bedrock variant from B10302 and Model Armor from B10301, the
+  Azure, OpenAI moderation and Agent 365 variants from B10305, Purview from B10306 and IBM from B10307. Two things are left. First, the legacy `azure_content_safety` arm of
   initialize_callbacks_on_proxy (callback_utils.py L346-L359): `litellm_settings.callbacks: [azure_content_safety]`
   plus `litellm_settings.azure_content_safety_params` builds B3728's `_PROXY_AzureContentSafety` hook and puts it in
-  the proxy callbacks, and no task turns that config into a running hook (B8741 still answers it with
-  ConfigError::Unsupported). Second, the parts had no route when they were planned, so they only have helper cases;
+  the proxy callbacks. B10414 accepts the name in litellm_settings.callbacks, but its arm of hooks::configured still
+  answers UnavailableAdapter, so that config stops startup until this task fills the arm. Second, the parts had no route when they were planned, so they only have helper cases;
   this task adds the booted-proxy HTTP cases that show the configured guardrails really run on a chat request. It
   registers no route, no guardrail kind and no class: B8613 installs B8666's callbacks, B8399 runs the proxy hooks,
   B3683 starts the config guardrails, and B004/B005 mount the chat paths. The pre_call guardrails reach chat
@@ -47,6 +48,14 @@ description: >-
   other hook failure. Which call types are scanned and which errors the pre-call hook swallows stay B3728's. Tests in
   app::callbacks::azure_content_safety cover the build from a loaded Config, the flags and overrides, the pass and the
   400 mapping on both hooks, and a transport failure that passes in pre_call and fails in post_call.
+
+
+  The arm. In crates/betterlite-server/src/app/callbacks/hooks.rs replace the HookName::AzureContentSafety arm of
+  B10414's hook_for, which answers UnavailableAdapter, with a call to build(state), and touch nothing else in hooks.rs.
+  The arm ignores its HookArgs, since this callback reads litellm_settings.azure_content_safety_params and never
+  callback_settings, and a BuildError stops startup through the RegistryError the arm returns, naming
+  azure_content_safety. B10414's hooks/tests.rs expects UnavailableAdapter for this name; replace that expectation
+  with a hook_ test in which a config listing the callback with its params gets this callback from configured().
 
 
   HTTP cases in tools/oracle/cases/guardrails/cloud-http. Use the normal booted-proxy case format with the master key
@@ -148,6 +157,8 @@ scope:
     - "crates/betterlite-config/fuzz/corpus/config_yaml/azure-content-safety-*"
     - crates/betterlite-server/src/app/callbacks/azure_content_safety.rs
     - crates/betterlite-server/src/app/callbacks/azure_content_safety/**
+    - crates/betterlite-server/src/app/callbacks/hooks.rs
+    - crates/betterlite-server/src/app/callbacks/hooks/tests.rs
     - tools/oracle/cases/guardrails/cloud-http/**
   lint_tables: false
 
@@ -194,7 +205,7 @@ dod:
     proof: [section-tests]
   - text: Fresh azure_content_safety_params corpus seeds replay through the config decoder.
     proof: [config-corpus]
-  - text: A configured azure_content_safety callback builds a content-enforcing proxy callback with only the pre_call and post_call success overrides and maps passes, violations and transport failures as LiteLLM's hook does.
+  - text: A configured azure_content_safety callback builds a content-enforcing proxy callback through its hooks::configured arm, with only the pre_call and post_call success overrides, and maps passes, violations and transport failures as LiteLLM's hook does.
     proof: [binding-tests, oracle]
   - text: Booted-proxy cases show Bedrock blocking, anonymizing, answering a block as a response, scanning output and running default_on, and refuse an unauthenticated request before any scan.
     proof: [oracle]
@@ -221,8 +232,10 @@ checks:
         && test -f crates/betterlite-config/fuzz/fuzz_targets/config_yaml.rs
         && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
     - id: binding-tests
-      why: the legacy callback is not built, reports the wrong flags or maps a hook outcome differently
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::azure_content_safety::/)'
+      why: the legacy callback is not built, reports the wrong flags, maps a hook outcome differently or never replaces its UnavailableAdapter arm
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::azure_content_safety::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::hooks::tests::/)'
 
 oracle_cases:
   - tools/oracle/cases/guardrails/cloud-http/bedrock-input-blocked.yaml
@@ -251,12 +264,12 @@ oracle_cases:
 deviations: []
 
 out_of_scope:
-  - "The guardrail classes and their hooks: B3720 to B3742. Their initializers: B8290. Their registry arms: B8521. Running a held guardrail: B8666. Installing the callbacks: B8613. ProxyLogging and hook dispatch: B8399 and B8390. Config guardrail startup: B3683."
+  - "The guardrail classes and their hooks: B3720 to B3742. Their initializers: B8290. Their registry arms: B8521. Running a held guardrail: B8666, the Bedrock variant B10302, the Model Armor variant B10301 and the other variants B10305 to B10307. Installing the callbacks: B8613. ProxyLogging and hook dispatch: B8399 and B8390. Config guardrail startup: B3683."
   - "The legacy hook itself (_PROXY_AzureContentSafety, its thresholds, test_violation and both hooks): B3728."
-  - "The Model Armor class and transport: B3732 and B3733. The token source: B9440. Building the guardrail with that source: B8666. The selector that skips the token request's body: B9850."
+  - "The Model Armor class and transport: B3732 and B3733. The token source: B9440. Building the guardrail with that source: B10301. The selector that skips the token request's body: B9850."
   - "Purview and Agent 365 get no HTTP case: their token and Graph or evaluation URLs are fixed Microsoft hosts (microsoft_purview/base.py L25-L27, agent_365.py L51-L52), and Agent 365 ignores api_base, so no case can point them at the mock."
   - "The input scan with scan headers for openai_moderation: B104. The unified pre/during/post-call cases across endpoints: B3680."
-  - "The other arms of initialize_callbacks_on_proxy: detect_prompt_injection is B8850; the rest stay with B189's inventory. Callback name acceptance, the resolver answer and the hooks::configured entry for azure_content_safety are architect prerequisites in B8741's and B8742's files."
+  - "The other arms of initialize_callbacks_on_proxy: detect_prompt_injection is B8850; the rest stay with B189's inventory. Accepting azure_content_safety in litellm_settings.callbacks, the resolver's Ok(None) and the HookName dispatch that reaches this task's arm: B10414. Reading the params for a default_on legacy guardrail item that names the callback: B10415."
   - "add_guardrail_to_applied_guardrails_header: B3680. add_guardrail_scan_id, add_guardrail_response_to_standard_logging_object and _serialize_scan_metadata_header: B8994."
 
 pitfalls:

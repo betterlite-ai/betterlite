@@ -54,7 +54,7 @@ use crate::claude_platform::chat::{
 };
 use crate::claude_platform::error::{ChatValidationError, NativeTransformError};
 use crate::claude_platform::native::transform_request as native_transform;
-use crate::claude_platform::native::{NativePrepared, NativeRequest, NativeSources};
+use crate::claude_platform::native::{NativePrepared, NativeRequest, PlatformSources};
 use crate::claude_platform::stream::{StreamFlags, get_model_response_iterator};
 use crate::mantle_inputs::region::split_region_prefix;
 
@@ -265,7 +265,7 @@ impl Records {
         let mut environment = self.environment(&resolution, &mut keys, &dynamic);
         block_on(native_transform(
             request,
-            &mut NativeSources {
+            &mut PlatformSources {
                 environment: &mut environment,
                 catalogs: &catalogs,
                 budgets: &self.budgets,

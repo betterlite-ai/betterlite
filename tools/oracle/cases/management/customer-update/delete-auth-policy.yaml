@@ -1,0 +1,25 @@
+name: customer-update-delete-auth-policy
+config: |
+  general_settings:
+    master_key: oracle-master-delete-policy
+env: {}
+request:
+  method: POST
+  path: /customer/delete
+  headers:
+    Authorization: Bearer sk-alice-token
+  body:
+    user_ids: [policy-delete-customer]
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}]
+    keys: [{token: sk-alice-token, user_id: alice}]
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own wording for the admin-only refusal, status, type, param and code are the contract

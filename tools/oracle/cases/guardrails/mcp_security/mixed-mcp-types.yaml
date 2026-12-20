@@ -1,0 +1,18 @@
+kind: helper
+name: mcp-security-mixed-mcp-types
+call:
+  b3815:
+    function: security
+    on_violation: block
+    servers:
+      - {server_id: github, name: Source, transport: http, access_groups: []}
+    tools:
+      - {type: mcp, server_url: litellm_proxy/mcp/github}
+      - {type: mcp, server_url: https://example.com/mcp/external}
+      - {type: function, server_url: litellm_proxy/mcp/skipped}
+      - {type: mcp, server_url: litellm_proxy/mcp/}
+      - {type: mcp, server_url: litellm_proxy}
+      - {type: mcp, server_url: litellm_proxy/mcp/Source}
+      - {type: mcp, server_url: litellm_proxy/mcp/group/child}
+env: {}
+compare: {ignore: []}

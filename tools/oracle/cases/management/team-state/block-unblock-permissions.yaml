@@ -1,0 +1,57 @@
+name: team-state-block-unblock-permissions
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-oracle-master
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {}
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: default_user_id, user_email: admin@example.com}
+    teams:
+      - {team_id: team-a, team_alias: Alpha}
+    scim:
+      teams:
+        - {team_id: team-a, members: [alice], members_with_roles: [{user_id: alice, user_email: alice@example.com, role: admin}]}
+scenario:
+  steps:
+    - http:
+        request:
+          method: POST
+          path: /team/block
+          headers:
+            content-type: application/json
+            authorization: Bearer sk-oracle-master
+          body: {team_id: team-a}
+        compare:
+          headers: []
+          headers_present: []
+          upstream_headers: []
+          ignore:
+            - {pointer: /created_at, why: each peer seeds the row with its own clock}
+            - {pointer: /updated_at, why: the update stamps each peer's own clock}
+            - {pointer: /spend, why: Decimal and float serializers use different zero representations}
+    - http:
+        request:
+          method: POST
+          path: /team/unblock
+          headers:
+            content-type: application/json
+            authorization: Bearer sk-oracle-master
+          body: {team_id: team-a}
+        compare:
+          headers: []
+          headers_present: []
+          upstream_headers: []
+          ignore:
+            - {pointer: /created_at, why: each peer seeds the row with its own clock}
+            - {pointer: /updated_at, why: the update stamps each peer's own clock}
+            - {pointer: /spend, why: Decimal and float serializers use different zero representations}

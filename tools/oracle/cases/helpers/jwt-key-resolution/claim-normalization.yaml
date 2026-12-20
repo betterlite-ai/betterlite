@@ -1,0 +1,54 @@
+kind: helper
+name: jwt-key-resolution-claim-normalization
+call:
+  jwt_key_resolution:
+    fields:
+      virtual_key_claim_field: context.role
+      virtual_key_mapping_cache_ttl: 1.5
+      unregistered_jwt_client_behavior: fallback_team_mapping
+    claims: {context: {role: admin}}
+calls:
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: context.role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: fallback_team_mapping
+      claims: {context: {role: ""}}
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: context.role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: fallback_team_mapping
+      claims: {context: {role: true}}
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: context.role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: fallback_team_mapping
+      claims: {context: {role: false}}
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: context.role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: fallback_team_mapping
+      claims: {context: {role: 100}}
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: context.role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: fallback_team_mapping
+      claims: {context: {role: -7}}
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: context.role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: fallback_team_mapping
+      claims: {context: {role: 3.0}}
+  - jwt_key_resolution:
+      fields:
+        virtual_key_claim_field: context.role
+        virtual_key_mapping_cache_ttl: 1.5
+        unregistered_jwt_client_behavior: fallback_team_mapping
+      claims: {context: {role: 0.5}}
+env: {}
+compare: {ignore: []}

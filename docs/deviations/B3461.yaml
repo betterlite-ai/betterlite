@@ -1,0 +1,30 @@
+task: B3461
+deviations:
+  - what: Only the async entry exists. LiteLLM's sync `query`, and aquery's executor and contextvars hand-off, are not built.
+    why: The only caller is the async /rag/query handler. The sync path exists only to run the coroutine on an event loop, which Rust has no use for.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L353-L399
+  - what: A null search `data` or a null rerank `results` is the typed error `RagQueryError::NullList`, and a rerank index below minus the hit count is `RagQueryError::RerankIndex`. Python raises TypeError and IndexError there.
+    why: Both reach the client through the error mapping, so the call still fails, with a message that names the cause instead of Python's.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/rag_query.py#L139-L149
+  - what: A search hit with a null `content` is `RagQueryError::NullList` in extract_documents_from_search, and a content that does not decode as the content list is `RagQueryError::Field`. Python iterates whatever `.get("content", [])` returned, so a null or non-list content raises TypeError there.
+    why: Both reach the client through the error mapping, so the call still fails and the rerank never runs, with a message that names the field instead of the iteration error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/rag_query.py#L131-L135
+  - what: A caller extra named vector_store_id, query, max_num_results, custom_llm_provider or router fails with the same "got multiple values" text, as `RagQueryError::DuplicateArgument`.
+    why: Python fails at the call site with TypeError. The typed version keeps the failure and the words.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L284-L291
+  - what: The error is mapped once at aquery, not in query and again in aquery.
+    why: exception_type returns an already mapped LiteLLM exception unchanged, so the client sees the same error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/exception_mapping_utils.py#L2358-L2369
+  - what: The search step does not receive the call's router. LiteLLM passes router=router to vector_stores.asearch, which builds the embedding executor for a store that embeds its own queries.
+    why: B1064's asearch takes that executor directly (SearchCall.executor), and the proxy that constructs NativeQuerySteps owns it; the task's step 3 lists only the four search arguments.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L268-L276
+  - what: A rerank answer without a `results` key raises NullList too. B1014's typed response records an absent and a null results list the same way, while Python's `.get("results", [])` yields no chunks for the absent one.
+    why: The typed record cannot tell the two apart, and the task pins the null case to NullList. A rerank response from a working arerank always carries results, so only a hand-built answer sees the difference.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/rag_query.py#L144
+  - what: A rerank result must carry an integer `index` and a `relevance_score` to decode into B1014's record, so a result without either is rejected before the hit mapping. Python skips a result whose index is missing and reads only the index.
+    why: B1014's typed rerank result declares both fields, and this task uses that type as the task requires. A provider rerank answer always sends both.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/rag_query.py#L145-L148
+kept_bugs:
+  - what: When a non-stream answer's hidden params have no `response_cost`, the search and rerank cost are dropped instead of billed, because the extra-cost branch only runs for streams and non-ModelResponse answers.
+    why: The task pins this as the behavior and a working proxy setup relies on the answer keeping its hidden params untouched and no logging object being called on that path.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rag/main.py#L332-L348

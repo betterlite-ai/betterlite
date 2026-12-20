@@ -1,6 +1,12 @@
 id: B8675
 title: Mount the config admin, admin settings and plugin routes and back ProxyUrls
 description: >-
+  B1657 handed over its gateway auth case tools/oracle/cases/management/signup-defaults/invalid-union-role-and-auth.yaml, since it answers only once settings_api is mounted: with general_settings.master_key set, PATCH /update/internal_user_settings with a non-admin key (Bearer sk-signup-user) and an invalid body (teams mixing a string and an object, user_role org_admin) gets LiteLLM's 401 before any body validation, where an unmounted route answers 404.
+
+
+  B1647 handed over its seven Vault override gateway cases under tools/oracle/cases/management/vault-config, since /config_overrides/hashicorp_vault answers only once settings_api is mounted. Six are on main as B1647 drafted them; check each against the pinned LiteLLM and fix what differs. null-row-falls-back-to-environment.yaml is still to write: it needs a stored hashicorp_vault row whose value is null, so add a ConfigOverrides seed to the postgres fixture (seed.rs, seed_sql.rs, with a test in tests.rs) the way B10268 added its null list columns.
+
+
   Five finished route modules answer 404 today because nothing merges them into the app. B8594 built POST
   /config/update in config_update.rs, B8595 built POST /config/field/update, GET /config/field/info, GET /config/list
   and POST /config/field/delete in config_fields.rs, B8596 built POST /config/callback/delete, GET
@@ -11,7 +17,7 @@ description: >-
   every path over HTTP. B4785's ProxyUrls port gets its production type in B4785 itself.
 
 
-  Where. crates/betterlite-server/src/app/admin.rs is the area file B8610's app.rs calls. The skeleton stubs it with
+  Where. crates/betterlite-server/src/app/admin.rs is the area file B10082's app.rs calls. The skeleton stubs it with
   `pub fn mount(router: Router, state: &Arc<ServerState>) -> Router`, `pub fn mount_public(router: Router, state:
   &Arc<ServerState>) -> Router` and `pub async fn start(state: &Arc<ServerState>)`, and declares the submodules
   `config`, `models`, `prompts`, `search_usage`, `roi` and `urls`, each as an empty file. Five other admin parts
@@ -27,11 +33,11 @@ description: >-
   `shared.proxy_config` (B8380's ProxyConfigState, the config read, save and the config-owned key checks),
   `shared.plugins` (B8230's PluginRegistry; the same Arc that B8595's field update re-registers and that
   plugin_routes reads, so an update shows on the next /api/plugins call), `shared.general_settings`,
-  `shared.proxy_logging` (B8389's span close and denial log), `shared.secrets` where B8596's alert resolution takes
-  it, and `shared.router_views.current()` per request wherever a module reads router settings. B8594 and B8596 end
+  `shared.proxy_logging` (B8389's denial log), `shared.secrets` where B8596's alert resolution takes
+  it and as the cell the production VaultControl and CyberArkControl (betterlite-server-ops vault_config_routes and cyberark_config_routes state.rs) select over, so a manager set through /config_overrides reaches every lookup (B10365), and `shared.router_views.current()` per request wherever a module reads router settings. B8594 and B8596 end
   with B8381's add_deployment, and B8381's DeploymentSync lives in crates/betterlite, so pass the handle B8613 hands
-  over as `shared.deployment_sync` (B8611's DeploymentSyncPort) to the routes functions that take it. The audit sink of B8594 is B2330's, over
-  `shared.db`. config_fields::routes also takes `shared.config_overlay` (B8379's ConfigOverlayPort), the same Arc
+  over as `shared.model_sync.deployment_sync` (B10136's DeploymentSyncPort, which B10375 hands to Shared) to the routes functions that take it. Every audit port comes from `shared.audit`, B10394's one pipeline: B10137's config_audit_log and the ConfigAuditLog ports (signup, search, theme) write through `shared.audit.sink`, the AuditService ports (ConfigAudit, ConfigOverrideAudit, QueuedCoordinationRedisAudit) read the service in the
+  `shared.audit.service` slot, and ServiceUiSettingsAudit takes `shared.audit.spawner`, so no state builds an audit sink or service of its own. config_fields::routes also takes `shared.config_sync.config_overlay` (B8379's ConfigOverlayPort, B10377), the same Arc
   B8612's ProxySettingsStore holds, for the pass-through re-serve.
 
   2. Mount (admin.rs and config.rs). admin.rs `mount` calls `config::mount_config` once. mount_config merges
@@ -44,8 +50,10 @@ description: >-
   mount_config merges settings_api's keyed router once, and admin.rs `mount_public` gets one line calling
   `config::mount_settings_public`. That function merges settings_api's public router once, so the public and keyed
   split B066 builds stays. The state settings_api takes is built once from `state.config` and `state.shared`, with
-  `shared.config_overlay` wherever it takes B8379's ConfigOverlayPort (B1657's router and the bundles that call B1656's
-  shared update or reload_config).
+  `shared.config_sync.config_overlay` wherever it takes B8379's ConfigOverlayPort (B1657's router and the bundles that call B1656's
+  shared update or reload_config). SettingsState.cost is
+  `shared.cost_settings` and the signup and search states' runtime is `shared.setting_publisher`, B10329's live ports
+  that B10314 carries.
   This task also writes the HTTP oracle cases for B066's routes, since they answer only once settings_api is mounted: the
   settings composition (public settings next to the keyed controls), callback metadata (phase membership and catalog,
   authentication) and user banner cases (no database, corrupt stored row, republish revision, partial body, message
@@ -56,7 +64,7 @@ description: >-
   oneshot. They assert that every path above answers something other than 404 for its method, that GET
   /get/internal_user_settings with a key and GET /get/ui_theme_settings without one answer something other than 404
   (settings_api's keyed and public routers), that POST
-  /config/field/update and GET /api/plugins read the same PluginRegistry (replace the registry, then list).
+  /config/field/update and GET /api/plugins read the same PluginRegistry (replace the registry, then list). `oneshot_audit_ports_read_shared_audit`: a config audit row written through a settings route lands in the recording sink behind `shared.audit.sink`, and a ServiceUiSettingsAudit write runs on `shared.audit.spawner`.
 
 
   HTTP oracle cases through the booted proxy, with master key oracle-master and no database. New cases in
@@ -71,9 +79,13 @@ description: >-
   REDACTED); GET /config/yaml with the body {} and with no body, and GET /config/yaml without a key (401). The
   admin settings and plugin cases that B8389 and B8230 planned move here unchanged: their folders
   tools/oracle/cases/admin-settings/ and tools/oracle/cases/http/plugin-routes/ are in this task's scope, and the
-  worker writes them from those tasks' texts.
+  worker writes them from those tasks' texts. B10396 registers the config file's general_settings.plugins at start, so add plugin-routes/list-configured.yaml: a config whose general_settings.plugins holds `{name: docs, url: "http://plugin.test", plugin_key: os.environ/PLUGIN_KEY}` with PLUGIN_KEY set, and GET /api/plugins with the master key lists docs as LiteLLM lists it.
 scope:
   paths:
+    - tools/oracle/cases/management/vault-config/**
+    - tools/postgres-fixture/src/seed.rs
+    - tools/postgres-fixture/src/seed_sql.rs
+    - tools/postgres-fixture/src/tests.rs
     - crates/betterlite-server/src/app/admin.rs
     - crates/betterlite-server/src/app/admin/config.rs
     - crates/betterlite-server/src/app/admin/config/**
@@ -86,6 +98,7 @@ scope:
     - tools/oracle/cases/management/callback-metadata/**
     - tools/oracle/cases/management/user-banner/**
     - tools/oracle/fuzz/corpus/http_case/user-banner-*
+    - tools/oracle/cases/management/signup-defaults/invalid-union-role-and-auth.yaml
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19309-L19320
@@ -99,9 +112,11 @@ dod:
     proof: [config-mount-tests, oracle]
   - text: A plugin registered through /config/field/update is listed by /api/plugins, because both read the one PluginRegistry in Shared.
     proof: [config-mount-tests]
-  - text: B066's settings_api keyed router is merged once inside the auth layers and its public router once through mount_public, and config_fields and settings_api get shared.config_overlay wherever they take B8379's ConfigOverlayPort.
+  - text: B066's settings_api keyed router is merged once inside the auth layers and its public router once through mount_public, and config_fields and settings_api get shared.config_sync.config_overlay wherever they take B8379's ConfigOverlayPort.
     proof: [config-mount-tests]
-  - text: The config admin, admin settings and plugin routes answer like LiteLLM through the booted proxy for the no key, no database, validation and admin cases.
+  - text: Every settings route audit port is built from shared.audit, so config admin audit rows and their callbacks go through the one audit pipeline.
+    proof: [config-audit-ports]
+  - text: The config admin, admin settings and plugin routes answer like LiteLLM through the booted proxy for the no key, no database, validation and admin cases, and /api/plugins lists a plugin the config file configures.
     proof: [oracle]
 checks:
   optional: []
@@ -109,7 +124,11 @@ checks:
     - id: config-mount-tests
       why: a config admin or plugin router is not merged, merged outside the auth layers or built with a second registry
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::admin::config::/)'
+    - id: config-audit-ports
+      why: a settings route state builds its own audit sink or service, so its rows miss the configured audit callbacks
+      run: grep -q 'shared.audit' crates/betterlite-server/src/app/admin/config.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::admin::config::tests::oneshot_audit_ports_read_shared_audit$/)'
 oracle_cases:
+  - tools/oracle/cases/management/signup-defaults/invalid-union-role-and-auth.yaml
   - tools/oracle/cases/config-admin/update-no-key.yaml
   - tools/oracle/cases/config-admin/update-unknown-router-setting.yaml
   - tools/oracle/cases/config-admin/update-no-database.yaml
@@ -123,6 +142,7 @@ oracle_cases:
   - tools/oracle/cases/config-admin/config-yaml-no-body.yaml
   - tools/oracle/cases/config-admin/config-yaml-no-key.yaml
   - tools/oracle/cases/http/plugin-routes/list-empty.yaml
+  - tools/oracle/cases/http/plugin-routes/list-configured.yaml
   - tools/oracle/cases/http/plugin-routes/list-without-key.yaml
   - tools/oracle/cases/http/plugin-routes/auth-token-without-salt-503.yaml
   - tools/oracle/cases/http/plugin-routes/proxy-not-admin-403.yaml
@@ -141,10 +161,17 @@ oracle_cases:
   - tools/oracle/cases/management/user-banner/partial-body-replaces-with-defaults.yaml
   - tools/oracle/cases/management/user-banner/message-length-and-enabled-whitespace.yaml
   - tools/oracle/cases/management/user-banner/admin-write-with-storage-switch-disabled.yaml
+  - tools/oracle/cases/management/vault-config/omission-keeps-token-empty-clears.yaml
+  - tools/oracle/cases/management/vault-config/null-row-falls-back-to-environment.yaml
+  - tools/oracle/cases/management/vault-config/viewer-can-read-masked-values-only.yaml
+  - tools/oracle/cases/management/vault-config/incomplete-auth-and-missing-address.yaml
+  - tools/oracle/cases/management/vault-config/delete-twice-clears-runtime.yaml
+  - tools/oracle/cases/management/vault-config/lookup-self-uses-login-namespace.yaml
+  - tools/oracle/cases/management/vault-config/wrong-manager-and-upstream-denial.yaml
 
 deviations: []
 out_of_scope:
-  - "The handlers, their state types and the redaction helpers: B8594, B8595, B8596, B8389 and B8230."
+  - "The handlers and their state types: B8594, B8595, B8596, B8389 and B8230. The redaction helpers and config_audit_log: B10137."
   - "The DeploymentSync behind add_deployment and its hand-over: B8381 and B8613."
   - "The settings route bundles and their composition: B066 and the bundle owners it names. The ConfigOverlayPort and its production value: B8379, B8613 and B8610."
   - "Building B4785's route state with the ProxyUrls value: the agents mount part."
@@ -154,5 +181,5 @@ pitfalls:
   - The plugin proxy route takes GET, POST, PUT, DELETE, PATCH, OPTIONS and HEAD; merging it twice or under a second path panics at boot.
 review_level: security
 budget:
-  max_changed_lines: 2100
+  max_changed_lines: 2500
   max_new_expects: 0

@@ -27,9 +27,9 @@ description: >-
   request decoding remains B1632's responsibility; route owners supply HTTP oracle cases.
 scope:
   paths:
-    - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-server/src/scim_member_provision.rs
-    - crates/betterlite-server/src/scim_member_provision/**
+    - crates/betterlite-server-management/Cargo.toml
+    - crates/betterlite-server-management/src/scim_member_provision.rs
+    - crates/betterlite-server-management/src/scim_member_provision/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L250-L259
@@ -50,7 +50,7 @@ checks:
   commands:
     - id: member-provision-tests
       why: Group provisioning can silently drop a member, create one before preflight or lose source write ordering.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^scim_member_provision::/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^scim_member_provision::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:

@@ -10,7 +10,7 @@ use super::support::{
 use super::{SEARCH_BODY, json, openai_search_config, to_json};
 use crate::api::vector_search_execution::config::SearchQuery;
 use crate::api::vector_search_execution::service::{SearchCall, SearchDeps};
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 const TIMEOUT: Duration = Duration::from_secs(7);
 const OVERRIDE: &str = r#"{"query":"override"}"#;

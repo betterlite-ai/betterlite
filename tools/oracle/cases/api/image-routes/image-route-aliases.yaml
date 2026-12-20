@@ -1,0 +1,160 @@
+kind: http_scenario
+name: image-route-aliases
+config: |-
+  model_list:
+    - model_name: image-model
+      litellm_params:
+        model: openai/dall-e-2
+        api_base: "{{upstream}}"
+        api_key: sk-image-model
+    - model_name: openai/dall-e-2
+      litellm_params:
+        model: openai/dall-e-2
+        api_base: "{{upstream}}"
+        api_key: sk-deployment
+    - model_name: gpt-image-1
+      litellm_params:
+        model: openai/gpt-image-1
+        api_base: "{{upstream}}"
+        api_key: sk-gpt-image
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: v1-images-generations
+    request:
+      method: POST
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: image-model, prompt: cat}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: images-generations-alias
+    request:
+      method: POST
+      path: /images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: image-model, prompt: cat}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: deployment-path-images-generations
+    request:
+      method: POST
+      path: /openai/deployments/openai/dall-e-2/images/generations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: image-model, prompt: cat}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: v1-images-edits
+    request:
+      method: POST
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: image-model}
+          - {name: prompt, text: change}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: images-edits-alias
+    request:
+      method: POST
+      path: /images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: image-model}
+          - {name: prompt, text: change}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: deployment-path-images-edits
+    request:
+      method: POST
+      path: /openai/deployments/gpt-image-1/images/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: image-model}
+          - {name: prompt, text: change}
+          - {name: image, filename: a.png, content_type: image/png, text: abc}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {created: 1, data: [{b64_json: YQ==}]}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: get-v1-images-generations-is-405
+    request:
+      method: GET
+      path: /v1/images/generations
+      headers: {authorization: Bearer sk-test}
+    compare: {headers: [allow], headers_present: [], upstream_headers: [], ignore: []}
+  - name: get-images-generations-is-405
+    request:
+      method: GET
+      path: /images/generations
+      headers: {authorization: Bearer sk-test}
+    compare: {headers: [allow], headers_present: [], upstream_headers: [], ignore: []}
+  - name: get-v1-images-edits-is-405
+    request:
+      method: GET
+      path: /v1/images/edits
+      headers: {authorization: Bearer sk-test}
+    compare: {headers: [allow], headers_present: [], upstream_headers: [], ignore: []}
+  - name: get-images-edits-is-405
+    request:
+      method: GET
+      path: /images/edits
+      headers: {authorization: Bearer sk-test}
+    compare: {headers: [allow], headers_present: [], upstream_headers: [], ignore: []}
+  - name: images-variations-is-not-a-route
+    request:
+      method: POST
+      path: /v1/images/variations
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: image-model}

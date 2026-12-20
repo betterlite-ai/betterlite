@@ -1,0 +1,20 @@
+name: messages-token-count-empty-messages
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /v1/messages/count_tokens
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body:
+    model: local-gpt
+    messages: []
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

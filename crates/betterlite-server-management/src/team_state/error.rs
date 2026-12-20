@@ -1,0 +1,84 @@
+use axum::Json;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde::Serialize;
+
+// LiteLLM's HTTPException(detail={"error": message}); FastAPI renders it as {"detail": {"error": message}}
+pub const DB_NOT_CONNECTED_MEMBERS_ME: &str = "Database not connected. Connect a database to your proxy - https://docs.litellm.ai/docs/simple_proxy#managing-auth---virtual-keys";
+// _types.py's CommonProxyErrors.db_not_connected_error, the 400 list_available_teams raises first
+pub const DB_NOT_CONNECTED_AVAILABLE: &str = "DB not connected. This endpoint needs a database; set DATABASE_URL to a PostgreSQL connection string (postgresql://...) to enable it. See https://docs.litellm.ai/docs/proxy/virtual_keys";
+pub const NO_USER_ID: &str =
+    "API key has no associated user_id; cannot resolve 'me' for team membership.";
+// access.py's team_access_denied: HTTPException(403, detail="You do not have access to this team")
+pub const ACCESS_DENIED: &str = "You do not have access to this team";
+pub const USER_NOT_FOUND: &str = "User not found";
+// proxy_server.py's otel_unhandled_exception_handler body for a plain Exception
+const INTERNAL_MESSAGE: &str = "Internal server error";
+const INTERNAL_TYPE: &str = "internal_server_error";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum TeamStateBody {
+    DetailError { detail: DetailError },
+    DetailText { detail: String },
+    Internal { error: InternalError },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DetailError {
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InternalError {
+    pub message: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{body:?}")]
+pub struct TeamStateError {
+    pub status: StatusCode,
+    pub body: TeamStateBody,
+}
+
+impl IntoResponse for TeamStateError {
+    fn into_response(self) -> Response {
+        (self.status, Json(self.body)).into_response()
+    }
+}
+
+impl TeamStateError {
+    #[must_use]
+    pub const fn detail_error(status: StatusCode, message: String) -> Self {
+        Self {
+            status,
+            body: TeamStateBody::DetailError {
+                detail: DetailError { error: message },
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn detail_text(status: StatusCode, message: String) -> Self {
+        Self {
+            status,
+            body: TeamStateBody::DetailText { detail: message },
+        }
+    }
+
+    // a plain Exception has no detail; the global handler answers an internal server error
+    #[must_use]
+    pub fn internal() -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            body: TeamStateBody::Internal {
+                error: InternalError {
+                    message: INTERNAL_MESSAGE.to_owned(),
+                    kind: INTERNAL_TYPE.to_owned(),
+                },
+            },
+        }
+    }
+}

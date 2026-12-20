@@ -1,0 +1,14 @@
+kind: helper
+name: jwt-provisioning-claimless-db-team-retained
+call:
+  jwt_provisioning:
+    # with the fallback on, a claimless token keeps the database teams instead of stripping them
+    fields:
+      user_id_jwt_field: sub
+      team_ids_jwt_field: team_ids
+      sync_user_role_and_teams: true
+      fallback_to_db_teams: true
+    claims: {sub: user-1}
+    user: {user_id: user-1, teams: [db-team]}
+env: {}
+compare: {ignore: []}

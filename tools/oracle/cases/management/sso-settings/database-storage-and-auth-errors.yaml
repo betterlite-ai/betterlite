@@ -1,0 +1,58 @@
+kind: helper
+name: database-storage-and-auth-errors
+call:
+  b1661:
+    calls:
+      # both methods need a database before anything else runs
+      - request: get
+        database: false
+        sso_settings: null
+        environment_variables: null
+        environment: {}
+      - request: patch
+        database: false
+        store_model_in_db: true
+        sso_settings: null
+        environment_variables: null
+        environment: {}
+        body: {google_client_id: id}
+      # PATCH also needs store_model_in_db, while a read ignores that flag
+      - request: patch
+        database: true
+        store_model_in_db: false
+        sso_settings: null
+        environment_variables: null
+        environment: {}
+        body: {google_client_id: id}
+      - request: get
+        database: true
+        store_model_in_db: false
+        sso_settings: null
+        environment_variables: null
+        environment: {}
+      # the config load happens before publishing, the upsert and the audit
+      - request: patch
+        database: true
+        store_model_in_db: true
+        reload_error: database_unavailable
+        sso_settings: null
+        environment_variables: null
+        environment: {GOOGLE_CLIENT_ID: boot-id}
+        body: {google_client_id: id}
+      - request: patch
+        database: true
+        store_model_in_db: true
+        reload_error: other
+        sso_settings: null
+        environment_variables: null
+        environment: {GOOGLE_CLIENT_ID: boot-id}
+        body: {google_client_id: id}
+      # a legacy JSON-text SSO row is refused by the read path, not parsed
+      - request: get
+        database: true
+        store_model_in_db: true
+        sso_settings: '{"google_client_id": "legacy-id"}'
+        environment_variables: null
+        environment: {}
+env: {}
+compare: {ignore: []}

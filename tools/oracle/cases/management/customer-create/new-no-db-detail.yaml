@@ -1,0 +1,20 @@
+name: customer-create-new-no-db-detail
+config: |
+  general_settings:
+    master_key: oracle-master-no-db
+# No database fixture: the proxy boots without Prisma and answers before the try block.
+env:
+  ORACLE_CASE_GROUP: customer-create-new-no-db-detail
+request:
+  method: POST
+  path: /customer/new
+  headers:
+    Authorization: Bearer oracle-master-no-db
+  body:
+    user_id: no-db-customer
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

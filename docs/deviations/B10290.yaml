@@ -1,0 +1,12 @@
+task: B10290
+deviations:
+  - what: The capture-rate alert window is decided from the lock manager answer alone. Only Some(false) suppresses the alert and None claims the window, while LiteLLM re-reads the lock key after a non-truthy acquire_lock result and alerts when that read fails or finds no key.
+    why: The SpendLockManager port exposes acquire_lock and release_lock but no separate lock key read, so the adapter cannot distinguish a held lock from an unreadable lock when acquire_lock answers false or None.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_capture_rate.py#L282-L300
+  - what: The auto-router tuning limit is always one mutable tuned router. A signed LiteLLM license that grants the auto_router feature or wildcard lifts the limit in LiteLLM, but not through this port.
+    why: The TuningGate port has no license capability input, so the adapter passes Some(1), the open-source limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/litellm_license.py#L164-L173
+  - what: The tuning gate bounds the entire model-row read at 30 seconds, baseline pool checkout at 10 seconds and each baseline SELECT and INSERT at 30 seconds. A timeout uses the unavailable-read or database error path and skips enforcement for this boot. LiteLLM awaits its Prisma config-table reads and writes without a client deadline.
+    why: A drained pool or a blocking table lock would stall startup forever; the bounds reuse betterlite-db's default table-operation deadlines.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10502-L10524
+kept_bugs: []

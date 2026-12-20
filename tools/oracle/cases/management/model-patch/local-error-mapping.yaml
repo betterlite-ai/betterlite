@@ -1,0 +1,42 @@
+kind: helper
+name: model-patch-local-error-mapping
+# Anything that is not an HTTPException or ProxyException is wrapped by patch_model's own catch-all
+# into a 500 internal_server_error naming the cause: here a failed row read, then a failed row write.
+call:
+  b835:
+    stored:
+      model_name: oracle-model
+      litellm_params: {model: openai/gpt-4o}
+      model_info: {id: m-1, db_model: true, member_auto_router: false}
+      blocked: false
+    patch:
+      litellm_params: {temperature: 0.5}
+    user_id: admin-user
+    user_role: admin
+    database: connected
+    storage: enabled
+    config_model_ids: []
+    member: false
+    denial: allowed
+    reload: live
+    failure: read
+calls:
+  - b835:
+      stored:
+        model_name: oracle-model
+        litellm_params: {model: openai/gpt-4o}
+        model_info: {id: m-1, db_model: true, member_auto_router: false}
+        blocked: false
+      patch:
+        litellm_params: {temperature: 0.5}
+      user_id: admin-user
+      user_role: admin
+      database: connected
+      storage: enabled
+      config_model_ids: []
+      member: false
+      denial: allowed
+      reload: live
+      failure: write
+env: {}
+compare: {ignore: []}

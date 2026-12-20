@@ -1,0 +1,7 @@
+kind: helper
+name: model-capability-slot-contended-slot
+call:
+  model_capability_slot:
+    scenario: concurrent
+env: {}
+compare: {ignore: []}

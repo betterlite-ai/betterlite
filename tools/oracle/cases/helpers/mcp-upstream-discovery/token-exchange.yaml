@@ -1,0 +1,39 @@
+{
+  "kind": "helper",
+  "name": "mcp-discovery-token-exchange",
+  "call": {
+    "b8463": {
+      "server": {
+        "server_id": "s",
+        "name": "sample",
+        "server_name": "My Server",
+        "transport": "http",
+        "auth_type": "oauth2_token_exchange"
+      },
+      "calls": [
+        {
+          "user": "alice",
+          "key": "a",
+          "header": null,
+          "extra": {},
+          "prefix": true
+        },
+        {
+          "user": "bob",
+          "key": "a",
+          "header": null,
+          "extra": {},
+          "prefix": true
+        }
+      ],
+      "fail": false
+    }
+  },
+  "calls": [],
+  "env": {
+    "LITELLM_MCP_DISCOVERY_CACHE_TTL": "60"
+  },
+  "compare": {
+    "ignore": []
+  }
+}

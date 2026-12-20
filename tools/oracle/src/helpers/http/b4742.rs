@@ -7,8 +7,9 @@ use aws_smithy_async::rt::sleep::{SharedAsyncSleep, TokioSleep};
 use aws_smithy_async::time::{SharedTimeSource, StaticTimeSource};
 use aws_smithy_runtime_api::client::http::{SharedHttpConnector, http_client_fn};
 use aws_types::os_shim_internal::Fs;
+use betterlite_http::aws_sources::NativeSources;
 use betterlite_http::mcp_sigv4::error::McpSigV4Error;
-use betterlite_http::mcp_sigv4::{AwsSources, McpSigV4Auth, McpSigV4Settings};
+use betterlite_http::mcp_sigv4::{McpSigV4Auth, McpSigV4Settings};
 use bytes::Bytes;
 use http::Request;
 use secrecy::SecretString;
@@ -86,14 +87,10 @@ fn mcp_settings(settings: &Settings) -> McpSigV4Settings {
     }
 }
 
-fn sources(input: &Input, recorder: &Recorder, clock: SharedTimeSource) -> AwsSources {
+fn sources(input: &Input, recorder: &Recorder, clock: SharedTimeSource) -> NativeSources {
     let sts = recorder.clone();
-    AwsSources {
-        environment: input
-            .environment
-            .iter()
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect(),
+    NativeSources {
+        environment: input.environment.clone(),
         filesystem: Fs::from_slice(&[]),
         client: http_client_fn(move |_, _| SharedHttpConnector::new(Sts(sts.clone()))),
         clock,

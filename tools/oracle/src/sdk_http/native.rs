@@ -1,3 +1,4 @@
+use betterlite_config::vertex::VertexDispatchSettings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -107,6 +108,7 @@ pub(crate) fn openai_defaults(config: &LoadedConfig) -> OpenAiDefaults {
             .organization
             .clone()
             .or_else(|| settings.openai_organization.clone()),
+        global_drop_params: config.sections.drop_params.policy.global_drop_params,
     }
 }
 
@@ -119,6 +121,8 @@ pub(crate) fn executor(
         ProxyPolicy::resolve(&ProxyTrust::default(), env).map_err(SdkHttpError::ProxyPolicy)?,
     );
     Ok(ChatExecutor {
+        vertex_dispatch_settings: VertexDispatchSettings::default(),
+        vertex_chat: None,
         client: ProxiedClient::outbound(&policy)
             .map_err(|error| SdkHttpError::Client(Box::new(error)))?,
         deployments: deployments(chat, api_base, env)?,

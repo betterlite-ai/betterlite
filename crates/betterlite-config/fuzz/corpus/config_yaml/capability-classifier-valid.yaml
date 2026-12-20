@@ -1,0 +1,28 @@
+model_list:
+  - model_name: capability-router
+    litellm_params:
+      model: openai/gpt-4o
+      complexity_router_config:
+        classifier_type: capability
+        classifier_llm_config:
+          model: judge-model
+          timeout_ms: 400
+          vision:
+            enabled: true
+            max_images: 2
+        tiers:
+          SIMPLE: efficient-model
+          MEDIUM: mid-model
+          COMPLEX: capable-model
+          REASONING: reasoning-model
+        capability_classifier_config:
+          efficient_tier: SIMPLE
+          capable_tier: COMPLEX
+          base_threshold: 0.55
+          threshold_step: 0.05
+          max_output_tokens: 256
+          response_format: json_schema
+          calibration:
+            version: held-out-v2
+            slope: 1.1
+            intercept: -0.05

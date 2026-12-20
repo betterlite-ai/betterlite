@@ -1,0 +1,8 @@
+kind: helper
+name: daily-activity-entities-query-shapes-seed
+call:
+  b3095:
+    function: parse_tag
+    query: {start_date: "2026-01-01", end_date: null, model: null, api_key: "sk-seed", tags: "alpha, beta", timezone: 480}
+env: {}
+compare: {ignore: []}

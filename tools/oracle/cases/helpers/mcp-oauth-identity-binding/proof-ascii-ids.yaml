@@ -1,0 +1,22 @@
+kind: helper
+name: mcp-oauth-identity-binding-proof-ascii-ids
+call:
+  b4659:
+    function: 'binding_proof'
+    binding: {mode: 'enforce', issuer: 'https://issuer.example', jwks_url: 'https://issuer.example/jwks', audiences: ['client-1'], principal_claim: 'email', caller_field: 'user_email', require_email_verified: true}
+    server_id: 'srv'
+    user_id: 'u1'
+    principal: 'a@b.c'
+    upstream: null
+    caller: null
+    stored_proof: null
+    caller_email: null
+    jwks: null
+    jwks_error: null
+    token_response: null
+    grant_type: null
+    ownership: null
+    expected_nonce: null
+    stored_credential: null
+env: {}
+compare: {ignore: []}

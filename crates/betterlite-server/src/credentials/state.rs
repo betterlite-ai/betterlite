@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_server_management::credential_store::CredentialStore;
 
 use super::lookup::DeploymentLookup;
 use super::registry::CredentialRegistry;
-use super::store::CredentialStore;
 
 #[derive(Clone)]
 pub struct CredentialState {

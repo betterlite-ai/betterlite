@@ -1,15 +1,15 @@
 id: B3249
 milestone: M6 guardrails
 title: Attachment impact and template guardrail previews
-status: todo
-depends_on: [B003, B732, B855, B756, B865, B2400, B3242, B722, B724, B882, B8666]
+status: done
+depends_on: [B003, B732, B756, B865, B2400, B3242, B722, B724, B882, B8666, B10218]
 file: tasks/B3249-attachment-impact-template-preview.yaml
 covers:
   - "litellm/proxy/policy_engine/policy_resolve_endpoints.py"
   - "litellm/proxy/management_endpoints/policy_endpoints/endpoints.py"
 parent: B079
 split_from: B079
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4101

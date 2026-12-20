@@ -45,7 +45,7 @@ description: >-
   aretrieve_container and adelete_container B3370. It returns `ContainerReply::Bytes` for aretrieve_container_file_content and Json otherwise. `RouterContainer` implements `ContainerCalls`
   for the router path: it builds `ContainerCallArgs` into a `GenericRequest` (the upload becomes a JSON object `{"filename", "content_type", "data_base64"}` under "file", as in
   B6460; the executor turns it back), calls `plan_container_call`, then `Generic` runs B6021's `dispatch_generic_call_type` for the route type name with `model` set and
-  `passthrough_on_no_deployment` in the request, and `Direct` calls the executor straight. It removes `client` from the arguments (the wrapper swallows it) and re-adds `custom_llm_provider` as step (1)
+  `passthrough_on_no_deployment` in the request, and `Direct` calls the executor straight. When B10434 is on main, the dispatch takes `logging: Option<&LoggingHandle>` and `GenericRequest` has a `logging` field: a container route hands `RouterContainer` no logging state, so the Generic dispatch and the request the Direct arm builds both get None; when this task lands first, B10434 writes those None values in router_container. It removes `client` from the arguments (the wrapper swallows it) and re-adds `custom_llm_provider` as step (1)
   describes. `container_executors(...)` returns `Vec<(String, Arc<dyn GenericCallExecutor>)>` for the code that builds `RouterGeneric`. Put them first in B8631's RouterGeneric executor list (crates/betterlite-server/src/app/inference/router_calls), in front of the passthrough executors; B8631 lands first and answers a container call type with UnknownCallType until then. `DirectContainer` implements `ContainerCalls`
   for the no-router path: it calls the functions the `litellm` module exposes under each route type name. Those are `alist_container_files` and `aupload_container_file` from containers/main.py
   (B3366, B3367) and the four container calls (B3369, B3370). aretrieve_container_file, adelete_container_file and aretrieve_container_file_content do not exist on the `litellm` module,
@@ -141,7 +141,7 @@ checks:
 oracle_cases: []
 deviations:
   - what: Uploads cross the generic call as base64 inside the JSON argument map.
-    why: B6021's GenericRequest is a JSON map and cannot hold raw buffers. The provider sees the same filename and bytes, so no client can tell.
+    why: B10154's GenericRequest is a JSON map and cannot hold raw buffers. The provider sees the same filename and bytes, so no client can tell.
   - what: The nine synchronous Router container methods (create_container, list_containers and the rest without the a prefix) are not built.
     why: Nothing calls them at the pin and the gateway has no blocking SDK surface; see out_of_scope.
 out_of_scope:

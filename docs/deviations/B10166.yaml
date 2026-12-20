@@ -1,0 +1,13 @@
+task: B10166
+deviations:
+  - what: >-
+      An invalid AWS region fails with betterlite's "invalid AWS region format: <region>" text,
+      where LiteLLM raises "Invalid AWS region format: '<region>'. Region names must contain only
+      lowercase letters, digits, and hyphens." A Bedrock call keeps B8690's synthesized 500 for a
+      ValueError; a Bedrock Mantle call is the new variant's 400 BadRequestError, as in LiteLLM.
+    why: >-
+      The call asks betterlite-bedrock for the URL now, and that crate's AWS endpoint error owns the
+      text for every AWS caller. LiteLLM raises the Bedrock ValueError at get_complete_url rather
+      than inside get_llm_provider, so no BadRequestError wraps it there either.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L792-L804
+kept_bugs: []

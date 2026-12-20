@@ -1,0 +1,93 @@
+kind: helper
+name: virtual-key-auth-websocket-failure-closes
+call:
+  b052:
+    scenarios:
+      - mode: websocket
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: GET
+        path: /v1/models
+        headers: {}
+        body: ''
+        model: test
+      - mode: websocket
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: GET
+        path: /v1/models
+        headers:
+          authorization: Token sk-x
+        body: ''
+        model: test
+      - mode: websocket
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: GET
+        path: /v1/models
+        headers:
+          authorization: 'Bearer '
+        body: ''
+        model: test
+      - mode: websocket
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: GET
+        path: /v1/models
+        headers:
+          authorization: bearer sk-master
+        body: ''
+        model: test
+      - mode: websocket
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: true
+        method: GET
+        path: /v1/models
+        headers:
+          sec-websocket-protocol: openai-insecure-api-key.not-sk
+        body: ''
+        model: test
+      - mode: websocket
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: true
+        method: GET
+        path: /v1/models
+        headers:
+          authorization: Bearer sk-unknown
+        body: ''
+        model: test
+      - mode: websocket
+        master_key: sk-master
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: GET
+        path: /v1/models
+        headers:
+          authorization: Bearer sk-unknown
+        body: ''
+        model: test
+      - mode: websocket
+        master_key: null
+        allow_user_auth: false
+        metrics_required: true
+        has_database: false
+        method: GET
+        path: /v1/models
+        headers: {}
+        body: ''
+        model: test
+env: {}
+compare: {ignore: []}

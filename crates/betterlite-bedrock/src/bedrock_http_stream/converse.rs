@@ -15,8 +15,8 @@ use crate::bedrock_http_stream::{
 use crate::bedrock_settings::ResponseBody;
 use crate::converse_response::request::RawReply;
 use crate::event_frames::tally::repr_bytes;
-use crate::image_call::plan::LogContext;
 use crate::invoke_events::fake::FakeStream;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub struct ConverseCall<'call> {
     pub model: &'call str,

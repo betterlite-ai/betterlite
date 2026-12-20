@@ -1,0 +1,36 @@
+kind: helper
+name: content-attachment-headers
+call:
+  b1076:
+    calls:
+      # a content reply is a download and the processor's own headers survive
+      - route: content
+        vector_store_id: vs_a
+        file_id: file_a
+        alias: true
+        reply: {data: [{type: text, text: hello}]}
+        reply_headers: [[x-litellm-call-id, call-1]]
+      # the filename strips quotes, spaces, backslashes and line breaks, and never comes back empty
+      - route: content
+        vector_store_id: vs_a
+        file_id: "%22a%20b%22"
+        reply: {data: []}
+      - route: content
+        vector_store_id: vs_a
+        file_id: "%20%20x%20%20"
+        reply: {data: []}
+      - route: content
+        vector_store_id: vs_a
+        file_id: "%22%22"
+        reply: {data: []}
+      - route: content
+        vector_store_id: vs_a
+        file_id: "a%5Cb"
+        reply: {data: []}
+      # retrieve is not a download
+      - route: retrieve
+        vector_store_id: vs_a
+        file_id: file_a
+        reply: {id: file_a}
+env: {}
+compare: {ignore: []}

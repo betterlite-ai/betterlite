@@ -1,0 +1,50 @@
+# A master-key request has no team and no key budget row, and it reaches the provider on both
+# proxies: a failed or absent team slot never discards the user or key context the caller does
+# have. central_auth_checks::tests::missing_team_keeps_other_context proves a missing team leaves
+# the other fetched slots intact, and concurrent_positional_fetches proves each entity keeps its
+# position when it resolves to nothing.
+name: central-auth-checks-missing-team-retains-user-budget
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: missing-team-model
+      litellm_params:
+        model: openai/missing-team-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-central-missing-team
+  body:
+    model: missing-team-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-central-missing-team}
+    body:
+      id: chatcmpl-central-missing-team
+      object: chat.completion
+      created: 1700000035
+      model: gpt-central-missing-team-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

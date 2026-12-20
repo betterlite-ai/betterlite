@@ -10,10 +10,26 @@ id=${branch#task/}
 id=${id%%-*}
 packages=$(($# / 2))
 started=${EPOCHSECONDS}
+# a task within 10 steps of the longest open chain (build slot 1 in next-slot.sh) marks that it waits, and every other task leaves the next free lane to it (lever 1 of the 11-20 plan, Max 11-28)
+chains=${root}/chain-waits
+mkdir -p "${chains}" || exit 1
+mark=""
+if [[ "${GATE_LOWEST_BUILD_SLOT:-2}" -eq 1 ]]; then
+  mark=${chains}/${id}
+  echo "$$" > "${mark}" || exit 1
+  trap 'rm -f -- "${mark}"' EXIT
+fi
 lane=0
 # each lane has its own lean target, so two runs never wait on one cargo lock
 while [[ "${lane}" -eq 0 ]]; do
-  for ((number = 1; number <= lanes; number++)); do
+  yield=0
+  if [[ -z "${mark}" ]]; then
+    for file in "${chains}"/*; do
+      # a mark whose process is gone, or is no lint lane any more, holds nobody back
+      [[ -e "${file}" ]] && grep -q -a -F lint-lane.sh "/proc/$(< "${file}")/cmdline" 2> /dev/null && yield=1
+    done
+  fi
+  for ((number = 1; yield == 0 && number <= lanes; number++)); do
     exec 9> "${root}/lane-${number}.lock"
     if flock -n 9; then
       lane=${number}
@@ -21,14 +37,15 @@ while [[ "${lane}" -eq 0 ]]; do
     fi
   done
   if [[ "${lane}" -eq 0 ]]; then
-    if [[ $((EPOCHSECONDS - started)) -ge 600 ]]; then
-      printf '%(%FT%T)T,%s,0,600,0,busy,%s,0\n' -1 "${id}" "${packages}" >> "${root}/runs.csv"
-      echo "every lint lane stayed busy for 10 minutes, so CI lints this change"
+    if [[ $((EPOCHSECONDS - started)) -ge 1200 ]]; then
+      printf '%(%FT%T)T,%s,0,1200,0,busy,%s,0\n' -1 "${id}" "${packages}" >> "${root}/runs.csv"
+      echo "every lint lane stayed busy for 20 minutes, so CI lints this change"
       exit 0
     fi
     sleep 5
   fi
 done
+[[ -n "${mark}" ]] && rm -f -- "${mark}"
 waited=$((EPOCHSECONDS - started))
 target=${root}/target-${lane}
 size=$(du -s -BG "${target}" 2> /dev/null) || size=0
@@ -36,7 +53,19 @@ size=$(du -s -BG "${target}" 2> /dev/null) || size=0
 if [[ "${size%%G*}" -gt 20 ]]; then
   rm -rf -- "${target}"
 fi
-export CARGO_TARGET_DIR=${target} RUSTC_WRAPPER='' CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=7
+free=$(df --output=avail -BG "${root}") || free=0
+free=${free##*$'\n'}
+# four lane targets of up to 20 GB each would take the disk to the 95% line where next-slot.sh holds every dispatch
+if [[ "${free//[ G]/}" -lt 60 ]]; then
+  rm -rf -- "${target}"
+  printf '%(%FT%T)T,%s,%s,%s,0,disk,%s,0\n' -1 "${id}" "${lane}" "${waited}" "${packages}" >> "${root}/runs.csv"
+  echo "the disk has under 60 GB free, so CI lints this change"
+  exit 0
+fi
+# rustc-turns.sh opens its lock files in the target before cargo creates it, so a missing folder failed every lane run from 12-02 on
+mkdir -p "${target}" || exit 1
+# the heavy builds take turns as in CI: four lanes at 7 jobs ran dispatches into their 16 GB cap (B762 on 11-28 04:39, B10182 on 11-29 04:44)
+export CARGO_TARGET_DIR=${target} RUSTC_WRAPPER=${PWD}/.github/scripts/rustc-turns.sh RUSTC_TURNS_DIR=${target} CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=7
 # cargo hashes a workspace crate by its path inside the workspace, so all worktrees share one build of it and file mtimes alone decide whether it is fresh
 trees=${target}/trees.tsv
 lane_rows=$(awk -F, -v lane="${lane}" '$3 == lane' "${root}/runs.csv")

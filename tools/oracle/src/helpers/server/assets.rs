@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::assets::images::{self, AssetLogger};
-use betterlite_server::assets::paths::{self, PathError};
+use betterlite_server_guardrails::assets::images::{self, AssetLogger};
+use betterlite_server_guardrails::assets::paths::{self, PathError};
 use fixture::Entry;
 use soft_canonicalize::soft_canonicalize;
 use std::fs;

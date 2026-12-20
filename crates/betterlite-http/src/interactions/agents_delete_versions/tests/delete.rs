@@ -5,6 +5,7 @@ use std::time::Duration;
 use betterlite_config::env_integer::timeout::RequestTimeout;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_test_ports::refused_port::RefusedPort;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -12,8 +13,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use super::AgentsDeleteVersionsError;
 use super::asynchronous::async_delete_agent;
 use super::support::{
-    Call, Fixture, FixtureError, assert_provider_refusal, caller_headers, clients, dead_address,
-    exposed, failing_environment, recorded_error, reply_with_bytes, resolved_timeout,
+    Call, Fixture, FixtureError, assert_provider_refusal, caller_headers, clients, exposed,
+    failing_environment, recorded_error, reply_with_bytes, resolved_timeout,
 };
 use super::synchronous::delete_agent;
 use crate::interactions::base::tests::support as server;
@@ -109,7 +110,8 @@ fn delete_agent_reports_a_non_string_api_base() {
     let fixture = fixture();
     let mut clients = clients();
     let mut logging = Logging::default();
-    let mut call = Call::new(dead_address());
+    let refused = RefusedPort::bind().unwrap();
+    let mut call = Call::new(refused.address);
     call.params
         .insert("api_base".to_owned(), JsonValue::Bool(true));
 
@@ -174,7 +176,7 @@ fn delete_agent_logs_the_pre_call_and_the_post_call() {
 }
 
 #[test]
-fn delete_agent_records_a_reply_that_is_not_text() {
+fn delete_agent_replaces_bytes_that_are_not_text() {
     let serving = serve(reply_with_bytes("200 OK", b"deleted \xff"), Duration::ZERO).unwrap();
     let fixture = fixture();
     let mut clients = clients();
@@ -193,7 +195,37 @@ fn delete_agent_records_a_reply_that_is_not_text() {
     assert_eq!(output, "delete|agent-1|200|9");
     assert_eq!(
         logging.model_call_details.get("original_response"),
-        Some(&JsonValue::Text("deleted ".to_owned()))
+        Some(&JsonValue::Text("deleted \u{FFFD}".to_owned()))
+    );
+    serving.finish().unwrap();
+}
+
+#[test]
+fn delete_agent_replaces_bytes_in_a_failing_status_body() {
+    let serving = serve(
+        reply_with_bytes("500 Internal Server Error", b"bad \xff"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let fixture = fixture();
+    let mut clients = clients();
+    let mut logging = Logging::default();
+    let call = Call::new(serving.address);
+
+    let error = delete_agent(
+        &fixture,
+        &mut clients,
+        &mut logging,
+        None,
+        &call.agent_request(),
+    )
+    .unwrap_err();
+
+    assert_provider_refusal(&error, 500);
+    let calls = fixture.calls();
+    assert!(
+        recorded_error(&calls).is_some_and(|record| record.starts_with("error|500|bad \u{FFFD}|")),
+        "{calls:?}"
     );
     serving.finish().unwrap();
 }
@@ -303,7 +335,8 @@ fn delete_agent_reports_an_unusable_request_timeout() {
     let fixture = fixture();
     let mut clients = clients();
     let mut logging = Logging::default();
-    let mut call = Call::new(dead_address());
+    let refused = RefusedPort::bind().unwrap();
+    let mut call = Call::new(refused.address);
     call.request_timeout = RequestTimeout {
         seconds: f64::NAN,
         explicitly_set: true,
@@ -369,7 +402,8 @@ fn delete_agent_passes_a_connection_failure_through() {
     let fixture = fixture();
     let mut clients = clients();
     let mut logging = Logging::default();
-    let call = Call::new(dead_address());
+    let refused = RefusedPort::bind().unwrap();
+    let call = Call::new(refused.address);
 
     let error = delete_agent(
         &fixture,
@@ -400,7 +434,8 @@ fn delete_agent_reports_a_failing_environment_without_logging() {
     let fixture = failing_environment();
     let mut clients = clients();
     let mut logging = Logging::default();
-    let call = Call::new(dead_address());
+    let refused = RefusedPort::bind().unwrap();
+    let call = Call::new(refused.address);
 
     let error = delete_agent(
         &fixture,
@@ -596,7 +631,8 @@ async fn async_delete_agent_reports_a_failing_environment_without_logging() {
     let fixture = failing_environment();
     let mut clients = clients();
     let mut logging = Logging::default();
-    let call = Call::new(dead_address());
+    let refused = RefusedPort::bind().unwrap();
+    let call = Call::new(refused.address);
 
     let error = async_delete_agent(
         &fixture,

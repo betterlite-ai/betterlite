@@ -15,6 +15,9 @@ pub mod dashboard_fixture;
 pub mod dashboard_governance_fixture;
 pub mod discovery_http;
 pub mod finops_fixture;
+// Scoped to fixtures/redis.rs; mod.rs and inline modules are denied by the lint table.
+#[path = "fixtures/redis.rs"]
+pub mod fixtures;
 mod gateway;
 #[expect(
     clippy::disallowed_methods,
@@ -139,8 +142,8 @@ pub enum OracleError {
     ProcessSpawn(#[source] io::Error),
     #[error("cannot synchronize LiteLLM environment: {0}")]
     ProcessSync(#[source] io::Error),
-    #[error("gateway exited before readiness: {0}")]
-    ProcessExited(ExitStatus),
+    #[error("gateway exited before readiness: {status}; the end of its log:\n{log}")]
+    ProcessExited { status: ExitStatus, log: String },
     #[error("gateway did not become ready within 120 seconds")]
     ProcessTimeout,
     #[error("gateway request failed while waiting for readiness: {source}")]

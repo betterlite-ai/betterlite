@@ -2,6 +2,7 @@ use betterlite_azure::azure_assistant_definitions::error::DefinitionsError;
 use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
 use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_redact::secret::Redactor;
 use serde::Deserialize;
 
@@ -162,7 +163,7 @@ fn assistants(error: &AssistantsError) -> (String, Option<u16>, String) {
         AssistantsError::Status { status, body } => (
             sdk_class(*status).to_owned(),
             Some(*status),
-            format!("Error code: {status} - {}", replaced_text(body)),
+            format!("Error code: {status} - {}", decode_replacing_invalid(body)),
         ),
         AssistantsError::Transport { .. } => {
             (String::from("APIConnectionError"), None, error.to_string())
@@ -259,19 +260,7 @@ fn flattened(body: &[u8]) -> Option<RawExceptionBody> {
     }
 }
 
-// httpx replaces each invalid sequence with one U+FFFD, which clippy.toml keeps String::from_utf8_lossy from doing
-fn replaced_text(body: &[u8]) -> String {
-    let mut text = String::with_capacity(body.len());
-    for chunk in body.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    text
-}
-
-const fn class_name(class: &ErrorClass) -> &'static str {
+pub(crate) const fn class_name(class: &ErrorClass) -> &'static str {
     match class {
         ErrorClass::Authentication(_) => "AuthenticationError",
         ErrorClass::NotFound(_) => "NotFoundError",

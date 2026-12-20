@@ -1,0 +1,51 @@
+# A master-key LLM request reaches the provider with the trace header it was sent with, and the
+# shared checks never require one from a caller that names no agent. The refusal needs an agent
+# key, which the booted server does not authenticate yet; the helper case
+# auth-common-checks-agent-trace-id-required proves the refusal and the optional pass against
+# the production operation.
+name: auth-common-checks-agent-trace-id-required
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: agent-trace-model
+      litellm_params:
+        model: openai/agent-trace-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-trace-id: oracle-trace-agent-trace
+    x-litellm-call-id: oracle-call-common-agent-trace
+  body:
+    model: agent-trace-model
+    messages:
+      - {role: user, content: Say hello.}
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-request-agent-trace}
+    body:
+      id: chatcmpl-agent-trace
+      object: chat.completion
+      created: 1700000012
+      model: gpt-agent-trace-upstream-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [authorization, content-type], ignore: []}

@@ -17,7 +17,7 @@ impl WriteTransport for ProxiedClient {
         self.send_following(OutboundRequest {
             method: request.method,
             url: request.url,
-            query: Vec::new(),
+            query: request.query,
             headers: request.headers,
             body: request.body,
             deadline,

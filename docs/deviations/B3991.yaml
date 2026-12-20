@@ -21,9 +21,6 @@ deviations:
   - what: The DynamoDB usage value comes from the response usage or metadata.usage_object and becomes the string "null" when neither exists; LiteLLM indexes response_obj["usage"], raises KeyError inside the swallowing try block and writes no item at all.
     why: A success event whose response carries no usage (or a failure event, which has no response) would lose its whole DynamoDB record. Writing the item with a null usage keeps the rest of the log instead of dropping it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/dynamodb.py#L66
-  - what: DynamoDB credentials come from AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN; boto3's default chain also reads shared profiles, container credentials and IMDS.
-    why: betterlite resolves AWS credentials from the injected environment lookup, the same way the SQS logger does. A deployment relying on an instance profile has no static keys and logs a swallowed credential error per event.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/dynamodb.py#L28
   - what: The S3 upload goes through the shared S3 transport, which retries a 403, 500 or 503 up to three times with backoff and treats an object-specific rejection as final; boto3's put_object retries according to its own client configuration, which s3_config would set.
     why: The transport already builds the exact content headers, SSE headers and SigV4 signature that the s3_v2 uploader uses, and s3_config cannot be honored by the pooled client.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/s3.py#L281

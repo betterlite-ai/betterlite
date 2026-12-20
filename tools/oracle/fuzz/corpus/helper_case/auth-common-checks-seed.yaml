@@ -1,0 +1,11 @@
+kind: helper
+name: auth-common-checks-seed
+call:
+  auth_common_checks:
+    checks:
+      - scenario: seed
+        model: gpt-4
+        token: {token: sk-seed, user_id: user-seed, team_id: team-seed}
+        skip_budget_checks: false
+env: {}
+compare: {ignore: []}

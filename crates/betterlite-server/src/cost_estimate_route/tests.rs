@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::str::FromStr as _;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, UNIX_EPOCH};
 
 use axum::Router;
@@ -55,12 +54,7 @@ fn config(source: &str) -> Config {
 }
 
 fn application(config: &Config) -> Router {
-    routes::router(
-        state_for(config),
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    )
+    routes::router(state_for(config), Router::new(), Router::new())
 }
 
 async fn post(application: Router, body: &str, key: Option<&str>) -> (StatusCode, String) {
@@ -284,19 +278,20 @@ async fn answers_the_validation_issues_at_the_route() {
 }
 
 #[tokio::test]
-async fn answers_invalid_json_at_the_route() {
+async fn answers_invalid_json_before_the_route() {
+    // the auth pipeline parses the body before dispatch, so its 400 answers and the handler never decodes
     let (status, body) = post(application(&config(AUTH)), "{", Some("oracle-master")).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         body,
-        r#"{"detail":[{"type":"json_invalid","loc":["body"],"msg":"JSON decode error"}]}"#
+        r#"{"error":{"message":"the request body is not valid JSON","type":"invalid_request_error","param":"request_body","code":"400"}}"#
     );
 }
 
 #[tokio::test]
 async fn requires_the_master_key() {
     let (status, _) = post(application(&config(AUTH)), "{}", None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -675,12 +670,7 @@ async fn answers_not_found_when_the_cost_service_is_unavailable() {
             limit: 1,
         })),
     };
-    let app = routes::router(
-        state,
-        Arc::new(AtomicBool::new(false)),
-        Router::new(),
-        Router::new(),
-    );
+    let app = routes::router(state, Router::new(), Router::new());
     let (status, body) = post(
         app,
         r#"{"model":"gpt-4o","input_tokens":1,"output_tokens":1}"#,

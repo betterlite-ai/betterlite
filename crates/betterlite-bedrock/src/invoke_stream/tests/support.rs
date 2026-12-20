@@ -46,13 +46,13 @@ use uuid::Uuid;
 use crate::agentcore_stream::IdSource;
 use crate::agentcore_stream::transport::{HandlerKind, PostRequest, StreamHandler, StreamHead};
 use crate::bedrock_http_stream::StreamDeps;
-use crate::image_call::plan::LogContext;
 use crate::invoke_events::DecoderClock;
 use crate::invoke_stream::timing::{ApiTiming, TimingCall};
 use crate::invoke_stream::{
     InvokeStreamCall, StreamGlobals, StreamSetup, StreamTransport, WrappedInvokeStream,
     custom_stream_wrapper, stream_transport,
 };
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // The litellm params CustomStreamWrapper folds into its hidden params: the model's id and a provider api_base.
 const INIT: &str = r#"{"model":"bedrock/amazon.titan","call_type":"completion","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"fn-1","litellm_trace_id":"trace-1","litellm_params":{"model_info":{"id":"model-1"},"api_base":"https://bedrock.example.com"}}"#;

@@ -1,0 +1,40 @@
+kind: helper
+name: team-member-add-roster-self-dedup
+call:
+  b10141:
+    request:
+      team_id: team-1
+      member:
+        - user_email: dup@example.com
+          role: user
+        - user_id: dup-user
+          role: admin
+        - user_email: roster@example.com
+          role: user
+    team:
+      team_id: team-1
+      members_with_roles:
+        - user_email: roster@example.com
+          role: user
+    updated_users:
+      - user_id: dup-user
+        user_email: dup@example.com
+calls:
+  - b10141:
+      request:
+        team_id: team-1
+        member:
+          - user_id: first
+            role: user
+          - user_id: first
+            role: admin
+          - user_email: later@example.com
+            role: user
+      team:
+        team_id: team-1
+        members_with_roles: []
+      updated_users:
+        - user_id: later-user
+          user_email: later@example.com
+env: {}
+compare: {ignore: []}

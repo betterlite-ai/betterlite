@@ -1,0 +1,43 @@
+kind: helper
+name: cancel-hooks-headers-and-errors
+call:
+  b1054:
+    calls:
+      # the success hook replaces the job and its hidden params drive the headers
+      - job_id: ft_a
+        body: '{"custom_llm_provider":"azure"}'
+        config:
+          - custom_llm_provider: azure
+            api_base: https://azure.mock
+            api_key: sk-az
+            api_version: 2024-08-01-preview
+        caller: {allowed_model_region: eu}
+        call_id: call-9
+        hook: job
+      # another return type never replaces the job
+      - job_id: ft_a
+        body: '{}'
+        config: []
+        hook: other
+      # a failing success hook goes through the failure hook and the converter
+      - job_id: ft_a
+        body: '{}'
+        config: []
+        hook_error: {message: the success hook broke, status: 500}
+      # provider failures keep their status and become internal_server_error
+      - job_id: ft_a
+        body: '{}'
+        config: []
+        sdk: error
+        sdk_error:
+          message: "litellm.NotFoundError: OpenAIException - The job ft_a does not exist"
+          status: 404
+      - job_id: ft_a
+        body: '{}'
+        config: []
+        sdk: error
+        sdk_error:
+          message: "litellm.RateLimitError: OpenAIException - Rate limit reached"
+          status: 429
+env: {}
+compare: {ignore: []}

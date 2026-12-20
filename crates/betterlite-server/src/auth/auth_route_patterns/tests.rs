@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs::read_to_string;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -41,12 +41,7 @@ fn configured_router(calls: Arc<AtomicUsize>, public_routes: &str) -> Router {
         .route("/v1/chat/completions", get(downstream))
         .route("/v1/completions", get(downstream))
         .with_state(calls);
-    router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        chat,
-        Router::new(),
-    )
+    router(state_for(&config), chat, Router::new())
 }
 
 #[tokio::test]
@@ -71,9 +66,31 @@ async fn failure_stops_downstream() {
         .oneshot(Request::get("/v1/completions").body(Body::empty()).unwrap())
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-    assert_eq!(&*bytes, b"Internal Server Error");
+    assert_eq!(
+        &*bytes,
+        br#"{"error":{"message":"Authentication Error, No api key passed in.","type":"auth_error","param":"None","code":"401"}}"#
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+}
+
+#[rstest]
+#[case::plugins("/claude-code/plugins")]
+#[case::plugins_subpath("/claude-code/plugins/demo/enable")]
+#[tokio::test]
+async fn plugin_routes_answer_a_missing_key_with_the_dependency_401(#[case] path: &str) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let response = configured_router(Arc::clone(&calls), "['/v1/chat/completions']")
+        .oneshot(Request::post(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let body: ErrorResponse = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body.error.error_type, "auth_error");
+    assert_eq!(body.error.param.as_deref(), Some("None"));
+    assert_eq!(body.error.code, "401");
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
@@ -82,11 +99,11 @@ async fn failure_stops_downstream() {
 #[case::metrics_templates_not_auth_aliases(
     "/v1/threads/thread_123",
     "['/v1/threads/{thread_id}']",
-    500
+    401
 )]
-#[case::query_not_route("/v1/completions?public=/v1/chat/completions", "['/v1/chat/*']", 500)]
-#[case::sibling_root_kept("/v1/completions", "['/v1/chat/*']", 500)]
-#[case::malformed_host("/v1/completions", "['/']", 500)]
+#[case::query_not_route("/v1/completions?public=/v1/chat/completions", "['/v1/chat/*']", 401)]
+#[case::sibling_root_kept("/v1/completions", "['/v1/chat/*']", 401)]
+#[case::malformed_host("/v1/completions", "['/']", 401)]
 #[tokio::test]
 async fn public_route_dispatch(#[case] path: &str, #[case] routes: &str, #[case] status: u16) {
     let calls = Arc::new(AtomicUsize::new(0));
@@ -180,9 +197,9 @@ fn malformed_public_list_logs_false() {
     "['/v1/chat/*']",
     200
 )]
-#[case::root_whole_segment("/proxy/v1/completions", "['/v1/chat/*']", 500)]
+#[case::root_whole_segment("/proxy/v1/completions", "['/v1/chat/*']", 401)]
 #[case::sibling_root_kept("/proxy-other/v1/chat/completions", "['/v1/chat/*']", 404)]
-#[case::malformed_host("/proxy/v1/completions", "['/']", 500)]
+#[case::malformed_host("/proxy/v1/completions", "['/']", 401)]
 #[tokio::test]
 async fn booted_server(#[case] path: &str, #[case] routes: &str, #[case] status: u16) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -223,7 +240,8 @@ async fn booted_server(#[case] path: &str, #[case] routes: &str, #[case] status:
 
 #[tokio::test]
 async fn stage_is_registered() {
-    use crate::server::{chat_setup::chat_executor, run_with_listener};
+    use crate::server::inputs::{ServerInputs, StartupOutputs};
+    use crate::server::{chat_setup::chat_executor, tests::run_with_listener};
     use rand::SeedableRng as _;
     use rand::rngs::StdRng;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -231,11 +249,18 @@ async fn stage_is_registered() {
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
-    .load("general_settings: {master_key: secret, public_routes: ['/v1/models']}")
+    .load("general_settings: {master_key: secret, public_routes: ['/v1/models'], disable_budget_reservation: true}")
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(7)).unwrap();
     let mut server = JoinSet::new();
-    server.spawn(run_with_listener(config, chat, listener, "127.0.0.1"));
+    let inputs = ServerInputs {
+        config,
+        chat,
+        host: "127.0.0.1".to_owned(),
+        port: address.port(),
+        startup: StartupOutputs::in_memory().unwrap(),
+    };
+    server.spawn(run_with_listener(inputs, listener));
     let response = request_models(address).await;
     assert!(
         server.try_join_next().is_none(),

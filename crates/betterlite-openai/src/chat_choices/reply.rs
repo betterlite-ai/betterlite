@@ -3,6 +3,7 @@ use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_pre_post::post_call::{PostCall, post_call};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use indexmap::IndexMap;
 use serde_json::Value;
 use thiserror::Error;
@@ -44,11 +45,7 @@ pub fn transform_response<Projection>(
 where
     Projection: FnOnce(Value, &Headers, &Headers) -> Result<Value, ForwardingFailure>,
 {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "LiteLLM reads raw_response.text leniently, logs it, then fails in .json()"
-    )]
-    let text = String::from_utf8_lossy(reply.body).into_owned();
+    let text = decode_replacing_invalid(reply.body);
     let call = PostCall {
         original_response: Json::Text(text.clone()),
         input: input.messages,

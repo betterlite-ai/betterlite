@@ -13,13 +13,36 @@ cargo-fuzz = true
 
 [dependencies]
 betterlite-auth = { path = ".." }
+betterlite-db = { path = "../../betterlite-db" }
 betterlite-secrets = { path = "../../betterlite-secrets" }
 libfuzzer-sys = "0.4.9"
 secrecy = "0.10.3"
+serde_json = "1.0.154"
 
 [[bin]]
 name = "auth_cache"
 path = "fuzz_targets/auth_cache.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "auth_context_sources"
+path = "fuzz_targets/auth_context_sources.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "auth_headers"
+path = "fuzz_targets/auth_headers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "auth_key_budgets"
+path = "fuzz_targets/auth_key_budgets.rs"
 test = false
 doc = false
 bench = false
@@ -53,6 +76,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "jwt_keys"
+path = "fuzz_targets/jwt_keys.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jwt_verification"
+path = "fuzz_targets/jwt_verification.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "oidc_token_response"
 path = "fuzz_targets/oidc_token_response.rs"
 test = false
@@ -67,8 +104,36 @@ doc = false
 bench = false
 
 [[bin]]
+name = "oauth_tokens"
+path = "fuzz_targets/oauth_tokens.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request_body_safety"
+path = "fuzz_targets/request_body_safety.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "resource_hint"
 path = "fuzz_targets/resource_hint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "saml_metadata"
+path = "fuzz_targets/saml_metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "saml_response"
+path = "fuzz_targets/saml_response.rs"
 test = false
 doc = false
 bench = false
@@ -90,6 +155,20 @@ bench = false
 [[bin]]
 name = "sso_record"
 path = "fuzz_targets/sso_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "team_model_aliases"
+path = "fuzz_targets/team_model_aliases.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "trusted_network"
+path = "fuzz_targets/trusted_network.rs"
 test = false
 doc = false
 bench = false

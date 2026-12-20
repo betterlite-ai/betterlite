@@ -1,0 +1,13 @@
+id: B10528
+milestone: M8 platform
+title: The Python package's realtime sessions run the registered Python callbacks
+status: todo
+depends_on: [B10492, B10376]
+file: tasks/B10528-python-realtime-callbacks.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

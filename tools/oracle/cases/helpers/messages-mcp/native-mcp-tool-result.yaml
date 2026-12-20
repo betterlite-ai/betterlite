@@ -1,0 +1,60 @@
+kind: helper
+name: native-mcp-tool-result
+call:
+  messages_mcp:
+    call:
+      model: claude-test
+      max_tokens: 256
+      messages:
+        - role: user
+          content: "What is the weather in Paris?"
+      tools:
+        - type: mcp
+          server_url: litellm_proxy/mcp/weather
+          require_approval: never
+        - name: lookup
+          description: caller supplied
+          input_schema:
+            type: object
+      temperature: 0.2
+    servers:
+      - server_id: id-weather
+        name: Weather
+        server_name: weather
+        transport: http
+    allowed_server_ids: [id-weather]
+    fetched_tools:
+      - name: get_weather
+        description: Get the weather
+        inputSchema:
+          type: object
+          properties:
+            city:
+              type: string
+          required: [city]
+    replies:
+      - type: message
+        role: assistant
+        content:
+          - type: text
+            text: Checking the weather.
+          - type: tool_use
+            id: toolu_1
+            name: get_weather
+            input:
+              city: Paris
+        stop_reason: tool_use
+      - type: message
+        role: assistant
+        content:
+          - type: text
+            text: Sunny in Paris.
+        stop_reason: end_turn
+    container: {id: container_1}
+    response:
+      content:
+        - type: text
+          text: Sunny in Paris.
+      isError: false
+env: {}
+compare: {ignore: []}

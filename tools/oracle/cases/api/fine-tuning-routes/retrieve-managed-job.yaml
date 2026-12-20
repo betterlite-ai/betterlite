@@ -1,0 +1,51 @@
+kind: helper
+name: retrieve-managed-job
+call:
+  b088:
+    calls:
+      # required managed ids are checked before pre-call and before the body is read
+      - method: GET
+        path: /v1/fine_tuning/jobs/ft_a
+        require_managed_files: true
+        managed: false
+      # an encoded job id with no ownership checker
+      - method: GET
+        path: /fine_tuning/jobs/bGl0ZWxsbV9wcm94eTptb2RlbDpqb2I6YWJj
+        require_managed_files: true
+      # the checker denies the encoded job
+      - method: GET
+        path: /v1/fine_tuning/jobs/bGl0ZWxsbV9wcm94eTptb2RlbDpqb2I6YWJj
+        require_managed_files: true
+        managed: false
+      # the checker allows it and the router answers the job
+      - method: GET
+        path: /fine_tuning/jobs/bGl0ZWxsbV9wcm94eTptb2RlbDpqb2I6YWJj
+        require_managed_files: true
+        managed: true
+        router: job
+        call_id: call-r
+      # an encoded job with no router
+      - method: GET
+        path: /v1/fine_tuning/jobs/bGl0ZWxsbV9wcm94eTptb2RlbDpqb2I6YWJj
+        body: '{}'
+      # a router that answers nothing
+      - method: GET
+        path: /v1/fine_tuning/jobs/bGl0ZWxsbV9wcm94eTptb2RlbDpqb2I6YWJj
+        body: '{}'
+        router: none
+      # the path id is authoritative and captures a slash whole on both aliases
+      - method: GET
+        path: /v1/fine_tuning/jobs/a/b
+        query: custom_llm_provider=openai
+        body: '{}'
+        config: &openai
+          - custom_llm_provider: openai
+            api_base: https://openai.mock
+            api_key: sk-oa
+      - method: GET
+        path: /fine_tuning/jobs/a/b
+        query: custom_llm_provider=openai
+        body: '{}'
+        config: *openai
+env: {}
+compare: {ignore: []}

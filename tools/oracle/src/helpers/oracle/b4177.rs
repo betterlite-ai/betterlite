@@ -1,7 +1,7 @@
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::worker_options::callback_settings::CallbackSettings;
-use betterlite_server::worker_options::{
+use betterlite_server_ops::worker_options::callback_settings::CallbackSettings;
+use betterlite_server_ops::worker_options::{
     DirectoryMode, LaunchOptions, launch_plan, prometheus_directory,
 };
 use serde::Deserialize;

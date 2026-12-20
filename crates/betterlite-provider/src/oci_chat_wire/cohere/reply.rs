@@ -9,6 +9,7 @@ use betterlite_openai::chat::response::{
 use betterlite_openai::chat::{FunctionCall, ToolCall};
 use betterlite_openai::stream::chunk::{Choice, Delta};
 use betterlite_prompts::arguments::json::Json;
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 const CAST_PREFIX: &str = "Response cannot be casted to CohereChatResult";
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -53,6 +54,7 @@ pub fn handle_cohere_response(
     }];
     response.usage = match result.chat_response.usage {
         Some(usage) => ChatUsage {
+            passthrough: BTreeMap::new(),
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,
             total_tokens: usage.total_tokens,
@@ -114,9 +116,10 @@ fn adapt_call(position: usize, call: &CohereToolCall) -> ToolCall {
         id: synthesize_oci_tool_call_id(position, &call.name, &sorted_text),
         kind: String::from("function"),
         function: FunctionCall {
-            name: call.name.clone(),
+            name: Some(call.name.clone()),
             arguments,
         },
+        passthrough: IndexMap::new(),
     }
 }
 // json.dumps(sort_keys=True) sorts every nested object, so re-emissions of one call hash alike

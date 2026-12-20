@@ -1,0 +1,31 @@
+{
+  "kind": "helper",
+  "name": "scrub-admitted-drops-authorization",
+  "env": {},
+  "call": {
+    "b4679": {
+      "operation": "scrub",
+      "admitted": true,
+      "headers": {
+        "oauth2_headers": {
+          "Authorization": "upstream"
+        },
+        "raw_headers": [
+          [
+            "aUtHoRiZaTiOn",
+            "upstream"
+          ],
+          [
+            "keep",
+            "plain"
+          ]
+        ],
+        "mcp_auth_header": null,
+        "mcp_server_auth_headers": {}
+      }
+    }
+  },
+  "compare": {
+    "ignore": []
+  }
+}

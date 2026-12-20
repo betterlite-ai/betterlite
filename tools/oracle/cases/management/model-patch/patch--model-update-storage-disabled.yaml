@@ -1,0 +1,25 @@
+name: model-patch-http-storage-disabled
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: PATCH
+  path: /model/oracle-model/update
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+  body: {}
+upstream: []
+# With the database connected but the storage flag off, the handler refuses before it reads a row; the
+# dashboard seed installs the pinned history the connected Prisma client selects from.
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes its own message

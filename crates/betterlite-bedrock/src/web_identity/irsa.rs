@@ -2,12 +2,12 @@ use super::error::WebIdentityError;
 use super::sts::{identity, required_credentials, sts_client, sts_response};
 use crate::assume_role::expiry::StsResponse;
 use crate::aws_endpoints::sts::StsClientKwargs;
-use crate::aws_settings::sources::NativeSources;
 use crate::aws_settings::{AwsSessionTag, assume_role_parameters};
 use aws_sdk_sts::Client;
 use aws_sdk_sts::types::Credentials as ResponseCredentials;
 use aws_sdk_sts::types::Tag;
 use aws_smithy_types::error::display::DisplayErrorContext;
+use betterlite_http::aws_sources::NativeSources;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::path::Path;
 pub struct SameAccountIrsa<'text> {

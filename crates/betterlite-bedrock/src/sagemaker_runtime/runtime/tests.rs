@@ -1,9 +1,10 @@
 #![cfg(test)]
 
 use super::{
-    OutboundRequest, PreparedCall, ProxiedClient, RequestBody, SagemakerCredentials,
-    SagemakerEnvironment, SagemakerRuntime, SagemakerTransport, header_map,
+    OutboundRequest, PreparedCall, ProxiedClient, RequestBody, SagemakerEnvironment,
+    SagemakerRuntime, SagemakerTransport, header_map,
 };
+use crate::credentials::CredentialSource;
 use crate::sagemaker_runtime::error::RuntimeError;
 use aws_smithy_async::time::{SharedTimeSource, StaticTimeSource};
 use betterlite_config::{proxy::ProxyPolicy, types::ProxyTrust};
@@ -21,7 +22,6 @@ use uuid::Uuid;
 
 use crate::aws_endpoints::sts::StsClientKwargs;
 use crate::aws_settings::credential_cache::CredentialCache;
-use crate::aws_settings::sources::NativeSources;
 use crate::credentials::AwsCredentialResolver;
 use aws_smithy_async::rt::sleep::{SharedAsyncSleep, TokioSleep};
 use aws_smithy_runtime_api::client::http::{
@@ -34,6 +34,7 @@ use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::tls::Verification;
 use betterlite_context::local_ttl_cache::LocalTtlCache;
 use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
+use betterlite_http::aws_sources::NativeSources;
 use betterlite_redact::secret::Redactor;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::ports::{
@@ -249,7 +250,7 @@ async fn aws_credential_resolver_adapter_returns_resolved_credentials() {
     let native = native_sources();
     let cache = credential_cache();
     let secrets = SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoOidc),
         azure_tokens: Arc::new(NoOidc),
         clock: Arc::new(NoOidc),
@@ -268,7 +269,7 @@ async fn aws_credential_resolver_adapter_returns_resolved_credentials() {
         max_policy_size: 75,
     };
     let credentials =
-        SagemakerCredentials::resolve(&resolver, AwsSettings::default(), String::from("us-west-2"))
+        CredentialSource::resolve(&resolver, AwsSettings::default(), String::from("us-west-2"))
             .await
             .expect("resolved static credentials");
     assert_eq!(credentials.access_key_id.expose_secret(), "env-access");

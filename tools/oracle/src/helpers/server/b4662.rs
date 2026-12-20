@@ -5,7 +5,7 @@ mod issuer;
 mod support;
 
 use betterlite_mcp::server_record::MCPServer;
-use betterlite_server::mcp::oauth_caches::compute_per_user_token_ttl;
+use betterlite_server_mcp::mcp::oauth_caches::compute_per_user_token_ttl;
 use serde::Deserialize;
 use serde_json::json;
 

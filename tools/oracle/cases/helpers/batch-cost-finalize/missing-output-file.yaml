@@ -1,0 +1,24 @@
+kind: helper
+name: missing-output-file
+call:
+  batch_cost_finalize:
+    batch:
+      status: failed
+      error_file_id: file-error
+    provider: openai
+    disable_output_transformation: false
+    files:
+      - file_id: file-error
+        content: |
+          {"custom_id":"a","response":{"status_code":400,"body":{"error":{"message":"bad"}}}}
+          {"custom_id":"b","response":{"status_code":400,"body":{"error":{"message":"bad"}}}}
+calls:
+  - batch_cost_finalize:
+      batch:
+        status: expired
+        request_counts: {total: 1, completed: 0}
+      provider: openai
+      disable_output_transformation: false
+      files: []
+env: {}
+compare: {ignore: []}

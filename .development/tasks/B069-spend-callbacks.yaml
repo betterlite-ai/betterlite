@@ -66,6 +66,7 @@ scope:
     - crates/betterlite-config/fuzz/corpus/config_yaml/spend-callback-*
     - crates/betterlite-server/fuzz/{Cargo.toml,fuzz_targets/capture_query.rs,corpus/capture_query/**}
     - tools/oracle/src/{case.rs,process.rs,runner.rs}
+    - tools/oracle/src/http/capture_billing.rs
     - tools/oracle/src/http/capture_billing/**
     - tools/oracle/src/bin/capture_billing_fixture.rs
     - tools/oracle/fixtures/capture-billing/**
@@ -105,6 +106,7 @@ dod:
     proof: [spend-startup-tests, callback-settings, callback-config-corpus]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^spend::/) | test(/^cost::batch_status::/) | test(/^spend_storage::callbacks::/)'
   commands:
     - id: spend-callback-tests
       why: Success callback settlement, deferral or failure isolation is missing.
@@ -161,6 +163,6 @@ pitfalls:
   - A standard logging object with response_cost=null suppresses a nonnull kwargs response_cost fallback.
   - queued interactions with an id can retain a reservation, but requires_action without usage must raise a tracking alert.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2780
   max_new_expects: 0
 review_level: security

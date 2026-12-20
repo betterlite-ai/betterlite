@@ -13,6 +13,7 @@ cargo-fuzz = true
 
 [dependencies]
 betterlite-anthropic = { path = "../../betterlite-anthropic" }
+betterlite-models = { path = "../../betterlite-models" }
 betterlite-openai = { path = "../../betterlite-openai" }
 betterlite-provider = { path = ".." }
 libfuzzer-sys = "0.4.9"
@@ -189,6 +190,27 @@ bench = false
 [[bin]]
 name = "openai_costs_page"
 path = "fuzz_targets/openai_costs_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "custom_output"
+path = "fuzz_targets/custom_output.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "realtime_sdp"
+path = "fuzz_targets/realtime_sdp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oobabooga_stream_line"
+path = "fuzz_targets/oobabooga_stream_line.rs"
 test = false
 doc = false
 bench = false

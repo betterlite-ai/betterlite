@@ -1,0 +1,13 @@
+id: B10267
+milestone: R2 bug fixes
+title: The xAI token test rewrites the auth file without tearing the read
+status: done
+depends_on: []
+file: tasks/B10267-xai-token-test-torn-read.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 3922

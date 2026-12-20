@@ -1,0 +1,40 @@
+kind: helper
+name: forwarded-mcp-headers
+call:
+  responses_mcp_discovery:
+    settings:
+      header_name: x-mcp-auth
+    request:
+      secret_fields:
+        raw_headers:
+          x-mcp-auth: auth-secret
+          x-mcp-zapier-authorization: Bearer raw
+          authorization: Bearer oauth
+          x-mcp-servers: a,b
+      user_api_key_auth: {user_id: key-9}
+      metadata: {tags: [team-a]}
+      litellm_trace_id: trace-9
+      litellm_call_id: call-9
+    servers:
+      - server_id: srv-zapier
+        name: Zapier
+        alias: zapier
+        transport: http
+        url: https://zapier.example/mcp
+    database: true
+    toolset_errors: {}
+    tools:
+      - type: mcp
+        server_url: litellm_proxy/mcp/zapier
+        headers:
+          x-mcp-zapier-authorization: Bearer tool
+    gateway_tools:
+      - type: mcp
+        server_url: litellm_proxy/mcp/zapier
+    fetched_tools:
+      - name: zapier-action
+        description: run an action
+        inputSchema: {type: object}
+    allowed_server_ids: [srv-zapier]
+env: {}
+compare: {ignore: []}

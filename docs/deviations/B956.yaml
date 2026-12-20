@@ -1,0 +1,9 @@
+task: B956
+deviations:
+  - what: Chat MCP preparation checks the supplied JSON boundary and request and combined-tool item counts against ApiLimits before constructing the model-call plan.
+    why: The decoded preparation stage must retain B1087's finite memory bounds; request_byte_limit and item_limits exercise the boundary values.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/chat_completions_handler.py#L109-L150
+  - what: Selection and discovery share an injected preparation timeout capped by the remaining deadline represented by the B014 call state, and an expired deadline fails before discovery.
+    why: The original preparation awaits its collaborators without an enclosing timeout; preparation_deadline and null_defaults_and_past_deadline prove bounded cancellation and expiration.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/chat_completions_handler.py#L109-L143
+kept_bugs: []

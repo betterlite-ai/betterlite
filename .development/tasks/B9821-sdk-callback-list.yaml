@@ -68,7 +68,11 @@ description: >-
   is not a CallbackName (`unavailable_paths`). Accept "websearch_interception" and "code_interpreter_interception" there,
   and only in `callbacks`: LiteLLM's success_callback and failure_callback lists treat them as custom callback paths and
   fail to import them, so they stay ConfigError::Unsupported in those two lists. Do not add them to CallbackName:
-  they are not in LiteLLM's custom logger literal (litellm/__init__.py L121-L177). compression_interception already is.
+  they are not in LiteLLM's custom logger literal (litellm/__init__.py L121-L177). compression_interception already is. B10296 recorded that refusal as
+  crates/betterlite-config/tests/fixtures/unsupported/agentcore_websearch_config_yaml/litellm_settings.callbacks and the same file under
+  bing_grounding_websearch_config_yaml and websearch_interception_config_yaml; delete the three. The three fixture tests
+  in crates/betterlite-config/tests/config_tests/mod.rs then load those configs and write new snapshots, or stop at the
+  next refusal, which you record as a file of its own the same way.
 
 
   Tests. state/sdk_callbacks/tests.rs (`state::sdk_callbacks::tests`, names starting with `list_`, `slot_` or `install_`)
@@ -91,6 +95,12 @@ scope:
     - crates/betterlite-server/src/app/callbacks/hooks/**
     - crates/betterlite-config/src/sections/callback_settings.rs
     - crates/betterlite-config/src/sections/callback_settings/tests.rs
+    - crates/betterlite-config/tests/fixtures/unsupported/agentcore_websearch_config_yaml/litellm_settings.callbacks
+    - crates/betterlite-config/tests/config_tests/snapshots/config_tests__test_cases__agentcore_websearch_config_yaml.snap
+    - crates/betterlite-config/tests/fixtures/unsupported/bing_grounding_websearch_config_yaml/litellm_settings.callbacks
+    - crates/betterlite-config/tests/config_tests/snapshots/config_tests__test_cases__bing_grounding_websearch_config_yaml.snap
+    - crates/betterlite-config/tests/fixtures/unsupported/websearch_interception_config_yaml/litellm_settings.callbacks
+    - crates/betterlite-config/tests/config_tests/snapshots/config_tests__test_cases__websearch_interception_config_yaml.snap
     - docs/deviations/B8741.yaml
     - Cargo.lock
   lint_tables: false
@@ -138,7 +148,7 @@ deviations: []
 out_of_scope:
   - "The three builder bodies and their HTTP cases: B9822 (compression_interception), B9823 (websearch_interception), B9824 (code_interpreter_interception)."
   - "Handing the list to the gateway's chat, messages and responses calls: B9825. The database reload that calls replace: B8383."
-  - "The other initialize_callbacks_on_proxy names (presidio, lakera_prompt_injection, aporia_prompt_injection, detect_prompt_injection, batch_redis_requests, azure_content_safety): their guardrail and hook tasks, still ConfigError::Unsupported."
+  - "The other initialize_callbacks_on_proxy names, still ConfigError::Unsupported here: presidio is B10415, batch_redis_requests is B10443, and lakera_prompt_injection, aporia_prompt_injection, detect_prompt_injection and azure_content_safety belong to their guardrail and hook tasks."
   - "The traits the views hold: B5367 (DeploymentHook), B9820 (AgenticCallback), B1118 (PreRequestHook, SearchShortCircuit)."
 pitfalls:
   - "Swap the whole list once install has built every entry; a partial list after a failed build would run some interceptions and not others."

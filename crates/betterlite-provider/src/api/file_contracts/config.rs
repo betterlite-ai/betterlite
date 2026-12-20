@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use async_trait::async_trait;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::api::file_type_records::{
     ByteStream, FileContentStreamingResult, StreamingMediaUploadConfig, TwoStepFileUploadConfig,
@@ -71,6 +72,7 @@ pub struct StreamContext<'request> {
     pub litellm_params: &'request FileParams,
 }
 
+#[async_trait]
 pub trait BaseFilesConfig: BaseConfig + Send + Sync {
     fn custom_llm_provider(&self) -> ProviderId;
 
@@ -80,7 +82,7 @@ pub trait BaseFilesConfig: BaseConfig + Send + Sync {
 
     fn get_supported_openai_params(&self, model: &str) -> Vec<FileOpenAiParam>;
 
-    fn get_complete_file_url(
+    async fn get_complete_file_url(
         &self,
         request: FileUrlRequest<'_>,
     ) -> Result<String, FileContractError> {
@@ -91,9 +93,10 @@ pub trait BaseFilesConfig: BaseConfig + Send + Sync {
             optional_params: request.optional_params,
             litellm_params: request.litellm_params,
         })
+        .await
     }
 
-    fn transform_create_file_request(
+    async fn transform_create_file_request(
         &self,
         model: &str,
         create_file_data: &FileCreate,
@@ -110,7 +113,7 @@ pub trait BaseFilesConfig: BaseConfig + Send + Sync {
     ) -> Result<FileObject, FileContractError>;
 
     // ast-grep-ignore: no-long-names
-    fn transform_retrieve_file_request(
+    async fn transform_retrieve_file_request(
         &self,
         file_id: &str,
         optional_params: &FileParams,
@@ -125,7 +128,7 @@ pub trait BaseFilesConfig: BaseConfig + Send + Sync {
         litellm_params: &FileParams,
     ) -> Result<FileObject, FileContractError>;
 
-    fn transform_delete_file_request(
+    async fn transform_delete_file_request(
         &self,
         file_id: &str,
         optional_params: &FileParams,
@@ -139,7 +142,7 @@ pub trait BaseFilesConfig: BaseConfig + Send + Sync {
         litellm_params: &FileParams,
     ) -> Result<FileDeleted, FileContractError>;
 
-    fn transform_list_files_request(
+    async fn transform_list_files_request(
         &self,
         purpose: Option<&str>,
         optional_params: &FileParams,
@@ -163,7 +166,7 @@ pub trait BaseFilesConfig: BaseConfig + Send + Sync {
         litellm_params: &FileParams,
     ) -> Result<Vec<FileObject>, FileContractError>;
 
-    fn transform_file_content_request(
+    async fn transform_file_content_request(
         &self,
         file_content_request: &FileContentRequest,
         optional_params: &FileParams,

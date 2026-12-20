@@ -1,0 +1,21 @@
+kind: helper
+name: auth-headers-passthrough-missing-auth-key
+call:
+  auth_headers:
+    scenario: select
+    route: /v1/files
+    headers:
+      authorization: Bearer auth-key
+    query_key: null
+    custom_key_header_name: null
+    pass_through_endpoints:
+      - path: /v1/files
+        auth: true
+        headers:
+          litellm_user_api_key: X-Pass-Key
+        custom_auth_parser: null
+    server_root_path: ""
+    metrics_required: true
+env: {}
+compare:
+  ignore: []

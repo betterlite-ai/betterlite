@@ -1,0 +1,75 @@
+kind: http_scenario
+name: assistant-message-list-drops-query
+config: |-
+  model_list:
+    - model_name: gpt-4o-mini
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: sk-upstream
+  assistant_settings:
+    custom_llm_provider: openai
+    litellm_params:
+      api_base: "{{upstream}}/v1"
+      api_key: sk-assistant
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: list-messages-ignores-the-caller-query-and-body
+    request:
+      method: GET
+      path: /v1/threads/thread-x/messages?limit=1&order=asc&after=msg-a&before=msg-z
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        limit: 1
+        order: asc
+        after: msg-a
+        before: msg-z
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: msg-x
+              object: thread.message
+              thread_id: thread-x
+              role: user
+              content: []
+              created_at: 1
+              assistant_id: null
+          has_more: false
+          first_id: msg-x
+          last_id: msg-x
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+  - name: get-thread-ignores-a-thread-id-in-the-body
+    request:
+      method: GET
+      path: /v1/threads/thread-x
+      headers:
+        authorization: Bearer sk-test
+        content-type: application/json
+      body:
+        thread_id: other
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: thread-x
+          object: thread
+          created_at: 1
+          metadata: {}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]

@@ -1,0 +1,13 @@
+id: B10258
+milestone: M4 keys, spend and management
+title: "test: oracle HTTP cases with a database get LiteLLM's pinned schema instead of the 2025 baseline"
+status: done
+depends_on: [B001, B860, B9740]
+file: tasks/B10258-oracle-pinned-schema.yaml
+covers: []
+parent: B059
+split_from: B829
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 3823

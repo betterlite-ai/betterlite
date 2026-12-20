@@ -14,7 +14,7 @@ use betterlite_bedrock::assume_role::{
     expiry::{StsResponse, extract_credentials_and_ttl},
     is_already_running_as_role, parse_role_arn,
 };
-use betterlite_bedrock::aws_settings::sources::NativeSources;
+use betterlite_http::aws_sources::NativeSources;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use chrono::{DateTime, Utc};
@@ -70,10 +70,12 @@ struct Canned {
 
 impl HttpConnector for Canned {
     fn call(&self, request: HttpRequest) -> HttpConnectorFuture {
+        // the boto3 stub counts AssumeRole calls only, so config-time metadata lookups don't count
         let body = request.body().bytes().unwrap_or_default();
         if body.starts_with(b"Action=GetCallerIdentity") {
             self.identity_calls.fetch_add(1, Ordering::SeqCst);
-        } else {
+        }
+        if body.starts_with(b"Action=AssumeRole") {
             self.assume_calls.fetch_add(1, Ordering::SeqCst);
         }
         let Some((status, xml)) = self.reply.clone() else {

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_logging::verbose_hooks::{ConsoleSink, LoggerSink};
-use betterlite_openai::aleph_alpha::lines::decode_text;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use secrecy::SecretString;
@@ -11,7 +11,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::cache_lookup::transport::CacheTransport;
-use crate::gemini_http::call::{ClientKind, Clients};
+use crate::gemini_http::call::Clients;
 use crate::gemini_http::error::{GeminiHttpError, get_error_class};
 use crate::gemini_http::headers::request_headers;
 use crate::gemini_http::post::{GeminiPost, PostRequest};
@@ -22,6 +22,7 @@ use crate::gemini_response::complete::{CompleteRequest, RawResponse, transform_r
 use crate::gemini_stream::StreamOptions;
 use crate::token_refresh::ensure_access_token;
 use crate::vertex_embedding_call::post::ClientTimeout;
+use betterlite_http::client_kind::ClientKind;
 
 use super::body::body_request;
 use super::error::GeminiCallError;
@@ -152,7 +153,7 @@ async fn complete(
     );
     // LiteLLM's raise_for_status rejects every non-2xx reply, an unfollowed redirect included
     if !(200..300).contains(&reply.status) {
-        let message = decode_text(&reply.body);
+        let message = decode_replacing_invalid(&reply.body);
         let error = get_error_class(message, reply.status, &reply.headers);
         return Err(GeminiCallError::Http(GeminiHttpError::Provider(error)));
     }

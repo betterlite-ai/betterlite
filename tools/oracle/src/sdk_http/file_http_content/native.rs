@@ -8,7 +8,7 @@ use betterlite_core::api::file_http_content::error::ContentError;
 use betterlite_core::api::file_http_content::service::buffered::retrieve_file_content;
 use betterlite_core::api::file_http_content::service::streaming::retrieve_content_streaming;
 use betterlite_core::api::file_http_content::service::{
-    ClientSource, ContentDeps, PreparedContent, RetrieveCall,
+    ClientSource, ContentDeps, ContentTransport, PreparedContent, RetrieveCall,
 };
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
@@ -37,10 +37,10 @@ pub(super) async fn execute(
         api_base: Some(api_base.to_owned()),
         api_key: None,
     };
-    let provider = ProviderContent::new(env, &params);
+    let request = file_content_request(call);
+    let provider = ProviderContent::new(env, &params, &request).await;
     let origin = source(&config, env)?;
     let mut fixture = Fixture::new(call.mode.logging_call_type())?;
-    let request = file_content_request(call);
     let caller = caller_headers(call);
     let retrieve = RetrieveCall {
         request: &request,
@@ -113,7 +113,7 @@ async fn streamed<C, S>(
 ) -> Result<Outcome, SdkHttpError>
 where
     C: FileContentConfig,
-    S: ClientSource,
+    S: ClientSource<Client: ContentTransport>,
 {
     let result = match retrieve_content_streaming(prepared, size, state).await {
         Ok(result) => result,

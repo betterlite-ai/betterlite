@@ -1,0 +1,111 @@
+id: B10327
+title: default_internal_user_params and default_team_params read the override store per call
+description: >-
+  LiteLLM reads litellm.default_internal_user_params on every user creation (internal_user_endpoints.py L225-L228,
+  auth_checks.py L2682, team_endpoints.py L806-L809) and litellm.default_team_params on every /team/new
+  (team_endpoints.py L790), and a stored litellm_settings row sets both without a restart (proxy_server.py
+  L8058-L8062). betterlite copies both from the config. This task reads them through B10322's
+  `shared.runtime_overrides.current(...)` with the config value as the fallback.
+
+
+  Parsers. Make auth_user_lookup's `user_defaults` (default_internal_user_params, and the available_teams and
+  default_user_teams views derived from it) and team_limits' `team_params` (default_team_params) reachable for one
+  JSON value plus an env lookup (`shared.environment`), without copying them.
+
+
+  default_internal_user_params. Read per request today in routes/user_management.rs (L89-L95 copies and L215-L217),
+  routes/user_management/organizations.rs (L36) and routes/bulk_user/creation.rs (L98); captured when the routes are
+  built in routes/organization_members.rs (L74), routes/team_create/engine.rs (L78, also behind
+  state/jwt_provisioning/teams.rs L56), routes/team_member_writes/engine.rs (L95, L101), routes/team_update/state.rs
+  (L167), routes/team_state.rs (L66) and routes/team_member_bulk.rs (L108). Each route state drops its copy and reads
+  the store per call. betterlite-auth's `UserLookup.defaults` (auth_user_lookup/lookup.rs L41, read at create.rs L58),
+  filled once from state/auth_key_validation.rs (L73, L129) and state/end_user_identity.rs (L90, L225), becomes
+  `Option<Arc<dyn UserDefaultsSource>>`, a trait in lookup.rs answering `Option<DefaultUserParams>` per call, so the
+  30-odd UserLookup literals that write `defaults: None` across crates compile unchanged and
+  management_admins/adapters.rs keeps cloning the field; the two server states pass a source over the store.
+
+
+  default_team_params. Captured in routes/team_create/engine.rs (L70) and read in routes/team_create.rs `run_service`
+  (L231), which serves both /team/new and the JWT team creator; read the store there per call.
+
+
+  Tests, one per read mechanism rather than per route, each with the config value set and a different value stored
+  through RuntimeOverrides: `db_override_default_internal_user_params_route` (/user/new answers the stored defaults),
+  `db_override_default_internal_user_params_captured` (a route that captured the value at build, team member add,
+  applies the stored one), `db_override_default_internal_user_params_lookup` (a key-auth user created through
+  UserLookup gets the stored defaults and the stored default_user_teams) and `db_override_default_team_params` (/team/new
+  gets the stored team params). betterlite-auth auth_user_lookup tests named `defaults_source_` cover the source read
+  at create.
+scope:
+  paths:
+    - crates/betterlite-config/src/sections/auth_user_lookup.rs
+    - crates/betterlite-config/src/sections/auth_user_lookup/**
+    - crates/betterlite-config/src/sections/team_limits.rs
+    - crates/betterlite-config/src/sections/team_limits/**
+    - crates/betterlite-auth/src/auth_user_lookup/lookup.rs
+    - crates/betterlite-auth/src/auth_user_lookup/create.rs
+    - crates/betterlite-auth/src/auth_user_lookup/tests.rs
+    - crates/betterlite-auth/src/auth_user_lookup/tests/**
+    - crates/betterlite-server/src/routes/user_management.rs
+    - crates/betterlite-server/src/routes/user_management/**
+    - crates/betterlite-server/src/routes/bulk_user/creation.rs
+    - crates/betterlite-server/src/routes/bulk_user/tests.rs
+    - crates/betterlite-server/src/routes/bulk_user/tests/**
+    - crates/betterlite-server/src/routes/organization_members.rs
+    - crates/betterlite-server/src/routes/organization_members/**
+    - crates/betterlite-server/src/routes/team_create.rs
+    - crates/betterlite-server/src/routes/team_create/**
+    - crates/betterlite-server/src/routes/team_member_writes/engine.rs
+    - crates/betterlite-server/src/routes/team_member_writes/tests.rs
+    - crates/betterlite-server/src/routes/team_member_writes/tests/**
+    - crates/betterlite-server/src/routes/team_update/state.rs
+    - crates/betterlite-server/src/routes/team_update/tests.rs
+    - crates/betterlite-server/src/routes/team_update/tests/**
+    - crates/betterlite-server/src/routes/team_state.rs
+    - crates/betterlite-server/src/routes/team_state/**
+    - crates/betterlite-server/src/routes/team_member_bulk.rs
+    - crates/betterlite-server/src/routes/team_member_bulk/**
+    - crates/betterlite-server/src/state/jwt_provisioning/teams.rs
+    - crates/betterlite-server/src/state/auth_key_validation.rs
+    - crates/betterlite-server/src/state/end_user_identity.rs
+    - crates/betterlite-server/src/auth/auth_key_validation/tests.rs
+    - crates/betterlite-server/src/auth/end_user_identity/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L225-L228
+    why: A per-call read of litellm.default_internal_user_params.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L785-L810
+    why: Per-call reads of default_team_params and default_internal_user_params on /team/new.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8058-L8062
+    why: A stored row sets both attributes without a restart.
+dod:
+  - text: A stored default_internal_user_params reaches the next user created by a route, by a route state built before the store changed, and by key-auth user creation through UserLookup.
+    proof: [defaults-override-readers, defaults-source]
+  - text: A stored default_team_params reaches the next /team/new and JWT team creation.
+    proof: [defaults-override-readers]
+  - text: The sections, user lookup and team and user route tests the change touches still pass.
+    proof: [defaults-override-regression]
+checks:
+  optional: []
+  commands:
+    - id: defaults-source
+      why: UserLookup still holds the defaults it was built with
+      run: cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^auth_user_lookup::tests::defaults_source_/)'
+    - id: defaults-override-readers
+      why: a route or the lookup still reads the startup defaults, so a stored override needs a restart
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_default_internal_user_params_route/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_default_internal_user_params_captured/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_default_internal_user_params_lookup/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_default_team_params/)'
+    - id: defaults-override-regression
+      why: a parser made reachable or a route state that lost its copy changed a config-only setup
+      run: grep -q 'UserDefaultsSource' crates/betterlite-auth/src/auth_user_lookup/lookup.rs && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::auth_user_lookup::/) | test(/^sections::team_limits::/)' && cargo nextest run --locked -p betterlite-auth --no-tests=fail -E 'test(/^auth_user_lookup::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::/) | test(/^state::/) | test(/^auth::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Readers of default_internal_user_params that SSO, SCIM and onboarding mount later (B8770, B1638, B8671) and the startup default team budgets (B10293): each reads the store when it is built."
+  - "The general_settings.default_internal_user_params that scim_role_settings reads is a different key and stays."
+pitfalls:
+  - "default_internal_user_params feeds three views (the defaults, available_teams and default_user_teams); a stored value must replace all three, or /user/new and the team join disagree."
+  - "LiteLLM skips a stored None, and betterlite's overlay already filters null before RuntimeOverrides; never treat a missing key as clearing an earlier override."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

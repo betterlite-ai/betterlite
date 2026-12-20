@@ -3,7 +3,7 @@ use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::json;
-use std::ptr::eq;
+use std::ptr::addr_eq;
 use std::time::{Duration, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -60,10 +60,10 @@ fn dispatch_views(context: CallContext<'_>) -> serde_json::Value {
     let view = child.view();
     let same_client = view
         .client
-        .is_some_and(|stored| eq(stored, &raw const client));
+        .is_some_and(|stored| addr_eq(stored, &raw const client));
     json!({
         "absent": absent,
-        "metadata": view.metadata.is_some_and(|stored| eq(stored, &raw const metadata)),
+        "metadata": view.metadata.is_some_and(|stored| addr_eq(stored, &raw const metadata)),
         "http": same_client, "azure": same_client, "openai": same_client
     })
 }
@@ -74,6 +74,6 @@ fn provider_items(context: CallContext<'_>) -> serde_json::Value {
     let stored = attached.view().metadata;
     json!({
         "items": stored.map(|mapping| mapping.iter().collect::<Vec<_>>()),
-        "identity": stored.is_some_and(|items| eq(items, &raw const values))
+        "identity": stored.is_some_and(|items| addr_eq(items, &raw const values))
     })
 }

@@ -1,4 +1,5 @@
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::files::stream::flatten_headers;
 use http::HeaderMap as HttpHeaders;
 
@@ -43,19 +44,7 @@ pub(super) fn status_error(
     headers: &HttpHeaders,
     body: &[u8],
 ) -> BaseLlmException {
-    let text = lossy_text(body);
+    let text = decode_replacing_invalid(body);
     let joined: Headers = flatten_headers(headers).into_iter().collect();
     config.error_class(&text, status, joined)
-}
-
-// httpx's response.text decodes UTF-8 with errors="replace", so each invalid sequence reads as one U+FFFD
-pub(super) fn lossy_text(body: &[u8]) -> String {
-    let mut text = String::with_capacity(body.len());
-    for chunk in body.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    text
 }

@@ -1,0 +1,13 @@
+kind: helper
+name: build-definitions-aviation
+call:
+  b3252:
+    function: build_definitions
+    template_id: aviation-operations-security
+    competitors: [Delta, "1. United"]
+    brand_name: Acme Air
+    variations:
+      Delta: [Delata, Delta Air]
+      "1. United": [United]
+env: {}
+compare: {ignore: []}

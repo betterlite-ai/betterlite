@@ -1,0 +1,88 @@
+kind: helper
+name: messages-completion-arguments-completion-argument-presence
+call:
+  messages_completion_arguments:
+    arguments:
+      max_tokens: 32
+      messages:
+      - role: user
+        content: Hi
+      model: openai/gpt-4o-mini
+      metadata: {}
+      stop_sequences: []
+      system: ""
+      temperature: 0
+      thinking: {}
+      tool_choice: {}
+      tools: []
+      top_k: 0
+      top_p: 0
+      output_format: {}
+    extra_kwargs:
+      output_config: null
+      custom_llm_provider: 7
+    translation:
+      translated:
+        model: gpt-4o-mini
+        messages:
+        - role: user
+          content: Hi
+        max_tokens: 32
+        temperature: 0
+        reasoning_effort: high
+      tool_name_mapping: {}
+calls:
+- messages_completion_arguments:
+    arguments:
+      max_tokens: 64
+      messages:
+      - role: user
+        content: list
+      model: anthropic/claude-3
+      metadata:
+        user_id: alice
+      stop_sequences:
+      - END
+      system:
+      - type: text
+        text: obey
+      temperature: 0.5
+      thinking:
+        type: adaptive
+      tool_choice:
+        type: auto
+      tools:
+      - name: lookup
+        input_schema:
+          type: object
+      top_k: 5
+      top_p: 0.9
+      output_format:
+        type: json_schema
+        schema:
+          type: object
+    extra_kwargs:
+      output_config: {}
+      custom_llm_provider: openai
+    translation:
+      translated:
+        model: gpt-4o-mini
+        messages:
+        - role: user
+          content: list
+        max_tokens: 64
+        custom_llm_provider: openai
+      tool_name_mapping:
+        lookup_truncated: lookup
+- messages_completion_arguments:
+    arguments:
+      max_tokens: 8
+      messages:
+      - role: user
+        content: x
+      model: openai/gpt-4o-mini
+    extra_kwargs: {}
+    translation:
+      translated: null
+env: {}
+compare: {ignore: []}

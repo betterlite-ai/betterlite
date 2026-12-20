@@ -1,0 +1,168 @@
+#![cfg(test)]
+
+use betterlite_core::api::messages_dispatch::records::MessagesDispatchInput;
+use betterlite_core::api::messages_native_call::records::MessagesNativeCallResult;
+use betterlite_core::api::messages_native_execute::entry::MessagesEntryResult;
+use betterlite_core::api::messages_options::mock::mock_message;
+use betterlite_models::decisions::Json;
+use betterlite_provider::api::messages_native_prepare::anthropic_send::failure::MessagesFailure;
+use secrecy::{ExposeSecret as _, SecretString};
+
+use super::{ErrorPayload, MessagesAnswer, SessionWire, answer_of, lend_credentials};
+
+const PLAIN: &str = r#"{"request":{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hi"}],"max_tokens":16},"settings":{},"forwarded":{}}"#;
+
+fn dispatch_input(text: &str) -> Result<MessagesDispatchInput, serde_json::Error> {
+    serde_json::from_str(text)
+}
+
+#[test]
+fn request_plain_payload_projects_the_caller_fields() {
+    let input = dispatch_input(PLAIN).unwrap();
+    let request = input.request.unwrap();
+    assert_eq!(request.model, "claude-sonnet-4-5");
+    assert_eq!(request.max_tokens, Some(16));
+    assert_eq!(request.messages.len(), 1);
+    assert!(!request.stream);
+    assert_eq!(request.system, None);
+    assert_eq!(request.tools, None);
+    assert_eq!(input.settings.default_max_tokens, 4096);
+    assert!(!input.settings.use_chat_completions_url);
+    assert!(!input.settings.behavior.reasoning_auto_summary);
+    assert!(input.forwarded.is_empty());
+}
+
+#[test]
+fn request_null_stream_and_max_tokens_take_their_defaults() {
+    let text = r#"{"request":{"model":"m","messages":[],"max_tokens":null,"stream":null}}"#;
+    let request = dispatch_input(text).unwrap().request.unwrap();
+    assert_eq!(request.max_tokens, None);
+    assert!(!request.stream);
+}
+
+#[test]
+fn request_absurd_optional_values_keep_their_declared_type() {
+    let text = r#"{"request":{"model":"m","messages":[],"top_p":0.5,"top_k":3,"temperature":0.0}}"#;
+    let request = dispatch_input(text).unwrap().request.unwrap();
+    assert_eq!(request.top_p.map(f64::to_bits), Some(0.5_f64.to_bits()));
+    assert_eq!(request.top_k, Some(3_i64));
+    assert_eq!(
+        request.temperature.map(f64::to_bits),
+        Some(0.0_f64.to_bits())
+    );
+}
+
+#[test]
+fn request_unknown_field_is_rejected() {
+    let text = r#"{"request":{"model":"m","messages":[],"bogus":1}}"#;
+    let error = dispatch_input(text).unwrap_err();
+    assert!(error.to_string().contains("unknown field"));
+}
+
+#[test]
+fn request_api_key_never_travels_in_the_payload() {
+    let text = r#"{"request":{"model":"m","messages":[],"api_key":"sk-test"}}"#;
+    let error = dispatch_input(text).unwrap_err();
+    assert!(error.to_string().contains("api_key"));
+}
+
+#[test]
+fn request_session_lends_its_key_when_the_request_has_none() {
+    let mut input = dispatch_input(PLAIN).unwrap();
+    let key = SecretString::from("sk-test");
+    lend_credentials(&mut input, Some(&key));
+    assert_eq!(
+        input.request.unwrap().api_key.unwrap().expose_secret(),
+        "sk-test"
+    );
+}
+
+#[test]
+fn request_lend_credentials_keeps_the_key_the_request_has() {
+    let mut input = dispatch_input(PLAIN).unwrap();
+    let request_key = SecretString::from("sk-request");
+    input.request.as_mut().unwrap().api_key = Some(request_key);
+    let key = SecretString::from("sk-session");
+    lend_credentials(&mut input, Some(&key));
+    assert_eq!(
+        input.request.unwrap().api_key.unwrap().expose_secret(),
+        "sk-request"
+    );
+}
+
+#[test]
+fn request_lend_credentials_leaves_a_payload_without_a_request() {
+    let text = r#"{"forwarded":{"mock_response":"hi"}}"#;
+    let mut input = dispatch_input(text).unwrap();
+    let key = SecretString::from("sk-session");
+    lend_credentials(&mut input, Some(&key));
+    assert!(input.request.is_none());
+    assert_eq!(input.forwarded.len(), 1);
+}
+
+#[test]
+fn request_session_settings_declare_the_call_flags() {
+    let text = r#"{"request":{"model":"m","messages":[]},"settings":{"default_max_tokens":7,"use_chat_completions_url_for_anthropic_messages":true,"behavior":{"reasoning_auto_summary":true,"drop_params":true}}}"#;
+    let settings = dispatch_input(text).unwrap().settings;
+    assert_eq!(settings.default_max_tokens, 7);
+    assert!(settings.use_chat_completions_url);
+    assert!(settings.behavior.reasoning_auto_summary);
+    assert!(settings.behavior.drop_params);
+}
+
+#[test]
+fn request_forwarded_kwargs_keep_their_order() {
+    let text = r#"{"request":{"model":"m","messages":[]},"forwarded":{"mock_response":"hi","model_info":null}}"#;
+    let forwarded = dispatch_input(text).unwrap().forwarded;
+    let keys: Vec<&str> = forwarded.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["mock_response", "model_info"]);
+}
+
+#[test]
+fn request_session_wire_reads_the_environment_and_key() {
+    let wire: SessionWire =
+        serde_json::from_str(r#"{"environment":{"A":"B"},"api_key":"sk-test"}"#).unwrap();
+    assert_eq!(
+        wire.environment.unwrap().get("A").map(String::as_str),
+        Some("B")
+    );
+    assert_eq!(
+        wire.api_key
+            .as_ref()
+            .map(secrecy::ExposeSecret::expose_secret),
+        Some("sk-test")
+    );
+}
+
+#[test]
+fn request_mock_answer_carries_the_message_body() {
+    let message = mock_message("claude-sonnet-4-5", Some("hi")).unwrap();
+    let answer = answer_of(MessagesNativeCallResult::Mock(Box::new(message))).unwrap();
+    let MessagesAnswer::Response(Json::Object(fields)) = answer else {
+        panic!("a mock answers with its response object");
+    };
+    assert_eq!(fields.get("type"), Some(&Json::Text("message".to_owned())));
+}
+
+#[test]
+fn error_none_answer_is_refused() {
+    let result = MessagesNativeCallResult::Native(Box::new(MessagesEntryResult::None));
+    let failure = answer_of(result).err().unwrap();
+    assert_eq!(failure.class, "Exception");
+}
+
+#[test]
+fn error_payload_names_the_class_under_type() {
+    let failure = MessagesFailure {
+        class: "AuthenticationError".to_owned(),
+        message: "no".to_owned(),
+        status: Some(401),
+        model: Some("claude-sonnet-4-5".to_owned()),
+        provider: Some("anthropic".to_owned()),
+    };
+    let text = serde_json::to_string(&ErrorPayload::from_failure(&failure)).unwrap();
+    assert_eq!(
+        text,
+        r#"{"type":"AuthenticationError","message":"no","status_code":401,"llm_provider":"anthropic","model":"claude-sonnet-4-5","headers":{}}"#
+    );
+}

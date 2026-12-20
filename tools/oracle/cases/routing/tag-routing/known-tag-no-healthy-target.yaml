@@ -1,0 +1,15 @@
+kind: probe
+name: known-tag-no-healthy-target
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      tag_routing:
+        model: group
+        deployments:
+          - {id: a, tags: [default, alpha]}
+          - {id: b, tags: [beta]}
+        policy: {enable_tag_filtering: true, routing_prefix: "group:"}
+        request:
+          metadata: {tags: ["group:gamma"]}
+compare: {ignore: []}

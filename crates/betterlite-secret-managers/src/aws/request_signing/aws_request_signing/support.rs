@@ -4,7 +4,8 @@ use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aws_credential_types::Credentials;
+use async_trait::async_trait;
+use betterlite_sigv4::credentials::Credentials;
 use http::{HeaderMap, StatusCode};
 use secrecy::{ExposeSecret, SecretString};
 use thiserror::Error;
@@ -132,10 +133,11 @@ pub(super) struct FakeResolver {
     pub(super) seen: Mutex<Vec<Snapshot>>,
 }
 
+#[async_trait]
 impl CredentialResolver for FakeResolver {
     type Error = ResolverFailure;
 
-    fn resolve_credentials(
+    async fn resolve_credentials(
         &self,
         optional_params: &mut AwsOptionalParams,
     ) -> Result<AwsCredentialsInfo, ResolverFailure> {
@@ -150,13 +152,13 @@ impl CredentialResolver for FakeResolver {
         Ok(AwsCredentialsInfo {
             aws_region_name: self.region.clone(),
             aws_bedrock_runtime_endpoint: self.endpoint.clone(),
-            credentials: Credentials::new(
-                ACCESS_KEY,
-                SECRET_KEY,
-                self.has_session_token.then(|| SESSION_TOKEN.to_owned()),
-                None,
-                "test",
-            ),
+            credentials: Credentials {
+                access_key_id: SecretString::from(ACCESS_KEY),
+                secret_access_key: SecretString::from(SECRET_KEY),
+                session_token: self
+                    .has_session_token
+                    .then(|| SecretString::from(SESSION_TOKEN)),
+            },
         })
     }
 }

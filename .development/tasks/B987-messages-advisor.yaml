@@ -22,8 +22,8 @@ description: >-
   declares the `MessagesInterceptor` trait in crates/betterlite-core/src/api/messages_native_execute.rs, and its entry
   pipeline tries the interceptor slice it is given, in order. Implement that trait for AdvisorOrchestrationHandler, with
   can_handle from L48-L57 by calling B1118's advisor_requested, and handle from L59-L186; the struct keeps the name AdvisorOrchestrationHandler. LiteLLM's `_interceptors` list holds this handler as its only entry;
-  here that entry is the slice the gateway passes, and it stays empty until this task. B081's route state in
-  crates/betterlite-server/src/routes/anthropic_messages.rs builds the Messages dispatch. Read its merged code and the
+  here that entry is the slice the gateway passes, and it stays empty until this task. B10246's `GatewayMessagesDispatch::new` (routes/anthropic_messages/gateway/) builds the Messages dispatch, and the route state in
+  crates/betterlite-server/src/routes/anthropic_messages.rs calls it with the interceptor slice. Read its merged code and the
   B1134 and B982 constructors it calls, find where the interceptor slice goes in, and put the advisor there as the only
   entry, built from the route state's collaborators. Change nothing else in that file, since B7980, B8804 and B9825 edit
   it for their own constructions.

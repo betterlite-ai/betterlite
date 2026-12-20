@@ -1,0 +1,17 @@
+kind: helper
+name: pipeline-execution-modify-response-empty-message
+call:
+  b10160:
+    result:
+      terminal_action: modify_response
+      step_results:
+        - {guardrail_name: pii, outcome: pass, action_taken: modify_response}
+      modified_data: null
+      modify_response_message: ""
+      original_exception: null
+    data:
+      model: gpt-4o
+    policy_name: policy
+    original_response: null
+env: {}
+compare: {ignore: []}

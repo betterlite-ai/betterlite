@@ -1,0 +1,9 @@
+task: B1133
+deviations:
+  - what: Betterlite gates managed-batch listing on `require_managed_files`; LiteLLM calls its managed-files hook.
+    why: A configured database alone must not replace provider listing with an empty managed page.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/endpoints.py#L904-L907
+  - what: Target-model listing authorizes the selected model before reading deployment credentials.
+    why: This prevents listing batches for a model outside the caller's grant.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/batches_endpoints/endpoints.py#L944-L956
+kept_bugs: []

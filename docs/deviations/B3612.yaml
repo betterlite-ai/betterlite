@@ -1,0 +1,24 @@
+task: B3612
+deviations:
+  - what: Errors the Python lets escape are returned as WebSocketRelayError values (an accept error, a pre-call hook error, a failure hook error) instead of raised.
+    why: Rust has no exceptions, and the route task that calls the relay gets the same error at the same point.
+    link: ""
+  - what: The pre-call hook input carries the logging object handle as a field, where LiteLLM's WebSocket call passes a body without it.
+    why: B6510 declares PreCallInput with the handle for the HTTP path, and a guardrail that reads it sees one it would not see in LiteLLM.
+    link: ""
+  - what: When both loops are ready at the same instant, only the client loop's result is looked at.
+    why: asyncio.wait can report both tasks done and LiteLLM then checks both for errors; a single biased select cannot, and the dropped loop's error is lost only in a race with no observable order.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2592-L2607
+  - what: A logging-object or kwargs setup error runs the failure hook with an empty payload and closes the client with 1011, where LiteLLM raises out of the handler before its try block.
+    why: The relay returns a typed error only for the accept, pre-call and failure hooks; every other failure takes the failure arm so the client is closed either way.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2446
+  - what: cost_per_request is a Decimal rather than a Python float.
+    why: Money is Decimal in betterlite, so a value written to the logging payload stays exact.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2318
+  - what: The failure trace is betterlite's error text cut to 100 lines, with no Python traceback and no MAXIMUM_TRACEBACK_LINES_TO_LOG env override, because B3613's cut is not on this base yet.
+    why: There is no Python traceback to format; the text is one line per cause and compatibility.md keeps env overrides of constants out of the port.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2697-L2699
+  - what: The success payload carries no end_time; the end time reaches the success handler as its own argument.
+    why: betterlite's shared PassthroughLogPayload has no end_time field, and the HTTP relay (B6510) writes none either.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2619-L2620
+kept_bugs: []

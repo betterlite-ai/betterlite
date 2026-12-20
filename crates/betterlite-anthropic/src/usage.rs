@@ -5,6 +5,7 @@ use serde::Serialize;
 use serde_json::value::to_raw_value;
 
 mod cache_creation;
+mod collected;
 mod completion;
 mod count;
 mod server_tool_use;

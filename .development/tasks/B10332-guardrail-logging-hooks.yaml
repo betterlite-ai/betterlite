@@ -1,0 +1,143 @@
+id: B10332
+title: The logging pipeline runs held guardrails' logging hooks, Rubrik's event logging and Cisco's MCP tool hook
+description: >-
+  LiteLLM keeps every guardrail in litellm.callbacks, so its Logging object reaches a guardrail the way it reaches a
+  logger. Three paths depend on that. async_success_handler runs a logging-hook loop before the success callbacks
+  (litellm_logging.py L3404-L3437, and the sync loop at L2835-L2860): a CustomGuardrail runs async_logging_hook only
+  when should_run_guardrail answers true for logging_only, and a plain CustomLogger gets
+  redact_message_input_output_from_custom_logger and then its hook. The default CustomGuardrail.async_logging_hook is
+  the apply-path logging_only scan (custom_guardrail.py L940-L1017), and XecGuard, Presidio, Guardrails AI and Purview
+  replace it with their own. Rubrik's initializer registers its RubrikLogger as a callback, so it also logs success and
+  failure events (rubrik/__init__.py L12-L36, rubrik.py L822-L840). And Logging.async_post_mcp_tool_call_hook walks the
+  same callbacks (L1633-L1690), and that is how CiscoAIDefense's MCP mixin inspects tool output
+  (cisco_ai_defense_mcp.py L97-L161). In betterlite the logging CallbackRegistry holds only the configured loggers,
+  and B250's success handler has no logging-hook loop, so none of these run. This task adds the loop and makes held
+  guardrails visible to the registry.
+
+
+  Logger side (crates/betterlite-logging). In callback_logger.rs add three methods to CallbackLogger, each with
+  CustomLogger's default: `async fn async_logging_hook(&self, call: LoggingHookCall<'_>) -> Result<(), LoggerError>`
+  and a sync `fn logging_hook(&self, call: LoggingHookCall<'_>) -> Result<(), LoggerError>`, both leaving the call
+  unchanged, and `fn is_custom_guardrail(&self) -> bool` answering false. `LoggingHookCall` goes in a new
+  callback_logger/hook_call.rs with `kwargs: &mut Map<String, Json>` (the model_call_details), `result: &mut Json` and
+  `call_type: &str`. In logging_success, a new logging_hooks.rs (declared from logging_success.rs) runs the loop over
+  the plan's callbacks: run_async_success calls it after begin and before the delivery loop, and success_handler's
+  sync path calls the sync loop at the same point. For a logger with is_custom_guardrail true it clears
+  `shadow_eval_request_snapshot` and calls the hook (the logger itself answers the logging_only gate); otherwise it
+  redacts the result first when `message_logging()` is false, as redact_messages.py L41-L46 does, and the redacted
+  result is what later callbacks receive. In the async loop a failing hook logs "LiteLLM.LoggingError: [Non-Blocking]
+  Exception occurred in async_logging_hook" and goes through handle_callback_failure, then the loop goes on; the sync
+  loop has no such guard in LiteLLM, so its error ends the sync handler the way any other sync failure there does.
+
+
+  The live source. Guardrails are added and removed while the proxy runs, and `CallbackRegistry::register` takes
+  `&mut self` before LoggingWiring wraps the registry in an Arc. Add `pub trait LiveLoggers: Send + Sync { fn
+  loggers(&self) -> Vec<Arc<dyn CallbackLogger>>; }` in a new registry/live.rs and `pub fn set_live_loggers(&mut self,
+  source: Arc<dyn LiveLoggers>)` on CallbackRegistry; `loggers(phase)` appends the source's answer after the
+  registered loggers for every phase, since load_config adds litellm_settings callbacks (proxy_server.py L6419) before
+  init_guardrails_v2 (L7014). The success handler, the failure callbacks and the MCP tool walk all read
+  `loggers(phase)`, so each held guardrail becomes one logger entry with LiteLLM's per-callback semantics.
+
+
+  Guardrail side (crates/betterlite-server-guardrails/src/guardrail_dispatch/). A new held_loggers.rs (`mod
+  held_loggers;` in guardrail_dispatch.rs) holds `HeldGuardrailLogger`, one per live guardrail, and `ClassLoggers<R>`
+  implementing LiveLoggers over `Arc<GuardrailClasses<R>>` plus the translation registry the apply-path scan needs. Its
+  callback_name is the guardrail name and is_custom_guardrail answers true. async_logging_hook first asks the held
+  base's should_run_guardrail for GuardrailEventHooks::LoggingOnly and returns unchanged on anything but true. Then a
+  guardrail with its own hook runs `LiveGuardrail::logging_hook` (B10306), and every other apply_guardrail guardrail
+  runs B10179's default scan, `GuardrailBase::logging_hook` (betterlite-guardrails guardrail_deployment/logging_hook.rs).
+  Extend LiveGuardrail::logging_hook in vendor_hook.rs so the Xecguard variant calls XecGuardGuard's async_logging_hook
+  (xecguard_runtime.rs) and the Presidio variant calls PresidioGuard's async logging hook (B9463). Add `fn
+  own_logging_hook(&self) -> bool` (default false) to VendorHook and answer true in Purview's hook
+  (inspect_vendors/purview.rs) and Guardrails AI's (detect_vendors/guardrails_ai.rs). Add `fn callback_logger(&self)
+  -> Option<Arc<dyn CallbackLogger>>` (default None) to VendorHook: the held logger forwards async_log_success_event,
+  async_log_failure_event and async_post_mcp_tool_call_hook to it. Rubrik's hook (scan_vendors/rubrik.rs) answers its
+  RubrikLogger, and Cisco's (inspect_vendors/cisco.rs) answers a `CiscoMcpToolHook` over the same guardrail.
+  RubrikLogger gets its CallbackLogger impl in crates/betterlite-logging/src/rubrik_event_logging/callback.rs
+  (declared from rubrik_event_logging.rs): its success event calls B3977's async_log_success_event (success.rs), and
+  that already skips a blocked request; its failure event calls enqueue_log_event with EventKind::Failure, as
+  rubrik.py L833-L840 does. Register the source in crates/betterlite-server/src/server.rs where application() fills
+  the CallbackRegistry before LoggingWiring wraps it: `registry.set_live_loggers(Arc::new(ClassLoggers::new(classes,
+  translations)))` with `shared.guardrails.classes` and the registry `state.shared.proxy_logging.translations()` answers, installed by
+  B10342's line just before.
+
+
+  Tests. logging_success/tests/logging_hooks.rs (`logging_hook_` prefix) with recording loggers: the async loop runs
+  before delivery, edits kwargs and result for later callbacks, redacts for a logger with message logging off, skips
+  redaction for a guardrail logger, survives a failing hook, and the sync loop runs too. registry/live/tests.rs
+  (`live_` prefix): a source's loggers follow the registered ones in every phase and change when the source changes.
+  held_loggers/tests.rs (`held_logger_` prefix) over test_ports: a logging_only XecGuard, Presidio and Purview
+  guardrail run their own hooks, an apply-only guardrail runs the default scan and records guardrail_information, a
+  pre_call guardrail is skipped, a held Rubrik guardrail queues a success event, a held Cisco guardrail with
+  inspection_type mcp rewrites a blocked tool result through the MCP walk, and removing a guardrail removes its logger.
+scope:
+  paths:
+    - crates/betterlite-logging/src/callback_logger.rs
+    - crates/betterlite-logging/src/callback_logger/hook_call.rs
+    - crates/betterlite-logging/src/logging_success.rs
+    - crates/betterlite-logging/src/logging_success/handler.rs
+    - crates/betterlite-logging/src/logging_success/logging_hooks.rs
+    - crates/betterlite-logging/src/logging_success/tests.rs
+    - crates/betterlite-logging/src/logging_success/tests/logging_hooks.rs
+    - crates/betterlite-logging/src/registry.rs
+    - crates/betterlite-logging/src/registry/live.rs
+    - crates/betterlite-logging/src/registry/live/**
+    - crates/betterlite-logging/src/rubrik_event_logging.rs
+    - crates/betterlite-logging/src/rubrik_event_logging/callback.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/held_loggers.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/held_loggers/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendor_hook.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/inspect_vendors/purview.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/inspect_vendors/cisco.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/detect_vendors/guardrails_ai.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/scan_vendors/rubrik.rs
+    - crates/betterlite-server/src/server.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L3392-L3437
+    why: The async logging-hook loop, its logging_only gate, the per-logger redaction and the non-blocking error.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2835-L2860
+    why: The sync loop, with the same gate and no error guard.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L940-L1017
+    why: CustomGuardrail's default async_logging_hook, the apply-path logging_only scan.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/redact_messages.py#L41-L46
+    why: The redaction a plain logger with message_logging off applies before its hook.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/rubrik/__init__.py#L12-L36
+    why: The Rubrik guardrail is a RubrikLogger registered as a callback.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/cisco_ai_defense/cisco_ai_defense_mcp.py#L97-L161
+    why: Cisco's async_post_mcp_tool_call_hook, reached through the logging object's MCP walk.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6419-L6425
+    why: litellm_settings callbacks register before init_guardrails_v2 (L7014), the order the live source keeps.
+dod:
+  - text: The success handler runs logging hooks before delivery on both paths, with LiteLLM's guardrail gate, plain-logger redaction and non-blocking async errors.
+    proof: [logging-hook-tests]
+  - text: Held guardrails appear in every registry phase through a live source, after the configured loggers, and follow guardrail changes.
+    proof: [live-source-tests, held-logger-tests]
+  - text: Logging-only XecGuard, Presidio, Purview, Guardrails AI and apply-only guardrails scan the logged call, Rubrik logs events, and Cisco inspects MCP tool output.
+    proof: [held-logger-tests]
+checks:
+  optional: []
+  commands:
+    - id: logging-hook-tests
+      why: the logging-hook loop is missing, runs after delivery or handles redaction and errors differently from LiteLLM
+      run: cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_success::tests::logging_hooks::/)'
+    - id: live-source-tests
+      why: the registry ignores the live source or puts it before the configured loggers
+      run: cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^registry::live::/)'
+    - id: held-logger-tests
+      why: a held guardrail's logging hook, event logging or MCP hook does not run
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::held_loggers::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The v3 limiter's async_logging_hook (B3046's post_call_settlement/logging_hook.rs): it belongs on the limiter's success CallbackLogger (LimiterCallbacks.success, betterlite-server proxy_logging/adapters.rs), and this loop reaches it once a task overrides it on the success logger B10317 builds."
+  - "The per-vendor hook bodies: B9462, B9463, B10306 and B10307. Rubrik's event functions: B3977. Cisco's MCP inspection: B9450."
+pitfalls:
+  - "LiteLLM gates the CustomGuardrail branch with `is not True`, so a None from should_run_guardrail skips the hook too."
+  - "Collect the live loggers once per walk; reading the source inside the loop lets a guardrail added mid-request run for half the callbacks."
+  - "The plain-logger redaction rebinds `result` for every later callback, a LiteLLM quirk the success loggers rely on; do not scope it to the one hook."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,4 +1,5 @@
 use crate::engine::error::EngineError;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use kitoken::convert::convert_tiktoken;
 use kitoken::{Kitoken, Regex, SpecialToken, SpecialTokenKind, Split, SplitBehavior, SplitPattern};
 const CL100K_PATTERN: &str = "'(?i:[sdmt]|ll|ve|re)|[^\\r\\n\\p{L}\\p{N}]?+\\p{L}++|\\p{N}{1,3}+| ?[^\\s\\p{L}\\p{N}]++[\\r\\n]*+|\\s++$|\\s*[\\r\\n]|\\s+(?!\\S)|\\s";
@@ -112,7 +113,7 @@ impl TiktokenEngine {
             .inner
             .decode(ids, true)
             .map_err(EngineError::TiktokenDecode)?;
-        Ok(replacement_string(&bytes))
+        Ok(decode_replacing_invalid(&bytes))
     }
 }
 fn control(id: u32, token: &str) -> SpecialToken {
@@ -124,15 +125,4 @@ fn control(id: u32, token: &str) -> SpecialToken {
         score: 0.0,
         extract: false,
     }
-}
-// tiktoken decodes with errors="replace", so each invalid sequence becomes one replacement character
-fn replacement_string(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len());
-    for chunk in bytes.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push('\u{fffd}');
-        }
-    }
-    text
 }

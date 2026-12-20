@@ -5,10 +5,10 @@ use std::time::Duration;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::response_events::RawResponse;
 use betterlite_openai::response_resources::request::ListInputItemsQuery;
@@ -22,19 +22,13 @@ use self::facts::{body_text, status_facts, transport_facts};
 use self::request::{query_pairs, request_endpoint, select_client, wire_headers};
 use super::config::{ReadConfig, ReadParams, ReadResource};
 use super::error::ReadError;
-use crate::api::vector_store_http_write::error::{
-    ClientError, FailureFacts, handle_error, header_text,
-};
+use crate::api::vector_store_http_write::error::{FailureFacts, handle_error, header_text};
+use crate::api::vector_store_http_write::service::ClientSource;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 mod facts;
 mod proxied;
 mod request;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientKind {
-    Sync,
-    Asynchronous,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
@@ -49,11 +43,6 @@ impl Operation {
             Self::InputItems => "list_input_items",
         }
     }
-}
-
-pub struct SuppliedClient<'client, Client> {
-    pub kind: ClientKind,
-    pub transport: &'client Client,
 }
 
 // A read carries no body and no per-call timeout, whatever the handlers were offered
@@ -73,21 +62,10 @@ pub trait ReadTransport: Send + Sync {
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send;
 }
 
-pub trait ClientSource: Send + Sync {
-    type Client: ReadTransport;
-
-    fn client(&self, ssl_verify: Option<bool>) -> Result<Self::Client, ClientError>;
-}
-
 pub struct ReadDeps<'deps, C: ReadConfig, S: ClientSource> {
     pub config: &'deps C,
     pub source: &'deps S,
     pub supplied: Option<SuppliedClient<'deps, S::Client>>,
-}
-
-pub struct LogContext<'borrow, 'env> {
-    pub state: &'borrow mut LoggingState,
-    pub env: &'borrow PrePostEnv<'env>,
 }
 
 pub struct ReadTarget<'call> {
@@ -124,20 +102,6 @@ impl ReadCall<'_> {
         match self {
             Self::Retrieve(_) => Operation::Retrieve,
             Self::InputItems(_) => Operation::InputItems,
-        }
-    }
-}
-
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
         }
     }
 }
@@ -224,7 +188,7 @@ fn log_pre_call(
 pub async fn send<C, S>(prepared: PreparedRead<'_, C, S>) -> Result<ReadOutcome, ReadError>
 where
     C: ReadConfig,
-    S: ClientSource,
+    S: ClientSource<Client: ReadTransport>,
 {
     let PreparedRead {
         config,

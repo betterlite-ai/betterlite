@@ -4,7 +4,7 @@ description: >-
   JWT provisioning with sync_user_role_and_teams on moves a user into the teams its token names and out of the others, and LiteLLM does that through the SCIM module's patch_team_membership (scim_v2.py L2288-L2322). This task builds only that function and the roster write machinery under it (L2200-L2322): the per-team add and remove with their no-op cases, the failure records, the status a failed batch reports and the error that names every failed write. B765 calls patch_team_membership with raise_on_error false, so it waits on this task and not on B1637, which keeps the SCIM user and group reconciliation, the key blocking and the reference cleanup and calls these pieces with raise_on_error true.
 
 
-  Layout. Code goes in betterlite-server, module scim_access_reconciliation::membership: crates/betterlite-server/src/scim_access_reconciliation/membership.rs, with tests in scim_access_reconciliation/membership/tests.rs. The parent scim_access_reconciliation.rs is B1637's and exists as an empty file that declares this module.
+  Layout. Code goes in betterlite-server, module scim_access_reconciliation::membership: crates/betterlite-server-management/src/scim_access_reconciliation/membership.rs, with tests in scim_access_reconciliation/membership/tests.rs. The parent scim_access_reconciliation.rs is B1637's and exists as an empty file that declares this module.
 
 
   The writes. `RosterWrite` is a plain enum, `Add { user_id, team_id }` and `Remove { user_id, team_id }`, and its label is LiteLLM's text, "add <user_id> to <team_id>" or "remove <user_id> from <team_id>". An add calls B808's team_member_add service with team_id, member {user_id, role "user"} and a principal whose only field is user_role proxy_admin (B2314's UserAPIKeyAuth), so B808's database, cache and audit effects all happen. A ProxyException of type team_member_already_in_team is a no-op logged at debug as "User <user_id> is already in team <team_id>, skipping add"; every other error is a failed write. A remove calls B1207's team_member_delete service with team_id and user_id and the same principal. An HTTPException whose detail is the object {"error": "User not found in team"} (LiteLLM's _is_user_not_in_team_error) is a no-op logged at debug as "User <user_id> is not in team <team_id>, skipping remove"; every other error is a failed write. This module's error enum wraps B808's and B1207's errors with their source.
@@ -23,8 +23,8 @@ description: >-
 
 scope:
   paths:
-    - crates/betterlite-server/src/scim_access_reconciliation/membership.rs
-    - crates/betterlite-server/src/scim_access_reconciliation/membership/**
+    - crates/betterlite-server-management/src/scim_access_reconciliation/membership.rs
+    - crates/betterlite-server-management/src/scim_access_reconciliation/membership/**
     - tools/oracle/src/helpers/server/b10024.rs
     - tools/oracle/src/helpers/server/b10024/**
     - tools/oracle/helpers/b10024.py
@@ -60,7 +60,7 @@ checks:
   commands:
     - id: membership-tests
       why: a team write, a no-op case, the failure collection or the batch error is missing or differs from LiteLLM
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^scim_access_reconciliation::membership::tests::/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^scim_access_reconciliation::membership::tests::/)'
     - id: helper-python
       why: the b10024 adapter is missing or fails the strict Python checks
       run: >-

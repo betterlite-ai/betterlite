@@ -1,0 +1,50 @@
+kind: helper
+name: model-validation
+call:
+  b939:
+    calls:
+      # absent, null, a number and an empty string are all the missing model rejection
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: null, input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: 7, input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: "", input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      - operation: input_tokens
+        path: /responses/input_tokens
+        body: {input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      - operation: input_tokens
+        path: /openai/v1/responses/input_tokens
+        body: {model: "", input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+env: {}
+compare: {ignore: []}

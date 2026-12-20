@@ -1,0 +1,17 @@
+kind: helper
+name: default-team-records
+call:
+  default_user_teams:
+    defaults:
+      teams:
+        - team_id: team-admin
+          user_role: admin
+          max_budget_in_team: 25.5
+        - team_id: team-plain
+        - team_id: team-zero
+          max_budget_in_team: 0
+          user_role: user
+        - team_id: team-null-budget
+          max_budget_in_team: null
+env: {}
+compare: {ignore: []}

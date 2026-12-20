@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::ops::ControlFlow;
 use std::path::Path;
 
-use crate::dispatch::attempt::{UNFINISHED_NOTE, remove_extra_targets};
+use crate::dispatch::attempt::remove_extra_targets;
 use crate::dispatch::chain::Chain;
 use crate::dispatch::progress::{NextRun, Panel, Progress, Red, ReviewerPin, WorkerSession};
 use crate::dispatch::prompt::Brief;
@@ -24,17 +24,19 @@ use crate::spec::rules::Rules;
 use crate::spec::task::{ReviewLevel, Task};
 use crate::yaml::read_yaml;
 
+const WORKER_LADDER: &str = "
+- {runner: codex-worker, model: gpt-6-luna, effort: medium, attempts: 1, timeout_minutes: 45}
+- {runner: claude-worker, model: claude-sonnet-5-5, effort: high, attempts: 2, timeout_minutes: 180}
+- {runner: claude-worker, model: claude-opus-5-5, effort: high, attempts: 2, timeout_minutes: 180}
+- {runner: codex-worker, model: gpt-6-astra, effort: high, attempts: 1, timeout_minutes: 120}
+";
+
 fn fixtures() -> (Agents, Task) {
     let development = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut agents: Agents = read_yaml(&development.join("agents.yaml")).unwrap();
     let task: Task = read_yaml(&development.join("tasks/B000-workspace.yaml")).unwrap();
-    agents.roles.worker.keep_rungs_for(&task.id);
-    // these tests walk the ladders that ran before DeepSeek went in front
-    agents
-        .roles
-        .worker
-        .ladder
-        .retain(|rung| rung.runner != "deepseek-worker");
+    // the tests count tries on this ladder, so tuning the live one in agents.yaml leaves them alone
+    agents.roles.worker.ladder = serde_saphyr::from_str(WORKER_LADDER).unwrap();
     for role in [
         &mut agents.roles.reviewer,
         &mut agents.roles.security_reviewer,
@@ -217,7 +219,7 @@ fn a_restarted_dispatch_goes_on_from_the_saved_rung() {
         "ERROR: You've hit your usage limit.",
     )
     .unwrap();
-    mark(folder.path(), "anthropic-2", "You've hit your limit").unwrap();
+    mark(folder.path(), "anthropic", "You've hit your limit").unwrap();
     let places = Places {
         worktree: folder.path(),
         journal: folder.path(),
@@ -295,7 +297,7 @@ fn a_blocked_worker_resumes_its_session_once_then_stops_on_its_rung() {
 }
 
 #[test]
-fn a_blocked_answer_while_its_own_gate_run_is_unfinished_is_not_counted() {
+fn a_blocked_answer_counts_when_a_killed_stop_hook_left_its_gate_run_open() {
     let (mut agents, task) = fixtures();
     claude_answers(
         &mut agents,
@@ -317,10 +319,10 @@ fn a_blocked_answer_while_its_own_gate_run_is_unfinished_is_not_counted() {
     .unwrap_err();
     assert!(error.to_string().contains("2 blocked reports in a row"));
     let resumed = fs::read_to_string(folder.path().join("resumed")).unwrap();
-    assert_eq!(resumed, "s1\ns1\n");
+    assert_eq!(resumed, "s1\n");
     let prompts = fs::read_to_string(folder.path().join("prompts")).unwrap();
-    assert!(prompts.contains(UNFINISHED_NOTE), "{prompts}");
-    assert_eq!((progress.number, progress.used), (3, 1));
+    assert!(prompts.contains(BLOCKED_NOTE), "{prompts}");
+    assert_eq!((progress.number, progress.used), (2, 1));
 }
 
 #[test]
@@ -357,7 +359,7 @@ fn a_rung_pauses_without_a_run_while_every_vendor_it_can_use_is_at_its_limit() {
         "ERROR: You've hit your usage limit.",
     )
     .unwrap();
-    mark(folder.path(), "anthropic-2", "You've hit your limit").unwrap();
+    mark(folder.path(), "anthropic", "You've hit your limit").unwrap();
     let places = Places {
         worktree: folder.path(),
         journal: folder.path(),
@@ -395,7 +397,7 @@ fn a_limited_vendor_sends_the_start_to_the_other_vendor_at_the_same_level() {
     .unwrap();
     assert_eq!(pick(0).as_deref(), Some("claude-sonnet-5-5"));
     assert_eq!(pick(3).as_deref(), Some("claude-opus-5-5"));
-    mark(folder.path(), "anthropic-2", "You've hit your limit").unwrap();
+    mark(folder.path(), "anthropic", "You've hit your limit").unwrap();
     assert_eq!(pick(3), None);
 }
 
@@ -403,7 +405,7 @@ fn a_limited_vendor_sends_the_start_to_the_other_vendor_at_the_same_level() {
 fn a_limited_claude_rung_runs_on_the_open_codex_rung_at_its_level() {
     let (agents, _) = fixtures();
     let folder = tempfile::tempdir().unwrap();
-    mark(folder.path(), "anthropic-2", "You've hit your limit").unwrap();
+    mark(folder.path(), "anthropic", "You've hit your limit").unwrap();
     let chain = Chain::new(&agents).unwrap();
     let mut progress = progress();
     progress.fit(&agents.roles.worker.ladder);
@@ -489,7 +491,7 @@ fn a_dispatch_stopped_by_a_usage_limit_keeps_its_place() {
         "ERROR: You've hit your usage limit.",
     )
     .unwrap();
-    mark(folder.path(), "anthropic-2", "You've hit your limit").unwrap();
+    mark(folder.path(), "anthropic", "You've hit your limit").unwrap();
     let places = Places {
         worktree: folder.path(),
         journal: folder.path(),
@@ -509,7 +511,7 @@ fn a_dispatch_stopped_by_a_usage_limit_keeps_its_place() {
     let error = run_ladder(&agents, &brief, &places, &mut loaded, 0).unwrap_err();
     assert!(matches!(error, GateError::Unavailable { .. }));
     assert!(error.to_string().contains(
-        "every runner left on the worker ladder is unavailable (openai is at its usage limit: ERROR: You've hit your usage limit.; anthropic-2 is at its usage limit: You've hit your limit); last feedback: the saved findings"
+        "every runner left on the worker ladder is unavailable (openai is at its usage limit: ERROR: You've hit your usage limit.; anthropic is at its usage limit: You've hit your limit); last feedback: the saved findings"
     ));
     saved.limited = true;
     assert_eq!(loaded, saved);
@@ -517,9 +519,15 @@ fn a_dispatch_stopped_by_a_usage_limit_keeps_its_place() {
 
 #[test]
 fn a_task_with_only_limited_vendors_left_waits_while_another_vendor_is_up() {
-    let development = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut agents: Agents = read_yaml(&development.join("agents.yaml")).unwrap();
-    agents.roles.worker.keep_rungs_for("B000");
+    let (mut agents, _) = fixtures();
+    let deepseek: Vec<Rung> = serde_saphyr::from_str(
+        "
+- {runner: deepseek-worker, model: deepseek-flash, effort: max, attempts: 2, timeout_minutes: 90}
+- {runner: deepseek-worker, model: deepseek-flash, effort: max, attempts: 1, timeout_minutes: 90}
+",
+    )
+    .unwrap();
+    agents.roles.worker.ladder.splice(0..0, deepseek);
     let folder = tempfile::tempdir().unwrap();
     mark(
         folder.path(),
@@ -527,7 +535,7 @@ fn a_task_with_only_limited_vendors_left_waits_while_another_vendor_is_up() {
         "ERROR: You've hit your usage limit.",
     )
     .unwrap();
-    mark(folder.path(), "anthropic-2", "You've hit your limit").unwrap();
+    mark(folder.path(), "anthropic", "You've hit your limit").unwrap();
     ladder_available(folder.path(), &agents, folder.path(), "B000").unwrap();
     let mut saved = progress();
     saved.used = 3;
@@ -590,15 +598,15 @@ fn the_reviewer_on_the_other_vendor_comes_first() {
     };
     assert_eq!(
         order("codex-worker", ReviewLevel::Standard),
-        ["claude-sonnet-5-5", "gpt-6-astra"]
+        ["claude-sonnet-5-5", "gpt-6.3-astra"]
     );
     assert_eq!(
         order("claude-worker", ReviewLevel::Standard),
-        ["gpt-6-astra", "claude-sonnet-5-5"]
+        ["gpt-6.3-astra", "claude-sonnet-5-5"]
     );
     assert_eq!(
         order("claude-worker", ReviewLevel::Security),
-        ["gpt-6-astra", "claude-opus-5-5"]
+        ["gpt-6.3-astra", "claude-opus-5-5"]
     );
 }
 
@@ -622,17 +630,17 @@ fn the_reviewer_of_the_last_round_comes_first() {
             .collect::<Vec<String>>()
     };
     assert_eq!(
-        order("codex-reviewer", "gpt-6-astra"),
-        ["gpt-6-astra", "claude-sonnet-5-5"]
+        order("codex-reviewer", "gpt-6.3-astra"),
+        ["gpt-6.3-astra", "claude-sonnet-5-5"]
     );
     assert_eq!(
         order("claude-reviewer", "claude-sonnet-5-5"),
-        ["claude-sonnet-5-5", "gpt-6-astra"]
+        ["claude-sonnet-5-5", "gpt-6.3-astra"]
     );
     // a pin whose rung left agents.yaml falls back to the usual order
     assert_eq!(
         order("codex-reviewer", "gpt-retired"),
-        ["claude-sonnet-5-5", "gpt-6-astra"]
+        ["claude-sonnet-5-5", "gpt-6.3-astra"]
     );
 }
 
@@ -682,17 +690,16 @@ fn no_start_moves_while_the_other_vendor_is_full_or_at_its_limit() {
             .map(|link| link.rung.model.clone())
     };
     let openai = hold_seats(folder.path(), "openai", 12);
-    // a worker start takes a writer seat first, so holding every Claude writer seat fills Claude
-    let writers = agents
+    let seats = agents
         .vendors
         .iter()
-        .find(|vendor| vendor.id == "anthropic-2")
-        .and_then(|vendor| vendor.max_writers)
+        .find(|vendor| vendor.id == "anthropic")
+        .and_then(|vendor| vendor.max_parallel)
         .unwrap();
-    let anthropic = hold_seats(folder.path(), "anthropic-2-writer", writers);
+    let anthropic = hold_seats(folder.path(), "anthropic", seats);
     assert_eq!(pick().as_deref(), Some("gpt-6-luna"));
     drop(anthropic);
-    mark(folder.path(), "anthropic-2", "You've hit your limit").unwrap();
+    mark(folder.path(), "anthropic", "You've hit your limit").unwrap();
     assert_eq!(pick().as_deref(), Some("gpt-6-luna"));
     drop(openai);
 }
@@ -1266,18 +1273,18 @@ fn the_parity_ladder_ignores_a_standard_pin() {
             .map(|rung| rung.model.clone())
             .collect::<Vec<String>>()
     };
-    assert_eq!(order(None), ["gpt-6-astra", "claude-opus-5-5"]);
+    assert_eq!(order(None), ["gpt-6.3-astra", "claude-opus-5-5"]);
     let standard = ReviewerPin {
         runner: "claude-reviewer".to_owned(),
         model: "claude-opus-5-5".to_owned(),
         panel: Panel::Standard,
     };
-    assert_eq!(order(Some(&standard)), ["gpt-6-astra", "claude-opus-5-5"]);
+    assert_eq!(order(Some(&standard)), ["gpt-6.3-astra", "claude-opus-5-5"]);
     let parity = ReviewerPin {
         panel: Panel::Parity,
         ..standard
     };
-    assert_eq!(order(Some(&parity)), ["claude-opus-5-5", "gpt-6-astra"]);
+    assert_eq!(order(Some(&parity)), ["claude-opus-5-5", "gpt-6.3-astra"]);
 }
 
 #[test]

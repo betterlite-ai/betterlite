@@ -6,7 +6,7 @@ use betterlite_openai::vector_stores::Headers as OpenAiHeaders;
 
 use super::super::config::{Params, SearchConfig, SignRequest};
 use super::super::error::{SearchError, SigningFailure};
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 pub type SignedSearch = (OpenAiHeaders, Option<Vec<u8>>);
 pub type SignFuture<'seam> =

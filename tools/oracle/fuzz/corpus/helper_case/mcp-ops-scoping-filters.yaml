@@ -1,0 +1,17 @@
+kind: helper
+name: mcp-ops-scoping-tool-filters
+call:
+  b8195:
+    calls:
+      - function: filter
+        server: &server {server_id: id, name: id, transport: http, alias: my-server}
+        tools: &tools [my-server-read, write, other-read, Read]
+      - {function: filter, server: {server_id: id, name: id, transport: http, alias: my-server, allowed_tools: []}, tools: *tools}
+      - {function: filter, server: {server_id: id, name: id, transport: http, alias: my-server, allowed_tools: [read]}, tools: *tools}
+      - {function: filter, server: {server_id: id, name: id, transport: http, alias: my-server, allowed_tools: [my-server-write]}, tools: *tools}
+      - {function: filter, server: {server_id: id, name: id, transport: http, alias: my-server, disallowed_tools: [read]}, tools: *tools}
+      - {function: filter, server: {server_id: id, name: id, transport: http, alias: my-server, allowed_tools: [read], disallowed_tools: [my-server-read]}, tools: *tools}
+      - {function: filter, server: {server_id: id, name: id, transport: http, alias: my-server, allowed_tools: [], mcp_info: {tool_allowlist_enforced: true}}, tools: *tools}
+      - {function: filter, server: {server_id: id, name: id, transport: http, alias: my-server, spec_path: spec.yaml, allowed_tools: [Get Pet]}, tools: [my-server-get_pet, other]}
+env: {}
+compare: {ignore: []}

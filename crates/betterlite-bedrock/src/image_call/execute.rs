@@ -1,5 +1,6 @@
 use std::str;
 
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::post_call::{PostCall, post_call};
 use betterlite_models::decisions::Json;
@@ -8,17 +9,17 @@ use indexmap::IndexMap;
 
 use super::decode::decode_bedrock_image_reply;
 use super::error::ImageCallError;
-use super::plan::{ImageCall, LogContext, PreparedRequest};
+use super::plan::{ImageCall, PreparedRequest};
 use super::transform::apply_reply;
 use super::transport::{
-    ClientFactory, ClientKind, ImageReply, ImageRequest, ImageTransport as _, SuppliedClient,
-    TransferError,
+    ClientFactory, ImageReply, ImageRequest, ImageTransport as _, TransferError,
 };
 use crate::bedrock_settings::{
     BedrockError, ErrorHeaders, ErrorInput, ErrorReply, HeaderError, ResponseBody,
 };
 use crate::image_models::family::select_family;
 use crate::image_models::response::ModelResponse;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // the transport is chosen only after signing, so both paths send one prepared request
 pub async fn dispatch_request<Factory>(
@@ -36,7 +37,7 @@ where
         body: prepared.signed.body.clone(),
     };
     let sent = match (call.aimg_generation, supplied) {
-        (true, Some(client)) if client.kind == ClientKind::Async => {
+        (true, Some(client)) if client.kind == ClientKind::Asynchronous => {
             client.transport.post(request).await
         }
         (true, _) => factory.async_client(call.timeout).post(request).await,

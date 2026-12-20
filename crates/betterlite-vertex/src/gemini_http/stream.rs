@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::mem;
 use std::sync::Arc;
 
-use betterlite_openai::aleph_alpha::lines::{LineDecoder, decode_text};
+use betterlite_models::utf8_text::decode_replacing_invalid;
+use betterlite_openai::aleph_alpha::lines::LineDecoder;
 use futures_util::StreamExt as _;
 use http::header::HeaderMap;
 use secrecy::SecretString;
@@ -239,5 +240,5 @@ async fn failure_text(mut chunks: Chunks) -> Result<String, GeminiStreamError> {
         }
         collected.extend_from_slice(&bytes);
     }
-    Ok(decode_text(&collected))
+    Ok(decode_replacing_invalid(&collected))
 }

@@ -16,11 +16,12 @@ use crate::providers::vertex::gemini_live_defer_setup;
 use crate::raw::{RawConfig, RawGeneral, RawLiteLlm, RawNumber, RawRouter};
 use crate::resolve::{parse_float, parse_integer, resolve_number as number, resolve_secret};
 use crate::secret_codec::general_settings;
+use crate::sections::RawSections;
 use crate::sections::custom_dimensions::LoadError;
-use crate::sections::{RawSections, Sections};
-use crate::types::{Config, GeneralSettings, LiteLlmSettings, ProxyTrust, RouterSettings};
+use crate::types::{Config, GeneralSettings, LiteLlmSettings, Loaded, ProxyTrust, RouterSettings};
 mod deployment;
 pub mod startup;
+mod tests;
 use deployment::convert_deployment;
 pub trait EnvironmentLookup: Send + Sync {
     fn lookup(&self, name: &str) -> Option<String>;
@@ -135,7 +136,7 @@ impl<L: EnvironmentLookup + Sync> ConfigLoader<L> {
             lookup: &self.lookup,
             enabled: drop_params.enabled,
         })?;
-        convert(raw, sections, &self.lookup)
+        convert(raw, Loaded::load(sections, source)?, &self.lookup)
     }
 }
 
@@ -200,7 +201,7 @@ impl EnvironmentLookup for DropParamsLookup<'_> {
     }
 }
 
-fn convert(raw: RawConfig, sections: Sections, lookup: Lookup<'_>) -> Result<Config, ConfigError> {
+fn convert(raw: RawConfig, loaded: Loaded, lookup: Lookup<'_>) -> Result<Config, ConfigError> {
     let mut model_list = Vec::with_capacity(raw.model_list.len());
     for (index, deployment) in raw.model_list.into_iter().enumerate() {
         model_list.push(convert_deployment(deployment, index, lookup)?);
@@ -211,7 +212,8 @@ fn convert(raw: RawConfig, sections: Sections, lookup: Lookup<'_>) -> Result<Con
         router_settings: Box::new(convert_router(raw.router_settings, lookup)?),
         litellm_settings: convert_litellm(raw.litellm_settings, lookup)?,
         environment_variables: convert_environment(raw.environment_variables, lookup)?,
-        sections: Box::new(sections),
+        document: Box::new(loaded.document),
+        sections: Box::new(loaded.sections),
     })
 }
 fn convert_general(raw: RawGeneral, lookup: Lookup<'_>) -> Result<GeneralSettings, ConfigError> {

@@ -1,0 +1,409 @@
+use std::sync::Arc;
+
+use axum::http::Method;
+use axum::http::StatusCode;
+use betterlite_config::sections::settings::JsonValue;
+
+use super::support::dispatch;
+use super::support::json;
+use super::support::json_value;
+use super::support::litellm_settings;
+use super::support::send;
+use super::support::snapshot;
+use crate::cost_settings_routes::port::ConfigOverlayPortError;
+use crate::cost_settings_routes::port::ConfigSnapshot;
+use crate::cost_settings_routes::testing::FakeOverlayPort;
+
+const DISCOUNT_PATH: &str = "/config/cost_discount_config";
+const MARGIN_PATH: &str = "/config/cost_margin_config";
+const SWITCH_PATH: &str = "/config/block_requests_for_models_without_pricing";
+const STORAGE_DISABLED: &str =
+    "Set `'STORE_MODEL_IN_DB='True'` in your env to enable this feature.";
+
+#[tokio::test]
+async fn discount_get_returns_the_persisted_map() {
+    let port = Arc::new(FakeOverlayPort::new(litellm_settings(&json!({
+        "cost_discount_config": {"openai": 0.5}
+    }))));
+    let (status, body) = send(&port, Method::GET, DISCOUNT_PATH, None, true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"values": {"openai": 0.5}}));
+}
+
+#[tokio::test]
+async fn adjustment_get_without_a_database_is_a_500() {
+    let port = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()).without_database());
+    let (status, body) = send(&port, Method::GET, MARGIN_PATH, None, true).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body["detail"]["error"],
+        "DB not connected. This endpoint needs a database; set DATABASE_URL to a PostgreSQL connection string (postgresql://...) to enable it. See https://docs.litellm.ai/docs/proxy/virtual_keys"
+    );
+}
+
+#[tokio::test]
+async fn adjustment_get_ignores_a_body_larger_than_the_request_limit() {
+    let port = Arc::new(FakeOverlayPort::new(litellm_settings(&json!({
+        "cost_discount_config": {"openai": 0.5}
+    }))));
+    let oversized = vec![b'{'; 2 * 1024 * 1024 + 1];
+    let (status, body) = dispatch(
+        &port,
+        Method::GET,
+        DISCOUNT_PATH,
+        (oversized.as_slice(), Some("application/json")),
+        true,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a GET route reads no body, so the body limit never applies, as LiteLLM ignores it"
+    );
+    assert_eq!(body, json!({"values": {"openai": 0.5}}));
+}
+
+#[tokio::test]
+async fn switch_get_reads_runtime_without_a_database() {
+    let port = Arc::new(
+        FakeOverlayPort::new(ConfigSnapshot::default())
+            .without_database()
+            .with_block_unpriced(true),
+    );
+    let (status, body) = send(&port, Method::GET, SWITCH_PATH, None, true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"enabled": true}));
+    let disabled = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()).without_database());
+    let (disabled_status, disabled_body) =
+        send(&disabled, Method::GET, SWITCH_PATH, None, true).await;
+    assert_eq!(disabled_status, StatusCode::OK);
+    assert_eq!(disabled_body, json!({"enabled": false}));
+}
+
+#[tokio::test]
+async fn discount_patch_replaces_the_whole_map_and_publishes_after_saving() {
+    let port = Arc::new(FakeOverlayPort::new(litellm_settings(&json!({
+        "num_retries": 2,
+        "cost_discount_config": {"anthropic": 0.2}
+    }))));
+    let (status, body) = send(
+        &port,
+        Method::PATCH,
+        DISCOUNT_PATH,
+        Some(json!({"openai": 0.5})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({
+            "message": "Cost discount configuration updated successfully",
+            "status": "success",
+            "values": {"openai": 0.5}
+        })
+    );
+    let saved = port.saved.lock().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        saved[0].values["litellm_settings"],
+        json!({"num_retries": 2, "cost_discount_config": {"openai": 0.5}})
+    );
+    drop(saved);
+    let published = port.published.lock().unwrap();
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0].key, "cost_discount_config");
+    assert_eq!(published[0].value, json!({"openai": 0.5}));
+}
+
+#[tokio::test]
+async fn patch_creates_litellm_settings_only_when_absent() {
+    let port = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()));
+    let (status, body) = send(
+        &port,
+        Method::PATCH,
+        SWITCH_PATH,
+        Some(json!({"enabled": true})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"enabled": true}));
+    let (runtime, switch_body) = send(&port, Method::GET, SWITCH_PATH, None, true).await;
+    assert_eq!(runtime, StatusCode::OK);
+    assert_eq!(switch_body, json!({"enabled": true}));
+    let saved = port.saved.lock().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        saved[0].values["litellm_settings"],
+        json!({"block_requests_for_models_without_pricing": true})
+    );
+    drop(saved);
+    let published = port.published.lock().unwrap();
+    assert_eq!(published.len(), 1);
+    assert_eq!(
+        published[0].key,
+        "block_requests_for_models_without_pricing"
+    );
+}
+
+#[tokio::test]
+async fn patch_refuses_a_non_object_litellm_settings() {
+    let port = Arc::new(FakeOverlayPort::new(snapshot(
+        json!({"litellm_settings": []}),
+    )));
+    let (status, body) = send(
+        &port,
+        Method::PATCH,
+        DISCOUNT_PATH,
+        Some(json!({"openai": 0.5})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body["detail"]["error"],
+        "Failed to update cost discount config: litellm_settings is not a JSON object"
+    );
+    assert!(port.saved.lock().unwrap().is_empty());
+    assert!(port.published.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn storage_guard_runs_before_semantic_validation() {
+    let port = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()).without_storage());
+    let (status, body) = send(
+        &port,
+        Method::PATCH,
+        DISCOUNT_PATH,
+        Some(json!({"not-a-provider": 2.0})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body["detail"]["error"], STORAGE_DISABLED);
+    assert!(port.saved.lock().unwrap().is_empty());
+    assert!(port.published.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn database_guard_runs_before_semantic_validation() {
+    let port = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()).without_database());
+    let (status, _body) = send(
+        &port,
+        Method::PATCH,
+        MARGIN_PATH,
+        Some(json_value(r#"{"nope": -1}"#)),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(port.saved.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn failed_save_returns_the_prefixed_500_and_never_publishes() {
+    let mut fake = FakeOverlayPort::new(ConfigSnapshot::default());
+    fake.save_error = Some(ConfigOverlayPortError::DatabaseUnavailable);
+    let port = Arc::new(fake);
+    let (status, body) = send(
+        &port,
+        Method::PATCH,
+        DISCOUNT_PATH,
+        Some(json!({"openai": 0.5})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body["detail"]["error"],
+        "Failed to update cost discount config: the config database is not reachable"
+    );
+    assert!(port.saved.lock().unwrap().is_empty());
+    assert!(port.published.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn discount_validation_returns_the_litellm_bodies() {
+    let port = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()));
+    let (status, body) = send(
+        &port,
+        Method::PATCH,
+        DISCOUNT_PATH,
+        Some(json!({"openai": 2.0})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        json!({"detail": "Discount for openai must be between 0 and 1 (0% to 100%)"})
+    );
+    let (provider_status, provider_body) = send(
+        &port,
+        Method::PATCH,
+        DISCOUNT_PATH,
+        Some(json!({"not-a-provider": 0.5})),
+        true,
+    )
+    .await;
+    assert_eq!(provider_status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        provider_body,
+        json!({"detail": {"error": "Invalid provider(s): not-a-provider. Must be valid LiteLLM providers. See https://docs.litellm.ai/docs/providers for the full list."}})
+    );
+    assert!(port.saved.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn margin_validation_returns_the_litellm_bodies() {
+    let port = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()));
+    let (status, body) = send(
+        &port,
+        Method::PATCH,
+        MARGIN_PATH,
+        Some(json!({"openai": {}})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        json!({"detail": "Margin config for openai cannot be empty. Must include 'percentage' and/or 'fixed_amount'"})
+    );
+    let (high_status, high_body) = send(
+        &port,
+        Method::PATCH,
+        MARGIN_PATH,
+        Some(json!({"openai": 11.0})),
+        true,
+    )
+    .await;
+    assert_eq!(high_status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        high_body,
+        json!({"detail": "Margin percentage for openai must be between 0 and 10 (0% to 1000%)"})
+    );
+}
+
+#[tokio::test]
+async fn margin_patch_keeps_unknown_numeric_fields() {
+    let port = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()));
+    let (status, body) = send(
+        &port,
+        Method::PATCH,
+        MARGIN_PATH,
+        Some(json!({"openai": {"percentage": 5.0, "mode": 1.0}})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["values"],
+        json!({"openai": {"mode": 1.0, "percentage": 5.0}})
+    );
+    assert_eq!(
+        port.saved.lock().unwrap()[0].values["litellm_settings"]["cost_margin_config"],
+        json!({"openai": {"mode": 1.0, "percentage": 5.0}})
+    );
+}
+
+#[tokio::test]
+async fn decode_failures_use_the_fastapi_envelope_over_http() {
+    let port = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()));
+    let (status, body) = send(
+        &port,
+        Method::PATCH,
+        DISCOUNT_PATH,
+        Some(json!({"openai": null})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body,
+        json!({"detail": [{"type": "float_type", "loc": ["body", "openai"], "msg": "Input should be a valid number"}]})
+    );
+    assert!(port.saved.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn unrepresentable_amounts_use_the_finite_money_400_before_saving() {
+    let port = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()));
+    let (status, body) = send(
+        &port,
+        Method::PATCH,
+        MARGIN_PATH,
+        Some(json!({"openai": "nan"})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        json!({"detail": "Margin for openai must be a finite, representable number"})
+    );
+    assert!(port.saved.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_json_content_types_reach_the_body_decoder() {
+    let port = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()));
+    assert_untyped_body(&port, Some("text/plain")).await;
+    assert_untyped_body(&port, None).await;
+    assert_null_bodies_follow_their_models(&port).await;
+    assert!(port.saved.lock().unwrap().is_empty());
+}
+
+async fn assert_untyped_body(port: &Arc<FakeOverlayPort>, content_type: Option<&str>) {
+    let (status, body) = dispatch(
+        port,
+        Method::PATCH,
+        DISCOUNT_PATH,
+        (br#"{"openai": 0.5}"#.as_slice(), content_type),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body,
+        json!({"detail": [{"type": "dict_type", "loc": ["body"], "msg": "Input should be a valid dictionary"}]})
+    );
+}
+
+async fn assert_null_bodies_follow_their_models(port: &Arc<FakeOverlayPort>) {
+    for (path, expected) in [
+        (DISCOUNT_PATH, "dict_type"),
+        (SWITCH_PATH, "model_attributes_type"),
+    ] {
+        let (status, body) = dispatch(
+            port,
+            Method::PATCH,
+            path,
+            (b"null".as_slice(), Some("application/json")),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["detail"][0]["type"], expected);
+    }
+}
+
+#[tokio::test]
+async fn unauthenticated_requests_change_nothing() {
+    let port = Arc::new(FakeOverlayPort::new(ConfigSnapshot::default()));
+    let (status, body) = send(&port, Method::GET, DISCOUNT_PATH, None, false).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(body.get("error").is_some());
+    let (patch_status, _body) = send(
+        &port,
+        Method::PATCH,
+        SWITCH_PATH,
+        Some(json!({"enabled": true})),
+        false,
+    )
+    .await;
+    assert_eq!(patch_status, StatusCode::UNAUTHORIZED);
+    assert!(port.saved.lock().unwrap().is_empty());
+    assert!(port.published.lock().unwrap().is_empty());
+}

@@ -2,7 +2,7 @@ id: B8673
 milestone: M8 platform
 title: Mount the search tool routes with their production ports
 status: todo
-depends_on: [B8610, B8611, B3275, B8384, B737, B2202, B3272, B048]
+depends_on: [B10362, B8610, B8611, B3275, B8384, B737, B2202, B3272, B048]
 file: tasks/B8673-search-usage-mount.yaml
 covers: []
 parent: null

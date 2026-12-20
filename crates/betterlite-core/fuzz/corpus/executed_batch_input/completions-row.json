@@ -1,0 +1,1 @@
+{"custom_id": "req-complete-1", "method": "POST", "url": "/v1/completions", "body": {"model": "hosted_vllm/llama", "prompt": "hello"}}

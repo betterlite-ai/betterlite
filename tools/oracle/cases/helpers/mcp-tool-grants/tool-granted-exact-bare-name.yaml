@@ -1,0 +1,1 @@
+{"kind": "helper", "name": "mcp-tool-grants-tool-granted-exact-bare-name", "call": {"b4672": {"function": "tool", "name": "read", "allowed": ["read"]}}, "env": {}, "compare": {"ignore": []}}

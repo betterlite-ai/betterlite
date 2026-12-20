@@ -1,0 +1,19 @@
+{
+  "kind": "helper",
+  "name": "semantic-filter-build-empty-registry",
+  "call": {
+    "b4685": {
+      "operation": "build",
+      "embedding_model": "replay-embedding",
+      "enabled": true,
+      "top_k": 5,
+      "similarity_threshold": 0.4,
+      "vectors": {}
+    }
+  },
+  "calls": [],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

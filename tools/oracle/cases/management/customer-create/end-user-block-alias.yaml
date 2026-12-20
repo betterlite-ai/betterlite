@@ -1,0 +1,25 @@
+name: customer-create-end-user-block-alias
+config: |
+  general_settings:
+    master_key: oracle-master-block-alias
+env: {}
+request:
+  method: POST
+  path: /end_user/block
+  headers:
+    Authorization: Bearer oracle-master-block-alias
+  body:
+    user_ids: [end-user-block-customer]
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /blocked_users/0/litellm_budget_table
+      why: the hidden alias has no response model, so an unpopulated relation comes from Prisma's row dump rather than the typed response model
+    - pointer: /blocked_users/0/object_permission
+      why: the hidden alias has no response model, so an unpopulated relation comes from Prisma's row dump rather than the typed response model

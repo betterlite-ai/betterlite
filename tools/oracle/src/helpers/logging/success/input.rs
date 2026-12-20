@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -73,13 +74,6 @@ pub(crate) struct MessageFlagsSpec {
     pub(crate) message_logging: Option<bool>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Mode {
-    Sync,
-    Async,
-}
-
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ContextSpec {
@@ -114,7 +108,7 @@ pub(crate) struct DispatchProbe {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HandlerProbe {
-    pub(crate) mode: Mode,
+    pub(crate) mode: EntryPoint,
     #[serde(default)]
     pub(crate) stream: bool,
     #[serde(default = "default_call_type")]

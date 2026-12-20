@@ -1,0 +1,26 @@
+task: B10177
+deviations:
+  - what: >-
+      A full reply's success log runs before allm_passthrough_route returns: the async handlers
+      first, then the sync callbacks for async calls. LiteLLM's @client wrapper queues the async
+      handler as a task and runs only the sync callbacks before it returns.
+    why: >-
+      No wrapper surrounds this call in betterlite and core has no logging worker for it, so the
+      call awaits dispatch_success_handlers itself. The log cannot outlive the call, and the reply
+      waits for the handlers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1347-L1400
+  - what: >-
+      A streamed reply is logged once, by the relay's flush. LiteLLM's wrapper also hands the
+      success handler the stream wrapper itself as soon as the call returns.
+    why: >-
+      With stream set to True the success handler builds no payload and no cost for that result, so
+      the flush carries the spend in both.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2529-L2543
+  - what: >-
+      The Python package's pass-through call runs no success callbacks, since its session passes no
+      success handler.
+    why: >-
+      The package registers no success callbacks for its native calls (search_ocr's session builds
+      its logging state with none), and an OwnedSuccessHandler needs the proxy's payload builder.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2190-L2207
+kept_bugs: []

@@ -1,0 +1,12 @@
+kind: helper
+name: jwt-provisioning-canonical-user-id
+call:
+  jwt_provisioning:
+    # the email claim matches a row with another id, which the membership read then uses
+    fields: {user_id_jwt_field: sub, user_email_jwt_field: email}
+    claims: {sub: alias@example.com, email: alias@example.com}
+    request: {team_id: team-9}
+    user: {user_id: canonical-1}
+    membership: {user_id: canonical-1, team_id: team-9}
+env: {}
+compare: {ignore: []}

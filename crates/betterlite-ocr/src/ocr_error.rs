@@ -1,3 +1,4 @@
+use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::transport_error::TransportError;
 use http::header::{InvalidHeaderName, InvalidHeaderValue};
@@ -220,20 +221,10 @@ impl OcrError {
         let status = self.http_status_code().unwrap_or(500);
         OcrErrorFields {
             status,
-            error_type: openai_error_type(status),
+            error_type: openai_error_type_for(status),
             param: None,
             code: status.to_string(),
         }
-    }
-}
-// the proxy's fallback when an exception carries no type of its own
-const fn openai_error_type(status: u16) -> &'static str {
-    match status {
-        401 => "authentication_error",
-        403 => "permission_error",
-        429 => "rate_limit_error",
-        below_500 if below_500 < 500 => "invalid_request_error",
-        _ => "internal_server_error",
     }
 }
 mod tests;

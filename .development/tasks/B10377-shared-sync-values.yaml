@@ -1,0 +1,133 @@
+id: B10377
+title: StartupOutputs and Shared carry the lifespan's sync values
+description: >-
+  B10372 gives Started one grouped field, `config_sync: ConfigSync` (crates/betterlite/src/lifespan/started/config_sync.rs), that holds the passthrough state,
+  the database config overlay, the ConfigOverlayPort, the RuntimeOverrides store and the object sync, each the one
+  instance start made. Nothing hands three of them to the server yet. B8610's StartupOutputs and Shared leave them out
+  (its "Not in Shared" paragraph), so B8640's pass-through mounts, B10314's settings store and B10322's override readers
+  have no Shared field to read, and /v2/model/info still reloads through a stand-in that does nothing. This task carries
+  the three server-side values through StartupOutputs into Shared as one member each, and points the model info route
+  at the real overlay port.
+
+
+  Server group. In crates/betterlite-server/src/state/shared.rs, beside B8610's SharedRedis, add `#[derive(Clone)] pub
+  struct SharedConfigSync { pub pass_through: Arc<PassThroughState>, pub config_overlay: Arc<dyn ConfigOverlayPort>,
+  pub runtime_overrides: Arc<RuntimeOverrides> }`. PassThroughState is `betterlite_server::server_registries::PassThroughState`
+  (B8614: the credential router, the Vertex token cache and the route table LiteLLM keeps at module level),
+  ConfigOverlayPort is betterlite-server-ops `config_overlay_port::ConfigOverlayPort` (B8379's reload and pass-through
+  serve) and RuntimeOverrides is `config_overlay_port::runtime_overrides::RuntimeOverrides` (B10289). The overlay state
+  and the object sync stay in Started only: their types live in the betterlite binary crate, and betterlite-server
+  cannot name them. Add `config_sync: SharedConfigSync` to StartupOutputs (server/inputs.rs) and to Shared, and set Shared's
+  member from the StartupOutputs one where server/shared_state.rs builds Shared, so every reader gets the Arcs start made.
+
+
+  Hand-off. B8610's outputs(), in_memory() and Shared builder sit at clippy's 40-line limit, so each gains exactly one
+  line. In crates/betterlite/src/lifespan/handoff.rs write `impl From<&ConfigSync> for SharedConfigSync`. It takes
+  the three Arcs with Arc::clone, and outputs() writes `config_sync: SharedConfigSync::from(&self.config_sync)`. Nothing
+  after start builds a second PassThroughState, overlay port or override store.
+
+
+  In-memory group. `StartupOutputs::in_memory()` writes `config_sync: SharedConfigSync::offline()`. offline() lives in
+  the new crates/betterlite-server/src/server/inputs/offline.rs, gated `#![cfg(any(test, feature = "testing"))]` and
+  declared from server/inputs.rs. It builds `PassThroughState::new` over betterlite-vertex's `SystemClock`, an executor
+  that answers `CredentialCacheError::MissingCredentials` for every load, a resolver closure that finds no provider,
+  `CredentialSnapshot::default()` and B10393's `PassThroughSecrets` over an empty `Arc<tokio::sync::Mutex<BTreeMap<String,
+  String>>>` and `Arc::new(SecretLookup::environment_only())`; a ConfigOverlayPort whose reload answers
+  `ConfigWithBaseline::default()` and whose serve answers Ok, as a proxy with no stored config rows would; and
+  `RuntimeOverrides::default()`. That executor is the `NoCredentials` server_registries/tests.rs defines today: move it
+  into offline.rs and import it back in those tests, so one copy exists.
+
+
+  Model info. B850 left `PendingConfigOverlay` (routes/model_info_v2/overlay.rs), a reload that does nothing, because
+  B8379's port was out of the route's reach. LiteLLM's /v2/model/info awaits proxy_config.get_config() and drops the
+  answer (proxy_server.py L15408), so the reload must run, and its errors become B850's 503 and 500 answers. B066's
+  `ReloadOverlay` (betterlite-server-ops settings_api/overlay.rs) already wraps the shared port for the SSO and theme
+  bundles' reload-only ports. Add `impl ConfigOverlayPort for ReloadOverlay` for betterlite-server-management's
+  model_info_v2::overlay port, written as the SSO impl is, and its `ReloadError` impl in settings_api/overlay/error.rs
+  (DatabaseUnavailable, Reload and PassThrough map one to one). Make settings_api's `overlay` module, ReloadOverlay and
+  its field `pub`. World (routes/model_info_v2/world.rs) holds `overlay: ReloadOverlay` built over
+  `Arc::clone(&state.shared.config_sync.config_overlay)`, the handler in model_info_v2.rs passes `&world.overlay`, and
+  overlay.rs goes with its mod line.
+
+
+  Tests. In server/inputs/tests.rs (names start with `inputs_config_sync_`): a Shared built from StartupOutputs holds
+  config_sync.pass_through, config_overlay and runtime_overrides Arc::ptr_eq with the outputs' values; in_memory's group
+  has an empty route table and credential router, and its overlay reload answers the default config. In
+  lifespan/handoff/tests.rs (names start with `handoff_outputs_config_sync_`): the three Arcs outputs() gives are
+  Arc::ptr_eq with Started.config_sync's. In routes/model_info_v2/tests.rs, `world_reloads_through_the_shared_overlay`:
+  World::new over a state gives an overlay whose inner port is Arc::ptr_eq with state.shared.config_sync.config_overlay.
+  In settings_api/tests/overlay.rs, `overlay_failures` gains the model info port's error in each case. The oracle cases
+  replay two model info answers with a database, so the real reload runs in both.
+scope:
+  paths:
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/server/inputs.rs
+    - crates/betterlite-server/src/server/inputs/**
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/server_registries/tests.rs
+    - crates/betterlite-server/src/routes/model_info_v2.rs
+    - crates/betterlite-server/src/routes/model_info_v2/world.rs
+    - crates/betterlite-server/src/routes/model_info_v2/overlay.rs
+    - crates/betterlite-server/src/routes/model_info_v2/tests.rs
+    - crates/betterlite-server-ops/src/settings_api.rs
+    - crates/betterlite-server-ops/src/settings_api/overlay.rs
+    - crates/betterlite-server-ops/src/settings_api/overlay/error.rs
+    - crates/betterlite-server-ops/src/settings_api/tests/overlay.rs
+    - crates/betterlite/src/lifespan/handoff.rs
+    - crates/betterlite/src/lifespan/handoff/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L130-L133
+    why: The module-level Vertex base, default Vertex config and passthrough_endpoint_router the passthrough state stands for.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L144
+    why: The module-level registered pass-through route table.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8058-L8062
+    why: A stored litellm_settings row sets litellm attributes in place; RuntimeOverrides is that store.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L9128
+    why: The one ProxyConfig every route reloads through; the overlay port stands for it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L15295-L15408
+    why: /v2/model/info awaits proxy_config.get_config() after the database check and drops what it answers.
+dod:
+  - text: StartupOutputs and Shared each carry one `config_sync` member holding the passthrough state, the config overlay port and the runtime override store, and Shared's Arcs are the ones Started's group holds, cloned once in outputs().
+    proof: [config-sync-shared, config-sync-handoff, server-regression]
+  - text: StartupOutputs::in_memory builds the group from in-memory values, over the one NoCredentials executor moved out of the server_registries tests.
+    proof: [config-sync-shared, server-regression]
+  - text: /v2/model/info reloads through Shared's config overlay port by way of B066's ReloadOverlay, its errors map one to one, and PendingConfigOverlay is gone.
+    proof: [model-info-overlay, reload-overlay-mapping, oracle]
+checks:
+  optional: []
+  commands:
+    - id: config-sync-shared
+      why: Shared or StartupOutputs lacks the group, Shared holds another instance than the outputs gave it, or in_memory's group is not empty
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::inputs::tests::inputs_config_sync_/)'
+    - id: config-sync-handoff
+      why: outputs() builds a sync value again instead of cloning the Arc Started holds
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff::tests::handoff_outputs_config_sync_/)'
+    - id: model-info-overlay
+      why: /v2/model/info still reloads through the stand-in, or World wraps a port other than Shared's
+      run: test ! -e crates/betterlite-server/src/routes/model_info_v2/overlay.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::model_info_v2::tests::world_reloads_through_the_shared_overlay$/)'
+    - id: reload-overlay-mapping
+      why: the model info port's errors are not mapped from the shared port's, or the pub change broke the other bundles' reload adapters
+      run: grep -q 'model_info_v2' crates/betterlite-server-ops/src/settings_api/overlay/error.rs && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^settings_api::/)'
+    - id: server-regression
+      why: the new member, the moved executor or the overlay swap broke the inputs, registry, model info, shared state or hand-off tests
+      run: grep -q 'pub struct SharedConfigSync' crates/betterlite-server/src/state/shared.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server::inputs::/) | test(/^server_registries::/) | test(/^routes::model_info_v2::/) | test(/^state::shared::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff::/)'
+oracle_cases:
+  - tools/oracle/cases/management/model-info-v2/v2-info-page.yaml
+  - tools/oracle/cases/management/model-info-v2/v2-team-scope.yaml
+deviations: []
+out_of_scope:
+  - "Started's grouped field, its builder, load_non_llm, build_overlay, build_object_sync and the production passthrough ProviderResolver: B10372."
+  - "deployment_sync, auto_router_catalog and model_read_through, and B9947's model_read_through slot: B10375 builds them; this task hands none of them to Shared (planner notes, decision 1)."
+  - "Reading the group: B8640 takes the credential router, the Vertex token cache and the route table from shared.config_sync.pass_through; B10314 and B8675 take shared.config_sync.config_overlay; B10314 and B10322 to B10327 read shared.config_sync.runtime_overrides."
+  - "The overlay's live ProxyConfigState (live_config) and the ProxySettingsStore: B10314."
+  - "B8640's own PassThroughState in app/pass_through/routes/deps.rs, built per mount from ServerState: B8640."
+pitfalls:
+  - "Three types are named PassThroughState: the group holds betterlite_server::server_registries::PassThroughState, not passthrough_route_factory::state::PassThroughState (a request extension) nor B8640's app/pass_through/routes/deps.rs one."
+  - "OverlayState and DbObjectSync live in the betterlite binary crate, and betterlite-server naming them or a wrapper of them would be a crate cycle, so they stay in Started."
+  - "A five-line struct literal in outputs(), in_memory() or the Shared builder pushes it past clippy's 40 lines; the Arc clones live in the From impl and offline() for that reason."
+  - "routes/model_info_v2.rs, world.rs and tests.rs are in B10360's and B10366's scopes too; change only the overlay lines there so their merges stay trivial."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,8 +1,8 @@
 id: B9280
 milestone: M4 keys, spend and management
 title: Verify native prompt-cache predictions and observed routing over HTTP
-status: blocked
-depends_on: [B001, B021, B066, B081, B173, B8742]
+status: todo
+depends_on: [B001, B021, B066, B10246, B173, B8742, B10347, B10348]
 file: tasks/B9280-native-cache-insights-http.yaml
 covers:
   - "litellm/llms/anthropic/{prompt_cache_prediction,cache_aware_routing}.py"
@@ -13,5 +13,5 @@ parent: B075
 split_from: B075
 resolution: null
 superseded_by: null
-blocked_reason: "deferred until the core is done (Max, 11-19): later, model and prompt caching insights can wait"
+blocked_reason: null
 pr: null

@@ -1,0 +1,29 @@
+kind: probe
+name: adaptive-feedback-general-turn-keeps-original-type
+probes:
+  - clock: {unix_millis: 1000000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      adaptive_feedback:
+        router_name: probe
+        available_models: [fast, smart]
+        steps:
+          - kind: success
+            at_millis: 1000000000000
+            litellm_params: {metadata: {adaptive_router_chosen_model: fast, session_id: s1}}
+            messages:
+              - {role: user, content: "write a python function to sort"}
+            response: {content: "def sort(): pass"}
+          - kind: success
+            at_millis: 1000000000001
+            litellm_params: {metadata: {adaptive_router_chosen_model: smart, session_id: s1}}
+            messages:
+              - {role: user, content: "ok do that again"}
+            response: {content: "done"}
+          - kind: success
+            at_millis: 1000000000002
+            litellm_params: {metadata: {adaptive_router_chosen_model: fast, session_id: s1}}
+            messages:
+              - {role: user, content: "draft an email to my boss"}
+            response: {content: "Dear boss"}
+compare: {ignore: []}

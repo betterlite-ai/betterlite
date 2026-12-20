@@ -1,0 +1,27 @@
+kind: http_scenario
+name: empty-installation
+config: |-
+  model_list: []
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: deprecations-answer-three-empty-buckets
+    request:
+      method: GET
+      path: /model/deprecations
+      headers:
+        authorization: Bearer sk-test
+    compare:
+      body: whole
+      ignore:
+        - pointer: /checked_at
+          why: each gateway stamps its own clock
+  - name: group-info-answers-an-empty-data-list
+    request:
+      method: GET
+      path: /model_group/info
+      headers:
+        authorization: Bearer sk-test
+    compare:
+      body: whole

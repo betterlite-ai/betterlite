@@ -3,3 +3,6 @@ deviations:
   - what: Stored MCP JSON over 1048576 bytes or depth 64 fails with a typed decode-limit error.
     why: The shared stored-input parser requires a finite resource bound.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/mcp_server/mcp_server_manager.py#L83-L85
+  - what: JSON read with serde_json, such as a request body or an MCPInfo or pinned tool parsed from text, that holds the object key "$serde_json::private::RawValue" fails with "unsupported nesting of RawValue", where LiteLLM's json.loads keeps it as an ordinary key. The stored-contract decoder parses on its own and still keeps it.
+    why: serde_json 1.0.157 refuses that key to fix RUSTSEC-2026-0649 and RUSTSEC-2026-0650, the second a stack overflow any parsed body could trigger through it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/mcp_server/mcp_server_manager.py#L83-L85

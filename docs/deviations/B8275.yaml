@@ -1,0 +1,36 @@
+task: B8275
+deviations:
+  - what: >-
+      A search tool whose search_tool_info is present and truthy but not an object lists without a
+      description; LiteLLM calls .get on that value and answers 500 with the Python error text.
+    why: >-
+      SearchToolInfoTypedDict declares search_tool_info as a mapping, and the task keeps the
+      description to a non-empty string read from that object. LiteLLM's AttributeError on a string,
+      number or list is a crash no working configuration relies on, so the listing answers 200 and
+      leaves the field out, as the task text says.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/search_endpoints/endpoints.py#L297-L298
+  - what: >-
+      A description that is truthy but not a string (a number, true, a list or an object) is left
+      out of the listed item; LiteLLM copies that JSON value into the item unchanged.
+    why: >-
+      SearchToolInfoTypedDict declares description as a string and the task narrows the field to a
+      non-empty string, so a value of another type is dropped instead of echoed back.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/search_endpoints/endpoints.py#L298-L300
+  - what: >-
+      A search request body over the shared 16 MiB transport limit is refused before it is parsed
+      and answers the generic 500; LiteLLM reads the whole body and lets orjson parse it.
+    why: >-
+      Every inbound body in betterlite is bounded by TransportLimits, and this route reads the raw
+      body the same way, so it reuses that default instead of an unbounded read. A working setup
+      sends search bodies far below the cap.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/search_endpoints/endpoints.py#L130-L131
+kept_bugs:
+  - what: >-
+      A request whose search_tool_name matches a router tool and whose metadata is present but not
+      an object answers the generic 500, because metadata.model_group is written before metadata is
+      normalized.
+    why: >-
+      The task keeps LiteLLM's step order on purpose, so the body edit fails where LiteLLM's does
+      instead of replacing the caller's value. The write happens before the pipeline, so no
+      failure hook runs; a working setup sends metadata as an object.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/search_endpoints/endpoints.py#L197-L199

@@ -1,0 +1,27 @@
+kind: helper
+name: minimax-messages-stream
+call:
+  b8580:
+    provider: minimax
+    model: MiniMax-M2.1
+    messages:
+      - role: user
+        content: hi
+    optional_params:
+      max_tokens: 64
+      stream: true
+    headers: {}
+    api_key: null
+    api_base: "https://api.minimax.test/anthropic"
+    global_api_key: null
+    environment:
+      MINIMAX_API_KEY: minimax-key
+    reply:
+      status: 200
+      body: ""
+    error:
+      message: stream broke
+      status: 502
+    stream: true
+env: {}
+compare: {ignore: []}

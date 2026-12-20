@@ -112,7 +112,7 @@ pub struct NativeRequest<'request> {
     pub litellm_params: IndexMap<String, Json>,
 }
 
-pub struct NativeSources<'context, 'environment, Source, Transport>
+pub struct PlatformSources<'context, 'environment, Source, Transport>
 where
     Source: DynamicMetadataSource,
     Transport: ModelInfoClient,
@@ -130,7 +130,7 @@ pub struct NativePrepared {
 // transform_anthropic_messages_request: the route prefix comes off, B2211 filters, B962 maps the body.
 pub async fn transform_request<Source, Transport>(
     request: &NativeRequest<'_>,
-    sources: &mut NativeSources<'_, '_, Source, Transport>,
+    sources: &mut PlatformSources<'_, '_, Source, Transport>,
 ) -> Result<NativePrepared, NativeTransformError>
 where
     Source: DynamicMetadataSource,

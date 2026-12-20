@@ -1,0 +1,18 @@
+kind: helper
+name: blocked-create-body-and-stream
+call:
+  b3673:
+    operation: responses_standalone
+    message: blocked
+    model: gpt-4o
+    original_response: {usage: {input_tokens: 2, output_tokens: 3, total_tokens: 5}}
+    stamp:
+      response_id: resp_00000000-0000-0000-0000-000000000080
+      message_id: msg_00000000-0000-0000-0000-000000000080
+      created_at: 1741476542
+    events: []
+    chunks: []
+    status_code: 400
+    message_id: msg_00000000-0000-0000-0000-000000000080
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,53 @@
+task: B8201
+deviations:
+  - what: >-
+      The three defaults and the header length limit are fixed constants: text-embedding-3-small, top_k 10,
+      similarity_threshold 0.3 and 150 characters. LiteLLM reads each from an environment variable with those
+      values as the fallback.
+    why: >-
+      betterlite takes configuration through the config crate, not the environment, and a constant keeps the
+      defaults identical on every host. A proxy that set the variables gets LiteLLM's default here instead; the
+      config block's own fields still override every value.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L157-L164
+  - what: >-
+      The hook depends on two ports, SemanticToolIndex (query extraction, filtering, index membership, readiness)
+      and SemanticFilterRuntime (startup index build, MCP expansion, served server names), where LiteLLM imports
+      SemanticMCPToolFilter, the LiteLLM proxy MCP handler and the router directly.
+    why: >-
+      betterlite-server depends on betterlite-server-ops, so the hook cannot name the B4685 filter or the server
+      router without a dependency cycle, and this repository forbids module-level state that a lazy import would
+      stand in for. The adapters that fill the ports live where B4685's filter and the MCP registry are reachable;
+      the hook's decisions are LiteLLM's, and the gateway routing math is betterlite-core's.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/mcp_semantic_filter/hook.py#L21-L31
+  - what: >-
+      A negative top_k in the config block resolves to 0; LiteLLM passes the negative integer to the semantic
+      router's limit.
+    why: >-
+      betterlite's settings hold top_k as an unsigned count and a negative limit cannot select a tool. docs/compatibility.md
+      refuses Python's duck typing for wrong-typed values; 0 keeps the configuration usable (the filter matches
+      nothing and the request keeps its tools) instead of failing startup.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/mcp_semantic_filter/hook.py#L503-L513
+  - what: >-
+      initialize_from_config has no ImportError branch for a missing semantic-router package.
+    why: >-
+      The router is compiled into the server, so the optional dependency LiteLLM installs with
+      litellm[semantic-router] cannot be absent and the warning it logs has no state to report.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/mcp_semantic_filter/hook.py#L529-L533
+  - what: >-
+      Metadata emission treats a metadata bucket that is not a JSON object, and a litellm_semantic_filter_stats
+      value that is not a non-empty string, as absent: the tools stay filtered and the response header hook emits
+      no header.
+    why: >-
+      LiteLLM's setdefault returns the existing non-object and the following item assignment raises TypeError,
+      which _emit_filter_metadata_safe swallows; its header hook then raises AttributeError on the next request
+      phase. betterlite logs the same emission warning and reads the header input defensively, so a request with a
+      string metadata field keeps the same filtered tools and gets no filter headers instead of a second failure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/mcp_semantic_filter/hook.py#L249-L251
+  - what: >-
+      An explicitly empty messages value is used as sent: an empty list or empty string does not fall back to
+      input, so no query is read and the tools are left unfiltered.
+    why: >-
+      docs/compatibility.md says an explicit [] or "" is used as given and Python's truthiness is not ported;
+      LiteLLM's `data.get("messages") or data.get("input")` treats both as absent and reads input instead.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/mcp_semantic_filter/hook.py#L356-L359
+kept_bugs: []

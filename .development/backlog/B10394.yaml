@@ -1,0 +1,13 @@
+id: B10394
+milestone: M8 platform
+title: Every audit row goes through the one AuditService, so audit_log_callbacks fire for the server routes and the settings routes get the service
+status: todo
+depends_on: [B10373, B10314, B10376, B8610, B065, B10295, B10281]
+file: tasks/B10394-one-audit-pipeline.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

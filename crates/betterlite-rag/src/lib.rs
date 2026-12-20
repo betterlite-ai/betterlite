@@ -1,5 +1,8 @@
 pub mod bedrock_ingestion;
 pub mod bedrock_provisioning;
+pub mod rag_ingest_entry;
+pub mod rag_step_ports;
+pub mod rag_store_ports;
 pub mod s3_vectors_ingestion;
 pub mod s3_vectors_search;
 pub mod s3_vectors_workflow;

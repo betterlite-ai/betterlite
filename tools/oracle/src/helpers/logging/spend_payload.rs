@@ -22,11 +22,11 @@ use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::model_visibility::testing::{Row, Snapshot};
 use betterlite_server::spend::payload::{
     CompletionStart, PayloadRequest, SpendPayloadSettings, SpendResponse, SpendRouter,
     get_logging_payload,
 };
+use betterlite_server_management::model_visibility::testing::{Row, Snapshot};
 use chrono::{DateTime, Utc};
 use input::{Input, ResponseInput, RouterInput, SettingsInput};
 use tokio::sync::watch;

@@ -18,13 +18,12 @@ use tokio::task::yield_now;
 
 use super::support::{cache, credentials, native, settings};
 use crate::aws_settings::credential_cache::{Parameter, cache_key};
-use crate::aws_settings::sources::{
-    SourceError, auth_selector_presence, resolve_local_credentials,
-};
+use crate::aws_settings::sources::{auth_selector_presence, resolve_local_credentials};
 use crate::aws_settings::{
     assume_role_parameters, bedrock_bearer_token, canonicalize_tags, pop_aws_auth_params,
     s3_static_key_pair,
 };
+use betterlite_http::aws_sources::SourceError;
 
 #[derive(Clone, Copy)]
 enum Case {

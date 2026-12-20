@@ -19,9 +19,10 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
 
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 
-use super::input::{Call, File, Mode};
+use super::input::{Call, File};
 
 struct NoFiles;
 
@@ -75,13 +76,13 @@ impl TranscriptionBinding for Recorder {
 }
 
 fn reply_text(
-    mode: Mode,
+    mode: EntryPoint,
     recorder: &Recorder,
     arguments: &BindingArguments<'_>,
 ) -> Result<Option<String>, Box<HelperError>> {
     let response = match mode {
-        Mode::Sync => audio_transcriptions(recorder, arguments).or_value_error()?,
-        Mode::Async => Builder::new_current_thread()
+        EntryPoint::Sync => audio_transcriptions(recorder, arguments).or_value_error()?,
+        EntryPoint::Async => Builder::new_current_thread()
             .build()
             .or_value_error()?
             .block_on(async_audio_transcriptions(recorder, arguments))

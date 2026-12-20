@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Error;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use aws_smithy_async::rt::sleep::{SharedAsyncSleep, TokioSleep};
@@ -16,12 +16,12 @@ use aws_types::os_shim_internal::Fs;
 use betterlite_bedrock::aws_endpoints::error::AwsEndpointError;
 use betterlite_bedrock::aws_endpoints::sts::{StsClientKwargs, StsSettings, sts_client_kwargs};
 use betterlite_bedrock::aws_settings::credential_cache::CredentialCache;
-use betterlite_bedrock::aws_settings::sources::NativeSources;
 use betterlite_config::tls::Verification;
 use betterlite_context::local_ttl_cache::{
     LocalTtlCache,
     dual::{Diagnostics, DualLocalCache},
 };
+use betterlite_http::aws_sources::NativeSources;
 use betterlite_redact::secret::Redactor;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::manager::ManagerState;
@@ -279,7 +279,7 @@ impl OidcClock for Ports {
 
 pub(super) fn secrets(token: Option<&str>) -> SecretLookup {
     SecretLookup {
-        manager: Some(ManagerState {
+        manager: Arc::new(RwLock::new(Some(Arc::new(ManagerState {
             client: SecretManagerClient::Vault(Arc::new(Ports(
                 token.map(|value| SecretString::from(value.to_owned())),
             ))),
@@ -287,7 +287,7 @@ pub(super) fn secrets(token: Option<&str>) -> SecretLookup {
             system: Some(KeyManagementSystem::HashicorpVault),
             access_mode: SecretAccessMode::ReadOnly,
             hosted_keys: None,
-        }),
+        })))),
         oidc_http: Arc::new(Ports(None)),
         azure_tokens: Arc::new(Ports(None)),
         clock: Arc::new(Ports(None)),

@@ -1,0 +1,93 @@
+id: B10279
+title: The router's pre-call checks drop deployments at their rpm limit
+description: >-
+  LiteLLM's Router._pre_call_checks has an RPM CHECK (router.py L12534-L12549) that betterlite never built. For each
+  deployment that passed the context window check, it reads two counts for the deployment's model_info id: the local
+  counter Router._update_usage (L8422-L8439) bumps after each successful call (_track_deployment_metrics,
+  L14622-L14633), and, unless routing_strategy is usage-based-routing-v2, the model group's usage window
+  `{model}:rpm:{HH-MM}` for the current UTC minute (L12487-L12493), a map of model id to count. The larger count is the
+  current request count. When litellm_params.rpm is an int and rpm <= that count, the deployment leaves the pool and
+  _rate_limit_error is set. When every deployment left and _rate_limit_error is set, the router raises
+  RouterRateLimitErrorBasic(model) with "No deployments available for selected model." (L12603-L12614), before the
+  context window error. The whole check runs only with enable_pre_call_checks on and messages or input set, as
+  pre_call_pool already guards.
+
+
+  B364 owned _pre_call_checks, and crates/betterlite-router/src/router_core/pipeline/filters.rs's pre_call_pool has the
+  context window, supported-parameter and (after B10276) region filters, but no rpm filter, and EligibilityError
+  (static_eligibility/error.rs) has no rate limit variant. The counts exist: router_observations/track.rs's update_usage
+  keeps the local counter keyed by deployment id, and usage_routing/window.rs's UsageWindows holds the group windows
+  under window_keys. No open task owns the check; B016, B362 and B363 only list B364 as the owner of these lines.
+
+
+  Add the rpm filter as a module in crates/betterlite-router/src/static_eligibility/ beside the region filter, applied
+  in pre_call_pool at LiteLLM's place in the per-deployment loop: after the context window check, before the region
+  check. RouteServices (router_core/services.rs) gains a method with a default answering no usage, which reads both
+  counts for a model id and model group; implement it in crates/betterlite-server/src/routing/router_core.rs
+  (RouterServices) and routing_state.rs (RoutingState) over the router's counter store and usage windows they already
+  hold. RoutePolicy carries whether the routing strategy is usage-based-routing-v2, filled where the server builds it.
+  EligibilityError gains a variant for RouterRateLimitErrorBasic with LiteLLM's message; follow where _pre_call_checks'
+  callers let it through to the proxy answer and give the same answer.
+
+
+  Tests: static_eligibility behaviors for a deployment under, at and over its rpm by the local count and by the group
+  window, the larger count winning, a non-integer rpm (a float, a string) ignored as LiteLLM's isinstance check does,
+  the group window skipped under usage-based-routing-v2, and an emptied pool raising the rate limit error ahead of the
+  context window error; and a router_core behaviors case through pre_call_pool.
+scope:
+  paths:
+    - crates/betterlite-router/src/static_eligibility.rs
+    - crates/betterlite-router/src/static_eligibility/**
+    - crates/betterlite-router/src/router_core/pipeline/filters.rs
+    - crates/betterlite-router/src/router_core/route.rs
+    - crates/betterlite-router/src/router_core/services.rs
+    - crates/betterlite-router/src/router_core/tests.rs
+    - crates/betterlite-router/src/router_core/tests/**
+    - crates/betterlite-server/src/routing/router_core.rs
+    - crates/betterlite-server/src/routing/router_core/**
+    - crates/betterlite-server/src/routing/routing_state.rs
+    - crates/betterlite-server/src/routing/routing_state/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12534-L12549
+    why: The RPM CHECK inside _pre_call_checks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12603-L12614
+    why: The rate limit error when every deployment failed the check.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8422-L8439
+    why: The local per-deployment counter the check reads.
+dod:
+  - text: With pre-call checks on, a deployment whose integer rpm is at or below the larger of its local count and its group window count leaves the pool, and the group window is skipped under usage-based-routing-v2.
+    proof: [eligibility-tests, router-core-tests]
+  - text: When the rpm check empties the pool the router answers RouterRateLimitErrorBasic's message ahead of the context window error.
+    proof: [eligibility-tests, router-core-tests]
+  - text: The server's route services read the router's real counters and windows.
+    proof: [server-routing-tests]
+checks:
+  optional: [mutants]
+  commands:
+    - id: eligibility-tests
+      why: the rpm filter keeps or drops the wrong deployments or raises the wrong error
+      run: >-
+        cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^static_eligibility::/)'
+    - id: router-core-tests
+      why: pre_call_pool skips the rpm filter or runs it in the wrong place
+      run: >-
+        cargo nextest run --locked -p betterlite-router --no-tests=fail
+        -E 'test(/::router_core_behaviors(::|$)/) - test(/replays_the_.*_corpus/)'
+    - id: server-routing-tests
+      why: the server's route services answer no usage or the wrong counts
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail
+        -E 'test(/^routing::router_core::/) | test(/^routing::routing_state::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Counting requests: update_usage and the usage-based routing windows, done."
+  - "The model-level rate limit pre-call check in crates/betterlite-router/src/model_rate_limits, a different check."
+pitfalls:
+  - "Python's isinstance(rpm, int) is true for a bool too, so a stored rpm of true acts as 1; match that rather than refusing it."
+  - The group window minute is UTC (get_utc_datetime), while lowest_tpm_rpm.py writes with datetime.now(); window_keys already uses UTC, so keep reading through it.
+review_level: standard
+budget:
+  max_changed_lines: 1200
+  max_new_expects: 0

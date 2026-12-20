@@ -1,0 +1,13 @@
+id: B10392
+milestone: M8 platform
+title: The MCP registry holds the one BYOK credential cache, and the auth invalidation subscriber evicts it
+status: todo
+depends_on: [B9997, B5121, B8195, B10269, B10290, B10299]
+file: tasks/B10392-byok-credential-cache.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

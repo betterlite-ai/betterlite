@@ -3,11 +3,11 @@ use std::time::Duration;
 
 use betterlite_http::proxy::base_builder;
 use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use reqwest::blocking::ClientBuilder;
 use secrecy::{ExposeSecret as _, SecretString};
 use thiserror::Error;
 
-use crate::headroom::text::lossy_text;
 use crate::primitives::json_value::JsonValue;
 
 #[derive(Debug, Clone)]
@@ -78,7 +78,7 @@ impl JwtTransport for ReqwestJwtTransport {
         if bytes.len() > limit {
             return Err(JwtError::TooLarge { limit });
         }
-        let body = lossy_text(&bytes);
+        let body = decode_replacing_invalid(&bytes);
         if status >= 400 {
             return Err(JwtError::Status { status, body });
         }

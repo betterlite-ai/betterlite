@@ -1,5 +1,5 @@
-use betterlite_server::worker_options::callback_settings::CallbackSettings;
-use betterlite_server::worker_options::*;
+use betterlite_server_ops::worker_options::callback_settings::CallbackSettings;
+use betterlite_server_ops::worker_options::*;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::env;

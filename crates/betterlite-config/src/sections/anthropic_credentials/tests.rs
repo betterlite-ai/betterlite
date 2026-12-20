@@ -156,3 +156,23 @@ fn anthropic_credentials_config_cases(#[case] case: u8) {
         }
     }
 }
+
+// litellm_settings.anthropic_key resolves like the other secret settings and leaves ANTHROPIC_API_KEY alone
+#[test]
+fn loads_litellm_anthropic_key() {
+    assert!(load("", &[]).unwrap().anthropic_key.is_none());
+    let loaded = load(
+        "litellm_settings:\n  anthropic_key: os.environ/ANTHROPIC_SETTING_KEY\n",
+        &[
+            ("ANTHROPIC_SETTING_KEY", "sk-ant-setting"),
+            ("ANTHROPIC_API_KEY", "sk-ant-variable"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        revealed(loaded.anthropic_key.as_ref()),
+        Some("sk-ant-setting")
+    );
+    assert_eq!(revealed(loaded.api_key.as_ref()), Some("sk-ant-variable"));
+    assert!(!format!("{loaded:?}").contains("sk-ant-setting"));
+}

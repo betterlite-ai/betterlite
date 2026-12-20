@@ -1,0 +1,9 @@
+kind: probe
+name: all-bundled-presets-parse
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      complexity_evaluation:
+        function: presets
+compare: {ignore: []}

@@ -1,0 +1,16 @@
+kind: http_scenario
+name: riva-missing-endpoint
+config: |-
+  model_list:
+    - model_name: transcript
+      litellm_params: {model: nvidia_riva/stt, api_key: riva-key}
+  general_settings: {master_key: sk-test}
+env: {NVIDIA_RIVA_API_KEY: riva-key, NVIDIA_NIM_API_KEY: nim-key}
+steps:
+  - name: missing-endpoint
+    request: {method: POST, path: /v1/audio/transcriptions, headers: {authorization: Bearer sk-test}, body_kind: multipart, body: {parts: [{name: model, text: transcript}, {name: file, filename: audio.wav, content_type: audio/wav, text: wave}]}}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

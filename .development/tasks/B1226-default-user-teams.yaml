@@ -73,9 +73,14 @@ description: >-
   exclusions apply; production SQL counts. Do not duplicate dependency implementations.
 scope:
   paths:
-    - crates/betterlite-server/src/default_user_teams.rs
-    - crates/betterlite-server/src/default_user_teams/**
-    - crates/betterlite-server/Cargo.toml
+    - "tools/oracle/helpers/pyrightconfig.json"
+    - "tools/oracle/helpers/b780/fixtures/world.py"
+    - "tools/oracle/helpers/b780/fixtures/types.py"
+    - "tools/oracle/helpers/b780/fixtures/**"
+    - "crates/betterlite-config/tests/fixtures/unsupported/**"
+    - crates/betterlite-server-management/src/default_user_teams.rs
+    - crates/betterlite-server-management/src/default_user_teams/**
+    - crates/betterlite-server-management/Cargo.toml
     - tools/oracle/src/helpers/server/default_user_teams.rs
     - tools/oracle/src/helpers/server/default_user_teams/**
     - tools/oracle/helpers/default_user_teams.py
@@ -120,7 +125,7 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^default_user_teams::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^default_user_teams::tests::/)
         - test(/replays_the_/)'
     - id: helper-python
       why: The referenced helper adapter is missing or strict Python checking fails.
@@ -177,11 +182,11 @@ out_of_scope:
   - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B796 owns get_user_key_counts (L2067-L2101),
     _validate_sort_params (L2104-L2133), _authorize_user_list_request (L2136-L2199), get_users (L2224-L2388).'
   - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B797 owns delete_user (L2397-L2604).'
-  - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B798 owns resolve_user_daily_activity_entity_ids
-    (L2866-L2875), _resolve_user_email_metadata (L2878-L2889), get_user_daily_activity (L2899-L3004).'
+  - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B10158 owns resolve_user_daily_activity_entity_ids
+    (L2866-L2875); B798 owns _resolve_user_email_metadata (L2878-L2889), get_user_daily_activity (L2899-L3004).'
   - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B1203 owns _resolve_org_filter_for_user_search
-    (L2653-L2716), _resolve_team_org_filter (L2719-L2754), ui_view_users (L2766-L2860), _user_search_where
-    (L2205-L2215).'
+    (L2653-L2716), _resolve_team_org_filter (L2719-L2754), ui_view_users (L2766-L2860).'
+  - 'litellm/proxy/management_endpoints/internal_user_endpoints.py: B10149 owns _user_search_where (L2205-L2215).'
   - 'litellm/proxy/management_endpoints/internal_user_endpoints.py::add_internal_user_to_organization:
     no production caller at the pinned commit; repository-wide identifier search finds only this definition.'
   - No new untyped byte boundary; shared config/HTTP/row decoders remain with their named owners.

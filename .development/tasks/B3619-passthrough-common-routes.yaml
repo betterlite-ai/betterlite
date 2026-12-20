@@ -33,8 +33,8 @@ description: >-
   OpenAI alias (`openai_alias_route`). `/openai_passthrough/{endpoint}` accepts GET, POST, PUT, DELETE and PATCH, authenticates through B052, and calls the OpenAI pass-through handler that B3628 builds for `/openai/{endpoint}` with the same endpoint, request, response and key, returning its result unchanged. It adds no logic. It exists so that /openai_passthrough/v1/responses reaches OpenAI and not the native Responses API. Name of that handler: read it from B3628's task file; if B3628 names none, report a blocker.
 scope:
   paths:
-    - crates/betterlite-server/src/passthrough_common_routes.rs
-    - crates/betterlite-server/src/passthrough_common_routes/**
+    - crates/betterlite-server-passthrough/src/passthrough_common_routes.rs
+    - crates/betterlite-server-passthrough/src/passthrough_common_routes/**
     - tools/oracle/helpers/b3619.py
     - tools/oracle/helpers/b3619/**
     - tools/oracle/src/helpers/server/b3619.rs
@@ -85,25 +85,25 @@ checks:
   commands:
     - id: router-tests
       why: a path or method is missing from the router, two paths collide, or the alias loses to a native route
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_common_routes::tests::router(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_common_routes::tests::router(::|$)/)'
     - id: target-tests
       why: the streaming text test or the shared target build is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_common_routes::tests::target(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_common_routes::tests::target(::|$)/)'
     - id: gemini-tests
       why: the Gemini key lookup, auth string, query merge or missing-credential error is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_common_routes::tests::gemini(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_common_routes::tests::gemini(::|$)/)'
     - id: bearer-tests
       why: a Bearer header, a base default or the OpenRouter root is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_common_routes::tests::bearer(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_common_routes::tests::bearer(::|$)/)'
     - id: anthropic-tests
       why: the Anthropic base order, header merge or 401 is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_common_routes::tests::anthropic(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_common_routes::tests::anthropic(::|$)/)'
     - id: cursor-tests
       why: the Cursor credential walk, Basic header or 401 is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_common_routes::tests::cursor(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_common_routes::tests::cursor(::|$)/)'
     - id: alias-tests
       why: the /openai_passthrough alias does not call the OpenAI handler or changes its result
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_common_routes::tests::alias(::|$)/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^passthrough_common_routes::tests::alias(::|$)/)'
 oracle_cases: []
 deviations:
   - what: The TypeSafe and OpenRouter bases are read from the environment variable through betterlite-config, not through a key-management secret manager.

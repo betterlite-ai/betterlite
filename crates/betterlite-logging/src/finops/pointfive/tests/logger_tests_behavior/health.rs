@@ -24,8 +24,7 @@ async fn a_missing_key_reports_unhealthy() {
     let logger = PointFiveLogger::new(
         PointFiveInitParams::default(),
         deps_from(source, None, false),
-    )
-    .expect("the key resolves at startup");
+    );
     available.store(false, Ordering::SeqCst);
     let status = logger.async_health_check().await;
     assert_eq!(status.status, HealthState::Unhealthy);
@@ -66,8 +65,7 @@ async fn a_secret_lookup_error_reports_unhealthy() {
     let logger = PointFiveLogger::new(
         PointFiveInitParams::default(),
         deps_from(source, None, false),
-    )
-    .expect("the client resolves at startup");
+    );
     available.store(false, Ordering::SeqCst);
     let status = logger.async_health_check().await;
     assert_eq!(status.status, HealthState::Unhealthy);

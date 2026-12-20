@@ -27,6 +27,8 @@ env:
   TEST_SHARDS: 6
   # cargo mutants tests one mutant at a time, so a task pull request splits them over six runners; three took a median 20 and a p90 38 minutes on 11-13
   MUTANTS_SHARDS: 6
+  # the queue splits the edited crates the same way: at two shards 7 of the last 40 queue runs had a shard at 58 to 69 minutes against the queue's 60-minute limit; every shard builds for 15 to 30 minutes and only the tests divide (B047's run 48980393017: 30 minutes of build, then 26k tests in 38), so four keep the slowest near 50
+  EDITED_SHARDS: 4
 
 concurrency:
   group: gate-${{ github.event.pull_request.number || github.event.merge_group.head_ref || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'scheduled') || github.ref }}
@@ -48,10 +50,11 @@ jobs:
     outputs:
       base: ${{ steps.find.outputs.base }}
       task: ${{ steps.find.outputs.task }}
-      parts: ${{ steps.find.outputs.parts }}
+      parts: ${{ steps.passed.outputs.parts }}
       first: ${{ steps.find.outputs.first }}
-      mutants: ${{ steps.find.outputs.mutants }}
+      mutants: ${{ steps.passed.outputs.mutants }}
       all-tests: ${{ steps.find.outputs.all-tests }}
+      mutants-key: ${{ steps.find.outputs.mutants-key }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,6 +75,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           all_tests=""
+          mutants_key=""
           if [[ $EVENT == merge_group ]]; then
             base=$QUEUE_BASE
             number=$(sed -E 's#^refs/heads/gh-readonly-queue/[^/]+/pr-([0-9]+)-.*$#\1#' <<<"$QUEUE_REF")
@@ -109,11 +113,15 @@ jobs:
               optional=$(yq '.checks.optional[]' "${task_files[0]}")
               if grep -qx mutants <<<"$optional"; then
                 parts=$(jq -cn --argjson shards "$MUTANTS_SHARDS" '["lint","task"] + [range(1; $shards + 1) | "mutants-\(.)"]')
+                tests=$(yq '.checks.mutants_tests // ""' "${task_files[0]}")
+                # the test filter plus only the +/- lines and file names of every Rust change, so a main merge that moves the change keeps its key
+                mutants_key="mutants-pass-$task-$({ printf '%s\n' "$tests"; git diff "$base" HEAD -- '*.rs' | sed -nE '/^(diff --git |[-+])/p'; } | sha256sum | cut -c1-64)"
               fi
             fi
-          elif [[ $EVENT == merge_group && -n $task ]]; then
+          elif [[ $EVENT == merge_group && (-n $task || $branch == plan/*) ]]; then
             # the pull request run passed the task's own checks, and edited runs every test of the crates the queued change edits (Max, 11-15)
-            parts='["lint","edited"]'
+            # a plan PR's skeleton modules edit betterlite-server, and its 8,264 test-seconds in one tests part outlast the queue's 60 minute check limit (#4071, 12-15)
+            parts=$(jq -cn --argjson shards "$EDITED_SHARDS" '["lint"] + [range(1; $shards + 1) | "edited-\(.)"]')
           elif [[ $EVENT == push ]]; then
             parts='["lint"]'
           elif [[ ($EVENT == merge_group || $EVENT == schedule) && -z $all_tests ]]; then
@@ -129,10 +137,64 @@ jobs:
           if [[ $EVENT == schedule ]] && { [[ -n $all_tests ]] || grep -qE '(^|/)Cargo\.(toml|lock)$|^rust-toolchain' <<<"$changed"; }; then
             parts=$(jq -c '. + ["cache"]' <<<"$parts")
           fi
+          # a run that tests everything builds the saml feature too, which no default build reaches
+          if [[ -n $all_tests ]]; then
+            parts=$(jq -c '. + ["saml"]' <<<"$parts")
+          fi
           echo "branch $branch, base $base, task ${task:-none}, all tests ${all_tests:-no}, parts $parts"
           first=$(jq -c '[.[] | select(startswith("mutants-") | not)]' <<<"$parts")
           mutants=$(jq -c '[.[] | select(startswith("mutants-"))]' <<<"$parts")
-          printf 'base=%s\ntask=%s\nparts=%s\nfirst=%s\nmutants=%s\nall-tests=%s\n' "$base" "$task" "$parts" "$first" "$mutants" "$all_tests" >> "$GITHUB_OUTPUT"
+          printf 'base=%s\ntask=%s\nparts=%s\nfirst=%s\nmutants=%s\nall-tests=%s\nmutants-key=%s\n' "$base" "$task" "$parts" "$first" "$mutants" "$all_tests" "$mutants_key" >> "$GITHUB_OUTPUT"
+
+      # a main merge, the done mark or a hand merge gives the PR a new head with the same change, and B8595's mutants took 17 runner hours a run on 11-28 (Max, 11-28)
+      - name: Look for a mutants pass on the same change
+        id: lookup
+        if: steps.find.outputs.mutants-key != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mutants-pass
+          key: ${{ steps.find.outputs.mutants-key }}
+          lookup-only: true
+
+      - name: Leave out the mutants parts after a pass
+        id: passed
+        env:
+          PARTS: ${{ steps.find.outputs.parts }}
+          MUTANTS: ${{ steps.find.outputs.mutants }}
+          HIT: ${{ steps.lookup.outputs.cache-hit }}
+          KEY: ${{ steps.find.outputs.mutants-key }}
+        run: |
+          if [[ $HIT == true ]]; then
+            echo "mutants passed on this change before ($KEY)"
+            PARTS=$(jq -c '[.[] | select(startswith("mutants-") | not)] + ["mutants-passed"]' <<<"$PARTS")
+            MUTANTS='[]'
+          fi
+          printf 'parts=%s\nmutants=%s\n' "$PARTS" "$MUTANTS" >> "$GITHUB_OUTPUT"
+
+  # an entry that leaves the queue gives every entry behind it a new group and run, and the old group's run kept its runners (99 queue runs for 62 PRs on 11-28)
+  replaced:
+    name: cancel the replaced queue runs
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel this PR's older queue runs
+        env:
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prefix=$(sed -E 's#^refs/heads/(gh-readonly-queue/[^/]+/pr-[0-9]+-).*$#\1#' <<<"$QUEUE_REF")
+          if [[ $prefix == "$QUEUE_REF" ]]; then echo "no PR number in $QUEUE_REF"; exit 1; fi
+          older=$(curl -fsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPOSITORY/actions/workflows/gate.yml/runs?event=merge_group&per_page=100" | jq -r --arg prefix "$prefix" --argjson run "$RUN_ID" '.workflow_runs[] | select(.status != "completed" and .id < $run and (.head_branch | startswith($prefix))) | .id')
+          for id in $older; do
+            echo "cancelling run $id, an older group of ${prefix%-}"
+            curl -fsS --retry 3 -X POST -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPOSITORY/actions/runs/$id/cancel" > /dev/null
+          done
 
   checks:
     name: checks
@@ -147,10 +209,10 @@ jobs:
       task: ${{ needs.find.outputs.task }}
       all-tests: ${{ needs.find.outputs.all-tests }}
 
-  # 79% of mutant runner time on 11-15 went to pushes whose lint or task part had already failed
+  # on 11-15 79% of mutant runner time went to pushes whose lint or task part had failed; mutants start beside them since 11-29 to save that part's 31 minutes a round (Max), and pr-watch reports a failed lint or task part without waiting for them
   mutants:
     name: mutants
-    needs: [find, checks]
+    needs: find
     if: needs.find.outputs.mutants != '[]'
     permissions:
       contents: read
@@ -170,7 +232,7 @@ jobs:
     runs-on: ubuntu-24.04
     # actions/cache keeps a path outside the workspace relative to it, so the save has to run in the shards' image or their restore lands outside $HOME (11-17)
     container:
-      image: rust:1.98.0-slim-trixie@sha256:17d1ba895198f9934c6314ec5346a0d5115372f3243390c3d731e242f35c2f27
+      image: public.ecr.aws/docker/library/rust:1.98.0-slim-trixie@sha256:17d1ba895198f9934c6314ec5346a0d5115372f3243390c3d731e242f35c2f27
     timeout-minutes: 10
     permissions: {}
     steps:
@@ -225,3 +287,18 @@ jobs:
         run: |
           echo "find $FIND, checks $CHECKS, mutants $MUTANTS"
           [[ $FIND == success && $CHECKS == success && ($MUTANTS == success || $MUTANTS == skipped) ]]
+
+      - name: Write the mutants pass
+        if: needs.mutants.result == 'success' && needs.find.outputs.mutants-key != ''
+        env:
+          KEY: ${{ needs.find.outputs.mutants-key }}
+        run: mkdir -p mutants-pass && printf '%s\n' "$KEY" > mutants-pass/key
+
+      # a cache the API refuses to save costs one more mutants run, not a red gate
+      - name: Keep the mutants pass for the same change
+        if: needs.mutants.result == 'success' && needs.find.outputs.mutants-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mutants-pass
+          key: ${{ needs.find.outputs.mutants-key }}

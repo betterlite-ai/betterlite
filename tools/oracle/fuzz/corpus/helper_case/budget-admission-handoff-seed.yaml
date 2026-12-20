@@ -1,0 +1,25 @@
+kind: helper
+name: budget-admission-handoff-seed
+call:
+  budget_admission_handoff:
+    calls:
+      - route: /v1/chat/completions
+        router:
+          groups:
+            free: {input: 0.0, output: 0.0}
+          deployments:
+            free:
+              - model_info: {id: dep-free}
+          costs:
+            dep-free: {input_cost_per_token: 0.0, output_cost_per_token: 0.0}
+          cache: {}
+        body:
+          model: free
+      - route: /v1/chat/completions
+        router:
+          cache: {}
+        body:
+          model: charged
+env: {}
+compare:
+  ignore: []

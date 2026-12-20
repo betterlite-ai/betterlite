@@ -6,6 +6,7 @@ use betterlite_bedrock::request_policy::{
     BedrockRequestPolicy, OneResponse, Params, REQUEST_METADATA_HEADER, RequestValue,
     merge_invoke_headers,
 };
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 use futures_util::{StreamExt as _, stream};
@@ -44,15 +45,8 @@ pub(crate) enum PolicyStep {
     },
     Iterate {
         response: Value,
-        calls: Vec<IteratorCall>,
+        calls: Vec<EntryPoint>,
     },
-}
-
-#[derive(Debug, Clone, Copy, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum IteratorCall {
-    Sync,
-    Async,
 }
 
 pub(crate) fn invoke_request_policy(input: &BedrockRequestPolicyInput) -> HelperResult {
@@ -144,14 +138,14 @@ fn merge(
     Ok(json!(merged.into_iter().collect::<Vec<_>>()))
 }
 
-fn iterate(response: &Value, calls: &[IteratorCall]) -> Value {
+fn iterate(response: &Value, calls: &[EntryPoint]) -> Value {
     let mut responses: OneResponse<&Value> = Some(response).into_iter();
     let mut context = Context::from_waker(Waker::noop());
     let mut outcomes = Vec::new();
     for call in calls {
         let next = match call {
-            IteratorCall::Sync => Poll::Ready(responses.next()),
-            IteratorCall::Async => stream::iter(&mut responses).poll_next_unpin(&mut context),
+            EntryPoint::Sync => Poll::Ready(responses.next()),
+            EntryPoint::Async => stream::iter(&mut responses).poll_next_unpin(&mut context),
         };
         outcomes.push(match next {
             Poll::Ready(Some(value)) => json!({"yield": value}),

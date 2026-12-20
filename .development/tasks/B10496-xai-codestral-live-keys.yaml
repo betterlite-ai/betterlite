@@ -1,0 +1,164 @@
+id: B10496
+title: The xAI and Codestral chat fallbacks, Codestral FIM and the xAI batch list read their provider variables per call through LiveSecrets
+description: >-
+  LiteLLM reads the xAI and Codestral variables through get_secret_str or get_secret at the call: get_llm_provider's
+  xAI arm reads `api_base or XAI_API_BASE` and the chat-order key `api_key or litellm.xai_key or XAI_API_KEY`
+  (get_llm_provider_logic.py L770-L774, xai/chat/transformation.py L46-L51, xai/common_utils.py L54-L75), its
+  codestral arm reads `api_base or get_secret("CODESTRAL_API_BASE")` and `api_key or get_secret_str("CODESTRAL_API_KEY")`
+  (L695-L698), _complete_text_completion_codestral reads `api_key or litellm.api_key or get_secret("CODESTRAL_API_KEY")`
+  (main.py L4008-L4019), and the xAI batch config reads `api_base or XAI_API_BASE` and the chat-order key per call
+  (xai/batches/transformation.py L60-L73). get_secret asks the configured secret manager first when it is consulted
+  (secret_managers/main.py L316-L395). betterlite reads these at load or from a startup copy: betterlite-provider
+  xai_mistral/target.rs fills a chat or embedding deployment's empty base and missing key by converting the
+  xai_identity and codestral_credentials sections (and mistral_credentials for mistral) over `self_hosted.environment` (a startup copy
+  of Shared.environment) inside the sync prepare; the /v1/completions FIM leaf takes codestral_credentials' fim_key,
+  which folds CODESTRAL_API_KEY in at load; and GET /v1/batches hands XaiBatches the xai_identity section. So a key
+  held only in a secret manager never reaches these calls, and a rotated one never refreshes. The router's chat,
+  text and embedding attempts already read get_llm_provider's names live (B10460, B10471), so the deployment usually
+  arrives filled; target.rs's fallback then stays the only place a startup value can win over a live answer, and this
+  task removes it.
+
+
+  The chat and embedding fallback. XaiMistral overrides B10493's Adapter::credentials stage (run by
+  Provider::prepare_with_secrets before prepare). For an xai or codestral Chat, Stream or Embedding request (never a native XaiMistral request,
+  whose models and native actions keep their own paths) it awaits `target::resolve_live(deployment, slug, secrets)`, written over the Passed and Resolved
+  in B10493's provider/credentials.rs,
+  over the LiveSecrets on the deployment's regional runtime (B10476; the three server callers set it on every provider
+  call), and writes api_key, api_base and the chat endpoint into the deployment as target::resolve does today. It reads
+  a base name only when the deployment's api_base is empty and a key name only when the deployment carries no key, in
+  each slug's order: xai, XAI_API_BASE through secret_str then xai_chat's default base, and the key after the loaded
+  identity's xai_key through `secret_str("XAI_API_KEY")` (chat order, never the generic litellm key; after B10282 the
+  identity comes from deployment.subscription); codestral, `secret_text("CODESTRAL_API_BASE")` then the default base and
+  `secret_str("CODESTRAL_API_KEY")`. A read error answers B10493's read_failure. prepare then
+  takes an xai or codestral deployment as it came: target::resolve stops converting xai_identity and
+  codestral_credentials over the startup map, and for a caller that never runs the stage (the Python binding, the
+  setup wizard, the policy catalog and the sync tests, none of which sets the regional runtime) it only fills an empty
+  base with the slug's public default and the endpoint, and leaves the key as it came. The mistral arm keeps its
+  current read.
+
+
+  The FIM leaf. betterlite-core xai_mistral/fim.rs's fim_target takes the key LiteLLM's chain answers, and
+  xai_mistral.rs's fim awaits it first: the passed key, codestral_credentials' litellm api_key, then
+  `secret_text("CODESTRAL_API_KEY")` (B10470) through a `&LiveSecrets` the server's CompletionCalls passes from
+  `state.shared.live_secrets` (routes/completions.rs, next to where it hands over the section today). codestral_credentials
+  keeps only its litellm_settings values (api_key, api_base as global_base) and drops chat_key, chat_base and the
+  CODESTRAL_API_KEY fold in fim_key; tests/xai_mistral_settings.rs loses the rows for the dropped fields. Give
+  betterlite-core the betterlite-secret-managers dependency unless B10473, B10476, B10477 or B10479 already added it.
+
+
+  The xAI batch list. BatchListRouteState gains `secrets: LiveSecrets` (a clone of state.shared.live_secrets where
+  batch_list_route.rs builds it), and run_xai_list (transport.rs) builds a per-call xai_identity::Settings copy whose
+  api_base is `secret_str("XAI_API_BASE")` only when the call names no base, and whose environment_key is
+  `secret_str("XAI_API_KEY")` only when neither the call's key nor xai_key is set, then hands it to XaiBatches as today.
+  The xai_identity section keeps its two environment fields for B10282's account, the audio route and the Python
+  binding.
+
+
+  The recording reader in the tests below is B10470's RecordingReader with live_with_reader; write no fake of your own.
+  xai_mistral/tests/live_target.rs in betterlite-provider (declared in xai_mistral/tests.rs), names starting `live_`,
+  calling Provider::prepare_with_secrets over a deployment whose regional runtime carries a live_with_reader LiveSecrets: an
+  xai chat with no key and hosted_keys [XAI_API_KEY] sends the reader's Bearer and a changed answer reaches the next
+  call; a loaded xai_key leaves XAI_API_KEY unasked; an empty api_base with XAI_API_BASE only in the map sends there
+  and the reader records no read of it; a codestral chat with no key sends the reader's CODESTRAL_API_KEY and
+  CODESTRAL_API_BASE held as "true" answers an error naming it; a
+  deployment with key and base asks for nothing. betterlite-core xai_mistral/tests/live_fim.rs, names starting
+  `live_fim_`: the reader's CODESTRAL_API_KEY reaches the FIM request when no key is passed and litellm api_key is
+  unset, and a set litellm api_key leaves it unasked. betterlite-server api/batch_list_route tests, names starting
+  `live_xai_`: an xAI list with no key sends the reader's Bearer to the reader's XAI_API_BASE, and a changed answer
+  reaches the next request.
+
+
+  HTTP case tools/oracle/cases/secret-managers/xai-mistral/vault-held-codestral-fim-key.yaml, modeled on
+  providers/xai-mistral/codestral-chat-and-fim.yaml's FIM call: `native_feature_eligibility: true`; one model_list row
+  with model text-completion-codestral/codestral-latest, api_base "{{upstream}}/v1/fim/completions" and no api_key;
+  router_settings num_retries 0; general_settings.key_management_system hashicorp_vault and
+  key_management_settings.hosted_keys [CODESTRAL_API_KEY]; env HCP_VAULT_ADDR "{{upstream}}" and HCP_VAULT_TOKEN
+  oracle-vault-token, with no CODESTRAL_API_KEY; the upstream answers the KV v2 read (/v1/secret/data/CODESTRAL_API_KEY)
+  with {"data": {"data": {"key": "vault-codestral-key"}}} and then the FIM reply; POST /v1/completions compares
+  content-type and the upstream authorization header.
+scope:
+  paths:
+    - crates/betterlite-provider/src/xai_mistral.rs
+    - crates/betterlite-provider/src/xai_mistral/target.rs
+    - crates/betterlite-provider/src/xai_mistral/tests.rs
+    - crates/betterlite-provider/src/xai_mistral/tests/**
+    - crates/betterlite-core/Cargo.toml
+    - crates/betterlite-core/src/xai_mistral.rs
+    - crates/betterlite-core/src/xai_mistral/fim.rs
+    - crates/betterlite-core/src/xai_mistral/tests.rs
+    - crates/betterlite-core/src/xai_mistral/tests/**
+    - crates/betterlite-config/src/sections/codestral_credentials.rs
+    - crates/betterlite-config/src/sections/codestral_credentials/**
+    - crates/betterlite-config/tests/xai_mistral_settings.rs
+    - crates/betterlite-server/src/routes/completions.rs
+    - crates/betterlite-server/src/api/batch_list_route.rs
+    - crates/betterlite-server/src/api/batch_list_route/**
+    - tools/oracle/cases/secret-managers/xai-mistral/**
+    - Cargo.lock
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/xai/common_utils.py#L54-L75
+    why: The xAI base and the chat-order key, XAI_API_KEY after litellm.xai_key and never the generic key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L695-L698
+    why: Codestral's base through get_secret and key through get_secret_str.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4008-L4019
+    why: The FIM arm's base chain without an environment read and its key chain ending in get_secret("CODESTRAL_API_KEY").
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/xai/batches/transformation.py#L60-L73
+    why: The xAI batch base and key, read per call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L316-L395
+    why: get_secret's manager branch, the hosted_keys allowlist and the access_mode gate.
+dod:
+  - text: >-
+      An xai or codestral chat or embedding deployment with an empty base or no key reads the missing names in
+      the credential step through LiveSecrets, in chain order, and prepare reads no startup map.
+    proof: [target-live-tests]
+  - text: The Codestral FIM leaf reads CODESTRAL_API_KEY per call after the passed and litellm keys, and codestral_credentials reads no environment name.
+    proof: [fim-live-tests, oracle, settings]
+  - text: GET /v1/batches for xAI reads XAI_API_KEY and XAI_API_BASE per call through the server's LiveSecrets.
+    proof: [batch-list-live-tests]
+  - text: The xai_mistral, completions, batch list and settings tests still pass.
+    proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+    - id: target-live-tests
+      why: the fallback still converts the sections over the startup map, or asks for a name the chain does not reach
+      run: "! grep -q 'codestral_credentials' crates/betterlite-provider/src/xai_mistral/target.rs && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^xai_mistral::tests::live_target::/)'"
+    - id: fim-live-tests
+      why: the FIM key still comes from the load-time fold
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^xai_mistral::tests::live_fim::live_fim_/)'
+    - id: batch-list-live-tests
+      why: the xAI batch list still hands XaiBatches the load-time section
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::batch_list_route::tests::live_xai_/)'
+    - id: settings
+      why: codestral_credentials still reads CODESTRAL_API_KEY or CODESTRAL_API_BASE at load
+      run: "! grep -q 'CODESTRAL_API' crates/betterlite-config/src/sections/codestral_credentials.rs && cargo nextest run --locked -p betterlite-config --test xai_mistral_settings --no-tests=fail"
+    - id: regressions
+      why: the stage, the FIM key or the batch list change broke an xai_mistral, completions or batch test
+      run: >-
+        grep -q 'async fn resolve_live' crates/betterlite-provider/src/xai_mistral/target.rs
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^xai_mistral::/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^xai_mistral::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::completions::/) | test(/^api::batch_list_route::/)'
+oracle_cases:
+  - tools/oracle/cases/secret-managers/xai-mistral/vault-held-codestral-fim-key.yaml
+  - tools/oracle/cases/providers/xai-mistral/codestral-chat-and-fim.yaml
+  - tools/oracle/cases/providers/xai-mistral/chat-and-embedding-aliases.yaml
+deviations: []
+out_of_scope:
+  - "The credential stage, prepare_with_secrets' call into it and provider/credentials.rs: B10493. LiveSecrets, secret_text and RecordingReader: B10470. Loading the xAI account into SubscriptionRuntime and the xai arms of target.rs's models and oauth_target: B10282."
+  - "get_llm_provider's XAI_* and CODESTRAL_* reads for router attempts: B10460 and B10471."
+  - "The mistral arm of target.rs (MISTRAL_AZURE_API_BASE, MISTRAL_AZURE_API_KEY and MISTRAL_API_KEY through mistral_credentials' shared resources reader, mistral/chat/transformation.py L209-L225) : B10508. body.rs's mistral_options_section read is DEFAULT_MAX_RECURSE_DEPTH, which LiteLLM reads with os.getenv at import (constants.py L85), so the startup read stays."
+  - "The xAI OAuth names (XAI_OAUTH_TOKEN_DIR, XAI_OAUTH_AUTH_FILE, XAI_OAUTH_API_BASE) read once per XAIOAuthAuthenticator: they stay on xai_oauth_settings with B10282's account."
+  - "The Grok transcription's XAI_API_KEY and XAI_API_BASE (xai_mistral/audio.rs, reached through api/audio_routes/production.rs, which B10429 rewrites): B10508. The realtime and file paths reached only from the Python binding, and the Python batch sessions over their own environment: unowned."
+pitfalls:
+  - "LiteLLM's HashicorpSecretManager refuses a proxy without premium_user (hashicorp_secret_manager.py L122-L124), so the Vault case sets `native_feature_eligibility: true`."
+  - "CODESTRAL_API_BASE and the FIM CODESTRAL_API_KEY are get_secret reads, where \"true\" is a bool; XAI_API_KEY, XAI_API_BASE and the chat CODESTRAL_API_KEY are get_secret_str reads."
+  - "The xAI chat order never reaches litellm_settings api_key; only the Responses helpers use the legacy order (B10282)."
+  - "The FIM base chain reads no environment name; only the key does."
+  - "Write each chain as awaited reads in order; reading every name up front asks the manager for names LiteLLM never reaches."
+  - "Never put a key or a manager answer in an error message or a log line; name the variable only."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

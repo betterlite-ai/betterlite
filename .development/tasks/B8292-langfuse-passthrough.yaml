@@ -7,7 +7,7 @@ description: >-
   the pass-through factory (B3615's `create_pass_through_route`, a Rust function that returns a handler; call it, do not
   copy it). B103 mounts the router and owns its HTTP oracle cases.
 
-  Code goes in crates/betterlite-server/src/langfuse_passthrough.rs and langfuse_passthrough/. Files: route.rs (the
+  Code goes in crates/betterlite-server-passthrough/src/langfuse_passthrough.rs and langfuse_passthrough/. Files: route.rs (the
   router and the handler `langfuse_proxy_route`), basic_auth.rs, credentials.rs, target.rs and error.rs. The function
   `langfuse_router(deps: LangfuseDeps) -> axum::Router` returns the router; B103 merges it into the app.
   `LangfuseDeps` holds the factory's handler (`Arc<PassThroughHandler>` as B3615 and B3613 define it), the bool
@@ -53,8 +53,8 @@ description: >-
 
 scope:
   paths:
-    - crates/betterlite-server/src/langfuse_passthrough.rs
-    - crates/betterlite-server/src/langfuse_passthrough/**
+    - crates/betterlite-server-passthrough/src/langfuse_passthrough.rs
+    - crates/betterlite-server-passthrough/src/langfuse_passthrough/**
     - tools/oracle/helpers/b8292.py
     - tools/oracle/helpers/b8292/**
     - tools/oracle/src/helpers/server/b8292.rs
@@ -98,22 +98,22 @@ checks:
   commands:
     - id: route-tests
       why: a method is missing or extra, or the factory call has other arguments
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^langfuse_passthrough::route::tests::/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^langfuse_passthrough::route::tests::/)'
     - id: basic-auth-tests
       why: the key part of the Authorization header or an error status is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^langfuse_passthrough::basic_auth::tests::/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^langfuse_passthrough::basic_auth::tests::/)'
     - id: credentials-tests
       why: the host, key choice or the dynamic credential error is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^langfuse_passthrough::credentials::tests::/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^langfuse_passthrough::credentials::tests::/)'
     - id: path-tests
       why: an unsafe endpoint path is accepted or a safe one is refused
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^langfuse_passthrough::target::tests::path/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^langfuse_passthrough::target::tests::path/)'
     - id: base-url-tests
       why: the host normalizing or one of its 400 texts is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^langfuse_passthrough::target::tests::base_url/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^langfuse_passthrough::target::tests::base_url/)'
     - id: target-tests
       why: the SSRF branch, the Host header or the Authorization header is wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^langfuse_passthrough::target::tests::target/)'
+      run: cargo nextest run --locked -p betterlite-server-passthrough --no-tests=fail -E 'test(/^langfuse_passthrough::target::tests::target/)'
 
 oracle_cases: []
 

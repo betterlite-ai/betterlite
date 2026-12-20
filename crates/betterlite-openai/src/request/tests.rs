@@ -2,6 +2,7 @@
 
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
+use serde_json::Value;
 
 use crate::chat::{ChatRequest, RequestError};
 
@@ -97,6 +98,35 @@ fn a_non_string_api_key_is_refused_by_name() {
     assert!(matches!(error, RequestError::FieldType { name } if name == "api_key"));
     assert!(error.to_string().contains("api_key"));
 }
+#[test]
+fn a_tag_filtering_flag_is_consumed_and_never_forwarded() {
+    let body = br#"{"model":"m","messages":[],"enable_tag_filtering":true}"#;
+    let request = ChatRequest::parse(body).unwrap();
+    let written = serde_json::to_string(&request).unwrap();
+    assert!(!written.contains("enable_tag_filtering"), "{written}");
+    let null = ChatRequest::parse(br#"{"model":"m","messages":[],"enable_tag_filtering":null}"#);
+    null.unwrap();
+}
+
+#[test]
+fn a_non_boolean_tag_filtering_flag_is_refused_by_name() {
+    let error = ChatRequest::parse(br#"{"model":"m","messages":[],"enable_tag_filtering":"yes"}"#)
+        .unwrap_err();
+    assert!(matches!(&error, RequestError::FieldType { name } if *name == "enable_tag_filtering"));
+    assert!(error.to_string().contains("enable_tag_filtering"));
+}
+
+#[test]
+fn parse_with_api_key_consumes_the_tag_filtering_flag_too() {
+    let (request, key) = ChatRequest::parse_with_api_key(
+        br#"{"model":"m","messages":[],"api_key":"sk-caller","enable_tag_filtering":false}"#,
+    )
+    .unwrap();
+    assert!(key.is_some());
+    let written = serde_json::to_string(&request).unwrap();
+    assert!(!written.contains("enable_tag_filtering"), "{written}");
+}
+
 #[rstest]
 #[case("api_base")]
 #[case("base_url")]
@@ -104,4 +134,317 @@ fn a_request_destination_stays_refused(#[case] name: &str) {
     let body = format!(r#"{{"model":"m","messages":[],"{name}":"https://caller.example/v1"}}"#);
     let error = ChatRequest::parse(body.as_bytes()).unwrap_err();
     assert!(matches!(error, RequestError::Unsupported { name: refused } if refused == name));
+}
+
+#[test]
+fn extra_headers_stay_in_the_passthrough() {
+    let body = br#"{"model":"m","messages":[],"extra_headers":{"x-trace":"1"}}"#;
+    let request = ChatRequest::parse(body).unwrap();
+    let stored = request
+        .passthrough
+        .get("extra_headers")
+        .expect("the key stays in the passthrough");
+    assert_eq!(
+        stored.get("x-trace").and_then(|value| value.as_str()),
+        Some("1")
+    );
+    let null = ChatRequest::parse(br#"{"model":"m","messages":[],"extra_headers":null}"#).unwrap();
+    assert!(null.extra_headers().unwrap().is_none());
+    assert!(null.supplied_headers().unwrap().is_none());
+    let empty = ChatRequest::parse(br#"{"messages":[],"headers":{},"extra_headers":{}}"#).unwrap();
+    assert!(
+        empty
+            .passthrough
+            .get("headers")
+            .is_some_and(Value::is_object)
+    );
+    assert!(empty.extra_headers().unwrap().unwrap().is_empty());
+    assert!(empty.supplied_headers().unwrap().unwrap().is_empty());
+    assert_non_object_headers_are_refused();
+    let destination = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"api_base":"https://caller.example/v1"}"#,
+    )
+    .unwrap_err();
+    assert!(matches!(&destination, RequestError::Unsupported { name } if name == "api_base"));
+    assert_supplied_headers_merge();
+}
+
+#[rstest]
+#[case::body(br#"{"messages":[],"headers":{"x-trace":42},"extra_headers":{"x-trace":"valid"}}"#)]
+#[case::extra(br#"{"messages":[],"headers":{"x-trace":"valid"},"extra_headers":{"x-trace":42}}"#)]
+fn both_parsers_reject_non_string_header_values(#[case] body: &[u8]) {
+    let error = ChatRequest::parse(body).unwrap_err();
+    assert!(matches!(error, RequestError::Body { .. }));
+    let keyed_error = ChatRequest::parse_with_api_key(body).unwrap_err();
+    assert!(matches!(keyed_error, RequestError::Body { .. }));
+}
+
+fn assert_non_object_headers_are_refused() {
+    let number =
+        ChatRequest::parse(br#"{"model":"m","messages":[],"extra_headers":5}"#).unwrap_err();
+    assert!(matches!(number, RequestError::Body { .. }));
+    let keyed = ChatRequest::parse_with_api_key(
+        br#"{"model":"m","messages":[],"api_key":"sk","extra_headers":5}"#,
+    )
+    .unwrap_err();
+    assert!(matches!(keyed, RequestError::Body { .. }));
+    let body_headers =
+        ChatRequest::parse(br#"{"model":"m","messages":[],"headers":5}"#).unwrap_err();
+    assert!(matches!(body_headers, RequestError::Body { .. }));
+    let keyed_headers = ChatRequest::parse_with_api_key(
+        br#"{"model":"m","messages":[],"api_key":"sk","headers":5}"#,
+    )
+    .unwrap_err();
+    assert!(matches!(keyed_headers, RequestError::Body { .. }));
+}
+
+fn assert_supplied_headers_merge() {
+    let merged = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"headers":{"x-shared":"from-headers","x-body":"body"},"extra_headers":{"x-shared":"from-extra","x-extra":"extra"}}"#,
+    )
+    .unwrap();
+    let supplied = merged.supplied_headers().unwrap().expect("both maps merge");
+    assert_eq!(
+        supplied.get("x-shared").map(String::as_str),
+        Some("from-extra")
+    );
+    assert_eq!(supplied.get("x-body").map(String::as_str), Some("body"));
+    assert_eq!(supplied.get("x-extra").map(String::as_str), Some("extra"));
+    let headers_only =
+        ChatRequest::parse(br#"{"model":"m","messages":[],"headers":{"x-shared":"body"}}"#)
+            .unwrap();
+    assert_eq!(
+        headers_only
+            .supplied_headers()
+            .unwrap()
+            .and_then(|headers| headers.get("x-shared").cloned()),
+        Some(String::from("body"))
+    );
+    let null_headers = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"headers":null,"extra_headers":{"x":"1"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        null_headers
+            .supplied_headers()
+            .unwrap()
+            .and_then(|headers| headers.get("x").cloned()),
+        Some(String::from("1"))
+    );
+}
+
+#[test]
+fn header_values_never_print_in_debug_but_stay_serialized_and_readable() {
+    let body = r#"{"model":"m","messages":[],"headers":{"Authorization":"Bearer header-sentinel","X-Api-Key":"key-sentinel"},"extra_headers":{"Proxy-Authorization":"Basic proxy-sentinel","api-key":"api-sentinel"}}"#;
+    let request = ChatRequest::parse(body.as_bytes()).unwrap();
+    let printed = format!("{request:?}");
+    assert!(printed.contains("ChatRequest"), "{printed}");
+    assert!(!printed.contains("header-sentinel"), "{printed}");
+    assert!(!printed.contains("key-sentinel"), "{printed}");
+    assert!(!printed.contains("proxy-sentinel"), "{printed}");
+    assert!(!printed.contains("api-sentinel"), "{printed}");
+    let written = serde_json::to_string(&request).unwrap();
+    assert!(written.contains("header-sentinel"));
+    let supplied = request.supplied_headers().unwrap().unwrap();
+    assert_eq!(
+        supplied.get("Authorization").map(String::as_str),
+        Some("Bearer header-sentinel")
+    );
+    assert_eq!(
+        supplied.get("X-Api-Key").map(String::as_str),
+        Some("key-sentinel")
+    );
+    assert_eq!(
+        supplied.get("api-key").map(String::as_str),
+        Some("api-sentinel")
+    );
+    let keyed = br#"{"model":"m","messages":[],"api_key":"caller-sentinel","extra_headers":{"Authorization":"Bearer extra-sentinel"}}"#;
+    let (prepared, key) = ChatRequest::parse_with_api_key(keyed).unwrap();
+    assert!(key.is_some());
+    let shown = format!("{prepared:?}");
+    assert!(!shown.contains("caller-sentinel") && !shown.contains("extra-sentinel"));
+    let roundtrip = serde_json::to_string(&prepared).unwrap();
+    assert!(!roundtrip.contains("caller-sentinel"));
+    assert!(roundtrip.contains("extra-sentinel"));
+}
+
+#[test]
+fn multi_entry_headers_serialize_as_ordered_objects() {
+    let request = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"headers":{"x-trace":"body","X-Trace":"extra"},"extra_headers":{"x-extra":"first","X-Extra":"second"}}"#,
+    )
+    .unwrap();
+    let text = serde_json::to_string(&request).unwrap();
+    assert!(
+        text.contains(r#""headers":{"x-trace":"body","X-Trace":"extra"}"#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#""extra_headers":{"x-extra":"first","X-Extra":"second"}"#),
+        "{text}"
+    );
+    let value = serde_json::to_value(&request).unwrap();
+    assert!(value.get("headers").is_some_and(Value::is_object));
+    assert!(value.get("extra_headers").is_some_and(Value::is_object));
+}
+
+#[test]
+fn authenticated_replay_sorts_mixed_case_header_objects_as_deviation() {
+    let mut request = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"headers":{"x-trace":"body","X-Trace":"body-upper","x-shared":"old"},"extra_headers":{"x-trace":"extra","x-shared":"replacement","X-Trace":"extra-upper","x-extra":"one","X-Extra":"two"}}"#,
+    )
+    .unwrap();
+    // replay.rs replaces the ordered header text with serde_json objects, and serde_json's map sorts keys
+    request.passthrough.insert(
+        String::from("headers"),
+        serde_json::from_str::<Value>(
+            r#"{"x-trace":"body","X-Trace":"body-upper","x-shared":"old"}"#,
+        )
+        .unwrap(),
+    );
+    request.passthrough.insert(
+        String::from("extra_headers"),
+        serde_json::from_str::<Value>(
+            r#"{"x-trace":"extra","x-shared":"replacement","X-Trace":"extra-upper","x-extra":"one","X-Extra":"two"}"#,
+        )
+        .unwrap(),
+    );
+    let entries = request.supplied_header_entries().unwrap();
+    assert_eq!(
+        entries.into_iter().collect::<Vec<_>>(),
+        vec![
+            (String::from("X-Trace"), String::from("extra-upper")),
+            (String::from("x-shared"), String::from("replacement")),
+            (String::from("x-trace"), String::from("extra")),
+            (String::from("X-Extra"), String::from("two")),
+            (String::from("x-extra"), String::from("one")),
+        ]
+    );
+}
+
+#[test]
+fn the_extra_headers_reader_keeps_only_the_extra_map() {
+    let request = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"headers":{"x-body":"one","x-shared":"body"},"extra_headers":{"x-extra":"two","x-shared":"extra"}}"#,
+    )
+    .unwrap();
+    let extra = request.extra_headers().unwrap().unwrap();
+    assert!(!extra.contains_key("x-body"));
+    assert_eq!(extra.get("x-shared").map(String::as_str), Some("extra"));
+    let supplied = request.supplied_headers().unwrap().unwrap();
+    assert_eq!(supplied.get("x-body").map(String::as_str), Some("one"));
+}
+
+#[test]
+fn supplied_header_entries_keep_replacement_positions() {
+    let replaced = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"headers":{"x-trace":"old","X-Trace":"extra"},"extra_headers":{"x-trace":"replacement"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        replaced
+            .supplied_header_entries()
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        vec![
+            (String::from("x-trace"), String::from("replacement")),
+            (String::from("X-Trace"), String::from("extra")),
+        ]
+    );
+    let body_first = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"headers":{"x-trace":"body"},"extra_headers":{"X-Trace":"extra"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        body_first
+            .supplied_header_entries()
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        vec![
+            (String::from("x-trace"), String::from("body")),
+            (String::from("X-Trace"), String::from("extra")),
+        ]
+    );
+}
+
+#[test]
+fn supplied_header_entries_append_new_names_and_ignore_absent_maps() {
+    let extra_first = ChatRequest::parse(
+        br#"{"model":"m","messages":[],"headers":{"X-Trace":"body"},"extra_headers":{"x-trace":"extra"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        extra_first
+            .supplied_header_entries()
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        vec![
+            (String::from("X-Trace"), String::from("body")),
+            (String::from("x-trace"), String::from("extra")),
+        ]
+    );
+    let absent = ChatRequest::parse(br#"{"model":"m","messages":[]}"#).unwrap();
+    assert!(absent.supplied_header_entries().unwrap().is_empty());
+}
+
+#[test]
+fn header_count_at_the_limit_parses_and_one_over_is_refused() {
+    let entries = (0..super::MAX_SUPPLIED_HEADERS)
+        .map(|index| format!(r#""h{index}":"v""#))
+        .collect::<Vec<_>>();
+    let at_limit = format!(
+        r#"{{"model":"m","messages":[],"headers":{{{}}}}}"#,
+        entries.join(",")
+    );
+    let _parsed = ChatRequest::parse(at_limit.as_bytes()).unwrap();
+    let mut over = entries;
+    over.push(String::from(r#""h-over":"v""#));
+    let body = format!(
+        r#"{{"model":"m","messages":[],"headers":{{{}}}}}"#,
+        over.join(",")
+    );
+    let refused = ChatRequest::parse(body.as_bytes()).unwrap_err();
+    assert!(matches!(refused, RequestError::Body { .. }));
+    let keyed = format!(
+        r#"{{"model":"m","messages":[],"api_key":"sk","headers":{{{}}}}}"#,
+        over.join(",")
+    );
+    let refused_keyed = ChatRequest::parse_with_api_key(keyed.as_bytes()).unwrap_err();
+    assert!(matches!(refused_keyed, RequestError::Body { .. }));
+}
+
+#[test]
+fn header_bytes_at_the_limit_parse_and_one_over_is_refused() {
+    let value = "a".repeat(super::MAX_SUPPLIED_HEADER_BYTES.saturating_sub(1));
+    let at_limit = format!(r#"{{"model":"m","messages":[],"headers":{{"x":"{value}"}}}}"#);
+    let _parsed = ChatRequest::parse(at_limit.as_bytes()).unwrap();
+    let over_value = "a".repeat(super::MAX_SUPPLIED_HEADER_BYTES);
+    let over = format!(r#"{{"model":"m","messages":[],"headers":{{"x":"{over_value}"}}}}"#);
+    let refused = ChatRequest::parse(over.as_bytes()).unwrap_err();
+    assert!(matches!(refused, RequestError::Body { .. }));
+    let keyed =
+        format!(r#"{{"model":"m","messages":[],"api_key":"sk","headers":{{"x":"{over_value}"}}}}"#);
+    let refused_keyed = ChatRequest::parse_with_api_key(keyed.as_bytes()).unwrap_err();
+    assert!(matches!(refused_keyed, RequestError::Body { .. }));
+}
+
+#[test]
+fn credential_headers_include_subscription_keys_and_tokens_but_exclude_traces() {
+    assert!(super::is_credential_header("ocp-apim-subscription-key"));
+    assert!(super::is_credential_header("x-api-key"));
+    assert!(super::is_credential_header("x-access-token"));
+    assert!(super::is_credential_header("x-databricks-token"));
+    assert!(super::is_credential_header("x-mcp-auth"));
+    assert!(!super::is_credential_header("x-trace"));
+}
+
+#[test]
+fn strips_router_settings_override() {
+    let request =
+        ChatRequest::parse(br#"{"messages":[],"router_settings_override":{},"keep":1}"#).unwrap();
+    assert_eq!(request.passthrough.len(), 1);
+    assert!(request.passthrough.contains_key("keep"));
 }

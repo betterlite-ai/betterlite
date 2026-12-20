@@ -1,0 +1,12 @@
+task: B8463
+deviations:
+  - what: The discovery cache's 64 KiB limit counts serialized bytes plus a one-byte framing marker, without CPython bytes-object overhead.
+    why: Reuse the repository's LocalTtlCache size policy, which measures stored data rather than interpreter allocations.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L1727
+  - what: Finite positive TTL values beyond Duration's range saturate at Duration::MAX.
+    why: Rust deadlines need a representable duration; these values still keep the cache enabled rather than falling back to 60 seconds.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L1807-L1810
+  - what: Existing B4660 and B4662 adapters report successful invalidation because their public invalidate and delete contracts return unit.
+    why: B8463 accepts fallible invalidators and implements both warning paths, but cannot recover backend errors already consumed by those stores. The adapters preserve their contracts; exposing backend failures requires a change owned by B4660 and B4662.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6389-L6400
+kept_bugs: []

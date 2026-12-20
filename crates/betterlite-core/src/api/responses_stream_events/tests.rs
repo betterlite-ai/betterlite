@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
@@ -28,6 +29,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
+use tokio::task::yield_now;
 use tokio_util::task::TaskTracker;
 
 use super::{
@@ -581,10 +583,12 @@ impl Tokenization {
     }
 }
 
+#[async_trait]
 impl UsageTokenization for Tokenization {
     type Error = IoError;
 
-    fn messages(&self, request: &EstimateRequest<'_>) -> Result<Vec<Json>, IoError> {
+    async fn messages(&self, request: &EstimateRequest<'_>) -> Result<Vec<Json>, IoError> {
+        yield_now().await;
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -597,7 +601,8 @@ impl UsageTokenization for Tokenization {
         Ok(vec![Json::Text("messages".to_owned())])
     }
 
-    fn count(&self, request: TokenCountRequest<'_>) -> Result<i64, IoError> {
+    async fn count(&self, request: TokenCountRequest<'_>) -> Result<i64, IoError> {
+        yield_now().await;
         Ok(if request.count_response_tokens {
             self.output
         } else {
@@ -631,10 +636,12 @@ impl Calculator {
     }
 }
 
+#[async_trait]
 impl ResponsesCostCalculator for Calculator {
     type Error = IoError;
 
-    fn response_cost(&self, _target: &CostTarget<'_>) -> Result<Option<Decimal>, IoError> {
+    async fn response_cost(&self, _target: &CostTarget<'_>) -> Result<Option<Decimal>, IoError> {
+        yield_now().await;
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         let next = calls.saturating_add(1);
         *calls = next;
@@ -655,10 +662,12 @@ impl ProjectQuotaCallback for QuotaCounter {
         _requested_model: Option<&str>,
         _estimated_input_tokens: i64,
         _estimated_output_tokens: i64,
-    ) {
+    ) -> Result<(), ErrorClass> {
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         let next = calls.saturating_add(1);
         *calls = next;
+        drop(calls);
+        Ok(())
     }
 }
 

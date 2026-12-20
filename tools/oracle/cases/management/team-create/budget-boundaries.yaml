@@ -1,0 +1,31 @@
+# A negative max_budget is refused with the field name before any write.
+name: team-create-budget-boundaries
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /team/new
+  headers:
+    authorization: Bearer sk-admin
+    content-type: application/json
+  body:
+    team_alias: negative-budget-team
+    max_budget: -1
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: >-
+        The 400, internal_server_error type, null param and code "400" match; both refuse a negative
+        max_budget, and LiteLLM stringifies its dict detail into the message.
+database:
+  seed:
+    users:
+      - {user_id: admin-user}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}

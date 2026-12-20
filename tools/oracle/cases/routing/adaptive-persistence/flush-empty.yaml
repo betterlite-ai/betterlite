@@ -1,0 +1,14 @@
+kind: probe
+name: adaptive-persistence-flush-empty
+probes:
+  - clock: {unix_millis: 1000000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      adaptive_persistence:
+        router_name: probe
+        available_models: [fast, smart]
+        steps:
+          - kind: flush_state
+          - kind: flush_sessions
+          - kind: dump
+compare: {ignore: []}

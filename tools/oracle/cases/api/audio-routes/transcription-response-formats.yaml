@@ -1,0 +1,146 @@
+kind: http_scenario
+name: transcription-response-formats
+config: |-
+  model_list:
+    - model_name: whisper
+      litellm_params:
+        model: openai/whisper-1
+        api_key: sk-upstream
+        api_base: "{{upstream}}/v1"
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+setup: {}
+steps:
+  - name: json-format
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: json}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body: {text: Hello}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+      body: whole
+  - name: verbose-json-format
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: verbose_json}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          text: Hello
+          language: english
+          duration: 1.5
+          segments:
+            - {id: 0, start: 0.0, end: 1.0, text: Hello}
+          words:
+            - {word: Hello, start: 0.0, end: 1.0}
+          usage: {type: duration, seconds: 1.5}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+      body: whole
+  - name: text-format
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: text}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        events:
+          - Hello
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+      body: whole
+  - name: srt-format
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: srt}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        events:
+          - "1\n00:00:00,000 --> 00:00:01,000\nHello"
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+      body: whole
+  - name: vtt-format
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: whisper}
+          - {name: response_format, text: vtt}
+          - {name: file, filename: a.mp3, content_type: audio/mpeg, text: audio-bytes}
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/plain
+        events:
+          - "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello"
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /usage, why: "LiteLLM serializes the SDK's absent nullable usage as null; betterlite's response omits absent fields (B004 serialization)"}
+      body: whole

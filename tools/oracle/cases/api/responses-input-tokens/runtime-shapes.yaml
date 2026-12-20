@@ -1,0 +1,54 @@
+kind: helper
+name: runtime-shapes
+call:
+  b939:
+    calls:
+      # a number input is still counted, with an empty message list
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: gpt-4o, input: 42}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      # a bool and an object input behave the same way
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: gpt-4o, input: true}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: gpt-4o, input: {}}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      # a number input still takes the instructions system message
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: gpt-4o, input: 42, instructions: be brief}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+      # an unknown model is passed through to the counter, which owns the fallback
+      - operation: input_tokens
+        path: /v1/responses/input_tokens
+        body: {model: does-not-exist, input: Hello}
+        authorized: true
+        counter_tokens: 3
+        compact_reply: null
+        compact_failure: false
+      # the query string does not override the body's model
+      - operation: input_tokens
+        path: /v1/responses/input_tokens?model=wrong
+        body: {model: gpt-4o, input: Hello}
+        authorized: true
+        counter_tokens: 7
+        compact_reply: null
+        compact_failure: false
+env: {}
+compare: {ignore: []}

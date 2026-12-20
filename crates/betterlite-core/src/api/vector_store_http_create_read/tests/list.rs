@@ -11,7 +11,7 @@ use super::{json, run};
 use crate::api::vector_store_http_create_read::error::CreateReadError;
 use crate::api::vector_store_http_create_read::service::{CreateReadCall, ListCall, ListQuery};
 use crate::api::vector_store_http_write::error::WriteError;
-use crate::api::vector_store_http_write::service::ClientKind;
+use betterlite_http::client_kind::ClientKind;
 
 const PAGE: &str = r#"{"object":"list","data":[],"has_more":false}"#;
 

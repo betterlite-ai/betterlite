@@ -24,10 +24,11 @@ use betterlite_models::model_registration::JsonObject;
 use secrecy::SecretString;
 use tower::ServiceExt as _;
 
+use crate::auth::auth_context_sources::model_stage_input;
 use crate::auth::auth_identity::{
     AuthBackend, AuthContext, INSTALLED_STAGES, StageFailure, StageInput, dispatch,
 };
-use crate::auth::{headers_json, model_stage_input, query_json};
+use crate::auth::{headers_json, query_json, resolver_stage_input};
 use crate::error_body::AuthenticationFailure;
 use crate::routes;
 use crate::routes::tests::state_for;
@@ -98,25 +99,11 @@ fn config_with_master_key(master_key: &str) -> Config {
 }
 
 fn master_context(master_key: &SecretString) -> AuthContext {
-    match dispatch(
-        AuthBackend::MasterKey,
-        &StageInput::MasterKey(Some(master_key.clone())),
-        master_key,
-    ) {
-        Ok(context) => context,
-        Err(StageFailure::Authentication(_)) => {
-            panic!("the master key stage authenticates")
-        }
-        Err(StageFailure::ModelAccess(_)) => {
-            panic!("the master key stage reports no model access")
-        }
-        Err(StageFailure::ResourceGrants(_)) => {
-            panic!("the master key stage reports no resource grants")
-        }
-        Err(StageFailure::TagBudgets(_)) => {
-            panic!("the master key stage reports no tag budgets")
-        }
-    }
+    let input = StageInput::MasterKey(Some(master_key.clone()));
+    let Ok(context) = dispatch(AuthBackend::MasterKey, &input, master_key) else {
+        panic!("the master key stage authenticates");
+    };
+    context
 }
 
 fn stage_input(
@@ -191,15 +178,19 @@ fn stage_is_registered() {
         catalog: Arc::new(FailingCatalog),
         decoders: Arc::new(CoreDecoders),
     });
-    let failing_stage = stage_input(
-        master_context(&master_key),
-        "/azure/gpt-4/chat/completions",
-        r#"{"model": "gpt-4"}"#,
-        failing,
-    );
-    let failing_input = StageInput::AuthRequestModels(Box::new(failing_stage));
+    let context = master_context(&master_key);
+    let request = Request::builder()
+        .method("POST")
+        .uri("/azure/gpt-4/chat/completions")
+        .body(Body::from(r#"{"model": "gpt-4"}"#))
+        .expect("the request builds");
     assert!(matches!(
-        dispatch(AuthBackend::AuthRequestModels, &failing_input, &master_key),
+        resolver_stage_input(
+            AuthBackend::AuthRequestModels,
+            &request,
+            Some(&context),
+            &failing,
+        ),
         Err(StageFailure::Authentication(failure))
             if matches!(*failure, AuthenticationFailure::Missing)
     ));
@@ -233,12 +224,7 @@ async fn failure_stops_downstream() {
     let config = config_with_master_key("secret-master-key");
     let reached = Arc::new(AtomicBool::new(false));
     let chat = Router::new().route("/azure/{model}/chat/completions", post(mark_reached));
-    let application = routes::router(
-        state_for(&config),
-        Arc::new(AtomicBool::new(false)),
-        chat,
-        Router::new(),
-    );
+    let application = routes::router(state_for(&config), chat, Router::new());
     let passing = application
         .clone()
         .oneshot(azure_request(&reached, None))

@@ -1,3 +1,4 @@
+use indexmap::IndexMap;
 use std::collections::BTreeMap;
 
 use http::HeaderMap;
@@ -81,6 +82,7 @@ fn completion(id: &str, created: u64, model: &str, prompt_tokens: usize) -> Chat
         }],
         // the reply is truncated, so the completion count and the detail fields stay zero and absent
         usage: ChatUsage {
+            passthrough: BTreeMap::new(),
             prompt_tokens: counted,
             completion_tokens: 0,
             total_tokens: counted,
@@ -89,6 +91,7 @@ fn completion(id: &str, created: u64, model: &str, prompt_tokens: usize) -> Chat
         },
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     }
 }
 

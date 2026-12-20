@@ -182,6 +182,7 @@ async fn apply_guardrail_maps_a_violation_to_the_litellm_detail() {
         | GuardrailFailure::BlockedPii { .. }
         | GuardrailFailure::SensitiveDataRoute(_)
         | GuardrailFailure::Http { .. }
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_)) => {
             panic!("expected an HttpObject failure, got {other:?}")
         }
@@ -217,6 +218,7 @@ async fn apply_guardrail_maps_a_transport_error_to_http() {
         | GuardrailFailure::BlockedPii { .. }
         | GuardrailFailure::SensitiveDataRoute(_)
         | GuardrailFailure::HttpObject { .. }
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_)) => panic!("expected an Http failure, got {other:?}"),
     };
     assert_eq!(status, 503);

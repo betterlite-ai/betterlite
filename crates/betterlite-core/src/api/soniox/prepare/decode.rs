@@ -1,4 +1,5 @@
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use serde_json::from_slice;
 
@@ -43,7 +44,7 @@ pub fn decode_soniox_reply(
         }),
         |observed, limit| ReplyError::TooLarge { observed, limit },
     )?;
-    let text = replaced_text(body);
+    let text = decode_replacing_invalid(body);
     let payload = object_payload(body);
     Ok(SonioxReply {
         status,
@@ -96,15 +97,4 @@ fn object_payload(body: &[u8]) -> Option<Object> {
         | JsonValue::String(_)
         | JsonValue::Array(_) => None,
     }
-}
-
-fn replaced_text(body: &[u8]) -> String {
-    let mut text = String::with_capacity(body.len());
-    for chunk in body.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    text
 }

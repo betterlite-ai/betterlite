@@ -1,0 +1,6 @@
+kind: helper
+name: passthrough-chat-completion-routing-default-deployment
+call:
+  b3615: {operation: 'chat_completion', request_body: '{"model": "gpt-4"}', general_settings: {}, user_model: null, temperature: null, request_timeout: null, model_alias_map: {}, aliases: {}, model_names: [], default_deployment: true, deployment_names: [], recognized: [], answer: {id: 'resp-1'}, target: '', adapter_resolves: false, custom_headers: {}, include_subpath: false, is_streaming_request: false, default_query_params: null, ping_seconds: null, subpath: null, state_custom_body: null, state_raw_body: null}
+env: {}
+compare: {ignore: []}

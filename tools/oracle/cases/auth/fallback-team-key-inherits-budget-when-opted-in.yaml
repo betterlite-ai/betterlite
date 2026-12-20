@@ -1,0 +1,18 @@
+kind: helper
+name: fallback-team-key-inherits-budget-when-opted-in
+call:
+  b3008:
+    calls:
+      - model: paid-model
+        settings:
+          apply_user_budget_to_team_keys: true
+        metadata:
+          token: hashed
+          spend: 0.0
+          team_id: t1
+          user_id: u1
+          user_spend: 1900.0
+          user_max_budget: 50.0
+env: {}
+compare:
+  ignore: []

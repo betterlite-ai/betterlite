@@ -93,7 +93,18 @@ checks:
         grep -q 'litellm_settings:' packaging/docker/proxy_server_config.yaml &&
         grep -q 'gpt-5-mini' packaging/docker/proxy_server_config.yaml &&
         grep -q 'redis_host' packaging/docker/proxy_server_config.yaml &&
-        grep -q 'pass_through_endpoints' packaging/docker/proxy_server_config.yaml
+        grep -q 'pass_through_endpoints' packaging/docker/proxy_server_config.yaml &&
+        grep -q 'name: litellm_postgres_data' packaging/docker/docker-compose.yml &&
+        grep -q 'image: ghcr.io/betterlite-ai/betterlite:main-stable' packaging/docker/docker-compose.yml &&
+        ! grep -q 'berriai/litellm' packaging/docker/docker-compose.yml &&
+        ! grep -q '"5432:5432"' packaging/docker/docker-compose.quickstart.yml &&
+        grep -q '/health/liveliness' packaging/docker/docker-compose.yml &&
+        grep -q "targets: \['litellm:4000'\]" packaging/docker/prometheus.yml &&
+        grep -q 'default_team_settings' packaging/docker/proxy_server_config.yaml &&
+        grep -q 'langfuse_public_key' packaging/docker/proxy_server_config.yaml &&
+        grep -q 'anthropic/\*' packaging/docker/proxy_server_config.yaml &&
+        grep -q 'bedrock/\*' packaging/docker/proxy_server_config.yaml &&
+        grep -q 'groq/\*' packaging/docker/proxy_server_config.yaml
 oracle_cases: []
 deviations:
   - what: betterlite uses the root Compose build.args.target instead of a separate non-root image reference in this base stack.

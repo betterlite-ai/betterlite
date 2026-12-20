@@ -1,0 +1,14 @@
+kind: helper
+name: model-create-stored-model
+# add_new_model's ordered write with a canned live reload: the stored row carries the deployment id
+# and the two false defaults, has no api_key to seal, and the caller gets the row back with no error.
+call:
+  b1215:
+    model_name: oracle-created-alias
+    litellm_params:
+      model: openai/gpt-4o-mini
+    model_info:
+      base_model: openai/gpt-4o-mini
+    written_live: true
+env: {}
+compare: {ignore: []}

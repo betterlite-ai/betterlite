@@ -1,0 +1,54 @@
+kind: helper
+name: sso-user-values-custom-identity-role-versus-dictionary
+call:
+  sso_user_values:
+    identity:
+      kind: custom
+      id: sso-1
+      email: user@example.com
+      first_name: Custom
+      last_name: User
+      display_name: Custom User
+      provider: google
+      team_ids: [team-a]
+      user_role: internal_user
+    user_email: User@Example.com
+    user_info:
+      user_id: user-1
+      user_alias: null
+      user_role: internal_user_viewer
+      models: []
+    user_defined_values:
+      models: []
+      user_id: user-1
+      user_email: user@example.com
+      user_role: internal_user
+      max_budget: null
+      budget_duration: null
+calls:
+  - sso_user_values:
+      identity:
+        kind: plain
+        id: sso-1
+        email: user@example.com
+        first_name: Custom
+        last_name: User
+        display_name: Custom User
+        provider: google
+        team_ids: [team-a]
+        user_role: internal_user
+      user_email: User@Example.com
+      user_info:
+        user_id: user-1
+        user_alias: null
+        user_role: internal_user_viewer
+        models: []
+      user_defined_values:
+        models: []
+        user_id: user-1
+        user_email: user@example.com
+        user_role: internal_user
+        max_budget: null
+        budget_duration: null
+env: {}
+compare: {ignore: []}

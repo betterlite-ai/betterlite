@@ -5,10 +5,11 @@ use betterlite_config::sections::bedrock_settings::AwsSettings;
 use crate::aws_endpoints::error::AwsEndpointError;
 use crate::aws_endpoints::region::{LlmRegion, llm_region_name};
 use crate::aws_endpoints::runtime::{BedrockEndpointType, RuntimeEndpointInput, runtime_endpoint};
-use crate::aws_settings::sources::{Credentials, SourceError};
+use crate::aws_settings::sources::Credentials;
 use crate::credentials::AwsCredentialResolver;
 use crate::credentials::error::CredentialError;
 use crate::signing::target::RegionInputs;
+use betterlite_http::aws_sources::SourceError;
 
 pub struct Preparation<'call> {
     pub model: &'call str,

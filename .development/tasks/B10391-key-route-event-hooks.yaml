@@ -1,0 +1,173 @@
+id: B10391
+title: /key/delete, /key/bulk_update and key rotation run LiteLLM's key event hooks through the /key/update dispatch
+description: >-
+  Three key routes drop the KeyManagementEventHooks call LiteLLM schedules once the write has committed. /key/delete
+  (betterlite-server routes/key_delete/http.rs `run_delete`) answers `outcome.echo` and never uses `outcome.rows`, where
+  LiteLLM's delete_key_fn schedules async_key_deleted_hook with the deleted rows (key_management_endpoints.py
+  L4162-L4170). Key regeneration hands `RotatedSink` (routes/key_regenerate/events.rs) to the route's queued delivery
+  (`SupervisedRotationEvents` in run.rs) and to the scheduled job's awaited hook (scheduler.rs `rotation_once`), and
+  RotatedSink only logs. /key/bulk_update falls back to `Diagnostics` (routes/key_bulk_update/http.rs), whose
+  UpdatedDelivery only logs, where LiteLLM's _process_single_key_update schedules async_key_updated_hook for each key
+  (L2889-L2897). B784 built the hooks (betterlite-server-management key_events) and /key/update already runs them
+  through `UpdatedEventDispatch` (routes/key_update/events.rs): the audit from `audit_sink::Slot::parts(state).key_audit()`,
+  the key_event_sinks settings, a SecretSink with no manager and NoEmail. This task makes that the one dispatch every key
+  route uses.
+
+
+  The dispatch. In routes/key_update/events.rs rename UpdatedEventDispatch to `KeyEventDispatch` (fields `audit:
+  KeyEventAudit` and `settings: Settings`, unchanged), make it, `configured`, NoEmail and NoSecretManager
+  `pub(in crate::routes)`, and declare the module `pub(in crate::routes) mod events;` in key_update.rs. One private async
+  method builds KeyEvents over the SecretSink and NoEmail and dispatches one KeyEvent; three trait impls call it, so the
+  composition exists once. UpdatedDelivery stays as it is. RotatedDelivery (key_rotation_write::effects) dispatches
+  KeyEvent::Rotated and logs a failure with "rotated key event dispatch failed". DeletedKeyHook (ui_session_cleanup::ports) serializes DeletedKeyHookCall's request, rows and
+  response to JsonData into a DeletedEvent, takes the caller from `DeleteCaller::key_event_caller()` and maps a
+  KeyEventError into its HookError. B10386's UI session cleanup awaits this DeletedKeyHook impl, so build no second one
+  there.
+
+
+  /key/delete. KeyDeleteState (key_delete/deps.rs) gains `events: Arc<KeyEventDispatch>` from `configured(state)`. After
+  `KeyDeleteService::delete` returns Ok, the handler spawns the deleted hook on the server's TaskTracker (the
+  `Extension<TaskTracker>` the key_update handler reads) and answers without waiting for it, as LiteLLM's
+  asyncio.create_task does. The task owns the KeyRequest, the outcome's rows and response, the DeleteCaller and the
+  litellm-changed-by value, awaits DeletedKeyHook::deleted and logs a failure with "deleted key event dispatch failed".
+  A failed delete schedules nothing. Put the spawn in one function in http.rs, `schedule_deleted_hook`, that takes the
+  tracker, the dispatch and those owned values, so a test can call it without a database, and call it from run_delete's
+  success path.
+
+
+  Key rotation. Delete RotatedSink with routes/key_regenerate/events.rs and its `mod events;` line in key_regenerate.rs.
+  wiring::Collaborators gains `events: Arc<KeyEventDispatch>`, built once in `collaborators` with `configured(state)`;
+  run.rs passes it to SupervisedRotationEvents as the delivery, so every regeneration, the route's and the scheduled
+  job's, queues the rotated hook once with its caller and changed_by. LiteLLM runs the hook a second time for a
+  scheduled rotation: regenerate_key_fn queues it (key_management_endpoints.py L5689-L5697) and the rotation manager
+  then awaits it again (key_rotation_manager.py L201-L208), so each scheduled key gets two rotated audit records and two
+  secret-manager rotations. No working setup relies on the duplicate, so betterlite fixes it: KeyRotationManager
+  (betterlite-server-management key_rotation/manager.rs) loses its `hook` field, the call after record_schedule and
+  RotationKeyError::Hook, and RotatedHook leaves key_rotation/ports.rs with its fake and Fault::Hook in
+  key_rotation/tests.rs (RotatedEvent stays, RotatedDelivery carries it). scheduler.rs's rotation_once builds no hook.
+  The lifespan's key rotation body still builds the manager until B10386 removes that job, so
+  crates/betterlite/src/background_jobs/bodies/jobs/key_rotation.rs drops the hook it passes, JobBodyInputs drops
+  `rotated_hook` (bodies/inputs.rs), and bodies/tests drops RecordingRotatedHook. List the fix in this task's
+  deviations and in docs/deviations/B10391.yaml with the key_rotation_manager.py L201-L208 link, and no kept_bugs entry.
+
+
+  /key/bulk_update. http.rs's `None => Arc::new(Diagnostics)` becomes `Arc::new(configured(&state))`, and
+  key_bulk_update/events.rs keeps Diagnostics only for its FailureSink impl.
+
+
+  What stays a no-op. The secret-manager half of each hook runs through SecretSink with no manager, as /key/update's
+  does today, because no production BaseSecretManager over the selected secret manager reaches the server (see
+  out_of_scope). The rotated email stays NoEmail: LiteLLM sends it only through the enterprise email loggers and returns
+  when litellm_enterprise is missing (key_management_event_hooks.py L604-L611). No HTTP oracle case: LiteLLM's MIT build
+  writes no audit row (audit_logs.py L216-L217) and no secret manager is reachable, so no response changes.
+
+
+  Tests. In routes/key_update/events/tests.rs, names starting with `dispatch_`, over the recording KeyAuditScheduler the
+  file already defines and store_audit_logs on: `dispatch_deleted_schedules_one_audit_per_row_with_a_token` (two rows,
+  one without a token, give one Deleted record whose object_id is the token, updated_values "{}" and before_value the row
+  dump), `dispatch_deleted_schedules_nothing_with_audit_off`, `dispatch_rotated_delivery_schedules_a_rotated_audit`
+  (object_id the old row's token, updated_values the response dump) and `dispatch_rotated_delivery_for_the_jobs_caller`
+  (the internal jobs caller with changed_by INTERNAL_JOBS_SERVICE_ACCOUNT gives one Rotated record). In routes/key_delete/tests.rs:
+  `deleted_hook_runs_on_the_tracker` (schedule_deleted_hook over a recording dispatch and two rows; after the tracker
+  closes and drains, one Deleted record per row with a token) and `deleted_hook_reads_the_shared_audit_sink`
+  (deps::build's events.audit.settings and events.audit.scheduler are Arc::ptr_eq with AuditSinkSlot::parts, as
+  configured_event_settings checks for /key/update). In routes/key_regenerate/tests.rs:
+  `rotated_events_read_the_shared_audit_sink` (the collaborators' events, checked the same way) and
+  `scheduled_rotation_schedules_one_rotated_audit` (one rotation cycle over a due key with store_audit_logs on records
+  exactly one Rotated record for it).
+scope:
+  paths:
+    - crates/betterlite-server/src/routes/key_update.rs
+    - crates/betterlite-server/src/routes/key_update/events.rs
+    - crates/betterlite-server/src/routes/key_update/events/**
+    - crates/betterlite-server/src/routes/key_update/context.rs
+    - crates/betterlite-server/src/routes/key_delete/http.rs
+    - crates/betterlite-server/src/routes/key_delete/deps.rs
+    - crates/betterlite-server/src/routes/key_delete/tests.rs
+    - crates/betterlite-server/src/routes/key_regenerate.rs
+    - crates/betterlite-server/src/routes/key_regenerate/events.rs
+    - crates/betterlite-server/src/routes/key_regenerate/run.rs
+    - crates/betterlite-server/src/routes/key_regenerate/scheduler.rs
+    - crates/betterlite-server/src/routes/key_regenerate/wiring.rs
+    - crates/betterlite-server/src/routes/key_regenerate/tests.rs
+    - crates/betterlite-server/src/routes/key_bulk_update/events.rs
+    - crates/betterlite-server/src/routes/key_bulk_update/http.rs
+    - crates/betterlite-server-management/src/key_rotation/manager.rs
+    - crates/betterlite-server-management/src/key_rotation/ports.rs
+    - crates/betterlite-server-management/src/key_rotation/tests.rs
+    - crates/betterlite-server-management/src/key_rotation/tests/**
+    - crates/betterlite/src/background_jobs/bodies/jobs/key_rotation.rs
+    - crates/betterlite/src/background_jobs/bodies/inputs.rs
+    - crates/betterlite/src/background_jobs/bodies/tests/**
+    - docs/deviations/B10391.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4069-L4172
+    why: /key/delete schedules async_key_deleted_hook with the deleted rows once the delete has committed.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/key_management_event_hooks.py#L226-L286
+    why: The deleted hook, its audit rows and their enabled check.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/key_management_event_hooks.py#L156-L224
+    why: The rotated hook, the secret rotation, the email and the rotated audit row.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5688-L5697
+    why: Every regeneration schedules the rotated hook, the scheduled job's included.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/key_rotation_manager.py#L163-L208
+    why: The scheduled rotation awaits the rotated hook a second time after regenerate_key_fn, the duplicate this task fixes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L2889-L2897
+    why: Each key of a bulk update schedules async_key_updated_hook.
+dod:
+  - text: >-
+      One KeyEventDispatch in routes/key_update/events.rs serves the updated delivery, the rotated delivery and the
+      deleted hook, and each schedules its audit record only when audit logging is on.
+    proof: [dispatch, key-routes-regression]
+  - text: >-
+      /key/delete spawns the deleted hook on the server tracker after a successful delete, over the shared audit sink,
+      with the deleted rows.
+    proof: [deleted-hook, key-routes-regression]
+  - text: Key regeneration's delivery is the dispatch, RotatedSink and RotatedHook are gone, and a scheduled rotation runs the rotated hook once.
+    proof: [rotated-events, key-routes-regression]
+  - text: /key/bulk_update's default delivery is the dispatch, and Diagnostics no longer implements UpdatedDelivery.
+    proof: [bulk-update, key-routes-regression]
+  - text: >-
+      docs/deviations/B10391.yaml lists the single rotated hook per scheduled rotation as a deviation with the
+      key_rotation_manager.py L201-L208 link, and keeps no kept_bugs entry.
+    proof: [deviations]
+checks:
+  optional: []
+  commands:
+    - id: dispatch
+      why: the dispatch tests are missing or an event schedules the wrong audit record
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_update::events::tests::dispatch_/)'
+    - id: deleted-hook
+      why: /key/delete schedules no deleted hook, or builds it over another audit sink
+      run: test "$(grep -c 'schedule_deleted_hook(' crates/betterlite-server/src/routes/key_delete/http.rs)" -ge 2 && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_delete::tests::deleted_hook_/)'
+    - id: rotated-events
+      why: key regeneration still hands its events to a sink of its own, or a scheduled rotation still runs the rotated hook twice
+      run: "! grep -rq RotatedSink crates/betterlite-server/src/routes/key_regenerate crates/betterlite-server/src/routes/key_regenerate.rs && ! grep -rq RotatedHook crates/betterlite-server-management/src/key_rotation && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_regenerate::tests::rotated_events_/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_regenerate::tests::scheduled_rotation_schedules_one_rotated_audit$/)'"
+    - id: bulk-update
+      why: /key/bulk_update still falls back to the logging delivery
+      run: "! grep -q 'impl UpdatedDelivery for Diagnostics' crates/betterlite-server/src/routes/key_bulk_update/events.rs && ! grep -q 'Arc::new(Diagnostics)' crates/betterlite-server/src/routes/key_bulk_update/http.rs"
+    - id: key-routes-regression
+      why: moving the dispatch or dropping the manager's hook broke the key routes, the rotation manager or the lifespan job bodies
+      run: grep -q 'impl DeletedKeyHook for KeyEventDispatch' crates/betterlite-server/src/routes/key_update/events.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::key_delete::/) | test(/^routes::key_update::/) | test(/^routes::key_regenerate::/) | test(/^routes::key_bulk_update::/)' && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^key_rotation::/)' && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::bodies::/)'
+    - id: deviations
+      why: the single rotated hook has no deviations row, or the duplicate is still kept as a bug
+      run: "grep -q 'key_rotation_manager.py#L201-L208' docs/deviations/B10391.yaml && awk '/^kept_bugs:/ {kept=1; next} /^[a-z_]+:/ {kept=0} kept && /^ *- / {exit 1}' docs/deviations/B10391.yaml"
+oracle_cases: []
+deviations:
+  - what: A scheduled key rotation runs the rotated key event hook once, through the delivery the regeneration queues, so each rotated key gets one rotated audit record and one secret-manager rotation; LiteLLM awaits the hook a second time after regenerate_key_fn already queued it and writes both twice.
+    why: The second run is a LiteLLM bug no working setup relies on, and it doubles audit rows and secret-manager writes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/key_rotation_manager.py#L201-L208
+out_of_scope:
+  - "Writing, rotating and deleting virtual keys in a configured secret manager (store_virtual_keys): every key route's SecretSink has no manager, since no production BaseSecretManager over the selected manager reaches the server. B10440 carries a write handle for the selected manager to this dispatch."
+  - "/key/generate's async_key_generated_hook: generation.rs's KeyEventLog still only logs, and its created email needs the KeyCreatedMailer user_management/hook.rs builds over its own Engine. B10439 runs the hook, with the mailer moved out to a shared home."
+  - "The expired UI session cleanup job, which calls the DeletedKeyHook impl this task writes, and removing the lifespan's key rotation job body: B10386."
+  - "The rotated email through the enterprise email loggers: enterprise only, not built."
+pitfalls:
+  - "LiteLLM schedules the deleted hook with create_task, so /key/delete answers before the hook runs; awaiting it in the handler would turn a secret-manager failure into a failed delete."
+  - "DeletedKeyHookCall carries management's KeyRequest from proxy_request_contracts::key; serialize what the route decoded, never re-read the body."
+  - "run.rs builds SupervisedRotationEvents inside row_runtime from the ServerState, so thread the collaborators' events into it rather than calling configured there a second time."
+  - "The rotated hook's row is the old key row: its token is the old hash, and that is the audit object_id."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,18 @@
+task: B3098
+deviations:
+  - what: The export stops at EXPORT_MAX_ROWS (1,000,000) rows. When more rows exist, the body ends with an I/O error and the connection drops instead of the export running on; LiteLLM has no limit.
+    why: rules.yaml bounded-inputs requires a cap on a stream. A hard error is used because status 200 and headers are already sent, and a quiet cut would hand the client an export that looks complete.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/repositories/daily_activity_repository.py#L212-L223
+  - what: 'A repository failure after the first row is logged ("Daily activity export stream failed: %s") by the stream itself.'
+    why: LiteLLM leaves the log to the ASGI server when a generator raises mid-body; betterlite has no such server log, and a failed export must not be silent.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_routes.py#L203-L237
+  - what: Float cells in CSV print with Rust's shortest round-trip text, so very small or large values (1e-05, 1e16) can read differently from Python's repr; JSON floats use serde_json's text for the same reason.
+    why: Python repr text is not ported (docs/compatibility.md); every value reads back to the same number.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_routes.py#L203-L237
+  - what: 'A repository failure answers 500 with "Failed to fetch analytics: " followed by the display text of the Rust error.'
+    why: Python exception text cannot be matched; the prefix, status and detail.error shape are kept.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_routes.py#L455-L513
+  - what: The six resolver callables become a match on B3094's Entity enum, so the route function takes the entity and calls B3095's dispatch.
+    why: rules.yaml requires an exhaustive enum in place of a registry of callables.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/daily_activity_routes.py#L560-L579
+kept_bugs: []

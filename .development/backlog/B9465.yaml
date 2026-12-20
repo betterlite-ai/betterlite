@@ -1,13 +1,13 @@
 id: B9465
 milestone: M6 guardrails
 title: Booted-proxy cases for the Noma, Noma v2, Onyx, Ovalix, Pangea, Prompt Security, Repello, custom code and LLM judge guardrails
-status: blocked
-depends_on: [B3780, B3781, B3782, B3783, B3784, B3785, B3791, B3792, B3793, B3794, B3801, B3802, B3803, B3809, B8521, B8666, B8613, B8399, B3683, B3680, B004, B9850]
+status: todo
+depends_on: [B3780, B3781, B3782, B3783, B3784, B3785, B3791, B3792, B3793, B3794, B3801, B3802, B3803, B3809, B8521, B8666, B8613, B8399, B3683, B3680, B004, B9850, B10304, B10305, B10307, B8790, B10331, B10341, B8803]
 file: tasks/B9465-vendor-guardrail-http.yaml
 covers: []
 parent: B108
 split_from: B108
 resolution: null
 superseded_by: null
-blocked_reason: "deferred until the core is done (Max, 11-19): niche, third-party guardrails Noma Pangea Pillar Presidio Prompt Security and others M to Z"
+blocked_reason: null
 pr: null

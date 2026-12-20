@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_prompts::arguments::json::Object;
 use serde::Deserialize;
 
@@ -17,13 +18,6 @@ pub(crate) struct Step {
     pub(crate) body: String,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Mode {
-    Sync,
-    Async,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RunCall {
@@ -34,7 +28,7 @@ pub(crate) struct RunCall {
     pub(crate) headers: BTreeMap<String, String>,
     pub(crate) api_base: String,
     pub(crate) api_key: String,
-    pub(crate) mode: Mode,
+    pub(crate) mode: EntryPoint,
     pub(crate) supplied: bool,
     pub(crate) steps: Vec<Step>,
 }

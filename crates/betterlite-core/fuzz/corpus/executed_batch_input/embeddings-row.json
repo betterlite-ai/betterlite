@@ -1,0 +1,1 @@
+{"custom_id": "req-embed-1", "method": "POST", "url": "/v1/embeddings", "body": {"model": "hosted_vllm/llama", "input": "hello"}}

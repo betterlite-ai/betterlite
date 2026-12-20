@@ -5,7 +5,7 @@ use aws_sdk_sts::{Client, config::Builder};
 use aws_smithy_types::error::display::DisplayErrorContext;
 use aws_types::os_shim_internal::Env;
 
-use crate::aws_settings::sources::NativeSources;
+use betterlite_http::aws_sources::NativeSources;
 
 pub mod error;
 pub mod expiry;

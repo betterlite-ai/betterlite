@@ -1,0 +1,9 @@
+kind: helper
+name: passthrough-route-helpers-target-url-scheme-like-endpoint
+call:
+  b3618:
+    function: target_url
+    base: 'https://api.example.com/v1'
+    endpoint: 'models:batch'
+env: {}
+compare: {ignore: []}

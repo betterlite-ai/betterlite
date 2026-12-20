@@ -1,0 +1,13 @@
+id: B10282
+milestone: R2 bug fixes
+title: xAI and Mistral calls take the deployment OAuth flag, the loaded xAI keys, reasoning content, LiteLLM's native error fields and the request's logging state
+status: todo
+depends_on: [B036, B028, B8803]
+file: tasks/B10282-xai-mistral-parity-fixes.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

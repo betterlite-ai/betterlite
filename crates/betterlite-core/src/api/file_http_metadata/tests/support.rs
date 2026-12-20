@@ -40,9 +40,9 @@ use crate::api::file_http_metadata::service::{
     MetadataCall, MetadataDeps, MetadataTarget, MetadataValue, prepare, send,
 };
 use crate::api::vector_store_http_write::error::{BaseLlmException, ClientError, HeaderMap};
-use crate::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, LogContext, SuppliedClient, WriteRequest, WriteTransport,
-};
+use crate::api::vector_store_http_write::service::{ClientSource, WriteRequest, WriteTransport};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(crate) const BASE: &str = "http://provider.test";
 pub(crate) const FILE_ID: &str = "file_f";
@@ -123,7 +123,7 @@ impl Fixture {
     ) -> Result<MetadataValue, MetadataError>
     where
         C: MetadataConfig,
-        S: ClientSource,
+        S: ClientSource<Client: WriteTransport>,
     {
         let logger = |_details: &Json| -> Result<(), PrePostError> {
             events.push("log");
@@ -172,7 +172,7 @@ pub(crate) async fn run<C, S>(
 ) -> Result<MetadataValue, MetadataError>
 where
     C: MetadataConfig,
-    S: ClientSource,
+    S: ClientSource<Client: WriteTransport>,
 {
     fixture.execute(deps, mode, call, events).await
 }

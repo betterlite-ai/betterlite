@@ -1,0 +1,20 @@
+kind: helper
+name: pipeline-post-call-response-replacement-chains
+call:
+  b3247:
+    function: execute_steps
+    mode: post_call
+    steps:
+      - {guardrail: masker, on_pass: next}
+      - {guardrail: rewriter}
+    data:
+      response: {text: secret}
+      messages: []
+    guardrails:
+      - name: masker
+        scan_raw_request: false
+        pre: {kind: none}
+        post: {kind: map, value: {text: masked}}
+      - {name: rewriter, scan_raw_request: false, pre: {kind: none}, post: {kind: echo}}
+env: {}
+compare: {ignore: []}

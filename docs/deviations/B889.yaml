@@ -1,0 +1,6 @@
+task: B889
+deviations: []
+kept_bugs:
+  - what: A found end-user row's budget-table max_budget never reaches the token's end_user_max_budget; only the missing-row default-budget branch fills that field, and only while it is still None.
+    why: update_valid_token_with_end_user_params assigns every other derived field but not end_user_max_budget, and a working setup enforces the found row's ceiling from the row itself, so assigning the field here would add an enforcement LiteLLM never applies.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L710-L726

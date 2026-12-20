@@ -1,0 +1,117 @@
+id: B10351
+title: /v1/messages and /v1/responses streams park their success log while post-call guardrails run, and log it after them
+description: >-
+  With post-call guardrails active, LiteLLM arms an anthropic_messages or aresponses stream before it streams
+  (_arm_deferred_stream_dispatch, common_request_processing.py L3428-L3515). The Native closure takes either one
+  ready logging coroutine and enqueues it on the logging worker, or an assembled response and a cache hit and
+  dispatches the success handlers. The native messages iterator then parks its pass-through logging coroutine
+  instead of enqueueing it (pass_through/messages/streaming_iterator.py L382-L430), the responses iterator parks its
+  dispatch_success_handlers coroutine (responses/streaming_iterator.py L534-L576), and ProxyLogging fires the parked
+  call only after every end-of-stream guardrail ran (_fire_deferred_stream_logging, proxy/utils.py L4096-L4114), so
+  the spend log carries guardrail_information. B10334 ports the arming, the parked state and RequestParking, and
+  B8632's stream hooks fire it. B10348 and B10349 log these two streams but arm nothing, and their core ports park
+  into slots of their own that nothing moves into RequestParking: StreamSlots.deferred_args
+  (crates/betterlite-core/src/api/messages_stream_logging/slots.rs) and
+  ResponsesStreamHookState.deferred_stream_complete_args (crates/betterlite-core/src/api/responses_stream_hooks/state.rs).
+  Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Arming. For every streamed /v1/messages request, native or bridged, since LiteLLM's arming site cannot tell the
+  producers apart, and every streamed /v1/responses create: when B10334's has_post_call_guardrails answers true for
+  ProxyLogging's callbacks, build one RequestParking over the request's state and call arm_deferred_stream_dispatch
+  with the Native producer and the route type (anthropic_messages or aresponses) as soon as the outcome is a stream,
+  before the generator takes its first chunk. For /v1/messages that is in the pipeline (api/anthropic_messages_routes/
+  pipeline/), where the stream outcome arrives; for /v1/responses it is in stream.rs. Its worker is the pass-through
+  runtime's LoggingWorker<StreamLoggingJob> (B8640's RuntimeInputs.worker), and its request data handle is the
+  DeferredRequestData B8633 builds for chat. A request with no post-call guardrail arms nothing and logs as it does
+  today.
+
+
+  The generator. The same RequestParking must reach the generator's cleanup and its stream hooks' deferred fire, as
+  B8633 hands it for chat. The cleanup is B8633's per-request constructor, which B7980 (routes/anthropic_messages.rs)
+  and B8636 (routes/responses.rs) already call: pass it this RequestParking. For the hooks, use the argument B8633
+  uses for chat; when B8632's stream_generator (app/inference/stream_generator.rs) and B7980's shared_stream_generator
+  (app/inference/shared_stream_ports/) take none, add one optional `Option<Arc<RequestParking>>` argument to both,
+  None for every route that does not arm.
+
+
+  Messages (routes/anthropic_messages/gateway/stream_logging/ and port/). When the native stream ends and the
+  request's state holds an armed completion (B10334's ParkedStream.on_complete), set the stream's
+  StreamSlots.deferred_callback to a callback that answers its one parked future unchanged, so
+  MessagesStreamLogging::handle_streaming_logging parks it. A bridged stream parks its assembled response itself
+  (B10352). When that answers Logged::Parked, take the pending pair
+  with StreamSlots::take_pending, run the callback, wrap the future in a StreamLoggingJob of kind Success and park it
+  with RequestParking's DeferredStreamLogging::park. B10348's GatewayStreamSeams moves the request's state into the
+  logging object as the first step of that future, so a parked log reads the state after the guardrails wrote into
+  it.
+
+
+  Responses (api/responses_routes/stream.rs and stream/). After log_completed_response returns, when the hook
+  state holds deferred_stream_complete_args, take that SuccessRequest and park a StreamLoggingJob whose work sends it
+  through B10349's StreamSuccess dispatch_success_handlers, the coroutine LiteLLM parks.
+
+
+  Tests. In routes/anthropic_messages/gateway/stream_logging/tests.rs (names start with `stream_deferred_`) and
+  api/responses_routes/tests/ (names start with `responses_deferred_log_`), with a recording success logger and a
+  post_call guardrail registered: a finished stream reaches the logger only after the stream hooks' deferred fire,
+  once, and the logged payload carries the guardrail information the end-of-stream guardrail wrote; without a
+  post_call guardrail the stream logs at its end as before. For messages, a client that leaves an armed stream early
+  is billed once at once, never parked, and a bridged stream request is armed as well.
+scope:
+  paths:
+    - crates/betterlite-server/src/routes/anthropic_messages.rs
+    - crates/betterlite-server/src/app/inference/stream_generator.rs
+    - crates/betterlite-server/src/app/inference/stream_generator/**
+    - crates/betterlite-server/src/app/inference/shared_stream_ports.rs
+    - crates/betterlite-server/src/app/inference/shared_stream_ports/**
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/stream_logging.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/stream_logging/**
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/port.rs
+    - crates/betterlite-server/src/routes/anthropic_messages/gateway/port/**
+    - crates/betterlite-server/src/api/anthropic_messages_routes/pipeline.rs
+    - crates/betterlite-server/src/api/anthropic_messages_routes/pipeline/**
+    - crates/betterlite-server/src/routes/responses.rs
+    - crates/betterlite-server/src/api/responses_routes/answer.rs
+    - crates/betterlite-server/src/api/responses_routes/handler.rs
+    - crates/betterlite-server/src/api/responses_routes/stream.rs
+    - crates/betterlite-server/src/api/responses_routes/stream/**
+    - crates/betterlite-server/src/api/responses_routes/tests.rs
+    - crates/betterlite-server/src/api/responses_routes/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3428-L3515
+    why: The Native closure armed for anthropic_messages and aresponses streams and its two argument shapes.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/streaming_iterator.py#L382-L430
+    why: The native messages stream parks its logging coroutine when armed.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/streaming_iterator.py#L534-L576
+    why: The responses stream parks its dispatch_success_handlers coroutine when armed.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4096-L4114
+    why: The parked call fires after the end-of-stream guardrails.
+dod:
+  - text: With post-call guardrails active, a native /v1/messages stream and a /v1/responses stream log success once, after the end-of-stream guardrails, with their guardrail information.
+    proof: [stream-deferred-tests, responses-deferred-tests]
+  - text: Without a post-call guardrail, both streams log at their end as before, and a dropped messages client is billed at once.
+    proof: [stream-deferred-tests, responses-deferred-tests]
+checks:
+  optional: []
+  commands:
+    - id: stream-deferred-tests
+      why: an armed messages stream logs before the guardrails, never logs, or parks a dropped client's bill
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::anthropic_messages::gateway::stream_logging::.*stream_deferred_/)'
+    - id: responses-deferred-tests
+      why: an armed responses stream logs before the guardrails or never logs
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::.*responses_deferred_log_/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The parked state, RequestParking, the arming function and the deferred guardrail run: B10334. The fire in the stream hooks: B8632."
+  - "Chat streams: B8633. Bridged /v1/messages streams, which park their assembled chat response: B10352."
+  - "The stream logging these streams do when nothing is armed: B10348 and B10349."
+pitfalls:
+  - "Arm before the generator takes its first chunk; a stream that ends before arming logs undeferred."
+  - "Never park on teardown; core bills a dropped client at once and a parked bill would never fire."
+  - "Read the request data when the completion runs, not at arming, since the stream guardrails write into it."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

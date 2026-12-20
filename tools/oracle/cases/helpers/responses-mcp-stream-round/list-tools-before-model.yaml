@@ -1,0 +1,66 @@
+kind: helper
+name: list-tools-before-model
+call:
+  responses_mcp_stream_round:
+    operation: list_tools_before_model
+    scenarios:
+      - params: null
+        mcp_tools: []
+        base_events:
+          - type: response.output_item.added
+            output_index: 0
+            sequence_number: 1
+            item:
+              type: message
+              id: msg_1
+              content: []
+              role: assistant
+              status: in_progress
+              phase: null
+          - type: response.created
+            sequence_number: 2
+            response:
+              id: resp_1
+              created_at: 1
+              model: oracle-model
+              object: response
+              status: in_progress
+              output: []
+        discovery:
+          - type: response.mcp_list_tools.in_progress
+            sequence_number: 3
+            output_index: 0
+            item_id: list_1
+          - type: response.mcp_list_tools.completed
+            sequence_number: 4
+            output_index: 0
+            item_id: list_1
+        advances: []
+      - params: null
+        mcp_tools: []
+        base_events: []
+        discovery:
+          - type: response.mcp_list_tools.in_progress
+            sequence_number: 1
+            output_index: 0
+            item_id: list_1
+          - type: response.mcp_list_tools.completed
+            sequence_number: 2
+            output_index: 0
+            item_id: list_1
+        advances: []
+      - params: null
+        mcp_tools: []
+        base_events: null
+        discovery:
+          - type: response.mcp_list_tools.in_progress
+            sequence_number: 1
+            output_index: 0
+            item_id: list_1
+          - type: response.mcp_list_tools.completed
+            sequence_number: 2
+            output_index: 0
+            item_id: list_1
+        advances: []
+env: {}
+compare: {ignore: []}

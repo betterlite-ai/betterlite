@@ -1,0 +1,198 @@
+id: B10489
+title: The server builds the llm_v2 and JEV classifiers over the gateway router, with JEV's decisions client and response log
+description: >-
+  Two complexity classifiers still have no production path. LiteLLM's llm_v2 classifier calls the router it belongs to
+  through _call_classifier_model (complexity_router.py L2628-L2700), the same call the llm classifier makes, with the
+  llm_v2 response format and max_tokens or max_output_tokens. Its JEV classifier gets one client from _build_jev_client
+  (L1311-L1322): RouterJevClassifierClient when jev_classifier_config.deployment_name is set, which calls the router's
+  adecisions with model = the deployment name, state, questions, timeout = timeout_ms / 1000, num_retries=0,
+  disable_fallbacks=True, the forwarded metadata, proxy_server_request, turn_off_message_logging and the parent session
+  kwargs, and reads hidden_params response_cost and custom_llm_provider into classifier_cost and classifier_provider
+  (jev_classifier.py L108-L152); HttpJevClassifierClient otherwise, which posts to api_base/v1/systemone and, on a 2xx,
+  logs the response through _log_response (L187-L258): a fresh Logging with call_type pass_through_endpoint, model
+  typesafe/<model>, messages [{"role": "user", "content": state}], function_id jev_classifier, a uuid4 call id, the
+  parent's trace id and user, normalized by TypeSafePassthroughLoggingHandler and dispatched as success handlers on the
+  logging worker; a logging failure only warns ("JEV response logging failed").
+
+
+  After B10488 the router crate has TwoSolverService over a SolverCompletion port and a JevClassifierService that holds
+  its transport and an optional JevResponseObserver. HttpJevTransport (jev_classifier/transport/http.rs) is the direct
+  client. Missing: a production SolverCompletion, a transport for the deployment branch (transport/decisions.rs's
+  dispatch_decisions calls the SDK's adecisions directly, skips the router and drops num_retries and
+  disable_fallbacks), a production observer, and any production construction: B400's registration skips both kinds
+  through routing/strategy_registration/pending_classifier.rs, and B10455 lifts that skip for every other kind. Paths
+  without a crate are under crates/betterlite-server/src/.
+
+
+  llm_v2. In crates/betterlite-router-ports/src/classifier_ports (B10455's module) implement B10488's SolverCompletion
+  for RouterClassifier through B10455's one pub view and dispatch function: the output limit is the call's
+  max_output_tokens (max_tokens on the acompletion leg, max_output_tokens on the aresponses leg) and the response
+  format is the call's JSON. No second dispatch.
+
+
+  JEV deployment client. LiteLLM types the router this client needs as its own protocol, _DecisionsRouter
+  (jev_classifier.py L87-L102), so do the same: in classifier_ports/jev.rs declare `DecisionsRouter: Send + Sync` with
+  `async fn adecisions(&self, request: RequestMap) -> Result<GenericOutcome, GenericError>`, apart from B10455's
+  ClassifierRouter, whose scripted probe routers stay as they are. SlotClassifierRouter (app/inference/router_calls/
+  classifier.rs) implements it as `calls.call_types.call("adecisions", request)`, the table B8354 builds and B8634's
+  decisions routes already call through. `RouterJevTransport { router: Arc<dyn DecisionsRouter> }` implements
+  JevTransport for a JevCall::Decisions: it builds the request map from the JevDispatch (the keys above, in LiteLLM's
+  order) and reads the GenericOutcome's JSON into a DecisionsResponse with its hidden params; a timeout class answers
+  JevTransportError::Timeout, any other failure Failed. Turn transport/decisions.rs into the one builder of that map,
+  with num_retries 0 and disable_fallbacks true, and delete dispatch_decisions, which then has no caller. Also in
+  jev.rs, `JevClient`, an enum over RouterJevTransport and HttpJevTransport chosen by the resolved Settings'
+  Transport, implements JevTransport by matching, so the service holds one transport for its branch.
+
+
+  JEV response log. In app/inference/router_calls/jev_log.rs (declare it in router_calls.rs) write
+  `ProxyJevObserver`, the production JevResponseObserver, over the pass-through route machinery that already runs
+  LiteLLM's pass-through success path. JevLogRecord (jev_classifier/logging.rs) gains the response body, which
+  JevLogRecord::new already parses, since the typesafe normalizer reads the usage and model from it. observe: build the
+  logging object with the pass-through routes' production LoggingObjectFactory (pass_through_lifecycle/request_prep/
+  logging.rs LoggingObjectSpec: model typesafe/<model>, message the state, stream false, call_type
+  pass_through_endpoint, a uuid4 call id, function_id jev_classifier, the empty team callbacks), set its user and
+  litellm_params (the record's metadata, session ids and turn_off_message_logging) as update_logging_environment does,
+  and queue pass_through_lifecycle/handler/jobs.rs's SuccessJob over PassThroughRuntime's completion with
+  enqueue_success: url_route the record's url, custom_llm_provider typesafe, request body {"model":
+  record.request_body_model}, the reply's status and body as the UpstreamExchange. The runtime's dispatcher takes the
+  typesafe branch for that route and provider and runs betterlite-core's TypesafePassthroughLogger, and the success
+  handlers run on the stream logging worker, as LiteLLM enqueues on GLOBAL_LOGGING_WORKER; observe stays sync and
+  spawns nothing. Make SuccessJob, enqueue_success and update_logging_environment pub(crate) instead of writing them
+  again. A rejected submission or a build failure answers JevLogError::Dispatch, which the service already swallows.
+
+
+
+  Registration. In routing/strategy_registration (B400's server module, after B10455), build a llm_v2 deployment's
+  TwoSolverService with B353's two-solver Config (routing/two_solver_classifier.rs router_config), B10488's
+  SolverSettings and `RouterClassifier { router: Arc::new(SlotClassifierRouter { state: Arc::downgrade(state) }) }` as
+  its completion, and a jev deployment's JevClassifierService with Settings::resolve over jev_classifier_config, whose
+  TYPESAFE_API_KEY and TYPESAFE_API_BASE come from `state.shared.live_secrets.secret_str(...)` only when the config
+  names no key or base (B10474's rule), JevClient for its transport (the server's shared ProxiedClient for the direct
+  branch) and ProxyJevObserver as its observer. Hand both to the router-side construction (crates/betterlite-router/src/
+  strategy_registration, B400's) the way B10455 hands ClassifierService. Take LlmV2 and Jev out of the pending check;
+  with no kind left in it, delete pending_classifier.rs and its warning. A Settings error for a jev deployment fails
+  that deployment's registration with the error's message, as LiteLLM's __init__ raises.
+
+
+  Tests. classifier_ports tests: names `solver_dispatch_` (a SolverCall sends acompletion max_tokens and the llm_v2
+  format, an encrypted one sends aresponses max_output_tokens) and `jev_client_` over a recording DecisionsRouter (the
+  request map's keys and values, num_retries 0 and disable_fallbacks true; a reply's response_cost 0.0004 and
+  custom_llm_provider typesafe reach classifier_cost and classifier_provider; a Timeout class answers Timeout). Server tests:
+  app::inference::router_calls::classifier tests named `adecisions_` (a decisions call reaches a typesafe deployment's
+  mock upstream once, no retry, no fallback), app::inference::router_calls::jev_log tests named `jev_log_` (a record
+  with usage logs one success through a recording callback with call type pass_through_endpoint, model
+  typesafe/jev-latest and function_id jev_classifier; a body without usage still logs; a dispatch failure answers
+  Dispatch), routing::strategy_registration tests named `llm_v2_` and `jev_` (each kind registers with no skip
+  warning and classifies through its mock upstream, the direct branch posting to the mock's /v1/systemone; a jev deployment without a key in config or secrets fails its
+  registration with the missing-key error).
+
+
+  HTTP cases, now that B021 sends a complexity router deployment's requests through its strategy:
+  tools/oracle/cases/routing/complexity-classifiers/llm-v2-routes-efficient.yaml (a classifier_type llm_v2 router whose
+  classifier model's mock answers a forecast inside the gap; the chat request lands on the efficient tier's model,
+  and the classifier request carries max_tokens 1024 and the json_schema format), llm-v2-malformed-routes-capable.yaml,
+  jev-deployment-routes-tier.yaml (deployment_name names a typesafe/jev-latest deployment whose api_base is the mock;
+  the systemone request and the tier's chat call both reach the mock) and jev-direct-routes-tier.yaml (api_key and
+  api_base in jev_classifier_config, the mock answers /v1/systemone). Compare the status, the body and the upstream
+  requests, as the routing cases do.
+scope:
+  paths:
+  - crates/betterlite-router-ports/src/classifier_ports.rs
+  - crates/betterlite-router-ports/src/classifier_ports/**
+  - crates/betterlite-router/src/jev_classifier/logging.rs
+  - crates/betterlite-router/src/jev_classifier/transport/decisions.rs
+  - crates/betterlite-router/src/jev_classifier/transport/tests.rs
+  - crates/betterlite-router/src/jev_classifier/tests.rs
+  - crates/betterlite-router/src/jev_classifier/tests/**
+  - crates/betterlite-router/src/strategy_registration.rs
+  - crates/betterlite-router/src/strategy_registration/**
+  - crates/betterlite-server/src/app/inference/router_calls.rs
+  - crates/betterlite-server/src/app/inference/router_calls/classifier.rs
+  - crates/betterlite-server/src/app/inference/router_calls/classifier/**
+  - crates/betterlite-server/src/app/inference/router_calls/jev_log.rs
+  - crates/betterlite-server/src/app/inference/router_calls/jev_log/**
+  - crates/betterlite-server/src/pass_through_lifecycle/handler/jobs.rs
+  - crates/betterlite-server/src/pass_through_lifecycle/request_prep/logging.rs
+  - crates/betterlite-server/src/routing/strategy_registration.rs
+  - crates/betterlite-server/src/routing/strategy_registration/**
+  - tools/oracle/cases/routing/complexity-classifiers/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L1311-L1322
+  why: _build_jev_client picks the router client or the direct client once per router.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L108-L152
+  why: RouterJevClassifierClient.evaluate, the adecisions arguments and the hidden params it reads.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L155-L258
+  why: HttpJevClassifierClient.evaluate and _log_response, the log this task's observer writes.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2089-L2091
+  why: Router.adecisions is the router's factory function for call_type adecisions.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6883-L6911
+  why: adecisions goes through the generic dispatch branch of async_wrapper.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L2628-L2700
+  why: _call_classifier_model, the llm_v2 call over acompletion or aresponses with the output limit.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_provider_handlers/typesafe_passthrough_logging_handler.py#L59-L121
+  why: The typesafe normalizer _log_response runs over the response.
+dod:
+- text: RouterClassifier implements SolverCompletion through B10455's one dispatch, with the llm_v2 format and output limit.
+  proof: [solver-dispatch-tests, one-dispatch, oracle]
+- text: >-
+    RouterJevTransport calls the router's adecisions with LiteLLM's arguments and reads the cost and provider from the
+    reply, and JevClient serves the branch the settings chose.
+  proof: [jev-client-tests, server-calls, oracle]
+- text: ProxyJevObserver logs a direct JEV response as a pass_through_endpoint success through the typesafe normalizer.
+  proof: [jev-log-tests]
+- text: >-
+    The registration builds llm_v2 and jev complexity router deployments with their production completion, transport,
+    secrets and observer, and no classifier kind is skipped any more.
+  proof: [registration-tests, oracle]
+checks:
+  mutants_tests: 'test(/^strategy_registration::/) | test(/^jev_classifier::/)'
+  optional: [mutants]
+  commands:
+  - id: solver-dispatch-tests
+    why: the llm_v2 call misses its output limit or format on a leg, or goes through a second dispatch
+    run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^classifier_ports::tests::solver_dispatch_/)'
+  - id: one-dispatch
+    why: a production SolverCompletion lives outside classifier_ports
+    run: >-
+      grep -rqE 'impl SolverCompletion for' crates/betterlite-router-ports/src/classifier_ports.rs crates/betterlite-router-ports/src/classifier_ports &&
+      test -z "$(grep -rlE --exclude=tests.rs --exclude-dir=tests 'impl (SolverCompletion|JevTransport|JevResponseObserver) for' crates/betterlite-server/src/routing crates/betterlite-python/src)"
+  - id: jev-client-tests
+    why: the deployment client's request or reply reading differs from RouterJevClassifierClient, or JevClient misroutes a branch
+    run: >-
+      test -z "$(grep -n 'fn dispatch_decisions' crates/betterlite-router/src/jev_classifier/transport/decisions.rs)" &&
+      cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^classifier_ports::tests::jev_client_/)'
+  - id: server-calls
+    why: the server's router port does not reach adecisions through the call type table, or retries or falls back
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::classifier::tests::adecisions_/)'
+  - id: jev-log-tests
+    why: the direct JEV response is not logged, or logged without the typesafe normalizer's fields
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::jev_log::tests::jev_log_/)'
+  - id: registration-tests
+    why: an llm_v2 or jev deployment is still skipped, or built without its production pieces
+    run: >-
+      test ! -e crates/betterlite-server/src/routing/strategy_registration/pending_classifier.rs &&
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::strategy_registration::tests::(llm_v2_|jev_)/)' &&
+      cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^strategy_registration::/) | test(/^jev_classifier::/)'
+oracle_cases:
+- tools/oracle/cases/routing/complexity-classifiers/llm-v2-routes-efficient.yaml
+- tools/oracle/cases/routing/complexity-classifiers/llm-v2-malformed-routes-capable.yaml
+- tools/oracle/cases/routing/complexity-classifiers/jev-deployment-routes-tier.yaml
+- tools/oracle/cases/routing/complexity-classifiers/jev-direct-routes-tier.yaml
+deviations: []
+out_of_scope:
+- "The llm_v2 call site, SolverCall and the JEV transport in the service deps: B10488."
+- "RouterClassifier, its pub view, SlotClassifierRouter and the llm, capability and hybrid registrations: B10455."
+- "Logging each classifier router call on its own state, the adecisions leg included: B10450, after this task."
+- "The TYPESAFE_ config fields and the LiveSecrets reader: B10474 and B10470."
+- "The jev service's live cost map store: B10428."
+pitfalls:
+- "DecisionsResponse.hidden_params is serde(skip): read response_cost and custom_llm_provider from where the generic call carries hidden params, and a missing response_cost leaves classifier_cost None, never 0."
+- "The decisions request's model is the deployment name, also inside proxy_server_request's body (request.model_copy(update={model: deployment_name}), L139)."
+- "_log_response runs only after raise_for_status, so a non-2xx direct reply logs nothing; the service already skips the observer there."
+- "observe is sync: queue the job with enqueue_success and return, never block on the completion and never tokio::spawn it."
+- "JevClient's Direct arm must not forward the bearer key to any URL but jev_classifier_config's api_base; the jev-key-not-forwarded-to-other-base case already pins that."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

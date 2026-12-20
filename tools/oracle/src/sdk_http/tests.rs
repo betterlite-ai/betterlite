@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
@@ -213,11 +212,8 @@ fn succeeded(side: &Capture) -> String {
     }
 }
 
-fn mock_is_closed(api_base: &str) -> bool {
-    let address = api_base
-        .trim_start_matches("http://")
-        .trim_end_matches("/v1");
-    TcpStream::connect(address).is_err()
+fn mock_is_closed(recording: &Arc<Mutex<Recording>>) -> bool {
+    Arc::strong_count(recording) == 1
 }
 
 fn text_of(value: &Value) -> &str {
@@ -550,6 +546,8 @@ fn assert_python_has_no_proxy_server() {
         "litellm.proxy.pass_through_endpoints.success_handler",
         "litellm.proxy.pass_through_endpoints.streaming_handler",
     ];
+    // this driver measures the proxy's own background streaming task, so it imports the worker it drives
+    let proxy_worker_driver = "responses_poll_stream.py";
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk_http");
     for entry in fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
@@ -558,10 +556,18 @@ fn assert_python_has_no_proxy_server() {
             for module in sdk_proxy_modules {
                 source = source.replace(module, "");
             }
-            assert!(
-                !source.contains("fastapi") && !source.contains("litellm.proxy"),
-                "{path:?}"
-            );
+            if path.ends_with(proxy_worker_driver) {
+                // the exemption holds only while the driver still drives that task
+                assert!(
+                    source.contains("await background_streaming_task("),
+                    "{path:?}"
+                );
+            } else {
+                assert!(
+                    !source.contains("fastapi") && !source.contains("litellm.proxy"),
+                    "{path:?}"
+                );
+            }
         }
     }
 }
@@ -666,7 +672,7 @@ fn assert_stops_children_and_mocks(case: &SdkHttpCase, short: &OracleLimits) {
     let sleeping = Fake::new(case, 1, "hello", true);
     let mock =
         MockProvider::start(MockScript::try_from(case.upstream.as_slice()).unwrap()).unwrap();
-    let timed_out_base = format!("{}/v1", mock.base_url);
+    let timed_out_recording = Arc::clone(&mock.recording);
     let run = Run {
         call: &case.call,
         env: &case.env,
@@ -678,7 +684,7 @@ fn assert_stops_children_and_mocks(case: &SdkHttpCase, short: &OracleLimits) {
         timed_out.execution.result,
         Err(SdkHttpError::Deadline)
     ));
-    assert!(mock_is_closed(&timed_out_base));
+    assert!(mock_is_closed(&timed_out_recording));
 
     let cancelling = Fake::new(case, 1, "hello", true);
     let cancel = cancel_once_admitted(
@@ -691,7 +697,7 @@ fn assert_stops_children_and_mocks(case: &SdkHttpCase, short: &OracleLimits) {
         cancel.captured.execution.result,
         Err(SdkHttpError::Cancelled)
     ));
-    assert!(mock_is_closed(&cancel.api_base));
+    assert!(mock_is_closed(&cancel.recording));
 }
 
 // the mock holds the reply, so only stopping the client and shutting the mock down ends the run early
@@ -699,7 +705,7 @@ const HELD_REPLY: &[u8] = br#"{"deadline_ms":30000,"replies":[{"wait":{"delay":{
 
 struct CancelledRun {
     captured: Capture,
-    api_base: String,
+    recording: Arc<Mutex<Recording>>,
     cancelled_at: Instant,
 }
 
@@ -721,7 +727,6 @@ fn cancel_once_admitted(
     limits: &OracleLimits,
 ) -> CancelledRun {
     let mock = MockProvider::start(script).unwrap();
-    let api_base = format!("{}/v1", mock.base_url);
     let recording = Arc::clone(&mock.recording);
     let cancelled = AtomicBool::new(false);
     let run = Run {
@@ -737,7 +742,7 @@ fn cancel_once_admitted(
     });
     CancelledRun {
         captured,
-        api_base,
+        recording,
         cancelled_at,
     }
 }
@@ -749,7 +754,7 @@ fn assert_cancels_mid_reply(case: &SdkHttpCase, sdk: &Sdk<'_>, limits: &OracleLi
         Err(SdkHttpError::Cancelled)
     ));
     assert_eq!(cancel.captured.requests.len(), 1);
-    assert!(mock_is_closed(&cancel.api_base));
+    assert!(mock_is_closed(&cancel.recording));
     assert!(cancel.cancelled_at.elapsed() < Duration::from_secs(10));
 }
 

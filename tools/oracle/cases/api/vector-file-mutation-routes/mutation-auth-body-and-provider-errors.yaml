@@ -1,0 +1,35 @@
+kind: helper
+name: mutation-auth-body-and-provider-errors
+call:
+  b1081:
+    calls:
+      # a successful update answers json and keeps the processor's own headers
+      - route: update
+        vector_store_id: vs_a
+        file_id: file_a
+        body: {}
+        reply: {id: file_a, object: vector_store.file, vector_store_id: vs_a}
+        reply_headers: [[x-litellm-call-id, call-1]]
+      # delete answers the same way
+      - route: delete
+        vector_store_id: vs_a
+        file_id: file_a
+        reply: {id: file_a, object: vector_store.file.deleted, deleted: true}
+        reply_headers: [[x-litellm-call-id, call-2]]
+      # the index allowlist denies the write endpoints before processing
+      - route: update
+        vector_store_id: vs_a
+        file_id: file_a
+        body: {}
+        caller: &allowlist
+          metadata:
+            allowed_vector_store_indexes:
+              - {index_name: vs_other, index_permissions: [read]}
+        reply: {}
+      - route: delete
+        vector_store_id: vs_a
+        file_id: file_a
+        caller: *allowlist
+        reply: {}
+env: {}
+compare: {ignore: []}

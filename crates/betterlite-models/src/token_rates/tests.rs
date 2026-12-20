@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::slice;
 use std::str::FromStr as _;
 
@@ -11,8 +13,9 @@ use rust_decimal::Decimal;
 use super::base_cost::get_token_base_cost;
 use super::batch::get_batch_cost_rates;
 use super::component::calculate_cost_component;
-use super::deployment::{DeploymentPricing, deployment_pricing};
+use super::deployment::{DeploymentPricing, DeploymentPricingInput, deployment_pricing};
 use super::*;
+use crate::decisions::Json;
 use crate::off_peak::schema::OffPeakBlock;
 
 fn model(entries: &[(&str, &str)]) -> ModelInfo {
@@ -390,6 +393,38 @@ fn deployment_keeps_explicit_zero_and_drops_nested_tables() {
 fn deployment_is_none_when_nothing_parses() {
     let prices = model(&[("tiered_pricing", "[1]")]);
     assert_eq!(deployment_pricing(Some(&prices)).unwrap(), None);
+}
+
+#[test]
+fn the_input_struct_names_every_pricing_field_by_its_wire_name() {
+    let names = DeploymentPricingInput::<Decimal>::PRICE_WIRE_NAMES;
+    let json_names = DeploymentPricingInput::<Decimal>::JSON_WIRE_NAMES;
+    let entries = names
+        .iter()
+        .enumerate()
+        .map(|(position, name)| format!("\"{name}\":\"{position}\""))
+        .collect::<Vec<String>>();
+    let nested = json_names
+        .iter()
+        .map(|name| format!("\"{name}\":[]"))
+        .collect::<Vec<String>>();
+    let source = format!("{{{},{}}}", entries.join(","), nested.join(","));
+    let input = serde_json::from_str::<DeploymentPricingInput<Decimal>>(&source)
+        .expect("every price key the input struct names parses");
+    assert_eq!(json_names.len(), 2);
+    assert_eq!(input.tiered_pricing, Some(Json::List(Vec::new())));
+    assert_eq!(input.search_context_query, Some(Json::List(Vec::new())));
+    let pricing = input
+        .into_pricing(|_wire, value| Ok::<_, Infallible>(value))
+        .expect("the parsed prices convert");
+    let serialized = serde_json::to_string(&pricing).expect("a priced deployment serializes");
+    let prices = serde_json::from_str::<BTreeMap<String, Json>>(&serialized)
+        .expect("the priced deployment keeps its wire names");
+    let mut expected = names.to_vec();
+    expected.extend_from_slice(json_names);
+    expected.sort_unstable();
+    let actual = prices.keys().map(String::as_str).collect::<Vec<&str>>();
+    assert_eq!(actual, expected);
 }
 
 #[test]

@@ -1,0 +1,63 @@
+name: team-info-missing-team-id
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /team/info
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: u_alice, user_email: alice@example.com}
+      - {user_id: u_bob, user_email: bob@example.com}
+      - {user_id: u_carol, user_email: carol@example.com}
+    keys:
+      - {token: sk-alice-team, user_id: u_alice, team_id: t1}
+      - {token: sk-alice-team-two, user_id: u_alice, team_id: t1}
+      - {token: sk-bob-team, user_id: u_bob, team_id: t2}
+      - {token: sk-bob, user_id: u_bob}
+      - {token: sk-carol, user_id: u_carol}
+    teams:
+      - {team_id: t1, team_alias: Team One}
+      - {team_id: t2, team_alias: Team Two}
+      - {team_id: t3, team_alias: Team Three}
+      - {team_id: t4, team_alias: Team Four}
+      - {team_id: t5, team_alias: Team Five}
+    memberships:
+      - {user_id: u_alice, team_id: t1}
+      - {user_id: u_bob, team_id: t1}
+      - {user_id: u_carol, team_id: t4}
+    budgets:
+      - {budget_id: b1, user_id: u_alice}
+    scim:
+      users:
+        - {user_id: u_bob, user_alias: Bobby}
+        - {user_id: u_carol, user_alias: Carol C}
+      teams:
+        - team_id: t1
+          members_with_roles:
+            - {user_id: u_alice, role: admin}
+            - {user_id: u_bob, role: user}
+            - {user_email: nobody@example.com, role: user}
+        - team_id: t3
+          members_with_roles: []
+          metadata: {access_group_ids: [ghost, ag-two]}
+        - team_id: t4
+          members_with_roles: []
+          metadata: {team_member_budget_id: b1}
+        - team_id: t5
+          members_with_roles: []
+          metadata: {team_member_budget_id: b-missing}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite writes the 422 detail as a string, while LiteLLM's ProxyException carries the HTTPException detail dict

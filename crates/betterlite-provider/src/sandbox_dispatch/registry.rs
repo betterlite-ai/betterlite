@@ -33,12 +33,12 @@ pub struct SandboxToolRegistry {
 }
 
 impl SandboxToolRegistry {
-    pub fn register(
-        &mut self,
+    // the secret-reading step, kept off the caller's registry lock
+    pub fn resolve_tool_entries(
         entries: &[SandboxToolEntry],
         lookup: &SecretLookup,
         environment: &BTreeMap<String, String>,
-    ) -> Result<(), SandboxRegistryError> {
+    ) -> Result<BTreeMap<String, SandboxTool>, SandboxRegistryError> {
         let mut tools = BTreeMap::new();
         for entry in entries {
             let SandboxToolEntry::Configured(config) = entry else {
@@ -73,8 +73,7 @@ impl SandboxToolRegistry {
                 },
             );
         }
-        self.tools = tools;
-        Ok(())
+        Ok(tools)
     }
 }
 

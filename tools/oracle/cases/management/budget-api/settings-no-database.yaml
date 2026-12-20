@@ -1,0 +1,18 @@
+# The settings route answers the database error with 400 when no database is connected.
+name: budget-api-settings-no-database
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: budget-api-no-database}
+request:
+  method: GET
+  path: /budget/settings?budget_id=any-budget
+  headers:
+    authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

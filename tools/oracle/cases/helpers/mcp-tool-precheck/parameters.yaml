@@ -1,0 +1,13 @@
+kind: helper
+name: mcp-tool-precheck-parameters
+call:
+  b8464: {"scenarios": [
+    {"server": {"server_id": "srv-1", "name": "srv", "allowed_params": {"weather": ["city"]}}, "tool_name": "weather", "arguments": {"city": "paris", "unit": "c"}},
+    {"server": {"server_id": "srv-1", "name": "srv", "allowed_params": {"weather": ["city", "unit"]}}, "tool_name": "weather", "arguments": {"city": "paris", "unit": "c"}},
+    {"server": {"server_id": "srv-1", "name": "srv", "allowed_params": {"other": ["city"]}}, "tool_name": "weather", "arguments": {"unit": "c"}},
+    {"server": {"server_id": "srv-1", "name": "srv", "allowed_params": {"weather": []}}, "tool_name": "weather", "arguments": {"city": "paris"}},
+    {"server": {"server_id": "srv-1", "name": "srv", "allowed_params": {"weather": ["city"]}}, "tool_name": "weather", "arguments": {}}
+  ]}
+env: {}
+compare:
+  ignore: []

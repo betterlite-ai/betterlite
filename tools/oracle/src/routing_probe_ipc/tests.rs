@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{env, fs, process};
 
+use betterlite_test_ports::exited_process::exited_within;
 use rstest::rstest;
 use tokio::{fs as async_fs, time};
 
@@ -74,17 +75,6 @@ async fn read_pid(path: &Path) -> String {
         }
         time::sleep(Duration::from_millis(10)).await;
     }
-}
-
-async fn assert_gone(pid: &str) {
-    for _ in 0..200_u32 {
-        match async_fs::read_to_string(format!("/proc/{pid}/stat")).await {
-            Err(_) => return,
-            Ok(stat) if stat.contains(") Z ") => return,
-            Ok(_) => time::sleep(Duration::from_millis(10)).await,
-        }
-    }
-    panic!("probe process {pid} outlived its owner");
 }
 
 #[rstest]

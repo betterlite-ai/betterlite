@@ -1,0 +1,110 @@
+use betterlite_auth::auth_model_lists::parameters::ModelParameters;
+use betterlite_auth::auth_model_lists::providers::ProviderModels;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::agents::json::AgentJson;
+use betterlite_core::api::file_content_route::ErrorEnvelope;
+use betterlite_core::api::file_credentials::hints::ModelHints;
+use betterlite_core::api::file_credentials::routing::AuthorizedCredentialsError;
+use betterlite_core::api::model_credentials::CredentialLookupError;
+use betterlite_core::api::request_body::JsonObject as RequestObject;
+use betterlite_error::proxy_exception::ProxyException;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use http::request::Parts;
+
+use super::super::reply::exception_envelope;
+use crate::mcp::oauth_routes::wire::query_parameters;
+use crate::pre_call::failure::PreCallFailure;
+
+#[must_use]
+pub(super) fn initial_data(file_id: &str) -> JsonMap {
+    let mut data = JsonMap::new();
+    data.insert(
+        String::from("file_id"),
+        JsonValue::String(file_id.to_owned()),
+    );
+    data
+}
+
+#[must_use]
+pub(super) fn decision_map(map: &JsonMap) -> JsonObject {
+    serde_json::from_value(AgentJson::Object(map.clone()))
+        .unwrap_or_else(|_error| JsonObject::new())
+}
+
+#[must_use]
+pub(super) fn model_hints(parts: &Parts, body: &RequestObject) -> ModelHints {
+    ModelHints {
+        body: body
+            .get("model")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned),
+        query: query_parameters(parts.uri.query()).shift_remove("model"),
+        header: header_text(parts, "x-litellm-model"),
+    }
+}
+
+#[must_use]
+pub(super) fn header_text(parts: &Parts, name: &str) -> Option<String> {
+    parts
+        .headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
+#[must_use]
+pub(super) fn routing_envelope(
+    error: &AuthorizedCredentialsError<ProxyException, ProxyException>,
+) -> ErrorEnvelope {
+    match error {
+        AuthorizedCredentialsError::Unauthorized(exception) => exception_envelope(exception),
+        AuthorizedCredentialsError::Credentials(source) => credential_envelope(source),
+    }
+}
+
+fn credential_envelope(source: &CredentialLookupError<ProxyException>) -> ErrorEnvelope {
+    match source {
+        CredentialLookupError::Source {
+            source: failure, ..
+        } => exception_envelope(failure),
+        CredentialLookupError::RouterMissing | CredentialLookupError::ModelNotFound(_) => {
+            let status = source.status().unwrap_or(500);
+            let detail = source.detail_error().unwrap_or_default();
+            ErrorEnvelope::new(status, format!("{{'error': '{detail}'}}"))
+        }
+    }
+}
+
+#[must_use]
+pub(crate) fn pre_call_envelope(failure: &PreCallFailure) -> ErrorEnvelope {
+    match failure {
+        PreCallFailure::Proxy(exception) => exception_envelope(exception),
+        PreCallFailure::RateLimited(error) => ErrorEnvelope {
+            status: 429,
+            message: error.message.clone(),
+            error_type: String::from("rate_limit_error"),
+            param: None,
+            code: String::from("429"),
+        },
+        PreCallFailure::Http { status, detail } => ErrorEnvelope::new(*status, detail_text(detail)),
+    }
+}
+
+fn detail_text(detail: &JsonValue) -> String {
+    detail
+        .as_str()
+        .map_or_else(|| detail.to_string(), str::to_owned)
+}
+
+pub(crate) struct NoProviders;
+
+impl ProviderModels for NoProviders {
+    fn valid_models(
+        &self,
+        _provider: Option<&str>,
+        _parameters: Option<&ModelParameters>,
+    ) -> Option<Vec<String>> {
+        None
+    }
+}

@@ -1,0 +1,77 @@
+# POST /key/unblock clears blocked and returns the whole row, idempotently, from an sk-
+# key or the row's own hash. A plain team member is refused with the /key/unblock route
+# in the handler's 403 message. Each peer stamps the row's three clock fields itself.
+name: key-block-unblock-key
+config: |
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+  general_settings:
+    master_key: oracle-master-key-block-unblock-key
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: unblock-admin}
+      - {user_id: unblock-owner}
+      - {user_id: unblock-team-owner}
+      - {user_id: unblock-member}
+    keys:
+      - {token: sk-unblock-admin, user_id: unblock-admin, role: proxy_admin}
+      - {token: sk-unblock-target, user_id: unblock-owner, blocked: true}
+      - {token: sk-unblock-team-target, user_id: unblock-team-owner, team_id: team-unblock, blocked: true}
+      - {token: sk-unblock-member, user_id: unblock-member, role: internal_user}
+    teams:
+      - {team_id: team-unblock}
+steps:
+  - request:
+      method: POST
+      path: /key/unblock
+      headers: {authorization: Bearer sk-unblock-admin, content-type: application/json}
+      body: {key: sk-unblock-target}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each peer's fixture stamps the seeded row from its own clock}
+        - {pointer: /updated_at, why: each peer stamps the row from its own clock}
+        - {pointer: /settings_updated_at, why: each peer stamps the row from its own clock}
+  - request:
+      method: POST
+      path: /key/unblock
+      headers: {authorization: Bearer sk-unblock-admin, content-type: application/json}
+      body: {key: sk-unblock-target}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each peer's fixture stamps the seeded row from its own clock}
+        - {pointer: /updated_at, why: each peer stamps the row from its own clock}
+        - {pointer: /settings_updated_at, why: each peer stamps the row from its own clock}
+  - request:
+      method: POST
+      path: /key/unblock
+      headers: {authorization: Bearer sk-unblock-admin, content-type: application/json}
+      body: {key: "9377f8cb499d0a70f566c190dd9c4746d9b8f6220231f4b12f1f44a73adc7671"}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: each peer's fixture stamps the seeded row from its own clock}
+        - {pointer: /updated_at, why: each peer stamps the row from its own clock}
+        - {pointer: /settings_updated_at, why: each peer stamps the row from its own clock}
+  - request:
+      method: POST
+      path: /key/unblock
+      headers: {authorization: Bearer sk-unblock-member, content-type: application/json}
+      body: {key: sk-unblock-team-target}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail/error, why: betterlite writes its own message}

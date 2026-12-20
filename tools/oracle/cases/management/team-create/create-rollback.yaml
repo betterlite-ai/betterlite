@@ -1,0 +1,34 @@
+# The model-alias row is written before the team insert; a rejected insert leaves the alias row behind
+# and answers 500. The surviving row is asserted by the postgres_failure_effects test.
+name: team-create-create-rollback
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: POST
+  path: /team/new
+  headers:
+    authorization: Bearer sk-admin
+    content-type: application/json
+  body:
+    team_alias: "rollback\u0000team"
+    model_aliases:
+      gpt-4: gpt-4o
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: >-
+        The 500, internal_server_error type, null param and code "500" match; PostgreSQL rejects the NUL
+        in the alias at the team insert after the alias row was written, and the two servers word the
+        database error differently.
+database:
+  seed:
+    users:
+      - {user_id: admin-user}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}

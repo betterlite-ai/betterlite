@@ -6,13 +6,13 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::alias::{AliasMap, AliasTarget};
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
-use betterlite_server::health::router::Endpoint;
+use betterlite_server_management::health::router::Endpoint;
 // ast-grep-ignore: no-long-names - LiteLLM's _dependency_deployments_to_probe, kept for parity
-use betterlite_server::health::router::dependency_deployments_to_probe as expansion;
-use betterlite_server::health::router::deployment_id;
+use betterlite_server_management::health::router::dependency_deployments_to_probe as expansion;
+use betterlite_server_management::health::router::deployment_id;
 // ast-grep-ignore: no-long-names - LiteLLM's _finalize_strategy_router_endpoints, kept for parity
-use betterlite_server::health::router::finalize_strategy_router_endpoints as finalize;
-use betterlite_server::health_probe_settings::targeting::{
+use betterlite_server_management::health::router::finalize_strategy_router_endpoints as finalize;
+use betterlite_server_management::health_probe_settings::targeting::{
     filter_deployments_by_id, narrow_to_target,
 };
 use serde::{Deserialize, Serialize};

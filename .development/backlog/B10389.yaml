@@ -1,0 +1,13 @@
+id: B10389
+milestone: M8 platform
+title: The spend runtime holds every request usage queue and its pricing, with production failure and queue event sinks
+status: done
+depends_on: [B10381, B10379, B070, B1744, B1699, B4083, B3688, B1708, B068, B1706, B1690]
+file: tasks/B10389-spend-runtime-usage-queues.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4236

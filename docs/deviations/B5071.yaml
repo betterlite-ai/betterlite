@@ -1,0 +1,26 @@
+task: B5071
+deviations:
+  - what: The native images omit the prisma generate build step. LiteLLM generates the Prisma client at build time; betterlite omits it since the native server does not use the generated client.
+    why: B051 and B1232 own the native migration command and omit client generation, so the Dockerfile matches that architecture.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/Dockerfile#L110-L112
+  - what: The native server does not support ddtrace instrumentation in production. USE_DDTRACE is parsed by the entrypoint script (B5070) but has no effect on the native binary.
+    why: Rust ddtrace integration is a future capability (M12). The entrypoint script supports the hook to avoid breaking container configuration.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/docker/prod_entrypoint.sh#L3-L10
+  - what: The images exclude enterprise COPY directives present in the LiteLLM Dockerfile (root lines 75, 150; database lines 73, 141).
+    why: betterlite has no enterprise directory or feature. The template does not reference enterprise.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/Dockerfile#L75
+  - what: The builder compiles the Rust workspace with cargo in rust:1.98.0-bookworm, and the runtime carries no venv, Python, uv, Node, Prisma CLI or query engine, schema.prisma, prisma_migration.py, /opt/prisma or libsndfile. LiteLLM syncs a uv venv and bakes the Prisma client into the image.
+    why: B003 builds betterlite and B1232 builds betterlite-db-admin as native binaries, no crate in the workspace links libsndfile, and the server never loads a generated client.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/Dockerfile#L48-L115
+  - what: The dashboard bundle is built outside the image by B9091's tools/dashboard/build.sh and copied from the BuildKit named context dashboard (--build-context dashboard=target/dashboard/dist) to /usr/local/bin/ui. LiteLLM builds the bundle inside the Dockerfile in a Node ui-builder stage, copies it into litellm/proxy/_experimental/out and runs docker/build_admin_ui.sh.
+    why: B9091 owns the reproducible bundle, Node and npm never enter a builder or runtime stage of these images, and the build_admin_ui.sh hook is the enterprise no-op that B5070 keeps out of the UI path.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/Dockerfile#L30-L45
+  - what: The admin UI is served from the ui folder next to the betterlite executable, /usr/local/bin/ui, instead of litellm/proxy/_experimental/out inside the Python package.
+    why: The native server reads the packaged folder next to the running executable (B8680) or LITELLM_UI_PATH, not a site-packages path.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2129-L2131
+  - what: The Dockerfiles start with the base image arguments instead of LiteLLM's `# syntax=docker/dockerfile:1.7` directive.
+    why: The repository's no-file-start-comments hook rejects a comment on the first line, and the default BuildKit frontend supports the named-context COPY these Dockerfiles use.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/Dockerfile#L1
+  - what: The images' checks read the Dockerfiles as text and do not build the images.
+    why: CI runs the gate inside rust:1.98.0-slim-trixie with no docker binary, and the gate sandbox cannot reach the Docker socket; B8233 and B5073 check their Dockerfiles the same way.
+    link: ""

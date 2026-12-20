@@ -1,0 +1,52 @@
+task: B8481
+deviations:
+  - what: >-
+      A reconcile called with the Defer adjustment mode returns the pending spend increments inside B3003, and the
+      settlement port drops them: the port answers only Ok or a settlement error, so the request coordinator applies
+      those increments itself. Apply mode writes every increment here as LiteLLM does.
+    why: >-
+      B1719 owns the request-scoped spend batch and applies deferred increments once the request settles. LiteLLM has
+      no deferred mode, so the eventual counter value is what LiteLLM's reconcile_budget_reservation produces; only the
+      moment of the write differs, and no caller outside the coordinator uses Defer.
+    link: ""
+  - what: >-
+      Each settlement call reads and writes through a fresh, empty spend counter batch scope instead of the request's
+      batch. A request batch that has already answered a counter key does not stand in front of the settlement read.
+    why: >-
+      The port hands B3003 one ScopeHold per call, and the settlement values still come from the Redis or in-memory
+      counter tiers; the request batch only coalesces reads within one request. A fresh scope keeps one reservation's
+      settlement from seeing another's in-flight batch values.
+    link: ""
+  - what: >-
+      A window spend is kept in the in-memory tier as exact decimal text, written as a JSON string so the tier's
+      projection hands the digits back as text, and is incremented with a locked Decimal read-modify-write, where
+      LiteLLM keeps a Python float per key and adds the cost to it.
+    why: >-
+      rule money-is-decimal: a cost of 0.1 followed by 0.2 has to bill 0.3, and float storage rounds the value the
+      next budget check reads. The tier JSON-decodes any stored text, so the decimal is written as a JSON string and
+      reads back as the text the limiter parses; the Redis tier still takes the numeric increments from the queue.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L230-L236
+  - what: >-
+      The batch identifier the dedup marker is keyed on is the standard logging payload's id, which the payload
+      builder copies from the original response object before message redaction. LiteLLM reads response_obj.id off
+      the raw response object its callback still holds.
+    why: >-
+      The callback receives the built payload and not the response, and the payload id survives message redaction and
+      standard_logging_payload_excluded_fields: [response], so a repeated retrieval of one finished batch still
+      charges once. For a plain retrieve_batch call both ids are the same value; they differ only when the payload
+      carries a cache-hit suffix or the response had no id.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/model_max_budget_limiter.py#L128-L132
+  - what: >-
+      With no settlement backend the settlement and release ports refuse any supplied reservation that holds counter
+      entries or reserved cost, and only no-op a handle that never reserved anything. LiteLLM's release functions
+      return early on a None reservation or a finalized dict, and every non-None dict it can see there has a live
+      counter cache behind it.
+    why: >-
+      Reservations enabled without a backend fail construction, so these ports are only reachable while reservations
+      are disabled, and a handle that still pins counters cannot be settled through them. Refusing it surfaces the
+      misconfiguration instead of reporting a settlement that never happened and leaving the reserved spend on the
+      counters until their TTL. A finalized handle is refused too because invalidate_budget_reservation_counters
+      drops its counter keys whatever the flag says, so a no-op there would claim a cleanup that never ran; only a
+      handle with no entries and no reserved cost has nothing to settle, and that one keeps LiteLLM's no-op.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/budget_reservation.py#L429-L476
+kept_bugs: []

@@ -1,0 +1,27 @@
+task: B3618
+deviations:
+  - what: A POST body that is not valid JSON on the generic provider route gets betterlite's 400 invalid_request_error for the request body, not FastAPI's plain 500 Internal Server Error.
+    why: LiteLLM calls request.json() with no handler, so a bad body is an unhandled JSONDecodeError. betterlite has one body decoder and a 400 tells the client what is wrong.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L290
+  - what: LiteLLM's helper functions _optional_str, _string_keyed_mapping and _json_request_body are not built.
+    why: On serde_json values they are as_str, as_object and B1100's body read, so the route tasks use those directly.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L181-L192
+  - what: The router is reached through the RouterPassthrough trait and its three result shapes are one enum, and a router result whose shape does not fit the streaming or buffered request, or a router failure that is not an upstream status error, answers betterlite's 500 internal_error JSON where FastAPI answers a plain-text 500.
+    why: Python tells the shapes apart with inspect.isasyncgen and casts, and lets any other exception reach FastAPI. Rust needs a closed type, and the status is the same 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L2043-L2072
+  - what: request_is_streaming treats a multipart form field stream as streaming only when its decoded value is the boolean true, while LiteLLM's is_streaming_request_fn treats any non-empty text value as streaming.
+    why: The task asks for is_streaming_body of the form, which needs true, so a client that sends stream=true as text to a route that uses request_is_streaming gets a buffered call.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L807-L815
+  - what: provider_factory_route knows only the VLLM config's api base and headers. A call for another known provider, such as openai or anthropic, answers 404 Provider <p> api base not found and sends no provider headers, where LiteLLM uses that provider's environment variable or default base and its auth headers.
+    why: B2220 selects those config classes for their metadata only; their api base and header rules are not built yet, and the factory route has one caller, the vllm route that B3627 owns.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/chat/gpt_transformation.py#L796-L803
+  - what: A vllm call with VLLM_API_BASE unset answers 404 Provider vllm api base not found, where LiteLLM's get_api_base raises ValueError and FastAPI answers 500.
+    why: The task's step 2 turns a None from get_api_base into a 404 that names the provider.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vllm/common_utils.py#L47-L53
+  - what: create_request_copy merges every Cookie header of the request, while Starlette's request.cookies parses only the first Cookie header.
+    why: The copy reads all values of the header through axum, so a request with two Cookie headers carries both name sets in the copy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L136-L144
+  - what: provider_target_url answers betterlite's JSON 500 internal_server_error when the provider api base or the endpoint cannot be parsed as a URL, where LiteLLM lets httpx.InvalidURL reach FastAPI as a plain-text 500.
+    why: The status is the same 500; betterlite keeps one JSON error shape for its internal errors.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/llm_passthrough_endpoints.py#L256-L267
+kept_bugs: []

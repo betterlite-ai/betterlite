@@ -1,4 +1,4 @@
-use betterlite_server::shadow_eval_job_loading::jobs::ActiveShadowEvalJob;
+use betterlite_server_inference::shadow_eval_job_loading::jobs::ActiveShadowEvalJob;
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 

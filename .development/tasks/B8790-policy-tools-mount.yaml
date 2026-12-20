@@ -1,14 +1,14 @@
 id: B8790
 title: Mount the policy test, impact, compliance and catalog routes and set the guardrail embedder
 description: >-
-  B3247 (crates/betterlite-server/src/pipeline_test_route), B3249 (attachment_impact and template_preview), B3251
+  B3247 (crates/betterlite-server-guardrails/src/pipeline_test_route), B3249 (attachment_impact and template_preview), B3251
   (policy_compliance_routes) and B3253 (policy_catalog_routes) build routes that nothing mounts, so the pipeline test,
   the attachment impact estimate, the template preview, the compliance test and the template catalog and suggestion
   routes answer 404. LiteLLM serves them under the policy_engine and policy_resolve lazy features (/policies,
   /policies/resolve, /policies/attachments/estimate-impact), behind user_api_key_auth. This task fills
   crates/betterlite-server/src/app/guardrails/policy_tools.rs, whose `mount(router, state, routes: &GuardrailRouteState)`
   and `async fn start(state)` B8667 wrote as stubs and already calls, and puts its code in
-  app/guardrails/policy_tools/** (embedder.rs, agent_chat.rs, tests.rs). Read each route module before writing and use
+  app/guardrails/policy_tools/** (embedder.rs, completion.rs, agent_chat.rs, tests.rs). Read each route module before writing and use
   the route function and state type it exports.
 
 
@@ -20,12 +20,26 @@ description: >-
   LiteLLM without a router. start runs before the listener, so no request sees the empty slot when a router exists.
 
 
-  State. B3247's `PipelineExecutor` takes B3246's lookup, B3680's `UnifiedGuardrailHooks` and
-  `state.shared.guardrails.classes` (B8666's `GuardrailClasses`) for the non-unified hooks. B3249 takes the same
+  Guard completion (completion.rs and start). B10304's content filter and LLM-as-a-judge kinds call the router through
+  a `CompletionSlot` (guardrail_dispatch/router_kinds/completion.rs) that is empty until the server state exists,
+  and this task fills it the way it fills the embedder slot. `RouterGuardCompletion`
+  implements B10304's `GuardCompletion`. judge sends the request the way judge_acompletion does (llm_judge.py
+  L112-L140): through the router completion B8630 assembles, with num_retries 0, no fallbacks and drop_params, when
+  judge_target finds a deployment for the judge model, and through the SDK completion otherwise. describe_image is one
+  router completion with the image model, as agent_chat.rs makes its call. has_router answers whether a router
+  exists. `start` sets it into `state.shared.guardrails.classes.completion()` every time, router or not, since the
+  judge still answers through the SDK without one; tests in policy_tools/tests.rs (prefixed `completion_`) check that
+  start fills the slot and that has_router follows the router.
+
+
+  State. B3247's `PipelineExecutor` is the one B10341 installs, read from
+  `state.shared.proxy_logging.stream_parts()` (B10309's slot, its PipelineExecution's executor), never a second
+  executor or translation registry. B3249 takes the same
   classes as its `ContentFilterRunner`, and whatever policy registries its impact route reads. B3251 takes the classes
-  as `ComplianceGuardrails` and an `AgentChat` (agent_chat.rs: one chat completion through the router completion B8630
-  assembles from `state`, the same call path as /v1/chat/completions). B3253 takes B8665's `SdkSuggestModel` built with
-  `state.shared.http`. Take the database handles from `routes`, B8667's shared route state. Build everything once in
+  as `ComplianceGuardrails`, their `custom_code().module` (B10331's Python host) as its ModuleHost, and an `AgentChat` (agent_chat.rs: one chat completion through the router completion B8630
+  assembles from `state`, the same call path as /v1/chat/completions). B3253's routes take B10451's ChatSuggestModel
+  (app/inference/suggest_model.rs), built once from the state and passed to policy_catalog_routes::production_routes
+  as its model, so the suggester's completion logs on a state of its own; never SdkSuggestModel. Take the database handles from `routes`, B8667's shared route state. Build everything once in
   mount, never per request, and never a second GuardrailClasses.
 
 
@@ -72,6 +86,8 @@ references:
 dod:
   - text: start sets the guardrail embedder slot once from the router embedder, and leaves it empty with an error log when the router embedder cannot be built.
     proof: [mount-tests]
+  - text: start sets B10304's completion slot once, router or not, and the judge goes through the router or the SDK as judge_acompletion picks.
+    proof: [mount-tests]
   - text: The pipeline test, impact, template preview, compliance and catalog state is built once and reuses the one GuardrailClasses and the shared route state.
     proof: [mount-tests]
   - text: Those routes answer through the booted proxy as LiteLLM does, and a request without a key gets 401.
@@ -87,7 +103,7 @@ checks:
 deviations: []
 out_of_scope:
   - "The handlers and their unit tests: B3247, B3249, B3251 and B3253."
-  - "The guardrail class dispatch, ComplianceGuardrails, ContentFilterRunner and the embedder slot type: B8666. SdkSuggestModel: B8665. The router embedder: B8631."
+  - "The guardrail class dispatch, ComplianceGuardrails, ContentFilterRunner and the embedder slot type: B8666. The completion slot type and the kinds that read it: B10304. SdkSuggestModel: B3253. ChatSuggestModel and its logging: B10451. The router embedder: B8631."
   - "The shared route state and the area file: B8667."
 pitfalls:
   - "The compliance call sends unset fields as explicit null, and a handler that treats null differently from absent changes the result."

@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use betterlite_anthropic::response::wire::ResponseEnvelope;
-use betterlite_anthropic::response::{Logging, RawResponse, ResponseRequest};
+use betterlite_anthropic::response::{RawResponse, ResponseRequest};
 use betterlite_bedrock::claude_invoke::response::transform_response as claude_transform_response;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{DebugSettings, GlobalFlags, PrePostEnv};
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::correlation::{
@@ -88,7 +89,7 @@ pub(super) fn response(
         &mut envelope,
         &raw_response,
         &request,
-        Logging {
+        LogContext {
             state: &mut state,
             env: &env,
         },

@@ -1,5 +1,5 @@
-use betterlite_server::router_weight_references::error::RouterWeightError;
-use betterlite_server::router_weight_references::reference::{
+use betterlite_server_management::router_weight_references::error::RouterWeightError;
+use betterlite_server_management::router_weight_references::reference::{
     RouterWeightDeployment, validate_weight_reference,
 };
 use serde::Deserialize;

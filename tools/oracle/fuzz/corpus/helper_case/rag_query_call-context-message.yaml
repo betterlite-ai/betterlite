@@ -1,0 +1,10 @@
+kind: helper
+name: rag_query_call-seed-context-message
+call:
+  b3461:
+    function: context_message
+    chunks:
+      - {content: [{type: text, text: alpha}], text: ignored}
+      - plain chunk
+env: {}
+compare: {ignore: []}

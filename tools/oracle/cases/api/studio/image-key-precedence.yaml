@@ -1,0 +1,36 @@
+kind: helper
+name: studio-image-key-precedence
+call:
+  b035:
+    op: image_generation
+    environment: {google_api_key: google-key, gemini_api_key: environment-key}
+    api_key: call-key
+    model: imagen-4.0-generate-001
+    prompt: a lighthouse
+    options: {n: 2, size: 1024x1024}
+calls:
+  - b035:
+      op: image_generation
+      environment: {gemini_api_key: environment-key}
+      model: imagen-4.0-generate-001
+      prompt: a lighthouse
+      options: {n: 2, size: 1024x1024}
+  - b035:
+      op: image_generation
+      environment: {google_api_key: google-key}
+      model: imagen-4.0-generate-001
+      prompt: a lighthouse
+      options: {n: 2, size: 1024x1024}
+  - b035:
+      op: image_generation
+      environment: {gemini_api_key: studio-key, gemini_api_base: "https://env.example/v1beta"}
+      model: imagen-4.0-generate-001
+      prompt: a lighthouse
+  - b035:
+      op: image_generation
+      environment: {gemini_api_key: studio-key, gemini_api_base: "https://env.example/v1beta"}
+      api_base: "https://call.example/v1beta"
+      model: imagen-4.0-generate-001
+      prompt: a lighthouse
+env: {}
+compare: {ignore: []}

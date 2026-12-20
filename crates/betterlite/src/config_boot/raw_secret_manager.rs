@@ -2,6 +2,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::Section as _;
@@ -9,8 +10,10 @@ use betterlite_config::sections::key_management_settings::{self, Settings as Key
 use betterlite_config::sections::secret_manager_bootstrap::Settings as BootstrapSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::tls::VerifySetting;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::SecretValue;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
+use betterlite_secret_managers::secret_lookup::manager::{ManagerState, SharedManager};
+use betterlite_secret_managers::secret_lookup::{ManagerSource, SecretLookup, SecretRequest};
 use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use secrecy::ExposeSecret as _;
@@ -66,13 +69,17 @@ impl RawSecretManager {
         env: &BTreeMap<String, String>,
         litellm_ssl_verify: Option<&VerifySetting>,
     ) -> Result<(), RawSecretManagerError> {
-        if self.has_client() {
+        let cell = &self.lookup.manager;
+        let snapshot = cell.read().unwrap_or_else(PoisonError::into_inner);
+        if Self::has_client(snapshot.as_deref()) {
             return Ok(());
         }
+        let initial = (*snapshot).clone();
+        drop(snapshot);
         let Some(raw_system) = projection.key_management_system.as_deref() else {
             return Ok(());
         };
-        let Some(system) = self.resolve_system(raw_system, env)? else {
+        let Some(system) = self.resolve_system(raw_system, env, initial.as_deref())? else {
             return Ok(());
         };
         if let Some(settings) = projection
@@ -90,28 +97,48 @@ impl RawSecretManager {
             env,
             litellm_ssl_verify,
         )?;
-        self.lookup.manager = Some(state);
+        Self::install_if_uninitialized(cell, state);
         Ok(())
     }
 
-    // LiteLLM returns on secret_manager_client is not None; the NoneType placeholder stands for no client
-    fn has_client(&self) -> bool {
-        self.lookup
-            .manager
+    fn install_if_uninitialized(cell: &SharedManager, state: ManagerState) {
+        let mut current = cell.write().unwrap_or_else(PoisonError::into_inner);
+        // the NoneType placeholder is no client, so a retry replaces it while a real manager stays
+        if current
             .as_ref()
-            .is_some_and(|state| !matches!(state.client, SecretManagerClient::Uninitialized))
+            .is_none_or(|installed| matches!(installed.client, SecretManagerClient::Uninitialized))
+        {
+            *current = Some(Arc::new(state));
+        }
+    }
+    // LiteLLM returns on secret_manager_client is not None; the NoneType placeholder stands for no client
+    fn has_client(snapshot: Option<&ManagerState>) -> bool {
+        snapshot.is_some_and(|installed| {
+            !matches!(installed.client, SecretManagerClient::Uninitialized)
+        })
     }
 
     fn resolve_system(
         &self,
         raw_system: &str,
         env: &BTreeMap<String, String>,
+        snapshot: Option<&ManagerState>,
     ) -> Result<Option<String>, RawSecretManagerError> {
-        let Some(variable) = raw_system.strip_prefix(ENVIRONMENT_PREFIX) else {
+        if !raw_system.starts_with(ENVIRONMENT_PREFIX) {
             return Ok(Some(raw_system.to_owned()));
-        };
-        let resolved = self.lookup.get_secret_str(env, variable, None)?;
-        Ok(resolved.map(|secret| secret.expose_secret().to_owned()))
+        }
+        // LiteLLM has no client for the NoneType placeholder, so bootstrap resolution stays on the environment
+        let installed =
+            snapshot.filter(|state| !matches!(state.client, SecretManagerClient::Uninitialized));
+        let resolved = self.lookup.resolve(SecretRequest {
+            source: ManagerSource::Snapshot(installed),
+            env,
+            name: raw_system,
+        })?;
+        Ok(match resolved {
+            Some(SecretValue::Text(secret)) => Some(secret.expose_secret().to_owned()),
+            Some(SecretValue::Bool(_)) | None => None,
+        })
     }
 }
 

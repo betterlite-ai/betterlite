@@ -1,0 +1,28 @@
+task: B10186
+deviations:
+  - what: >-
+      Token estimates for an Azure, Azure AI or GigaChat pass-through stream without a usage chunk
+      use cl100k_base for every model. LiteLLM's token_counter picks the model's encoding,
+      o200k_base for gpt-4o and later.
+    why: >-
+      The bundled counter holds one engine, the one the server's Gemini and Cohere pass-through
+      logging already use, and a stream with usage reports its own counts.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/token_counter.py#L658-L676
+  - what: >-
+      An Azure pass-through chat reply is logged without a second post_call record of the raw reply
+      text.
+    why: >-
+      Azure's ChatReplyProjection port gets the reply and the request but no logging state, and the
+      call already logged the raw reply when it relayed it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/passthrough/transformation.py#L176-L207
+  - what: >-
+      The assembled body of a collected Azure, Azure AI or GigaChat stream is logged with its
+      hidden params under the body's _hidden_params key. LiteLLM logs the stream builder's
+      ModelResponse through model_dump(), which leaves them off the body, and reads the private
+      _hidden_params attribute into the payload's hidden_params instead.
+    why: >-
+      The logging layer takes the response as JSON, so the _hidden_params key is the only channel
+      for them; B190's row moves a dict's _hidden_params into the payload's hidden_params, the way
+      LiteLLM reads the attribute.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L6407-L6420
+kept_bugs: []

@@ -1,0 +1,153 @@
+{
+  "name": "b776-team-failure-snapshot",
+  "config": "general_settings:\n  master_key: oracle-master\n",
+  "env": {},
+  "upstream": [],
+  "steps": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/team/key/bulk_update",
+        "headers": {
+          "content-type": "application/json",
+          "authorization": "Bearer oracle-master"
+        },
+        "body": {
+          "team_id": "t",
+          "update_fields": {
+            "max_budget": -1
+          },
+          "key_ids": [
+            "sk-target",
+            "sk-missing"
+          ]
+        }
+      },
+      "compare": {
+        "headers": [
+          "content-type"
+        ],
+        "headers_present": [],
+        "upstream_headers": [],
+        "ignore": [
+          {
+            "pointer": "/failed_updates/0/failed_reason",
+            "why": "Diagnostic wording differs while the failure shape and ordering match."
+          },
+          {
+            "pointer": "/failed_updates/0/key_info/created_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/failed_updates/0/key_info/updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/failed_updates/0/key_info/settings_updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/failed_updates/1/failed_reason",
+            "why": "Diagnostic wording differs while the failure shape and ordering match."
+          },
+          {
+            "pointer": "/failed_updates/1/key_info/created_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/failed_updates/1/key_info/updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          },
+          {
+            "pointer": "/failed_updates/1/key_info/settings_updated_at",
+            "why": "Each fixture and write has its own timestamp."
+          }
+        ],
+        "numeric": [
+          {
+            "pointer": "/failed_updates/0/key_info/max_budget",
+            "absolute_tolerance": 0,
+            "why": "Compare the exact budget value; docs/compatibility.md excludes integral float formatting from the wire contract."
+          }
+        ]
+      }
+    }
+  ],
+  "database": {
+    "seed": {
+      "dashboard": {
+        "logs": []
+      },
+      "users": [
+        {
+          "user_id": "owner"
+        },
+        {
+          "user_id": "outsider"
+        },
+        {
+          "user_id": "admin"
+        }
+      ],
+      "teams": [
+        {
+          "team_id": "t"
+        },
+        {
+          "team_id": "empty"
+        },
+        {
+          "team_id": "other"
+        }
+      ],
+      "keys": [
+        {
+          "token": "sk-target",
+          "user_id": "owner",
+          "team_id": "t"
+        },
+        {
+          "token": "sk-second",
+          "user_id": "owner",
+          "team_id": "t"
+        },
+        {
+          "token": "sk-outsider",
+          "user_id": "outsider"
+        },
+        {
+          "token": "sk-team-admin",
+          "user_id": "admin",
+          "team_id": "t"
+        }
+      ],
+      "scim": {
+        "teams": [
+          {
+            "team_id": "t",
+            "members_with_roles": [
+              {
+                "user_id": "admin",
+                "role": "admin"
+              },
+              {
+                "user_id": "owner",
+                "role": "user"
+              }
+            ]
+          },
+          {
+            "team_id": "empty",
+            "members_with_roles": [
+              {
+                "user_id": "admin",
+                "role": "admin"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "native_feature_eligibility": true
+}

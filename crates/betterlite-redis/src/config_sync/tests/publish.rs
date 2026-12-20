@@ -1,8 +1,9 @@
 use std::time::Duration;
 
+use betterlite_test_ports::refused_port::RefusedPort;
 use rstest::rstest;
 
-use super::support::{Logs, redis_cache};
+use super::support::{Logs, redis_cache, redis_cache_at};
 use crate::config_sync::channel::{CONFIG_SYNC_CHANNEL, config_sync_channel};
 use crate::config_sync::publish::{publish_config_change, publish_config_param_change};
 use crate::config_sync::settings::ConfigSyncSettings;
@@ -100,9 +101,8 @@ async fn a_publish_error_is_logged_and_swallowed() {
 #[tokio::test]
 async fn a_publish_to_an_unreachable_redis_is_logged_and_swallowed() {
     let (logs, _guard) = Logs::capture();
-    let server = FakeServer::start().await;
-    let cache = redis_cache(&server, None).await;
-    drop(server);
+    let refused = RefusedPort::bind().unwrap();
+    let cache = redis_cache_at("127.0.0.1", refused.address.port(), None).await;
     publish_config_change(Some(&cache), "litellm_uisettings").await;
     let expected = "config sync publish for litellm_uisettings failed: ";
     assert!(

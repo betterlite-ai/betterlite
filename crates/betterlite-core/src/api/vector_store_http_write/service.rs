@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::{Duration, Instant};
 
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
-use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Json;
 use betterlite_openai::vector_stores::Headers as OpenAiHeaders;
 use http::header::{HeaderName, HeaderValue};
@@ -23,15 +24,9 @@ use super::config::{WriteConfig, WriteParams};
 use super::error::{ClientError, WriteError, handle_error, status_facts};
 use super::params::UpdateParams;
 
-mod facts;
+pub(crate) mod facts;
 mod proxied;
 mod request;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientKind {
-    Sync,
-    Asynchronous,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
@@ -48,14 +43,11 @@ impl Operation {
     }
 }
 
-pub struct SuppliedClient<'client, Client> {
-    pub kind: ClientKind,
-    pub transport: &'client Client,
-}
-
+#[derive(Debug)]
 pub struct WriteRequest {
     pub method: Method,
     pub url: Url,
+    pub query: Vec<(String, String)>,
     pub headers: HttpHeaders,
     pub body: RequestBody,
     pub timeout: Option<Duration>,
@@ -72,7 +64,7 @@ pub trait WriteTransport: Send + Sync {
 }
 
 pub trait ClientSource: Send + Sync {
-    type Client: WriteTransport;
+    type Client;
 
     fn client(&self, ssl_verify: Option<bool>) -> Result<Self::Client, ClientError>;
 }
@@ -81,11 +73,6 @@ pub struct WriteDeps<'deps, C: WriteConfig, S: ClientSource> {
     pub config: &'deps C,
     pub source: &'deps S,
     pub supplied: Option<SuppliedClient<'deps, S::Client>>,
-}
-
-pub struct LogContext<'borrow, 'env> {
-    pub state: &'borrow mut LoggingState,
-    pub env: &'borrow PrePostEnv<'env>,
 }
 
 pub struct WriteTarget<'call> {
@@ -109,20 +96,6 @@ pub struct DeleteCall<'call> {
 pub enum WriteCall<'call> {
     Update(UpdateCall<'call>),
     Delete(DeleteCall<'call>),
-}
-
-enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
 }
 
 pub struct PreparedWrite<'deps, C: WriteConfig, S: ClientSource> {
@@ -160,6 +133,7 @@ where
         request: WriteRequest {
             method: operation.http_method(),
             url,
+            query: Vec::new(),
             headers: wire_headers(&headers)?,
             body: wire_body(payload.as_ref())?,
             timeout: call_timeout(mode, target.timeout),
@@ -228,7 +202,7 @@ fn wire_body(body: Option<&IndexMap<String, Json>>) -> Result<RequestBody, Write
 pub async fn send<C, S>(prepared: PreparedWrite<'_, C, S>) -> Result<Json, WriteError>
 where
     C: WriteConfig,
-    S: ClientSource,
+    S: ClientSource<Client: WriteTransport>,
 {
     let PreparedWrite {
         config,
@@ -242,28 +216,40 @@ where
         .unwrap_or_else(|| client.get().default_timeout());
     let started = Instant::now();
     let reply = client.get().send(request).await;
+    // the sync handlers pass no timeout, so their message shows none; the async one shows the deadline it ran with
     let sent = Sent {
         mode,
         operation,
-        timeout,
+        timeout: match mode {
+            ClientKind::Sync => None,
+            ClientKind::Asynchronous => Some(timeout),
+        },
         elapsed: started.elapsed(),
     };
-    let answer = reply.map_err(|error| {
+    let response = reply.map_err(|error| {
         WriteError::Provider(handle_error(
             &facts::transport_facts(&error, &sent),
             Some(config),
         ))
     })?;
-    if answer.status < 400 {
+    answer(&response, operation, config)
+}
+
+// The reply's own step: under 400 an update's reply is transformed and a delete's decoded, and 400 or more becomes the provider's error
+fn answer<C>(reply: &UpstreamResponse, operation: Operation, config: &C) -> Result<Json, WriteError>
+where
+    C: WriteConfig,
+{
+    if reply.status < 400 {
         return match operation {
             Operation::Update => config
-                .transform_create_response(&facts::http_response(&answer))
+                .transform_create_response(&facts::http_response(reply))
                 .map_err(WriteError::Provider),
-            Operation::Delete => serde_json::from_slice(&answer.body).map_err(WriteError::Reply),
+            Operation::Delete => serde_json::from_slice(&reply.body).map_err(WriteError::Reply),
         };
     }
     Err(WriteError::Provider(handle_error(
-        &status_facts(&answer),
+        &status_facts(reply),
         Some(config),
     )))
 }

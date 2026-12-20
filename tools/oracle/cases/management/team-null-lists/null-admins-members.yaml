@@ -1,0 +1,25 @@
+name: team-null-admins-members
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /team/info?team_id=null-admins-members-team
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+database:
+  seed:
+    teams:
+      - {team_id: null-models-team, team_alias: Null Models}
+      - {team_id: null-admins-members-team, team_alias: Null Admins, models: [model-x]}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /team_info/created_at, why: each peer stamps the seeded team row with its own clock}
+    - {pointer: /team_info/updated_at, why: each peer stamps the seeded team row with its own clock}
+    - {pointer: /keys, why: "the seeded team owns no keys, and the key-collection-projection case compares key rows"}

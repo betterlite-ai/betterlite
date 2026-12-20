@@ -1,9 +1,10 @@
 use betterlite_anthropic::response::error::ResponseError;
 use betterlite_anthropic::response::wire::ResponseEnvelope;
 use betterlite_anthropic::response::{
-    Logging, RawResponse, ResponseRequest, transform_response as parent_transform_response,
+    RawResponse, ResponseRequest, transform_response as parent_transform_response,
 };
 use betterlite_anthropic::usage::ReasoningTokenCounter;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_state::LoggingState;
 
@@ -33,7 +34,7 @@ where
         env,
         counter,
     } = call;
-    parent_transform_response(envelope, raw, request, Logging { state, env }, counter)?;
+    parent_transform_response(envelope, raw, request, LogContext { state, env }, counter)?;
     envelope.model = Some(model.to_owned());
     Ok(())
 }

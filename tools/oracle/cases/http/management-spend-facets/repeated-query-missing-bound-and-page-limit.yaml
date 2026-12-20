@@ -1,0 +1,80 @@
+name: b1705-repeated-query-missing-bound-and-page-limit
+config: |
+  general_settings:
+    master_key: oracle-b1705-validation
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u1}
+      - {user_id: u2}
+      - {user_id: u3}
+    keys:
+      - {token: sk-b1705-validation-u1, user_id: u1, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: val-1, call_type: acompletion, start_time: "2026-07-23 01:00:00", end_time: "2026-07-23 01:00:01", key_index: 0, user: u1, end_user: e1}
+        - {request_id: val-2, call_type: acompletion, start_time: "2026-07-23 02:00:00", end_time: "2026-07-23 02:00:01", key_index: 0, user: u2, end_user: e2}
+        - {request_id: val-3, call_type: acompletion, start_time: "2026-07-23 03:00:00", end_time: "2026-07-23 03:00:01", key_index: 0, user: u3, end_user: e3}
+steps:
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z&page=9&page=2&page_size=1&page_size=2
+      headers: {authorization: Bearer oracle-b1705-validation}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z&page_size=101
+      headers: {authorization: Bearer oracle-b1705-validation}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z&page=0
+      headers: {authorization: Bearer oracle-b1705-validation}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z
+      headers: {authorization: Bearer oracle-b1705-validation}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z&bogus=1
+      headers: {authorization: Bearer oracle-b1705-validation}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/users
+      headers: {authorization: Bearer oracle-b1705-validation}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

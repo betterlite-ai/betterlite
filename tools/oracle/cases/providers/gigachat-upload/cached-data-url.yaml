@@ -1,0 +1,101 @@
+kind: http_scenario
+name: gigachat-upload-cached-data-url
+config: |-
+  model_list:
+    - model_name: upload-model
+      litellm_params:
+        model: gigachat/GigaChat-2
+        api_base: "{{upstream}}/api/v1"
+      model_info:
+        id: upload-model-deployment
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env:
+  GIGACHAT_ACCESS_TOKEN: dummy-gigachat-access-token
+steps:
+  - name: first-request-uploads-the-image
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-test
+      body:
+        model: upload-model
+        messages:
+          - role: user
+            content:
+              - type: text
+                text: What colour is this image?
+              - type: image_url
+                image_url:
+                  url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mOQW2ADAAHaAPti7HG7AAAAAElFTkSuQmCC"
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: upload-file-cached-data-url
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: gigachat-chat-cached-first
+          created: 1700000001
+          choices:
+            - index: 0
+              message:
+                role: assistant
+                content: The image is a single green pixel.
+              finish_reason: stop
+          usage:
+            prompt_tokens: 14
+            completion_tokens: 5
+            total_tokens: 19
+    compare:
+      headers: [content-type, x-litellm-model-api-base, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name]
+      headers_present: [x-litellm-response-duration-ms, x-litellm-overhead-duration-ms, x-litellm-callback-duration-ms, x-litellm-version]
+      upstream_headers: [authorization, content-type]
+      ignore:
+        - {pointer: /upstream/0/parts/1/filename, why: "GigaChat names every upload with a fresh uuid4, so both sides must generate a v4 uuid with the png extension"}
+  - name: second-request-reuses-the-cached-upload
+    request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-test
+      body:
+        model: upload-model
+        messages:
+          - role: user
+            content:
+              - type: text
+                text: Name the colour in one word.
+              - type: image_url
+                image_url:
+                  url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mOQW2ADAAHaAPti7HG7AAAAAElFTkSuQmCC"
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: gigachat-chat-cached-second
+          created: 1700000002
+          choices:
+            - index: 0
+              message:
+                role: assistant
+                content: Green.
+              finish_reason: stop
+          usage:
+            prompt_tokens: 10
+            completion_tokens: 1
+            total_tokens: 11
+    compare:
+      headers: [content-type, x-litellm-model-api-base, x-litellm-model-group, x-litellm-model-id, x-litellm-model-name]
+      headers_present: [x-litellm-response-duration-ms, x-litellm-overhead-duration-ms, x-litellm-callback-duration-ms, x-litellm-version]
+      upstream_headers: [authorization, content-type]
+      ignore: []

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::api::container_contracts::config::{
@@ -16,8 +17,8 @@ use betterlite_openai::containers::container_file_http::request::{
 };
 use betterlite_openai::containers::container_file_http::response::raise_for_error_status;
 use betterlite_openai::containers::container_file_http::transport::{
-    AsyncClient as _, ClientSource, ContainerHttpReply, ContainerHttpRequest, ContainerMethod,
-    Selected, TransferError,
+    AsyncClient, BlockingClient, ClientSource, ContainerHttpReply, ContainerHttpRequest,
+    ContainerMethod, TransferError,
 };
 use betterlite_openai::openai_base_config::Object;
 use indexmap::IndexMap;
@@ -50,7 +51,7 @@ pub async fn async_container_file_list_handler<Source, Hook>(
     call: &ContainerFileListCall<'_, Source>,
 ) -> Result<ContainerFileListResponse, FileListHandlerError>
 where
-    Source: ClientSource,
+    Source: ClientSource<Blocking: BlockingClient, Asynchronous: AsyncClient>,
     Hook: PreCallHook,
 {
     let params = read_params(call.litellm_params)?;

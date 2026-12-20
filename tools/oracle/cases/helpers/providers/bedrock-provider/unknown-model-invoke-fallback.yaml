@@ -1,0 +1,5 @@
+kind: helper
+name: bedrock-provider-unknown-model-invoke-fallback
+env: {}
+call: {"bedrock_provider": {"model": "future.unknown", "provider": "config", "drops": [], "params": {}}}
+compare: {ignore: []}

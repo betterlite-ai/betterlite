@@ -1,0 +1,25 @@
+{
+  "kind": "helper",
+  "name": "mcp-tool-listing-signer-401-true",
+  "call": {
+    "b8462": {
+      "kind": "signer",
+      "server": {
+        "server_id": "s",
+        "name": "sample",
+        "transport": "http",
+        "url": "https://upstream.test/mcp",
+        "auth_type": "true_passthrough",
+        "dcr_bridge": true
+      },
+      "add_prefix": true,
+      "status": 401,
+      "challenge": null,
+      "header": "WWW-Authenticate"
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

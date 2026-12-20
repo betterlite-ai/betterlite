@@ -1,0 +1,15 @@
+kind: probe
+name: request-false-cannot-disable
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      tag_routing:
+        model: group
+        deployments:
+          - {id: a, tags: [alpha], enable_tag_filtering: true}
+          - {id: b, tags: [beta]}
+        request:
+          enable_tag_filtering: false
+          litellm_metadata: {tags: [alpha]}
+compare: {ignore: []}

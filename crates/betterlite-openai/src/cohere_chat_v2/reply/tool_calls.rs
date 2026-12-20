@@ -10,6 +10,9 @@ pub struct ReplyToolCall {
     #[serde(rename = "type")]
     pub kind: String,
     pub function: ReplyFunction,
+    // ChatCompletionMessageToolCall keeps every other key, and the transform's {**tool, "index": index} replaces the wire index
+    #[serde(flatten, default)]
+    pub extra: Object,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -60,11 +63,17 @@ fn tool_call(
         Some(_) => return Err(ReplyError::Field("tool function", "is not an object")),
         None => return Err(ReplyError::Field("tool function", "is missing")),
     };
+    let extra = tool
+        .iter()
+        .filter(|(key, _value)| !matches!(key.as_str(), "id" | "type" | "function" | "index"))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
     Ok(ReplyToolCall {
         index,
         id,
         kind,
         function,
+        extra,
     })
 }
 

@@ -1,0 +1,18 @@
+kind: helper
+name: model-group-read-budget-only-group-hidden
+call:
+  b2341:
+    calls:
+      - function: list
+        access_group: null
+        database: true
+        deployments:
+          - model_name: model-a
+            access_groups: [visible]
+        budget_rows:
+          - access_group_name: orphan
+            spend: 5.5
+            budget_id: null
+            budget: null
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,98 @@
+kind: http_scenario
+name: file-read-route-list-page
+config: |-
+  model_list:
+    - model_name: routed
+      litellm_params:
+        model: openai/gpt-routed
+        api_base: "{{upstream}}/v1"
+        api_key: routed-key
+      model_info:
+        id: routed-id
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: page-with-two-files
+    request:
+      method: GET
+      path: /v1/files?purpose=batch
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: file-f
+              object: file
+              bytes: 3
+              created_at: 1
+              filename: f.txt
+              purpose: batch
+            - id: file-g
+              object: file
+              bytes: 4
+              created_at: 2
+              filename: g.txt
+              purpose: batch
+          has_more: false
+          first_id: file-f
+          last_id: file-g
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: empty-purpose-is-dropped
+    request:
+      method: GET
+      path: /v1/files?purpose=
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data: []
+          has_more: false
+          first_id: null
+          last_id: null
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: more-pages
+    request:
+      method: GET
+      path: /v1/files
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: file-f
+              object: file
+              bytes: 3
+              created_at: 1
+              filename: f.txt
+              purpose: assistants
+          has_more: true
+          first_id: file-f
+          last_id: file-f
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []

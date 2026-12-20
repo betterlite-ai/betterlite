@@ -1,0 +1,7 @@
+kind: helper
+name: daily-activity-entities-resolvers-seed
+call:
+  b3095:
+    function: resolvers
+env: {}
+compare: {ignore: []}

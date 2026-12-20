@@ -1,0 +1,405 @@
+id: B10363
+title: Read replica routing for the management, ops, spend, MCP and logging stores
+description: >-
+  B10360 built betterlite-db's `RoutedStores` (database_replica/stores.rs: writer, reader and the shared
+  `Arc<Availability>`, with `client()`, `read_target()` and `routing(attributes)`), put it on Shared as `routed_db`, and
+  routed the reads of betterlite-auth and betterlite-server's state, auth and routes. The stores of the other crates
+  still fill their reader with the writer store and build their own `Availability::default()`, so with
+  DATABASE_URL_READ_REPLICA set none of their reads reaches the replica and none sees the shared reader degrade. This
+  task switches them, as B10360 did, wherever LiteLLM reads through prisma_client.db (the RoutingPrismaWrapper), and
+  keeps the writer wherever LiteLLM uses WriterPinnedClient, writer_wrapper, writer_db or use_writer=True. Counted on
+  main 3f46709.
+
+
+  How each kind of site changes. A store that holds a `PostgresStore` (owned, `Arc` or borrowed) and builds a
+  `PrismaClient { writer: store, reader: store, availability }` holds a `RoutedStores` (or `&RoutedStores`) and calls
+  `client()`. A `WriterPinnedClient::Writer` over one StoreTableClient becomes `WriterPinnedClient::Routed(&stores.routing(..))`
+  with the same attributes. A TeamRepository or UserRepository gets the read target's store or session as `db` and the
+  writer's as `writer_db`. A betterlite-auth store literal (DatabaseTeamStore, DatabaseUserStore, BudgetTable,
+  PermissionTable, DatabaseTeamMembership and the rest) takes `reader`, `writer` and `availability` from the
+  RoutedStores. The production `Availability::default()` calls in these files go.
+
+
+  - betterlite-server-management, PrismaClient literals: access_group_read/names.rs, config_override_support/persist.rs,
+  customer_create/store.rs, customer_update/store.rs, key_delete/postgres.rs, key_reassignment/existing_key.rs,
+  model_group_budget/postgres.rs, organization_patch_v2.rs, organization_update/update.rs, sso_settings_routes/store.rs,
+  tag_writes/postgres.rs, team_create/postgres.rs, team_delete/models.rs, team_info/source/postgres.rs,
+  ui_settings_routes/database.rs, ui_settings_state/repository.rs, user_banner_routes/store.rs and
+  user_update/store/effects.rs. Writer pins over one StoreTableClient: key_block/postgres.rs, key_delete/client.rs,
+  key_delete/postgres.rs, key_limit_policy/reads.rs, key_reassignment/existing_key.rs (its `read_availability`
+  snapshot moves onto `routing()`), key_rotation/postgres.rs, management_display_names.rs, member_row_write/store.rs,
+  organization_update/store.rs, team_info/source/postgres.rs and user_info/source/postgres.rs (two). Repository `db:`
+  read sides: bulk_team_removal/postgres.rs, key_delete/postgres.rs, password_login/postgres.rs,
+  scim_member_identity/lookups.rs, scim_projections/lookups.rs (two), scim_role_settings/recompute.rs (two),
+  scim_user_delete/teams.rs, team_fields/tables.rs (three), team_logging_controls/store.rs, user_fields/duplicates.rs,
+  user_fields/projections.rs and user_update/store.rs. Auth store literals: key_info/access_support.rs (`team_lookup`
+  takes `&RoutedStores`), team_member_resets/postgres.rs (two), and the ones beside the writer pins above.
+
+  - betterlite-server-ops: cache_settings_read/stored.rs, coordination_redis_routes/database.rs,
+  fallback_management.rs, public_endpoints/resource_hubs/plugin_table.rs and tool_policy_routes/resolve.rs (two).
+
+  - betterlite-server-spend: budget_api/postgres.rs, daily_activity_entities.rs, daily_activity_entities/organization.rs,
+  finops/cloudzero_routes/database.rs and finops/vantage_routes/store.rs (PrismaClient literals),
+  member_budget_patch/ports.rs (auth store literals), prometheus_budget_refresh/postgres_source.rs (`db:`), and
+  daily_activity_common/dependencies.rs: `StoreActivityDatabase` builds `PostgresDailyActivityDatabase { writer,
+  reader: None }` over one session, so it takes a RoutedStores and passes a session of `read_target()` as the reader
+  beside the writer's. B10360 made query_raw read that reader.
+
+  - betterlite-server-mcp: agent_persistence/permission_write.rs. betterlite-logging: budget_email/team_members.rs and
+  key_invitation_email/sending.rs (two), TeamRepository `db:` read sides; their callers pass the RoutedStores they
+  already reach or keep the writer store where they hold no other.
+
+  - betterlite-server: api/claude_plugin_access/store.rs, api/claude_plugin_read/store.rs,
+  api/claude_plugin_write/store.rs, api/vector_management_read/database.rs, auto_router_read_api/postgres.rs,
+  organization_create/creation.rs and roi_settings/repository.rs (PrismaClient literals);
+  endpoints/passthrough_config_reads/team_lookup.rs, management/member_actions/backend.rs,
+  organization_create/access.rs, spend/reports/store.rs and spend/visibility/postgres.rs (`db:` read sides);
+  key_list_filters/postgres.rs (writer pin); routes/access_group_read.rs, access_group_write.rs,
+  model_public_settings.rs, team_info.rs, user_bulk_update/state.rs and user_update/state.rs (own Availability). Every
+  builder of a store above takes B10360's `routed_stores(state)` in place of cli_writer_store, or the RoutedStores B10360's
+  route state already holds in place of the `Arc::clone(&stores.writer)` B10360 left there; the callers of
+  access_support's `team_lookup` (api/vector_search_routes/registry.rs, routes/key_block/deps.rs, routes/key_info.rs,
+  routes/key_regenerate/reset.rs, routes/key_regenerate/run.rs, routes/key_update/wiring.rs and
+  routes/user_search_scope.rs) pass the RoutedStores.
+
+
+  Keep the writer where LiteLLM pins it: db_row_decrypt/rows.rs (`pinned_to_writer`, WriterPinnedClient),
+  model_write_fields/teams.rs (_repo_team_table), team_member_budgets/postgres.rs (bulk team member budgets),
+  access_group_models/postgres.rs, access_group_sync/key/postgres.rs and model_allowlist_rename/postgres.rs (writer_wrapper
+  over raw SQL, left as they are), roi_settings/repository.rs's
+  config reads (ConfigRepository use_writer=True), and every existing `with_writer()` or `use_writer: true`
+  (model_public_settings/store.rs, key_delete/postgres.rs, coordination_redis_settings/store.rs,
+  onboarding_routes/store.rs, management/member_actions/backend.rs). The three WriterPinnedClient sites take the RoutedStores and
+  `pin_writer`, so their fall back to the reader during a writer outage comes from the shared flags.
+
+
+  Tests against two fixture databases (the second standing in for the replica, seeded with rows that differ), as B714's
+  replica_case does. betterlite-server-management team_info/source/postgres/tests.rs:
+  `team_info_reads_the_replica` (the team row comes from the reader, and from the writer once reader_unavailable is
+  set on the shared Arc). model_write_fields/tests/postgres.rs: `team_read_stays_on_the_writer` (the
+  _repo_team_table read answers the writer's row with a replica configured). betterlite-server-spend
+  daily_activity_common/tests.rs: `store_activity_reads_the_replica` (a daily activity report and a row page both
+  answer the reader's rows).
+scope:
+  paths:
+    - crates/betterlite-logging/src/budget_email/team_members.rs
+    - crates/betterlite-logging/src/budget_email/tests.rs
+    - crates/betterlite-logging/src/key_invitation_email/sending.rs
+    - crates/betterlite-logging/src/key_invitation_email/tests/**
+    - crates/betterlite-logging/src/key_invitation_email/tests.rs
+    - crates/betterlite-server-management/src/access_group_read/names.rs
+    - crates/betterlite-server-management/src/access_group_read/tests/**
+    - crates/betterlite-server-management/src/access_group_read/tests.rs
+    - crates/betterlite-server-management/src/bulk_team_removal/postgres.rs
+    - crates/betterlite-server-management/src/bulk_team_removal/tests/**
+    - crates/betterlite-server-management/src/bulk_team_removal/tests.rs
+    - crates/betterlite-server-management/src/config_override_support/persist.rs
+    - crates/betterlite-server-management/src/config_override_support/tests/**
+    - crates/betterlite-server-management/src/config_override_support/tests.rs
+    - crates/betterlite-server-management/src/customer_create/store.rs
+    - crates/betterlite-server-management/src/customer_create/tests/**
+    - crates/betterlite-server-management/src/customer_create/tests.rs
+    - crates/betterlite-server-management/src/customer_update/store.rs
+    - crates/betterlite-server-management/src/customer_update/tests/**
+    - crates/betterlite-server-management/src/customer_update/tests.rs
+    - crates/betterlite-server-management/src/db_row_decrypt/rows.rs
+    - crates/betterlite-server-management/src/db_row_decrypt/tests/**
+    - crates/betterlite-server-management/src/db_row_decrypt/tests.rs
+    - crates/betterlite-server-management/src/key_block/postgres.rs
+    - crates/betterlite-server-management/src/key_block/tests/**
+    - crates/betterlite-server-management/src/key_block/tests.rs
+    - crates/betterlite-server-management/src/key_delete/client.rs
+    - crates/betterlite-server-management/src/key_delete/postgres.rs
+    - crates/betterlite-server-management/src/key_delete/tests/**
+    - crates/betterlite-server-management/src/key_delete/tests.rs
+    - crates/betterlite-server-management/src/key_info/access_support.rs
+    - crates/betterlite-server-management/src/key_info/tests/**
+    - crates/betterlite-server-management/src/key_info/tests.rs
+    - crates/betterlite-server-management/src/key_limit_policy/reads.rs
+    - crates/betterlite-server-management/src/key_limit_policy/tests/**
+    - crates/betterlite-server-management/src/key_limit_policy/tests.rs
+    - crates/betterlite-server-management/src/key_reassignment/existing_key.rs
+    - crates/betterlite-server-management/src/key_reassignment/tests/**
+    - crates/betterlite-server-management/src/key_reassignment/tests.rs
+    - crates/betterlite-server-management/src/key_rotation/postgres.rs
+    - crates/betterlite-server-management/src/key_rotation/tests/**
+    - crates/betterlite-server-management/src/key_rotation/tests.rs
+    - crates/betterlite-server-management/src/management_display_names.rs
+    - crates/betterlite-server-management/src/management_display_names/tests.rs
+    - crates/betterlite-server-management/src/member_row_write/store.rs
+    - crates/betterlite-server-management/src/member_row_write/tests/**
+    - crates/betterlite-server-management/src/member_row_write/tests.rs
+    - crates/betterlite-server-management/src/model_group_budget/postgres.rs
+    - crates/betterlite-server-management/src/model_group_budget/tests/**
+    - crates/betterlite-server-management/src/model_group_budget/tests.rs
+    - crates/betterlite-server-management/src/model_public_settings/store.rs
+    - crates/betterlite-server-management/src/model_public_settings/tests.rs
+    - crates/betterlite-server-management/src/model_write_fields/teams.rs
+    - crates/betterlite-server-management/src/model_write_fields/tests/**
+    - crates/betterlite-server-management/src/model_write_fields/tests.rs
+    - crates/betterlite-server-management/src/onboarding_routes/store.rs
+    - crates/betterlite-server-management/src/onboarding_routes/tests/**
+    - crates/betterlite-server-management/src/onboarding_routes/tests.rs
+    - crates/betterlite-server-management/src/organization_patch_v2.rs
+    - crates/betterlite-server-management/src/organization_patch_v2/tests/**
+    - crates/betterlite-server-management/src/organization_patch_v2/tests.rs
+    - crates/betterlite-server-management/src/organization_update/store.rs
+    - crates/betterlite-server-management/src/organization_update/tests/**
+    - crates/betterlite-server-management/src/organization_update/tests.rs
+    - crates/betterlite-server-management/src/organization_update/update.rs
+    - crates/betterlite-server-management/src/password_login/postgres.rs
+    - crates/betterlite-server-management/src/password_login/tests/**
+    - crates/betterlite-server-management/src/password_login/tests.rs
+    - crates/betterlite-server-management/src/scim_member_identity/lookups.rs
+    - crates/betterlite-server-management/src/scim_member_identity/tests.rs
+    - crates/betterlite-server-management/src/scim_projections/lookups.rs
+    - crates/betterlite-server-management/src/scim_projections/tests.rs
+    - crates/betterlite-server-management/src/scim_role_settings/recompute.rs
+    - crates/betterlite-server-management/src/scim_role_settings/tests.rs
+    - crates/betterlite-server-management/src/scim_user_delete/teams.rs
+    - crates/betterlite-server-management/src/scim_user_delete/tests/**
+    - crates/betterlite-server-management/src/scim_user_delete/tests.rs
+    - crates/betterlite-server-management/src/sso_settings_routes/store.rs
+    - crates/betterlite-server-management/src/sso_settings_routes/tests/**
+    - crates/betterlite-server-management/src/sso_settings_routes/tests.rs
+    - crates/betterlite-server-management/src/tag_writes/postgres.rs
+    - crates/betterlite-server-management/src/tag_writes/tests/**
+    - crates/betterlite-server-management/src/tag_writes/tests.rs
+    - crates/betterlite-server-management/src/team_create/postgres.rs
+    - crates/betterlite-server-management/src/team_create/tests/**
+    - crates/betterlite-server-management/src/team_create/tests.rs
+    - crates/betterlite-server-management/src/team_delete/models.rs
+    - crates/betterlite-server-management/src/team_delete/tests.rs
+    - crates/betterlite-server-management/src/team_fields/tables.rs
+    - crates/betterlite-server-management/src/team_fields/tests.rs
+    - crates/betterlite-server-management/src/team_info/source/postgres.rs
+    - crates/betterlite-server-management/src/team_info/source/postgres/tests.rs
+    - crates/betterlite-server-management/src/team_info/tests/**
+    - crates/betterlite-server-management/src/team_info/tests.rs
+    - crates/betterlite-server-management/src/team_logging_controls/store.rs
+    - crates/betterlite-server-management/src/team_logging_controls/tests/**
+    - crates/betterlite-server-management/src/team_logging_controls/tests.rs
+    - crates/betterlite-server-management/src/team_member_budgets/postgres.rs
+    - crates/betterlite-server-management/src/team_member_budgets/tests/**
+    - crates/betterlite-server-management/src/team_member_budgets/tests.rs
+    - crates/betterlite-server-management/src/team_member_resets/postgres.rs
+    - crates/betterlite-server-management/src/team_member_resets/tests/**
+    - crates/betterlite-server-management/src/team_member_resets/tests.rs
+    - crates/betterlite-server-management/src/ui_settings_routes/database.rs
+    - crates/betterlite-server-management/src/ui_settings_routes/tests/**
+    - crates/betterlite-server-management/src/ui_settings_routes/tests.rs
+    - crates/betterlite-server-management/src/ui_settings_state/repository.rs
+    - crates/betterlite-server-management/src/ui_settings_state/tests/**
+    - crates/betterlite-server-management/src/ui_settings_state/tests.rs
+    - crates/betterlite-server-management/src/user_banner_routes/store.rs
+    - crates/betterlite-server-management/src/user_banner_routes/tests/**
+    - crates/betterlite-server-management/src/user_banner_routes/tests.rs
+    - crates/betterlite-server-management/src/user_fields/duplicates.rs
+    - crates/betterlite-server-management/src/user_fields/projections.rs
+    - crates/betterlite-server-management/src/user_fields/tests/**
+    - crates/betterlite-server-management/src/user_fields/tests.rs
+    - crates/betterlite-server-management/src/user_info/source/postgres.rs
+    - crates/betterlite-server-management/src/user_info/source/postgres/tests.rs
+    - crates/betterlite-server-management/src/user_info/tests/**
+    - crates/betterlite-server-management/src/user_info/tests.rs
+    - crates/betterlite-server-management/src/user_update/store/effects.rs
+    - crates/betterlite-server-management/src/user_update/store.rs
+    - crates/betterlite-server-management/src/user_update/tests/**
+    - crates/betterlite-server-management/src/user_update/tests.rs
+    - crates/betterlite-server-mcp/src/agent_persistence/permission_write.rs
+    - crates/betterlite-server-mcp/src/agent_persistence/permission_write/tests.rs
+    - crates/betterlite-server-mcp/src/agent_persistence/tests/**
+    - crates/betterlite-server-ops/src/cache_settings_read/stored.rs
+    - crates/betterlite-server-ops/src/cache_settings_read/stored/tests.rs
+    - crates/betterlite-server-ops/src/cache_settings_read/tests/**
+    - crates/betterlite-server-ops/src/coordination_redis_routes/database.rs
+    - crates/betterlite-server-ops/src/coordination_redis_routes/tests/**
+    - crates/betterlite-server-ops/src/coordination_redis_routes/tests.rs
+    - crates/betterlite-server-ops/src/coordination_redis_settings/store.rs
+    - crates/betterlite-server-ops/src/coordination_redis_settings/tests/**
+    - crates/betterlite-server-ops/src/coordination_redis_settings/tests.rs
+    - crates/betterlite-server-ops/src/fallback_management.rs
+    - crates/betterlite-server-ops/src/public_endpoints/resource_hubs/plugin_table.rs
+    - crates/betterlite-server-ops/src/tool_policy_routes/resolve.rs
+    - crates/betterlite-server-ops/src/tool_policy_routes/tests.rs
+    - crates/betterlite-server-spend/src/budget_api/postgres.rs
+    - crates/betterlite-server-spend/src/budget_api/tests/**
+    - crates/betterlite-server-spend/src/budget_api/tests.rs
+    - crates/betterlite-server-spend/src/daily_activity_common/dependencies.rs
+    - crates/betterlite-server-spend/src/daily_activity_common/tests.rs
+    - crates/betterlite-server-spend/src/daily_activity_entities/organization.rs
+    - crates/betterlite-server-spend/src/daily_activity_entities.rs
+    - crates/betterlite-server-spend/src/daily_activity_entities/tests/**
+    - crates/betterlite-server-spend/src/daily_activity_entities/tests.rs
+    - crates/betterlite-server-spend/src/finops/cloudzero_routes/database.rs
+    - crates/betterlite-server-spend/src/finops/tests/**
+    - crates/betterlite-server-spend/src/finops/tests.rs
+    - crates/betterlite-server-spend/src/finops/vantage_routes/store.rs
+    - crates/betterlite-server-spend/src/member_budget_patch/ports.rs
+    - crates/betterlite-server-spend/src/member_budget_patch/tests/**
+    - crates/betterlite-server-spend/src/member_budget_patch/tests.rs
+    - crates/betterlite-server-spend/src/prometheus_budget_refresh/postgres_source.rs
+    - crates/betterlite-server-spend/src/prometheus_budget_refresh/postgres_source/tests.rs
+    - crates/betterlite-server-spend/src/prometheus_budget_refresh/tests/**
+    - crates/betterlite-server-spend/src/prometheus_budget_refresh/tests.rs
+    - crates/betterlite-server/src/api/claude_plugin_access.rs
+    - crates/betterlite-server/src/api/claude_plugin_access/store.rs
+    - crates/betterlite-server/src/api/claude_plugin_access/tests/**
+    - crates/betterlite-server/src/api/claude_plugin_access/tests.rs
+    - crates/betterlite-server/src/api/claude_plugin_read/flow.rs
+    - crates/betterlite-server/src/api/claude_plugin_read.rs
+    - crates/betterlite-server/src/api/claude_plugin_read/store.rs
+    - crates/betterlite-server/src/api/claude_plugin_read/tests/**
+    - crates/betterlite-server/src/api/claude_plugin_read/tests.rs
+    - crates/betterlite-server/src/api/claude_plugin_write.rs
+    - crates/betterlite-server/src/api/claude_plugin_write/store.rs
+    - crates/betterlite-server/src/api/claude_plugin_write/tests.rs
+    - crates/betterlite-server/src/api/vector_management_read/database.rs
+    - crates/betterlite-server/src/api/vector_search_routes/registry.rs
+    - crates/betterlite-server/src/auto_router_read_api/postgres.rs
+    - crates/betterlite-server/src/auto_router_read_api/tests/**
+    - crates/betterlite-server/src/auto_router_read_api/tests.rs
+    - crates/betterlite-server/src/endpoints/passthrough_config_reads/team_lookup.rs
+    - crates/betterlite-server/src/key_list_filters/postgres.rs
+    - crates/betterlite-server/src/key_list_filters/tests/**
+    - crates/betterlite-server/src/key_list_filters/tests.rs
+    - crates/betterlite-server/src/management/member_actions/backend.rs
+    - crates/betterlite-server/src/management/member_actions.rs
+    - crates/betterlite-server/src/management/member_actions/tests/**
+    - crates/betterlite-server/src/management/member_actions/tests.rs
+    - crates/betterlite-server/src/organization_create/access.rs
+    - crates/betterlite-server/src/organization_create/creation.rs
+    - crates/betterlite-server/src/organization_create/tests/**
+    - crates/betterlite-server/src/organization_create/tests.rs
+    - crates/betterlite-server/src/roi_settings/repository.rs
+    - crates/betterlite-server/src/roi_settings/tests/**
+    - crates/betterlite-server/src/roi_settings/tests.rs
+    - crates/betterlite-server/src/routes/access_group_read.rs
+    - crates/betterlite-server/src/routes/access_group_read/tests.rs
+    - crates/betterlite-server/src/routes/access_group_write.rs
+    - crates/betterlite-server/src/routes/budget_api.rs
+    - crates/betterlite-server/src/routes/budget_api/tests.rs
+    - crates/betterlite-server/src/routes/bulk_user/creation.rs
+    - crates/betterlite-server/src/routes/customer_create.rs
+    - crates/betterlite-server/src/routes/customer_create/tests.rs
+    - crates/betterlite-server/src/routes/customer_update.rs
+    - crates/betterlite-server/src/routes/customer_update/tests.rs
+    - crates/betterlite-server/src/routes/fallback_management.rs
+    - crates/betterlite-server/src/routes/key_block/deps.rs
+    - crates/betterlite-server/src/routes/key_block/handlers.rs
+    - crates/betterlite-server/src/routes/key_bulk_update/services.rs
+    - crates/betterlite-server/src/routes/key_delete/http.rs
+    - crates/betterlite-server/src/routes/key_info.rs
+    - crates/betterlite-server/src/routes/key_management/effects.rs
+    - crates/betterlite-server/src/routes/key_management/generation.rs
+    - crates/betterlite-server/src/routes/key_management/handlers.rs
+    - crates/betterlite-server/src/routes/key_regenerate/**
+    - crates/betterlite-server/src/routes/key_update/**
+    - crates/betterlite-server/src/routes/login/admin.rs
+    - crates/betterlite-server/src/routes/login/handler.rs
+    - crates/betterlite-server/src/routes/master_key_rotation.rs
+    - crates/betterlite-server/src/routes/model_create/ports.rs
+    - crates/betterlite-server/src/routes/model_group_budget.rs
+    - crates/betterlite-server/src/routes/model_group_budget/tests.rs
+    - crates/betterlite-server/src/routes/model_patch/ports.rs
+    - crates/betterlite-server/src/routes/model_public_settings.rs
+    - crates/betterlite-server/src/routes/model_public_settings/tests.rs
+    - crates/betterlite-server/src/routes/organization_create.rs
+    - crates/betterlite-server/src/routes/organization_members.rs
+    - crates/betterlite-server/src/routes/organization_patch_v2.rs
+    - crates/betterlite-server/src/routes/organization_update.rs
+    - crates/betterlite-server/src/routes/organization_update/tests.rs
+    - crates/betterlite-server/src/routes/tag_writes.rs
+    - crates/betterlite-server/src/routes/tag_writes/tests.rs
+    - crates/betterlite-server/src/routes/team_create.rs
+    - crates/betterlite-server/src/routes/team_create/tests.rs
+    - crates/betterlite-server/src/routes/team_delete.rs
+    - crates/betterlite-server/src/routes/team_delete/tests.rs
+    - crates/betterlite-server/src/routes/team_info/handler.rs
+    - crates/betterlite-server/src/routes/team_info/handler/tests.rs
+    - crates/betterlite-server/src/routes/team_info.rs
+    - crates/betterlite-server/src/routes/team_info/tests.rs
+    - crates/betterlite-server/src/routes/team_logging_controls.rs
+    - crates/betterlite-server/src/routes/team_logging_controls/tests.rs
+    - crates/betterlite-server/src/routes/team_member_bulk.rs
+    - crates/betterlite-server/src/routes/team_member_bulk/tests.rs
+    - crates/betterlite-server/src/routes/team_member_resets.rs
+    - crates/betterlite-server/src/routes/team_member_resets/tests.rs
+    - crates/betterlite-server/src/routes/team_member_writes/service.rs
+    - crates/betterlite-server/src/routes/team_merge_patch.rs
+    - crates/betterlite-server/src/routes/team_update/state.rs
+    - crates/betterlite-server/src/routes/tool_policy.rs
+    - crates/betterlite-server/src/routes/tool_policy/tests.rs
+    - crates/betterlite-server/src/routes/user_bulk_update/state.rs
+    - crates/betterlite-server/src/routes/user_bulk_update/state/tests.rs
+    - crates/betterlite-server/src/routes/user_info.rs
+    - crates/betterlite-server/src/routes/user_info/tests.rs
+    - crates/betterlite-server/src/routes/user_management.rs
+    - crates/betterlite-server/src/routes/user_management/tests/**
+    - crates/betterlite-server/src/routes/user_management/tests.rs
+    - crates/betterlite-server/src/routes/user_search_scope.rs
+    - crates/betterlite-server/src/routes/user_update/state.rs
+    - crates/betterlite-server/src/spend/reports/store.rs
+    - crates/betterlite-server/src/spend/visibility/postgres.rs
+
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/routing_prisma_wrapper.py#L64-L86
+    why: WriterPinnedClient and writer_wrapper, the two pins that keep a read on the writer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/repositories/table_repositories.py#L24-L38
+    why: A repository reads writer_db with use_writer and the routed db otherwise.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_endpoints.py#L397-L398
+    why: team_info reads the team through TeamRepository without a pin, so it reads the reader.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/model_management_endpoints.py#L259-L260
+    why: _repo_team_table pins the team read to the writer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_team_member_budgets.py#L178
+    why: The bulk member budget update reads its team on the writer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/access_group_model_sync.py#L57-L59
+    why: The access group model sync runs its raw SQL on the writer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/access_group_key_sync.py#L76-L78
+    why: The access group key sync runs its raw SQL on the writer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/roi_calculator_endpoints.py#L116
+    why: The ROI settings read the config row with use_writer=True.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/agent_endpoints/identity_store.py#L40-L47
+    why: The agent identity repositories all read the writer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L552-L553
+    why: The daily activity repository gets the routed prisma_client.
+dod:
+  - text: The listed management, ops, spend, MCP, logging and server stores read the replica while it is available and the writer once reader_unavailable is set.
+    proof: [crate-reads, no-private-flags]
+  - text: The reads LiteLLM pins to the writer stay on the writer with a replica configured.
+    proof: [crate-reads, management-regression]
+checks:
+  optional: []
+  commands:
+    - id: crate-reads
+      why: a listed store still reads the writer, ignores the shared flag, a pinned read reaches the reader, or a named test is missing
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^team_info::source::postgres::tests::team_info_reads_the_replica$/)' && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_write_fields::tests::postgres::team_read_stays_on_the_writer$/)' && cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity_common::tests::store_activity_reads_the_replica$/)'
+    - id: no-private-flags
+      why: a production store outside betterlite-db and the lifespan still builds its own Availability, so the shared reader degrade never reaches it
+      run: test -z "$(grep -rn --include='*.rs' -E '(^|[^A-Za-z])Availability::default\(\)' crates | grep -v -E '/tests?(/|\.rs:)|_tests\.rs:|/fixtures/|/testing\.rs:|^crates/betterlite-db/|^crates/betterlite/src/lifespan')"
+    - id: management-regression
+      why: the RoutedStores fields broke a management store test
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^(access_group_read|bulk_team_removal|config_override_support|customer_create|customer_update|db_row_decrypt|key_block|key_delete|key_info|key_limit_policy|key_reassignment|key_rotation|management_display_names|member_row_write|model_group_budget|model_public_settings|model_write_fields|onboarding_routes|organization_patch_v2|organization_update|password_login|scim_member_identity|scim_projections|scim_role_settings|scim_user_delete|sso_settings_routes|tag_writes|team_create|team_delete|team_fields|team_info|team_logging_controls|team_member_budgets|team_member_resets|ui_settings_routes|ui_settings_state|user_banner_routes|user_fields|user_info|user_update)::/)'
+    - id: crates-regression
+      why: the RoutedStores fields broke an ops, spend, MCP or logging store test
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^(cache_settings_read|coordination_redis_routes|coordination_redis_settings|fallback_management|public_endpoints|tool_policy_routes)::/)' && cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^(budget_api|daily_activity_common|daily_activity_entities|finops|member_budget_patch|prometheus_budget_refresh)::/)' && cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_persistence::/)' && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^(budget_email|key_invitation_email)::/)'
+    - id: server-regression
+      why: a builder change broke a server route, API or spend test
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^(routes|api|spend|management|endpoints|organization_create|roi_settings|auto_router_read_api|key_list_filters)::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "RoutedStores, Shared.routed_db, the daily activity query_raw and the betterlite, betterlite-auth, betterlite-guardrails and betterlite-server state, auth and routes sites: B10360."
+  - "Opening and recreating the reader pool: B10358 and B10359."
+  - "Stores that only write keep cli_writer_store and B8610's writer `db`: B10205 points cli_writer_store at it."
+pitfalls:
+  - "Never build an Availability in production; take `Arc::clone(&stores.availability)`. The no-private-flags check greps every production .rs file outside betterlite-db and the lifespan for `Availability::default()`."
+  - "Writes always go to RoutedStores.writer. A store that reads and writes through one StoreTableClient takes `Routed(&routing(..))`, never `Writer` over the read target."
+  - "Before B10360 reader and writer were one store, so a read that must see its own write may not say so. Check each site's LiteLLM read before routing it; the keep-writer list above is every pin LiteLLM has in these areas."
+  - "A pinned read keeps its `with_writer()` or `use_writer: true`; only the store it is built over changes."
+  - "Keep each route's 503 or 500 for a missing database: the RoutedStores option is None exactly where the store option was."
+review_level: security
+budget:
+  max_changed_lines: 1300
+  max_new_expects: 0

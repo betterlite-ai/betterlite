@@ -91,6 +91,7 @@ pub(crate) fn blank_response(content: Option<&str>) -> ChatResponse {
         usage: ChatUsage::default(),
         system_fingerprint: None,
         service_tier: None,
+        extra: IndexMap::new(),
     }
 }
 

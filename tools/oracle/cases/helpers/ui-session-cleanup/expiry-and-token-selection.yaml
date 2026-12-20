@@ -1,0 +1,50 @@
+kind: helper
+name: expiry-and-token-selection
+call:
+  ui_session_cleanup:
+    calls:
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: []
+        lock: absent
+        delete: {response: null, rows: [], failure: none}
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: null}, {token: null}]
+        lock: absent
+        delete: {response: null, rows: [], failure: none}
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: session-a}, {token: null}, {token: session-b}]
+        lock: absent
+        delete: {response: null, rows: [], failure: none}
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 1000
+        rows: [{token: ""}]
+        lock: absent
+        delete: {response: {deleted_keys: [""]}, rows: [{token: ""}], failure: none}
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 2
+        rows: [{token: session-a}, {token: session-b}]
+        lock: absent
+        delete: {response: null, rows: [], failure: none}
+        hook: {failure: none}
+      - now: "2026-01-01T00:00:00+00:00"
+        batch_size: 0
+        rows: []
+        lock: absent
+        delete: {response: null, rows: [], failure: none}
+        hook: {failure: none}
+      - now: "2031-07-04T09:15:00+00:00"
+        batch_size: -5
+        rows: []
+        lock: absent
+        delete: {response: null, rows: [], failure: none}
+        hook: {failure: none}
+calls: []
+env: {}
+compare: {ignore: []}

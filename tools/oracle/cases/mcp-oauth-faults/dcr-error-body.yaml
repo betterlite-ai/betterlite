@@ -1,0 +1,12 @@
+kind: helper
+name: dcr-error-body
+call:
+  b7970: {"operation": "dcr", "status": 500, "body": "{\"error\": \"invalid_client\", \"error_description\": \"detail\", \"error_uri\": \"discarded\"}"}
+calls:
+  - b7970: {"operation": "dcr", "status": 500, "body": "{\"error\": \"unauthorized_client\", \"error_description\": \"detail\", \"error_uri\": \"discarded\"}"}
+  - b7970: {"operation": "dcr", "status": 500, "body": "{\"error\": \"invalid_redirect_uri\", \"error_description\": \"detail\", \"error_uri\": \"discarded\"}"}
+  - b7970: {"operation": "dcr", "status": 500, "body": "{\"error\": \"server_error\", \"error_description\": \"detail\", \"error_uri\": \"discarded\"}"}
+  - b7970: {"operation": "dcr", "status": 500, "body": "{\"error\": \"temporarily_unavailable\", \"error_description\": \"detail\", \"error_uri\": \"discarded\"}"}
+env: {}
+compare:
+  ignore: []

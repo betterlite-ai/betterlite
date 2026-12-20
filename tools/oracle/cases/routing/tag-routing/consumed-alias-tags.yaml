@@ -1,0 +1,32 @@
+kind: probe
+name: consumed-alias-tags
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      tag_routing:
+        model: group
+        deployments:
+          - {id: a, tags: [alpha]}
+          - {id: b, tags: [beta]}
+          - {id: c, tags: [beta]}
+        policy: {enable_tag_filtering: true}
+        request:
+          litellm_metadata:
+            tags: [alpha, beta]
+            _consumed_request_tags: {model_group: group, tags: [alpha]}
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      tag_routing:
+        model: group
+        deployments:
+          - {id: a, tags: [alpha]}
+          - {id: b, tags: [beta]}
+          - {id: c, tags: [beta]}
+        policy: {enable_tag_filtering: true}
+        request:
+          litellm_metadata:
+            tags: [alpha, beta]
+            _consumed_request_tags: {model_group: other, tags: [alpha]}
+compare: {ignore: []}

@@ -1,0 +1,15 @@
+task: B789
+deviations:
+  - what: The password-change body decoder enforces the repository request bounds of 1048576 bytes and JSON depth 64, and answers a typed request-limit error when a body exceeds them.
+    why: README bounded parsing; password_body_limits tests the concrete decoder, and LiteLLM's framework limits are not part of its declared request type.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/password_endpoints.py#L70-L80
+  - what: A malformed password body answers the FastAPI-shaped 422 with one body issue whose message names the failing contract field, instead of Pydantic's per-field loc/input entries.
+    why: B8411's typed request contract carries the field name; docs/compatibility.md makes a wrong-typed field an error naming the field, not Python's runtime validation schema.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L2021-L2023
+kept_bugs:
+  - what: revoke_ui_session_keys catches every failure from the read, archive, delete and cache stages, logs it and returns zero, so a failed revocation leaves the user's other sessions valid.
+    why: The password write has already committed, and a working setup relies on the password change succeeding; LiteLLM documents this best-effort contract at the catch.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/session_endpoints.py#L108-L115
+  - what: Logout has no catch, so an archive failure leaves the live row, a delete failure leaves the archived row and a cache failure leaves the deletion committed; the cookie is cleared only on success.
+    why: The task requires these exact partial writes, and a working setup that retries a failed logout depends on the stages that completed.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/session_endpoints.py#L153-L172

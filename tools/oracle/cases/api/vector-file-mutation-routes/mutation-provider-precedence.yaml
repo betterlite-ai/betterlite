@@ -1,0 +1,77 @@
+kind: helper
+name: mutation-provider-precedence
+call:
+  b1081:
+    calls:
+      # the access store's provider wins the header and the query
+      - route: update
+        vector_store_id: vs_a
+        file_id: file_a
+        headers: [[custom-llm-provider, azure]]
+        query: "custom_llm_provider=bedrock"
+        body: {}
+        registry:
+          - vector_store_id: vs_a
+            custom_llm_provider: openai
+            litellm_params: {api_key: sk-store}
+        reply: {}
+      # without a registry the body provider wins the header and the query
+      - route: update
+        vector_store_id: vs_a
+        file_id: file_a
+        headers: [[custom-llm-provider, bedrock]]
+        query: "custom_llm_provider=bedrock"
+        body: {custom_llm_provider: azure}
+        reply: {}
+      # the header wins the query
+      - route: update
+        vector_store_id: vs_a
+        file_id: file_a
+        headers: [[custom-llm-provider, azure]]
+        query: "custom_llm_provider=bedrock"
+        body: {}
+        reply: {}
+      # the query alone
+      - route: update
+        vector_store_id: vs_a
+        file_id: file_a
+        query: "custom_llm_provider=bedrock"
+        body: {}
+        reply: {}
+      # no source at all falls back to openai
+      - route: update
+        vector_store_id: vs_a
+        file_id: file_a
+        body: {}
+        reply: {}
+      # a present null resolves openai for the permission check yet stays null in the data
+      - route: update
+        vector_store_id: vs_a
+        file_id: file_a
+        body: {custom_llm_provider: null}
+        reply: {}
+      # an unknown provider skips the index check and keeps its value
+      - route: update
+        vector_store_id: vs_a
+        file_id: file_a
+        body: {custom_llm_provider: bogus}
+        caller: &allowlist
+          metadata:
+            allowed_vector_store_indexes:
+              - {index_name: vs_other, index_permissions: [read]}
+        reply: {}
+      # a known provider under the same allowlist is denied before processing
+      - route: update
+        vector_store_id: vs_a
+        file_id: file_a
+        body: {}
+        caller: *allowlist
+        reply: {}
+      # a managed file id comes back in the reply instead of the provider id
+      - route: update
+        vector_store_id: vs_a
+        file_id: bGl0ZWxsbV9wcm94eTpmaWxlO3VuaWZpZWRfaWQsdTE7dGFyZ2V0X21vZGVsX25hbWVzLG0xLG0yO2xsbV9vdXRwdXRfZmlsZV9pZCwgZmlsZV9hIDtsbG1fb3V0cHV0X2ZpbGVfbW9kZWxfaWQsb3BlbmFpL2dwdC00bw
+        body: {}
+        reply: {id: file_a, file_id: file_a, object: vector_store.file, vector_store_id: vs_a}
+env: {}
+compare: {ignore: []}

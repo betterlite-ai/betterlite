@@ -1,0 +1,28 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-listing-templates-single",
+  "call": {
+    "b8197": {
+      "kind": "templates",
+      "servers": [
+        {
+          "server": {
+            "server_id": "one",
+            "name": "private",
+            "transport": "http",
+            "alias": "first"
+          },
+          "names": [
+            "read",
+            "write"
+          ],
+          "fail": false
+        }
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

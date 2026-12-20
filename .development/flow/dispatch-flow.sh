@@ -12,6 +12,15 @@ maintenance() {
   fi
 }
 maintenance
+# gh refuses to rerun a run in progress, and pr-watch reports a failed lint or task part while the mutants still run
+rerun_when_done() {
+  run_status=$(gh run view "$1" --json status -q .status 2> /dev/null)
+  until [[ "${run_status}" = completed ]]; do
+    sleep 120
+    run_status=$(gh run view "$1" --json status -q .status 2> /dev/null)
+  done
+  gh run rerun "$@" > /dev/null 2>&1
+}
 # Dispatches one task and lands it. The gate keeps the task's progress in its journal until it merges, so this flow only pauses and reruns: a run that ends with every runner at its usage limit reruns once `gate availability <id>` finds a runner left on its own ladder, and says once that it waits, since a grant moves it to another vendor (uncapped, since a rerun against a marked vendor costs seconds), a run whose agent ended without an answer waits 20 minutes and reruns up to 4 times, a run whose reviewer hit its timeout reruns after a pause that doubles from 30 minutes, six times at most, and a worker ladder that ran out on a timeout gets one more start the same way, three times at most (a slow night API, not a wrong answer; the counts live in the journal), and a stale branch gets main merged and one rerun. Any other error is a cap the architect handles. An existing branch gets main merged first; a ready branch takes its early draft PR's commit (early-pr.sh) when that commit sits on its head, gets main merged only when the two conflict or both changed Cargo.lock, merges the draft branch back otherwise, then is pushed, gets its PR with auto-merge and its done mark (a push or PR that GitHub refuses lands again after 5 minutes, three times at most), and is watched until it merges; a red CI run on the PR goes back to the worker as a fix round with its FAIL lines, eight rounds at most (stage 3, since CI is the only place that builds), while a run that only lost a runner reruns its failed jobs, twice at most; once it merged, its checkout (target included) and temp folder are removed right away, since refs/betterlite/completed keeps its head, and the flow then waits for main's run on it to log the result. Usage: [GRANT=N] bash dispatch-flow.sh <id> <run> [note], where GRANT goes to the first dispatch only; LAND_ONLY=1 skips the dispatch for a branch that is already ready. Copied over dispatch-flow.sh once PR 388 is on main, so the feeder and the respawn scripts keep their names.
 GH_TOKEN=$(gh auth token --user HardMax71)
 export GH_TOKEN
@@ -88,6 +97,12 @@ if [[ -z "${LAND_ONLY}" ]]; then
         grant=1
         break
       fi
+      # Claude workers are off for good (Max, 11-26), so a ladder left with only Claude rungs takes a grant onto its last rung, Codex, instead of waiting for the anthropic mark
+      if grep -q -E '(\(|; )anthropic is ' "${L}/availability-${id}.log" && ! grep -q -E "(\(|; )openai (is |can't)" "${L}/availability-${id}.log"; then
+        say "only Claude rungs are left on its worker ladder, so ${run} takes a grant and starts on Codex"
+        grant=1
+        break
+      fi
       if [[ -z "${waiting}" ]]; then
         say "waiting: every runner left on its worker ladder is unavailable; a grant moves its next start to another vendor"
         waiting=1
@@ -101,9 +116,9 @@ if [[ -z "${LAND_ONLY}" ]]; then
   if [[ -d "${worktree}" ]]; then
     # an agent sandbox that dies leaves its empty read-only .git/config.lock, and the gate then fails at remote set-url; no agent runs in this tree before next-slot
     [[ -f "${worktree}/.git/config.lock" ]] && [[ ! -s "${worktree}/.git/config.lock" ]] && rm -f -- "${worktree}/.git/config.lock" && say "removed a stale empty .git/config.lock"
-    # a paused worker leaves uncommitted work, and git merge refuses to start over it; all worktrees share one stash list, so the entry is kept by its commit, never by position
+    # a paused worker leaves uncommitted work, and git merge refuses to start over it; a `git add -N` file fails both stash and merge, so the index is reset first; all worktrees share one stash list, so the entry is kept by its commit, never by position
     stashed=
-    changes=$(git -C "${worktree}" status --porcelain) && [[ -n "${changes}" ]] && stashed=$({ flock 8 && git -C "${worktree}" stash push -u -q -m "${id} ${run} uncommitted work" && git -C "${worktree}" rev-parse refs/stash; } 8> "${L}/locks/stash.lock")
+    changes=$(git -C "${worktree}" status --porcelain) && [[ -n "${changes}" ]] && stashed=$({ flock 8 && git -C "${worktree}" reset -q && git -C "${worktree}" stash push -u -q -m "${id} ${run} uncommitted work" && git -C "${worktree}" rev-parse refs/stash; } 8> "${L}/locks/stash.lock")
     merge=$(bash "${P}/merge-main.sh" "${worktree}")
     grep -q -E '^merged' <<< "${merge}" || {
       park "main does not merge cleanly before ${run}${stashed:+ (uncommitted work kept in git stash ${stashed})}"
@@ -190,7 +205,7 @@ if [[ -z "${LAND_ONLY}" ]]; then
       fi
       reason="${reason} after ${reruns} ${kind} reruns"
     fi
-    if [[ -n "${reason}" ]] && [[ -d "${worktree}" ]] && unblock_note=$(bash "${P}/unblock.sh" "${id}" "${worktree}" "${reason}"); then
+    if [[ -n "${reason}" ]] && [[ -d "${worktree}" ]] && unblock_note=$(GATE_SHARED_BUILDS=${worktrees}/tmp/gate bash "${P}/unblock.sh" "${id}" "${worktree}" "${reason}"); then
       say "unblocked by a rule: ${unblock_note}"
       GRANT=1 exec bash "${P}/dispatch-flow.sh" "${id}" "${run}u" "${unblock_note}"
     fi
@@ -209,7 +224,8 @@ tip=$(git -C "${worktree}" rev-parse HEAD)
 [[ -n "${drafted}" ]] && [[ "${drafted}" == "${tip}" ]] && git -C "${worktree}" merge -q --ff-only FETCH_HEAD
 fork=$(git -C "${worktree}" merge-base origin/main HEAD)
 # the queue tests the PR merged with main, but CI's cargo fetch --locked refuses a lock that both sides changed and git merged without cargo
-if { ! git -C "${worktree}" diff --quiet "${fork}" origin/main -- Cargo.lock && ! git -C "${worktree}" diff --quiet "${fork}" HEAD -- Cargo.lock; } || ! git -C "${worktree}" merge-tree --write-tree origin/main HEAD > /dev/null; then
+# GitHub reported the PR conflicting where git merge-tree saw none (a file main renamed, edited on the branch: B3613, #3563, after server split move 1), so a reland for a conflict merges main every time
+if [[ "${CONFLICTS:-0}" -gt 0 ]] || { ! git -C "${worktree}" diff --quiet "${fork}" origin/main -- Cargo.lock && ! git -C "${worktree}" diff --quiet "${fork}" HEAD -- Cargo.lock; } || ! git -C "${worktree}" merge-tree --write-tree origin/main HEAD > /dev/null; then
   merge=$(bash "${P}/merge-main.sh" "${worktree}")
   grep -q -E '^merged' <<< "${merge}" || {
     park "ready, but main does not merge cleanly"
@@ -341,28 +357,40 @@ case "${result}" in
     [[ ${result} =~ run\ ([0-9]+)\ failed ]] && run_id=${BASH_REMATCH[1]}
     # in a GitHub Actions outage the check jobs never start, or all pass and the run still fails, so the flow runs CI again instead of spending a fix round
     lost=$(gh run view "${run_id}" --json jobs -q '[.jobs[] | select(.name != "gate" and (.conclusion == "failure" or .conclusion == "cancelled"))] | length' 2> /dev/null)
-    # a 5xx from GitHub's API in the job that picks the parts skips every check, so it is an outage too
+    # a 5xx from GitHub's API in the job that picks the parts skips every check, so it is an outage too; so is an image registry limit or a git fetch the runner's network dropped (B10402 run 50320944358, B10381 run 50376491745, 12-18)
     if [[ "${lost}" != 0 ]]; then
-      picked=$(gh run view "${run_id}" --log-failed 2> /dev/null)
-      grep -q -E 'curl: \(22\) The requested URL returned error: 5[0-9]{2}' <<< "${picked}" && ! grep -q -E 'FAIL ' <<< "${picked}" && lost=0
-    fi
-    # a runner that shuts down mid-job fails it with no FAIL line (B384 and B1549 on 11-15), so its failed jobs run again, twice at most, before the run costs a fix round
-    if [[ "${lost}" != 0 ]] && [[ "${LOSSES:-0}" -lt 2 ]] && grep -q 'The runner has received a shutdown signal' <<< "${picked}" && ! grep -q -E 'FAIL ' <<< "${picked}"; then
-      say "CI run ${run_id} on PR #${pr} lost a runner and no check failed; running its failed jobs again"
-      gh run rerun "${run_id}" --failed > /dev/null 2>&1
-      LOSSES=$((${LOSSES:-0} + 1)) LAND_ONLY=1 exec bash "${P}/dispatch-flow.sh" "${id}" "${run}" ""
+      picked=$(bash "${P}/failed-log.sh" "${run_id}")
+      grep -q -E 'curl: \(22\) The requested URL returned error: 5[0-9]{2}|toomanyrequests: |Docker pull failed|unable to access .https://github\.com/|fatal: early EOF' <<< "${picked}" && ! grep -q -E 'FAIL ' <<< "${picked}" && lost=0
     fi
     if [[ "${lost}" = 0 ]] && [[ "${OUTAGES:-0}" -lt 6 ]]; then
       say "CI run ${run_id} on PR #${pr} failed with no failed check, a GitHub outage; running CI again in 15 minutes"
       sleep 900
-      gh run rerun "${run_id}" > /dev/null 2>&1
+      rerun_when_done "${run_id}"
       OUTAGES=$((${OUTAGES:-0} + 1)) LAND_ONLY=1 exec bash "${P}/dispatch-flow.sh" "${id}" "${run}" ""
+    fi
+    report=$(bash "${P}/ci-failure.sh" "${run_id}" "${worktree}")
+    # a runner that dies mid-job fails it with no FAIL line (B384 and B1549 on 11-15, B10169 on 11-28), so its failed jobs run again, twice at most, before the run costs a fix round
+    if [[ "${LOSSES:-0}" -lt 2 ]] && grep -q '^The CI runner of job ' <<< "${report}"; then
+      say "CI run ${run_id} on PR #${pr} lost a runner and no check failed; running its failed jobs again"
+      rerun_when_done "${run_id}" --failed
+      LOSSES=$((${LOSSES:-0} + 1)) LAND_ONLY=1 exec bash "${P}/dispatch-flow.sh" "${id}" "${run}" ""
+    fi
+    # a build the runner killed for memory passes on the next try about half the time until betterlite-server is split, so its jobs run once more before a fix round; drop this once the lib test build is under 12 GB
+    if [[ "${OOMS:-0}" -lt 1 ]] && grep -q '^The CI runner killed the build of ' <<< "${report}"; then
+      say "CI run ${run_id} on PR #${pr} lost a build to the runner's memory and no check failed; running its failed jobs again"
+      rerun_when_done "${run_id}" --failed
+      OOMS=$((${OOMS:-0} + 1)) LAND_ONLY=1 exec bash "${P}/dispatch-flow.sh" "${id}" "${run}" ""
+    fi
+    # a mutants part whose nextest hung before the baseline's first test passed with the same command in the other parts, so it runs once more before a fix round (B036, 12-14)
+    if [[ "${HANGS:-0}" -lt 1 ]] && grep -q -E '^The CI job .* before its unmutated mutants baseline started a test' <<< "${report}"; then
+      say "CI run ${run_id} on PR #${pr} hung in a mutants baseline before any test ran and no check failed; running its failed jobs again"
+      rerun_when_done "${run_id}" --failed
+      HANGS=$((${HANGS:-0} + 1)) LAND_ONLY=1 exec bash "${P}/dispatch-flow.sh" "${id}" "${run}" ""
     fi
     [[ "${CI_ROUNDS:-0}" -lt 8 ]] || {
       park "CI failed on PR #${pr} (run ${run_id}) after 8 fix rounds"
       exit 5
     }
-    report=$(bash "${P}/ci-failure.sh" "${run_id}" "${worktree}")
     # deny failing alone on a branch that changes neither Cargo.lock nor deny.toml means new advisories on main, and no fix round can help (B9653 spent five on 11-17, Max)
     failed_checks=$(grep -E '^FAIL ' <<< "${report}")
     other_checks=$(grep -v -E '^FAIL deny ' <<< "${failed_checks}")
@@ -374,6 +402,16 @@ case "${result}" in
     say "CI failed on PR #${pr} (run ${run_id}); fix round $((${CI_ROUNDS:-0} + 1))"
     LAND_ONLY='' CI_ROUNDS=$((${CI_ROUNDS:-0} + 1)) exec bash "${P}/dispatch-flow.sh" "${id}" "${run}c" "CI run https://github.com/betterlite-ai/betterlite/actions/runs/${run_id} failed on PR #${pr}.
 ${report} Fix the cause and finish as usual. The final gate here builds nothing; CI runs clippy and the tests again once the branch is pushed."
+    ;;
+  # a new head starts CI: the land merges main, and the empty commit gives a new head when main is already in
+  *" has no CI run "*)
+    [[ "${DROPPED:-0}" -lt 3 ]] || {
+      park "PR #${pr} got no CI run on 3 heads in a row"
+      exit 5
+    }
+    say "PR #${pr} has no CI run on its head, GitHub dropped the push event; pushing a new head"
+    git -C "${worktree}" commit -q --allow-empty -m "ci: push again, GitHub dropped the last push event"
+    DROPPED=$((${DROPPED:-0} + 1)) LAND_ONLY=1 exec bash "${P}/dispatch-flow.sh" "${id}" "${run}" ""
     ;;
   # main moved under the open PR; the land path merges main again and stops when the merge needs a person, eight rounds at most, since main keeps adding bins next to a task's in a fuzz manifest while its CI runs (B8171, B6414, B3790 on 11-15)
   *" conflicts with main"*)

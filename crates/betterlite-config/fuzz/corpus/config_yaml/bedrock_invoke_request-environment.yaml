@@ -1,0 +1,9 @@
+model_list:
+  - model_name: bedrock-invoke-environment
+    litellm_params:
+      model: bedrock/ai21.j2
+      max_tokens: os.environ/BEDROCK_MAX_TOKENS
+      temperature: os.environ/BEDROCK_TEMPERATURE
+litellm_settings:
+  hf_model_name: global/template
+  seed: os.environ/BEDROCK_SEED

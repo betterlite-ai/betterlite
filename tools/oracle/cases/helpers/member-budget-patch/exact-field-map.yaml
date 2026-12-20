@@ -1,0 +1,15 @@
+kind: helper
+name: member-budget-patch-exact-field-map
+call:
+  member_budget_patch:
+    function: member_budget_patch
+    fields:
+      max_budget_in_team: 1.5
+      tpm_limit: 10
+      rpm_limit: 20
+      budget_duration: 1h
+      allowed_models: [gpt-4o, claude-3]
+      temp_budget_increase: 0.5
+      temp_budget_expiry: "2026-03-01T12:00:00Z"
+env: {}
+compare: {ignore: []}

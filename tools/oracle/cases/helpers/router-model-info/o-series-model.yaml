@@ -1,0 +1,8 @@
+kind: helper
+name: router-model-info-o-series-model
+call:
+  b10260:
+    model: o3-mini
+    custom_llm_provider: openai
+compare: {ignore: []}
+env: {}

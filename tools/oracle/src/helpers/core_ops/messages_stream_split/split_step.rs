@@ -12,7 +12,8 @@ use serde::Serialize;
 
 use super::projection::{ChunkView, StatusView, chunk_view};
 use super::source::ScriptedSource;
-use super::{Mode, SplitStep, stream_failure};
+use super::{SplitStep, stream_failure};
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use std::iter;
 use tokio::runtime::Builder;
@@ -115,7 +116,7 @@ fn runs(step: &SplitStep, failure: Option<&StreamFailure>) -> Vec<Run> {
     };
     let sources: Vec<ScriptedSource> = iter::repeat_n(template, step.splitters).collect();
     match step.mode {
-        Mode::Sync => sources
+        EntryPoint::Sync => sources
             .into_iter()
             .map(|source| {
                 Run::Sync(SyncRun {
@@ -127,7 +128,7 @@ fn runs(step: &SplitStep, failure: Option<&StreamFailure>) -> Vec<Run> {
                 })
             })
             .collect(),
-        Mode::Async => sources
+        EntryPoint::Async => sources
             .into_iter()
             .map(|source| {
                 Run::Async(AsyncRun {

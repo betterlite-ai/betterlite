@@ -1,0 +1,131 @@
+id: B10336
+title: The builtin proxy hooks are built once and installed, so init_callbacks finds every PROXY_HOOKS name
+description: >-
+  init_callbacks registers each PROXY_HOOKS entry (proxy_logging/startup.rs L143-L170) and stops with
+  UnavailableAdapter at the first name missing from ProxyLogging's builtin map. Production ProxyLogging gets an empty
+  map (ProxyLoggingParts::new, state.rs L126) and no task fills it, so B8742's init_callbacks line would stop every
+  start. LiteLLM installs all nine hooks on every start and skips only the one that needs prisma_client when there is
+  no database (utils.py L1349-L1371). This task builds the hook objects once, installs them, and registers the loggers
+  two of them carry. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Install, in proxy_logging/state.rs and startup.rs next to B10317's install_limiter. `pub struct BuiltinHooks {
+  entries: BTreeMap<String, BuiltinProxyHook>, loggers: Vec<(CallbackIdentity, Arc<dyn CallbackLogger>)> }`.
+  `install_builtin_hooks(&self, hooks: BuiltinHooks) -> Result<(), RegistryError>` stores the set once in a OnceLock
+  and answers an error on a second call. register_builtin_hooks reads the installed entries in place of the parts map:
+  drop `ProxyLoggingParts::builtin_proxy_hooks` and the ProxyLogging field it fills, and make the proxy_logging tests
+  that set it install their stub entries instead. parallel_request_limiter still comes from the limiter install, and a
+  missing name still answers UnavailableAdapter. `register_builtin_loggers(&self, registry: &mut CallbackRegistry)`
+  registers the installed loggers once each in CallbackList::Callbacks, in PROXY_HOOKS order, since LiteLLM puts the one
+  hook object in litellm.callbacks (utils.py L1369); with nothing installed it registers nothing.
+
+
+  Objects, in proxy_logging/adapters/builtin.rs and builtin/. Each is built once, and its entry closure hands back
+  that same Arc on every call, so a proxy hook and its logger share one state. `pub struct BuiltinHookInputs` (the
+  internal usage cache, the one `Arc<RouterHandle>`, the `Arc<AgentRegistry>`, and the values B10337, B10338 and
+  B10340 build) and `pub fn builtin_hooks(inputs: BuiltinHookInputs) -> BuiltinHooks`:
+
+  - cache_control_check (builtin/cache_control.rs): a ProxyCallback with class_name `_PROXY_CacheControlCheck` over
+    B3705's `hooks::cache_control_permissions::CacheControlPermissions` (betterlite-server-ops), its Forbidden error
+    answered as `ProxyHookError::Http` with status 403 and LiteLLM's detail.
+
+  - responses_id_security (builtin/responses_id.rs): a ProxyCallback with class_name `ResponsesIDSecurity` and every
+    hook override false. The responses routes already run B929's policy inline (api/responses_routes/handler.rs and
+    stream.rs, api/responses_read_routes/policy.rs), so this entry never authorizes, decodes or encrypts; it gives the
+    callback list and proxy_hook_mapping the name LiteLLM lists.
+
+  - max_iterations_limiter (builtin/iterations.rs): a ProxyCallback with class_name `_PROXY_MaxIterationsHandler` over
+    B3054's `SessionIterationHandler::new` with B10316's CounterCache over the usage cache, B10316's CounterScript
+    registered with the iteration increment script (new() keeps it only with Redis), the TTL from
+    LITELLM_MAX_ITERATIONS_TTL through the environment lookup with LiteLLM's default (L71-L81), and B10318's
+    ProviderResolution over the handle. pre_call
+    runs async_pre_call_hook with the AgentRegistry, B10318's DeploymentSnapshot and the key's iteration limits, and
+    answers the rejection's ProxyRateLimitError as the 429 ProxyHookError with its headers.
+
+  - max_budget_per_session_limiter and sensitive_data_routing from B10337, litellm_skills from B10338 and
+    prompt_cache_prediction from B10340, each placed under its name as given, with B10337's and B10340's loggers.
+
+  - autorouter_baseline_cache: no entry. Take ("autorouter_baseline_cache", true) out of PROXY_HOOKS in startup.rs, so
+    init_callbacks neither builds nor asks for it. LiteLLM's hook is a deployment pre-call that returns at once unless
+    the request carries `_autorouter_baseline_route` (autorouter_baseline_cache.py L119-L135), and no crate writes that
+    key yet; B342 puts the entry back with its real hook. In proxy_logging/tests.rs,
+    init_callbacks_registers_the_database_hook_with_a_database then expects eight callbacks and no
+    autorouter_baseline_cache.
+
+  B10338's `Arc<SkillsHook>` is also kept on its own: `ProxyLogging::skills_hook() -> Option<Arc<SkillsHook>>`
+  answers it once installed and None before, for B9825's success deployment seam.
+
+  `BuiltinHooks::sensitive_routing()` answers B10337's routing object as betterlite-server-guardrails'
+  `Arc<dyn SensitiveRouting>` (hook_execution/sensitive_route.rs) for HookExecution's sensitive_routing slot, the
+  object get_proxy_hook("sensitive_data_routing") answers in LiteLLM (utils.py L2648-L2690). install_builtin_hooks keeps it, and
+  `ProxyLogging::sensitive_routing() -> Option<Arc<dyn SensitiveRouting>>` answers it, for B10341's HookExecution.
+
+
+  Tests in proxy_logging/adapters/builtin/tests.rs (names start with `builtin_`) over a memory-only usage cache and
+  fakes for the given values: after install_limiter (B10317's testing helper) and install_builtin_hooks, init_callbacks
+  registers the eight remaining names in PROXY_HOOKS order with and without a database; a second install fails; an
+  entry closure answers the same Arc twice; cache_control_check answers 403 for a no-cache request from a key without
+  the cache control permission and passes one from a key with it; responses_id_security leaves a responses request's
+  data unchanged; max_iterations_limiter answers 429 for the call over the key's max_iterations; and
+  register_builtin_loggers adds the session budget logger before the prompt cache logger, once each; skills_hook()
+  and sensitive_routing() answer None before install and the installed objects after.
+scope:
+  paths:
+    - crates/betterlite-server/src/proxy_logging/adapters/builtin.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/builtin/**
+    - crates/betterlite-server/src/proxy_logging/adapters.rs
+    - crates/betterlite-server/src/proxy_logging/state.rs
+    - crates/betterlite-server/src/proxy_logging/startup.rs
+    - crates/betterlite-server/src/proxy_logging/tests.rs
+    - crates/betterlite-server/src/proxy_logging/tests/testing.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests/lifecycle.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests/support_guardrails.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/legacy/tests.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks/router_ports.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/scripts.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks/budget_hook.rs
+    - crates/betterlite-server/src/proxy_logging/state/getters.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1349-L1371
+    why: _add_proxy_hooks installs every PROXY_HOOKS entry and skips a prisma_client hook without a database.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/__init__.py#L20-L34
+    why: The nine names in their order; autorouter_baseline_cache stays out until B342.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/cache_control_check.py#L16-L58
+    why: The cache control pre-call and its 403.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/max_iterations_limiter.py#L51-L221
+    why: The iteration limiter's constructor and pre-call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/autorouter_baseline_cache.py#L104-L135
+    why: The baseline hook returns unless the request carries a baseline route.
+dod:
+  - text: init_callbacks after install_builtin_hooks registers every PROXY_HOOKS name in order, autorouter_baseline_cache is out of PROXY_HOOKS until B342, and a second install fails.
+    proof: [builtin-tests]
+  - text: cache_control_check and max_iterations_limiter reject as LiteLLM does, and responses_id_security leaves the request to the routes' inline policy.
+    proof: [builtin-tests]
+  - text: register_builtin_loggers registers each hook logger once, over the same object the proxy hook entry answers.
+    proof: [builtin-tests]
+  - text: skills_hook() answers the installed skills object, the same one the litellm_skills entry holds.
+    proof: [builtin-tests]
+checks:
+  optional: []
+  commands:
+    - id: builtin-tests
+      why: a PROXY_HOOKS name is missing or out of order, an entry builds a fresh object per call, or a hook rejects unlike LiteLLM
+      run: grep -rq 'install_builtin_hooks' crates/betterlite-server/src/proxy_logging/state.rs crates/betterlite-server/src/proxy_logging/state/ && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::adapters::builtin::/) | test(/^proxy_logging::tests::/)'
+oracle_cases: []
+deviations:
+  - what: With a database, the callback list has no AutoRouterBaselineCache until B342 lands.
+    why: B342 waits on B8633 and B8633 depends on B8742, and the hook acts only on requests carrying _autorouter_baseline_route, a key no crate writes yet.
+out_of_scope:
+  - "Calling install_builtin_hooks and register_builtin_loggers in application(): B8742. The session budget and sensitive routing objects: B10337. The skills hook: B10338. The prompt cache observer: B10340. The legacy limiter: B10339."
+  - "The autorouter_baseline_cache entry and its hook: B342 adds them back to PROXY_HOOKS and the builtin inputs."
+  - "Filling HookExecution.sensitive_routing with it: B10341."
+pitfalls:
+  - "Build each object once; a closure that builds a new object per call splits the proxy hook from its logger."
+  - "responses_id_security must not call B929's policy, since the routes already run it and a second pass encrypts an encrypted id."
+  - "Keep PROXY_HOOKS order from startup.rs, since hook order is callback order."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

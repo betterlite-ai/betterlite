@@ -1,0 +1,13 @@
+kind: helper
+name: cloudzero-init-settings-admin-view-forbidden
+call:
+  b3076:
+    scenarios:
+      - route: init_settings
+        role: admin_view
+        connected: true
+        body:
+          api_key: sk-init-key
+          connection_id: connection-3
+env: {}
+compare: {ignore: []}

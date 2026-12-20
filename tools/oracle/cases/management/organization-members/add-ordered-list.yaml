@@ -1,0 +1,40 @@
+kind: helper
+name: organization-members-add-ordered-list
+call:
+  b828:
+    endpoint: add
+    database: true
+    caller:
+      user_id: null
+      user_role: proxy_admin
+    seed:
+      organizations:
+      - org-1
+      users:
+      - user_id: existing-user
+        user_role: internal_user
+        user_email: null
+        models: []
+        teams: []
+        metadata: {}
+        spend: 0.0
+        allowed_cache_controls: []
+        policies: []
+        model_spend: {}
+        model_max_budget: {}
+        created_at: '2026-01-01T00:00:00'
+        updated_at: '2026-01-01T00:00:01'
+      memberships: []
+      budgets: []
+    request:
+      organization_id: org-1
+      member:
+      - user_id: new-a
+        role: internal_user
+      - user_id: existing-user
+        role: org_admin
+      - user_id: new-b
+        role: internal_user
+env: {}
+compare:
+  ignore: []

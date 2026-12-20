@@ -1,9 +1,9 @@
-use std::str;
 use std::time::Duration;
 
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::decisions::Json;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::openai_base_config::Headers;
 use http::{HeaderMap, Method};
 use url::Url;
@@ -73,19 +73,9 @@ fn error_headers(headers: &HeaderMap) -> Headers {
         .collect()
 }
 
-// _handle_error reads e.response.text: a body that is not UTF-8 keeps the text up to its first invalid byte
-fn error_text(body: &[u8]) -> String {
-    match str::from_utf8(body) {
-        Ok(text) => text.to_owned(),
-        Err(invalid) => str::from_utf8(body.get(..invalid.valid_up_to()).unwrap_or_default())
-            .unwrap_or_default()
-            .to_owned(),
-    }
-}
-
 fn artifact_failure(response: &UpstreamResponse) -> VideoLifecycleError {
     VideoLifecycleError::ArtifactStatus(get_error_class(
-        &error_text(&response.body),
+        &decode_replacing_invalid(&response.body),
         response.status,
         &error_headers(&response.headers),
     ))

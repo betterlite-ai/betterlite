@@ -9,8 +9,9 @@ description: >-
   circuit (B1118), and the Messages and Responses handlers run the agentic continuation (B2415). The three interception
   callbacks act only through these seams: they rewrite tools and turn a stream off in the deployment hook, and answer
   their own tool calls in the loop. The betterlite gateway does not go through B5368's wrapper or B5656's acompletion:
-  /v1/chat/completions selects through B016, retries through B017 and sends through B014's ChatExecutor, and /v1/messages
-  and /v1/responses run through B081 (with B9800's call steps) and B080. So nothing on the gateway reads B9821's list.
+  /v1/chat/completions runs B6020's RouterCompletion (B10418), which calls B9946's router target once per attempt, and
+  /v1/messages and /v1/responses run through B081 (with B9800's call steps) and B080. So nothing on the gateway reads
+  B9821's list.
   This task runs those seams on the gateway with the list.
 
 
@@ -19,8 +20,9 @@ description: >-
   Every name stays at 30 characters or fewer.
 
 
-  The step. `SdkHooks` is built once per client request from `state.sdk_callbacks.snapshot()`, so a reload by B8383 never
-  changes the list under a running request, and is shared by every attempt of that request. Per attempt, after the
+  The step. For Messages and Responses, `SdkHooks` is built once per client request from `state.sdk_callbacks.snapshot()`,
+  so a reload by B8383 never changes the list under a running request, and is shared by every attempt of that request;
+  chat builds it per attempt inside the router target (see below). Per attempt, after the
   deployment is picked and its params are merged into the request (the point where LiteLLM's router calls the SDK
   function), and before the deployment slot and the send:
   1. `pre_call(&mut request, call_type)` runs B5367's `async_pre_call_deployment_hook` over the snapshot's
@@ -29,14 +31,14 @@ description: >-
      wrapper. When the hooks changed `stream`, the attempt sends what they left (LiteLLM syncs logging_obj.stream to it,
      utils.py L2013-L2016), and the client still gets the shape it asked for (step 3).
   2. On a send error, `failure(&request, &error, call_type)` runs B5367's `async_post_call_failure_deployment_hook`;
-     whatever it raises is dropped and the attempt's own error goes on to B017's retry and fallback logic unchanged.
+     whatever it raises is dropped and the attempt's own error goes back to the retry and fallback logic unchanged.
   3. Chat only: when the send gives a complete chat response, call B8294's `maybe_run_chat_agentic_loop` with the
      response, the attempt's model and messages, the optional params (every non-null request field except model,
      messages, stream, acompletion and deployment_id, main.py L705-L717), the request as kwargs, the logging state, the
      deployment's provider, the stream flag the hooks left, the snapshot's `agentic_callbacks()` and two ports. On the
      proxy a request's dynamic success callbacks are names, never logger instances, so LiteLLM's loop drops them and so
      does this one. `GatewayContinuation` implements B8294's ChatContinuation: it runs the same attempt pipeline (steps 1
-     to 4 around B014's ChatExecutor) for the follow-up model, messages, params and kwargs against the deployment the
+     to 4 around the router target's dispatch) for the follow-up model, messages, params and kwargs against the deployment the
      attempt used, without a new router selection, since LiteLLM's follow-up is a direct litellm.acompletion with the
      deployment's credentials in kwargs. `GatewayFakeStream` implements FakeStreamPort over B010's MockResponseIterator
      inside B005's CustomStreamWrapper. A `Some` result replaces the response; a stream result goes to the client as
@@ -53,12 +55,27 @@ description: >-
   and Responses attempt with call types anthropic_messages and aresponses. The fake stream for a converted Messages or
   Responses stream is already B2415's and B2414's.
 
-  Read the merged code of B016, B017, B080, B081 and B9800 first and find, for each family, where an attempt has its
+  Read the merged code of B9946, B10418, B080, B081 and B9800 first and find, for each family, where an attempt has its
   deployment and its merged request and is about to dispatch; B9810 hooks its compaction step at the same places. If
-  B9560's ResponseCacheStep call is already at this point, put this step before it. The
+  B9560's ResponseCacheStep call is already at this point, put this step before it. For chat that place is B9946's
+  ChatTarget (app/inference/router_completion/chat_target.rs): RouterCompletion calls it once per attempt with the
+  picked deployment's params merged, where LiteLLM's router calls litellm.acompletion, so the chat seams go there,
+  before its dispatch, and never in the chat route's old attempt wrapper, which B10418 replaced. The target is one per
+  process and gets no SdkHooks from RouterCompletion, so for chat it builds the attempt's SdkHooks from
+  `state.sdk_callbacks.snapshot()` when it is called, the read LiteLLM's wrapper makes on every attempt; give it the
+  handle where router_completion.rs builds it. The
   families and paths: chat is POST /v1/chat/completions, /chat/completions, /engines/{model}/chat/completions and
   /openai/deployments/{model}/chat/completions; messages is POST /v1/messages and /claude_code_gateway/v1/messages;
   responses is POST /v1/responses, /responses and /openai/v1/responses. Change nothing else in those files.
+
+
+  The skills hook. LiteLLM's success deployment seam also reaches SkillsInjectionHook, a proxy hook in litellm.callbacks
+  after the configured callbacks (litellm_skills/main.py L371-L438). In sdk_hooks/skills.rs, `SkillsDeployment` wraps
+  the `Arc<SkillsHook>` that `state.shared.proxy_logging.skills_hook()` (B10336, over B10338's object) answers. It
+  implements CallbackLogger with callback_name "litellm_skills" and betterlite-sdk's DeploymentHook, whose
+  success_deployment_hook calls post_call_success_deployment and answers what it returns; every other method keeps its
+  default. Each attempt's success hooks are the list's deployment views followed by that wrapper when the hook is
+  installed, so an execute_code tool call runs B3395's continuation after the configured callbacks.
 
 
   Tests in sdk_hooks/tests.rs boot B8610's application with a config of one `openai/gpt-4o-mini` deployment and one
@@ -72,10 +89,17 @@ description: >-
   `stream_`: a deployment hook that sets stream false and `_code_interpreter_interception_converted_stream` true makes the
   upstream call non-stream and the client still gets text/event-stream chunks ending in `data: [DONE]`. `empty_`: with no
   callbacks every family sends the request unchanged and makes one upstream call.
+
+  The skills cases: after application() boots, the success hooks of a messages attempt end with one hook whose
+  callback_name is litellm_skills; on a ProxyLogging with no skills hook installed they hold only the list's views; a
+  response with no skills state passes through the wrapper unchanged.
 scope:
   paths:
     - crates/betterlite-server/src/app/inference/sdk_hooks.rs
     - crates/betterlite-server/src/app/inference/sdk_hooks/**
+    - crates/betterlite-server/src/app/inference/router_completion.rs
+    - crates/betterlite-server/src/app/inference/router_completion/chat_target.rs
+    - crates/betterlite-server/src/app/inference/router_completion/chat_target/**
     - crates/betterlite-server/src/routes/chat.rs
     - crates/betterlite-server/src/routes/chat/**
     - crates/betterlite-server/src/routes/anthropic_messages.rs
@@ -109,6 +133,8 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/response_api_endpoints/endpoints.py#L193-L212
     why: The three Responses create paths.
 dod:
+  - text: The success deployment seam runs the installed skills hook last, through a DeploymentHook named litellm_skills, and leaves a response with no skills state unchanged.
+    proof: [sdk-hooks-tests]
   - text: Each chat, messages and responses attempt runs the pre-call deployment hooks before the send, the failure hooks on a send error without changing that error, and the success hooks on the result, over one snapshot of the list per request.
     proof: [sdk-hooks-tests]
   - text: A chat response goes through B8294's loop with the list's agentic callbacks, and a follow-up runs through the same attempt pipeline against the same deployment.
@@ -133,12 +159,12 @@ deviations: []
 out_of_scope:
   - "The hook loops themselves and their error rules: B5367. The chat loop: B8294. The Messages entry pipeline: B1118. The continuation: B2415, B2419."
   - "The list and the interception builders: B9821, then B9822, B9823 and B9824, which add the HTTP oracle cases through these seams."
-  - "The SDK path through B5368 and B5656 (RouterCompletion): B8630 assembles it; this task does not move the gateway onto it."
+  - "RouterCompletion's assembly: B8630. Its router target: B9946. Moving the chat route onto it: B10418. This task moves no route; it adds the chat seams inside B9946's target."
   - "The chat-only legacy hooks that B024's OpenAI provider calls (_call_agentic_completion_hooks_openai, openai.py L561-L620): B119."
 pitfalls:
-  - "Take one snapshot per client request; a fallback hop and an agentic follow-up must see the same callbacks as the first attempt."
+  - "Take one snapshot per Messages or Responses request, where a fallback hop must see the same callbacks as the first attempt, and one per chat attempt inside the router target; an agentic follow-up always reuses the snapshot of the attempt that started it."
   - "The follow-up carries _agentic_loop_depth 1, so the interceptions skip their pre-call rewrite on it; never strip that key before the deployment hooks run."
-  - "A failure hook's own error is swallowed, but the attempt's error must still reach B017 unchanged, or a fallback that should happen does not."
+  - "A failure hook's own error is swallowed, but the attempt's error must still reach the retry and fallback logic unchanged, or a fallback that should happen does not."
   - "On chat the agentic loop runs before the success deployment hook, so the success hook sees the looped answer, while the follow-up's own success hook runs inside the continuation on the follow-up answer."
 review_level: security
 budget:

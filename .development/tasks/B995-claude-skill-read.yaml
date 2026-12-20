@@ -3,7 +3,10 @@ title: Claude skill read
 description: >-
   Implement local skill list/get with the same user/team/object-permission predicates as skill writes, including
   source search and pagination. Preserve tenant filtering in the repository query rather than filtering a public
-  page after retrieval.
+  page after retrieval. The skills API call itself is B10525's SkillCalls
+  (app::inference::skill_calls): list and get hand it the prepared data and a fresh LoggingState, so
+  custom_llm_provider anthropic reaches Anthropic and litellm_proxy the hosted store; the search branch still answers
+  before it, and B10526 later moves that call onto the call steps.
 
 
   Implement crates/betterlite-server/src/api/claude_skill_read.rs, crates/betterlite-core/src/api/claude_skill_read.rs.
@@ -79,8 +82,6 @@ scope:
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/claude_skill_read.rs
   - crates/betterlite-server/src/api/claude_skill_read/**
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/routes/claude_skill_read.rs
   - crates/betterlite-server/src/routes/claude_skill_read/**
   - crates/betterlite-core/Cargo.toml
@@ -199,6 +200,7 @@ deviations: []
 out_of_scope:
 - 'litellm/proxy/anthropic_endpoints/skills_endpoints.py: B994 owns _skill_search_error L43-L45, _search_skills
   L48-L80, create_skill L89-L178, delete_skill L414-L504.'
+- "route_request, the router executors for alist_skills and aget_skill and base_process_llm_request's hooks around the call: B10526."
 - Provider-specific execution belongs to the provider part ids in the dependencies; this slice consumes their prepared
   operations. Python package export/event-loop facades remain B158-B161.
 pitfalls:

@@ -1,0 +1,17 @@
+kind: helper
+name: stream-initial-plan
+call:
+  chat_mcp_plans:
+    plan:
+      model: model
+      messages: [{role: user, content: hello}]
+      tools: [{type: mcp, server_url: litellm_proxy, require_approval: never}]
+      stream: true
+      request: {litellm_trace_id: stream-trace}
+      mock_tool_calls:
+        - {id: call-1, type: function, function: {name: lookup, arguments: '{}'}}
+      parameters: {acompletion: false, stream_options: {include_usage: true}}
+    fetched_tools:
+      - {name: lookup, description: lookup, inputSchema: {type: object}}
+env: {}
+compare: {ignore: []}

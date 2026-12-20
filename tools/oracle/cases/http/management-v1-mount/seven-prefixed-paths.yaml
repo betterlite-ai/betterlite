@@ -1,0 +1,23 @@
+name: b067-seven-prefixed-paths
+config: |
+  general_settings:
+    master_key: oracle-b067
+env: {"ORACLE_CASE_GROUP": "b067-seven-prefixed-paths"}
+upstream: []
+database:
+  seed: {"users": [{"user_id": "first", "user_email": "first@example.com"}, {"user_id": "second", "user_email": "second@example.com"}, {"user_id": "admin"}, {"user_id": "orgadmin"}], "keys": [{"token": "sk-team-admin", "user_id": "admin", "role": "internal_user", "metadata": {"allow_litellm_changed_by_header": true}}, {"token": "sk-org-admin", "user_id": "orgadmin", "role": "internal_user"}, {"token": "sk-member", "user_id": "second", "role": "internal_user"}], "dashboard": {}}
+steps:
+  - request: {"method": "GET", "path": "/management/v1/budgets", "headers": {"authorization": "Bearer invalid-b067-key", "content-type": "application/json"}, "body": {}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own authentication diagnostic."}]}
+  - request: {"method": "GET", "path": "/management/v1/spend_logs/end_users", "headers": {"authorization": "Bearer invalid-b067-key", "content-type": "application/json"}, "body": {}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own authentication diagnostic."}]}
+  - request: {"method": "GET", "path": "/management/v1/spend_logs/users", "headers": {"authorization": "Bearer invalid-b067-key", "content-type": "application/json"}, "body": {}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own authentication diagnostic."}]}
+  - request: {"method": "POST", "path": "/management/v1/users/bulk", "headers": {"authorization": "Bearer invalid-b067-key", "content-type": "application/json"}, "body": {}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own authentication diagnostic."}]}
+  - request: {"method": "POST", "path": "/management/v1/users/bulk_delete", "headers": {"authorization": "Bearer invalid-b067-key", "content-type": "application/json"}, "body": {}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own authentication diagnostic."}]}
+  - request: {"method": "POST", "path": "/management/v1/teams/team/members/bulk_delete", "headers": {"authorization": "Bearer invalid-b067-key", "content-type": "application/json"}, "body": {}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own authentication diagnostic."}]}
+  - request: {"method": "POST", "path": "/management/v1/teams/team/members/bulk_update", "headers": {"authorization": "Bearer invalid-b067-key", "content-type": "application/json"}, "body": {}}
+    compare: {"headers": ["content-type"], "headers_present": [], "upstream_headers": [], "ignore": [{"pointer": "/error/message", "why": "betterlite writes its own authentication diagnostic."}]}

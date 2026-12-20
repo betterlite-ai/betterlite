@@ -10,9 +10,8 @@ use super::support::{
 };
 use super::{run, target};
 use crate::api::responses_read_http::config::ReadEnvironment;
-use crate::api::responses_read_http::service::{
-    ClientKind, ReadCall, ReadDeps, ReadOutcome, RetrieveCall,
-};
+use crate::api::responses_read_http::service::{ReadCall, ReadDeps, ReadOutcome, RetrieveCall};
+use betterlite_http::client_kind::ClientKind;
 
 const RETRIEVED: &str =
     r#"{"id":"resp_a","created_at":9,"status":"completed","model":"gpt-4o","output":[]}"#;

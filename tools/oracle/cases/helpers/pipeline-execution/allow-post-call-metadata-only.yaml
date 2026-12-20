@@ -1,0 +1,22 @@
+kind: helper
+name: pipeline-execution-allow-post-call-metadata-only
+call:
+  b10160:
+    result:
+      terminal_action: allow
+      step_results:
+        - {guardrail_name: pii, outcome: pass, action_taken: allow}
+      modified_data:
+        model: changed
+        response: {id: new}
+        metadata: {applied_guardrails: [pii], guardrails: [pii]}
+        litellm_metadata: {cost: 1}
+      modify_response_message: null
+      original_exception: null
+    data:
+      model: gpt
+      metadata: {keep: true}
+    policy_name: policy
+    original_response: {id: chatcmpl-1}
+env: {}
+compare: {ignore: []}

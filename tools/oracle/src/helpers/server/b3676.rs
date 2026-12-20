@@ -4,12 +4,12 @@ use std::str;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::guardrails::anthropic_translation::sse_events::SseChunk;
-use betterlite_server::guardrails::anthropic_translation::stream_rewrite::ended::{
+use betterlite_server_guardrails::guardrails::anthropic_translation::sse_events::SseChunk;
+use betterlite_server_guardrails::guardrails::anthropic_translation::stream_rewrite::ended::{
     rewrite_ended_stream_text, rewrite_ended_tool_calls,
 };
-use betterlite_server::guardrails::anthropic_translation::usage_response::build_streaming_usage_response;
-use betterlite_server::guardrails::tool_call_identity::ToolCallShape;
+use betterlite_server_guardrails::guardrails::anthropic_translation::usage_response::build_streaming_usage_response;
+use betterlite_server_guardrails::guardrails::tool_call_identity::ToolCallShape;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 

@@ -1,0 +1,31 @@
+kind: helper
+name: minimax-messages
+call:
+  b8580:
+    provider: minimax
+    model: MiniMax-M2.1
+    messages:
+      - role: user
+        content:
+          - type: text
+            text: hi
+            cache_control:
+              type: ephemeral
+              ttl: 1h
+    optional_params:
+      max_tokens: 64
+    headers: {}
+    api_key: null
+    api_base: null
+    global_api_key: global-key
+    environment:
+      MINIMAX_API_BASE: "https://api.minimax.test/anthropic/v1"
+    reply:
+      status: 200
+      body: '{"id":"msg_b8580","type":"message","role":"assistant","model":"MiniMax-M2.1","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":2}}'
+    error:
+      message: boom
+      status: 500
+    stream: false
+env: {}
+compare: {ignore: []}

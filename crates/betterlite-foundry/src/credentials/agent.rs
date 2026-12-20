@@ -22,7 +22,7 @@ pub struct AgentTokenRequest<'data> {
 }
 
 #[derive(Debug, Clone, Default)]
-struct AgentSecrets {
+pub struct AgentSecrets {
     azure_ad_token: Option<SecretString>,
     tenant_id: Option<String>,
     client_id: Option<String>,
@@ -33,7 +33,7 @@ struct AgentSecrets {
 }
 
 impl AgentSecrets {
-    fn resolve(request: &AgentTokenRequest<'_>) -> Result<Self, CredentialsError> {
+    pub fn resolve(request: &AgentTokenRequest<'_>) -> Result<Self, CredentialsError> {
         Ok(Self {
             azure_ad_token: resolve_config_secret(request, request.params.get("azure_ad_token"))?,
             tenant_id: resolve_config_secret(request, request.params.get("tenant_id"))?
@@ -131,8 +131,8 @@ impl AgentSecrets {
 
 pub fn get_azure_ai_agent_entra_token(
     request: &AgentTokenRequest<'_>,
+    resolved: &AgentSecrets,
 ) -> Result<SecretString, CredentialsError> {
-    let resolved = AgentSecrets::resolve(request)?;
     let scope = resolved.scope();
     if let Some(record) = resolved.client_secret_record(&scope) {
         return invoke(request.sources.client_secret(&record)?.as_ref());
@@ -146,8 +146,9 @@ pub fn get_azure_ai_agent_entra_token(
 // the async caller offloads this blocking lookup off the runtime thread
 pub fn resolve_agent_auth_header(
     request: &AgentTokenRequest<'_>,
+    resolved: &AgentSecrets,
 ) -> Result<BTreeMap<String, String>, CredentialsError> {
-    let token = get_azure_ai_agent_entra_token(request)?;
+    let token = get_azure_ai_agent_entra_token(request, resolved)?;
     Ok(BTreeMap::from([(
         "Authorization".to_owned(),
         format!("Bearer {}", token.expose_secret()),

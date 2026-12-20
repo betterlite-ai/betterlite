@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use betterlite_provider::vllm::error::VllmSetupError;
-use betterlite_provider::vllm::model_info::VllmModelInfo;
+use betterlite_openai::hosted_vllm::passthrough::error::VllmSetupError;
+use betterlite_openai::hosted_vllm::passthrough::model_info::VllmModelInfo;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

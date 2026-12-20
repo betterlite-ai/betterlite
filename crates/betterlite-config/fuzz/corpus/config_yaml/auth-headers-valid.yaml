@@ -1,0 +1,15 @@
+litellm_settings:
+  require_auth_for_metrics_endpoint: false
+general_settings:
+  litellm_key_header_name: x-custom-litellm-key
+  enable_jwt_auth: true
+  enable_oauth2_auth: false
+  enable_oauth2_proxy_auth: null
+  pass_through_endpoints:
+    - path: /langfuse
+      target: http://langfuse:3000
+      include_subpath: true
+      custom_auth_parser: langfuse
+    - path: /open
+      auth: false
+      headers: {litellm_user_api_key: x-user-key}

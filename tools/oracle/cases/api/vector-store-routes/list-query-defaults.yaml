@@ -1,0 +1,68 @@
+kind: http_scenario
+name: list-query-defaults
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    api_base: "{{upstream}}/v1"
+    api_key: sk-provider
+  vector_store_registry:
+    - vector_store_name: managed
+      litellm_params:
+        vector_store_id: registered
+        custom_llm_provider: openai
+        api_base: "{{upstream}}/managed"
+        api_key: sk-registered
+env: {}
+steps:
+  - name: short
+    request:
+      method: GET
+      path: /vector_stores
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-short}
+      body: {limit: 99}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {object: list, data: [{id: vs_a}], has_more: true, first_id: vs_a, last_id: vs_a}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+  - name: versioned
+    request:
+      method: GET
+      path: /v1/vector_stores
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-versioned}
+      body: {limit: 99}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {object: list, data: [{id: vs_a}], has_more: true, first_id: vs_a, last_id: vs_a}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+  - name: explicit
+    request:
+      method: GET
+      path: /vector_stores?after=&before=vs_z&limit=0&order=sideways&unknown=skip
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-explicit}
+      body: {limit: 99}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {object: list, data: [{id: vs_a}], has_more: true, first_id: vs_a, last_id: vs_a}
+    compare:
+      body: whole
+      headers: [content-type, x-litellm-call-id]
+      upstream_headers: [authorization, content-type, openai-beta]
+  - name: invalid
+    request:
+      method: GET
+      path: /v1/vector_stores?limit=bad
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: store-invalid}
+      body: {limit: 99}
+    upstream: []
+    compare: {body: whole, headers: [content-type]}

@@ -1,0 +1,13 @@
+id: B10402
+milestone: M8 platform
+title: The router keeps one port of LiteLLM's cooldown write, and its direct callers reach it through one async seam
+status: done
+depends_on: [B308, B397, B307, B364, B8388, B4444]
+file: tasks/B10402-one-cooldown-port.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4200

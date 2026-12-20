@@ -1,0 +1,45 @@
+kind: helper
+name: rag-query-documents-and-top-chunks
+call:
+  b3461:
+    function: documents
+    search:
+      object: vector_store.search_results.page
+      search_query: alpha
+      data:
+        - content:
+            - {type: text, text: alpha}
+            - {type: image, text: skipped}
+            - {type: text, text: ""}
+            - {type: text}
+          file_id: file-1
+        - content: [{type: text, text: beta}]
+        - {file_id: file-3}
+calls:
+  - b3461:
+      function: top_chunks
+      search:
+        object: vector_store.search_results.page
+        search_query: order
+        data:
+          - {content: [{type: text, text: a}]}
+          - {content: [{type: text, text: b}]}
+          - {content: [{type: text, text: c}]}
+      rerank:
+        id: rerank-1
+        results:
+          - {index: 2, relevance_score: 0.9}
+          - {index: 0, relevance_score: 0.8}
+          - {index: 2, relevance_score: 0.7}
+  - b3461:
+      function: top_chunks
+      search:
+        data:
+          - {content: [{type: text, text: a}]}
+          - {content: [{type: text, text: b}]}
+      rerank:
+        results:
+          - {index: -1, relevance_score: 0.5}
+          - {index: 1, relevance_score: 0.4}
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,41 @@
+# B8675 owns the HTTP mount for the B1657 settings routes in settings_api.
+name: ui-teams-default-team-settings-roundtrip
+config: |
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-teams-settings, STORE_MODEL_IN_DB: "true"}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  - request: &defaults {method: GET, path: /get/default_team_settings, headers: &admin {authorization: Bearer sk-test, content-type: application/json}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: PATCH
+      path: /update/default_team_settings
+      headers: *admin
+      body: {models: [gpt-4o], max_budget: 12.5, budget_duration: 7d, tpm_limit: 500, rpm_limit: 10,
+        team_member_permissions: [/key/generate], organization_id: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /settings/budget_duration
+          reference: 7d
+          rust: 7d
+          why: Both gateways must acknowledge the submitted duration.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1071
+  - request: *defaults
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /values/models/0
+          reference: gpt-4o
+          rust: gpt-4o
+          why: Reloading defaults must return the model saved by the preceding PATCH.
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L843

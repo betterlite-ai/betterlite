@@ -1,0 +1,12 @@
+task: B7761
+deviations:
+  - what: endpointaudit has a -known-gaps flag; with it a provider call missing from the document passes only when the file lists it, a listed entry the document starts serving fails as stale, and a coverage allowlist entry missing from the document is ignored.
+    why: betterlite's document lists only the routes whose tasks have landed, so the provider audit must pass while some routes are still missing and the gap file must shrink as they land; without the flag the tool behaves as LiteLLM's.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/terraform/provider/tools/endpointaudit/main.go#L309-L341
+  - what: The audit reads the OpenAPI document betterlite serves at GET /openapi.json, written by a Rust test, instead of a file dumped from LiteLLM's Python app.
+    why: dump_openapi.py imports LiteLLM's proxy app, which betterlite does not ship, and a stored LiteLLM document would not test betterlite's own document.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/terraform/provider/tools/dump_openapi.py
+  - what: coverage_allowlist.txt keeps LiteLLM's entries and comments, but its first entry (GET /agent/daily/activity) sits above the header comment.
+    why: the repository's no-file-start-comments hook refuses a text file whose first non-blank line is a comment, so the copied allowlist cannot open with its header block.
+    link: ""
+kept_bugs: []

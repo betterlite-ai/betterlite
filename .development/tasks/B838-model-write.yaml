@@ -14,6 +14,7 @@ description: >-
 
   Production ownership, including fields, protocol contracts and accessors as native types: litellm/proxy/management_endpoints/model_management_endpoints.py:
   delete_model (L2182-L2310; 106 source lines), update_model (L2567-L2780; 190 source lines).
+  delete_model evicts the deployment from the router (remove_auto_router_catalog_entries, then delete_deployment) while it holds the model reconcile lock, B10132's ModelReconcileLock (LiteLLM's MODEL_RECONCILE_LOCK, model_management_endpoints.py L2247-L2256), so a reconcile that read the rows before the delete cannot add the deployment back. The eviction is B10401's ModelEviction (betterlite-server-management model_team_assignment/types.rs) read from `state.shared.model_sync.eviction`, the lifespan's one DeploymentSync: call `remove_catalog_entries` with the deleted id and then `delete_deployment`, both under `state.shared.model_reconcile_lock`, as team delete does, and build no eviction of its own.
 
 
   Register these actual HTTP routes and aliases exactly once: POST /model/delete -> delete_model; POST
@@ -67,14 +68,14 @@ description: >-
   B1100 registers routes/model_write.rs as a stub, so fill only crates/betterlite-server/src/routes/model_write.rs and leave routes.rs and state.rs as they are.
 scope:
   paths:
-    - crates/betterlite-server/src/model_write.rs
-    - crates/betterlite-server/src/model_write/**
+    - crates/betterlite-server-management/src/model_write.rs
+    - crates/betterlite-server-management/src/model_write/**
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/model_write.rs
     - crates/betterlite-server/src/routes/model_write/**
     - tools/oracle/cases/management/model-write/**
-    - crates/betterlite-server/src/model_write/fixtures.rs
-    - crates/betterlite-server/src/model_write/fixtures/**
+    - crates/betterlite-server-management/src/model_write/fixtures.rs
+    - crates/betterlite-server-management/src/model_write/fixtures/**
     - tools/oracle/helpers/b838.py
     - tools/oracle/helpers/b838/**
     - tools/oracle/src/helpers/server/b838.rs
@@ -114,12 +115,12 @@ checks:
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^model_write::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^model_write::tests::/)
         - test(/replays_the_/)'
     - id: postgres-tests
       why: Actual Postgres row and failure-effect tests are absent or fail.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/model_write::tests::postgres_pinned_rows$/)'
-        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/model_write::tests::postgres_failure_effects$/)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/model_write::tests::postgres_pinned_rows$/)'
+        && cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/model_write::tests::postgres_failure_effects$/)'
 oracle_cases:
   - tools/oracle/cases/management/model-write/post--model-delete-success.yaml
   - tools/oracle/cases/management/model-write/post--model-delete-invalid-target.yaml

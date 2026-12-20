@@ -1,0 +1,2 @@
+environment_variables:
+  LITELLM_EXECUTED_BATCH_CONCURRENCY: "5"

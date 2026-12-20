@@ -12,11 +12,12 @@ use betterlite_anthropic::chat_call::transport::{BufferedReply, ChatTransport};
 use betterlite_anthropic::headers::AnthropicHeaders;
 use betterlite_anthropic::request::beta_headers::add_optional_betas;
 use betterlite_anthropic::response::error::ResponseError;
-use betterlite_anthropic::response::{Logging, transform_response};
+use betterlite_anthropic::response::transform_response;
 use betterlite_anthropic::stream_decode::TransportChunk;
 use betterlite_anthropic::usage::ReasoningTokenCounter;
 use betterlite_core::api::anthropic_beta_config::matrix::{BetaMatrix, BetaNode};
 use betterlite_core::api::anthropic_beta_filter::matrix_filter::filter_request_betas;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use betterlite_prompts::arguments::json::Json as PromptJson;
@@ -238,7 +239,7 @@ impl ChatConfig for FixtureConfig {
     fn transform_response<Counter>(
         &self,
         response: TransformResponse<'_, '_, '_>,
-        logging: Logging<'_>,
+        logging: LogContext<'_, '_>,
         counter: &Counter,
     ) -> Result<(), ResponseError<Counter::Failure>>
     where

@@ -1,0 +1,6 @@
+task: B343
+deviations:
+  - what: Auto-router capability counts and tuning quotas do not restrict configuration.
+    why: The accepted product decision enables all MIT features without a paid tier, so the inference check validates the configuration and authorizes its dependencies without consulting the license tuning quota.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/auto_router_tuning_baseline.py#L147-L174
+kept_bugs: []

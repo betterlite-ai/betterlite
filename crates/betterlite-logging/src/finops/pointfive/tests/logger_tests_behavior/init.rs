@@ -32,8 +32,7 @@ fn the_logger_keeps_the_configured_params() {
     let logger = PointFiveLogger::new(
         params,
         deps_from(fixed(upload_client.clone()), Some(upload_client), false),
-    )
-    .expect("the logger builds");
+    );
     assert_eq!(logger.core.params.batch_size, 7);
     assert_eq!(logger.core.params.flush_interval, 9);
     assert_eq!(logger.core.params.max_batch_bytes, 4242);
@@ -41,14 +40,19 @@ fn the_logger_keeps_the_configured_params() {
     assert!(logger.turn_off_message_logging());
 }
 
-#[test]
-fn a_missing_key_refuses_to_build_the_logger() {
-    let error = PointFiveLogger::new(
+#[tokio::test]
+async fn a_missing_key_is_left_for_the_first_access_to_report() {
+    let logger = PointFiveLogger::new(
         PointFiveInitParams::default(),
         deps_from(Arc::new(MissingKeySource), None, false),
-    )
-    .err()
-    .expect("the key is missing");
+    );
+    assert!(logger.core.given_upload_client.is_none());
+    let error = logger
+        .core
+        .upload_client()
+        .await
+        .err()
+        .expect("the key is missing");
     assert!(matches!(error, PointFiveError::MissingApiKey));
     assert_eq!(
         error.to_string(),
@@ -62,8 +66,7 @@ fn a_given_client_skips_the_key_check() {
     let logger = PointFiveLogger::new(
         PointFiveInitParams::default(),
         deps_from(Arc::new(MissingKeySource), Some(client(&http, 1)), false),
-    )
-    .expect("the given client needs no key");
+    );
     assert!(logger.core.given_upload_client.is_some());
 }
 
@@ -74,8 +77,7 @@ fn construction_outside_a_runtime_leaves_the_flush_unscheduled() {
     let logger = PointFiveLogger::new(
         PointFiveInitParams::default(),
         deps_from(fixed(upload_client.clone()), Some(upload_client), true),
-    )
-    .expect("the logger builds");
+    );
     assert!(!logger.flush_task_is_alive());
     assert!(
         logger
@@ -93,8 +95,7 @@ async fn construction_inside_a_runtime_starts_the_periodic_flush() {
     let logger = PointFiveLogger::new(
         PointFiveInitParams::default(),
         deps_from(fixed(upload_client.clone()), Some(upload_client), true),
-    )
-    .expect("the logger builds");
+    );
     assert!(logger.flush_task_is_alive());
     logger.shutdown.cancel();
     let task = logger
@@ -114,8 +115,7 @@ async fn without_the_flag_the_periodic_flush_waits_for_the_first_event() {
     let logger = PointFiveLogger::new(
         PointFiveInitParams::default(),
         deps_from(fixed(upload_client.clone()), Some(upload_client), false),
-    )
-    .expect("the logger builds");
+    );
     assert!(!logger.flush_task_is_alive());
     logger
         .async_log_success_event(event(payload("evt-1")))

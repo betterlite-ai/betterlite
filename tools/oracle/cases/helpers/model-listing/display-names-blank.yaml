@@ -1,0 +1,12 @@
+kind: helper
+name: display-names-blank
+call:
+  b10490:
+    operation: display_names
+    entries: [[public-name, internal-name]]
+    model_list:
+      - model_name: internal-name
+        litellm_params: {model: openai/gpt-4o, api_key: sk-oracle}
+        model_info: {display_name: "  "}
+env: {}
+compare: {ignore: []}

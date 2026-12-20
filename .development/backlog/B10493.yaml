@@ -1,0 +1,13 @@
+id: B10493
+milestone: M8 platform
+title: "Every provider family can run an async credential stage before the sync prepare, and Groq, Cloudflare and Fireworks read their provider variables there through LiveSecrets"
+status: todo
+depends_on: [B10470, B10472, B10476]
+file: tasks/B10493-provider-credential-step.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

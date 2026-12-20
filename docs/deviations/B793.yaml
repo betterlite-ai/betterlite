@@ -1,0 +1,9 @@
+task: B793
+deviations:
+  - what: Bulk creation does not enforce a paid license seat cap.
+    why: betterlite removes paid-tier caps; billable users are still counted before preparation. native_bulk_users_no_license_seat_cap proves the uncapped result.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L788-L797
+kept_bugs:
+  - what: A whitespace-padded email can miss an existing unpadded email during the database conflict query.
+    why: The source queries original emails case-insensitively without trimming, then normalizes returned rows; original_email_query_spacing preserves this successful behavior.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/bulk_user_creation.py#L270-L280

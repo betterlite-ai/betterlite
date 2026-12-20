@@ -6,6 +6,7 @@ use betterlite_logging::gcs_client::gcs_storage_auth::environment_source::Enviro
 use betterlite_logging::gcs_client::gcs_storage_auth::initialization_behaviors::initialize;
 use betterlite_logging::gcs_mock::request::GcsRequest;
 
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
 
@@ -16,8 +17,7 @@ mod recording;
 mod tests;
 
 use self::cases::{
-    HeaderMode, headers_case, initialize_case, logging_config_case, upload_case,
-    vertex_instance_case,
+    headers_case, initialize_case, logging_config_case, upload_case, vertex_instance_case,
 };
 use self::input::{Action, Input};
 use self::recording::{FakeAuth, RecordingClient};
@@ -36,8 +36,8 @@ impl Helper for Op {
         runtime.block_on(async {
             match input.action {
                 Action::Initialize => initialize_case(input).await,
-                Action::AsyncHeaders => headers_case(input, HeaderMode::Async).await,
-                Action::SyncHeaders => headers_case(input, HeaderMode::Sync).await,
+                Action::AsyncHeaders => headers_case(input, EntryPoint::Async).await,
+                Action::SyncHeaders => headers_case(input, EntryPoint::Sync).await,
                 Action::Upload => upload_case(input).await,
                 Action::LoggingConfig => logging_config_case(input).await,
                 Action::VertexInstance => vertex_instance_case(input).await,

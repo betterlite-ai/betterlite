@@ -5,7 +5,7 @@ description: >-
 
   Where the instance lives. B8610 holds the one `BudgetServices` in Shared as `budget: Arc<BudgetServices>`, built once in application() with B8481's constructor. Read it as `shared.budget` in a Slot constructor and as `state.shared.budget` in a handler. Never call `BudgetServices::new` here: a second instance splits the in-memory counters and B3006's legacy carry state, so a cap checked in auth would miss spend charged by the success callback.
 
-  1. Model budget ports in auth. B753's slot (crates/betterlite-server/src/state/auth_model_budgets.rs) holds the three limiter protocols (`_KeyModelBudgetLimiter` with `is_key_within_model_budget` and `get_fallback_model_within_budget`, `_UserModelBudgetLimiter.is_user_within_model_budget`, `_TeamModelBudgetLimiter.is_team_within_model_budget`). B755's slot (crates/betterlite-server/src/state/auth_key_validation.rs) holds the end-user port (`is_end_user_within_model_budget`). In each `Slot::new(config, shared)`, replace whatever value the slot holds for those ports with the matching accessor of `shared.budget`. Change nothing else in those files.
+  1. Model budget ports in auth. B753's slot (crates/betterlite-server/src/state/auth_model_budgets.rs) holds the three limiter protocols (`_KeyModelBudgetLimiter` with `is_key_within_model_budget` and `get_fallback_model_within_budget`, `_UserModelBudgetLimiter.is_user_within_model_budget`, `_TeamModelBudgetLimiter.is_team_within_model_budget`). B2326's slot (crates/betterlite-server/src/state/auth_key_validation.rs) holds the end-user port (`is_end_user_within_model_budget`). In each `Slot::new(config, shared)`, replace whatever value the slot holds for those ports with the matching accessor of `shared.budget`. Change nothing else in those files.
 
   2. The reservation call. B1225's slot (crates/betterlite-server/src/state/budget_admission_handoff.rs) calls B8480's `reserve_budget_for_request`, which passes the router to B3001's estimates as an optional `RouterModelInfo` trait object. B8611's `RouterView` implements that trait. Call `shared.router_views.current()` once per request and pass the Option it returns (None when no router is loaded, which B3001 already handles) in place of the router value the slot passes today. LiteLLM reads `llm_router` at call time (user_api_key_auth.py L3159-L3202), so a router loaded after startup must reach the next request; do not cache the view in the slot.
 
@@ -14,9 +14,11 @@ description: >-
 
   4. B732's `BudgetAdmission` port. Its `admit(&AuthContext, &RequestScope)` has only the `AlwaysAdmits` test double, and nothing in production calls it: LiteLLM's admission after auth is `_reserve_budget_after_common_checks`, which B1225 builds as the real stage over B8480 with the request body, token objects and settings that `admit` cannot carry. Remove the trait from crates/betterlite-server/src/auth/auth_identity.rs and the double from auth_identity/tests.rs. Remove `AdmissionLease` and `RequestScope` too when nothing else uses them (grep the crate first); keep `AuthContext`.
 
+  5. The central checks cells. B10249 and B10250 land before Shared holds these values, so the central checks slot (crates/betterlite-server/src/state/central_auth_checks.rs) keeps `router: OnceLock<Arc<RouterViews>>` and `budget: OnceLock<Arc<BudgetServices>>`, empty until set; an empty budget cell answers every spend read with SpendReadError::Unverifiable, a 503 for any key, team or tag budget. Where that slot is built, set router from shared.router_views and budget from shared.budget, the same Arcs the steps above use, once each, and change nothing else in that file. A budget_ test builds the slot from Shared and asserts with Arc::ptr_eq that both cells hold the shared instances.
+
   HTTP oracle cases, through the booted proxy with B860's Postgres fixtures and the oracle's mock provider, in tools/oracle/cases/budget-services/ (B8481 handed them here because the limiter reaches auth only after step 1). A key whose `model_max_budget` gives the requested model `{"max_budget": 0, "budget_duration": "1d"}` is refused on `/v1/chat/completions` with the status, error type, param and code LiteLLM answers. The same key asking for a model outside its map gets 200. A team with the same zero cap on the model refuses its team key. Each case compares status, body and the error fields.
 
-  Tests in crates/betterlite-server/src/app/spend/budget/tests.rs (names start with `budget_`): build Shared with a `BudgetServices` over fake engines, build B753's and B755's slots from it, charge a model through the limiter's callback port and assert the key, user, team and end-user ports see that charge (one instance); assert B1225's slot passes None with no router and Some after a router is installed on the same handle; and assert the shadow pair reads and writes through the shared counter cache.
+  Tests in crates/betterlite-server/src/app/spend/budget/tests.rs (names start with `budget_`): build Shared with a `BudgetServices` over fake engines, build B753's and B2326's slots from it, charge a model through the limiter's callback port and assert the key, user, team and end-user ports see that charge (one instance); assert B1225's slot passes None with no router and Some after a router is installed on the same handle; and assert the shadow pair reads and writes through the shared counter cache.
 scope:
   paths:
     - crates/betterlite-server/src/app/spend/budget.rs
@@ -24,9 +26,21 @@ scope:
     - crates/betterlite-server/src/state/auth_model_budgets.rs
     - crates/betterlite-server/src/state/auth_key_validation.rs
     - crates/betterlite-server/src/state/budget_admission_handoff.rs
+    - crates/betterlite-server/src/state/central_auth_checks.rs
     - crates/betterlite-server/src/auth/auth_identity.rs
     - crates/betterlite-server/src/auth/auth_identity/tests.rs
     - tools/oracle/cases/budget-services/**
+    - crates/betterlite-server/src/state/virtual_key_auth.rs
+    - crates/betterlite-server/src/auth/auth_key_validation.rs
+    - crates/betterlite-server/src/state/jwt_auth/tests/dispatch.rs
+    - tools/postgres-fixture/src/seed.rs
+    - tools/postgres-fixture/src/seed_sql.rs
+    - crates/betterlite-server/src/virtual_key_auth/tests/oracle/database.rs
+    - crates/betterlite-server/src/state/central_auth_checks/tests.rs
+    - crates/betterlite-server/src/auth/central_auth_checks/policy/tests.rs
+    - crates/betterlite-server/src/auth/auth_key_validation/tests.rs
+    - crates/betterlite-db/src/combined_key_read/view.rs
+    - crates/betterlite-db/src/combined_key_read/tests/view.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2614-L2617
@@ -34,7 +48,7 @@ references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L300-L488
     why: The key, user and team limiter protocols and the auth helpers that call them (B753).
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L2480-L2500
-    why: The end-user model budget call (B755).
+    why: The end-user model budget call (B2326).
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3159-L3202
     why: _reserve_budget_after_common_checks reads llm_router at call time and is the real admission step, which is why BudgetAdmission has no production caller.
 dod:
@@ -48,8 +62,13 @@ dod:
     proof: [admission-removed]
   - text: A key or team with a zero model cap is refused on /v1/chat/completions for that model and a key is served for a model outside its map, the same as LiteLLM.
     proof: [new-cases, oracle]
+  - text: A JWT-authenticated user with a zero model cap is refused on /v1/chat/completions for that model through B053's JWT path, the same as LiteLLM (jwt-user-model-zero-cap.yaml, the case B053 leaves to this task).
+    proof: [new-cases, oracle]
+  - text: The central checks slot's router and budget cells hold shared.router_views and shared.budget, so key, team and tag budget reads answer instead of refusing with 503.
+    proof: [budget-tests]
 checks:
-  optional: []
+  mutants_tests: 'test(/^app::spend::budget::/) | test(/^auth::auth_identity::/) | test(/^auth::auth_key_validation::/) | test(/^state::auth_key_validation::/) | test(/^state::auth_model_budgets::/) | test(/^state::jwt_auth::/) | test(/^state::virtual_key_auth::/) | test(/^state::central_auth_checks::/) | test(/^auth::central_auth_checks::/)'
+  optional: [mutants]
   commands:
     - id: budget-tests
       why: an auth slot builds its own limiter, the reservation call caches or drops the router view, or the shadow pair reaches another instance
@@ -64,15 +83,17 @@ oracle_cases:
   - tools/oracle/cases/budget-services/key-model-zero-cap.yaml
   - tools/oracle/cases/budget-services/key-model-not-capped.yaml
   - tools/oracle/cases/budget-services/team-model-zero-cap.yaml
+  - tools/oracle/cases/budget-services/jwt-user-model-zero-cap.yaml
 deviations: []
 out_of_scope:
   - "BudgetServices, its adapters and its constructor: B8481. Holding it in Shared as budget: B8610."
   - "The limiter's checks and charging: B3005 and B3006. Reserve, settle and release: B8480 and B3003. RouterView: B8611."
   - "Installing B8270's release layer with the releaser: the edge part (B8680). Passing the settlement accessor and the shadow pair to B069's spend::startup::start: B8662."
+  - "Step 2 and its test (B1225's slot passes None with no router and Some after a router is installed): B10538. Production never builds ReservationParts (state/budget_admission_handoff.rs Slot::new sets reservation: None), so no reservation runs; B10538 builds the production ports over B8480 and passes shared.router_views.current() per request. Leave budget_admission_handoff.rs as it is (architect, 12-19)."
 pitfalls:
   - "Building BudgetServices or the spend counter cache again in a slot splits the counters; every slot reads shared.budget."
   - "router_views.current() must be read per request; a view taken in Slot::new never sees a router loaded later by B8381 or a config reload."
-  - "The end-user port's boolean is ignored by auth unless it raises, so pass the limiter's result through and let B755 decide."
+  - "The end-user port's boolean is ignored by auth unless it raises, so pass the limiter's result through and let B2326 decide."
   - "RequestScope or AdmissionLease may still be used by another module; grep before deleting either."
 review_level: security
 budget:

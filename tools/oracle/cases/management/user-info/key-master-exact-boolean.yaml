@@ -1,0 +1,59 @@
+kind: helper
+name: key-master-exact-boolean
+call:
+  b791:
+    calls:
+      - endpoint: v1
+        caller: {user_id: alice, user_role: internal_user}
+        query: "user_id=alice"
+        database: true
+        users:
+          - {user_id: alice, user_email: alice@example.com}
+        keys:
+          - {token: master-hash, key_alias: master, user_id: alice}
+          - {token: other-hash, key_alias: other, user_id: alice, team_id: team-a}
+        teams:
+          - {team_id: team-a, team_alias: Alpha, models: []}
+        admin_rows: null
+        listed_teams:
+          - {team_id: team-a, team_alias: Alpha, models: []}
+        listed_failure: null
+        master_key_hash: master-hash
+        disable_master_key_return: true
+      - endpoint: v1
+        caller: {user_id: alice, user_role: internal_user}
+        query: "user_id=alice"
+        database: true
+        users:
+          - {user_id: alice, user_email: alice@example.com}
+        keys:
+          - {token: master-hash, key_alias: master, user_id: alice}
+          - {token: other-hash, key_alias: other, user_id: alice, team_id: team-a}
+        teams:
+          - {team_id: team-a, team_alias: Alpha, models: []}
+        admin_rows: null
+        listed_teams:
+          - {team_id: team-a, team_alias: Alpha, models: []}
+        listed_failure: null
+        master_key_hash: master-hash
+        disable_master_key_return: false
+      - endpoint: v1
+        caller: {user_id: alice, user_role: internal_user}
+        query: "user_id=alice"
+        database: true
+        users:
+          - {user_id: alice, user_email: alice@example.com}
+        keys:
+          - {token: master-hash, key_alias: master, user_id: alice}
+          - {token: other-hash, key_alias: other, user_id: alice, team_id: team-a}
+        teams:
+          - {team_id: team-a, team_alias: Alpha, models: []}
+        admin_rows: null
+        listed_teams:
+          - {team_id: team-a, team_alias: Alpha, models: []}
+        listed_failure: null
+        master_key_hash: MASTER-HASH
+        disable_master_key_return: true
+env: {}
+compare:
+  ignore: []

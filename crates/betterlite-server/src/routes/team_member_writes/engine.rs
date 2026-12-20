@@ -1,0 +1,135 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use betterlite_auth::auth_invalidation::AuthInvalidation;
+use betterlite_auth::auth_invalidation::registry::MembershipInflight;
+use betterlite_config::sections::auth_user_lookup::DefaultUserParams;
+use betterlite_config::sections::budget_reset::BudgetResetSettings;
+use betterlite_config::sections::member_row_write::Settings;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::team_admin_fields::EDITABLE_FIELDS_SETTING;
+use betterlite_config::sections::team_state::AvailableTeams;
+use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_logging::prometheus::budget_gauges::gauge::GaugeField;
+use betterlite_logging::prometheus_label_schema::PrometheusLabelSettings;
+use betterlite_prometheus::no_op_metric::NoOpMetric;
+use betterlite_server_base::team_access::access::TeamAccess;
+use betterlite_server_management::team_fields::rows::GeneralSettingsMap;
+use betterlite_server_management::team_member_delete::membership::SinkMembershipAudit;
+use betterlite_server_management::team_member_writes::audit::SinkCreatedUserAudit;
+use jiff::tz::TimeZoneDatabase;
+
+use crate::app::spend::cli_writer_store;
+use crate::state::ServerState;
+use crate::state::audit_sink;
+use crate::state::auth_key_lookup::Slot;
+
+const TEAM_MEMBERS_METRIC: &str = "litellm_team_members_metric";
+
+pub(crate) struct AuditStack {
+    pub created: SinkCreatedUserAudit,
+    pub membership: SinkMembershipAudit,
+}
+
+// The collaborators a call cannot run without; a server missing one answers 500.
+pub(super) struct RouteDeps<'engine> {
+    pub access: &'engine TeamAccess,
+    pub invalidation: &'engine AuthInvalidation,
+    pub audit: &'engine AuditStack,
+}
+
+impl Engine {
+    pub(super) fn deps(&self) -> Option<RouteDeps<'_>> {
+        Some(RouteDeps {
+            access: self.access.as_ref()?,
+            invalidation: self.invalidation.as_deref()?,
+            audit: self.audit.as_ref()?,
+        })
+    }
+}
+
+// Everything both member writes read, built once when the router mounts.
+pub(crate) struct Engine {
+    pub store: Option<Arc<PostgresStore>>,
+    pub access: Option<TeamAccess>,
+    pub invalidation: Option<Arc<AuthInvalidation>>,
+    pub inflight: MembershipInflight<()>,
+    pub audit: Option<AuditStack>,
+    pub gauge: GaugeField<NoOpMetric>,
+    pub labels: PrometheusLabelSettings,
+    pub settings: Settings,
+    pub params: Option<DefaultUserParams>,
+    pub reset: BudgetResetSettings,
+    pub general_settings: GeneralSettingsMap,
+    pub available_teams: AvailableTeams,
+    pub availability: Availability,
+    pub database: TimeZoneDatabase,
+    pub deadline_seconds: f64,
+}
+
+#[must_use]
+pub(crate) fn build(state: &Arc<ServerState>) -> Engine {
+    let store = cli_writer_store(state);
+    let audit = store.as_ref().map(|_writer| audit_stack(state));
+    Engine {
+        access: state
+            .auth_key_validation
+            .user_lookup(state, None)
+            .map(TeamAccess::from),
+        invalidation: Slot::composed(&state.auth_key_lookup)
+            .map(|composed| Arc::clone(&composed.invalidation)),
+        inflight: MembershipInflight::default(),
+        audit,
+        gauge: GaugeField {
+            metric_name: TEAM_MEMBERS_METRIC,
+            supported_labels: vec![String::from("team"), String::from("team_alias")],
+            collector: NoOpMetric,
+        },
+        labels: PrometheusLabelSettings::with_defaults(),
+        settings: state.config.sections.member_row_write.clone(),
+        params: state
+            .config
+            .sections
+            .auth_user_lookup
+            .default_internal_user_params
+            .clone(),
+        reset: state.config.sections.budget_reset.clone(),
+        general_settings: GeneralSettingsMap {
+            entries: general_settings_entries(state),
+        },
+        available_teams: state.config.sections.team_state.available_teams.clone(),
+        availability: Availability::default(),
+        database: TimeZoneDatabase::from_env(),
+        deadline_seconds: state.config.sections.database_failures.deadline_seconds,
+        store,
+    }
+}
+
+fn general_settings_entries(state: &Arc<ServerState>) -> BTreeMap<String, JsonValue> {
+    let mut entries = BTreeMap::new();
+    if let Some(value) = state
+        .config
+        .sections
+        .team_admin_fields
+        .editable_team_fields
+        .as_ref()
+    {
+        entries.insert(EDITABLE_FIELDS_SETTING.to_owned(), value.clone());
+    }
+    entries
+}
+
+fn audit_stack(state: &Arc<ServerState>) -> AuditStack {
+    let parts = audit_sink::Slot::parts(state);
+    AuditStack {
+        created: SinkCreatedUserAudit {
+            sink: Arc::clone(&parts.sink),
+            spawner: Arc::clone(&parts.spawner),
+        },
+        membership: SinkMembershipAudit {
+            sink: Arc::clone(&parts.sink),
+            spawner: Arc::clone(&parts.spawner),
+        },
+    }
+}

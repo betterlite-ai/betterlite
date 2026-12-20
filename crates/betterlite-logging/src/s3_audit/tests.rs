@@ -25,6 +25,8 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use super::dedicated::build_audit_logger;
 use super::element::{AuditElementError, audit_element};
+use crate::aws_credentials::AwsCredentials;
+use crate::aws_credentials::tests::{EnvironmentChain, NoAwsCredentials};
 use crate::callback_logger::CallbackLogger as _;
 use crate::callback_logger::event::LoggerEvent;
 use crate::fields::payload::StandardLoggingPayload;
@@ -194,6 +196,7 @@ fn logger(
     environment
         .entry("AWS_SECRET_ACCESS_KEY".to_owned())
         .or_insert_with(|| "defaultsecret".to_owned());
+    let aws: Arc<dyn AwsCredentials> = Arc::new(EnvironmentChain::new(environment.clone()));
     let lookup: Arc<dyn EnvironmentLookup + Send + Sync> = Arc::new(environment);
     let parameters =
         resolve_s3_parameters::<()>(&Source::default(), &source(extra), None, lookup.as_ref());
@@ -204,6 +207,7 @@ fn logger(
             clock: Arc::new(FixedClock(SystemTime::UNIX_EPOCH)),
             monotonic: Arc::new(SystemMonotonic::default()),
             environment: lookup,
+            aws,
             throttle_observer: None,
             cold_storage_logger: None,
             tasks,
@@ -519,6 +523,7 @@ fn inputs(
             .expect("the proxy policy resolves"),
     );
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(config),
         http: ProxiedClient::outbound(&policy).expect("the HTTP client builds"),
         env: environment,

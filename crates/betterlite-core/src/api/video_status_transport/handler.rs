@@ -2,12 +2,13 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_logging::logging_pre_post::pre_call::pre_call;
 use betterlite_models::decisions::Json;
 
 use super::channel::{AsynchronousKind, Channel, SynchronousKind};
-use super::clients::{ClientFactories, Selected};
+use super::clients::ClientFactories;
 use super::config::{StatusConfig, VideoStatusConfig};
 use super::error::{ErrorConverter, StatusFailure, VideoStatusError};
 use super::logging::pre_call_record;

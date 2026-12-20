@@ -1,6 +1,7 @@
 use base64::alphabet;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 use base64::{DecodeError, Engine as _};
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -26,18 +27,6 @@ struct GitLabFilePayload {
     encoding: Option<String>,
 }
 
-#[must_use]
-pub fn decode_text(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len());
-    for chunk in bytes.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push('\u{FFFD}');
-        }
-    }
-    text
-}
-
 pub fn decode_file_payload(body: &[u8]) -> Result<Option<String>, PayloadError> {
     let payload: GitLabFilePayload = serde_json::from_slice(body).map_err(PayloadError::Json)?;
     let Some(content) = payload.content else {
@@ -58,7 +47,7 @@ pub fn decode_file_payload(body: &[u8]) -> Result<Option<String>, PayloadError> 
     let decoded = LENIENT_BASE64
         .decode(alphabet_only)
         .map_err(PayloadError::Base64)?;
-    Ok(Some(decode_text(&decoded)))
+    Ok(Some(decode_replacing_invalid(&decoded)))
 }
 
 mod tests;

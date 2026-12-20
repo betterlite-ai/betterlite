@@ -1,0 +1,21 @@
+kind: helper
+name: non-admin-denied
+call:
+  b839:
+    calls:
+      # only the exact proxy_admin role passes the identity comparison
+      - route: public_groups
+        caller: {user_role: internal_user, user_id: plain-user}
+        store_model_in_db: true
+        model_groups: [gpt-4o]
+      - route: useful_links
+        caller: {user_role: proxy_admin_viewer, user_id: viewer-user}
+        store_model_in_db: true
+        useful_links: {Docs: "https://docs.example.invalid"}
+      # a keyless caller prints None, as LiteLLM's f-string does
+      - route: public_groups
+        caller: {user_role: null, user_id: null}
+        store_model_in_db: true
+        model_groups: [gpt-4o]
+env: {}
+compare: {ignore: []}

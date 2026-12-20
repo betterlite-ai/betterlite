@@ -11,12 +11,14 @@ use betterlite_core::api::anthropic_beta_config::matrix::BetaMatrix;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::user_url::validate::SystemResolver;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_capability_predicates::CapabilityEnvironment;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::anthropic::assembly::PromptDeps;
 use betterlite_prompts::anthropic_invokes::file_blocks::RemoteFileBlocks;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
@@ -26,6 +28,7 @@ use indexmap::IndexMap;
 use uuid::Uuid;
 
 use crate::anthropic_dispatch::base::Surface;
+use crate::anthropic_dispatch::completion;
 use crate::anthropic_dispatch::completion::{CompletionCall, CompletionSettings};
 use crate::anthropic_dispatch::gateway::context;
 use crate::anthropic_dispatch::gateway::error;
@@ -37,9 +40,8 @@ use crate::anthropic_dispatch::gateway::{AnthropicUpstream, provider_headers};
 use crate::anthropic_dispatch::native::legacy::Legacy;
 use crate::anthropic_dispatch::native::preparation::Preparation;
 use crate::anthropic_dispatch::native::{ClientHandle, Counter, Native, Reply, Runtime};
-use crate::anthropic_dispatch::{CallLogging, completion};
 use crate::operation::OperationError;
-use crate::prepared::body::chat_request_fields;
+use crate::prepared::body::{chat_request_fields, headers::supplied_error};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 
@@ -61,6 +63,7 @@ pub(crate) struct Request {
     pub(crate) messages: Vec<Json>,
     pub(crate) params: IndexMap<String, JsonValue>,
     pub(crate) stream: bool,
+    pub(crate) supplied_headers: Option<Headers>,
 }
 
 pub(crate) async fn execute(
@@ -79,10 +82,13 @@ pub(crate) async fn execute(
     let messages = serde_json::to_value(fields.messages)
         .and_then(serde_json::from_value)
         .map_err(|source| OperationError::Encode { source })?;
+    let chat_request = &inner.chat.request;
+    let supplied_headers = chat_request.supplied_headers().map_err(supplied_error)?;
     let request = Request {
         messages,
         params: fields.params,
         stream: inner.stream,
+        supplied_headers,
     };
     let outcome = run(runtime, client, deployment, request).await?;
     let headers = provider_headers(&outcome);
@@ -116,6 +122,7 @@ async fn run(
     let matrix = runtime.beta.matrix().await;
     let mut native = Handler::from(Deps {
         runtime,
+        deployment,
         client,
         matrix: &matrix,
         capabilities,
@@ -148,15 +155,18 @@ async fn mapped_request<'call>(
         messages,
         params,
         stream,
+        supplied_headers,
     } = request;
     let catalogs = context::catalogs(runtime);
     let mut capabilities = context::capability_environment(runtime, resolution, keys);
     let parameters = {
         let mut sources = Sources {
             runtime,
+            deployment,
             environment: &mut capabilities,
             catalogs: &catalogs,
             model: &deployment.model,
+            supplied_headers: supplied_headers.as_ref(),
         };
         map(&mut sources, params, stream).await?
     };
@@ -171,6 +181,7 @@ async fn mapped_request<'call>(
 
 struct Deps<'call> {
     runtime: &'call AnthropicRuntime,
+    deployment: &'call Deployment,
     client: &'call ProxiedClient,
     matrix: &'call BetaMatrix,
     capabilities: CapabilityEnvironment<'call, NoDynamicMetadata, NoHfConfig>,
@@ -212,7 +223,7 @@ impl<'call> From<Deps<'call>> for Handler<'call> {
                 max_tokens: deps.runtime.max_tokens,
                 billing: BillingHeader::Keep,
                 modify_params: deps.runtime.request_flags.modify_params,
-                drop_params: deps.runtime.global_drop_params,
+                drop_params: deps.deployment.global_drop_params,
             },
             legacy: Legacy {
                 prompts: &deps.runtime.prompt_factory,
@@ -246,7 +257,7 @@ async fn send(
         Utc::now().fixed_offset(),
     )
     .map_err(|source| error::internal(source.to_string()))?;
-    let mut log = CallLogging {
+    let mut log = LogContext {
         state: &mut state,
         env: &env,
     };

@@ -5,6 +5,7 @@ use support::{Show, Step, capture_logs, entry, observe, parsed, team_entry};
 
 use super::ptu_warning::warn_unattributed_ptu;
 
+mod admission;
 mod support;
 
 const NO_INFO: &str = r#"{"model_name":"g","litellm_params":{"model":"openai/m"}}"#;

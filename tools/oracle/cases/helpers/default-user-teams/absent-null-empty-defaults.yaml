@@ -1,0 +1,22 @@
+kind: helper
+name: absent-null-empty-defaults
+call:
+  default_user_teams:
+    defaults: null
+calls:
+  - default_user_teams:
+      defaults: {}
+  - default_user_teams:
+      defaults:
+        teams: null
+  - default_user_teams:
+      defaults:
+        teams: []
+  - default_user_teams:
+      defaults:
+        teams: ""
+  - default_user_teams:
+      defaults:
+        teams: {}
+env: {}
+compare: {ignore: []}

@@ -1,11 +1,12 @@
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_vertex::legacy_prediction::streamer::TextStreamer;
 use futures_util::Stream as _;
 use serde_json::{Value, json};
 
-use super::input::{Input, Step};
+use super::input::Input;
 
 const STOP_SYNC: &str = "StopIteration";
 const STOP_ASYNC: &str = "StopAsyncIteration";
@@ -37,12 +38,12 @@ fn async_words(streamer: &mut TextStreamer) -> Vec<String> {
     words
 }
 
-fn trace(streamer: &mut TextStreamer, steps: &[Step]) -> Vec<String> {
+fn trace(streamer: &mut TextStreamer, steps: &[EntryPoint]) -> Vec<String> {
     let mut trace = Vec::with_capacity(steps.len());
     for step in steps {
         trace.push(match step {
-            Step::Sync => Iterator::next(streamer).unwrap_or_else(|| STOP_SYNC.to_owned()),
-            Step::Async => next_async(streamer).unwrap_or_else(|| STOP_ASYNC.to_owned()),
+            EntryPoint::Sync => Iterator::next(streamer).unwrap_or_else(|| STOP_SYNC.to_owned()),
+            EntryPoint::Async => next_async(streamer).unwrap_or_else(|| STOP_ASYNC.to_owned()),
         });
     }
     trace

@@ -1,12 +1,17 @@
+use std::future::{Future, ready};
+use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::cooldown_state::filter::HealthInputs;
+use crate::deployment_affinity::DeploymentAffinity;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::generalization_integration::model_generalizations::ModelGeneralizations;
 use crate::least_busy::LeastBusy;
 use crate::model_rate_limits::service::ModelRateLimits;
 use crate::prompt_affinity::service::PromptAffinity;
+use crate::request_scheduler::service::RequestScheduler;
 use crate::routing_groups::group::RoutingGroup;
+use crate::routing_plugins::RoutingPlugin;
 
 // The one failure a route service reports: the caller cancelled while the deployments were filtered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -14,7 +19,10 @@ use crate::routing_groups::group::RoutingGroup;
 pub struct Cancelled;
 
 // Router.default_cooldown_time, which get_min_cooldown reports when no deployment of the model is cooling down
-const DEFAULT_MIN_COOLDOWN: f64 = 5.0;
+pub const DEFAULT_MIN_COOLDOWN: f64 = 5.0;
+
+pub type CoolingDeploymentsFuture<'read> =
+    Pin<Box<dyn Future<Output = Vec<String>> + Send + 'read>>;
 
 // The dynamic state a route reads: every method is an insertion point, and a router with none answers the default.
 pub trait RouteServices: Send + Sync {
@@ -30,6 +38,15 @@ pub trait RouteServices: Send + Sync {
         vec![]
     }
 
+    // _async_get_cooldown_deployments: the cooling deployments among the candidates, awaited before the filter
+    #[must_use]
+    fn cooling_deployments<'read>(
+        &'read self,
+        _model_ids: &'read [String],
+    ) -> CoolingDeploymentsFuture<'read> {
+        Box::pin(ready(Vec::<String>::new()))
+    }
+
     // _async_filter_health_check_unhealthy_deployments: whether health routing is on, its group allowlist, and the deployments the snapshot marks unhealthy
     #[must_use]
     fn health_inputs(&self) -> HealthInputs {
@@ -42,6 +59,12 @@ pub trait RouteServices: Send + Sync {
         deployments: Vec<DeploymentSpec>,
     ) -> Result<Vec<DeploymentSpec>, Cancelled> {
         Ok(deployments)
+    }
+
+    // Router.add_optional_pre_call_checks and _ensure_deployment_affinity_callback leave the affinity check out unless the config turns it on
+    #[must_use]
+    fn deployment_affinity(&self) -> Option<&DeploymentAffinity> {
+        None
     }
 
     // Router.add_optional_pre_call_checks leaves PromptCachingDeploymentCheck out unless the config names it
@@ -71,6 +94,18 @@ pub trait RouteServices: Send + Sync {
     // Router.cache's in-flight counters, which the least-busy strategy reads and every attempt updates
     #[must_use]
     fn least_busy(&self) -> Option<Arc<LeastBusy>> {
+        None
+    }
+
+    // Router.routing_plugins, which _filter_by_routing_plugin_candidates skips the pool for when empty
+    #[must_use]
+    fn routing_plugins(&self) -> Vec<Arc<dyn RoutingPlugin>> {
+        vec![]
+    }
+
+    // Router.scheduler, absent on a router that never queues a priority request
+    #[must_use]
+    fn request_scheduler(&self) -> Option<&RequestScheduler> {
         None
     }
 }

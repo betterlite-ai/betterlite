@@ -2,12 +2,14 @@
 
 use std::time::Duration;
 
+use betterlite_test_ports::refused_port::RefusedPort;
 use rstest::rstest;
 use secrecy::SecretString;
 
 use super::AgentRequestError;
 use super::create_async::async_create_agent;
 use super::create_sync::create_agent;
+use super::get_sync::get_agent;
 use super::support::{
     self, Config, FixtureError, Recorder, caller_headers, clients, configured_headers, params_at,
 };
@@ -224,9 +226,10 @@ fn create_agent_reports_a_redirect_status_as_an_error() {
 
 #[test]
 fn create_agent_builds_the_client_before_a_failing_environment() {
-    let mut config = Config::for_address(support::dead_address());
+    let refused = RefusedPort::bind().unwrap();
+    let mut config = Config::for_address(refused.address);
     config.refuse_environment = true;
-    let params = params_at(support::dead_address());
+    let params = params_at(refused.address);
     let request = support::create_request("agent-1", &params);
     let mut clients = clients();
     let mut logging = Recorder::default();
@@ -247,7 +250,8 @@ fn create_agent_builds_the_client_before_a_failing_environment() {
 
 #[test]
 fn create_agent_reports_a_non_string_api_base() {
-    let config = Config::for_address(support::dead_address());
+    let refused = RefusedPort::bind().unwrap();
+    let config = Config::for_address(refused.address);
     let params = base::params(r#"{"api_base": 7}"#);
     let request = support::create_request("agent-1", &params);
     let mut clients = clients();
@@ -270,8 +274,70 @@ fn create_agent_reports_a_non_string_api_base() {
 }
 
 #[test]
-fn body_text_reads_non_utf8_bytes_as_latin1() {
-    assert_eq!(super::body_text(&[b'a', 0xff]), "a\u{ff}");
+fn create_agent_replaces_bytes_that_are_not_text() {
+    let mut answer = b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\n".to_vec();
+    answer.extend_from_slice(b"a\xffb");
+    let serving = serve(answer, Duration::ZERO).unwrap();
+    let config = Config::for_address(serving.address);
+    let params = params_at(serving.address);
+    let request = support::create_request("agent-1", &params);
+    let mut clients = clients();
+    let mut logging = Recorder::default();
+
+    create_agent(&config, &mut clients, &mut logging, None, &request).unwrap();
+
+    assert_eq!(logging.calls()[1], "post|a\u{FFFD}b|{}");
+    serving.finish().unwrap();
+}
+
+#[test]
+fn create_agent_replaces_bytes_in_a_failing_status_body() {
+    let mut answer =
+        b"HTTP/1.1 429 Too Many Requests\r\ncontent-length: 5\r\nconnection: close\r\n\r\n"
+            .to_vec();
+    answer.extend_from_slice(b"bad \xff");
+    let serving = serve(answer, Duration::ZERO).unwrap();
+    let config = Config::for_address(serving.address);
+    let params = params_at(serving.address);
+    let request = support::create_request("agent-1", &params);
+    let mut clients = clients();
+    let mut logging = Recorder::default();
+
+    let error = create_agent(&config, &mut clients, &mut logging, None, &request).unwrap_err();
+
+    assert!(
+        matches!(
+            &error,
+            AgentRequestError::Provider(FixtureError::Refused(429))
+        ),
+        "{error:?}"
+    );
+    assert!(
+        config
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("error|429|bad \u{FFFD}|")),
+        "{:?}",
+        config.calls()
+    );
+    serving.finish().unwrap();
+}
+
+#[test]
+fn get_agent_replaces_bytes_that_are_not_text() {
+    let mut answer = b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\n".to_vec();
+    answer.extend_from_slice(b"a\xffb");
+    let serving = serve(answer, Duration::ZERO).unwrap();
+    let config = Config::for_address(serving.address);
+    let params = params_at(serving.address);
+    let request = support::get_request("agent-1", &params);
+    let mut clients = clients();
+    let mut logging = Recorder::default();
+
+    get_agent(&config, &mut clients, &mut logging, None, &request).unwrap();
+
+    assert_eq!(logging.calls()[1], "post|a\u{FFFD}b|-");
+    serving.finish().unwrap();
 }
 
 #[rstest]
@@ -433,9 +499,10 @@ async fn async_create_agent_converts_a_failing_status_through_the_config() {
 
 #[tokio::test]
 async fn async_create_agent_builds_the_client_before_a_failing_environment() {
-    let mut config = Config::for_address(support::dead_address());
+    let refused = RefusedPort::bind().unwrap();
+    let mut config = Config::for_address(refused.address);
     config.refuse_environment = true;
-    let params = params_at(support::dead_address());
+    let params = params_at(refused.address);
     let request = support::create_request("agent-1", &params);
     let mut clients = clients();
     let mut logging = Recorder::default();

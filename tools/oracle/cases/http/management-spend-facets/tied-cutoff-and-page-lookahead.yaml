@@ -1,0 +1,72 @@
+name: b1705-tied-cutoff-and-page-lookahead
+config: |
+  general_settings:
+    master_key: oracle-b1705-ties
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u1}
+      - {user_id: u2}
+    keys:
+      - {token: sk-b1705-ties-u1, user_id: u1, role: internal_user}
+    dashboard:
+      logs:
+        - {request_id: tie-a, call_type: acompletion, start_time: "2026-07-23 05:00:00", end_time: "2026-07-23 05:00:01", key_index: 0, user: u1, end_user: e1}
+        - {request_id: tie-b, call_type: acompletion, start_time: "2026-07-23 05:00:00", end_time: "2026-07-23 05:00:01", key_index: 0, user: u1, end_user: e2}
+        - {request_id: tie-c, call_type: acompletion, start_time: "2026-07-23 05:00:00", end_time: "2026-07-23 05:00:01", key_index: 0, user: u2, end_user: e1}
+        - {request_id: tie-d, call_type: acompletion, start_time: "2026-07-23 05:00:00", end_time: "2026-07-23 05:00:01", key_index: 0, user: u2, end_user: e3}
+        - {request_id: tie-e, call_type: acompletion, start_time: "2026-07-23 05:00:00", end_time: "2026-07-23 05:00:01", key_index: 0, user: u1, end_user: e2}
+        - {request_id: tie-f, call_type: acompletion, start_time: "2026-07-23 05:00:00", end_time: "2026-07-23 05:00:01", key_index: 0, user: u2, end_user: e4}
+steps:
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/end_users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z&page_size=2
+      headers: {authorization: Bearer oracle-b1705-ties}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/end_users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z&page_size=2&page=2
+      headers: {authorization: Bearer oracle-b1705-ties}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/end_users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z&page_size=2&page=3
+      headers: {authorization: Bearer oracle-b1705-ties}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z
+      headers: {authorization: Bearer oracle-b1705-ties}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /management/v1/spend_logs/end_users?filter%5BstartTime%5D%5Bgte%5D=2026-07-23T00%3A00%3A00Z&filter%5BstartTime%5D%5Blte%5D=2026-07-24T00%3A00%3A00Z&q=e2
+      headers: {authorization: Bearer oracle-b1705-ties}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

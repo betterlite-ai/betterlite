@@ -1,0 +1,112 @@
+id: B10317
+title: The v3 limiter's proxy hook, success and failure loggers and disconnect release over one stash per request
+description: >-
+  B8399 left the limiter's three hooks behind `LimiterCallbackFactory` (proxy_logging/adapters.rs L41-L70) and only a
+  test fake implements it, so nothing calls B3046's settlement: a successful call never counts TPM or frees its slot,
+  and a failed one never refunds. The seam also takes one `Arc<RequestStashSlot>` at assembly time, but the stash is
+  one per request (B3031's deviation, B3055's RequestRateLimitState): a startup-time slot would let one request settle
+  another's reservation. LiteLLM keeps it in a ContextVar the hooks and callbacks of one request share; the logger
+  event here has no field for it, and betterlite-logging sits below betterlite-rate-limit. This task writes the
+  production factory and carries the stash by call id. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  Stash map, in proxy_logging/adapters/limiter/stashes.rs: `RequestStashes` maps litellm_call_id to the request's
+  RequestStashSlot. The pre-call hook claims a slot for the data's litellm_call_id (`claim_for_call_id`) and inserts
+  it; the success and failure loggers find it by `payload.litellm_call_id` (betterlite-logging fields/payload.rs, the
+  kwargs["litellm_call_id"] `_call_id_from_callback_kwargs` reads, L735-L739). An entry leaves the map at the point
+  where nothing later reads it: at once on a pre-call rejection, since B3055 released the slot before raising; in
+  post_call_failure or the failure logger, whichever runs first, since each releases the slot and refunds in full
+  and LiteLLM's reservation_released guard already makes the second run a no-op (L5286-L5310);
+  in the disconnect release, since LiteLLM runs it only when neither logging callback will (L5212-L5230); and after
+  both post_call_success and the success logger ran, in either order, since on a stream the logger can run first
+  and both read the stash. A call id with no entry settles over a fresh empty slot, and `RequestStashSlot::for_call`
+  answers None for it as for a stash another call owns, so a child call charges its own usage and leaves the parent's
+  reservation and slot alone. Change `LimiterCallbackFactory::build` and `LimiterHookSet::assemble` to take
+  `Arc<RequestStashes>` in place of the single slot, and update the wiring test that drives them.
+
+
+  Factory, in proxy_logging/adapters/limiter.rs: `V3LimiterCallbacks` implements `LimiterCallbackFactory<RateLimitPreCallHook>`
+  over `PostCallSettlement` (gauges and adjustments from the hook's assembly, the batch store and window size in
+  `V3LimiterCallbacks`'s fields, public since B10298, which writes the struct literal). One hook object (class_name `_PROXY_MaxParallelRequestsHandler_v3`) implements both
+  ProxyCallback and betterlite-server-guardrails' EndpointPreCallHook (pre_call_hook/walk/ports.rs), since LiteLLM
+  hands the endpoint type only to this hook (utils.py L2505-L2522) and the walk finds it by pointer
+  (walk/callbacks.rs L84-L93); LimiterCallbacks carries both Arcs of that one object. Its pre_call_with_endpoint
+  converts the JsonMap into the RequestData B3055's RateLimitPreCallGate takes (make LimiterSelection::V3 hold the
+  Arc), maps EndpointType onto CapEndpoint (Decisions to Decisions, every other variant to Generic), writes the
+  edited data back, and answers a RateLimitPreCallError as ProxyHookError's HTTP exception with the status, detail and
+  headers the gate's IntoResponse builds. post_call_success and post_call_failure go through B3046 (L5232-L5320). The
+  success logger builds SuccessCallback from the LoggerEvent's payload and metadata as async_log_success_event reads
+  kwargs (L4989-L5033); the failure logger calls log_failure_event (L5105-L5210). `V3Release` implements
+  DisconnectRelease through `release_slot_on_disconnect`; give `DisconnectRelease::release_on_disconnect` and B2400's
+  `release_parallel_slot` (api/proxy_endpoint_support.rs) a `call_id: Option<&str>` argument, since the principal
+  alone cannot find the request's stash.
+
+
+  ProxyLogging (proxy_logging/state.rs and startup.rs): `install_limiter(&self, set: LimiterHookSet<RateLimitPreCallHook>)`
+  stores it once in a OnceLock, answers an error on a second call, and hands the endpoint hook to the assembled
+  PreCallHook's `set_endpoint_pre_call_hook`; register_builtin_hooks takes the parallel_request_limiter entry from it
+  and keeps UnavailableAdapter when none was installed; `register_limiter_loggers(&self, registry: &mut
+  CallbackRegistry)` registers the success and failure loggers once in CallbackList::Callbacks, as
+  `add_litellm_callback` puts the hook object in litellm.callbacks (utils.py L1369); and `parallel_limiter(&self) ->
+  LimiterReleasePort<V3Release>` answers `v3` when installed and `older` otherwise. proxy_logging::testing gains a
+  helper that builds a ProxyLogging with a limiter installed over fake caches, for B8742's registry test.
+
+
+  Tests in proxy_logging/adapters/limiter/tests.rs (names start with `limiter_`) over a RateLimitPreCallHook on fake caches:
+  an admitted request's slot is released and its TPM counted by the success logger; a failed call refunds through
+  the failure logger; two concurrent requests keep separate stashes; a disconnect releases the slot of the call id it
+  names only; the map is empty after a success with the logger first and with the post-call hook first, an LLM
+  failure, a pre-call rejection, a later hook rejection with only post_call_failure, and a disconnect; the pre-call
+  walk hands the endpoint type to the installed hook; a second install_limiter fails; and register_builtin_hooks
+  answers the installed hook under parallel_request_limiter.
+scope:
+  paths:
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter.rs
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/**
+    - crates/betterlite-server/src/proxy_logging/adapters.rs
+    - crates/betterlite-server/src/proxy_logging/state.rs
+    - crates/betterlite-server/src/proxy_logging/startup.rs
+    - crates/betterlite-server/src/proxy_logging/ports.rs
+    - crates/betterlite-server/src/proxy_logging/tests/wiring.rs
+    - crates/betterlite-server/src/proxy_logging/tests/testing.rs
+    - crates/betterlite-server/src/api/proxy_endpoint_support.rs
+    - crates/betterlite-server/src/api/proxy_endpoint_support/tests.rs
+    - crates/betterlite-server-ops/src/hooks/rate_limit_pre_call.rs
+    - crates/betterlite-server-ops/src/hooks/rate_limit_pre_call/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter_v3.py#L4989-L5033
+    why: async_log_success_event counts TPM and releases the stashed slot.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter_v3.py#L5105-L5320
+    why: The failure event refund, the disconnect release and both post-call hooks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1349-L1371
+    why: One hook object is both the proxy hook and a logging callback.
+dod:
+  - text: A successful call counts TPM and releases its slot, and a failed call refunds, through loggers registered over the one installed limiter.
+    proof: [limiter-tests]
+  - text: Each request's stash is found by its call id, never shared between requests, and leaves the map when the request settles.
+    proof: [limiter-tests]
+  - text: The disconnect release names the call id, and ProxyLogging answers the installed hook under parallel_request_limiter.
+    proof: [limiter-tests]
+checks:
+  optional: []
+  commands:
+    - id: limiter-tests
+      why: the hooks settle another request's stash, or a settled call never leaves the map
+      run: grep -rq 'RequestStashes' crates/betterlite-server/src/proxy_logging/adapters/limiter.rs crates/betterlite-server/src/proxy_logging/adapters/limiter && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::adapters::limiter::/) | test(/^proxy_logging::tests::/) | test(/^api::proxy_endpoint_support::tests::/)'
+oracle_cases: []
+deviations:
+  - what: The per-request stash reaches the success, failure and disconnect callbacks through a map keyed by litellm_call_id, not a ContextVar.
+    why: The logger event cannot carry a rate-limit type and the rules forbid task-local state; the call id is the owner B3031's stash already checks.
+out_of_scope:
+  - "Building the limiter and its ports: B10316, B10318 and B10319. Calling assemble and install_limiter at startup: B10298. Calling register_limiter_loggers in application(): B8742. Passing the call id on a stream disconnect: B8633."
+  - "The v3 async_logging_hook header mirror: left out by the architect's call; B10332's loop reaches it once a task overrides it on this success logger."
+  - "The legacy limiter under LEGACY_MULTI_INSTANCE_RATE_LIMITING=true: B10339."
+pitfalls:
+  - "Remove a map entry only where the request settles; removing it in post_call_success leaves the success logger with an empty slot and no TPM count."
+  - "Never key the map by the principal or the model; two requests of one key run at once."
+  - "register_limiter_loggers must register each logger once, since a second registration counts TPM twice."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

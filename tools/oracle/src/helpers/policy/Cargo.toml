@@ -13,6 +13,7 @@ betterlite-core = { path = "../../../../../crates/betterlite-core" }
 betterlite-oracle-helper-api = { path = "../../../helper-api" }
 betterlite-oracle-runner = { path = "../../../runner" }
 betterlite-policy = { path = "../../../../../crates/betterlite-policy" }
+indexmap = { version = "2.14.2", features = ["serde"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.145", features = ["arbitrary_precision", "raw_value"] }
 thiserror = "2.0.17"

@@ -1,0 +1,27 @@
+kind: helper
+name: model-group-read-list-sorted-and-empty
+call:
+  b2341:
+    calls:
+      - function: list
+        access_group: null
+        database: true
+        deployments:
+          - model_name: model-b
+            access_groups: [zeta]
+          - model_name: model-a
+            access_groups: [alpha]
+          - model_name: model-b
+            access_groups: [alpha]
+          - model_name: model-c
+            access_groups: []
+          - model_name: model-d
+            access_groups: null
+        budget_rows: []
+      - function: list
+        access_group: null
+        database: true
+        deployments: []
+        budget_rows: []
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,11 @@
+{
+  "user_id": "seed-customer",
+  "user_ids": ["seed-customer"],
+  "alias": "seed",
+  "blocked": false,
+  "max_budget": 5,
+  "budget_id": "seed-budget",
+  "allowed_model_region": "us",
+  "default_model": "gpt-4o",
+  "object_permission": {}
+}

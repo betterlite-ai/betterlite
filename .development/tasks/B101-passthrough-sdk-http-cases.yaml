@@ -1,7 +1,7 @@
 id: B101
 title: Prove the passthrough SDK call's errors, block and header rules over HTTP
 description: >-
-  B101's parts build LiteLLM's `allm_passthrough_route` and everything around it: B8690 the SDK call, B3572 the stream relay, B8691 the router executor, B8692 the route choice, B8693 the reply shaping and exception mapping, and B8694 the proxy pipeline that runs them for route type `allm_passthrough_route`. None of them could run an HTTP case at its own gate, and each one points at B8640 for that. B8640's cases only reach configured pass-through endpoints and the config routes, so they never touch this call. B10026 mounts the `/vllm` and `/gigachat` routes and takes over B3627's router-model cases, but those only cover a 200 answer. Nothing proves over HTTP what a client sees when the upstream fails, when the model is blocked, or which caller headers reach the upstream. This task adds those cases. It writes no Rust: the code already exists in the parts, and the cases prove it through the booted proxy.
+  B101's parts build LiteLLM's `allm_passthrough_route` and everything around it: B8690 the SDK call, B3572 the stream relay, B8691 the router executor, B8692 the route choice, B8694 the reply shaping, exception mapping and the proxy pipeline that runs them for route type `allm_passthrough_route`. None of them could run an HTTP case at its own gate, and each one points at B8640 for that. B8640's cases only reach configured pass-through endpoints and the config routes, so they never touch this call. B10026 mounts the `/vllm` and `/gigachat` routes and takes over B3627's router-model cases, but those only cover a 200 answer. Nothing proves over HTTP what a client sees when the upstream fails, when the model is blocked, or which caller headers reach the upstream. This task adds those cases. It writes no Rust: the code already exists in the parts, and the cases prove it through the booted proxy.
 
 
   Where. Seven HTTP cases in tools/oracle/cases/server/passthrough-sdk-call/, one file each, with these names and `name` fields that repeat the file name with a `passthrough-sdk-call-` prefix. Every case sends `authorization: Bearer oracle-master` and `content-type: application/json`, and a fixed `x-litellm-call-id` so the call id header is comparable. Every config sets `router_settings: {num_retries: 0}`, so a failed upstream gets exactly one request and the request counts match.
@@ -27,7 +27,7 @@ description: >-
   7. vllm-query-and-model.yaml. Path `/vllm/v1/chat/completions?oracle_tag=q1`, the same body. The mock answers 200 JSON. The upstream request target keeps `?oracle_tag=q1` (VLLM's get_complete_url passes the request query params to format_url), the upstream body's `model` is `oracle-model` (the resolved model, with the hosted_vllm/ prefix and the gateway name both gone), and the upstream gets no x-api-key although the deployment has api_key oracle-vllm-key, since VLLM's get_api_key always returns None (vllm/common_utils.py L55-L57). Compare upstream headers x-api-key and authorization.
 
 
-  When a case fails against betterlite, the bug is in a part's module, not here: say in the report which case failed, the difference the oracle printed and the task that owns the code (B8690 for the request it builds, B3572 for the stream status check, B8692 for the block, B8693 for the error body and headers, B8694 for the pipeline), and change nothing outside the case folder.
+  When a case fails against betterlite, the bug is in a part's module, not here: say in the report which case failed, the difference the oracle printed and the task that owns the code (B8690 for the request it builds, B3572 for the stream status check, B8692 for the block, B8694 for the error body, headers and pipeline), and change nothing outside the case folder.
 
 
   Size. Seven cases of about 30 lines each, about 210 lines. The task reimplements no LiteLLM function body; the LiteLLM code it proves is listed in references.
@@ -102,7 +102,7 @@ out_of_scope:
   - "passthrough/__init__.py only re-exports allm_passthrough_route, llm_passthrough_route and BasePassthroughUtils: B8690 owns the Rust call, B3571 the utils, and B7890 the Python package's names."
   - "passthrough/README.md is documentation; B7890 and B161 cover it."
   - "llms/pass_through/__init__.py holds only a module docstring: B3574."
-  - "The router executor and its RouterGeneric registration: B8691 and B8631. The route choice: B8692. Reply shaping and exception mapping: B8693. The pipeline and its ports: B8694. The /vllm and /gigachat mounts: B10026."
+  - "The router executor and its RouterGeneric registration: B8691 and B8631. The route choice: B8692. Reply shaping and exception mapping: B8694. The pipeline and its ports: B8694. The /vllm and /gigachat mounts: B10026."
   - "An upstream error on the /vllm router-model branch: B3627 relays the upstream status and body where LiteLLM answers 500, and records that as its deviation, so no case here sends one."
 pitfalls:
   - "The failure body is `{\"detail\": {\"error\": \"<text>\"}}` from an HTTPException, not LiteLLM's `{\"error\": {...}}` envelope; only the block in case 5 goes through ProxyException and its envelope."

@@ -5,11 +5,12 @@ use betterlite_core::caching::lookup::async_lookup::{AsyncLookup, async_get_cach
 use betterlite_core::caching::lookup::services::LookupServices;
 use betterlite_core::caching::lookup::sync_lookup::sync_get_cache;
 use betterlite_logging::worker::LoggingWorker;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_oracle_helper_api::error::{HelperError, OrHelperError as _};
 use serde_json::Value;
 
 use super::fixtures::{
-    Conversions, Input, Logged, Operation, Resolution, Scenario, Silent, Tokens, cache_fixture,
+    Conversions, Input, Logged, Resolution, Scenario, Silent, Tokens, cache_fixture,
     caching_handler, hit_logging, logged_from, lookup_report, lookup_request, read_support,
     scenario_services, worker_settings,
 };
@@ -48,7 +49,7 @@ async fn run_scenario(
     let mut handler = caching_handler(scenario)?;
     let request = lookup_request(scenario)?;
     match scenario.operation {
-        Operation::Async => {
+        EntryPoint::Async => {
             let outcome = async_get_cache(
                 &mut handler,
                 &request,
@@ -63,7 +64,7 @@ async fn run_scenario(
             let view = logged_from(snapshots, logging.as_ref().map(|hit| &hit.state))?;
             lookup_report(response.as_ref(), response.is_some(), &view)
         }
-        Operation::Sync => {
+        EntryPoint::Sync => {
             let mut logging = hit_logging(scenario, snapshots)?;
             let response =
                 sync_get_cache(&mut handler, &request, &mut logging, services, &Conversions)

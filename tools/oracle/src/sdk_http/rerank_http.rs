@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use betterlite_models::decisions::Json;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use serde::{Deserialize, Serialize};
 
 use super::OracleLimits;
@@ -14,30 +15,12 @@ use super::result::kinds::SdkResult;
 mod native;
 mod support;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Sync,
-    #[serde(rename = "async")]
-    Asynchronous,
-}
-
-impl Mode {
-    // `if _is_async is True`: the sync mode passes a boolean that fails that identity check too
-    pub(super) const fn request_flag(self) -> Json {
-        match self {
-            Self::Sync => Json::Bool(false),
-            Self::Asynchronous => Json::Bool(true),
-        }
-    }
-}
-
 // The handler's inputs: the modes it runs, the model, the optional params, the key and the timeout
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Call {
     pub model: String,
-    pub modes: Vec<Mode>,
+    pub modes: Vec<EntryPoint>,
     #[serde(default)]
     pub optional_params: BTreeMap<String, Json>,
     #[serde(default)]

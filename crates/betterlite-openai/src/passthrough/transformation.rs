@@ -182,6 +182,24 @@ where
     }
 }
 
+#[must_use]
+pub fn raw_bytes_collector<'config, Config>(
+    config: &'config Config,
+    target: &PassthroughTarget<'_>,
+) -> Box<dyn PassthroughStreamCollector<Logged = Config::Logged> + Send + 'config>
+where
+    Config: BasePassthroughConfig + Sync,
+{
+    Box::new(RawBytesStreamCollector {
+        provider_config: config,
+        model: target.model.to_owned(),
+        custom_llm_provider: target.custom_llm_provider.to_owned(),
+        endpoint: target.endpoint.to_owned(),
+        chunks: Vec::new(),
+        collected_bytes: 0,
+        disabled: false,
+    })
+}
 pub trait BasePassthroughConfig {
     type Error: From<ProviderError> + From<PassthroughError>;
     type Logged;
@@ -265,15 +283,7 @@ pub trait BasePassthroughConfig {
     where
         Self: Sized + Sync,
     {
-        Box::new(RawBytesStreamCollector {
-            provider_config: self,
-            model: target.model.to_owned(),
-            custom_llm_provider: target.custom_llm_provider.to_owned(),
-            endpoint: target.endpoint.to_owned(),
-            chunks: Vec::new(),
-            collected_bytes: 0,
-            disabled: false,
-        })
+        raw_bytes_collector(self, target)
     }
 }
 

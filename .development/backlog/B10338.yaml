@@ -1,0 +1,13 @@
+id: B10338
+milestone: M8 platform
+title: The litellm_skills hook gets an owned store, sandbox and Messages call so startup can install it
+status: done
+depends_on: [B095, B1502, B1506, B3394, B3395, B10246, B10317]
+file: tasks/B10338-skills-hook-object.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4123

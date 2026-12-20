@@ -1,0 +1,36 @@
+task: B062
+deviations:
+  - what: >-
+      Until B1607 adds the report suffixes, GET /v1/tool/{tool_name:path} is not served: the
+      shared /v1/tool dispatcher answers the generic 404 Not Found to every admitted suffix other
+      than the overrides delete, and the exact /v1/tool/policy path keeps its POST-only method
+      handler, so a GET there answers 405. LiteLLM's get_tool serves GET /v1/tool/{tool_name:path}
+      with the tool row or its own 404 and 500, so a GET on /v1/tool/policy resolves to get_tool
+      with tool_name "policy", and Starlette answers 405 only where no route matches the path
+      with the request's method.
+    why: >-
+      B1607 owns get_tool and every remaining function in tool_management_endpoints.py, and this
+      task limits the dispatcher it builds to the /overrides arm so B1607 can add the GET suffixes
+      without a second route owner.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L492-L523
+  - what: >-
+      A scope is resolved by projecting object_permission_id alone: the key resolver selects that
+      column from LiteLLM_VerificationToken by token, and the team resolver selects it from
+      LiteLLM_TeamTable by team_id. LiteLLM's key resolver reads the whole token row through
+      Prisma, and that read rejects a stored row whose models column is NULL, which is why the
+      oracle harness fills models for every seeded key on both databases before a case runs. On
+      such a row betterlite answers 200 or 404 where LiteLLM's full-row read fails.
+    why: >-
+      The resolvers need one column and never read the rest of the row, so a projection cannot
+      fail on a column the route never uses. The harness repairs the NULL models row before any
+      request is made, so no working LiteLLM setup can rely on that failure.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L532-L535
+kept_bugs:
+  - what: >-
+      A scoped policy update decides add versus remove only from input_policy == "blocked", so an
+      update that sends only output_policy removes an existing block, and the output_policy is
+      echoed in the response without being stored anywhere.
+    why: >-
+      The pinned LiteLLM does this, the task pins the same branch, and a caller that sends an
+      output policy with a team_id or key_hash sees the same clearing of the override.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L634-L655

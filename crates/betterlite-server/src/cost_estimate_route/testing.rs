@@ -18,9 +18,10 @@ use tokio::runtime::Builder;
 use super::deployments::{DeploymentSet, DeploymentSetError};
 use super::error::EstimateError;
 use super::estimate::estimate;
-use crate::cost_service::{CostService, CostServiceError, Policies, name_normalizers};
+use crate::cost_service::{CostService, CostServiceError, Policies};
 use crate::proxy_request_contracts::ContractError;
 use crate::proxy_request_contracts::cost_estimate::CostEstimateRequest;
+use betterlite_bedrock::model_name_normalizers::name_normalizers;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FixtureError {

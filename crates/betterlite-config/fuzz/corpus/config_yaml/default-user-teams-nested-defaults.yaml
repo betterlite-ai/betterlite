@@ -1,0 +1,9 @@
+litellm_settings:
+  default_internal_user_params:
+    user_role: os.environ/B1226_DEFAULT_USER_ROLE
+    teams:
+      - team_id: team-alpha
+        user_role: admin
+        max_budget_in_team: 25.5
+      - team_id: os.environ/B1226_DEFAULT_TEAM_ID
+        max_budget_in_team: 0

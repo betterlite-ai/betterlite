@@ -1,0 +1,29 @@
+kind: helper
+name: request-context-restored
+call:
+  responses_mcp_discovery:
+    settings:
+      header_name: x-mcp-auth
+    request:
+      litellm_metadata:
+        user_api_key_auth: {user_id: lite-user}
+        guardrails: [{guardrail_name: pii}]
+        _guardrail_pipelines: [pipe-a]
+      metadata:
+        user_api_key_auth: {user_id: meta-user}
+        guardrails: [{guardrail_name: toxicity}]
+        guardrail_config: {toxicity: enabled}
+        tags: [team-a]
+      guardrails: [{guardrail_name: top}]
+      guardrail_config: {top: enabled}
+      litellm_trace_id: trace-3
+      litellm_call_id: call-3
+    servers: []
+    database: false
+    toolset_errors: {}
+    tools: []
+    gateway_tools: []
+    fetched_tools: []
+    allowed_server_ids: []
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,30 @@
+kind: helper
+name: tencent-messages
+call:
+  b8580:
+    provider: tencent
+    model: hunyuan-t1
+    messages:
+      - role: user
+        content: hi
+    optional_params:
+      max_tokens: 64
+      tools:
+        - type: custom
+          name: run
+    headers:
+      X-Api-Key: caller-key
+    api_key: null
+    api_base: "https://tokenhub.test/v1/chat/completions"
+    global_api_key: null
+    environment:
+      TENCENT_API_KEY: env-tencent-key
+    reply:
+      status: 200
+      body: '{"id":"msg_b8580","type":"message","role":"assistant","model":"hunyuan-t1","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":2}}'
+    error:
+      message: boom
+      status: 429
+    stream: false
+env: {}
+compare: {ignore: []}

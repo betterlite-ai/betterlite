@@ -1,4 +1,5 @@
 use betterlite_models::decisions::Json;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::batches::records::BatchStatus;
 use indexmap::IndexMap;
 use serde_json::error::Category;
@@ -161,20 +162,8 @@ fn count_of(fields: &mut IndexMap<String, Json>, name: &'static str) -> Result<i
     }
 }
 
-// Python reads the body as text, so each invalid byte sequence shows as one U+FFFD
-pub(crate) fn decoded_text(body: &[u8]) -> String {
-    let mut text = String::with_capacity(body.len());
-    for chunk in body.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    text
-}
-
 fn decode_results(body: &[u8]) -> Result<Vec<Json>, DecodeError> {
-    let text = decoded_text(body);
+    let text = decode_replacing_invalid(body);
     let mut messages = Vec::new();
     for row in text.lines() {
         let line = row.trim();

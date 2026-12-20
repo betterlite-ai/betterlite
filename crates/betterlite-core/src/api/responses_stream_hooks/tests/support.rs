@@ -16,6 +16,7 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
+use tokio::task::yield_now;
 use tokio_util::task::TaskTracker;
 use tracing::field::{Field, Visit};
 use tracing::subscriber::with_default;
@@ -775,10 +776,15 @@ impl Calculator {
     }
 }
 
+#[async_trait]
 impl ResponsesCostCalculator for Calculator {
     type Error = IoError;
 
-    fn response_cost(&self, _target: &CostTarget<'_>) -> Result<Option<Decimal>, Self::Error> {
+    async fn response_cost(
+        &self,
+        _target: &CostTarget<'_>,
+    ) -> Result<Option<Decimal>, Self::Error> {
+        yield_now().await;
         if self.fails {
             return Err(IoError::other("the cost lookup failed"));
         }

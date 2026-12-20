@@ -3,10 +3,14 @@ use std::slice;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::password_policy::Settings;
-use betterlite_server::password_policy::bulk::validate_passwords_bulk;
-use betterlite_server::password_policy::error::{ERROR_TYPE, PARAM, PasswordError, STATUS};
-use betterlite_server::password_policy::hashing::{HashError, PasswordHasher, SaltSource};
-use betterlite_server::password_policy::strength;
+use betterlite_server_management::password_policy::bulk::validate_passwords_bulk;
+use betterlite_server_management::password_policy::error::{
+    ERROR_TYPE, PARAM, PasswordError, STATUS,
+};
+use betterlite_server_management::password_policy::hashing::{
+    HashError, PasswordHasher, SaltSource,
+};
+use betterlite_server_management::password_policy::strength;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};

@@ -1,0 +1,9 @@
+kind: helper
+name: passthrough-route-helpers-target-url-query-dropped
+call:
+  b3618:
+    function: target_url
+    base: 'https://api.example.com/v1?api-version=2024-02-01'
+    endpoint: '/chat/completions?stream=true'
+env: {}
+compare: {ignore: []}

@@ -74,7 +74,9 @@ where
         Reply: DeserializeOwned,
     {
         let now = (self.dependencies.clock)();
-        let prepared = self.prepare_request(request, None, optional_params, now)?;
+        let prepared = self
+            .prepare_request(request, None, optional_params, now)
+            .await?;
         let response = self
             .dependencies
             .transport

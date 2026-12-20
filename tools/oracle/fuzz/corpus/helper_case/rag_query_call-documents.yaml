@@ -1,0 +1,10 @@
+kind: helper
+name: rag_query_call-seed-documents
+call:
+  b3461:
+    function: documents
+    search:
+      data:
+        - content: [{type: text, text: alpha}, {type: image, text: skipped}]
+env: {}
+compare: {ignore: []}

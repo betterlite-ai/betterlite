@@ -1,0 +1,35 @@
+name: embeddings-infinity-deployments
+config: |
+  model_list:
+    - model_name: infinity-embed-model
+      litellm_params:
+        model: infinity/bge-small
+        api_base: "{{upstream}}"
+        api_key: oracle-infinity-key
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /openai/deployments/infinity-embed-model/embeddings
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-infinity-embed
+  body:
+    model: infinity-embed-model
+    input: ["hello"]
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-infinity-embed}
+    body:
+      object: list
+      data:
+        - {object: embedding, embedding: [0.1, 0.2], index: 0}
+        - {object: embedding, embedding: [0.3, 0.4], index: 1}
+      model: bge-small
+      usage: {prompt_tokens: 3, total_tokens: 3}
+compare:
+  headers: [content-type, x-litellm-call-id, x-litellm-model-group]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

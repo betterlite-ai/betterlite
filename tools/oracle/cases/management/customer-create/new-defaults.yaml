@@ -1,0 +1,21 @@
+name: customer-create-new-defaults
+config: |
+  general_settings:
+    master_key: oracle-master-new-defaults
+env: {}
+request:
+  method: POST
+  path: /customer/new
+  headers:
+    Authorization: Bearer oracle-master-new-defaults
+  body:
+    user_id: defaults-customer
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

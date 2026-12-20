@@ -1,0 +1,159 @@
+{
+  "kind": "helper",
+  "name": "mcp-upstream-client-stdio",
+  "call": {
+    "b8461": {
+      "server": {
+        "server_id": "s",
+        "name": "sample",
+        "transport": "stdio",
+        "command": "npx",
+        "args": [],
+        "env": {}
+      },
+      "enabled": true,
+      "override": null,
+      "headers": {}
+    }
+  },
+  "calls": [
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "stdio",
+          "command": "/bin/NPX.EXE",
+          "args": [],
+          "env": {}
+        },
+        "enabled": true,
+        "override": null,
+        "headers": {}
+      }
+    },
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "stdio",
+          "command": "npx.cmd",
+          "args": [],
+          "env": {}
+        },
+        "enabled": true,
+        "override": null,
+        "headers": {}
+      }
+    },
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "stdio",
+          "command": "npx.bat",
+          "args": [],
+          "env": {}
+        },
+        "enabled": true,
+        "override": null,
+        "headers": {}
+      }
+    },
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "stdio",
+          "command": "npx.com",
+          "args": [],
+          "env": {}
+        },
+        "enabled": true,
+        "override": null,
+        "headers": {}
+      }
+    },
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "stdio",
+          "command": "sh",
+          "args": [],
+          "env": {}
+        },
+        "enabled": true,
+        "override": null,
+        "headers": {}
+      }
+    },
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "stdio",
+          "command": "npx",
+          "args": []
+        },
+        "enabled": true,
+        "override": null,
+        "headers": {}
+      }
+    },
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "stdio",
+          "command": "npx",
+          "args": [],
+          "env": {
+            "NPM_CONFIG_CACHE": "custom"
+          }
+        },
+        "enabled": true,
+        "override": null,
+        "headers": {}
+      }
+    },
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "stdio",
+          "command": "npx"
+        },
+        "enabled": true,
+        "override": null,
+        "headers": {}
+      }
+    },
+    {
+      "b8461": {
+        "server": {
+          "server_id": "s",
+          "name": "sample",
+          "transport": "stdio",
+          "args": []
+        },
+        "enabled": true,
+        "override": null,
+        "headers": {}
+      }
+    }
+  ],
+  "env": {
+    "LITELLM_ENABLE_MCP_STDIO": "true"
+  },
+  "compare": {
+    "ignore": []
+  }
+}

@@ -1,0 +1,18 @@
+kind: helper
+name: alert-runtime-webhook-environment
+call:
+  b8890:
+    settings:
+      alerting: ["slack"]
+      alerting_threshold_seconds: 300.0
+      alert_types: ["llm_exceptions"]
+      alerting_args: {}
+      alert_type_config: {}
+      alert_to_webhook_url: {llm_exceptions: "http://hook.test/a"}
+    update:
+      alert_to_webhook_url:
+        llm_too_slow: "os.environ/HOOK"
+        budget_alerts: ["os.environ/HOOK", "http://hook.test/b"]
+    environment: {HOOK: "http://hook.test/env"}
+env: {HOOK: "http://hook.test/env"}
+compare: {ignore: []}

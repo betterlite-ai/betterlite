@@ -1,0 +1,70 @@
+task: B830
+deviations:
+  - what: >-
+      After a customer create or block write, betterlite's cache eviction is a no-op. LiteLLM drops
+      end_user_id:<id> for every input id plus end_user_restricted_registry through evict_and_broadcast.
+    why: >-
+      This server build has no end-user auth cache yet, so there is nothing to evict; the eviction keys
+      and call sites are already threaded through the CustomerStore and EndUserCacheEviction ports, so a
+      later cache plugs in without touching the handlers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L108-L124
+  - what: >-
+      POST /customer/block returns 200 with {"blocked_users": [...]} for a non-empty user_ids list. The
+      pinned LiteLLM answers 500 after the upserts commit: FastAPI validates each Prisma row through
+      LiteLLM_EndUserTable, whose before-validator calls values.get("spend"), and a Prisma row has no get.
+    why: >-
+      The endpoint is unusable in the pinned tree and no working setup can rely on that 500; betterlite
+      returns the BlockUsersResponse its decorator declares. The task's block oracle cases run this same
+      handler through the hidden /end_user/block alias, which has no response model, and a Rust route test
+      pins the 200 on both paths.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/models/end_user.py#L29-L34
+  - what: >-
+      On /end_user/block, a litellm_budget_table or object_permission relation that the database left
+      unpopulated serializes as null. LiteLLM registers that hidden alias without a response_model, so it
+      dumps the Prisma row instead of the typed customer row.
+    why: >-
+      The hidden alias has no declared response type to port; betterlite returns the same typed end-user
+      row that /customer/block returns, and the oracle ignores those two pointers.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L193-L205
+  - what: >-
+      Error messages for failures new_end_user raises as an HTTPException (invalid budget duration, no
+      router, unknown default model, budget insert failure, unknown budget) carry the diagnostic alone.
+      LiteLLM passes str(e) through handle_exception_on_proxy, so the body's message is Python's dict repr
+      of the detail.
+    why: >-
+      Python repr and str text is not part of the declared contract, as docs/compatibility.md says;
+      status, type, param and code match LiteLLM.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L8205-L8245
+  - what: >-
+      With no database connected, block returns {"detail": {"error": "Postgres DB Not connected"}}.
+      LiteLLM raises its own HTTPException inside the handler's try and catches it, so the same field
+      reads "500: {'error': 'Postgres DB Not connected'}".
+    why: >-
+      The extra wrap is Python's str(HTTPException) text, which docs/compatibility.md keeps out; the
+      status 500 and the field's presence match.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L180-L190
+  - what: >-
+      A non-admin key on /customer/new gets betterlite's own 401 message instead of LiteLLM's "Only
+      proxy admin can be used to generate, delete, update info for new keys/users/teams." wording.
+    why: >-
+      The route denial belongs to B052, which owns the message for every admin-only route; status 401,
+      type auth_error, param "None" and code "401" match LiteLLM.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/route_checks.py#L240-L257
+kept_bugs:
+  - what: >-
+      A duplicate customer user_id leaves the budget row that new_end_user inserted moments earlier
+      orphaned, because the budget insert is not rolled back when the end-user insert fails its
+      uniqueness check.
+    why: >-
+      The task copies LiteLLM's write order and no rollback, and a client that retries with the same
+      budget fields gets the same outcome; postgres_customer_failures pins the surviving orphan.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L432-L477
+  - what: >-
+      unblock can never work in the MIT tree. The enterprise blocked-user hook import at the top of
+      unblock_user is unconditional and raises ImportError before any database or cache access, so every
+      call gets HTTP 400 "Blocked user check was never set. This call has no effect." plus the
+      missing-enterprise diagnostic.
+    why: >-
+      betterlite has no enterprise directory to load, so the same 400 is the honest answer and the one a
+      client of the MIT package sees; both unblock oracle cases pin it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/customer_endpoints.py#L205-L232

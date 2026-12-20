@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::iter::repeat_with;
 use std::pin::Pin;
 
 use crate::routing_state_store::RoutingStateStore;
@@ -36,33 +37,43 @@ impl BatchReadStore for RoutingStateStore {
         keys: &'store [RouteKey],
     ) -> BatchReadFuture<'store, RouteValue> {
         Box::pin(async move {
-            match self.batch_get(keys).await {
-                Ok(Observed {
-                    value: reads,
-                    warning,
-                }) => BatchRead {
-                    values: reads
+            let outcome: Result<Observed<Vec<Option<RouteValue>>>, StateStoreError> =
+                self.batch_get(keys).await.map(|observed| Observed {
+                    value: observed
+                        .value
                         .into_iter()
                         .map(|read| match read {
                             StoreRead::Missing => None,
                             StoreRead::Value(stored) => Some(stored),
                         })
                         .collect(),
-                    // a breaker event on a completed read means its half-open probe succeeded, so the values are usable
-                    warning: match warning {
-                        Some(StoreWarning::Unavailable { .. }) => Some(ReadWarning::Unavailable),
-                        Some(StoreWarning::Breaker(_)) | None => None,
-                    },
-                },
-                Err(error) => BatchRead {
-                    values: vec![None; keys.len()],
-                    warning: Some(if matches!(error, StateStoreError::CircuitOpen { .. }) {
-                        ReadWarning::CircuitOpen
-                    } else {
-                        ReadWarning::Unavailable
-                    }),
-                },
-            }
+                    warning: observed.warning,
+                });
+            batch_read_outcome(keys.len(), outcome)
         })
+    }
+}
+
+// one shared read outcome over any value type: a breaker event on a completed read means its half-open probe succeeded, so its values are usable
+pub(crate) fn batch_read_outcome<V>(
+    key_count: usize,
+    outcome: Result<Observed<Vec<Option<V>>>, StateStoreError>,
+) -> BatchRead<V> {
+    match outcome {
+        Ok(Observed { value, warning }) => BatchRead {
+            values: value,
+            warning: match warning {
+                Some(StoreWarning::Unavailable { .. }) => Some(ReadWarning::Unavailable),
+                Some(StoreWarning::Breaker(_)) | None => None,
+            },
+        },
+        Err(error) => BatchRead {
+            values: repeat_with(|| None).take(key_count).collect(),
+            warning: Some(if matches!(error, StateStoreError::CircuitOpen { .. }) {
+                ReadWarning::CircuitOpen
+            } else {
+                ReadWarning::Unavailable
+            }),
+        },
     }
 }

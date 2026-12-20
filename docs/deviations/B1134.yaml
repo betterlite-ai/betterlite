@@ -1,0 +1,20 @@
+task: B1134
+deviations:
+- what: >-
+    A call the projection cannot form, or one its is_async bypass matches, is refused with "messages has no Python
+    implementation, ..." instead of running LiteLLM's Python messages implementation.
+  why: >-
+    LiteLLM's public entries pass the Python handler and fall back to it explicitly when _public_request returns None or
+    the bypass matches; betterlite has no Python messages implementation, so every call takes the native-only branch,
+    which refuses exactly those calls with the same message.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/rust_bridge/dispatch.py#L80-L91
+- what: >-
+    The async entry's calls go through the sync dispatch's bypass and signature: an input whose kwargs carry is_async=True
+    is refused, and the wrapper's markers are typed fields rather than kwargs entries.
+  why: >-
+    LiteLLM's _ADISPATCH has no bypass predicate and binds the async handler's signature, where is_async,
+    _litellm_messages_presanitized and container travel in kwargs; betterlite's single native host applies _DISPATCH's
+    projection and bypass to every input because the Python async wrapper is a later binding that never runs in the
+    gateway.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/messages/dispatch.py#L98-L102
+kept_bugs: []

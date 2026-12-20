@@ -1,0 +1,16 @@
+kind: probe
+name: provider-budget-at-limit
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      routing_budgets:
+        deployments:
+          - {id: a, model: openai/gpt-4o}
+          - {id: b, model: anthropic/claude-3-haiku}
+          - {id: c, model: openai/gpt-4o-mini, use_litellm_proxy: true}
+        limit: 1
+        spends: {"provider_spend:openai:1d": 1}
+        tags: [paid]
+        remove: false
+compare: {}

@@ -1,0 +1,12 @@
+model_list:
+  - model_name: jev-router
+    litellm_params:
+      model: openai/gpt-4o
+      complexity_router_config:
+        classifier_type: jev
+        jev_classifier_config:
+          api_key: os.environ/JEV_CORPUS_KEY
+          api_base: https://typesafe.corpus
+          timeout_ms: 2500
+          circuit_breaker_enabled: true
+          circuit_breaker_cooldown_seconds: 7.5

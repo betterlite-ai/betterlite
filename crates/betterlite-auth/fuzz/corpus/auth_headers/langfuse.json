@@ -1,0 +1,1 @@
+{"route":"/langfuse","headers":{"authorization":"Basic dXNlcjpwYXNz"},"pass_through_endpoints":[{"path":"/langfuse","custom_auth_parser":"langfuse","auth":true}]}

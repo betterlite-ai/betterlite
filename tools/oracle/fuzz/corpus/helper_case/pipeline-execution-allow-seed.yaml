@@ -1,0 +1,19 @@
+kind: helper
+name: pipeline-execution-allow-seed
+call:
+  b10160:
+    result:
+      terminal_action: allow
+      step_results:
+        - {guardrail_name: pii, outcome: pass, action_taken: allow}
+      modified_data:
+        model: gpt-4o
+        metadata: {applied_guardrails: [pii]}
+      modify_response_message: null
+      original_exception: null
+    data:
+      model: gpt
+    policy_name: policy
+    original_response: null
+env: {}
+compare: {ignore: []}

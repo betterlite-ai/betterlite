@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use betterlite_http::selected_client::Selected;
 use betterlite_models::decisions::Json;
 use betterlite_openai::vector_stores::Headers as OpenAiHeaders;
 use secrecy::SecretString;
@@ -9,8 +10,9 @@ use super::super::config::{
     Params, PreparedSearch, QuerySearchRequest, SearchConfig, SearchRequest, VectorStoreLogging,
 };
 use super::super::error::SearchError;
-use super::{SearchCall, SearchDeps, Selected};
-use crate::api::vector_store_http_write::service::{ClientKind, ClientSource};
+use super::{SearchCall, SearchDeps};
+use crate::api::vector_store_http_write::service::ClientSource;
+use betterlite_http::client_kind::ClientKind;
 
 pub(super) fn select<'deps, S>(
     deps: &SearchDeps<'deps, S>,

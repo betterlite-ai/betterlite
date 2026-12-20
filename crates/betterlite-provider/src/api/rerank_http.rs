@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::time::{Duration, Instant};
 
+use betterlite_core::api::file_http_content::service::ClientSource;
 use betterlite_core::api::vector_store_http_write::error::handle_error;
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_logging::logging_pre_post::env::PrePostEnv;
-use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::python_json;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::rerank_contracts::records::RerankResponse;
@@ -14,10 +15,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use url::Url;
 
-use self::client::RerankTransport as _;
-use self::client::{
-    ClientKind, ClientSource, RerankHttpRequest, SuppliedClient, client_kind, select_client,
-};
+use self::client::{RerankHttpRequest, RerankTransport, client_kind, select_client};
 use self::convert::{Sent, provider_response, send_facts, status_facts};
 use self::error::RerankHttpError;
 use self::logging::log_pre_call;
@@ -47,11 +45,6 @@ pub struct RerankCall<'call> {
     pub logging: &'call mut RerankLogging,
 }
 
-pub struct RerankLogContext<'borrow, 'env> {
-    pub state: &'borrow mut LoggingState,
-    pub env: &'borrow PrePostEnv<'env>,
-}
-
 pub struct RerankDeps<'deps, C: BaseRerankConfig, S: ClientSource> {
     pub config: &'deps C,
     pub source: &'deps S,
@@ -67,7 +60,7 @@ struct Prepared {
 fn prepare<C>(
     config: &C,
     call: &RerankCall<'_>,
-    log: &mut RerankLogContext<'_, '_>,
+    log: &mut LogContext<'_, '_>,
 ) -> Result<Prepared, RerankHttpError<C::Error>>
 where
     C: BaseRerankConfig,
@@ -166,11 +159,11 @@ where
 pub async fn rerank<C, S>(
     call: RerankCall<'_>,
     deps: RerankDeps<'_, C, S>,
-    log: &mut RerankLogContext<'_, '_>,
+    log: &mut LogContext<'_, '_>,
 ) -> Result<RerankResponse, RerankHttpError<C::Error>>
 where
     C: BaseRerankConfig,
-    S: ClientSource,
+    S: ClientSource<Client: RerankTransport>,
 {
     let prepared = prepare(deps.config, &call, log)?;
     let kind = client_kind(&call.is_async);

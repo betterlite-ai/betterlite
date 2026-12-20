@@ -4,13 +4,13 @@ use betterlite_config::sections::callback_settings::CallbackEntry;
 use betterlite_config::sections::callback_settings::names::CallbackName;
 
 use super::{CatalogError, CatalogInputs};
+use crate::aws_credentials::CredentialRequest;
 use crate::callback_logger::CallbackLogger;
 use crate::http_analytics_loggers::delivery::PooledDelivery;
 use crate::legacy_dynamodb::DynamoDbLogger;
 use crate::legacy_dynamodb::client::HttpDynamoClient;
 use crate::legacy_dynamodb::settings;
 use crate::sqs_logging::clock::SystemClock;
-use crate::sqs_logging::credentials::{CredentialParams, EnvironmentCredentials};
 
 mod tests;
 
@@ -29,10 +29,11 @@ pub fn build(inputs: &CatalogInputs) -> Result<Arc<dyn CallbackLogger>, CatalogE
         delivery: PooledDelivery {
             client: inputs.http.clone(),
         },
-        credentials: Arc::new(EnvironmentCredentials {
-            environment: Arc::clone(&inputs.env),
-        }),
-        params: CredentialParams::default(),
+        aws: Arc::clone(&inputs.aws),
+        request: CredentialRequest::DefaultChain {
+            keys: None,
+            region: Some(resolved.region_name.clone()),
+        },
         clock: Arc::new(SystemClock),
         endpoint: settings::endpoint_url(&resolved.region_name),
         region: resolved.region_name.clone(),

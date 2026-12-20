@@ -1,0 +1,15 @@
+kind: helper
+name: member-row-write-new-user-defaults
+call:
+  member_row_write:
+    user_id: member-1
+    user_email: null
+    default_internal_user_params:
+      models: [gpt-4o, claude-3]
+      max_budget: 25.5
+      budget_duration: 30d
+      user_email: config@example.com
+    max_internal_user_budget: 100.0
+    internal_user_budget_duration: 1d
+env: {}
+compare: {ignore: []}

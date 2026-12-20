@@ -32,7 +32,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
-use super::{CometapiEmbedding, SharedEmbedding, shared_embedding};
+use super::{CometapiEmbedding, SharedEmbedding, send_shared};
 use crate::prepared::{PreparedChat, PreparedRequest};
 
 const INIT: &str = r#"{"model":"gpt-4o","call_type":"embedding","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"fn-1","litellm_trace_id":"trace-1"}"#;
@@ -439,7 +439,7 @@ async fn the_shared_handler_plans_sends_and_finishes_the_original_call() {
     let (request, answer) = timeout(EXCHANGE_TIMEOUT, async {
         tokio::join!(
             serve(&listener),
-            shared_embedding(&embedding, &client, &mut state, &env)
+            send_shared(embedding.handler_call(), &client, &mut state, &env)
         )
     })
     .await

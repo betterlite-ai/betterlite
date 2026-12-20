@@ -1,0 +1,21 @@
+task: B862
+deviations:
+  - what: >-
+      Updating an entity's existing budget when the request data also carries a budget_id applies the
+      update to the existing budget; LiteLLM raises a duplicate-keyword TypeError instead.
+    why: >-
+      LiteLLM splats the extracted budget data into BudgetNewRequest(budget_id=existing_budget_id, ...).
+      Any model dump with a set budget_id, and any mapping with a budget_id key, puts budget_id in that
+      data, so Python raises `got multiple values for keyword argument 'budget_id'`, which surfaces as an
+      HTTP 500. A working setup cannot rely on that 500, and the call clearly intends to update the
+      existing budget and then report the requested id.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/utils.py#L255
+kept_bugs:
+  - what: >-
+      An entity budget update writes only the ten fields BudgetNewRequest declares; allowed_models,
+      temp_budget_increase and temp_budget_expiry carried in the data are silently dropped.
+    why: >-
+      LiteLLM splats the data into BudgetNewRequest, whose declaration has no such fields, and pydantic
+      ignores extra keywords. A setup passing these fields to an entity update sees no effect, so the
+      behavior is copied rather than silently widened.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L2042

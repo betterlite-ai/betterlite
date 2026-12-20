@@ -1,0 +1,12 @@
+kind: probe
+name: heuristic-first-needs-signal
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      llm_classifier:
+        kind: heuristic_first
+        threshold: COMPLEX
+        prompt: "Write a paragraph about the history of the bicycle in the Netherlands."
+        replies:
+          - {tier: SIMPLE}

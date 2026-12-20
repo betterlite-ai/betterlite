@@ -27,6 +27,7 @@ use super::adapter::ClickHouseAdapter;
 use super::build;
 use super::rows::{LimitedWriter, compressed_rows, content_token};
 use super::storage::{ClickHouseHttpStorage, ClickHouseStorageError};
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::callback_logger::CallbackLogger as _;
 use crate::callback_logger::event::LoggerEvent;
 use crate::clickhouse::clickhouse_logging::batch_logger::ClickHouseBatchLogger;
@@ -138,6 +139,7 @@ fn inputs(environment: &[(&str, &str)]) -> CatalogInputs {
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("valid proxy policy"),
     );
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(
             ConfigLoader {
                 lookup: BTreeMap::new(),

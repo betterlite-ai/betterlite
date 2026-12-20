@@ -1,0 +1,48 @@
+kind: http_scenario
+name: caller-embedding-selection-is-rejected
+config: |-
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: embedding-model
+    request:
+      method: POST
+      path: /v1/vector_stores/vs_a/search
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-embedding-model}
+      body: {query: hello, embedding_model: null}
+    upstream: []
+    compare: {headers: [content-type], body: whole}
+  - name: litellm-credential-name
+    request:
+      method: POST
+      path: /v1/vector_stores/vs_a/search
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-litellm-credential-name}
+      body: {query: hello, litellm_credential_name: null}
+    upstream: []
+    compare: {headers: [content-type], body: whole}
+  - name: litellm-embedding-model
+    request:
+      method: POST
+      path: /v1/vector_stores/vs_a/search
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-litellm-embedding-model}
+      body: {query: hello, litellm_embedding_model: null}
+    upstream: []
+    compare: {headers: [content-type], body: whole}
+  - name: litellm-embedding-config
+    request:
+      method: POST
+      path: /v1/vector_stores/vs_a/search
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-litellm-embedding-config}
+      body: {query: hello, litellm_embedding_config: null}
+    upstream: []
+    compare: {headers: [content-type], body: whole}
+  - name: all
+    request:
+      method: POST
+      path: /v1/vector_stores/vs_a/search
+      headers: {authorization: Bearer oracle-master, content-type: application/json, x-litellm-call-id: vector-all}
+      body: {litellm_embedding_config: {}, litellm_embedding_model: test, litellm_credential_name: inner, embedding_model: test}
+    upstream: []
+    compare: {headers: [content-type], body: whole}

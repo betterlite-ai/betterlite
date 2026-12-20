@@ -1,0 +1,19 @@
+kind: helper
+name: key-info-v2-filters-inaccessible-rows
+call:
+  b778:
+    route: v2
+    caller: {role: internal_user, api_key: hash-mine, user_id: owner-1}
+    key: null
+    keys: [hash-mine, hash-other]
+    key_aliases: null
+    live: null
+    deleted: null
+    rows:
+      - {token: hash-mine, user_id: owner-1}
+      - {token: hash-other, user_id: owner-2}
+    alias_rows: []
+    windows: {}
+    model_spend: {}
+env: {}
+compare: {ignore: []}

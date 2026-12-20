@@ -1,0 +1,33 @@
+kind: sdk_http
+name: sdk-http-messages-chat-provider-failure
+env: {}
+call:
+  messages_chat_call:
+    runs:
+      - request:
+          max_tokens: 32
+          messages: [{role: user, content: Hi}]
+          model: gpt-4o-mini
+      - request:
+          max_tokens: 32
+          messages: [{role: user, content: Hi}]
+          model: gpt-4o-mini
+          stream: true
+upstream:
+  - status: 401
+    headers: {content-type: application/json}
+    body:
+      error: {type: null, param: null, code: null, message: bad key}
+  - status: 401
+    headers: {content-type: application/json}
+    body:
+      error: {type: null, param: null, code: null, message: bad key}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - pointer: /messages_chat_call/value/runs/0/failure/message
+      why: B011 compares a provider error by class, status and body-projected type/param/code, never by message text, and LiteLLM prefixes its own exception name onto the text
+    - pointer: /messages_chat_call/value/runs/1/failure/message
+      why: the streamed 401 ends before any event, so its failure keeps the same B011 message normalization and still makes one POST

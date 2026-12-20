@@ -1,4 +1,5 @@
 use betterlite_http::proxy::outbound::RequestBody;
+use betterlite_http::selected_client::Selected;
 use betterlite_openai::response_resources::request::ResourceRequest;
 use betterlite_prompts::arguments::json::Object;
 use http::HeaderMap as HttpHeaders;
@@ -8,7 +9,7 @@ use url::Url;
 use super::super::body::SignedBody;
 use super::super::config::{CompactConfig, CompactTransformRequest, Headers, SignRequest, Signed};
 use super::super::error::{CompactError, Stage};
-use super::{ClientKind, ClientSource, CompactCall, CompactDeps, Selected};
+use super::{ClientKind, ClientSource, CompactCall, CompactDeps};
 
 // The supplied client is reused only when its class matches the handler's, as isinstance does in LiteLLM
 pub(super) fn select_client<'deps, C, S>(

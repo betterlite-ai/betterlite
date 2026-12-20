@@ -1,0 +1,11 @@
+kind: helper
+name: vertex-ai-live-turn-grounding-after-last-usage-ignored
+call:
+  b3643:
+    websocket_messages:
+      - usageMetadata: {promptTokenCount: 1}
+      - serverContent:
+          groundingMetadata:
+            webSearchQueries: ["cats"]
+env: {}
+compare: {ignore: []}

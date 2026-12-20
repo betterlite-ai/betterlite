@@ -1,0 +1,235 @@
+kind: http_scenario
+name: file-read-route-target-selection
+config: |-
+  model_list:
+    - model_name: routed
+      litellm_params:
+        model: openai/gpt-routed
+        api_base: "{{upstream}}/v1"
+        api_key: routed-key
+      model_info:
+        id: routed-id
+    - model_name: other
+      litellm_params:
+        model: openai/gpt-other
+        api_base: "{{upstream}}/v1"
+        api_key: other-key
+      model_info:
+        id: other-id
+  general_settings:
+    master_key: sk-test
+  router_settings:
+    num_retries: 0
+env: {}
+steps:
+  - name: two-targets-rejected
+    request:
+      method: GET
+      path: /v1/files?target_model_names=a%2Cb
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: trailing-comma-is-two-targets
+    request:
+      method: GET
+      path: /v1/files?target_model_names=a%2C
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: model-wins-over-targets
+    request:
+      method: GET
+      path: /v1/files?target_model_names=a%2Cb&model=other
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: file-a
+              object: file
+              bytes: 3
+              created_at: 1
+              filename: a.txt
+              purpose: assistants
+          has_more: false
+          first_id: file-a
+          last_id: file-a
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: single-target-uses-its-credentials
+    request:
+      method: GET
+      path: /v1/files?target_model_names=other
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: file-a
+              object: file
+              bytes: 3
+              created_at: 1
+              filename: a.txt
+              purpose: assistants
+          has_more: false
+          first_id: file-a
+          last_id: file-a
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: purpose-travels-with-target
+    request:
+      method: GET
+      path: /files?target_model_names=other&purpose=batch
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: file-a
+              object: file
+              bytes: 3
+              created_at: 1
+              filename: a.txt
+              purpose: batch
+          has_more: false
+          first_id: file-a
+          last_id: file-a
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: empty-target-falls-through
+    request:
+      method: GET
+      path: /v1/files?target_model_names=
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: file-a
+              object: file
+              bytes: 3
+              created_at: 1
+              filename: a.txt
+              purpose: assistants
+          has_more: false
+          first_id: file-a
+          last_id: file-a
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: path-provider-beats-query
+    request:
+      method: GET
+      path: /openai/v1/files?custom_llm_provider=zzz
+      headers:
+        authorization: Bearer sk-test
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: file-a
+              object: file
+              bytes: 3
+              created_at: 1
+              filename: a.txt
+              purpose: assistants
+          has_more: false
+          first_id: file-a
+          last_id: file-a
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: header-provider-selected
+    request:
+      method: GET
+      path: /v1/files
+      headers:
+        authorization: Bearer sk-test
+        custom-llm-provider: openai
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          object: list
+          data:
+            - id: file-a
+              object: file
+              bytes: 3
+              created_at: 1
+              filename: a.txt
+              purpose: assistants
+          has_more: false
+          first_id: file-a
+          last_id: file-a
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: single-target-is-not-trimmed
+    request:
+      method: GET
+      path: /v1/files?target_model_names=%20other%20
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - name: unknown-provider-fails
+    request:
+      method: GET
+      path: /v1/files?custom_llm_provider=zzz
+      headers:
+        authorization: Bearer sk-test
+    upstream: []
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

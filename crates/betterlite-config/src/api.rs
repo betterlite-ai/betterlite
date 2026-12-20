@@ -1,5 +1,6 @@
 pub mod file_azure_storage;
 pub mod fine_tuning_provider_config;
+pub mod provider_globals;
 pub mod realtime_backend_transport;
 pub mod realtime_connect;
 pub mod realtime_connection_plan;

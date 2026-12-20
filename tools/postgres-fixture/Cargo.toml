@@ -18,7 +18,7 @@ sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-postgres.workspace = true
+tokio-postgres = { workspace = true, features = ["with-chrono-0_4"] }
 tokio-postgres-rustls-improved.workspace = true
 url = "2.5.8"
 uuid.workspace = true

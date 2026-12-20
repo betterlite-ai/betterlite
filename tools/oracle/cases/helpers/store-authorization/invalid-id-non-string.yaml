@@ -1,0 +1,12 @@
+kind: helper
+name: rag-store-invalid-id-non-string
+call:
+  b3463:
+    settings: {}
+    team_id: blue
+    stores: []
+    ingest_options:
+      vector_store: {vector_store_id: vs_docs}
+      metadata: [{vector_store_id: 17}]
+env: {}
+compare: {ignore: []}

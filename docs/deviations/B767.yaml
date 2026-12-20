@@ -1,0 +1,12 @@
+task: B767
+deviations:
+  - what: The mapping request decoder rejects a body over 1048576 bytes or one nested deeper than 64 levels with a typed 422 issue instead of parsing it.
+    why: The task bounds this new outside-byte decoder; both limits are far above any mapping request a working setup sends, and the failure is a typed refusal rather than an allocation or a stack overflow.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/jwt_key_mapping_endpoints.py#L28-L38
+  - what: A framework request-validation refusal answers 422 with {type, loc, message} issues, where FastAPI's pydantic body also carries msg, input and ctx.
+    why: The task compares the status, issue type and location for these refusals and ignores the detail wording; the typed decoder names the offending field instead of echoing the body.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/jwt_key_mapping_endpoints.py#L305-L308
+  - what: A post-commit eviction error from the cache port answers the operation-specific 500 while the committed write stays visible, where LiteLLM's evict_and_broadcast catches cache-backend errors and the endpoint succeeds.
+    why: B878's InvalidationTransport::evict_and_broadcast is infallible like LiteLLM's, so production never reaches this branch; the injected port in the tests keeps the failure visible to prove the write is never rolled back, and the deviation is unreachable through the production composition.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/auth_cache_invalidation_pubsub.py#L126-L144
+kept_bugs: []

@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use betterlite_http::client_kind::ClientKind;
+use betterlite_http::selected_client::Selected;
 use betterlite_http::url_path::encode_segment;
 use betterlite_models::decisions::Json;
 use betterlite_openai::vector_stores::Headers as OpenAiHeaders;
@@ -8,7 +10,7 @@ use secrecy::SecretString;
 use url::Url;
 
 use super::super::{config::WriteConfig, error::WriteError};
-use super::{ClientKind, ClientSource, Selected, WriteCall, WriteDeps, WriteTarget};
+use super::{ClientSource, WriteCall, WriteDeps, WriteTarget};
 
 pub(super) fn select_client<'borrow, 'deps, C, S>(
     deps: &'borrow WriteDeps<'deps, C, S>,

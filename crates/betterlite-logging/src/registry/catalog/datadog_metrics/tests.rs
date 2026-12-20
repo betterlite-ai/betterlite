@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::build;
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::registry::catalog::{CatalogError, CatalogInputs, LoggerCatalog};
 
 fn inputs(environment: BTreeMap<String, String>) -> CatalogInputs {
@@ -18,6 +19,7 @@ fn inputs(environment: BTreeMap<String, String>) -> CatalogInputs {
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("valid proxy policy"),
     );
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(
             ConfigLoader {
                 lookup: BTreeMap::new(),

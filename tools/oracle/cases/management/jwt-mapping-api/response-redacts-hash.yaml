@@ -1,0 +1,46 @@
+kind: helper
+name: response-redacts-hash
+call:
+  b767:
+    calls:
+      # a create answers the ten response fields and neither the plaintext key nor the stored hash
+      - route: create
+        body: {jwt_claim_name: role, jwt_claim_value: admin, key: sk-secret-plaintext, description: created}
+        query: {}
+        rows: []
+        caller: &admin {user_id: admin-user, user_role: proxy_admin}
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # info answers the ten fields of a seeded row
+      - route: info
+        body: null
+        query: {id: m1}
+        rows: &rows
+          - {id: m1, jwt_issuer: "https://issuer.example", jwt_claim_name: role, jwt_claim_value: admin, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", description: seed, is_active: true, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", created_by: seed, updated_by: seed}
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # an update answers the ten fields after the write
+      - route: update
+        body: {id: m1, key: sk-next-plaintext}
+        query: {}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+      # list answers the same ten fields per row
+      - route: list
+        body: null
+        query: {}
+        rows: *rows
+        caller: *admin
+        failure: null
+        failure_kind: null
+        cache_failure: false
+env: {}
+compare:
+  ignore:
+    - {pointer: /value/0/body/id, why: betterlite stores a fresh UUID and LiteLLM's fake table a fixed id}

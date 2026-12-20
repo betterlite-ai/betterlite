@@ -11,7 +11,7 @@ use betterlite_bedrock::claude_platform::chat::{
 use betterlite_bedrock::claude_platform::convert;
 use betterlite_bedrock::claude_platform::error::ChatValidationError;
 use betterlite_bedrock::claude_platform::native::{
-    NativePrepared, NativeRequest, NativeSources, transform_request as native_transform,
+    NativePrepared, NativeRequest, PlatformSources, transform_request as native_transform,
 };
 use betterlite_bedrock::mantle_inputs::region::split_region_prefix;
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
@@ -228,7 +228,7 @@ impl Fixture {
                 optional_params,
                 litellm_params: input.litellm_params.clone(),
             },
-            &mut NativeSources {
+            &mut PlatformSources {
                 environment: &mut environment,
                 catalogs: &catalogs,
                 budgets: &self.budgets,

@@ -1,0 +1,38 @@
+name: model-public-settings-useful-links-success
+config: |
+  general_settings:
+    master_key: oracle-master
+# The six HTTP cases share this group, its fixture and its two gateways.
+env:
+  ORACLE_CASE_GROUP: model-public-settings
+  STORE_MODEL_IN_DB: "True"
+request:
+  method: POST
+  path: /model_hub/update_useful_links
+  headers:
+    Authorization: Bearer sk-admin-token
+    Content-Type: application/json
+  body:
+    useful_links:
+      Docs: https://example.com/docs
+      Status:
+        url: https://status.example.com
+        index: 1
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: admin-user}
+      - {user_id: ordinary-user}
+    teams:
+      - {team_id: team-red, team_alias: Red Team}
+    memberships:
+      - {user_id: admin-user, team_id: team-red}
+    keys:
+      - {token: sk-admin-token, user_id: admin-user, team_id: team-red, role: proxy_admin}
+      - {token: sk-ordinary-token, user_id: ordinary-user, role: internal_user}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

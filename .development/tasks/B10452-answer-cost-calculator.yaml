@@ -1,0 +1,153 @@
+id: B10452
+title: CostRecorder takes a served answer's JSON and builds the arguments completion_cost reads from it
+description: >-
+  LiteLLM prices a served answer through the logging object's _response_cost_calculator (litellm_logging.py
+  L1798-L1961). That method calls response_cost_calculator (cost_calculator.py L1979-L2072), and that calls
+  completion_cost. B1717's CostRecorder (betterlite-core cost/recording.rs) ports the first and takes the second
+  through its CostCalculation port, but only the core recording tests and the cost_recording oracle helper implement
+  that port, and the recorder can't carry what completion_cost reads: its inputs hold no answer body, no image count,
+  size or quality, no rerank billed units, no response duration and none of the logging object's fields.
+
+
+  LiteLLM's completion_cost reads those off the answer. An image generation or edit goes to
+  route_image_generation_cost_calculator (cost_calculator.py L1582-L1600) with the response's size, quality, len(data)
+  and usage, and falls back to the request's size and quality in optional_params (llm_cost_calc/utils.py
+  L1912-L2093). A speech answer is HttpxBinaryResponseContent, no BaseModel (types/llms/openai.py L121-L126), so
+  completion_cost counts the input's tokens (L1551-L1560) and cost_per_token prices its characters or its tokens by
+  the model's cost metric (L568-L608). Transcription reads `_hidden_params.audio_transcription_duration`, else the
+  response's duration (L1652-L1661), and prices seconds, or tokens when the usage has token details (L640-L654).
+  Rerank reads meta.billed_units and counts a missing search_units as 1 (L1662-L1676, rerank_cost L2369-L2402).
+  Moderation has no branch: cost_per_token runs with the moderation call type and no usage. completion_cost also
+  stores the cost breakdown on the logging object it is handed (_store_cost_breakdown_in_logging_obj, L1221-L1290)
+  and reads that object's model, litellm_params and response time (L1317-L1329, _deployment_model_info
+  L2075-L2097).
+
+
+  This task gives the recorder that input and builds the arguments from it, all in betterlite-core. B10468 writes the
+  production calculator over them; B10453 and B10469 run the recorder in the success log, and B10435's
+  update_response_metadata step prices through B10468's calculator with the parts built here.
+
+
+  The recorder's input, in cost/recording.rs. Add `RecordResponse::Body { kind: ResponseKind, body: &Json }`: a
+  served answer as the gateway holds it, the JSON of LiteLLM's typed result with `_hidden_params` inside. The recorder
+  reads model, usage (BillingUsage::Mapping), service_tier, `_hidden_params` and background from it the way it reads
+  a Typed response. A Speech body is the exception: _response_cost_calculator still reads its hidden response_cost and
+  model_id (L1852-L1868), but response_cost_calculator and completion_cost treat it as no BaseModel, so the calculator
+  gets ResponseView::Other for it. CostRequest gains `body: Option<&Json>` (the answer of a Body, None for the other
+  variants) and `logging: LoggingView` (cost/special/request.rs) with the log's model, litellm_params and start and
+  end times. CostCalculation::calculate answers the charge together with the CostBreakdownInput completion_cost
+  stored, when it stored one, and after a successful calculation the recorder writes it onto the log through
+  LoggingState's CostBreakdownTarget (betterlite-logging cost_breakdown.rs); a failed calculation writes none. The
+  core recording tests' FakeCalculator and the cost_recording oracle helper's Calculator
+  (tools/oracle/src/helpers/core_ops/cost_recording/calculator.rs) answer no breakdown, so their outputs stay as they
+  are. identity.rs's `unbilled(log, background)` keeps its rule, but its body becomes a public `unbilled_call(call_type:
+  &str, litellm_params: &IndexMap<String, Json>, background: bool) -> bool`, so a caller that holds no log applies
+  is_unbilled_non_inference_call (internal_call_metadata.py L69-L88) the same way.
+
+
+  The answer's parts, in cost/recording/answer_parts.rs (declare `pub mod answer_parts;` in recording.rs) with tests
+  in answer_parts/tests.rs. `answer_view(kind, body)` is the view a Body gives, public, so a caller that holds no log
+  builds the same CostRequest the recorder builds. `answer_kind(call_type: CallType) -> ResponseKind` is an exhaustive
+  match naming the result type LiteLLM returns for each call type (chat completions Chat, text completions
+  TextCompletion, embeddings Embedding, image generations and edits Image, transcriptions Transcription, speech
+  Speech, rerank Rerank, Responses Responses, every other call type Other). `AnswerParts::read(request:
+  &CostRequest) -> Result<AnswerParts, AnswerPartsError>` projects request.body by request.call_type into owned
+  values: for image_generation, aimage_generation, image_edit and aimage_edit an ImageBilling (betterlite-models
+  image_cost.rs) with image_count the length of data, size, quality and usage as an ImageUsageView; for transcription
+  and atranscription a TranscriptionDuration (HiddenDuration Missing, Null or Seconds from
+  `_hidden_params.audio_transcription_duration`, and the body's duration) and the body's usage as a TranscriptionUsage
+  when it has that shape; for rerank and arerank the RerankUnits of meta.billed_units; for a chat or Responses answer
+  the ToolBillingResponse view (betterlite-models tool_signals/response.rs) the built-in tool fees read; and
+  BuiltInToolParams from request.standard_built_in_tools_params. `AnswerParts::completion_args(&self, request) ->
+  CompletionArgs` then fills billing with the model, the prompt (the speech input CostRequest already carries), empty
+  messages and completion, the call type parsed into CallType, custom_llm_provider, region_name, router_model_id,
+  custom_pricing, base_model, optional_params and the response view, and charge with data_residency, vertex_location,
+  the logging view and these parts, every other part empty. A call type CallType does not know is an
+  AnswerPartsError, as CallTypes(call_type) raises in LiteLLM.
+
+
+  Tests. answer_parts tests: an image answer with two data items, a size and a quality; a gpt-image-1 answer with
+  token usage; a transcription answer with a hidden duration, with a null hidden duration and with only the body's
+  duration; a rerank answer with and without billed units; a chat answer with url_citation annotations;
+  completion_args for a speech request carries its input as the prompt; a call type CallType does not know;
+  answer_kind for one call type of each family; answer_view for a speech body is ResponseView::Other.
+  cost/recording/tests/answers.rs (declare it in tests.rs; tests.rs is at 995 lines), names starting `answer_`: a Body
+  prices through the calculator with its kind's view, its body and the log's logging view; a speech Body's hidden
+  response_cost wins without the calculator; a breakdown the calculator answers lands on the log's cost_breakdown and
+  billed_token_rates, and a failed calculation leaves cost_breakdown empty; unbilled_call answers what unbilled
+  answers for a background poll origin and for a retrieval call type.
+scope:
+  paths:
+  - crates/betterlite-core/src/cost/recording.rs
+  - crates/betterlite-core/src/cost/recording/flow.rs
+  - crates/betterlite-core/src/cost/recording/view.rs
+  - crates/betterlite-core/src/cost/recording/identity.rs
+  - crates/betterlite-core/src/cost/recording/breakdown.rs
+  - crates/betterlite-core/src/cost/recording/answer_parts.rs
+  - crates/betterlite-core/src/cost/recording/answer_parts/**
+  - crates/betterlite-core/src/cost/recording/tests.rs
+  - crates/betterlite-core/src/cost/recording/tests/**
+  - tools/oracle/src/helpers/core_ops/cost_recording.rs
+  - tools/oracle/src/helpers/core_ops/cost_recording/calculator.rs
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L1798-L1961
+  why: _response_cost_calculator, the recorder's spec, and the kwargs it hands response_cost_calculator.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1545-L1676
+  why: What completion_cost reads off a typed answer, a non-BaseModel answer, an image, a transcription and a rerank.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L568-L654
+  why: cost_per_token's speech, rerank and transcription branches.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/utils.py#L1912-L2093
+  why: route_image_generation_cost_calculator and the size, quality and count it resolves.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L1221-L1290
+  why: The breakdown completion_cost stores on the logging object.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L2075-L2097
+  why: _deployment_model_info reads the logging object's litellm_params.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/llms/openai.py#L121-L126
+  why: HttpxBinaryResponseContent, the speech result that is no BaseModel.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/internal_call_metadata.py#L69-L88
+  why: is_unbilled_non_inference_call, the rule unbilled_call shares.
+dod:
+- text: >-
+    CostRecorder records a served answer's JSON, hands the calculator the answer and the log's model, litellm_params
+    and times, and writes the breakdown a successful calculation answers onto the log.
+  proof: [recorder-tests, regressions]
+- text: >-
+    AnswerParts reads the image, transcription, rerank and built-in tool parts of an answer and builds the
+    CompletionArgs response_cost_calculator hands completion_cost; answer_kind, answer_view and unbilled_call serve a
+    caller without a log.
+  proof: [answer-parts-tests, recorder-tests]
+- text: The core cost tests and the cost_recording helper cases still pass.
+  proof: [regressions]
+checks:
+  mutants_tests: 'test(/^cost::recording::/)'
+  optional: [mutants]
+  commands:
+  - id: answer-parts-tests
+    why: The parts projection is missing or reads a part from the wrong field.
+    run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^cost::recording::answer_parts::/)'
+  - id: recorder-tests
+    why: The recorder does not take an answer body, hands the calculator no logging view, drops the breakdown, or keeps the unbilled rule private.
+    run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^cost::recording::tests::answers::answer_/)'
+  - id: regressions
+    why: The recorder's new input broke a core cost test or a cost_recording case.
+    run: >-
+      test -s crates/betterlite-core/src/cost/recording/answer_parts.rs
+      && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^cost::/)'
+      && cargo run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops -- tools/oracle/cases/helpers/cost-recording/*.yaml
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The production calculator over the server's CostService and its oracle cases: B10468. update_response_metadata's pricing: B10435. The success log's cost step: B10453, and its production recorder: B10469."
+- "OCR, search, vector store search, video, batch, A2A and MCP answers: their routes and protocol code price them before any update_response_metadata step (search_call_routes, vector_store_routes/projection.rs, betterlite-a2a cost_calculator.rs), and the recorder takes a hidden response_cost before the calculator; their body parts are not read here."
+pitfalls:
+- "flow.rs is at 264 lines and recording/tests.rs at 995; put the breakdown capture and write in breakdown.rs and the new tests in tests/answers.rs."
+- "_response_cost_calculator takes a hidden response_cost only when it is not None (L1858), so a null hidden cost still runs the calculator."
+- "response_cost_calculator's provider cost header (llm_provider-x-litellm-response-cost) applies only to a BaseModel answer (L2046-L2050); never let a speech Body reach core's header_cost as a Typed view."
+- "Rerank's search_units default of 1 feeds completion_tokens, while RerankBilledUnits keeps the raw None; rerank_cost reads the units, so keep both."
+- "A transcription's hidden audio_transcription_duration of null is HiddenDuration::Null, not Missing: LiteLLM's .get with a default answers None for a present null key and never reads the body's duration."
+- "The image projection's size and quality are the response's own fields; the request's optional_params size and quality are core's fallback, so do not copy them into ImageBilling."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 1

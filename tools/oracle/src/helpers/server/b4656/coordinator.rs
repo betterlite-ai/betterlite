@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use betterlite_server::mcp::outbound_credentials::refresh_store::InProcessRefreshCoordinator;
-use betterlite_server::mcp::outbound_credentials::{
+use betterlite_server_mcp::mcp::outbound_credentials::refresh_store::InProcessRefreshCoordinator;
+use betterlite_server_mcp::mcp::outbound_credentials::{
     OAuthToken, RefreshCoordinator as _, RefreshStep, TokenKey, TokenStoreUnavailable,
 };
 use serde_json::Value;

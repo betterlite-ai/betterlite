@@ -1,0 +1,164 @@
+id: B10406
+title: Shadow eval router, judge router and judge SDK over the proxy router
+description: >-
+  LiteLLM's ShadowEvalLogger reads the proxy's router at call time through `default_router_provider` (llm_judge.py
+  L21-L27). The shadow arm calls `router.acompletion(model=target_model, messages=..., metadata=..., num_retries=0,
+  fallbacks=[], **shadow_params)` (shadow_eval_logger.py L1266-L1314). The judge goes through `judge_acompletion`
+  (llm_judge.py L112-L138): when the router serves the judge model for the caller's team it calls the router with
+  `num_retries=0, fallbacks=[], drop_params=True`, otherwise `litellm.acompletion(model, messages, num_retries=0,
+  drop_params=True, **params)`. The hook also resolves model groups through `router.model_group_alias`
+  (shadow_eval_logger.py L788-L801). betterlite-server-inference declares each of these as a trait: B4084's
+  `ShadowRouterProvider` and `ShadowRouter` (shadow_calls.rs), B4080's `JudgeRouter` and `JudgeSdk`
+  (judge_targets/router.rs, judge_targets/sdk.rs) and B118's `ShadowRouterAliases` (shadow_eval_logger/traits.rs).
+  Only test fakes implement them, so B069's ShadowEvalStartup has no production router. This task writes the
+  production implementations. They live in betterlite-server, module `app::inference::shadow_eval`
+  (crates/betterlite-server/src/app/inference/shadow_eval.rs and shadow_eval/, tests in shadow_eval/tests.rs), since
+  deny.toml lets only betterlite-server, betterlite-python and betterlite reach betterlite-router-ports. The architect
+  declares `pub mod shadow_eval;` in app/inference.rs. Nothing registers or calls these yet; B10408 hands them to the
+  logger.
+
+
+  The provider. `pub struct ShadowRouters { pub source: Arc<dyn RouterSource>, pub completion: RouterCompletion }` is
+  built by `pub fn shadow_routers(state: &ServerState) -> Result<ShadowRouters, RouterPortError>`. It calls B8630's
+  `app::inference::router_completion::router_completion(state)` once and takes `state.shared.router` (B8610's
+  `Arc<RouterHandle>`, a RouterSource since B8630) as the source. Every method calls `source.current()` once, so a
+  router the database sync installs later is the one the next sample reads, as LiteLLM reads `llm_router` per call.
+  `ShadowRouterProvider::shadow_router` answers None while the source answers NoRouter; B4084's call_router_shadow
+  then writes LiteLLM's "no router configured on this pod" row. With a router it answers an `Arc<RouterShadow>` over a
+  clone of the completion. `judge_router` answers None without a router, otherwise an `Arc<RouterJudge>` holding the
+  current `Arc<ProxyRouter>` and a clone of the completion. `ShadowRouterAliases::model_group_aliases` collects the
+  current router's `ProxyRouter::model_group_aliases()` pairs into a BTreeMap: each alias with the group
+  `AliasTarget::resolved` gives, the port of LiteLLM's resolve_model_group_alias (router_utils/common_utils.py
+  L43-L61). Without a router the map is empty.
+
+
+  The shadow call. `RouterShadow` implements `ShadowRouter`. It turns the `ShadowCall` into one `RequestMap` in
+  LiteLLM's keyword order: `model`, `messages` as a list, `metadata` as an object (the forwarded identity B4084 built),
+  `num_retries`, `fallbacks` as a list, then every shadow param in the order the call holds them. It awaits
+  `RouterCompletion::acompletion`. An `AsyncAnswer::Response` answers its body. An `AsyncAnswer::Stream` is an error
+  with the message "the shadow router call answered a stream", since B4082's unforwarded keys drop `stream` and
+  RouterCompletion sets it false. A `RouterError` becomes `ShadowRouterError { class, location: None, message }`:
+  `class` is betterlite-sdk's `call_wrapper::error::class_name(&error.class)` and `message` the error's Display, so
+  B4084 writes "shadow router call failed: InternalServerError: ..." for a provider 500.
+
+
+  The router judge. `RouterJudge` implements `JudgeRouter`. Its `resolved_litellm_models(model, team_id)` is the
+  router's own query, `catalog_queries(&catalog_snapshot()).resolved_litellm_models(model, team_id)` (betterlite-router
+  catalog_queries/queries.rs, Router.resolved_litellm_models). A CatalogQueryError is logged at debug and answers an
+  empty list, the answer a router without that deployment gives. Its `acompletion(call)` sends the JudgeCall through
+  `RouterCompletion::acompletion`.
+
+
+  The SDK judge. LiteLLM's SDK arm is `litellm.acompletion` for a public model name no deployment serves. The
+  router's own completion target cannot serve it: a CompletionTarget dispatches only among the deployments its
+  Dispatch was built with (betterlite-core dispatch/chat.rs `bounded_deployment`). betterlite already has that call
+  for one caller: betterlite-server-ops' `SdkSuggestModel` (policy_catalog_routes/sdk.rs, the policy suggester's
+  litellm.acompletion) resolves a public name with the bundled catalog and the environment's credentials, builds a
+  one-deployment CompletionTarget and calls it. Give it `pub async fn acompletion(&self, arguments: RequestMap) ->
+  Result<CallOutcome, CompletionError>`: read `model` from the arguments (a missing or non-text model is a new
+  CompletionError variant), resolve the deployment, build the AsyncCompletionTarget as `complete` does and call it
+  with the arguments. `complete` then calls `acompletion` with its own arguments, and CompletionError becomes pub.
+  `pub struct SdkJudge { pub completion: Arc<SdkSuggestModel> }` implements `JudgeSdk` over that method and answers a
+  `CallOutcome::Response` body; `pub fn judge_sdk(state: &ServerState) -> SdkJudge` builds it with
+  `SdkSuggestModel::new(state.shared.http.clone(), state.shared.environment.clone())`, as the policy routes build
+  theirs. Both judge arms build their request with one function over the JudgeCall (judge_targets/call.rs): `model`,
+  `messages`, `num_retries`, `fallbacks` only when the call holds Some (the SDK arm holds none, as LiteLLM's
+  litellm.acompletion call passes no fallbacks argument), `drop_params`, then the params in their order (temperature,
+  max_tokens, response_format and metadata from B4084's judge_call.rs). A RouterError, a CompletionError or a stream
+  outcome becomes `JudgeDispatchError { message }` with the error's text.
+
+
+  Tests in shadow_eval/tests.rs, names starting with `shadow_routers_`. Build the server state the way B8630's
+  app::inference::router_completion tests do: a small config.yaml with a model group of two deployments and a
+  `model_group_alias` block, over a local mock upstream (a tokio TcpListener) that answers chat completions and
+  records what it receives. Call B8630's test support for that state if it exists, widening its visibility to
+  pub(crate) under cfg(test) if needed; write this module's own support in shadow_eval/tests/support.rs only when
+  B8630 left none. Cases: with an empty RouterHandle, shadow_router and judge_router are None and the aliases empty;
+  with a router, a plain alias and an item alias with a model come back resolved and an item alias without one is
+  left out; the shadow call returns the upstream body, the upstream receives one request for the deployment's
+  provider model, and a 500 from the deployment is not retried on the second one (one upstream request) and comes
+  back with class InternalServerError; resolved_litellm_models names the deployment's litellm_params.model for its
+  group and nothing for an unknown name; the router judge returns the upstream answer; the SDK judge with model
+  `openai/gpt-4o` reaches the mock through OPENAI_API_BASE and OPENAI_API_KEY in the environment it is built with and
+  returns its answer, and an upstream 401 comes back as a JudgeDispatchError. In policy_catalog_routes/sdk/tests.rs,
+  `acompletion` sends the arguments it is given to the resolved deployment and refuses arguments without a model.
+scope:
+  paths:
+  - crates/betterlite-server/src/app/inference/shadow_eval.rs
+  - crates/betterlite-server/src/app/inference/shadow_eval/**
+  - crates/betterlite-server/src/app/inference/router_completion/tests.rs
+  - crates/betterlite-server/src/app/inference/router_completion/tests/**
+  - crates/betterlite-server-ops/src/policy_catalog_routes/sdk.rs
+  - crates/betterlite-server-ops/src/policy_catalog_routes/sdk/tests.rs
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/shadow_eval_logger.py#L1266-L1314
+  why: _call_router_shadow, the router call whose arguments RouterShadow builds and whose failures it maps.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_judge.py#L93-L138
+  why: judge_target and judge_acompletion, the router arm with fallbacks and the SDK arm without them.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_judge.py#L21-L27
+  why: default_router_provider reads llm_router at call time, so every method reads the source once per call.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/shadow_eval_logger.py#L788-L801
+  why: _canonical_group and _scope_admits read the router's model_group_alias, the map model_group_aliases answers.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/common_utils.py#L43-L61
+  why: resolve_model_group_alias, already ported as AliasTarget::resolved.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14059-L14095
+  why: _record_routing_decision stamps the caller's metadata; the pitfall says why this adapter copies nothing back.
+dod:
+- text: >-
+    ShadowRouters implements ShadowRouterProvider and ShadowRouterAliases over the live router handle: no router gives
+    None and an empty alias map, a router gives the adapters and its resolved aliases.
+  proof: [shadow-routers-tests]
+- text: >-
+    The shadow call reaches RouterCompletion with num_retries 0, an empty fallbacks list and the forwarded metadata, a
+    deployment failure is not retried, and a RouterError comes back with its LiteLLM class name and message.
+  proof: [shadow-routers-tests]
+- text: >-
+    The router judge resolves names through the router's resolved_litellm_models and dispatches through
+    RouterCompletion.
+  proof: [shadow-routers-tests, shadow-adapters-home]
+- text: >-
+    The SDK judge calls SdkSuggestModel's acompletion for a public model name with no fallbacks key, and the policy
+    suggester reaches its model through the same method.
+  proof: [shadow-routers-tests, sdk-completion-tests]
+- text: >-
+    The five shadow eval traits have their production implementations in app::inference::shadow_eval, outside its
+    tests.
+  proof: [shadow-adapters-home]
+checks:
+  optional: []
+  commands:
+  - id: shadow-routers-tests
+    why: an adapter is missing, reads a stale router, sends the wrong arguments or drops an error
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::shadow_eval::/)'
+  - id: sdk-completion-tests
+    why: the policy suggester's SDK call has no general entry, or the suggester stopped using it
+    run: >-
+      grep -q 'pub async fn acompletion' crates/betterlite-server-ops/src/policy_catalog_routes/sdk.rs &&
+      cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^policy_catalog_routes::/)'
+  - id: shadow-adapters-home
+    why: a production shadow eval adapter is missing from app::inference::shadow_eval
+    run: >-
+      test -n "$(grep -rlE --exclude=tests.rs --exclude-dir=tests 'impl ShadowRouterProvider for' crates/betterlite-server/src/app/inference/shadow_eval.rs crates/betterlite-server/src/app/inference/shadow_eval)" &&
+      test -n "$(grep -rlE --exclude=tests.rs --exclude-dir=tests 'impl ShadowRouterAliases for' crates/betterlite-server/src/app/inference/shadow_eval.rs crates/betterlite-server/src/app/inference/shadow_eval)" &&
+      test -n "$(grep -rlE --exclude=tests.rs --exclude-dir=tests 'impl ShadowRouter for' crates/betterlite-server/src/app/inference/shadow_eval.rs crates/betterlite-server/src/app/inference/shadow_eval)" &&
+      test -n "$(grep -rlE --exclude=tests.rs --exclude-dir=tests 'impl JudgeRouter for' crates/betterlite-server/src/app/inference/shadow_eval.rs crates/betterlite-server/src/app/inference/shadow_eval)" &&
+      test -n "$(grep -rlE --exclude=tests.rs --exclude-dir=tests 'impl JudgeSdk for' crates/betterlite-server/src/app/inference/shadow_eval.rs crates/betterlite-server/src/app/inference/shadow_eval)"
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The shadow and judge call logic, the judge prompt and verdict parsing (B4084), judge_target and judge_acompletion (B4080), and the logger that reads the provider (B118)."
+- "RouterCompletion, its ports and RouterSource for RouterHandle: B6020, B8630 and B10248. The policy suggester's routes and its suggest arguments: B3253, unchanged here."
+- "Building ShadowEvalStartup and registering the logger: B10408."
+- "Router.async_pre_routing_hook is B021's, and B021 composes it at the server routes; no task puts it on RouterCompletion's selection or hands the routing_decision it stamps back to a RouterCompletion caller. Until one does, a forward job's auto-router arm fails at the provider and its rows carry no tier or classifier cost."
+- "Logging and billing the shadow and judge legs to the shadowed key (db_spend_update_writer.py L2772-L2776): B10444. It gives each leg a logging state of its own once B10463's handle reaches RouterCompletion::acompletion."
+pitfalls:
+- "RouterCompletion takes the request by value and its Routing port borrows it immutably, so nothing can write a `routing_decision` back into `ShadowCall.metadata`; leave that map as B4084 forwarded it, the same result LiteLLM gives for every plain model because `_record_routing_decision(None)` clears a key `sanitized_forwardable_call_metadata` never forwards."
+- "The SDK arm must not send a `fallbacks` key: JudgeCall.fallbacks is None there on purpose, and an empty list is a different request."
+- "Call `source.current()` once per method and keep that Arc for the call; reading the handle twice can mix two routers in one judge resolution."
+- "`class_name` reports Python's `type(e).__name__` spelling (`InternalServerError`, `AuthenticationError`); writing the Rust variant name changes the attempt row's error text."
+- "SdkSuggestModel's existing `arguments` add `stream: false` and the suggest tool; the judge's request is built by this module and passed whole, so do not route it through `arguments`."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

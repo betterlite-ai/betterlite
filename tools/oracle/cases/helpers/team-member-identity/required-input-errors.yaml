@@ -1,0 +1,37 @@
+kind: helper
+name: team-member-identity-required-input-errors
+call:
+  team_member_identity:
+    function: call_validation_one
+    connected: false
+    team_id: team-1
+    member:
+      user_id: user-1
+      user_email: null
+      role: user
+calls:
+  - team_member_identity:
+      function: call_validation_one
+      connected: true
+      team_id: null
+      member:
+        user_id: user-1
+        user_email: null
+        role: user
+  - team_member_identity:
+      function: call_validation_one
+      connected: true
+      team_id: team-1
+      member: null
+  - team_member_identity:
+      function: call_validation_many
+      connected: true
+      team_id: team-1
+      members: null
+  - team_member_identity:
+      function: call_validation_many
+      connected: true
+      team_id: team-1
+      members: []
+env: {}
+compare: {ignore: []}

@@ -2,11 +2,11 @@ use std::str;
 use std::time::Duration;
 
 use betterlite_bedrock::image_call::execute::{dispatch_request, transform_response};
-use betterlite_bedrock::image_call::plan::{
-    LogContext, PreparedRequest, prepare_request, resolve_target,
-};
-use betterlite_bedrock::image_call::transport::{ClientKind, ImageRequest};
+use betterlite_bedrock::image_call::plan::{PreparedRequest, prepare_request, resolve_target};
+use betterlite_bedrock::image_call::transport::ImageRequest;
 use betterlite_bedrock::image_models::response::ModelResponse;
+use betterlite_http::client_kind::ClientKind;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use serde_json::{Map, Value, json};
@@ -150,7 +150,7 @@ impl Run {
             "factory": match kind {
                 None => "none",
                 Some(ClientKind::Sync) => "sync",
-                Some(ClientKind::Async) => "async",
+                Some(ClientKind::Asynchronous) => "async",
             },
             "timeout_ms": last
                 .and_then(|(_, timeout)| *timeout)

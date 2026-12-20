@@ -1,0 +1,27 @@
+kind: helper
+name: postcommit-effect-order
+call:
+  user_bulk_delete:
+    caller: {user_id: root, user_role: proxy_admin}
+    user_ids: [u1]
+    database:
+      org_memberships: []
+      users:
+        - {user_id: u1, user_email: u1@example.com, teams: [t1]}
+      team_memberships: []
+      teams:
+        - {team_id: t1, members: [{user_id: u1, role: user}]}
+      team_tokens:
+        - {token: k3, user_id: u1, team_id: t1}
+      user_tokens:
+        - {token: k1, user_id: u1}
+      jwt_mappings:
+        - {token: k1, jwt_issuer: "https://issuer.example", jwt_claim_name: sub, jwt_claim_value: k1}
+        - {token: k3, jwt_issuer: "https://issuer.example", jwt_claim_name: sub, jwt_claim_value: k3}
+      gone_rosters: []
+    failures: []
+    fail_user: null
+    changed_by: admin-key
+    admin_name: root
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,23 @@
+{
+  "kind": "helper",
+  "name": "mcp-upstream-grant-bridging-lifetime-values",
+  "call": {
+    "b4666": {
+      "function": "classify_lifetime",
+      "values": [
+        null,
+        0,
+        -0.0,
+        -1,
+        0.4,
+        1,
+        1.9999999999,
+        3600.9
+      ]
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

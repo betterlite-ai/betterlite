@@ -1,0 +1,40 @@
+kind: helper
+name: key-create-ordered-partial-writes
+call:
+  key_create:
+    calls:
+      - body:
+          key: sk-oracle-custom-key-123456
+          soft_budget: 10.0
+          object_permission: {models: [m]}
+          key_alias: alias-1
+          metadata: {a: 1}
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults: null
+        organization: null
+        memberships: []
+        fail: null
+      - body:
+          key: "bad-key-value-12345678"
+          soft_budget: 10.0
+          object_permission: {models: [m]}
+          key_alias: alias-2
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults: null
+        organization: null
+        memberships: []
+        fail: null
+      - body: {key: sk-oracle-custom-key-123456, soft_budget: 10.0, object_permission: {models: [m]}}
+        caller: {user_id: caller, user_role: proxy_admin}
+        team: null
+        defaults: null
+        organization: null
+        memberships: []
+        fail: permission
+env: {}
+compare:
+  ignore:
+    - pointer: /value/1/detail
+      why: LiteLLM echoes the first and last four characters of the rejected custom key, and betterlite omits that mask as documented in docs/deviations/B773.yaml.

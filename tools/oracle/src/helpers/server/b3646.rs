@@ -1,6 +1,6 @@
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::pass_through_logging::transcribe_logging::{
+use betterlite_server_passthrough::pass_through_logging::transcribe_logging::{
     is_priced_job_start, operation_from_target,
 };
 use http::{HeaderMap, HeaderValue};

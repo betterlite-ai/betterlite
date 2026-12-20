@@ -1,14 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use async_trait::async_trait;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::pointfive_params::PointFiveInitParams;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_secret_managers::secret_lookup::ports::{
-    AzureOidcError, AzureOidcTokens, OidcClock, OidcHttp, OidcHttpError, OidcRequest, OidcResponse,
-    OidcTokenCache,
-};
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::error::PointFiveError;
@@ -22,8 +19,9 @@ pub const ENV_REFERENCE_PREFIX: &str = "os.environ/";
 pub const POINTFIVE_API_KEY_VARIABLE: &str = "POINTFIVE_API_KEY";
 pub const POINTFIVE_API_URL_VARIABLE: &str = "POINTFIVE_API_URL";
 
+#[async_trait]
 pub trait UploadClientSource: Send + Sync {
-    fn upload_client(
+    async fn upload_client(
         &self,
         params: &PointFiveInitParams,
     ) -> Result<PointFiveUploadClient, PointFiveError>;
@@ -51,13 +49,7 @@ impl PointFiveService {
             sleeper: Arc::new(TokioSleeper),
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             environment,
-            secrets: SecretLookup {
-                manager: None,
-                oidc_http: Arc::new(NoOidc),
-                azure_tokens: Arc::new(NoOidc),
-                clock: Arc::new(NoOidc),
-                oidc_cache: OidcTokenCache::default(),
-            },
+            secrets: SecretLookup::environment_only(),
         }
     }
 
@@ -123,8 +115,9 @@ impl PointFiveService {
     }
 }
 
+#[async_trait]
 impl UploadClientSource for PointFiveService {
-    fn upload_client(
+    async fn upload_client(
         &self,
         params: &PointFiveInitParams,
     ) -> Result<PointFiveUploadClient, PointFiveError> {
@@ -140,35 +133,5 @@ impl UploadClientSource for PointFiveService {
             max_retries: params.max_upload_retries,
             request_timeout: self.request_timeout,
         })
-    }
-}
-
-// the pointfive api key is read through get_secret, whose OIDC providers have no transport here
-struct NoOidc;
-
-impl OidcHttp for NoOidc {
-    fn get(&self, _request: OidcRequest) -> Result<OidcResponse, OidcHttpError> {
-        Err(OidcHttpError::Request {
-            message: "pointfive reads no OIDC secrets".to_owned(),
-        })
-    }
-}
-
-impl AzureOidcTokens for NoOidc {
-    fn token(&self, _scope: &str) -> Result<Option<SecretString>, AzureOidcError> {
-        Ok(None)
-    }
-}
-
-impl OidcClock for NoOidc {
-    fn now(&self) -> Instant {
-        Instant::now()
-    }
-
-    fn unix_seconds(&self) -> i64 {
-        let elapsed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs());
-        i64::try_from(elapsed).unwrap_or(i64::MAX)
     }
 }

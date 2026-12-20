@@ -1,0 +1,13 @@
+kind: helper
+name: mcp-ops-scoping-display-names
+call:
+  b8195:
+    calls:
+      - function: display
+        server: {server_id: id, name: id, transport: http, alias: my-server, tool_name_to_display_name: {read: Read data, my-server-: Empty suffix}}
+        tools: [my-server-read, read, write, my-server-]
+      - function: display
+        server: {server_id: id, name: id, transport: http}
+        tools: [read, write]
+env: {}
+compare: {ignore: []}

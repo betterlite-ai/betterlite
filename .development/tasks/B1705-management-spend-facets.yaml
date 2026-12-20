@@ -31,6 +31,9 @@ description: >-
   HTTP/fuzz fixtures, within 750 changed lines.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes.rs"
+    - "crates/betterlite-server/src/routes/management_v1.rs"
+    - "crates/betterlite-server/src/auth/route_match.rs"
     - crates/betterlite-server/src/management/spend_facets.rs
     - crates/betterlite-server/src/management/spend_facets/**
     - crates/betterlite-server/fuzz/Cargo.toml

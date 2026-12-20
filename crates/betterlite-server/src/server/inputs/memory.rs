@@ -1,0 +1,189 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_auth::auth_cache::AuthCache;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::DualCache;
+use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
+use betterlite_config::sections::health_readiness::Settings as HealthReadinessSettings;
+use betterlite_config::sections::redis_failure_policy::Settings as RedisFailureSettings;
+use betterlite_config::types::ProxyTrust;
+use betterlite_env::EnvError;
+use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
+use betterlite_http::error::HttpError;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::source::CatalogProvenance;
+use betterlite_prometheus::collector_registry::CollectorRegistry;
+use betterlite_redis::redis_client_reuse::store::RedisClientStore;
+use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_router::redis_failure_policy::Settings as FailureSettings;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
+use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
+use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
+use betterlite_server_ops::redis_cache_wiring::build::RedisCacheWiring;
+use chrono::Utc;
+use thiserror::Error;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+use super::StartupOutputs;
+use crate::admission_control::in_flight::InFlightRequests;
+use crate::budget_services::error::BudgetServicesError;
+use crate::budget_services::production::counter_cache;
+use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
+use crate::proxy_logging::state::{ProxyLogging, ProxyLoggingError, ProxyLoggingParts};
+use crate::proxy_router::handle::RouterHandle;
+use crate::routing::routing_value_store::wall_clock;
+use crate::shared_ports::cache::{CacheAttachTargets, CacheRuntime, CacheRuntimeEnv};
+use crate::state::end_user_identity::production_cache;
+use crate::state::shared::{CacheEvents, SharedRedis};
+
+type MemoryAuthCache = Arc<AuthCache<DualCache<LocalMemoryOps>>>;
+
+#[derive(Debug, Error)]
+pub enum InMemoryError {
+    #[error("the in-memory key cache could not be built")]
+    AuthCache,
+    #[error(transparent)]
+    SpendCache(#[from] BudgetServicesError),
+    #[error(transparent)]
+    ProxyPolicy(#[from] EnvError),
+    #[error(transparent)]
+    Client(#[from] HttpError),
+    #[error(transparent)]
+    Logging(#[from] ProxyLoggingError),
+}
+
+// what in_memory takes from the cache and logging values start makes
+struct MemoryValues {
+    redis: SharedRedis,
+    auth_cache: MemoryAuthCache,
+    spend_counter_cache: Arc<DualCache<LocalMemoryOps>>,
+    router: Arc<RouterHandle>,
+    cache: CacheRuntime,
+    proxy_logging: Arc<ProxyLogging>,
+    cache_writes: Arc<CacheWriteTracker>,
+}
+
+impl StartupOutputs {
+    // what start makes, built without a database, Redis or config, so a test builds a ServerState without the lifespan
+    pub fn in_memory() -> Result<Self, InMemoryError> {
+        let values = memory_values()?;
+        let prometheus_registry = Arc::new(CollectorRegistry::default());
+        let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
+        let counter: Arc<dyn InFlightCounter> = Arc::<InFlightRequests>::clone(&in_flight);
+        let drain = HealthReadinessSettings::default().graceful_shutdown_timeout;
+        let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
+        Ok(Self {
+            db: None,
+            redis: values.redis,
+            auth_cache: values.auth_cache,
+            response_cache: values.cache.slot,
+            cache_reinit: values.cache.reinit,
+            cache_settings: values.cache.settings,
+            cache_writes: values.cache_writes,
+            secrets: Arc::new(SecretLookup::environment_only()),
+            plugins: Arc::default(),
+            jwt_signer: Arc::new(JwtSignerSlot::new()),
+            proxy_logging: values.proxy_logging,
+            router: values.router,
+            credentials: Arc::default(),
+            periodic_reloads: Arc::new(reloads),
+            model_reconcile_lock: ModelReconcileLock::default(),
+            gateway_requests: Arc::default(),
+            vantage_loggers: Arc::default(),
+            spend_producer: Arc::default(),
+            failure_alerts: Arc::default(),
+            spend_counter_cache: values.spend_counter_cache,
+            proxy_config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
+            prompts: Arc::default(),
+            agents: Arc::default(),
+            python_hooks: Arc::new(PythonHooks::new(None)),
+            prometheus_registry,
+            in_flight,
+            shutdown: Arc::new(ShutdownState::new(counter, drain)),
+            environment: Arc::default(),
+        })
+    }
+}
+
+fn memory_values() -> Result<MemoryValues, InMemoryError> {
+    let auth_cache =
+        production_cache(&AuthCacheSettings::default()).ok_or(InMemoryError::AuthCache)?;
+    let spend_counter_cache = counter_cache(wall_clock())?;
+    let router = Arc::new(RouterHandle::new(None));
+    let factory = Arc::new(LiveClientFactory::new(None));
+    let cache = cache_runtime(&factory, &router, &spend_counter_cache, &auth_cache)?;
+    let proxy_logging = Arc::new(memory_logging(&auth_cache)?);
+    let cache_writes = CacheWriteTracker {
+        tasks: TaskTracker::new(),
+        cancellation: CancellationToken::new(),
+    };
+    Ok(MemoryValues {
+        redis: SharedRedis {
+            factory,
+            usage: None,
+            buffer: None,
+        },
+        auth_cache,
+        spend_counter_cache,
+        router,
+        cache,
+        proxy_logging,
+        cache_writes: Arc::new(cache_writes),
+    })
+}
+
+// the response cache runtime start builds, here with no cache configured and no Redis to attach
+fn cache_runtime(
+    factory: &Arc<LiveClientFactory>,
+    router: &Arc<RouterHandle>,
+    spend_counter: &Arc<DualCache<LocalMemoryOps>>,
+    auth: &MemoryAuthCache,
+) -> Result<CacheRuntime, InMemoryError> {
+    let attach = CacheAttachTargets {
+        spend_counter: Arc::<DualCache<LocalMemoryOps>>::clone(spend_counter),
+        cli_sso: counter_cache(wall_clock())?,
+        config: counter_cache(wall_clock())?,
+        auth: Arc::<AuthCache<DualCache<LocalMemoryOps>>>::clone(auth),
+    };
+    let wiring = RedisCacheWiring {
+        factory: Arc::clone(factory),
+        store: Arc::new(RedisClientStore::new()),
+        hooks: Arc::new(CacheEvents(
+            "the in-memory response cache's Redis call failed",
+        )),
+        policy: FailureSettings::from(&RedisFailureSettings::default()),
+        clock: Arc::new(|| Duration::ZERO),
+        default_ttl: 60,
+        default_major_version: 7,
+    };
+    let env = CacheRuntimeEnv {
+        environment: BTreeMap::new(),
+        wiring: Arc::new(wiring),
+        router: Arc::clone(router),
+        enable_redis_auth_cache: false,
+        clock: wall_clock(),
+    };
+    Ok(CacheRuntime::new(None, attach, env))
+}
+
+fn memory_logging(auth_cache: &MemoryAuthCache) -> Result<ProxyLogging, InMemoryError> {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new())?;
+    let client = ProxiedClient::outbound(&Arc::new(policy))?;
+    let environment: BTreeMap<String, String> = BTreeMap::new();
+    let parts = ProxyLoggingParts::new(
+        Arc::new(environment),
+        client,
+        wall_clock(),
+        TaskTracker::new(),
+    );
+    // premium_user is false in open-source LiteLLM
+    Ok(ProxyLogging::new(Arc::clone(auth_cache), false, parts)?)
+}

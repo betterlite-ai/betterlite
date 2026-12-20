@@ -4,9 +4,10 @@ use betterlite_http::proxy::UpstreamResponse;
 use tokio::runtime::{Builder, Handle};
 
 use crate::api::vector_store_http_write::error::display_facts;
-use crate::api::vector_store_http_write::service::ClientKind;
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
+use betterlite_http::client_kind::ClientKind;
 
-use super::client::{VideoAsyncClient, VideoClientSource, VideoRequest};
+use super::client::VideoClientSource;
 use super::config::VideoRemixListConfig;
 use super::convert;
 use super::error::{Operation, VideoRemixListTransportError};
@@ -14,7 +15,8 @@ use super::fields;
 use super::logging::{ListPreCall, PreCallSource, record_pre_call};
 use super::records::{Headers, Params, VideoEnvironment, VideoListQuery, VideoRequestContext};
 use super::wire;
-use super::{ListCall, LogContext, VideoRemixListTransport};
+use super::{ListCall, VideoRemixListTransport};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) struct PreparedList {
     url: String,
@@ -77,7 +79,7 @@ where
 fn list_wire_request(
     config: &dyn VideoRemixListConfig,
     prepared: &PreparedList,
-) -> Result<VideoRequest, VideoRemixListTransportError> {
+) -> Result<WriteRequest, VideoRemixListTransportError> {
     wire::query_get(&prepared.url, &prepared.headers, &prepared.params)
         .map_err(|error| convert::failure(config, &display_facts(error.to_string())))
 }
@@ -90,7 +92,7 @@ pub(super) async fn send_list<Client>(
     timeout: Option<Duration>,
 ) -> Result<UpstreamResponse, VideoRemixListTransportError>
 where
-    Client: VideoAsyncClient,
+    Client: WriteTransport,
 {
     let request = list_wire_request(config, prepared)?;
     let started = Instant::now();

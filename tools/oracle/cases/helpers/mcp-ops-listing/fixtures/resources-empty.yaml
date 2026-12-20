@@ -1,0 +1,14 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-listing-resources-empty",
+  "call": {
+    "b8197": {
+      "kind": "resources",
+      "servers": []
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

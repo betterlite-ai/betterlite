@@ -1,0 +1,42 @@
+kind: helper
+name: attach-file-aliases
+call:
+  b1081:
+    calls:
+      # both create aliases read the body, put the path store id over the body's and reach the provider unchanged
+      - route: create
+        vector_store_id: vs_a
+        file_id: ""
+        alias: true
+        body: {vector_store_id: wrong, file_id: file_a, attributes: {tag: x}, chunking_strategy: {type: auto}}
+        reply: {id: file_a, object: vector_store.file, vector_store_id: vs_a, status: in_progress}
+      - route: create
+        vector_store_id: vs_a
+        file_id: ""
+        alias: false
+        body: {vector_store_id: wrong, file_id: file_a, attributes: {tag: x}, chunking_strategy: {type: auto}}
+        reply: {id: file_a, object: vector_store.file, vector_store_id: vs_a, status: in_progress}
+      # an absent file_id key never enters the managed-file resolver
+      - route: create
+        vector_store_id: vs_a
+        file_id: ""
+        body: {vector_store_id: wrong}
+        reply: {}
+      # an explicitly null file_id enters it and stays null on the provider request
+      - route: create
+        vector_store_id: vs_a
+        file_id: ""
+        body: {file_id: null}
+        reply: {}
+      # the access store overlays its fields after the unified file id routed the model
+      - route: create
+        vector_store_id: vs_a
+        file_id: ""
+        body: {file_id: bGl0ZWxsbV9wcm94eTpmaWxlO3VuaWZpZWRfaWQsdTE7dGFyZ2V0X21vZGVsX25hbWVzLG0xLG0yO2xsbV9vdXRwdXRfZmlsZV9pZCwgZmlsZV9hIDtsbG1fb3V0cHV0X2ZpbGVfbW9kZWxfaWQsb3BlbmFpL2dwdC00bw}
+        registry:
+          - vector_store_id: vs_a
+            custom_llm_provider: openai
+            litellm_params: {api_key: sk-store}
+        reply: {}
+env: {}
+compare: {ignore: []}

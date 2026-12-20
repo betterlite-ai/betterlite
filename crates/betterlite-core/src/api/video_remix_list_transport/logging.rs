@@ -4,8 +4,8 @@ use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 
-use super::LogContext;
 use super::records::{Headers, Params};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) struct RemixPreCall<'call> {
     pub(super) prompt: &'call str,

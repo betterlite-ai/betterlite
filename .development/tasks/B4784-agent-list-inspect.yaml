@@ -11,7 +11,7 @@ description: >-
   c. Only when `has_database()` is true and the list is not empty. For each agent take the alias ids `registry.ids_for_agent(agent.agent_id)` (the id plus its legacy config ids), read `spend_rows` for all alias ids of all agents in one call, and for each agent sum the spend of its alias ids that have a row. An agent with at least one matching row gets that sum as `spend` (a Decimal built from each f64's shortest round-trip text, summed as Decimals). An agent with no matching row keeps the spend it already has. Then read `key_rows` for the same alias ids in one call and give each agent `keys`: the rows of its alias ids as `AgentKeySummary { token, key_alias, key_name }`, in the order of the alias ids sorted by string order and then the order the database returned, and `None` when there are none. If the combined alias id list is empty, neither read runs.
   d. For every agent set `litellm_params["is_public"]` (an empty map is created first when litellm_params is absent) to true when `public_agent_groups` is present and shares at least one id with the agent's alias ids, else false. An empty group list is present and gives false for every agent. This flag is added before redaction and is not a secret key, so it stays in the response.
   e. When `health_check` is true: call `filter_healthy_agents(agents, transport, &settings)` from B4783 on the AgentResponse values (it probes only agents with a card url and puts agents without a url after the healthy ones) and keep the agents in the order it returned. When `health_check` is false the list is used as it is. LiteLLM redacts before this step, but the probe reads only `agent_id` and `agent_card_params.url`, and redaction touches neither.
-  f. When `query` is present: call `rank_agents_by_query(query, agents, top_k, embedding_model, embedders, index, caller)` from B4783 on the agents of step e. The ranked AgentResponse values replace the list, in rank order, each with its `search_score` already set. The ranker reads only the card name, description and skills (`agent_card_params`), which redaction leaves alone. `AgentSearchRouteError::Http` answers its status with the body `{"detail":{"error":..,"message":..}}`, and `AgentSearchRouteError::Embedding` answers its status and detail unchanged. `caller` is B732's AuthContext. No conversion from UserApiKeyAuth to AuthContext exists in the merged code, so the route takes the AuthContext that the server's authentication middleware built for the request (the value `dispatch` in crates/betterlite-server/src/auth/auth_identity.rs returns, a Principal wrapper) and passes it next to the UserApiKeyAuth it gives B4780 and B864.
+  f. When `query` is present: call `rank_agents_by_query(query, agents, top_k, embedding_model, embedders, index, caller)` from B4783 on the agents of step e. The ranked AgentResponse values replace the list, in rank order, each with its `search_score` already set. The ranker reads only the card name, description and skills (`agent_card_params`), which redaction leaves alone. `AgentSearchRouteError::Http` answers its status with the body `{"detail":{"error":..,"message":..}}`, and `AgentSearchRouteError::Embedding` answers its status and detail unchanged. `caller` is B732's AuthContext. No conversion from UserApiKeyAuth to AuthContext exists in the merged code, so the route takes the AuthContext that the server's authentication middleware built for the request (the value `dispatch` in crates/betterlite-server/src/auth/auth_identity/stage_dispatch.rs returns, a Principal wrapper) and passes it next to the UserApiKeyAuth it gives B4780 and B864.
   g. `redact_sensitive_agent_fields(agents, is_admin, jwt, masker)` from B4775 on the final list, with `is_admin` true only for the exact role proxy_admin (a proxy_admin_viewer is not an admin here) and `jwt` from `jwt_agent_settings`. It returns `Result<Vec<AgentJson>, AgentCredentialsError>`, the JSON that is the response body, in the order of the list. A B4775 error answers 500. Build the masker once in the constructor of the listing and pass it in. B4775 serializes each AgentResponse, so `search_score` is written the way B4770 writes it.
   h. Return 200 with the JSON array. Without a query `search_score` is whatever the agent already holds (null).
   An error that is not one of the typed ones above answers 500 with detail `{"error": "Internal server error: <text>"}` and logs the error with the line `litellm.proxy.agent_endpoints.get_agents(): Exception occurred - <text>` at error level.
@@ -23,20 +23,22 @@ description: >-
   4. Model list helpers, in agent_endpoints/agent_models.rs. `agent_model_groups(access: &AgentAccessResolver<..>, registry, caller) -> Vec<AgentModelGroup>` and `agent_model_infos(..) -> Vec<AgentModelInfo>` are LiteLLM's append_agents_to_model_group and append_agents_to_model_info, except that they return only the rows to add; B060 and B850 own the lists and are built without agent rows, and this task adds the two calls to their handlers afterwards. In B060's /model_group/info the agent_model_groups rows go after the model_group filter, even when it matched no model, and before the callback filtering step. In B850's /v2/model/info the agent_model_infos rows go right after B849's sort and before its auto-router, access-group and wildcard filters, the count, B851's team public names and the pagination. Each handler takes the access resolver and the registry as new inputs. Both call `resolve_agent_access(Some(caller), false)` (non-strict). Unrestricted adds nothing, which means an unrestricted key or a proxy admin sees no agent rows in the model lists. Restricted(ids) walks the ids in string order; for each id `registry.get_agent_by_id(id)` (legacy ids resolve too) and an id with no agent is skipped. `AgentModelGroup { model_group: "a2a/<agent_name>", mode: "chat", providers: ["a2a"] }`. `AgentModelInfo { model_name: "a2a/<agent_name>", litellm_params: { model: "a2a/<agent_name>", custom_llm_provider: "a2a" }, model_info: { id: agent_id, mode: "chat", db_model: true, created_by, created_at, updated_at } }`, with created_at and updated_at written the way B4770 writes AgentResponse timestamps. If a legacy id and its stable id are both granted, the agent appears twice, as in LiteLLM. Any `AgentAccessError` is logged at debug as `Error appending agents to model_group/info: <error>` (the text says model_group/info for the group helper and `v2/model/info` for the info helper; copy both exactly from the references) and the helper returns an empty list, so the caller's rows stay as they were. Nothing here fails the request.
 scope:
   paths:
-    - crates/betterlite-server/src/agent_endpoints/agent_reads.rs
-    - crates/betterlite-server/src/agent_endpoints/agent_reads/**
-    - crates/betterlite-server/src/agent_endpoints/agent_listing.rs
-    - crates/betterlite-server/src/agent_endpoints/agent_listing/**
-    - crates/betterlite-server/src/agent_endpoints/agent_lookup.rs
-    - crates/betterlite-server/src/agent_endpoints/agent_lookup/**
-    - crates/betterlite-server/src/agent_endpoints/agent_models.rs
-    - crates/betterlite-server/src/agent_endpoints/agent_models/**
-    - crates/betterlite-server/src/model_management.rs
-    - crates/betterlite-server/src/model_management/**
+    - "crates/betterlite-server-management/src/key_list/query/values.rs"
+    - "crates/betterlite-server-management/src/key_list/query.rs"
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_reads.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_reads/**
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_listing.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_listing/**
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_lookup.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_lookup/**
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_models.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_models/**
+    - crates/betterlite-server-management/src/model_management.rs
+    - crates/betterlite-server-management/src/model_management/**
     - crates/betterlite-server/src/routes/model_management.rs
     - crates/betterlite-server/src/routes/model_management/**
-    - crates/betterlite-server/src/model_info_v2.rs
-    - crates/betterlite-server/src/model_info_v2/**
+    - crates/betterlite-server-management/src/model_info_v2.rs
+    - crates/betterlite-server-management/src/model_info_v2/**
     - crates/betterlite-server/src/routes/model_info_v2.rs
     - crates/betterlite-server/src/routes/model_info_v2/**
     - tools/oracle/helpers/b4784.py
@@ -99,22 +101,22 @@ checks:
   commands:
     - id: route-tests
       why: the two routes are missing, carry the wrong tag or auth, or the query parameter bounds are wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::agent_listing::tests::route_/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::agent_listing::tests::route_/)'
     - id: flow-tests
       why: the list route runs its steps in another order, loses an error status or builds the body from another source than the redaction JSON
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::agent_listing::tests::flow_/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::agent_listing::tests::flow_/)'
     - id: join-tests
       why: the spend sum, the keys attach or the is_public flag differ from LiteLLM
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::agent_listing::joins::tests::/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::agent_listing::joins::tests::/)'
     - id: lookup-tests
       why: the by-id route differs in its check order, its error details, its registry-or-database lookup or its spend refresh
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::agent_lookup::/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::agent_lookup::/)'
     - id: models-tests
       why: the model group and model info rows for agents are missing or wrong
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::agent_models::/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::agent_models::/)'
     - id: reads-tests
       why: the agent reads select other columns, run SQL for empty input or miss the object permission and identity joins
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^agent_endpoints::agent_reads::/)'
+      run: cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^agent_endpoints::agent_reads::/)'
     - id: model-list-tests
       why: the two model list handlers do not append the agent rows at LiteLLM's positions or lose rows when the resolver fails
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^(model_management|model_info_v2)::tests::agent/)'

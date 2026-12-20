@@ -14,12 +14,12 @@ use betterlite_core::api::vector_search_execution::service::{
     PreparedSearch, SearchCall, SearchDeps, prepare,
 };
 use betterlite_core::api::vector_store_http_write::error::ClientError;
-use betterlite_core::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, LogContext,
-};
+use betterlite_core::api::vector_store_http_write::service::{ClientSource, WriteTransport};
+use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::pool::ClientPool;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };
@@ -126,7 +126,7 @@ impl Fixture {
         call: &SearchCall<'_>,
     ) -> Result<PreparedSearch<'deps, S::Client>, SdkHttpError>
     where
-        S: ClientSource,
+        S: ClientSource<Client: WriteTransport>,
     {
         let env = PrePostEnv {
             debug: DebugSettings::default(),

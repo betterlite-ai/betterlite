@@ -1,0 +1,185 @@
+id: B10387
+title: Start registers LiteLLM's scheduled jobs on one scheduler at initialize_scheduled_background_jobs' position
+description: >-
+  Production schedules no background job. B10298's runtime() (crates/betterlite/src/lifespan/startup/runner.rs) asks
+  `startup.background_jobs()`, which production answers only from incoming resources (lifespan/production/startup.rs
+  `take_background_job_inputs`, the `background_jobs` resource slot), and nothing puts inputs there. B10299 wrote
+  `job_inputs(JobShared, JobParts)` (lifespan/sync_wiring/jobs.rs) and B10291 `job_handles(JobBodyInputs)`
+  (background_jobs/bodies.rs), and B10378 to B10386, B10381 and B10388 built the production values they take.
+  This task builds
+  JobBodyInputs and JobParts in start, calls `startup.register_jobs(job_inputs(&shared, parts))` where runtime() calls
+  background_jobs() today, only with a database as LiteLLM's L1503-L1515 does, and deletes the resource path: the
+  StartupSteps method, the production slot, take_background_job_inputs and the fakes' versions.
+
+
+  What gets scheduled. B8372's register_on already holds LiteLLM's list; this task feeds it. With a database, at
+  initialize_scheduled_background_jobs (proxy_server.py L10563-L10991): the heartbeat job (L10616-L10626),
+  reset_budget_job unless disable_reset_budget (L10628-L10645), update_spend_job (L10647-L10657),
+  update_daily_tag_spend_job (L10659-L10676), update_gateway_requests_job (L10678-L10687), the spend log monitor task
+  unless disable_spend_logs (L10689-L10700), periodic_reload_job (L10729-L10737) with the auth invalidation subscriber,
+  add_deployment_job when store_model_in_db (L10744-L10765) or else reload_search_tools_job and reload_mcp_servers_job
+  (L10767-L10797), the tuning baseline check, the Slack spend reports and, with PROMETHEUS_URL, the fallback statistics
+  job (L11229-L11344), the FinOps exports (L11008-L11059), prometheus_budget_metrics_job when the flag is on
+  (L11062-L11067), spend_capture_rate_check_job (L11171-L11219), the PTU rollup when attribution is on
+  (L10820-L10860), spend_log_cleanup_job when a retention is set (L10862-L10911), then the stagger and the start
+  (L10972-L10991). Key rotation (L11069-L11111) and the UI session cleanup (L11113-L11169) run from the server (B779,
+  B10386) and are not registered here, so neither runs twice. CheckBatchCost and CheckResponsesCost (L10912-L10970)
+  exist only in litellm_enterprise and are not built. refresh_model_info (L1547-L1566) already lands on this scheduler
+  through B10298's model_info_refresh call once register_jobs returns it, and register_scheduled_sync (L1567-L1569) is
+  B8677's through B10321.
+
+
+  JobBodyInputs (in the shape B10380 and B10386 leave it), built in crates/betterlite/src/lifespan/startup/jobs.rs from
+  the values start already holds: `budget_reset_settings` and `budget_phases` from B10383's reset_phases over the
+  config, the resolved environment, the opened DatabaseHandle, B10381's ResetCaches over Started.spend_counter_cache and
+  the auth cache's `cache`, a PipelineSlot over `model_sync.spend_leases.events`, B10383's
+  `rollover_reader(Arc::clone(&config_sync.runtime_overrides), config.sections.budget_reset.budget_rollover)` (the
+  stored budget_rollover override, else the configured value, read on every run) and the timezone database; `database`
+  the opened handle; `spend_lock` the spend leases manager as `Arc<dyn SpendLockManager>`; `spend_flush` with
+  `redis_pass` and `memory_pass` as B10381's `RuntimeSpendPass` over Started.spend_runtime's slot with
+  `SpendBuffer::Redis` and `SpendBuffer::Memory`, B10388's SpendLogsPort, and B10382's
+  RedisDailyTags and MemoryDailyTags over the runtime slot and `flush.daily`. `flush` is the one B10381 `SpendFlushParts` that B10388 builds and attaches to the installed runtime with SpendRuntime::attach_flush; read it from the runtime in the slot and never build a second one, as the RuntimeSpendPass values do; `current_general_settings` B10380's live_general_settings over
+  `config_sync.overlay`; `environment` the resolved map; `timezones`; `tasks` Started.tasks; `periodic_reloads`
+  Started.periodic_reloads; `reload_sources` model_sync.reload_sources; `reload_rows` B10382's ConfigReloadRows over the
+  handle, the ReloadPorts the object sync uses, and the SyncValues config cache and TTL; `fallback_metric` B10382's
+  PrometheusFallbackMetric over `PrometheusSettings::from_lookup(&environment)`, an HttpPrometheusTransport on the chat
+  executor's client and prometheus_query's SystemClock; `model_alert` ProxyAlertSender over Started.proxy_logging;
+  `prometheus_registry`; and `cleanup` model_sync.cleanup_job, the one JobFn DeploymentSync reschedules.
+
+
+  The spend runtime slot. `JobBodyInputs.spend_runtime` becomes Started.spend_runtime's slot
+  (`Arc<OnceLock<Arc<SpendRuntime>>>`), since nothing fills it before registration. In bodies/jobs.rs, spend_handles
+  reads the slot on each tick for use_redis_transaction_buffer, and the spend log monitor's StartTask reads it when
+  register_on calls it, starting the monitor when a runtime is there and logging at debug when none is.
+
+
+  JobParts: `additional_caches` holds the memory tier of Started.spend_counter_cache; `byok_credentials` is
+  `Arc::clone(&started.mcp_registry.byok_credentials)`, B10392's one BYOK credential cache in the boot MCP registry,
+  which auth_pubsub hands to the subscriber as LiteLLM passes byok_credential_cache (L8228); `logging` Started.proxy_logging; `slack_alerting` the
+  alert runtime's alerting_args when ProxyLogging's alerting is set (LiteLLM's `slack_alerting_instance.alerting is not
+  None`, L11237-L11241), None otherwise; `tasks`; `clock` job_scheduler's SystemClock; `defaults` `JobDefaults::from_env`;
+  `spend_lock`; `current_general_settings`; `gateway_flush` below; `gateway_requests` Started.gateway_requests;
+  `handles` job_handles(JobBodyInputs); `heartbeat` below; `prometheus_budget` B10384's prometheus_budget over the
+  prometheus_budget_refresh section, a PrometheusLoggers over Started.callbacks, the store, the leases manager and
+  max_end_user_budget_id; `ptu_rollup` PtuRollup over a ScheduledPtuRollup with the store, B10384's RouterDeployments
+  over Started.router, the leases manager, Started.failure_alerts as the alert, B10366's EnvironmentAttribution over
+  Started.secrets and the clock; `spend_capture_rate` CaptureRate over the store, Started.secrets, Started.environment,
+  the SyncValues workers, the chat executor's ProxiedClient as BillingHttpGet, the PrometheusLoggers as publisher,
+  Started.failure_alerts as alert and the clock; `spend_exports` B10385's FinopsExports over the handle, the SyncValues
+  cipher, Started.vantage_loggers, a CallbackNames reader over config_sync.overlay's live litellm_settings, FocusEngines,
+  MavvrikEngines, the environment, finops' SystemClock, the leases manager as pod_lock and the tracker. JobShared takes
+  the SyncValues, the handle, model_sync.deployment_sync, config_sync.object_sync and overlay, Started.environment,
+  model_sync.config_params, Started.router, Started.secrets, the usage Redis, the auth cache and model_sync.job_settings.
+
+
+  Gateway flush. The stop step flushes the accumulator through `BoundedGatewayRequests` (lifespan/production/shutdown_ports.rs,
+  pub(super)) with the gateway deadline. Move it where both reach and build the GatewayFlush over it, so the job and
+  stop write one way. LiteLLM passes `_gateway_request_redis_buffer()` (L2664-L2670) once at registration: when the
+  transaction buffer Redis exists and use_redis_transaction_buffer is on, a GatewayRequestRedisBuffer over
+  RedisGatewayRequestsList on that Redis and PodLockLease over the leases manager, with the spend queue's dequeue count;
+  None otherwise. Build it the same once and capture it in the GatewayFlush.
+
+
+  One heartbeat. LiteLLM has one ProxyWorkerHeartbeat, made at L10617, beaten by the scheduler and deregistered by
+  proxy_shutdown_event (L1122-L1126). betterlite has two: B051's HeartbeatTask, which betterlite-server-ops
+  database_startup starts when the pools open (database_startup/heartbeat.rs, reader.rs, stopped by B10298's
+  DeregisterHeartbeat through Running), and B8372's scheduler job. ProxyWorkerHeartbeat::new(None, ...) generates a
+  worker id, so both would put two rows per process in the worker census. Keep the scheduler's: database_startup stops
+  starting the HeartbeatTask (heartbeat.rs, Running's heartbeat field and stop_heartbeat go), the job's heartbeat is
+  `PostgresHeartbeat::new(handle, None, &SystemWorkerIdentity)` (background_jobs/heartbeat.rs), and DeregisterHeartbeat
+  deregisters RegisteredJobs.heartbeat, kept in Started's private fields beside the scheduler as B10298's contract
+  says. A HostnameError stops startup as a StepError named `register_jobs`.
+
+
+  Tests. In lifespan/startup/jobs/tests.rs (declared from startup/jobs.rs; names start with `handoff_jobs_`), through
+  B10298's start_handoff: with a database, register_jobs is called once, after the deployment sync step and before
+  default_team_budgets, and its inputs hold the leases manager as spend_lock (std::ptr::addr_eq),
+  Started.gateway_requests (Arc::ptr_eq) and model_sync.cleanup_job as handles.cleanup (Arc::ptr_eq); without a
+  database register_jobs is not called. In lifespan/production/tests/jobs.rs (names start with `production_jobs_`), over
+  a test Postgres database and the production steps: `production_jobs_schedule_litellms_list` registers with
+  store_model_in_db false and both key job variables true, and the scheduler's ids are exactly
+  proxy_worker_heartbeat_job, reset_budget_job, update_spend_job, update_daily_tag_spend_job,
+  update_gateway_requests_job, periodic_reload_job, reload_search_tools_job, reload_mcp_servers_job and
+  spend_capture_rate_check_job; `production_jobs_keep_one_heartbeat` finds one heartbeat row for the process after start
+  and none after stop. In background_jobs/bodies/tests, `update_spend_reads_the_runtime_on_each_tick`: a job built with
+  an empty slot uses the memory pass, and after the slot is set with use_redis_transaction_buffer true the next tick
+  uses the Redis pass.
+scope:
+  paths:
+    - crates/betterlite/src/lifespan/startup.rs
+    - crates/betterlite/src/lifespan/startup/**
+    - crates/betterlite/src/lifespan/started.rs
+    - crates/betterlite/src/lifespan/started/**
+    - crates/betterlite/src/lifespan/ports.rs
+    - crates/betterlite/src/lifespan/shutdown.rs
+    - crates/betterlite/src/lifespan/production.rs
+    - crates/betterlite/src/lifespan/production/**
+    - crates/betterlite/src/lifespan/tests.rs
+    - crates/betterlite/src/lifespan/tests/**
+    - crates/betterlite/src/lifespan/sync_wiring/jobs.rs
+    - crates/betterlite/src/proxy_cli/tests/doubles.rs
+    - crates/betterlite/src/background_jobs/bodies/inputs.rs
+    - crates/betterlite/src/background_jobs/bodies/jobs.rs
+    - crates/betterlite/src/background_jobs/bodies/tests/**
+    - crates/betterlite-server-ops/src/database_startup.rs
+    - crates/betterlite-server-ops/src/database_startup/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1503-L1515
+    why: The jobs register at this position, only with a database, and the heartbeat comes back for shutdown.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10563-L10991
+    why: initialize_scheduled_background_jobs, the list and order register_on follows.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10993-L11169
+    why: The FinOps, Prometheus, key rotation and UI session cleanup jobs; the last two belong to the server here.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11171-L11344
+    why: The capture rate job and the Slack alerting jobs.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1547-L1569
+    why: refresh_model_info and the ROI sync join the same scheduler after registration.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2664-L2670
+    why: The gateway request flush shares the transaction buffer Redis and the writer's pod lock.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8218-L8230
+    why: The auth invalidation subscriber's additional in-memory caches.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1122-L1126
+    why: Shutdown deregisters the one worker heartbeat.
+dod:
+  - text: With a database, start builds JobBodyInputs and JobParts from the values it holds and registers the jobs once at LiteLLM's position, and the background_jobs resource path is gone.
+    proof: [handoff-jobs, lifespan-regression]
+  - text: Production schedules LiteLLM's job list, without key rotation or the UI session cleanup, and keeps one worker heartbeat from start to stop.
+    proof: [production-jobs, database-startup-regression]
+  - text: The spend jobs read the spend runtime slot on each tick.
+    proof: [runtime-slot]
+checks:
+  optional: []
+  commands:
+    - id: handoff-jobs
+      why: start never registers the jobs, registers them twice or at another position, or builds a second lock, accumulator or cleanup job
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::startup::jobs::tests::handoff_jobs_/)'
+    - id: production-jobs
+      why: production schedules another list than LiteLLM's, schedules a server-owned job, or counts the worker twice
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::production::tests::jobs::production_jobs_/)'
+    - id: runtime-slot
+      why: the spend jobs still read the runtime once at registration
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^background_jobs::bodies::tests::/) & test(/update_spend_reads_the_runtime_on_each_tick$/)'
+    - id: lifespan-regression
+      why: removing the resource path or moving the heartbeat broke the lifespan, collector, proxy CLI or job tests
+      run: "! grep -q 'fn background_jobs' crates/betterlite/src/lifespan/ports.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^collector::/) | test(/^proxy_cli::/) | test(/^background_jobs::/)'"
+    - id: database-startup-regression
+      why: dropping the database startup's heartbeat task broke the database startup tests
+      run: "! grep -q 'HeartbeatTask' crates/betterlite-server-ops/src/database_startup/native.rs && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^database_startup::/)'"
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Handing the scheduler to DeploymentSync for retention changes and returning the cleanup schedule state: B10321, after this task."
+  - "The ROI calculator's scheduled sync on this scheduler: B8677."
+  - "RuntimeSpendPass and its two passes: B10381. The production SpendLogsPort and installing the SpendRuntime: B10388. Building and attaching SpendFlushParts: B10388. Until a runtime is installed the spend jobs take the memory path and the spend log monitor stays off."
+  - "The budget_reset section's budget_rollover key and rollover_reader over it and its stored override: B10383, before this task."
+  - "The BYOK credential cache, its LocalEviction and the subscriber's eviction list: B10392."
+  - "Key rotation and the UI session cleanup: the server (B779, B10386). CheckBatchCost and CheckResponsesCost: litellm_enterprise only."
+pitfalls:
+  - "started(), serving() and runtime() sit at clippy's 40-line limit; build the inputs in startup/jobs.rs over one borrowed group of start's values and give runtime() one line for the call."
+  - "register_on runs add_deployment inside reloads::register, so the FinOps names and the general settings must be read through their live readers, not captured before the call."
+  - "The heartbeat moves; B10298's DeregisterHeartbeat step keeps its position and changes only what it deregisters."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,52 @@
+id: B10284
+title: OCR entries in the unified guardrail registry
+description: >-
+  B3680 builds the unified guardrail translation registry without the `ocr` and `aocr` call types, because B036
+  (which builds the Mistral OCR translation in crates/betterlite-guardrails/src/mistral_ocr_guardrail.rs) comes after
+  it. Without them a unified guardrail on an OCR call finds no translation. This task adds them.
+
+
+  Add one variant to B3680's `UnifiedTranslation` in
+  crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/translation.rs that wraps B036's translation and
+  forwards every `BaseTranslation` method to it, and in entries.rs add one entry for `ocr` and one for `aocr` in
+  `build_registry`, the same way the other tables add theirs. UnifiedTranslation has no guardrail type parameter
+  (`UnifiedTranslation<S, A, H>`, from B10179) and its guardrail methods take `&GuardrailToApply<G>` on each call, so the
+  new arm holds the OCR translation as it is and forwards those methods through forward_fallible! like the other arms.
+  LiteLLM registers both call types for the OCR handler (litellm/llms/mistral/ocr/guardrail_translation/__init__.py).
+  Change nothing else in those two files.
+
+
+  Tests go in unified_guardrail's own tests, with names that start with `ocr_`.
+scope:
+  paths:
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_stream_hook/stream_end/tests.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_stream_hook/stream_end.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/hooks/tests.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/entries/tests.rs"
+    - crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/translation.rs
+    - crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/entries.rs
+    - crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/mistral/ocr/guardrail_translation/__init__.py
+    why: The ocr and aocr call types registered for the OCR translation.
+dod:
+  - text: The unified guardrail registry resolves ocr and aocr to the OCR translation and every other call type as before.
+    proof: [ocr-entries]
+checks:
+  optional: []
+  commands:
+    - id: ocr-entries
+      why: the ocr or aocr entry is missing or another entry changed
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrails::unified_guardrail::(.*::)?ocr_/)' && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrails::unified_guardrail::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The tool policy and read-through guardrail ports: B8665."
+  - "The Mistral OCR translation itself: B036."
+pitfalls:
+  - "Both call types map to the same OCR translation; LiteLLM registers ocr and aocr to one handler, so a second translation for aocr is wrong."
+review_level: standard
+budget:
+  max_changed_lines: 400
+  max_new_expects: 0

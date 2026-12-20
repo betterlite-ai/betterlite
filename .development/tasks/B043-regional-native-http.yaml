@@ -3,8 +3,9 @@ title: Regional embeddings, rerank, image and speech HTTP parity
 description: >-
   Finish the regional-host umbrella with the HTTP checks its native operation parts
   leave behind. B8312 already constructs the configurations and covers plain
-  DashScope/Volcengine embeddings, MiniMax chat and NLP Cloud chat. Its HTTP list does
-  not cover the Qwen embedding brands, GigaChat embeddings, DashScope-family rerank
+  DashScope/Volcengine embeddings, MiniMax chat and NLP Cloud chat through its helper
+  operation, and B10230 and B10232 route chat, embeddings and text completions through
+  the gateway. Its HTTP list does not cover the Qwen embedding brands, GigaChat embeddings, DashScope-family rerank
   or images, ModelScope images or MiniMax speech. Add those cases and run B9230's chat
   and B9231's Responses cases plus B9232's image-upload flows in the same final task gate. These dependencies supply
   actual fixture inputs, not a wait for every child of the umbrella. Regional production

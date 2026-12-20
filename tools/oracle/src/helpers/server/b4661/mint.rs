@@ -1,11 +1,11 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_server::mcp::outbound_credentials::WallClock;
-use betterlite_server::mcp::outbound_credentials::client_credentials::source::{
+use betterlite_server_mcp::mcp::outbound_credentials::WallClock;
+use betterlite_server_mcp::mcp::outbound_credentials::client_credentials::source::{
     ClientCredentialsTokenSource, Tunables,
 };
-use betterlite_server::mcp::outbound_credentials::client_credentials::token_post::{
+use betterlite_server_mcp::mcp::outbound_credentials::client_credentials::token_post::{
     M2mTokenEndpointPost, TokenEndpointOutcome,
 };
 use serde::Deserialize;

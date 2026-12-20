@@ -497,7 +497,7 @@ fn raw_lookup_identity() {
         r#"{"id":"one"}"#,
     )]);
     let found = get_model_info(&snapshot(&built), "one").unwrap().unwrap();
-    assert!(ptr::eq(found, &raw const built.models[0]));
+    assert!(ptr::addr_eq(found, &raw const built.models[0]));
     assert!(get_model_info(&snapshot(&built), "two").unwrap().is_none());
     let mut stale = DeploymentCatalog::default();
     stale.push(spec("g", r#"{"model":"openai/first"}"#, r#"{"id":"one"}"#));

@@ -1,0 +1,55 @@
+kind: helper
+name: key-persistence-metadata-null-and-encryption
+call:
+  key_persistence:
+    salt_key: b893-salt
+    metadata: null
+    model_rpm_limit: null
+    model_tpm_limit: null
+    mcp_rpm_limit: null
+    tag_rpm_limit: null
+    guardrails: null
+    policies: null
+    prompts: null
+calls:
+  - key_persistence:
+      salt_key: b893-salt
+      metadata: null
+      model_rpm_limit: null
+      model_tpm_limit: null
+      mcp_rpm_limit: null
+      tag_rpm_limit: null
+      guardrails: [guard-1]
+      policies: null
+      prompts: null
+  - key_persistence:
+      salt_key: b893-salt
+      metadata:
+        logging:
+          - callback_vars:
+              api_key: litellm_enc::already-sealed
+              endpoint: https://example.test
+      model_rpm_limit: null
+      model_tpm_limit: null
+      mcp_rpm_limit: null
+      tag_rpm_limit: null
+      guardrails: null
+      policies: null
+      prompts: null
+  - key_persistence:
+      salt_key: b893-salt
+      metadata:
+        callback_settings:
+          callback_vars:
+            api_key: 5
+            endpoint: ""
+      model_rpm_limit: null
+      model_tpm_limit: null
+      mcp_rpm_limit: null
+      tag_rpm_limit: null
+      guardrails: null
+      policies: null
+      prompts: null
+env:
+  LITELLM_SALT_KEY: b893-salt
+compare: {ignore: []}

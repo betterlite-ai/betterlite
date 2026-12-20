@@ -1,0 +1,17 @@
+kind: helper
+name: unknown-model-group
+call:
+  b839:
+    calls:
+      # LiteLLM never checks the names against the router, so a group nobody deployed is stored as sent
+      - route: public_groups
+        caller: {user_role: proxy_admin, user_id: admin-user}
+        store_model_in_db: true
+        model_groups: [not-a-deployed-model]
+      # an empty list clears the public set and is kept as given
+      - route: public_groups
+        caller: {user_role: proxy_admin, user_id: admin-user}
+        store_model_in_db: true
+        model_groups: []
+env: {}
+compare: {ignore: []}

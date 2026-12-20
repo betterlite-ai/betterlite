@@ -1,0 +1,11 @@
+kind: helper
+name: passthrough-relays-join-url-bare-v1-quirk
+call:
+  b3628:
+    function: join_url
+    base: "https://api.openai.com/"
+    path: /v1
+    provider: openai
+env: {}
+compare:
+  ignore: []

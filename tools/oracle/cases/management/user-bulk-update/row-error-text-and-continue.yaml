@@ -1,0 +1,37 @@
+name: user-bulk-update-row-error-text-and-continue
+config: |
+  general_settings:
+    master_key: oracle-master
+    password_policy_check_breached_passwords: false
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {"user_id": "owner", "user_email": "owner@example.com"}
+      - {"user_id": "other", "user_email": "other@example.com"}
+    keys:
+      - {token: sk-owner, user_id: owner, role: internal_user}
+      - {token: sk-other, user_id: other, role: internal_user}
+steps:
+  - request:
+      method: POST
+      path: /user/bulk_update
+      headers:
+        authorization: Bearer sk-owner
+        content-type: application/json
+        litellm-changed-by: delegated-caller
+      body: {"users":[{"user_id":"other","user_alias":"denied"},{"user_id":"owner","user_alias":"allowed"}]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /results/0/error
+          why: betterlite writes its own row error wording.
+        - pointer: /results/1/updated_user/data/created_at
+          why: Each database stamps its own write time.
+        - pointer: /results/1/updated_user/data/updated_at
+          why: Each database stamps its own write time.
+        - pointer: /error/message
+          why: betterlite writes its own authentication error wording.

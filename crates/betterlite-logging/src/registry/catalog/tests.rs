@@ -19,6 +19,7 @@ use tracing_subscriber::fmt::MakeWriter;
 
 use super::otel::shared::SharedOtel;
 use super::{BaseLogger, CatalogError, CatalogInputs, LoggerCatalog};
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::callback_config::{CallbackVars, FeatureFlags};
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::resolver::LoggerResolver;
@@ -78,6 +79,7 @@ fn inputs() -> CatalogInputs {
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("valid proxy policy"),
     );
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(
             ConfigLoader {
                 lookup: BTreeMap::new(),

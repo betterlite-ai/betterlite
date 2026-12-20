@@ -1,0 +1,18 @@
+# The AUTH success hook is scheduled before the key object exists, and the assembly writes no cache:
+# a request whose user row was not cached still yields the same token from the row it carries.
+kind: helper
+name: key-context-request-user-not-cached
+call:
+  key_context:
+    checks:
+      - scenario: success_hook_precedes_validation
+        function: assemble
+        route: /v1/chat/completions
+        user: {user_id: user-1, user_email: user-1@example.com, spend: 12.5}
+        token: {}
+      - scenario: request_context_no_cache_write
+        function: assemble
+        user: {user_id: user-1, tpm_limit: 4, rpm_limit: 5}
+        token: {user_email: stale@example.com, user_tpm_limit: 9}
+env: {}
+compare: {ignore: []}

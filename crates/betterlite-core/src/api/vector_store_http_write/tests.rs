@@ -27,8 +27,9 @@ use crate::api::vector_store_http_write::error::{
 };
 use crate::api::vector_store_http_write::params::UpdateParams;
 use crate::api::vector_store_http_write::service::{
-    ClientKind, ClientSource, DeleteCall, UpdateCall, WriteCall, WriteDeps, WriteTarget, send,
+    ClientSource, DeleteCall, UpdateCall, WriteCall, WriteDeps, WriteTarget, WriteTransport, send,
 };
+use betterlite_http::client_kind::ClientKind;
 
 fn json(text: &str) -> Json {
     serde_json::from_str(text).expect("the expected JSON parses")
@@ -60,7 +61,7 @@ async fn run<'deps, C, S>(
 ) -> Result<Json, WriteError>
 where
     C: WriteConfig,
-    S: ClientSource,
+    S: ClientSource<Client: WriteTransport>,
 {
     let prepared = fixture.prepare(deps, mode, call, events)?;
     send(prepared).await

@@ -1,0 +1,27 @@
+task: B161
+deviations:
+  - what: betterlite.realtime_api.main has no vertex_access_token_resolver, which LiteLLM defines as a public async function in the same module.
+    why: Only LiteLLM's proxy websocket relay (_arealtime) and its realtime health check call the resolver, and the wheel ships no proxy, so the surface test lists the name as skipped with this reason instead of failing on it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/realtime_api/main.py#L313
+  - what: A caller that passes client or shared_session not None gets UnsupportedCallArgument in each family, where LiteLLM pops the client off the call and lets it make the request.
+    why: Every family's call runs through the native session's own Rust client, and a Python client cannot cross into it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1674
+  - what: betterlite's file_content_streaming takes the call's own arguments (file_id, model, custom_llm_provider, file_content_request, chunk_size and the session keywords), where LiteLLM's takes the internal plumbing its file_content builds (optional_params, litellm_params, timeout, logging_obj, _is_async and client).
+    why: The native session resolves credentials, logging and the sync or async entry in Rust, and a Python client stays out of the call, so the entry keeps the public call values and delegates to file_content with stream=True.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L1034
+  - what: A direct call to file_content_streaming for azure answers with the buffered HttpxBinaryResponseContent where LiteLLM's function raises BadRequestError for every provider outside openai, hosted_vllm, litellm_proxy and vertex_ai.
+    why: Azure is outside LiteLLM's file-content streaming set and has no files config, so the Python entry delegates to file_content, whose azure handler answers with the buffered content.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L1119-L1129
+  - what: A direct call to file_content_streaming for anthropic, gemini, bedrock, manus, mistral or xai raises NotImplementedError naming the unbuilt files config, where LiteLLM's function raises BadRequestError before any provider handler runs.
+    why: Those providers are outside the streaming set too, so the entry delegates to file_content, whose dispatch refuses an unbuilt files config; B7871 owns that underlying row, and the streaming function's own 400 branch never runs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/files/main.py#L1119-L1129
+  - what: A file_content_request carrying file_id is refused with UnsupportedCallArgument, where LiteLLM spreads the whole request into the OpenAI SDK content call and fetches the request's file id.
+    why: The entry delegates to file_content with its own file_id argument and cannot label the stream with a second id, so the request field is refused by name instead of silently dropped; the request's timeout is forwarded as the call timeout.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L1864
+  - what: betterlite.sandbox does not answer local and docker, the harness sandbox functions LiteLLM's package re-exports lazily through __getattr__.
+    why: The harness lives in betterlite-harness, which B3519 and B4833 own, and the Python package does not re-export it yet, so the surface test lists both names as not ported with this reason.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/sandbox/__init__.py#L24-L27
+  - what: betterlite/__init__.py binds aocr and ocr, the two passthrough routes, and asearch and search by name, where LiteLLM star-imports litellm.ocr.dispatch and litellm.search.main at its top level and names the passthrough routes; the root also drops the type names the replaced ocr and search star lines bound, which stay on the packages and belong to B167, and the surface test counts an import line per family rather than a star-import line.
+    why: betterlite.ocr.dispatch, betterlite.passthrough.main and betterlite.search.main each export a public Final JSON that strict basedpyright refuses to rebind on a second star import, and starring their packages would break test_package.py's module-list check on the wheel jobs.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L1470-L1538
+kept_bugs: []

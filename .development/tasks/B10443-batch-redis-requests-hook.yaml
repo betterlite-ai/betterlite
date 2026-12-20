@@ -1,0 +1,167 @@
+id: B10443
+title: The batch_redis_requests callback warms the proxy's memory cache from Redis and reads the response cache memory first
+description: >-
+  `litellm_settings.callbacks: [batch_redis_requests]` builds _PROXY_BatchRedisRequests (callback_utils.py L339-L345,
+  batch_redis_get.py L18-L119). Its constructor replaces litellm.cache.async_get_cache with its own read when a
+  response cache exists at that moment. Its async_pre_call_hook runs on every proxied call: with no key of the proxy's
+  in-memory cache starting with `litellm:{user_api_key_dict.api_key}:{call_type}` and a Redis response cache, it scans
+  Redis for that prefix (async_scan_iter, up to 100 keys), batch-reads them into the in-memory cache for 60 seconds,
+  then sets data["metadata"]["redis_namespace"] to the prefix, so the response cache keys that request under a
+  per-key, per-call-type namespace (caching.py L518). The replaced read takes the request's cache_key, looks in that
+  in-memory cache, falls back to the Redis cache and warms memory for 60 seconds on a hit, then applies
+  _get_cache_logic with the request's s-max-age; it answers a miss until a pre-call hook has run and on any failure.
+  B1047 ported both halves into betterlite-core api/batch_precall/cache.rs (`RetrieveCache::warm` and `read`), but only
+  behind BatchPrecallCall::Retrieve, and nothing sends that; the v3 limiter sends only Create. The callback name itself
+  stays ConfigError::Unsupported (B8741's deviation row; B10414's out_of_scope names no owner). Paths without a crate
+  are under crates/betterlite-server/src/.
+
+
+  Core. Make the two halves callable on their own in batch_precall/cache.rs: a `pub struct BatchRedisCache<'cache,
+  Memory, Remote>` with `warm(api_key, call_type, data)` and `read(cache_key, max_age)` that RetrieveCache's run calls
+  in turn, so the Retrieve operation and its corpus keep their answers and no second copy exists. Declare what the
+  server needs pub in batch_precall.rs.
+
+
+  Config. Accept batch_redis_requests in litellm_settings.callbacks through B10414's accepted list in
+  sections/callback_settings.rs, and keep refusing it in success_callback and failure_callback. Add config_yaml corpus
+  seeds named batch-redis-requests-*.
+
+
+  The hook. B10414's HookName gains BatchRedisRequests ("batch_redis_requests"); its hook_for arm builds
+  `BatchRedisHook` in app/callbacks/hooks/batch_redis.rs (declared in hooks.rs), and state/callback_loggers.rs's hook
+  name const gains the name so the resolver answers Ok(None) for it. BatchRedisHook implements ProxyCallback with only
+  pre_call overridden, class name _PROXY_BatchRedisRequests. Its memory is the proxy's user_api_key_cache, the
+  DualCache inside Shared.auth_cache (B8610; the Arc ProxyLogging holds, as LiteLLM passes proxy_logging's
+  call_details["user_api_key_cache"]), through the v3 limiter's existing `UsageCachePorts` BatchPrecallMemory impl
+  over that DualCache. Its remote is a new
+  `ResponseCacheRemote` over `state.shared.response_cache` (B8612's ResponseCacheSlot), whose is_redis answers whether
+  the slot's Cache has a Backend::Redis, and whose scan, batch get and get run on that RedisCache. The v3 limiter's
+  UsageCachePorts already runs scan, batch get and get on a RedisCache for its own BatchPrecallRemote impl; move those
+  bodies into functions over a `&RedisCache` that both impls call. pre_call hands the hashed key (api_key), the call
+  type's wire string and the request data to warm; a warm failure is logged and the call continues, an HTTP error from
+  the scan is raised as LiteLLM re-raises HTTPException.
+
+
+  The read. The hook records the response cache it found at construction (an `Arc<Cache>` from the slot, or none). B9560's
+  ResponseCacheStep takes an optional read override from the started callbacks; CacheAttempt::lookup sends the
+  request's cache key and s-max-age to `BatchRedisHook::read` instead of the cache's own async read while the slot
+  still holds that same Cache (Arc::ptr_eq; LiteLLM patched that one object, and a cache POST /cache/settings installs
+  later is unpatched). The read answers a miss until the hook's first pre_call has run, as LiteLLM's in_memory_cache
+  starts as None. Writes are unchanged.
+
+
+  Order. LiteLLM patches only when litellm.cache already exists when the callbacks key is read, so `callbacks` written
+  before `cache: true` in litellm_settings leaves the read unpatched (proxy_server.py L6303-L6426). betterlite fills
+  the response cache slot in the lifespan (Started.cache, carried into Shared by B8610) before application() starts
+  the callbacks, whatever the key order, so the hook patches whenever a cache exists at startup; list that in
+  docs/deviations/B10443.yaml with the L6303-L6426 link. Remove batch_redis_requests from the proxy hook row of
+  docs/deviations/B8741.yaml as the row stands after B10414 rewords it and B10415 drops the five hook names.
+
+
+  Tests. core batch_precall/tests.rs (names starting `batch_redis_`): warm and read alone give what the Retrieve operation gives for the
+  same inputs, and the corpus replay is unchanged. config callback_settings tests (`hook_batch_redis_`): the name loads
+  in callbacks and fails in success_callback. app/callbacks/hooks/tests/batch_redis.rs
+  (`app::callbacks::hooks::tests::batch_redis::`): configured() builds one BatchRedisHook for the name; pre_call over a
+  Redis response cache holding two keys under the namespace warms both into the auth cache's memory with a 60 second
+  ttl and sets metadata.redis_namespace; with a memory key already under the namespace it scans nothing; with a memory
+  response cache it scans nothing and still sets the namespace; read answers a miss before any pre_call, a memory hit
+  without a Redis read, and a Redis hit it then warms; after the slot is replaced the step stops using the read.
+  Redis tests use the per-test Redis the server tests already start.
+
+
+  HTTP cases in tools/oracle/cases/response-cache/batch-redis-requests/, each with litellm_settings cache true,
+  cache_params type redis and url "{{redis}}", and callbacks [batch_redis_requests]: same-key-second-call-hits (two
+  identical chat requests with one key: one upstream call, the second answer carries x-litellm-cache-key under the
+  litellm:<hashed key>:acompletion namespace), keys-do-not-share-hits (the same request with two keys: two upstream
+  calls) and callbacks-before-cache (the same pair with callbacks listed first in litellm_settings, the namespace still
+  applied; a deviation case, so compare only what both gateways agree on and name the deviation in its ignore reason).
+scope:
+  paths:
+    - crates/betterlite-core/src/api/batch_precall.rs
+    - crates/betterlite-core/src/api/batch_precall/cache.rs
+    - crates/betterlite-core/src/api/batch_precall/tests.rs
+    - crates/betterlite-core/src/api/batch_precall/tests/**
+    - crates/betterlite-config/src/sections/callback_settings.rs
+    - crates/betterlite-config/src/sections/callback_settings/tests.rs
+    - "crates/betterlite-config/fuzz/corpus/config_yaml/batch-redis-requests-*"
+    - crates/betterlite-server/src/app/callbacks/hooks.rs
+    - crates/betterlite-server/src/app/callbacks/hooks/**
+    - crates/betterlite-server/src/state/callback_loggers.rs
+    - crates/betterlite-server/src/state/callback_loggers/**
+    - crates/betterlite-server/src/app/inference/response_cache.rs
+    - crates/betterlite-server/src/app/inference/response_cache/**
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/batch/ports/cache.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/batch/tests/ports_tests.rs
+    - docs/deviations/B8741.yaml
+    - docs/deviations/B10443.yaml
+    - tools/oracle/cases/response-cache/batch-redis-requests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/batch_redis_get.py#L18-L119
+    why: The constructor's patch, the pre-call warm and namespace, and the replaced read.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/callback_utils.py#L339-L345
+    why: The callback name builds the hook only from litellm_settings.callbacks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/caching_handler.py#L814-L824
+    why: The response cache lookup calls litellm.cache.async_get_cache with the preset cache key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/caching.py#L510-L520
+    why: metadata.redis_namespace becomes the cache key's namespace when the request names none.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L946-L962
+    why: The scan fixes the namespace, appends * and stops at count keys.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6303-L6426
+    why: litellm_settings is read in key order, so cache must precede callbacks for the patch; the deviation's link.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L1835-L1845
+    why: The pre-call hook receives the proxy's user_api_key_cache as its cache.
+dod:
+  - text: B1047's warm and read are callable alone through one BatchRedisCache, and the Retrieve operation keeps its answers.
+    proof: [core-tests]
+  - text: batch_redis_requests loads in litellm_settings.callbacks and builds one BatchRedisHook through B10414's dispatch.
+    proof: [config-tests, config-corpus, hook-tests]
+  - text: The hook warms the auth cache's memory from the Redis response cache and sets metadata.redis_namespace on each pre-call, and the response cache reads memory first through it while the patched cache is installed.
+    proof: [hook-tests, oracle]
+  - text: docs/deviations/B10443.yaml records the key-order fix with the proxy_server link, and B8741's row no longer lists batch_redis_requests.
+    proof: [deviation-rows]
+checks:
+  optional: [mutants]
+  commands:
+    - id: core-tests
+      why: the halves are not reachable alone, or splitting them changed the Retrieve operation
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::batch_precall::tests::batch_redis_/)' && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::batch_precall::/)'
+    - id: config-tests
+      why: the name is refused in callbacks or accepted elsewhere
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::callback_settings::tests::hook_batch_redis_/)'
+    - id: config-corpus
+      why: no batch_redis_requests seed was added, or the config decoder fails on one
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-config/fuzz/corpus/config_yaml/batch-redis-requests-*')"
+        && grep -rlq 'batch_redis_requests' crates/betterlite-config/fuzz/corpus/config_yaml
+        && test -f crates/betterlite-config/fuzz/fuzz_targets/config_yaml.rs
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(replays_the_config_yaml_corpus)'
+    - id: hook-tests
+      why: the hook warms the wrong cache, skips the namespace, or the read is not used or outlives its cache
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::hooks::tests::batch_redis::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::response_cache::/) | test(/^proxy_logging::v3_limiter::batch::/)'
+    - id: deviation-rows
+      why: the key-order fix has no row, or B8741 still lists the name as refused
+      run: "grep -q 'proxy_server.py#L6303-L6426' docs/deviations/B10443.yaml && ! grep -q 'batch_redis_requests' docs/deviations/B8741.yaml"
+oracle_cases:
+  - tools/oracle/cases/response-cache/batch-redis-requests/same-key-second-call-hits.yaml
+  - tools/oracle/cases/response-cache/batch-redis-requests/keys-do-not-share-hits.yaml
+  - tools/oracle/cases/response-cache/batch-redis-requests/callbacks-before-cache.yaml
+deviations:
+  - what: With a response cache configured, batch_redis_requests replaces the cache read whatever the order of cache and callbacks in litellm_settings. LiteLLM patches only when cache comes first in the file, because it reads litellm_settings in key order.
+    why: The key order of a YAML mapping is not meant to change what a callback does, and no setup relies on the unpatched read.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6303-L6426
+out_of_scope:
+  - "The response cache step, its lookup and store: B9560. The callback dispatch and its accepted list: B10414."
+  - "The Retrieve and Create batch operations and their limiter use: B1047 and the v3 limiter; only the split of the cache half is here."
+  - "print_verbose's stdout copy (batch_redis_get.py L28-L32): B1047 keeps it in the result; the hook logs the debug line only."
+pitfalls:
+  - "The deviation rests on the slot being filled before app::callbacks::start runs; check that order in the lifespan and application() before writing the row, and test the hook with a cache installed before it is built."
+  - "The namespace uses user_api_key_dict.api_key, the hashed token, and the pre-call hook's call_type string (acompletion for /chat/completions), not the request path."
+  - "The replaced read skips Cache.should_use_cache, so mode default_off and supported_call_types stop gating reads while it is installed; writes still check them."
+  - "The scan pattern is the prefix plus *, after the RedisCache namespace is applied; scanning the bare prefix finds nothing."
+  - "Every proxied call type runs the pre-call warm, embeddings and moderations included, so build the hook's state once and hold no lock across the Redis awaits."
+  - "metadata may be missing on a request; LiteLLM's write then raises into its catch-all and logs, so log B1047's failure line and continue."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

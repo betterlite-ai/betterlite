@@ -8,6 +8,8 @@ use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
 };
 use betterlite_openai::chat::{FunctionCall, ToolCall, choice_finish_reason};
+use indexmap::IndexMap;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 // LiteLLM's mock_completion answer when the caller and the operator both leave mock_response unset
@@ -120,9 +122,10 @@ fn wire_tool_call(call: &MockToolCall) -> ToolCall {
         id,
         kind,
         function: FunctionCall {
-            name: call.function.name.clone(),
+            name: Some(call.function.name.clone()),
             arguments: call.function.arguments.clone().unwrap_or_default(),
         },
+        passthrough: IndexMap::new(),
     }
 }
 fn object_response(object: &MockChatObject, model: &str, id: &str, created: u64) -> ChatResponse {
@@ -140,6 +143,7 @@ fn object_response(object: &MockChatObject, model: &str, id: &str, created: u64)
             .usage
             .as_ref()
             .map_or_else(ChatUsage::default, |usage| ChatUsage {
+                passthrough: BTreeMap::new(),
                 prompt_tokens: usage.prompt_tokens,
                 completion_tokens: usage.completion_tokens,
                 total_tokens: usage.total_tokens,
@@ -148,6 +152,7 @@ fn object_response(object: &MockChatObject, model: &str, id: &str, created: u64)
             }),
         system_fingerprint: object.system_fingerprint.clone(),
         service_tier: object.service_tier.clone(),
+        extra: IndexMap::new(),
     }
 }
 

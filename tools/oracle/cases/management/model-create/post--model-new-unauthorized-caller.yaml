@@ -1,0 +1,34 @@
+name: model-create-unauthorized-caller
+config: |
+  general_settings:
+    master_key: oracle-master
+env:
+  STORE_MODEL_IN_DB: "true"
+# No bearer: the authentication layer refuses the request before routing with the same 401 auth_error
+# envelope on both peers. The seed is this case's group fixture, reused by model-create-invalid-target;
+# betterlite cannot resolve the seeded virtual key until B10265 installs the database key lookup, so the
+# ordinary user's 403 from the endpoint role check is proven by
+# model_create::tests::a_non_admin_naming_no_team_is_refused and recorded in docs/deviations/B1215.yaml.
+request:
+  method: POST
+  path: /model/new
+  headers:
+    content-type: application/json
+  body:
+    model_name: oracle-created-alias
+    litellm_params:
+      model: openai/gpt-4o-mini
+    model_info: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: alice}]
+    keys: [{token: sk-alice-token, user_id: alice}]
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: the authentication diagnostic text is not part of the error contract

@@ -5,6 +5,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -174,8 +175,8 @@ pub(super) async fn collect(
         )?;
         let exit_code = process.wait().await?;
         Ok(CompletedRun {
-            stdout: decode_utf8(&stdout),
-            stderr: decode_utf8(&stderr),
+            stdout: decode_replacing_invalid(&stdout),
+            stderr: decode_replacing_invalid(&stderr),
             exit_code,
         })
     };
@@ -189,17 +190,6 @@ pub(super) async fn collect(
         process.kill().await?;
     }
     result
-}
-
-fn decode_utf8(bytes: &[u8]) -> String {
-    let mut text = String::new();
-    for chunk in bytes.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push('\u{fffd}');
-        }
-    }
-    text
 }
 
 async fn read_capped<Reader>(reader: &mut Reader, max: usize) -> Result<Vec<u8>, HarnessError>

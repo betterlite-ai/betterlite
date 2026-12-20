@@ -5,7 +5,7 @@ description: 'Use B051/B070 repository and write-queue infrastructure to persist
   Implement bounded session identity, turn classification and ordered per-session drains with atomic row
   updates. Store costs as Decimal at the Rust boundary and reuse B051''s approved conversion for the unchanged
   database schema. Add real Postgres integration cases for concurrent and out-of-order turns; typed repository
-  probes also compare the pinned transaction builder. Implement the owned native service in crates/betterlite-server/src/auto_router_rollups.rs.
+  probes also compare the pinned transaction builder. Implement the owned native service in crates/betterlite-server-inference/src/auto_router_rollups.rs.
   B301 registers ProbeOperation::AutoRouterRollups and its Python entry as stubs, so fill only tools/oracle/src/router_probes/auto_router_rollups.rs and tools/oracle/litellm/probes/auto_router_rollups.py and leave mod.rs and registry.py as they are; the adapters only call production services. Budget allocation: at most 360 implementation lines, 220
   behavior-test lines, 140 Rust/Python adapter lines and 80 parser/fuzz/integration lines (800 total);
   fixture/corpus files use only the existing checks.yaml exclusions. Reuse predecessor services instead
@@ -24,8 +24,8 @@ description: 'Use B051/B070 repository and write-queue infrastructure to persist
   structural accessors reuse the same primitive instead of separate ports. This task adds no route or server state, so leave routes.rs and state.rs to B1100.'
 scope:
   paths:
-  - crates/betterlite-server/src/auto_router_rollups.rs
-  - crates/betterlite-server/src/auto_router_rollups/**
+  - crates/betterlite-server-inference/src/auto_router_rollups.rs
+  - crates/betterlite-server-inference/src/auto_router_rollups/**
   - crates/betterlite-server/src/routing/auto_router_rollups.rs
   - crates/betterlite-server/src/routing/auto_router_rollups/**
   - tools/oracle/src/router_probes/auto_router_rollups.rs

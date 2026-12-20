@@ -1,0 +1,14 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-listing-prompts-empty",
+  "call": {
+    "b8197": {
+      "kind": "prompts",
+      "servers": []
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

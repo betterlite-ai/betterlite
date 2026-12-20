@@ -1,0 +1,35 @@
+name: hosted-groq-chat-stream
+config: |
+  model_list:
+    - model_name: groq-model
+      litellm_params:
+        model: groq/llama-3.1-8b-instant
+        api_base: "{{upstream}}"
+        api_key: oracle-groq-key
+  router_settings: {num_retries: 0}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master}
+  body: {model: groq-model, messages: [{role: user, content: hi}], stream: true, stream_options: {include_usage: true}}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"g-1","object":"chat.completion.chunk","created":1700000000,"model":"llama-3.1-8b-instant","choices":[{"index":0,"delta":{"role":"assistant","content":"hello"},"finish_reason":null}]}'
+      # Groq reports usage only in x_groq; docs/deviations/B10240.yaml records the closing usage difference.
+      - '{"id":"g-1","object":"chat.completion.chunk","created":1700000000,"model":"llama-3.1-8b-instant","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"x_groq":{"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}}'
+      - '[DONE]'
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore:
+    - {pointer: /0/id, why: Stream ids are generated independently.}
+    - {pointer: /0/created, why: Stream timestamps are generated independently.}
+    - {pointer: /1/id, why: Stream ids are generated independently.}
+    - {pointer: /1/created, why: Stream timestamps are generated independently.}
+    - {pointer: /2/id, why: Stream ids are generated independently.}
+    - {pointer: /2/created, why: Stream timestamps are generated independently.}
+    - {pointer: /2/usage, why: betterlite totals no provider-supplied usage while LiteLLM counts the stream; docs/deviations/B10240.yaml records it.}

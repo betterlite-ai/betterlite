@@ -57,7 +57,7 @@ pub(super) async fn execute(
     let mut logger = Logger {
         recorded: &fixture.recorded,
     };
-    let prepared = prepare(&deps, call.mode.client_kind(), &generation, &mut logger)
+    let prepared = prepare(&deps, call.mode, &generation, &mut logger)
         .map_err(|error| SdkHttpError::Invalid(error.to_string()))?;
     Ok(SdkResult::ImageGenerationHttp {
         value: Box::new(outcome(send(prepared).await, fixture.effects()?)?),

@@ -1,0 +1,9 @@
+kind: helper
+name: vertex-ai-live-usage-none-without-snapshots
+call:
+  b3643:
+    websocket_messages:
+      - serverContent: {}
+      - 5
+env: {}
+compare: {ignore: []}

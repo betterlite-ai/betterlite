@@ -4,6 +4,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{Extension, State};
 use betterlite_config::credentials::{CredentialItem, CredentialValues};
 use betterlite_db::resource_rows::credential::CreateCredentialItem;
+use betterlite_server_management::credential_store::CredentialStoreError;
 
 use crate::auth::auth_identity::AuthContext;
 
@@ -13,7 +14,6 @@ use super::error::CredentialError;
 use super::lookup::DeploymentLookup;
 use super::request::decode_credential_request;
 use super::state::CredentialState;
-use super::store::CredentialStoreError;
 use super::wire::SuccessResponse;
 
 pub(super) async fn create_credential(

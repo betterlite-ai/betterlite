@@ -3,11 +3,11 @@ use betterlite_http::proxy::UpstreamResponse;
 use crate::api::vector_store_http_write::error::status_facts;
 use crate::api::video_records::VideoObject;
 
-use super::LogContext;
 use super::config::VideoRemixListConfig;
 use super::convert;
 use super::error::{ConfigFailure, VideoRemixListTransportError};
 use super::records::{Params, VideoLogging, VideoReply};
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 // A response transform, which is one of B3331's config trait members: remix and list each name their own
 pub(super) trait ResponseTransform {

@@ -1,0 +1,75 @@
+ARG LITELLM_BUILD_IMAGE=cgr.dev/chainguard/wolfi-base@sha256:1d95114038f76513a9ace6fca107d5582b08c65981f81f61cb56bf7fd2ef216d
+ARG LITELLM_RUNTIME_IMAGE=cgr.dev/chainguard/wolfi-base@sha256:1d95114038f76513a9ace6fca107d5582b08c65981f81f61cb56bf7fd2ef216d
+ARG PGBOUNCER_VERSION=1.26.0
+ARG PGBOUNCER_SHA256=afd25dd61ee6775d37b40629b87ce08736b3e6955f3057bb212e410fbf21c71d
+
+FROM $LITELLM_BUILD_IMAGE AS pgbouncer-builder
+ARG PGBOUNCER_VERSION
+ARG PGBOUNCER_SHA256
+USER root
+RUN apk add --no-cache build-base pkgconf libevent-dev openssl-dev curl
+WORKDIR /build
+RUN curl -fsSL -o pgbouncer.tar.gz "https://www.pgbouncer.org/downloads/files/${PGBOUNCER_VERSION}/pgbouncer-${PGBOUNCER_VERSION}.tar.gz" && \
+    echo "${PGBOUNCER_SHA256}  pgbouncer.tar.gz" | sha256sum -c - && \
+    tar xzf pgbouncer.tar.gz --strip-components=1 && \
+    ./configure --prefix=/usr/local --with-openssl=/usr && \
+    make -j"$(nproc)" pgbouncer && \
+    install -m 0755 pgbouncer /usr/local/bin/pgbouncer
+
+FROM rust:1.98.0-bookworm AS builder
+
+WORKDIR /app
+
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+# static pcre2: the Wolfi runtime carries no shared libpcre2
+COPY .cargo/config.toml ./.cargo/config.toml
+COPY crates ./crates
+COPY tools ./tools
+
+RUN cargo build --release --locked -p betterlite -p betterlite-db-admin
+
+COPY packaging/docker/prod_entrypoint.sh packaging/docker/entrypoint.sh packaging/docker/component_entrypoint.sh /app/docker/
+
+RUN sed -i 's/\r$//' /app/docker/*.sh && chmod +x /app/docker/*.sh
+
+RUN mkdir -p /var/lib/litellm/assets
+
+FROM $LITELLM_RUNTIME_IMAGE AS runtime
+
+WORKDIR /app
+
+USER root
+
+RUN for i in 1 2 3; do \
+      apk upgrade --no-cache && break || sleep 5; \
+    done && \
+    for i in 1 2 3; do \
+      apk add --no-cache bash openssl tzdata libevent && break || sleep 5; \
+    done
+
+COPY --from=pgbouncer-builder /usr/local/bin/pgbouncer /usr/local/bin/pgbouncer
+COPY --from=builder /app/target/release/betterlite /usr/local/bin/betterlite
+COPY --from=builder /app/target/release/betterlite-db-admin /usr/local/bin/betterlite-db-admin
+COPY --from=builder /app/docker /app/docker
+COPY --from=builder /var/lib/litellm/assets /var/lib/litellm/assets
+COPY --from=dashboard ui /var/lib/litellm/ui
+
+ENV HOME=/app \
+    LITELLM_NON_ROOT=true
+
+# an arbitrary uid in group 0, as OpenShift restricted-v2 assigns, writes through the group bits
+RUN mkdir -p /nonexistent /app/.cache /var/lib/litellm/ui /var/lib/litellm/assets && \
+    chown -R nobody:nogroup /app /nonexistent /var/lib/litellm/ui /var/lib/litellm/assets && \
+    chgrp -R 0 /app/.cache /var/lib/litellm/ui /var/lib/litellm/assets && \
+    chmod -R g=u /app/.cache /var/lib/litellm/ui /var/lib/litellm/assets && \
+    chmod -R g+w /app/.cache /var/lib/litellm/ui /var/lib/litellm/assets && \
+    chmod -R g+rX /app/.cache /var/lib/litellm/ui /var/lib/litellm/assets && \
+    chmod -R a+rX /usr/local/bin /app/docker
+
+# the kubelet parses this value as an integer, so a numeric uid is what its runAsNonRoot check accepts
+USER 65534
+
+EXPOSE 4000/tcp
+
+ENTRYPOINT ["/app/docker/prod_entrypoint.sh"]
+CMD ["--port", "4000"]

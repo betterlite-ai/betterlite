@@ -1,0 +1,30 @@
+task: B3615
+deviations:
+  - what: get_custom_headers is called through a port, and its implementation is B9802's.
+    why: Header shaping is B9802's behavior; this factory only supplies the model id, cache key, api base, version and response cost LiteLLM passes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L332-L341
+  - what: The adapter call and get_instance_fn resolution are ports; the completion runtime and the Adapters implementation belong to B9802 and the server wiring.
+    why: The factory selects the branch and installs the adapter id; the adapter's endpoint is a separate component.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1983-L2030
+  - what: The URL endpoint does not read the DB-backed route registry.
+    why: The 404 and 405 answers and the registry's passthrough_params merge are B8643's behavior; this factory receives the already resolved params and relays.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2069-L2100
+  - what: A chat request body that is not a JSON object is answered 400 before enrichment.
+    why: json.loads accepts any JSON value and LiteLLM then fails indexing it, which the outer handler turns into a 500; the port names the wrong field instead.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L218-L222
+  - what: Request bodies are parsed as JSON; a Python literal body is not accepted.
+    why: LiteLLM tries ast.literal_eval before json.loads; a working JSON client never sends a Python literal, and the declared body type is JSON.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L219-L222
+  - what: URL envelope query_params values must be strings, and a non-string is answered 400 naming the field.
+    why: The declared envelope types them as object and LiteLLM passes any JSON through to the relay; the port keeps the query map string-typed like the request URL it merges into.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L1942-L1948
+  - what: The missing-model error message is ProxyModelNotFoundError's detail text.
+    why: LiteLLM re-raises a ProxyException whose message is str(HTTPException), the status plus the Python dict repr; the detail text carries the same information without the repr.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L154-L159
+  - what: The deployment_model_info state entry is taken and cleared but not forwarded.
+    why: IncomingRequest (B3613) has no field for it; LiteLLM only reads it in the logging layer, which B3613 owns.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L2116-L2123
+  - what: The success status update is awaited before the response is returned.
+    why: LiteLLM detaches it with asyncio.create_task; awaiting it keeps the same recorded status without a task that outlives the request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L327-L329
+kept_bugs: []

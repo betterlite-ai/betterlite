@@ -1,0 +1,47 @@
+name: proxy-key-required
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: g
+      litellm_params:
+        model: github_copilot/gpt-4o
+        timeout: 30
+    - model_name: embed-model
+      litellm_params:
+        model: github_copilot/text-embedding-3-small
+        timeout: 30
+  router_settings: {num_retries: 0}
+env:
+  GITHUB_COPILOT_TOKEN_DIR: "{{files}}/copilot"
+files:
+  copilot/access-token: |
+    copilot-access-token
+  copilot/api-key.json: |
+    {"token": "copilot-file-key", "expires_at": 4102444800, "endpoints": {"api": "{{upstream}}"}}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json}
+      body: {model: g, messages: [{role: user, content: hi}]}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: ""
+          why: LiteLLM returns an unstructured error body for this generic exception
+  - request:
+      method: POST
+      path: /v1/embeddings
+      headers: {content-type: application/json}
+      body: {model: embed-model, input: hello}
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: ""
+          why: LiteLLM returns an unstructured error body for this generic exception

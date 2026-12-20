@@ -1,5 +1,5 @@
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_prompts::arguments::json::{Json, Object};
-use betterlite_prompts::gitlab_client::payload::decode_text;
 use serde::{Deserialize, Serialize};
 
 use crate::openai_base_config::Headers;
@@ -53,7 +53,7 @@ pub fn decode_embedding_reply(
     headers: &Headers,
 ) -> Result<EmbeddingReply, OvhCloudError> {
     let reply = serde_json::from_slice::<WireReply>(body).map_err(|_error| OvhCloudError {
-        message: decode_text(body),
+        message: decode_replacing_invalid(body),
         status_code: Some(status),
         headers: headers.clone(),
     })?;

@@ -1,0 +1,15 @@
+kind: helper
+name: pipeline-extract-message-empty-http-detail
+call:
+  b3247:
+    function: extract_error_message
+    failure: {kind: http, status: 403, detail: ""}
+calls:
+  - b3247:
+      function: extract_error_message
+      failure: {kind: modify, message: blocked content}
+  - b3247:
+      function: extract_error_message
+      failure: {kind: other, message: provider exploded}
+env: {}
+compare: {ignore: []}

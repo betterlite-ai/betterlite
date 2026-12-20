@@ -1,0 +1,11 @@
+kind: helper
+name: dcr-protocol-fault
+call:
+  b7970: {"operation": "dcr", "status": 400, "body": "bad"}
+calls:
+  - b7970: {"operation": "dcr", "status": 402, "body": "bad"}
+  - b7970: {"operation": "dcr", "status": 404, "body": "bad"}
+  - b7970: {"operation": "dcr", "status": 500, "body": "bad"}
+env: {}
+compare:
+  ignore: []

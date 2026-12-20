@@ -2,11 +2,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterlite_config::sections::model_visibility::Settings;
-use betterlite_server::model_visibility::discoverable::{
+use betterlite_server_management::model_visibility::discoverable::{
     discoverable_rows, undiscoverable_model_names,
 };
-use betterlite_server::model_visibility::healthy::hidden_unhealthy_model_names;
-use betterlite_server::model_visibility::testing::{FixtureError, Snapshot};
+use betterlite_server_management::model_visibility::healthy::hidden_unhealthy_model_names;
+use betterlite_server_management::model_visibility::testing::{FixtureError, Snapshot};
 use serde_json::{Value, json};
 use tokio::runtime::Builder;
 
@@ -53,6 +53,7 @@ fn healthy(input: &Input) -> Result<Value, Failure> {
     };
     let settings = Settings {
         model_list_healthy_only: arguments.model_list_healthy_only,
+        use_team_public_model_name: true,
     };
     let router = matches!(
         arguments.router,

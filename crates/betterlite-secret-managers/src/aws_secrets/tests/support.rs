@@ -5,7 +5,8 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aws_credential_types::Credentials;
+use async_trait::async_trait;
+use betterlite_sigv4::credentials::Credentials;
 use http::StatusCode;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -18,7 +19,6 @@ use crate::aws::request_signing::{
     TransportFuture, TransportRequest, TransportResponse,
 };
 use crate::aws::{AwsDependencies, AwsSecretsManager};
-use crate::aws_secret_reads::blocking::AwsBlockingTransport;
 use crate::aws_secrets::AwsSecretClient;
 use crate::secret_contracts::options::{SecretOptions, SecretTags, SecretTimeout, SecretWrite};
 
@@ -75,10 +75,11 @@ pub(super) struct Settings {
 
 pub(super) struct Resolver;
 
+#[async_trait]
 impl CredentialResolver for Resolver {
     type Error = Infallible;
 
-    fn resolve_credentials(
+    async fn resolve_credentials(
         &self,
         optional_params: &mut AwsOptionalParams,
     ) -> Result<AwsCredentialsInfo, Infallible> {
@@ -88,7 +89,11 @@ impl CredentialResolver for Resolver {
                 .clone()
                 .unwrap_or_else(|| "us-east-1".to_owned()),
             aws_bedrock_runtime_endpoint: None,
-            credentials: Credentials::new(ACCESS_KEY, SECRET_KEY, None, None, "test"),
+            credentials: Credentials {
+                access_key_id: SecretString::from(ACCESS_KEY),
+                secret_access_key: SecretString::from(SECRET_KEY),
+                session_token: None,
+            },
         })
     }
 }
@@ -147,13 +152,6 @@ impl AwsTransport for FakeTransport {
     ) -> TransportFuture<'request, io::Error> {
         self.record(&request);
         Box::pin(ready(self.next()))
-    }
-}
-
-impl AwsBlockingTransport for FakeTransport {
-    fn post_blocking(&self, request: TransportRequest<'_>) -> Reply {
-        self.record(&request);
-        self.next()
     }
 }
 

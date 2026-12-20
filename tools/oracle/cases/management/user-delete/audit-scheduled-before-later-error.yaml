@@ -1,0 +1,36 @@
+# Audit logging is on. The first target's audit is scheduled before the missing second target
+# answers 404, and neither the audit nor the 404 removes the first target.
+name: user-delete-audit-scheduled-before-later-error
+config: |
+  general_settings:
+    master_key: oracle-user-delete-audit
+  litellm_settings:
+    store_audit_logs: true
+env: {}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: u-one, user_email: one@example.com}
+steps:
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer oracle-user-delete-audit, content-type: application/json}
+      body: {user_ids: [u-one, ghost]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # the 404 raised for the later target left the audited first target in place
+  - request:
+      method: POST
+      path: /user/delete
+      headers: {authorization: Bearer oracle-user-delete-audit, content-type: application/json}
+      body: {user_ids: [u-one]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

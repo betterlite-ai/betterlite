@@ -1,120 +1,95 @@
 pub mod chat_setup;
 
-use crate::admission_control::in_flight::InFlightRequests;
-use crate::admission_control::{AdmissionControl, AdmissionStack};
-use crate::middleware::request_root_paths::RootPaths;
+use crate::app;
 use crate::middleware::request_stack;
-use crate::pre_call::rewrites::resolve_call_id;
-use crate::routes::chat::CallContext;
-use crate::routes::chat::chat_routes_with_call_id;
+use crate::proxy_logging::translations::registry::{install_translations, translation_registry};
 use crate::routes::chat::headers::failure_headers;
-use crate::routes::embeddings::embedding_routes;
-use crate::routes::router;
+use crate::routes::chat::{CallContext, chat_routes_with_call_id, streaming::ChatCalls};
+use crate::routes::{self, embeddings::embedding_routes, guarded};
 use crate::server::connections::{
     Background, accept_connection, configure_connection_builder, drain_connections,
     serve_connection,
 };
-use crate::server::filter::filter_route;
+use crate::server::filter::{ComponentRoutes, filter_route};
 use crate::shutdown::build_shutdown_signal;
-use crate::state::ServerState;
-use crate::state::shared::Shared;
-use axum::http::StatusCode;
+use crate::state::{ServerState, auth_key_lookup::Slot, logging_wiring, shared::Shared};
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response as AxumResponse};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router, http::StatusCode};
 use betterlite_config::types::Config;
-use betterlite_error::envelope::EnvelopeError;
 use betterlite_error::envelope::error_body_call_id;
-use betterlite_logging::logging_service_events::clock::SystemClock;
-use betterlite_logging::logging_service_events::middleware::{ServiceEventState, service_events};
-use betterlite_logging::logging_service_events::pipeline::PipelineError;
-use betterlite_logging::logging_service_events::sink::TracingSink;
+use betterlite_logging::logging_service_events::middleware::service_events;
 use betterlite_logging::logging_service_events::wiring::LoggingWiring;
-use betterlite_logging::logging_streams::assembler::ChatStreamAssembler;
-use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::{logging_success::ports::StreamAssembler, registry::CallbackRegistry};
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatError;
-use betterlite_openai::chat::execution::ChatExecutor;
-use chat_setup::vertex_embedding::{VertexEmbeddingSetupError, vertex_embedding_calls};
-use std::io;
+use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use inputs::ServerInputs;
+use logging_start::start_logging;
+use shared_state::shared_from_startup;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use thiserror::Error;
-use tokio::net::TcpListener;
-use tokio::task::JoinSet;
+use tokio::{net::TcpListener, task::JoinSet};
 use tokio_util::task::TaskTracker;
+
+pub type ServerError = startup_error::ServerError;
+
 const MAX_CONNECTIONS: usize = 1024;
 const OUTBOUND_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Error)]
-pub enum ServerError {
-    #[error(transparent)]
-    ErrorLayer {
-        #[from]
-        source: EnvelopeError,
-    },
-    #[error("failed to register {signal} handler: {source}")]
-    SignalRegistration {
-        signal: &'static str,
-        #[source]
-        source: io::Error,
-    },
-    #[error("failed to bind {address}: {source}")]
-    Bind {
-        address: String,
-        #[source]
-        source: io::Error,
-    },
-    #[error("failed to read the listening address: {source}")]
-    ListenerAddress {
-        #[source]
-        source: io::Error,
-    },
-    #[error(transparent)]
-    VertexEmbedding(#[from] VertexEmbeddingSetupError),
-    #[error(transparent)]
-    Logging(#[from] PipelineError),
-}
-pub async fn run(
+// what run builds before it binds: Shared from the lifespan's values and the tracker it drains at shutdown
+struct Prepared {
     config: Config,
     chat: ChatExecutor,
-    host: &str,
+    host: String,
     port: u16,
-) -> Result<(), ServerError> {
-    let listener = bind(host, port).await?;
-    // a taken port stops startup before the application is built
-    Box::pin(run_with_listener(config, chat, listener, host)).await
+    shared: Arc<Shared>,
+    tasks: TaskTracker,
 }
 
-// tests bind and keep their own listener, so no other test can take its port before the server serves on it
-pub async fn run_with_listener(
-    config: Config,
-    chat: ChatExecutor,
-    listener: TcpListener,
-    host: &str,
-) -> Result<(), ServerError> {
-    let shutting_down = Arc::new(AtomicBool::new(false));
-    let outbound = chat.client.clone();
+async fn prepare(inputs: ServerInputs) -> Result<Prepared, ServerError> {
     let tasks = TaskTracker::new();
-    // the one place the logging parts are built, with the stream assembler B8610 later replaces
-    let logging = LoggingWiring::start(
-        &config.sections.service_callback,
-        Arc::new(SystemClock),
-        Arc::new(TracingSink),
-        CallbackRegistry::new(config.sections.callback_settings.max_callbacks),
-        Arc::new(ChatStreamAssembler),
-    )?;
-    let events = ServiceEventState {
-        pipeline: Arc::clone(&logging.pipeline),
-        call_id: resolve_call_id,
+    let handoff = &inputs.config.sections.budget_admission_handoff;
+    let reservations = !handoff.disable_budget_reservation;
+    let shared = shared_from_startup(&inputs.chat, inputs.startup, &tasks, reservations).await?;
+    Ok(Prepared {
+        config: inputs.config,
+        chat: inputs.chat,
+        host: inputs.host,
+        port: inputs.port,
+        shared,
+        tasks,
+    })
+}
+
+pub async fn run(inputs: ServerInputs) -> Result<(), ServerError> {
+    let prepared = prepare(inputs).await?;
+    // a taken port stops startup before the application is built
+    let listener = bind(&prepared.host, prepared.port).await?;
+    Box::pin(launch(prepared, listener, None)).await
+}
+
+// the callbacks' start lines run on the built state before the listener accepts
+async fn launch(
+    prepared: Prepared,
+    listener: TcpListener,
+    routes: Option<ComponentRoutes>,
+) -> Result<(), ServerError> {
+    let config = &prepared.config;
+    let shared = prepared.shared;
+    let (app, state) =
+        application(config, prepared.chat, Arc::clone(&shared), &prepared.tasks).await?;
+    app::start(&state).await?;
+    let layered = match routes {
+        Some(component) => app.layer(Extension(component)),
+        None => app,
     };
-    let app = application(&config, chat, Arc::clone(&shutting_down), &tasks)?
-        .layer(from_fn_with_state(events, service_events));
-    let background = Background { outbound, tasks };
-    let served = Box::pin(serve(app, shutting_down, background, host, listener)).await;
-    // every accepted service event is delivered before the process reports the shutdown
-    logging.pipeline.stop().await;
+    let background = Background {
+        outbound: shared.http.clone(),
+        tasks: prepared.tasks,
+    };
+    let served = Box::pin(serve(layered, shared, background, &prepared.host, listener)).await;
+    logging_wiring::Slot::wiring(&state)?.pipeline.stop().await;
     served
 }
 
@@ -127,7 +102,7 @@ async fn bind(host: &str, port: u16) -> Result<TcpListener, ServerError> {
 
 async fn serve(
     application: Router,
-    shutting_down: Arc<AtomicBool>,
+    shared: Arc<Shared>,
     background: Background,
     host: &str,
     listener: TcpListener,
@@ -140,7 +115,13 @@ async fn serve(
     tracing::info!(host, port = bound.port(), "betterlite server listening");
     let mut connections = JoinSet::new();
     let connection_builder = configure_connection_builder();
-    connections.spawn(shutdown_signal.wait(Arc::clone(&shutting_down)));
+    // the accept loop stops on the signal flag; the signal also starts the shared shutdown
+    let shutting_down = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&shutting_down);
+    connections.spawn(async move {
+        shutdown_signal.wait(flag).await;
+        shared.shutdown.start_shutdown();
+    });
     while !shutting_down.load(Ordering::Acquire) {
         while let Some(result) = connections.try_join_next() {
             if let Err(error) = result {
@@ -167,52 +148,51 @@ async fn serve(
     Ok(())
 }
 
-pub(crate) fn application(
+pub(crate) async fn application(
     config: &Config,
     chat: ChatExecutor,
-    shutting_down: Arc<AtomicBool>,
+    shared: Arc<Shared>,
     tasks: &TaskTracker,
-) -> Result<Router, ServerError> {
-    let executor = Arc::new(chat);
-    let vertex = vertex_embedding_calls(config, &executor, tasks)?;
-    let shared = Arc::new(Shared {
-        bundled_catalog: Arc::clone(&executor.bundled_catalog),
-    });
-    let state = Arc::new(ServerState::new(config, Arc::clone(&executor), shared));
+) -> Result<(Router, Arc<ServerState>), ServerError> {
+    let (state, executor, vertex) = steps::build_state(config, chat, &shared, tasks).await?;
+    install_translations(&state.shared.proxy_logging, translation_registry(&state)?)?;
+    let calls = Arc::new(ChatCalls::new(config, Arc::clone(&executor), &state)?);
+    parallel_limiter::install(&state, &calls.counter, tasks)?;
+    let (events, intake_recorder) = steps::build_logging(config, &state, &shared)?;
+    let shared_cache = Slot::install(&state).await.is_some();
+    tracing::debug!(shared_cache, "the shared key cache is ready at startup");
+    let counter = Arc::clone(&calls.counter);
     let read_through = state.model_read_through.read_through.clone();
-    let routed = router(
-        state,
-        shutting_down,
-        chat_routes_with_call_id(
-            Arc::clone(&executor),
-            config
-                .sections
-                .error_body_call_id
-                .include_call_id_in_error_body,
-        )?,
-        embedding_routes(executor, vertex, read_through),
-    );
-    // a route layer, so a blocked route's 404 still passes the security headers, size limit and admission below
+    let error_body = &config.sections.error_body_call_id;
+    let include_call_id = error_body.include_call_id_in_error_body;
+    let endpoints = chat_routes_with_call_id(calls, include_call_id)?;
+    let embeddings = embedding_routes(executor, vertex, read_through, state.embedding_runtimes());
+    let routed = routes::router(Arc::clone(&state), endpoints, embeddings)
+        .layer(Extension(counter))
+        .layer(Extension(tasks.clone()))
+        .layer(Extension(Arc::clone(&shared.python_hooks)));
     let stacked = request_stack::wrap(
         routed.route_layer(from_fn(filter_route)),
         &config.sections.request_size_limit,
         &config.sections.security_headers,
     );
-    let stack = AdmissionStack {
-        admission: Arc::new(AdmissionControl::from_settings(
-            &config.sections.admission_control,
-        )),
-        in_flight: Arc::new(InFlightRequests::default()),
-    };
-    let application = stack.wrap(stacked);
-    Ok(
-        match RootPaths::from_settings(&config.sections.request_root_paths) {
-            Some(paths) => paths.wrap(application),
-            None => application,
-        },
+    let app = guarded(stacked, config, &shared)
+        .layer(Extension(intake_recorder))
+        .layer(from_fn_with_state(events, service_events));
+    Ok((app, state))
+}
+
+pub(crate) fn start_logging_empty(
+    config: &Config,
+    stream_assembler: Arc<dyn StreamAssembler>,
+) -> Result<LoggingWiring, ServerError> {
+    start_logging(
+        config,
+        CallbackRegistry::new(config.sections.callback_settings.max_callbacks),
+        stream_assembler,
     )
 }
-// the OpenAI-shaped error body every route renders, and the projections that fill it
+
 #[derive(serde::Serialize)]
 pub(crate) struct ErrorBody {
     pub(crate) error: ErrorObject,
@@ -221,7 +201,6 @@ pub(crate) struct ErrorBody {
 #[derive(serde::Serialize)]
 pub(crate) struct ErrorObject {
     pub(crate) message: String,
-    // a provider exception with no type of its own travels as null, which the completion route hands on
     #[serde(rename = "type")]
     pub(crate) error_type: Option<String>,
     pub(crate) param: Option<String>,
@@ -232,7 +211,6 @@ pub(crate) struct ErrorObject {
     pub(crate) litellm_call_id: Option<String>,
 }
 
-// LiteLLM's router repeats its message here when no deployment matches
 #[derive(serde::Serialize)]
 pub(crate) struct RouterErrorFields {
     pub(crate) error: String,
@@ -272,10 +250,16 @@ pub(crate) fn failure(
 
 pub mod component;
 pub(crate) mod connections;
+pub mod error;
 pub mod filter;
 pub mod inputs;
 pub mod listener;
+pub mod logging_start;
+pub mod parallel_limiter;
 pub(crate) mod render;
+pub mod shared_state;
+pub mod startup_error;
+mod steps;
 #[cfg(any(test, feature = "testing"))]
 pub mod test_support;
-mod tests;
+pub(crate) mod tests;

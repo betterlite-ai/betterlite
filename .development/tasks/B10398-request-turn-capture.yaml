@@ -1,0 +1,135 @@
+id: B10398
+title: Request-time spend writes enqueue the auto-router turn and its captured baseline into the runtime's queues
+description: >-
+  LiteLLM's DBSpendUpdateWriter.update_database writes the spend log row and then, when disable_spend_logs is False,
+  enqueues the tool usage and calls _enqueue_autorouter_turn_transaction (db_spend_update_writer.py L548-L566). That
+  step reads the row's metadata, and when it holds a non-empty routing_decision it prices the auto-router savings,
+  builds the session rollup turn, and either queues a baseline accounting record (when the metadata carries an
+  autorouter_baseline_observation for the same api_key and session_id, L801-L846) or appends the turn to the
+  autorouter_turn_transactions list (L746-L799). It returns at once without a prisma client. betterlite-db ports all of
+  it: request_usage/turn_enqueue.rs's enqueue_autorouter_turn over request_usage.rs's AutorouterQueues and
+  TurnEnvironment, called from spend_writer/request.rs L192 when both `self.queues.turns` and
+  `request.turn_environment` are Some. Nothing in production fills either: SpendRuntime::writer
+  (crates/betterlite-server/src/spend/runtime.rs) passes `turns: None`, and both request sites,
+  RuntimeCallbackSpendWrite (spend/callbacks/write.rs) and DatabaseFailureSpendWrite (spend/failure/write.rs), pass
+  `turn_environment: None`. So an auto-routed request never reaches LiteLLM_AutoRouterSessionTurn or the baseline
+  tables, even though B1744's spend logs job already drains both queues. B10389 makes the runtime own the turn queue
+  (`usage.turns`), the baseline queue (`usage.baseline`) and its pricing source (`pricing`), and keeps `turns: None`;
+  this task connects them. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  The queues by value. `SpendWriterQueues.turns` (betterlite-db spend_writer.rs) is `Option<&'work
+  AutorouterQueues<'work>>`, a borrow of a struct of borrows, so writer() cannot hand out one it builds. Make it
+  `Option<AutorouterQueues<'work>>` and derive Clone and Copy on AutorouterQueues (request_usage.rs; its three fields
+  are shared references). spend_writer/request.rs reads it with `self.queues.turns.as_ref()`, and the two betterlite-db
+  test literals that write `turns: None` (spend_writer/request/tests.rs, spend_writer/accounting/tests.rs) keep
+  compiling unchanged.
+
+
+  The writer. SpendRuntime::writer fills `turns` with `AutorouterQueues { turns: the runtime's turn queue, baseline:
+  the runtime's baseline queue, logs: self.logs }` when `self.spend_logs` is Some, and None otherwise, the same gate
+  B10389 puts on the tool and model usage queues: LiteLLM's enqueue returns without a prisma client. The accounting
+  worker (spend/runtime/worker.rs) keeps `turns: None`, since _batch_database_updates never enqueues a turn.
+
+
+  The environment. Each request site builds the TurnEnvironment over the runtime's own pricing, so the turn is priced
+  with the source the daily builders use: `let view = PricingView(runtime.pricing.as_ref());`, `let pricing =
+  DailyPricing { context: &view, zone: runtime.pricing.zone(), fallback_moment: Utc::now() };` and `let turns =
+  TurnEnvironment { pricing: &pricing, endpoints: &RouteEndpoints };`, then passes `turn_environment: Some(&turns)`
+  and types the request as `SpendUpdateRequest::<PricingView<'_>>` in place of `SpendContext<'static>`. Move the
+  private `RouteEndpoints` struct and its CallTypeEndpoints impl from spend/runtime/worker.rs to
+  spend/runtime/pricing.rs as `pub struct RouteEndpoints;` (worker.rs then imports it), so the worker and both request
+  sites name one value; never write a second impl. The rules forbid a constructor that only fills a struct, so the
+  three literals stay at their call sites. RuntimeCallbackSpendWrite reaches the runtime through its `runtime` field.
+  DatabaseFailureSpendWrite gains `pub pricing: &'call dyn SpendPricingSource`, the source its caller's runtime holds;
+  update its one literal in spend/failure/tests/write.rs.
+
+
+  Tests. In betterlite-db spend_writer/request/tests.rs (names contain `auto_router_turn`):
+  `update_database_enqueues_the_auto_router_turn` (a writer with `turns: Some(...)` over test queues and a request
+  whose turn_environment is Some and whose payload metadata holds a routing_decision mapping: after update_database
+  the turn queue holds one transaction), `update_database_skips_the_auto_router_turn_without_spend_logs` (the same
+  request with disable_spend_logs not false: the turn queue stays empty), and
+  `update_database_skips_the_auto_router_turn_without_a_decision` (metadata without routing_decision: empty). Build
+  the payload from the fixtures request_usage/enqueue/tests/support.rs already uses for turn_enqueue (make the one
+  you need `pub(crate)` inside its cfg(test) module); never write a second template. In spend/runtime/tests.rs (names
+  start with `runtime_turns_`): `runtime_turns_reach_the_runtime_queue` (a runtime with spend_logs set and a
+  RuntimeCallbackSpendWrite over a routed payload: the runtime's `usage.turns` holds the transaction after write),
+  `runtime_turns_need_spend_logs` (a runtime without spend_logs: writer().queues.turns is None and nothing is
+  queued), and `runtime_turns_capture_the_baseline` (a payload whose metadata carries an
+  autorouter_baseline_observation for the request's api_key and session_id: `usage.baseline` gains the record and
+  `usage.turns` stays empty, as L788-L791 returns after a captured baseline). In spend/failure/tests/write.rs,
+  `failure_write_enqueues_the_auto_router_turn`: the failure path's update_database reaches the same queue.
+
+
+  The producers of routing_decision and the baseline observation are the auto router (B021) and the baseline cache
+  hook (B342), both todo, so no route sends such a payload yet. The tests build the payload directly and there are no
+  HTTP oracle cases; B342 adds them once its hook writes the observation.
+scope:
+  paths:
+    - crates/betterlite-db/src/spend_writer.rs
+    - crates/betterlite-db/src/spend_writer/request.rs
+    - crates/betterlite-db/src/spend_writer/request/tests.rs
+    - crates/betterlite-db/src/request_usage.rs
+    - crates/betterlite-db/src/request_usage/enqueue/tests/support.rs
+    - crates/betterlite-server/src/spend/runtime.rs
+    - crates/betterlite-server/src/spend/runtime/worker.rs
+    - crates/betterlite-server/src/spend/runtime/pricing.rs
+    - crates/betterlite-server/src/spend/runtime/tests.rs
+    - crates/betterlite-server/src/spend/runtime/tests/**
+    - crates/betterlite-server/src/spend/callbacks/write.rs
+    - crates/betterlite-server/src/spend/failure/write.rs
+    - crates/betterlite-server/src/spend/failure/tests/write.rs
+  lint_tables: false
+references:
+  - why: update_database enqueues the tool usage and the auto-router turn only when disable_spend_logs is False.
+    url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L548-L566
+  - why: _enqueue_autorouter_turn_transaction returns without a prisma client or a routing_decision, prices the savings, and a captured baseline replaces the turn.
+    url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L746-L799
+  - why: _enqueue_baseline_accounting matches the captured observation on api_key and session_id and queues the record.
+    url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/db/db_spend_update_writer.py#L801-L846
+dod:
+  - text: >-
+      SpendWriterQueues carries AutorouterQueues by value and update_database enqueues the auto-router turn when both
+      the queues and the environment are present, with tests for a routed payload, disabled spend logs and a payload
+      without a decision.
+    proof: [db-turns]
+  - text: >-
+      SpendRuntime::writer hands its turn, baseline and log queues to the writer only when spend logs are attached,
+      and both request sites pass a TurnEnvironment over the runtime's pricing and the one RouteEndpoints.
+    proof: [runtime-turns, spend-regression]
+  - text: The failure path's spend write reaches the same turn queue.
+    proof: [failure-turns]
+checks:
+  optional: []
+  commands:
+    - id: db-turns
+      why: the writer still takes a borrowed AutorouterQueues, or update_database never enqueues a turn, or enqueues one without spend logs or a decision
+      run: cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^spend_writer::/) & test(/auto_router_turn/)'
+    - id: runtime-turns
+      why: the runtime writer leaves turns None, ignores the spend logs gate, or the success write passes no turn environment
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::runtime::tests::runtime_turns_/)'
+    - id: failure-turns
+      why: the failure write passes no turn environment
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::failure::/) & test(/failure_write_enqueues_the_auto_router_turn/)'
+    - id: spend-regression
+      why: the queue type change or the moved RouteEndpoints broke the writer, runtime, callback or failure tests
+      run: >-
+        grep -q 'pub struct RouteEndpoints' crates/betterlite-server/src/spend/runtime/pricing.rs &&
+        test -z "$(grep -n 'struct RouteEndpoints' crates/betterlite-server/src/spend/runtime/worker.rs)" &&
+        cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^spend_writer::/) | test(/^request_usage::/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::(runtime|callbacks|failure)::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Producing routing_decision and the autorouter_baseline_observation on a request: B021 (the auto router) and B342 (AutoRouterBaselineCache, with its HTTP cases)."
+  - "Owning the turn and baseline queues and the pricing source on the runtime: B10389. Draining them: B1744's SpendLogsJob through B10390's port."
+  - "Pricing a deployment's own price from the router during savings: the runtime's CostService answers deployments None today (spend/runtime/pricing.rs); not changed here."
+pitfalls:
+  - "Keep the spend_logs gate on writer()'s turns: LiteLLM's _enqueue_autorouter_turn_transaction returns at `if prisma_client is None`, and a runtime without a database must queue nothing it can never drain."
+  - "A captured baseline returns before the turn is queued (L788-L791), so a test that expects both a baseline record and a turn for one payload is wrong."
+  - "spend_writer/request.rs already checks disable_spend_logs before the turn step; do not add a second check in the server."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

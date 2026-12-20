@@ -15,7 +15,7 @@ description: >-
   PATCH requires DB then effective store_model_in_db=true. Reuse decode_sso_record for the
   request and add decode_stored_sso_settings(bytes) for JSON-string before/cleanup rows.
   Capture an existing truthy row, parse it when it is a string, and decrypt dictionary values
-  through B8382/B1600 for the audit before-image. Load current config before publishing the
+  through B10074/B1600 for the audit before-image. Load current config before publishing the
   full model dump, including null/default fields. That load is reload_config on B8379's
   ConfigOverlayPort (betterlite-server's config_overlay_port), since get_config lives in the
   binary crate this crate cannot depend on; the router this module exports takes the port as an
@@ -27,9 +27,9 @@ description: >-
   {"error": {"message": "Internal server error", "type": "internal_server_error"}}. For each of B4141's sixteen SSO_FIELD_ENV_VARS,
   truthy values replace the live value and falsey values clear it. Publish this through B1646's
   runtime environment overlay, consumed by the SSO composition's per-request snapshot.
-  Encrypt string values with B1600 through B8382's encrypt_env (_encrypt_env_variables) contract, preserving
+  Encrypt string values with B1600 through B10074's encrypt_env (_encrypt_env_variables) contract, preserving
   non-string nulls and structured mappings, and upsert the JSON-string row. Submit config audit
-  with action updated and the SSO table name after the upsert; audit redaction stays B8594's.
+  with action updated and the SSO table name after the upsert; audit redaction stays B10137's.
   Finally read the environment_variables config row, parse string storage when needed, remove
   only the sixteen mapped environment names, update its JSON representation and invalidate
   that parameter. A missing row needs no cleanup. Cleanup failure returns the source's 500
@@ -47,11 +47,11 @@ description: >-
   with a 750-line ceiling.
 scope:
   paths:
-    - crates/betterlite-server/src/sso_settings_routes.rs
-    - crates/betterlite-server/src/sso_settings_routes/**
-    - crates/betterlite-server/fuzz/Cargo.toml
-    - crates/betterlite-server/fuzz/fuzz_targets/stored_sso_settings.rs
-    - crates/betterlite-server/fuzz/corpus/stored_sso_settings/**
+    - crates/betterlite-server-management/src/sso_settings_routes.rs
+    - crates/betterlite-server-management/src/sso_settings_routes/**
+    - crates/betterlite-server-management/fuzz/Cargo.toml
+    - crates/betterlite-server-management/fuzz/fuzz_targets/stored_sso_settings.rs
+    - crates/betterlite-server-management/fuzz/corpus/stored_sso_settings/**
     - crates/betterlite-auth/fuzz/corpus/sso_record/settings-api-*
     - tools/oracle/cases/management/sso-settings/**
     - tools/oracle/fuzz/corpus/http_case/sso-settings-*
@@ -81,10 +81,10 @@ checks:
   commands:
     - id: sso-settings-tests
       why: SSO settings expose secrets on reads or lose the source's replacement and cleanup ordering.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^sso_settings_routes::/) - test(replays_the_stored_sso_settings_corpus)'
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^sso_settings_routes::/) - test(replays_the_stored_sso_settings_corpus)'
     - id: sso-settings-corpora
       why: Stored SSO JSON and reused SSO request records lack route-specific regression inputs.
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server/fuzz/corpus/stored_sso_settings)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-auth/fuzz/corpus/sso_record/settings-api-*')" && cargo nextest run --locked -p betterlite-server -p betterlite-auth --no-tests=fail -E 'test(replays_the_stored_sso_settings_corpus) | test(replays_the_sso_record_corpus)'
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-server-management/fuzz/corpus/stored_sso_settings)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-auth/fuzz/corpus/sso_record/settings-api-*')" && cargo nextest run --locked -p betterlite-server-management -p betterlite-auth --no-tests=fail -E 'test(replays_the_stored_sso_settings_corpus) | test(replays_the_sso_record_corpus)'
 oracle_cases:
   - tools/oracle/cases/management/sso-settings/environment-defaults-and-masked-secret.yaml
   - tools/oracle/cases/management/sso-settings/patch-secret-echo-then-masked-get.yaml

@@ -1,0 +1,31 @@
+kind: helper
+name: model-group-read-joined-budget-states
+call:
+  b2341:
+    calls:
+      - function: list
+        access_group: null
+        database: true
+        deployments:
+          - model_name: model-a
+            access_groups: [alpha]
+          - model_name: model-b
+            access_groups: [beta]
+          - model_name: model-c
+            access_groups: [gamma]
+        budget_rows:
+          - access_group_name: alpha
+            spend: 1.25
+            budget_id: budget-a
+            budget:
+              budget_id: budget-a
+              max_budget: 10.0
+              soft_budget: null
+              budget_duration: null
+              budget_reset_at: null
+          - access_group_name: gamma
+            spend: 4.5
+            budget_id: missing-budget
+            budget: null
+env: {}
+compare: {ignore: []}

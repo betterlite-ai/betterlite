@@ -1,0 +1,13 @@
+id: B10327
+milestone: M8 platform
+title: default_internal_user_params and default_team_params read the override store per call
+status: todo
+depends_on: [B10322, B10289]
+file: tasks/B10327-override-user-team-defaults.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -1,0 +1,15 @@
+kind: probe
+name: zero-budget-truthiness
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      routing_budgets:
+        deployments:
+          - {id: a, model: openai/gpt-4o}
+          - {id: b, model: anthropic/claude-3-haiku}
+        limit: 0
+        spends: {"provider_spend:openai:1d": 1, "deployment_spend:a:1d": 1, "tag_spend:paid:1d": 1}
+        tags: [paid]
+        remove: false
+compare: {}

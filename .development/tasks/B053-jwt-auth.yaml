@@ -81,8 +81,31 @@ description: >-
   B1100 registers state/jwt_auth.rs as a stub slot, so fill only crates/betterlite-server/src/state/jwt_auth.rs and leave state.rs as it is.
 scope:
   paths:
-    - crates/betterlite-server/src/jwt_auth.rs
-    - crates/betterlite-server/src/jwt_auth/**
+    - tools/postgres-fixture/src/tests.rs
+    - tools/postgres-fixture/src/seed_sql.rs
+    - tools/postgres-fixture/src/seed.rs
+    - "crates/betterlite-server/src/state/auth_backend_dispatch.rs"
+    - crates/betterlite-server/src/routes/team_create.rs
+    - crates/betterlite-server/src/routes.rs
+    - "crates/betterlite-server/src/routes/team_member_delete.rs"
+    - "crates/betterlite-server/src/routes/team_member_delete/engine.rs"
+    - "crates/betterlite-server-management/src/scim_access_reconciliation/membership/ports.rs"
+    - "crates/betterlite-server/src/routes/team_member_writes.rs"
+    - "crates/betterlite-server/src/routes/team_member_writes/engine.rs"
+    - crates/betterlite-server/src/state/jwt_provisioning/**
+    - crates/betterlite-server/src/state/jwt_provisioning.rs
+    - crates/betterlite-server/src/state/jwt_team_authorization/**
+    - crates/betterlite-server/src/state/jwt_team_authorization.rs
+    - crates/betterlite-auth/src/resolved_key/auth.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/tests/**
+    - crates/betterlite-auth/src/auth_backend_dispatch/tests.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/mapping.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/standard.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/errors.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/ports.rs
+    - crates/betterlite-auth/src/auth_backend_dispatch/claims.rs
+    - crates/betterlite-server-management/src/jwt_auth.rs
+    - crates/betterlite-server-management/src/jwt_auth/**
     - crates/betterlite-server/Cargo.toml
     - tools/oracle/src/helpers/server/jwt_auth.rs
     - tools/oracle/src/helpers/server/jwt_auth/**
@@ -144,12 +167,13 @@ dod:
     proof:
       - behavior-tests
 checks:
+  mutants_tests: 'test(/auth_backend_dispatch::/) | test(/jwt_/) | test(/master_database_auth::/) | test(/resolved_key::/) | test(/scim_access_reconciliation::/) | test(/^routes::team_(create|member_delete|member_writes)::/)'
   optional:
     - mutants
   commands:
     - id: behavior-tests
       why: The named domain behavior tests are absent or the pinned behavior fails.
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^jwt_auth::tests::/)
+      run: cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^jwt_auth::tests::/)
         - test(/replays_the_/)'
     - id: helper-python
       why: The referenced helper adapter is missing or strict Python checking fails.
@@ -171,13 +195,13 @@ oracle_cases:
   - tools/oracle/cases/auth/jwt-auth/jwt-mapped-key-revoked.yaml
   - tools/oracle/cases/auth/jwt-auth/oauth-selected-by-override.yaml
   - tools/oracle/cases/auth/jwt-auth/tenant-denied-no-dispatch.yaml
-  - tools/oracle/cases/auth/jwt-auth/jwt-common-budget-check.yaml
 deviations:
   - what: License checks and paid-tier quotas are absent; the MIT behavior is available without a premium_user
       entitlement.
     why: README Decisions specifies no paid tier and no user/team cap.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2391-L2971
 out_of_scope:
+  - B8660 fills the user model budget limiter in B753's auth_model_budgets slot that the JWT path reads, and proves it through the booted proxy in tools/oracle/cases/budget-services/jwt-user-model-zero-cap.yaml; B053 builds no budget services.
   - B2314 owns JWTHandler.is_jwt below the JWT backend and resolved-key constructor.
   - B061 owns the cryptographic storage format; injected StoredCipher test doubles are not a plaintext
     production fallback.
@@ -239,6 +263,6 @@ pitfalls:
   - Managed-agent JWTs do not inherit administrator scope from ordinary role claims.
   - The custom validator is litellm_jwtauth.custom_validate, not general_settings.custom_validate.
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2900
   max_new_expects: 0
 review_level: security

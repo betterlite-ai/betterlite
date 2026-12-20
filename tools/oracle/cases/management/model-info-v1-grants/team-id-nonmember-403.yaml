@@ -1,0 +1,43 @@
+# A caller whose stored user teams do not name the requested team gets the teamId guard's
+# 403 instead of another team's model metadata; the status and the detail.error envelope
+# are compared, the message wording is not.
+name: model-info-v1-grants-team-id-nonmember-403
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: first
+      litellm_params:
+        model: openai/first-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-first}
+    - model_name: second
+      litellm_params:
+        model: openai/second-backend
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+      model_info: {id: id-second}
+env: {ORACLE_CASE_GROUP: model-info-v1-grants-team-id-nonmember-403}
+database:
+  seed:
+    users: [{user_id: member-owner}]
+    teams:
+      - {team_id: team-a}
+      - {team_id: team-b}
+    memberships: [{user_id: member-owner, team_id: team-a}]
+    keys:
+      - {token: sk-member-token, user_id: member-owner, team_id: team-a, role: internal_user, models: []}
+upstream: []
+request:
+  method: GET
+  path: /model/info?teamId=team-b
+  headers: {authorization: Bearer sk-member-token}
+  body: null
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /detail/error
+      why: "the message is betterlite's own, while the 403 status and the FastAPI detail.error envelope are the contract"

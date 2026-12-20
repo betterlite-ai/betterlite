@@ -1,0 +1,14 @@
+kind: helper
+name: rag_query_call-seed-attach-results
+call:
+  b3461:
+    function: attach_results
+    choices:
+      - index: 0
+        finish_reason: stop
+        message: {role: assistant, content: hi}
+    search:
+      data: []
+    rerank: null
+env: {}
+compare: {ignore: []}

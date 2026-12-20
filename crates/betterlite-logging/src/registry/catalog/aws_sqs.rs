@@ -7,7 +7,6 @@ use super::{CatalogError, CatalogInputs};
 use crate::callback_logger::CallbackLogger;
 use crate::http_analytics_loggers::delivery::PooledDelivery;
 use crate::sqs_logging::clock::SystemClock;
-use crate::sqs_logging::credentials::EnvironmentCredentials;
 use crate::sqs_logging::flush::spawn_flush_loop;
 use crate::sqs_logging::health::DummyHealthPayload;
 use crate::sqs_logging::settings::{Overrides, Settings};
@@ -34,9 +33,7 @@ pub fn build(inputs: &CatalogInputs) -> Result<Arc<dyn CallbackLogger>, CatalogE
             delivery: PooledDelivery {
                 client: inputs.http.clone(),
             },
-            credentials: Arc::new(EnvironmentCredentials {
-                environment: Arc::clone(&inputs.env),
-            }),
+            credentials: Arc::clone(&inputs.aws),
             clock: Arc::new(SystemClock),
             health_payload: Arc::new(DummyHealthPayload),
             tasks: inputs.tracker.clone(),

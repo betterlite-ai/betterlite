@@ -23,9 +23,9 @@ mod pricing;
 
 // The router snapshot the quote's model resolution reads, built from the same B844 indices the server serves.
 pub struct DeploymentSet {
-    catalog: DeploymentCatalog,
-    aliases: AliasMap,
-    groups: RoutingGroupIndex,
+    pub(crate) catalog: DeploymentCatalog,
+    pub(crate) aliases: AliasMap,
+    pub(crate) groups: RoutingGroupIndex,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -196,7 +196,8 @@ fn text_field<'fields>(fields: &'fields JsonObject, name: &str) -> Option<&'fiel
     }
 }
 
-fn routing_groups(
+// the routing group index Router._init_routing_groups builds, shared with the deployment affinity check
+pub(crate) fn routing_groups(
     config: &Config,
     names: &BTreeSet<String>,
 ) -> Result<RoutingGroupIndex, DeploymentSetError> {

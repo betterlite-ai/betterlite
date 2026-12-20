@@ -1,0 +1,42 @@
+name: anthropic-messages-host-provider-messages
+config: |
+  general_settings:
+    master_key: sk-route-test
+  model_list:
+    - model_name: messages-test
+      litellm_params:
+        model: minimax/MiniMax-M2
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: msg_minimax_test
+      type: message
+      role: assistant
+      model: MiniMax-M2
+      content:
+        - {type: text, text: hello}
+      stop_reason: end_turn
+      stop_sequence: null
+      usage: {input_tokens: 2, output_tokens: 1}
+request:
+  method: POST
+  path: /v1/messages
+  headers:
+    content-type: application/json
+    x-api-key: sk-route-test
+    anthropic-version: "2023-06-01"
+  body:
+    model: messages-test
+    max_tokens: 16
+    messages:
+      - role: user
+        content: hello
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: [x-api-key, anthropic-version]
+  ignore: []

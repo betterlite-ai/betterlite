@@ -1,0 +1,30 @@
+kind: helper
+name: ui-settings-public-get-and-admin-only-patch
+call:
+  b1660:
+    database: true
+    row_present: true
+    stored:
+      enable_chat_ui: false
+      disable_agents_for_internal_users: false
+      extra_unknown:
+        nested: [1]
+    yaml:
+      enable_chat_ui: true
+      allow_agents_for_team_admins: true
+    store_model_in_db: true
+    ptu_env: null
+    steps:
+      - action: get
+        body: {}
+        role: proxy_admin
+      - action: patch
+        body:
+          disable_custom_api_keys: true
+        role: internal_user
+      - action: patch
+        body:
+          disable_custom_api_keys: true
+        role: proxy_admin
+env: {}
+compare: {ignore: []}

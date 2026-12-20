@@ -1,0 +1,38 @@
+kind: helper
+name: team-models-database-then-target-then-scope
+call:
+  b814:
+    calls:
+      # the database is checked before the body reaches it
+      - function: team_model_add
+        has_database: false
+        request: {team_id: team-1, models: [gpt-4]}
+        caller: {user_id: plain-user}
+      # the target is read before the caller's scope, so a missing team is 404 even for a denied caller
+      - function: team_model_add
+        has_database: true
+        request: {team_id: team-1, models: [gpt-4]}
+        caller: {user_id: plain-user}
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: [existing]}
+        request: {team_id: team-1, models: [gpt-4]}
+        caller: {user_id: plain-user}
+      # team, organization and proxy administrators all pass
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: [existing], team_admin: team-admin}
+        request: {team_id: team-1, models: [gpt-4]}
+        caller: {user_id: team-admin}
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: [existing], organization_id: org-1}
+        request: {team_id: team-1, models: [gpt-4]}
+        caller: {user_id: org-admin, user_role: org_admin, org_admin: true}
+      - function: team_model_add
+        has_database: true
+        team: {team_id: team-1, models: [existing]}
+        request: {team_id: team-1, models: [gpt-4]}
+        caller: {user_id: admin-user, user_role: proxy_admin}
+env: {}
+compare: {ignore: []}

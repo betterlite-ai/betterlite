@@ -1,0 +1,19 @@
+kind: probe
+name: bounded-prior-turns
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      classifier_context:
+        prompt: "ship it"
+        messages:
+          - {role: user, content: "first ask about caching"}
+          - {role: assistant, content: "the cache is warm"}
+          - {role: user, content: "second ask about retries"}
+          - {role: assistant, content: "retries are bounded"}
+          - {role: user, content: "third ask about timeouts"}
+        classifier_context_window_size: 2
+        classifier_context_budget_chars: 60
+        classifier_context_per_turn_chars: 20
+        classifier_context_include_assistant_turns: true
+compare: {ignore: []}

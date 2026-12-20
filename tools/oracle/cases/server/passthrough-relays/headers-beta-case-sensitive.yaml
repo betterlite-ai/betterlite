@@ -1,0 +1,12 @@
+kind: helper
+name: passthrough-relays-headers-beta-case-sensitive
+call:
+  b3628:
+    function: assemble_headers
+    api_key: sk-test
+    path: /v1/threads/r1
+    extra_headers:
+      openai-beta: x
+env: {}
+compare:
+  ignore: []

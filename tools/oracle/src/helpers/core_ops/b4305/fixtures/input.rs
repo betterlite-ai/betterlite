@@ -2,6 +2,7 @@ use betterlite_cache::cache_key::value::{KeyObject, KeyValue};
 use betterlite_cache::types::cache_type::LiteLlmCacheType;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_context::local_ttl_cache::CacheValue;
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -14,7 +15,7 @@ pub(crate) struct Input {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Scenario {
-    pub(crate) operation: Operation,
+    pub(crate) operation: EntryPoint,
     pub(crate) model: String,
     pub(crate) call_type: CachingSupportedCallType,
     pub(crate) original_function: String,
@@ -24,13 +25,6 @@ pub(crate) struct Scenario {
     pub(crate) kwargs: KeyObject,
     #[serde(default)]
     pub(crate) entries: Vec<Seed>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Operation {
-    Async,
-    Sync,
 }
 
 // A stored value under a literal key, under an embedding entry key for one input, or under the key the request derives

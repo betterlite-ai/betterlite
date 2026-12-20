@@ -1,0 +1,22 @@
+kind: helper
+name: "enrichment-server-metadata"
+call:
+  b4727:
+    server:
+      server_id: s1
+      name: alpha
+      alias: al
+      server_name: alpha
+      transport: http
+      mcp_info:
+        server_name: alpha
+    tools:
+      - name: echo
+        description: echo tool
+        inputSchema:
+          type: object
+      - name: ping
+        inputSchema:
+          type: object
+env: {}
+compare: {"ignore":[]}

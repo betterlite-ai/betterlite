@@ -21,8 +21,6 @@ description: >-
   B1100 registers routes/assistant_object.rs as a stub, so fill only crates/betterlite-server/src/routes/assistant_object.rs and leave routes.rs as it is.
 scope:
   paths:
-  - crates/betterlite-server/src/api.rs
-  - crates/betterlite-server/src/api/**
   - crates/betterlite-server/src/routes/assistant_object.rs
   - crates/betterlite-server/src/routes/assistant_object/**
   - crates/betterlite-server/src/api/assistant_object_routes.rs

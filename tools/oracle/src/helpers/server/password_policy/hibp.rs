@@ -10,7 +10,7 @@ use axum::routing::get;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_server::password_policy::breach::BreachChecker;
+use betterlite_server_management::password_policy::breach::BreachChecker;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;

@@ -1,0 +1,10 @@
+kind: helper
+name: provider-dispatch-shape-seed
+call:
+  b3606:
+    url_route: "https://proxy.example/vertex_ai/live"
+    custom_llm_provider: null
+    response_body:
+      - {serverContent: {turnComplete: true}}
+env: {}
+compare: {ignore: []}

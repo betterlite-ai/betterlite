@@ -10,7 +10,7 @@ use betterlite_auth::auth_tag_budgets::groups::ModelAccessGroupBudget;
 use betterlite_db::managed_resource_rows::tag::TagTable;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 
-use crate::auth::auth_identity::AuthContext;
+use crate::auth::auth_identity::{AuthContext, StageFailure, StageInput};
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
 
@@ -61,6 +61,13 @@ pub(crate) fn database_for_request(request: &Request<Body>) -> bool {
         .is_some_and(|state| state.auth_tag_budgets.database)
 }
 
+pub(crate) async fn prefetched(
+    stage: Box<TagBudgetStageInput>,
+) -> Result<StageInput, StageFailure> {
+    prefetch(&stage).await.map_err(StageFailure::TagBudgets)?;
+    Ok(StageInput::AuthTagBudgets(stage))
+}
+
 // LiteLLM's common_checks: both batch reads fail open on a fetch error, so only a cache failure reaches here.
 pub(crate) async fn prefetch(stage: &TagBudgetStageInput) -> Result<(), Box<ProxyException>> {
     let rule = &stage.rule;
@@ -79,15 +86,15 @@ pub(crate) async fn prefetch(stage: &TagBudgetStageInput) -> Result<(), Box<Prox
 pub(crate) fn stage_input(
     request: &Request<Body>,
     authenticated: Option<&AuthContext>,
-) -> Result<TagBudgetStageInput, AuthenticationFailure> {
+) -> Result<StageInput, StageFailure> {
     let context = authenticated
         .cloned()
         .ok_or(AuthenticationFailure::Missing)?;
-    Ok(TagBudgetStageInput {
+    Ok(StageInput::AuthTagBudgets(Box::new(TagBudgetStageInput {
         context,
         rule: rule_for_request(request),
         database: database_for_request(request),
-    })
+    })))
 }
 
 // The tag read runs first: LiteLLM gathers both checks and raises the tag failure before the group one.

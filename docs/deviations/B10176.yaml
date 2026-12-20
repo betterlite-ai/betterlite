@@ -1,0 +1,13 @@
+task: B10176
+deviations:
+  - what: >-
+      Each betterlite Python SDK call builds its own AWS credential chain, because litellm.google_genai
+      and llm_passthrough_route build a fresh session for every call, so an IAM credential is resolved
+      again on each call. LiteLLM's BaseAWSLLM._shared_iam_cache is one class-level cache for the
+      whole process, so a role or web identity credential stays cached for its TTL across calls.
+    why: >-
+      A Python session owns its environment and its outbound client, and betterlite has no process-wide
+      state to hang the cache on. The proxy's requests share one chain, as LiteLLM's do; only the
+      Python SDK's per-call sessions start with an empty cache.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/base_aws_llm.py#L227-L238
+kept_bugs: []

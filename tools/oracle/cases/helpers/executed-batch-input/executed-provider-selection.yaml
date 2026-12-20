@@ -1,0 +1,113 @@
+kind: helper
+name: executed-batch-input-executed-provider-selection
+call:
+  executed_batch_input:
+    call:
+      op: provider
+      credentials: {model: hosted_vllm/llama}
+    env: {}
+    probes: []
+    router_credentials: []
+calls:
+  - executed_batch_input:
+      call: {op: provider, credentials: {model: openai/gpt-4o}}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: provider, credentials: {custom_llm_provider: hosted_vllm, model: litellm-model}}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: provider, credentials: {custom_llm_provider: openai, model: hosted_vllm/llama}}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: provider, credentials: {custom_llm_provider: "", model: hosted_vllm/llama}}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: provider, credentials: {custom_llm_provider: null, model: hosted_vllm/llama}}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: provider, credentials: {custom_llm_provider: 5, model: hosted_vllm/llama}}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: provider, credentials: {model: not-a-known-model}}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: provider, credentials: {}}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: upstream, credentials: {model: hosted_vllm/llama}, provider: hosted_vllm}
+      env: {HOSTED_VLLM_API_BASE: "http://vllm.test/v1"}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: upstream, provider: hosted_vllm, credentials: {model: hosted_vllm/llama, api_base: "http://explicit.test/v1", api_key: caller-key}}
+      env: {HOSTED_VLLM_API_BASE: "http://env.test/v1", HOSTED_VLLM_API_KEY: env-key}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: upstream, credentials: {model: hosted_vllm/llama}, provider: hosted_vllm}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: upstream, credentials: {api_base: "http://vllm.test/v1"}, provider: hosted_vllm}
+      env: {}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: upstream, credentials: {model: hosted_vllm/llama, api_base: 5, api_key: [x]}, provider: hosted_vllm}
+      env: {HOSTED_VLLM_API_BASE: "http://env.test/v1"}
+      probes: []
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: provider_for, credentials: {model: hosted_vllm/llama}}
+      env: {HOSTED_VLLM_API_BASE: "http://vllm.test/v1"}
+      probes: [true]
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: provider_for, credentials: {model: hosted_vllm/llama}}
+      env: {HOSTED_VLLM_API_BASE: "http://vllm.test/v1"}
+      probes: [false]
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: provider_for, credentials: {model: openai/gpt-4o}}
+      env: {HOSTED_VLLM_API_BASE: "http://vllm.test/v1"}
+      probes: [true]
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: provider_for, credentials: {model: hosted_vllm/llama}}
+      env: {}
+      probes: [true]
+      router_credentials: []
+  - executed_batch_input:
+      call: {op: resolve_provider, model: hosted_vllm/llama, team_id: null}
+      env: {HOSTED_VLLM_API_BASE: "http://vllm.test/v1"}
+      probes: [true]
+      router_credentials: [{model: hosted_vllm/llama}]
+  - executed_batch_input:
+      call: {op: resolve_provider, model: hosted_vllm/llama, team_id: team-a}
+      env: {HOSTED_VLLM_API_BASE: "http://vllm.test/v1"}
+      probes: [true]
+      router_credentials: [null]
+  - executed_batch_input:
+      call: {op: resolve_provider, model: hosted_vllm/llama, team_id: null}
+      env: {HOSTED_VLLM_API_BASE: "http://vllm.test/v1"}
+      probes: [true]
+      router_credentials: [{model: openai/gpt-4o}]
+env: {}
+compare: {ignore: []}

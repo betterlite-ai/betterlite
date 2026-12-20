@@ -4,10 +4,12 @@ use betterlite_http::proxy::StreamResponse;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::embedding::{EmbeddingRequest, EmbeddingResponse};
+use betterlite_openai::output_limits::RejectedFieldsError;
 use betterlite_tokenizer::engine::error::EngineError;
 use http::header::InvalidHeaderValue;
 use serde::Serialize;
@@ -45,6 +47,7 @@ use crate::openai_assistant_dispatch::{OpenAiAssistantRequest, OpenAiAssistantRe
 use crate::openai_dispatch::{OpenAiRequest, OpenAiResult};
 use crate::openai_media_dispatch::{OpenAiMediaRequest, OpenAiMediaResult};
 use crate::openai_resource_dispatch::{OpenAiResourceRequest, OpenAiResourceResult};
+use crate::regional_host_dispatch::gateway::RegionalResult;
 use crate::self_hosted_dispatch::{SelfHostedRequest, SelfHostedResult};
 use crate::studio_dispatch::{GeminiRequest, GeminiResult};
 use crate::transform_retry::TransformRetryError;
@@ -153,6 +156,8 @@ pub enum OperationResult {
     Chat(ChatCompletion),
     Embedding(Box<EmbeddingResponse>),
     Stream(Box<StreamResponse>),
+    // the request body as sent, so the caller rebuilds the length-truncated reply the 400 asks for
+    OutputLimit { sent: Box<JsonValue> },
     AiohttpOpenAi(AiohttpOpenAiResult),
     OpenAi(OpenAiResult),
     Azure(AzureResult),
@@ -190,6 +195,7 @@ pub enum OperationResult {
     VertexMedia(VertexMediaResult),
     VertexService(VertexServiceResult),
     VertexEmbedding(VertexEmbeddingResult),
+    Regional(RegionalResult),
 }
 
 // The failure B584's chat call raises, boxed by the adapter so OperationError stays small.
@@ -199,6 +205,8 @@ pub type AnthropicCallError = ChatCallError<StreamFailure, EngineError>;
 pub enum OperationError {
     #[error("betterlite has no executable adapter for the {provider} provider")]
     UnavailableAdapter { provider: String },
+    #[error("the {provider} provider does not serve chat completions")]
+    UnknownProvider { provider: String },
     #[error("betterlite does not run the {operation} operation through the {provider} provider")]
     UnsupportedOperation { provider: String, operation: String },
     #[error("the provider answered with status {}", .response.status)]
@@ -237,6 +245,11 @@ pub enum OperationError {
     Parameters {
         #[source]
         source: ParameterError,
+    },
+    #[error("the provider's rejected fields cannot be read: {source}")]
+    RejectedFields {
+        #[source]
+        source: RejectedFieldsError,
     },
     #[error(transparent)]
     Anthropic { source: Box<AnthropicCallError> },

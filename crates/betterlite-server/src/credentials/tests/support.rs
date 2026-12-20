@@ -23,6 +23,7 @@ use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{
     Algorithm, CipherSettings, DecryptPolicy, FailureLog, FailureValue, OsNonces, StoredValue,
 };
+use betterlite_server_management::credential_store::{CredentialStore, CredentialStoreError};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -33,7 +34,6 @@ use crate::credentials::lookup::{DeploymentCredentials, DeploymentLookup};
 use crate::credentials::registry::CredentialRegistry;
 use crate::credentials::router;
 use crate::credentials::state::CredentialState;
-use crate::credentials::store::{CredentialStore, CredentialStoreError};
 
 pub(crate) const TEST_SIGNING_KEY: &str = "credential-test-signing-key";
 pub(crate) const USER_ID: &str = "user-1";

@@ -3,13 +3,13 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use betterlite_config::loader::EnvironmentLookup;
+use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_env::EnvError;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
 use crate::batch::logger::{BatchSettings, DEFAULT_MAX_QUEUE_SIZE};
 
-use super::credentials::CredentialParams;
 use super::encryption::{Encryption, EncryptionError};
 
 pub const DEFAULT_SQS_BATCH_SIZE: usize = 512;
@@ -57,7 +57,7 @@ pub struct Connection {
 
 pub struct Settings {
     pub connection: Connection,
-    pub credentials: CredentialParams,
+    pub aws: AwsSettings,
     pub strip_base64_files: bool,
     pub strip_max_depth: i64,
     pub encryption: Option<Encryption>,
@@ -68,7 +68,6 @@ pub struct Settings {
 pub struct Overrides {
     pub queue_url: Option<String>,
     pub region: Option<String>,
-    pub credentials: CredentialParams,
     pub strip_base64_files: Option<bool>,
     pub encryption: Option<EncryptionOverrides>,
     pub flush_interval_seconds: Option<u64>,
@@ -164,12 +163,27 @@ fn read_connection(
     })
 }
 
+// LiteLLM's SQSLogger hands get_credentials the nine sqs_aws_* values and the queue region
 fn read_credentials(
     values: &mut Values<'_>,
-    overrides: &Overrides,
     region: Option<String>,
-) -> Result<CredentialParams, SettingsError> {
-    let mut params = overrides.credentials.clone();
+) -> Result<AwsSettings, SettingsError> {
+    let mut params = AwsSettings {
+        access_key_id: None,
+        secret_access_key: None,
+        session_token: None,
+        region_name: region,
+        session_name: None,
+        profile_name: None,
+        role_name: None,
+        web_identity_token: None,
+        sts_endpoint: None,
+        external_id: None,
+        session_tags: None,
+        role_arn: None,
+        web_identity_token_file: None,
+        bearer_token: None,
+    };
     for (name, slot) in [
         ("sqs_aws_access_key_id", &mut params.access_key_id),
         ("sqs_aws_secret_access_key", &mut params.secret_access_key),
@@ -190,7 +204,6 @@ fn read_credentials(
             *slot = Some(value);
         }
     }
-    params.region_name = region;
     Ok(params)
 }
 
@@ -244,7 +257,7 @@ impl Settings {
     ) -> Result<Self, SettingsError> {
         let mut values = Values::new(params, environment);
         let connection = read_connection(&mut values, &mut overrides)?;
-        let credentials = read_credentials(&mut values, &overrides, connection.region.clone())?;
+        let aws = read_credentials(&mut values, connection.region.clone())?;
         let encryption = read_encryption(&mut values, overrides.encryption.take())?;
         let strip_base64_files = values
             .flag("sqs_strip_base64_files")?
@@ -256,7 +269,7 @@ impl Settings {
         let batch = read_batch(&mut overrides, environment)?;
         Ok(Self {
             connection,
-            credentials,
+            aws,
             strip_base64_files,
             strip_max_depth,
             encryption,

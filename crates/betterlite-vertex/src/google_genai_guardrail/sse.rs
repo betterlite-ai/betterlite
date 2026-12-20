@@ -1,22 +1,15 @@
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_prompts::arguments::json::{Json, Object};
 
 use super::records::response_texts;
 
-// LiteLLM decodes each chunk with errors="replace", so a multibyte character split across chunks becomes replacement characters
-fn decode_lossy(bytes: &[u8]) -> String {
-    let mut decoded = String::with_capacity(bytes.len());
-    for chunk in bytes.utf8_chunks() {
-        decoded.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            decoded.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    decoded
-}
-
 #[must_use]
 pub fn decode_google_guardrail_sse(chunks: &[&[u8]]) -> Vec<String> {
-    let joined: String = chunks.iter().copied().map(decode_lossy).collect();
+    let joined: String = chunks
+        .iter()
+        .copied()
+        .map(decode_replacing_invalid)
+        .collect();
     let mut texts = Vec::new();
     for line in joined.split(['\r', '\n']) {
         texts.extend(line_texts(line));

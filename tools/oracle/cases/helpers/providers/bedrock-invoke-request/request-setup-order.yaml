@@ -1,0 +1,145 @@
+{
+  "kind": "helper",
+  "name": "bedrock-invoke-request-setup-order",
+  "call": {
+    "bedrock_invoke_request": {
+      "transform": {
+        "requests": [
+          {
+            "model": "ai21.j2",
+            "messages": [
+              {
+                "role": "user",
+                "content": "hello"
+              }
+            ],
+            "optional_params": {
+              "stream": true,
+              "maxTokens": null,
+              "topP": 0.9,
+              "aws_access_key_id": "credential",
+              "aws_secret_access_key": "credential",
+              "aws_session_token": "credential"
+            },
+            "litellm_params": {
+              "hf_model_name": "local/alias",
+              "custom_prompt_dict": {
+                "local/alias": {
+                  "roles": {
+                    "user": {
+                      "pre_message": "[",
+                      "post_message": "]"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "calls": [
+    {
+      "bedrock_invoke_request": {
+        "transform": {
+          "requests": [
+            {
+              "model": "ai21.j2",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hello"
+                }
+              ],
+              "litellm_params": {
+                "custom_prompt_dict": {}
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "bedrock_invoke_request": {
+        "transform": {
+          "requests": [
+            {
+              "model": "ai21.j2",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hello"
+                }
+              ],
+              "litellm_params": {
+                "custom_prompt_dict": 0
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "bedrock_invoke_request": {
+        "transform": {
+          "requests": [
+            {
+              "model": "ai21.j2",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hello"
+                }
+              ],
+              "litellm_params": {
+                "custom_prompt_dict": null
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "bedrock_invoke_request": {
+        "transform": {
+          "requests": [
+            {
+              "model": "ai21.j2",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hello"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "bedrock_invoke_request": {
+        "transform": {
+          "requests": [
+            {
+              "model": "cohere.command-text-v14",
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hello"
+                }
+              ],
+              "optional_params": {
+                "stream": 1
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

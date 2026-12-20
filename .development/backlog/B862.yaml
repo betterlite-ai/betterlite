@@ -1,7 +1,7 @@
 id: B862
 milestone: M4 keys, spend and management
 title: Membership budget merge-patch persistence
-status: todo
+status: done
 depends_on: [B2362, B171, B720, B725, B732, B829, B856, B859, B860, B2317]
 file: tasks/B862-member-budget-patch.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/management_helpers/utils.py"
 parent: B065
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3863

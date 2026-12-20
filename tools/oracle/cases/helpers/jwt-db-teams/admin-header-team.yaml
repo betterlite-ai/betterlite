@@ -1,0 +1,49 @@
+kind: helper
+name: jwt-db-teams-admin-header-team
+call:
+  jwt_db_teams:
+    scenarios:
+      # an LLM API route attaches the header's team
+      - function: admin_header
+        route: /v1/chat/completions
+        headers: {x-litellm-team-id: team-a}
+        teams:
+          team-a: {team_id: team-a, models: []}
+      # a management route ignores the header and reads nothing
+      - function: admin_header
+        route: /team/new
+        headers: {x-litellm-team-id: team-b}
+        teams:
+          team-b: {team_id: team-b}
+      # an empty header attaches nothing and reads nothing
+      - function: admin_header
+        route: /v1/chat/completions
+        headers: {x-litellm-team-id: ""}
+        teams:
+          team-c: {team_id: team-c}
+      # a team row the database does not have keeps admin access without team context
+      - function: admin_header
+        route: /v1/chat/completions
+        headers: {x-litellm-team-id: team-missing}
+      # the explicit upsert argument creates the absent team
+      - function: admin_header
+        route: /v1/chat/completions
+        headers: {x-litellm-team-id: team-d}
+        upsert_argument: true
+        provisioned:
+          team-d: {team_id: team-d, models: []}
+      # an absent argument reads the handler's team_id_upsert setting
+      - function: admin_header
+        route: /v1/chat/completions
+        headers: {x-litellm-team-id: team-e}
+        fields: {team_id_upsert: true}
+        provisioned:
+          team-e: {team_id: team-e, models: []}
+      # an explicit false overrides the handler setting and leaves the team absent
+      - function: admin_header
+        route: /v1/chat/completions
+        headers: {x-litellm-team-id: team-f}
+        fields: {team_id_upsert: true}
+        upsert_argument: false
+env: {}
+compare: {ignore: []}

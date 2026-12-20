@@ -1,0 +1,5 @@
+# EXPERIMENTAL_UI_LOGIN is a process environment boolean, not a YAML key; the cached-session
+# section resolves it through get_secret_bool and the section tests set it directly.
+model_list: []
+litellm_settings:
+  max_end_user_budget_id: budget-global

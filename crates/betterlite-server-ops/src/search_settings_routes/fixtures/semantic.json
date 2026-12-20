@@ -1,0 +1,35 @@
+{
+  "description": "Configuration for MCP Semantic Tool Filter",
+  "properties": {
+    "enabled": {
+      "default": false,
+      "description": "Enable semantic filtering of MCP tools based on query relevance",
+      "title": "Enabled",
+      "type": "boolean"
+    },
+    "embedding_model": {
+      "default": "text-embedding-3-small",
+      "description": "Embedding model to use for semantic similarity (e.g., 'text-embedding-3-small', 'text-embedding-ada-002')",
+      "title": "Embedding Model",
+      "type": "string"
+    },
+    "top_k": {
+      "default": 10,
+      "description": "Number of most relevant tools to return",
+      "maximum": 100,
+      "minimum": 1,
+      "title": "Top K",
+      "type": "integer"
+    },
+    "similarity_threshold": {
+      "default": 0.3,
+      "description": "Minimum similarity score for tool inclusion (0.0 to 1.0, where 1.0 = exact match)",
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Similarity Threshold",
+      "type": "number"
+    }
+  },
+  "title": "MCPSemanticFilterSettings",
+  "type": "object"
+}

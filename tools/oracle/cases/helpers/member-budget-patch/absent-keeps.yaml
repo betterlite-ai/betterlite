@@ -1,0 +1,9 @@
+kind: helper
+name: member-budget-patch-absent-keeps
+call:
+  member_budget_patch:
+    function: member_budget_patch
+    fields:
+      max_budget_in_team: 12.5
+env: {}
+compare: {ignore: []}

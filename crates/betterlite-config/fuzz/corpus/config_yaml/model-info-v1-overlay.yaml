@@ -1,0 +1,15 @@
+general_settings:
+  infer_model_from_keys: true
+model_list:
+  - model_name: model_name_team-a_internal
+    litellm_params:
+      model: openai/gpt-4o
+      api_base: https://example.invalid/v1
+      api_key: sk-example
+      litellm_credential_name: cred-a
+    model_info:
+      id: id-team-a
+      team_id: team-a
+      team_public_model_name: public-model
+      discoverable: false
+      base_model: gpt-4o

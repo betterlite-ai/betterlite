@@ -15,7 +15,7 @@ use tokio::net::TcpListener;
 use tokio::runtime::Builder;
 use tokio::time::timeout;
 
-use super::super::{SharedEmbedding, shared_embedding};
+use super::super::{SharedEmbedding, send_shared};
 use super::{EXCHANGE_TIMEOUT, client, logging_fixture, serve, settings};
 
 // serves one request against the call's future on a thread of its own and gives back both results
@@ -67,7 +67,7 @@ fn shared_embedding_completes_on_a_second_thread() {
     let client = client();
     let (request, answer) = exchange(
         std_listener,
-        shared_embedding(&embedding, &client, &mut state, &env),
+        send_shared(embedding.handler_call(), &client, &mut state, &env),
     );
     let response = answer.unwrap();
     assert_eq!(response.model, "upstream");

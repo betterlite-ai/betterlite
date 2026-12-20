@@ -7,6 +7,9 @@ description: >-
   Utils. Merge B8598's `utility_routes::routes()` in `mount`, built with `state.shared.router`, `state.shared.proxy_logging` and the B195, B196, B175, B2219, B884 and B5368 pieces its state names. /v1/models listing filter: in crates/betterlite-server/src/model_list.rs, the handler reads the authenticated caller and `Extension<Arc<ServerState>>` from the request (B1100 adds ServerState as the outermost Extension layer), and passes the listed entries through B8598's `kept_listing_entries(entries, auth)` before it answers, as LiteLLM's model_list calls _entries_kept_by_listing_callbacks. B851's /model/info calls deployment_hidden and hidden_listing_names itself, so it needs nothing here.
 
 
+  /v1/models wildcards. LiteLLM's model_list expands a wildcard group through get_available_models_for_user and get_complete_model_list, but list_models in model_list.rs answers Unsupported("the wildcard model ...") for any group with a `*`, and the server's auth_model_lists slot that expands wildcards has no route caller. Replace that refusal: the handler lists through `state.auth_model_lists.authorized_models` (B759's get_complete_model_list over the config's groups, with the caller's key and team models and the ListingFlags from the query), so ollama/* or lemonade/* expands through the slot's endpoint listing, which B10234 fills. A model_list test checks that an openai/* group lists the catalog's openai models through both aliases; B9200's ollama-listing and lemonade-listing cases are the HTTP proof, and B9200 waits on this task. About 40 handler lines.
+
+
   Proof. HTTP oracle cases through the booted proxy, with an `openai/` deployment whose api_base is the mock upstream: tools/oracle/cases/utils/wiring/supported-params.yaml (GET /utils/supported_openai_params?model=gpt-4o), token-counter.yaml (POST /utils/token_counter with a model and two messages) and transform-request.yaml (POST /utils/transform_request for an openai chat call). Unit tests in utility/tests.rs check that the utils routes answer their paths through `mount` and that /v1/models drops an entry a fake listing callback hides; model_list tests keep passing.
 scope:
   paths:
@@ -36,11 +39,13 @@ dod:
   proof: [mount-tests, mount-cases, oracle]
 - text: /v1/models drops the entries the listing callbacks hide.
   proof: [mount-tests]
+- text: /models and /v1/models expand a wildcard group through the auth_model_lists slot instead of refusing it.
+  proof: [mount-tests]
 checks:
   optional: []
   commands:
   - id: mount-tests
-    why: the utils mount or the listing filter is missing or wrong
+    why: the utils mount, the listing filter or the wildcard expansion is missing or wrong
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::utility::/) | test(/^model_list::/)'
   - id: mount-cases
     why: without new case files the oracle compares nothing for these mounts
@@ -54,6 +59,7 @@ out_of_scope:
 - "The container routes, their mount lines, ContainerRequests and their cases: B7326 and B3372. The /utils handlers and the listing filters: B8598. The listing hook itself: B8399."
 - "The router views: B8611. The cursor routes and their router view hand-over: B940."
 - "/model/info's use of the listing filters: B851 calls them itself."
+- "The provider endpoint listing behind a wildcard: B10234 for Ollama and Lemonade."
 pitfalls:
 - 'Add the utils router to mount on its own line, and never merge a route a B1100 entry already merges, or axum panics on a duplicate path.'
 - 'LiteLLM filters the (response id, lookup id) entries after the hidden and undiscoverable names are removed and before each model info is built, in both the admin branch and the caller branch, and in the caller branch before alias_listing_entries.'

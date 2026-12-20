@@ -1,0 +1,18 @@
+kind: helper
+name: provider-dispatch-branch-typesafe-and-openrouter-decisions
+call:
+  b3606:
+    url_route: "https://api.typesafe.example/v1/chat"
+    custom_llm_provider: typesafe
+    response_body: {messages: []}
+calls:
+  - b3606:
+      url_route: "https://openrouter.ai/api/v1/alpha/decisions"
+      custom_llm_provider: openrouter
+      response_body: null
+  - b3606:
+      url_route: "https://openrouter.example/alpha/decisions/1"
+      custom_llm_provider: openrouter
+      response_body: {messages: []}
+env: {}
+compare: {ignore: []}

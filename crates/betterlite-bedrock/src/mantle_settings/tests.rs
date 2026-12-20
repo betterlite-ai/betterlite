@@ -152,10 +152,11 @@ fn bedrock_mantle_settings_secret_safe_failure() {
     use indexmap::IndexMap;
     use secrecy::ExposeSecret as _;
 
-    use crate::aws_settings::sources::{Credentials, SourceError};
+    use crate::aws_settings::sources::Credentials;
     use crate::credentials::error::CredentialError;
     use crate::mantle_settings::auth::{SignRequest, sign_request};
     use crate::mantle_settings::error::{AUTH_FAILURE_MESSAGE, MantleSettingsError};
+    use betterlite_http::aws_sources::SourceError;
 
     let leaked = |_: &AwsSettings, _: &str| async {
         Err::<Credentials, CredentialError>(CredentialError::Source(SourceError::Provider(

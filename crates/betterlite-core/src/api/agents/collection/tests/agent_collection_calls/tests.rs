@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::net::TcpListener;
 use std::time::Duration;
 
 use betterlite_error::error::details::{ResponseDetails, TimeoutDetails};
@@ -17,6 +16,7 @@ use betterlite_logging::logging_state::{LoggingInit, LoggingState};
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_test_ports::refused_port::RefusedPort;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 
@@ -876,9 +876,8 @@ async fn acreate_reports_a_transport_timeout_as_a_timeout_error() {
 
 #[test]
 fn create_reports_a_refused_connection_as_an_api_connection_error() {
-    let closed = TcpListener::bind("127.0.0.1:0").expect("the fixture binds");
-    let address = closed.local_addr().expect("the address is readable");
-    drop(closed);
+    let closed = RefusedPort::bind().expect("the fixture binds");
+    let address = closed.address;
     let kwargs = map(&[("api_base", text(&format!("http://{address}")))]);
     let mut fixture = Fixture::new();
 

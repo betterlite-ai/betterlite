@@ -1,0 +1,4 @@
+[
+  "src/app/(dashboard)/hooks/organizations/useOrganizations.test.ts",
+  "src/app/(dashboard)/organizations/_components/OrganizationsPanel.test.tsx"
+]

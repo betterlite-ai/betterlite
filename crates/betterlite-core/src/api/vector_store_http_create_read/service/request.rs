@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use betterlite_http::selected_client::Selected;
 use betterlite_http::url_path::encode_segment;
 use betterlite_models::decisions::Json;
 use betterlite_models::passthrough_policies::query_merge::decode_request_query;
@@ -14,7 +15,7 @@ use url::form_urlencoded;
 use super::super::config::CreateReadConfig;
 use super::{
     ClientKind, ClientSource, CreateCall, CreateReadDeps, CreateReadError, CreateReadTarget,
-    ListCall, ListQuery, Operation, RetrieveCall, Selected,
+    ListCall, ListQuery, Operation, RetrieveCall,
 };
 use crate::api::vector_store_http_write::config::WriteConfig;
 use crate::api::vector_store_http_write::error::WriteError;

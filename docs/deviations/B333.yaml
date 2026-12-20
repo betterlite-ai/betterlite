@@ -1,0 +1,15 @@
+task: B333
+deviations:
+- what: The jev_verdict byte parser rejects inputs over 1048576 bytes before decoding, while LiteLLM hands the whole response body to pydantic with no byte bound.
+  why: The source has no equivalent byte bound at this parser boundary; bounded-inputs requires a finite limit. A body of 1048576 bytes still parses and a body one byte over falls back through the pinned classifier path, which the oracle case parser-byte-bound declares against LiteLLM's success.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L109-L304
+- what: A verdict body carrying a non-finite number literal such as Infinity or 1e999 is invalid JSON, so betterlite falls back, while LiteLLM's Python JSON decoder accepts those literals and produces a verdict.
+  why: betterlite reads and writes standard JSON only, as docs/compatibility.md states, and Python's json.loads extension is runtime behavior it does not copy. The oracle case negative-and-nonfinite-cost declares the Python success, including the registry cost from usage, against betterlite's classifier fallback.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L184
+- what: JevUsage's input_tokens and output_tokens are u64, so betterlite accepts counts from 0 to 18446744073709551615, while LiteLLM's JevUsage declares strict non-negative Python ints and accepts any non-negative integer.
+  why: betterlite's typed wire model holds a fixed-width count; the oracle case negative-and-nonfinite-cost sends input_tokens 18446744073709551616, which LiteLLM accepts and prices at 774763251095.801147 while betterlite rejects the body and takes the classifier fallback.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L61-L65
+- what: classifier_cost is parsed into rust_decimal::Decimal, which holds magnitudes up to 79228162514264337593543950335 at a scale of at most 28, while LiteLLM declares a float and accepts any finite float in Python's float range.
+  why: betterlite keeps money in exact decimal; the oracle case negative-and-nonfinite-cost sends classifier_cost 1e40, which LiteLLM accepts and prices from the usage at 0.004200 while betterlite rejects the body and takes the classifier fallback.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/jev_classifier.py#L73
+kept_bugs: []

@@ -7,6 +7,8 @@ use std::time::Duration;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_openai::output_limits::RejectedFieldsError;
+use betterlite_provider::operation::OperationError;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -17,13 +19,20 @@ use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use crate::routes::chat::chat_routes_with_call_id;
+use crate::routes::chat::streaming::ChatCalls;
 use crate::server::chat_setup::chat_executor;
+use crate::server::shared_state::shared;
+use crate::state::ServerState;
+
+use super::embedding::embedding_error;
+use super::{CallError, chat_error};
 
 mod defaults;
 mod embedding_mapping;
 mod errors;
 mod mapping;
 mod stream;
+mod studio_media;
 
 const OWN_KEY: &str = ", api_key: own-key";
 const PLAIN: &str = r#"{"model":"g","messages":[]}"#;
@@ -62,6 +71,23 @@ async fn upstream(listener: TcpListener, reply: (u16, &str)) -> String {
     String::from_utf8(received).unwrap().to_lowercase()
 }
 
+fn chat_calls(source: &str, environment: &BTreeMap<String, String>) -> ChatCalls {
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(source)
+    .unwrap();
+    let executor = chat_executor(&config, environment, StdRng::seed_from_u64(3)).unwrap();
+    let shared = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let state = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
+    ChatCalls::new(&config, Arc::clone(&state.executor), &state).unwrap()
+}
+
 async fn call(
     model: &str,
     sent_body: &'static str,
@@ -81,18 +107,12 @@ async fn call(
         ),
         ("OPENAI_ORGANIZATION".to_owned(), "org-9".to_owned()),
     ]);
-    let loader = ConfigLoader {
-        lookup: environment.clone(),
-    };
-    let executor = {
-        let config = loader.load(&source).unwrap();
-        chat_executor(&config, &environment, StdRng::seed_from_u64(3)).unwrap()
-    };
+    let calls = chat_calls(&source, &environment);
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .body(Body::from(sent_body))
         .unwrap();
-    let router = chat_routes_with_call_id(Arc::new(executor), false).unwrap();
+    let router = chat_routes_with_call_id(Arc::new(calls), false).unwrap();
     let (sent, answered) = tokio::join!(upstream(listener, reply), router.oneshot(request));
     let response = answered.unwrap();
     let status = response.status().as_u16();
@@ -107,10 +127,58 @@ async fn call(
     (status, body, sent, forwarded)
 }
 
+// the server's config names the Azure base and version, and only the startup environment holds the key
+#[tokio::test]
+async fn azure_chat_uses_the_startup_composition() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let source = format!(
+        "litellm_settings:\n  api_base: '{base}'\n  api_version: '2024-06-01'\n  headers: {{x-gateway: gateway-value}}\nmodel_list:\n  - {{model_name: g, litellm_params: {{model: azure/up}}, model_info: {{id: dep-1}}}}\n"
+    );
+    let environment = BTreeMap::from([("AZURE_API_KEY".to_owned(), "startup-key".to_owned())]);
+    let calls = chat_calls(&source, &environment);
+    let request = Request::post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body(Body::from(PLAIN))
+        .unwrap();
+    let router = chat_routes_with_call_id(Arc::new(calls), false).unwrap();
+    let (sent, answered) = tokio::join!(upstream(listener, (200, ANSWER)), router.oneshot(request));
+    assert_eq!(answered.unwrap().status().as_u16(), 200);
+    assert!(
+        sent.starts_with("post /openai/deployments/up/chat/completions?api-version=2024-06-01 "),
+        "{sent}"
+    );
+    assert!(sent.contains("api-key: startup-key"), "{sent}");
+    assert!(sent.contains("x-gateway: gateway-value"), "{sent}");
+}
+
+// LiteLLM's AttributeError after the 422 loop surfaces as a 500, so the rejected-fields error stays an operation error
+#[test]
+fn a_rejected_fields_error_stays_with_the_provider_framework() {
+    let chat = chat_error(OperationError::RejectedFields {
+        source: RejectedFieldsError::MessageNotObject,
+    });
+    assert!(matches!(
+        chat,
+        CallError::Operation {
+            source: OperationError::RejectedFields { .. }
+        }
+    ));
+    let embedding = embedding_error(OperationError::RejectedFields {
+        source: RejectedFieldsError::MessageNotObject,
+    });
+    assert!(matches!(
+        embedding,
+        CallError::Operation {
+            source: OperationError::RejectedFields { .. }
+        }
+    ));
+}
+
 #[rstest]
 #[case::openai_keeps_usage_and_environment_organization("openai/up", PLAIN, 200, Some((3, true)))]
 #[case::aiohttp_zeroes_usage_and_environment_organization("aiohttp_openai/up", PLAIN, 200, Some((0, false)))]
-#[case::unavailable_adapter_fails_before_http("azure/up", PLAIN, 501, None)]
+#[case::unavailable_adapter_fails_before_http("replicate/up", PLAIN, 501, None)]
 #[case::a_valid_chunk_size_reaches_the_provider("openai/up", r#"{"model":"g","messages":[],"stream_chunk_size":4}"#, 200, Some((3, true)))]
 #[case::a_zero_chunk_size_fails_before_http(
     "openai/up",

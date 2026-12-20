@@ -1,0 +1,23 @@
+task: B785
+deviations:
+  - what: >-
+      A betterlite gateway with a master key and a database configured refuses every non-master virtual key with 401 auth_error and the message "Authentication Error, No connected db.", whatever the key's role, because the key lookup authenticator, identity store and master-database resolver are state slots that later tasks install and a virtual key reaches no resolver yet. At the pinned commit LiteLLM reads the seeded key from its database and an internal-user, team or org-admin key is refused by its non-admin route check with the bare exception "Only proxy admin can be used to generate, delete, update info for new keys/users/teams. Route=<route>. Your role=<role>. Your user_id=<masked id>", which its auth exception handler turns into the same 401 auth_error envelope.
+    why: >-
+      Status 401, type auth_error, param "None" and code "401" match and only the message differs, so the master-admin-only oracle case sends an ordinary key with /error/message ignored. The key resolution that refuses it belongs to the shared auth wiring (B738/B2314/B735's state slots), not this route; the route's own denial answers are proven with injected auth contexts by migration_admin_only and migration_missing_auth_401.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/route_checks.py#L234-L257
+  - what: >-
+      A proxy_admin_viewer virtual key is refused 401 auth_error "Authentication Error, No connected db." by betterlite at the same key-resolution point. At the pinned commit the viewer route check default-allows the viewer's GET because GET is a safe method, so check_encryption_endpoint reaches _require_proxy_admin and answers 403 {"detail":{"error":...}}, and the viewer's POST is refused by the same viewer route check with 403 and the string detail "user not allowed to access this route, role= proxy_admin_viewer. Trying to access: /credentials/migrate-encryption".
+    why: >-
+      Status and body both differ, so no oracle case sends a viewer key: betterlite never resolves the key until the lookup is composed, so the viewer branch does not run. The handler this task owns answers LiteLLM's 403 detail.error for every caller that reaches it, which migration_admin_only proves with an injected viewer context.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/route_checks.py#L891-L951
+  - what: >-
+      A wrong-method request that reaches routing is answered by betterlite's axum router with a 405 and an empty body, where LiteLLM answers 405 with {"detail":"Method Not Allowed"}; a wrong-method request without a valid key is refused 401 by betterlite's auth stage before routing, where FastAPI's method check answers 405 before running dependencies.
+    why: >-
+      The 404/405 answers are B8643's (docs/deviations/B3615.yaml records that ownership), so this route registers only the declared POST and GET and inherits the shared answer instead of building a method fallback here.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L5378-L5419
+  - what: >-
+      A request to either path with no bearer key is refused 401 auth_error with "Authentication Error, No api key passed in."; at the pinned commit LiteLLM raises the bare exception "No api key passed in." before its auth exception handler runs, so the outer handler answers 500 {"error":{"message":"Internal server error","type":"internal_server_error"}}.
+    why: >-
+      The missing-credential answer belongs to the shared auth stage (B052/B756/B2326), and docs/deviations/B1034.yaml already records the same difference for the files routes; this route only mirrors the 401 translation for a request that reaches it without the stage.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1883-L1884
+kept_bugs: []

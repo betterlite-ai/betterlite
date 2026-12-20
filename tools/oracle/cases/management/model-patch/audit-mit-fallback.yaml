@@ -1,0 +1,25 @@
+kind: helper
+name: model-patch-audit-mit-fallback
+# The route submits the audit event whatever the MIT license state: with no caller user id the event's
+# changed_by is null, the row's updated_by falls back to default_user_id, and the event's before and
+# after dumps both name the row. B065 owns whether a durable row is written.
+call:
+  b835:
+    stored:
+      model_name: oracle-model
+      litellm_params: {model: openai/gpt-4o}
+      model_info: {id: m-1, db_model: true, member_auto_router: false}
+      blocked: false
+    patch:
+      litellm_params: {temperature: 0.5}
+    user_id: null
+    user_role: admin
+    database: connected
+    storage: enabled
+    config_model_ids: []
+    member: false
+    denial: allowed
+    reload: live
+    failure: none
+env: {}
+compare: {ignore: []}

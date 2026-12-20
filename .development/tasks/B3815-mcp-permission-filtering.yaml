@@ -9,11 +9,12 @@ description: >-
 
   The security guardrail extracts server names from tools with type=mcp and litellm_proxy server_url prefix, compares against the registered MCP server manager's registry keys and reports unregistered names sorted alphabetically in HTTP 400 errors when blocking. It defaults off (default_on=false) and defaults to alert behavior unless on_violation is explicitly set to "block". It does not branch on input_type despite its request-only documentation.
 
-  The two initialize_guardrail functions become argument functions that register nothing, the way B8217 writes the third-party initializers. `initialize_mcp_end_user_permission(params, guardrail_name) -> McpEndUserPermissionArgs` in mcp_end_user_permission/init.rs keeps the name, mode as the event hook, and default_on true unless the params set default_on to false; LitellmParams keeps default_on as Option<bool>, so None is the "not set" that LiteLLM reads from the raw guardrail dict. `initialize_mcp_security(params, guardrail_name)` in mcp_security/init.rs returns McpSecurityArgs or the error "MCP Security: guardrail_name is required" for an empty name, maps every on_violation except literal "block" to alert, and falls back to default_on false. Both use the cached auth lookup from B739; preserve its existing failure boundary and behavior.
+  The two initialize_guardrail functions become argument functions that register nothing, the way B8217 writes the third-party initializers. `initialize_mcp_end_user_permission(params, guardrail_name) -> McpEndUserPermissionArgs` in mcp_end_user_permission/init.rs keeps the name, mode as the event hook, and default_on true unless the params set default_on to false; LitellmParams keeps default_on as Option<bool>, so None is the "not set" that LiteLLM reads from the raw guardrail dict. `initialize_mcp_security(params, guardrail_name)` in mcp_security/init.rs returns McpSecurityArgs or the error "MCP Security: guardrail_name is required" for an empty name, maps every on_violation except literal "block" to alert, and falls back to default_on false. Both use the cached auth lookup from B739; preserve its existing failure boundary and behavior. The classes take their call-time reads as traits in their own modules, so a held guardrail can carry them: mcp_end_user_permission/ports.rs holds `EndUserPermissions` with `async fn end_user(&self, end_user_id: &str) -> Result<Option<LiteLLMEndUserTable>, EndUserObjectError>` (B739's get_end_user_object answer, so the class keeps the boundary: NoDatabase passes through quietly, any other error warns and passes through) and `AccessGroupServers` with `async fn servers(&self, access_groups: &[String]) -> Vec<String>` (an expansion failure warns and answers empty, user_api_key_auth_mcp.py L3660-L3664); mcp_security/ports.rs holds `RegisteredServers` with `fn server_ids(&self) -> BTreeSet<String>`. Tests use fakes; B10335 writes the production impls.
 
-  B8521's hook registry answers mcp_end_user_permission and mcp_security with HookRegistryError::NotBuilt until this task lands. B8666's LiveGuardrail::build has no arm for either, so also add both `LiveGuardrail` variants and arms in crates/betterlite-server/src/guardrail_dispatch/live.rs. Put both arms in place of those answers in hook_registry/kinds.rs, keep the args as `HookSpec::McpEndUserPermission` and `HookSpec::McpSecurity` in spec.rs with their settings arms, let the security initializer's error come back as HookRegistryError::Init, and give each name in hooks.rs the event hooks its class sets. B8521's `unbuilt_mcp_end_user_permission` and `unbuilt_mcp_security` tests become `mcp_end_user_permission_arm` and `mcp_security_arm`, and both names leave the not-built row in docs/deviations/B8521.yaml. Should these two be the last NotBuilt answers, the same change deletes the NotBuilt variant and its skips_startup arm in hook_registry/error.rs, the NotBuilt half of `hook_errors_at_startup` and that row.
+  B8521's hook registry answers mcp_end_user_permission and mcp_security with HookRegistryError::NotBuilt until this task lands. B8666's dispatcher has no arm for either, and live.rs cannot take two more variants. Put both new HookKind variants in the vendor_dispatch! NotBuilt list of crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs with their wire names: the end-user check reads B739's cached auth lookup and the security check reads the MCP server registry, and B10300's ClassPorts carries neither. B10335 adds those ports and runs both classes over B10300's vendor hook seam. Put both arms in place of those answers in hook_registry/kinds.rs, keep the args as `HookSpec::McpEndUserPermission` and `HookSpec::McpSecurity` in spec.rs with their settings arms, let the security initializer's error come back as HookRegistryError::Init, and give each name in hooks.rs the event hooks its class sets. B8521's `unbuilt_mcp_end_user_permission` and `unbuilt_mcp_security` tests become `mcp_end_user_permission_arm` and `mcp_security_arm`, and both names leave the not-built row in docs/deviations/B8521.yaml. Should these two be the last NotBuilt answers, the same change deletes the NotBuilt variant and its skips_startup arm in hook_registry/error.rs, the NotBuilt half of `hook_errors_at_startup` and that row.
 scope:
   paths:
+    - "crates/betterlite-guardrails/src/hook_registry/kind.rs"
     - crates/betterlite-guardrails/src/mcp_end_user_permission.rs
     - crates/betterlite-guardrails/src/mcp_end_user_permission/**
     - crates/betterlite-guardrails/src/mcp_security.rs
@@ -30,7 +31,10 @@ scope:
     - tools/oracle/helpers/b3815/**
     - tools/oracle/src/helpers/guardrails/b3815.rs
     - tools/oracle/src/helpers/guardrails/b3815/**
-    - crates/betterlite-server/src/guardrail_dispatch/live.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
+    - crates/betterlite-config/src/sections/guardrail_params/params.rs
+    - crates/betterlite-config/src/sections/guardrail_params/tests.rs
+    - crates/betterlite-config/src/sections/guardrail_params/tests/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/mcp_end_user_permission/__init__.py
@@ -79,7 +83,7 @@ dod:
   - text: All behavior from the listed oracle cases matches LiteLLM on tool filtering, permission handling and server validation.
     proof: [mcp-oracle]
 checks:
-  optional: []
+  optional: [mutants]
   commands:
     - id: hook-arm-tests
       why: mcp_end_user_permission or mcp_security still answers NotBuilt or keeps the wrong arguments
@@ -117,7 +121,7 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/mcp_end_user_permission/mcp_end_user_permission.py#L136-L139
 out_of_scope:
   - Tool permission evaluation at call time (B3813) and response enforcement (B3814).
-  - Access group expansion via MCPRequestHandler._get_mcp_servers_from_access_groups, owned by B4669.
+  - Access group expansion via MCPRequestHandler._get_mcp_servers_from_access_groups, owned by B10078.
   - MCP server registry management beyond registry lookups.
   - Configuration UI and settings exposure beyond the basic config model.
   - CustomGuardrail base class implementation and callback dispatcher integration (B5471 for the base class, B8666 for live class dispatch).

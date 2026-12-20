@@ -14,7 +14,7 @@ description: >-
   B205 effective model-info lookup, B190 logging payload services, the B191 worker owned by
   B012's logging integration, B173 pooled HTTP
   client and its server-owned task tracker, B198 clock/ID source, B3602 credential router, B8611
-  router views, B594 credential resolver, B595 signer, and B8930's enabled setting. Use the merged
+  router views, B10175's AWS credential chain (a clone of `state.shared.aws_credentials`), B595 signer, and B8930's enabled setting. Use the merged
   public types rather than making a second config or service registry. Expose completion,
   streaming and binder on PassThroughRuntime, using the handles accepted by B3613's HandlerDeps and
   B3612's WebSocketDeps; B3625 (later work) adds speech_rates for its SpeechRates when it mounts its routes. Also expose the provider dispatcher
@@ -70,7 +70,9 @@ description: >-
   The stream-start scan and the end-of-stream router must see the same per-call poller marker.
   Build StreamLoggingRouter with those adapters. Supply B3609's production stream collaborators
   with this router, B8930's byte injector, B3632's Anthropic partial-usage reconstruction, and
-  the shared logging worker. Adapt B3607's ReservationBinder to B1719's bind operation. The
+  the shared logging worker. Build each request's binder as B1719's RequestReservationBinder
+  (betterlite-auth::reservation_state, over the request's ReservationHandle) and hand it to B3607
+  and B3609 as B10088's ReservationBinder port (betterlite-logging::reservation_binding). The
   buffered, byte-relay, SSE and WebSocket completion paths must share this binder and worker.
   B3609 still owns when they are called, including no bind after rejected queue admission.
 
@@ -93,6 +95,7 @@ scope:
   paths:
     - crates/betterlite-server/src/passthrough_runtime.rs
     - crates/betterlite-server/src/passthrough_runtime/**
+    - crates/betterlite-vertex/src/vertex_relay_metadata/types.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L134-L144
@@ -156,5 +159,5 @@ pitfalls:
   - Lower core and logging crates cannot depend on this server module; credential, pricing and stream adapters are implemented here.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 1900
   max_new_expects: 0

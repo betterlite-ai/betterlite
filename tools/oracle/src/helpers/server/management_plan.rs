@@ -2,14 +2,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_oracle_helper_api::error::HelperError;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::list_api::plan::build::build_query_plan;
-use betterlite_server::list_api::plan::query::decode_list_query;
-use betterlite_server::list_api::plan::types::{
+use betterlite_server_management::list_api::plan::build::build_query_plan;
+use betterlite_server_management::list_api::plan::query::decode_list_query;
+use betterlite_server_management::list_api::plan::types::{
     Compare, ComparisonOp, FilterOp, FilterSpec, FilterType, FilterValue, IsNull, ListSpec,
     Predicate, Scope, SortKey,
 };
-use betterlite_server::list_api::problem::{ValidationErrorDetail, request_validation_problem};
-use betterlite_server::management_envelopes::{ProblemDetail, ProblemDocument};
+use betterlite_server_management::list_api::problem::{
+    ValidationErrorDetail, request_validation_problem,
+};
+use betterlite_server_management::management_envelopes::{ProblemDetail, ProblemDocument};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

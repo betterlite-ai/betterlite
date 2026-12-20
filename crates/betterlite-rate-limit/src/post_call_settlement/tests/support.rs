@@ -385,13 +385,13 @@ pub(crate) fn adjustments_with(
     cache: Arc<FakeCounterCache>,
 ) -> TokenAdjustments {
     TokenAdjustments {
-        windows: WindowStore {
+        windows: Arc::new(WindowStore {
             cache,
             rate_limiter_script: None,
             counter_read_script: None,
             request_batch: None,
             check_and_increment_lock: AsyncMutex::new(()),
-        },
+        }),
         usage,
         post_call_batch: None,
         token_increment_script: None,

@@ -1,14 +1,14 @@
 id: B321
 milestone: M2 routing
 title: Tag policy across aliases and fallback chains
-status: todo
+status: done
 depends_on: [B016, B320, B310, B301, B002]
 file: tasks/B321-tag-routing.yaml
 covers:
   - "litellm/router_strategy/tag_based_routing.py"
 parent: B020
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 3545

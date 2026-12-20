@@ -16,7 +16,9 @@ use crate::case::Request;
 use crate::http::Response;
 use crate::http_scenarios::decode_http_scenario;
 use crate::http_scenarios::error::ScenarioError;
-use crate::http_scenarios::model::{HttpScenario, Limits, ScenarioRequest, Step, StepCompare};
+use crate::http_scenarios::model::{
+    BodyCompare, HttpScenario, Limits, ScenarioRequest, Step, StepCompare,
+};
 use crate::http_scenarios::run::{
     Clock, FixtureRepository, Peer, PeerFactory, PeerFixture, PeerStart, PhysicalNames,
     PollingTransport, ScenarioDependencies, StepCapture, run,
@@ -462,6 +464,7 @@ pub(crate) fn compare_with_headers(
         headers_present,
         upstream_headers: Vec::new(),
         ignore: Vec::new(),
+        body: BodyCompare::Error,
     }
 }
 

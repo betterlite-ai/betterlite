@@ -1,0 +1,57 @@
+name: team-member-bulk-null-vs-empty-permissions
+config: |
+  general_settings:
+    master_key: oracle-master-null-vs-empty
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    teams:
+      - team_id: team-perms
+        team_alias: Team Perms
+    scim:
+      teams:
+        - team_id: team-perms
+          members_with_roles: []
+steps:
+  - request:
+      method: GET
+      path: /team/permissions_list?team_id=team-perms
+      headers: {authorization: Bearer oracle-master-null-vs-empty}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /team/permissions_update
+      headers:
+        content-type: application/json
+        authorization: Bearer oracle-master-null-vs-empty
+      body:
+        team_id: team-perms
+        team_member_permissions: []
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /created_at
+          why: the two fixtures seed their team rows at different instants
+        - pointer: /updated_at
+          why: each gateway stamps the team row's update at its own instant
+      expected_difference:
+        - pointer: /spend
+          reference: 0.0
+          rust: 0
+          why: LiteLLM's team spend is a float and prints 0.0, while betterlite reads the same zero from its DOUBLE PRECISION column as an exact decimal and prints 0
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191
+  - request:
+      method: GET
+      path: /team/permissions_list?team_id=team-perms
+      headers: {authorization: Bearer oracle-master-null-vs-empty}
+      body: null
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

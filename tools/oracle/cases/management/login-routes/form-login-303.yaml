@@ -1,0 +1,32 @@
+name: login-routes-form-login-303
+config: "model_list: []\ngeneral_settings:\n  master_key: sk-test\n  control_plane_url:\
+  \ https://cp.example\n  password_policy_check_breached_passwords: false\n"
+env:
+  UI_USERNAME: admin
+  UI_PASSWORD: master
+  PROXY_BASE_URL: http://proxy.example
+database:
+  seed:
+    users:
+    - user_id: default_user_id
+      user_email: admin@example.com
+upstream: []
+steps:
+- request:
+    method: POST
+    path: /login
+    headers: {}
+    body:
+      parts:
+      - name: username
+        text: admin
+      - name: password
+        text: master
+    body_kind: multipart
+  compare:
+    headers:
+    - location
+    headers_present:
+    - set-cookie
+    upstream_headers: []
+    ignore: []

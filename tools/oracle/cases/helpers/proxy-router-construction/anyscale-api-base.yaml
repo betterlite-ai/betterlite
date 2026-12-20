@@ -1,0 +1,8 @@
+kind: helper
+name: proxy-router-construction-anyscale-api-base
+call:
+  b10259:
+    model_list:
+      - {"model_name": "anyscale-chat", "litellm_params": {"model": "mistral-large-latest", "api_base": "https://api.endpoints.anyscale.com/v1"}, "model_info": {"id": "b10259-anyscale-id"}}
+compare: {ignore: []}
+env: {}

@@ -1,0 +1,39 @@
+name: customer-update-fields
+config: |
+  general_settings:
+    master_key: oracle-master-update-fields
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  # A plain customer, so the update's aliases and optional fields are the only change.
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-update-fields
+      body:
+        user_id: fields-customer
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: POST
+      path: /customer/update
+      headers:
+        Authorization: Bearer oracle-master-update-fields
+      body:
+        user_id: fields-customer
+        alias: Updated Alias
+        blocked: true
+        allowed_model_region: eu
+        default_model: eu-model
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []

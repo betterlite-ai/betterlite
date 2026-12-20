@@ -1,0 +1,1 @@
+{"kind":"helper","name":"mistral-ocr-sparse-pages-and-short-result","call":{"mistral_ocr_translation":{"data":{"original":"kept"},"user":{"id":"user","_internal":"hidden"},"response":{"model":"ocr","pages":[{"index":0,"markdown":""},{"index":1,"markdown":"one"},{"index":2,"markdown":""},{"index":3,"markdown":"two"}]},"texts":["clean"]}},"env":{},"compare":{"ignore":[]}}

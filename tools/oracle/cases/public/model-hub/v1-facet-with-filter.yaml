@@ -1,0 +1,62 @@
+kind: helper
+name: model-hub-v1-facet-with-filter
+call:
+  b3193:
+    function: model_hub_facet
+    groups:
+      "chat-openai":
+        model_group: null
+        providers: ["openai"]
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+      "embed-azure":
+        model_group: null
+        providers: ["azure"]
+        mode: "embedding"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+      "chat-anthropic":
+        model_group: null
+        providers: ["anthropic"]
+        mode: "chat"
+        max_input_tokens: null
+        max_output_tokens: null
+        input_cost_per_token: null
+        output_cost_per_token: null
+        input_cost_per_pixel: null
+        tpm: null
+        rpm: null
+        itpm: null
+        otpm: null
+        supports: []
+        supports_fast_mode: false
+        supported_openai_params: []
+    public_model_groups: ["chat-openai", "embed-azure", "chat-anthropic"]
+    database: false
+    health_mode: ok
+    health: []
+    query: "filter%5Bmode%5D%5Bin%5D=chat"
+    facet: "providers"
+env: {}
+compare: {ignore: []}

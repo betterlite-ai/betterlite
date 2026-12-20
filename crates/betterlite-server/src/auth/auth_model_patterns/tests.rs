@@ -121,7 +121,6 @@ fn application(configured_depth: Option<&str>, models: &[&str]) -> Router {
         .expect("the test config loads");
     routes::router(
         state_for(&config),
-        Arc::new(AtomicBool::new(false)),
         Router::new().route(MODEL_ROUTE, post(mark_called)),
         Router::new(),
     )

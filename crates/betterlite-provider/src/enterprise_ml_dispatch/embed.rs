@@ -68,7 +68,8 @@ pub async fn dispatch(
                     optional_params: &call.optional_params,
                     signing: &signing,
                 },
-            )?;
+            )
+            .await?;
             Ok(EmbeddingReply::Sagemaker(Box::new(reply)))
         }
     }

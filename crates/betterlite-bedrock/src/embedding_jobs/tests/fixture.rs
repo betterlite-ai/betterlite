@@ -34,9 +34,10 @@ use crate::bedrock_embedding_io::credentials::ManagedRegionWorker;
 use crate::bedrock_embedding_io::transport::{
     ClientFactory, EmbeddingReply, EmbeddingRequest, EmbeddingTransport, Timeout, TransferError,
 };
+use crate::credentials::CredentialSource;
 use crate::credentials::error::CredentialError;
-use crate::image_call::plan::{CredentialSource, LogContext};
 use crate::signing::executor::AwsSigningExecutor;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 pub(super) const ACCESS_KEY: &str = "AKIDEXAMPLE";
 pub(super) const SECRET_KEY: &str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
@@ -262,7 +263,7 @@ impl OidcClock for NoPorts {
 
 pub(super) fn secret_lookup() -> SecretLookup {
     SecretLookup {
-        manager: None,
+        manager: Arc::default(),
         oidc_http: Arc::new(NoPorts),
         azure_tokens: Arc::new(NoPorts),
         clock: Arc::new(NoPorts),

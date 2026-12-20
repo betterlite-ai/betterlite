@@ -4,20 +4,19 @@ use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use http::{HeaderMap, HeaderValue, Method};
 use secrecy::ExposeSecret as _;
 
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult, RequestKind, success,
 };
-use crate::prepared::body::{
-    authorization_value, chat_fields, encode, header_value, parse, request_fields,
-};
+use crate::prepared::body::headers::openai_headers;
+use crate::prepared::body::{authorization_value, chat_fields, encode, parse, request_fields};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
 use crate::provider::Adapter;
-use crate::transform_retry::{TransformOnUnprocessable, TransformRetry, send_with_retry};
+use crate::transform_retry::{TransformRetry, send_with_retry};
 use betterlite_models::controls::json_value::JsonValue;
 
 pub mod call;
@@ -84,6 +83,9 @@ impl Adapter for OpenAi {
     ) -> Result<OperationResult, OperationError> {
         match (prepared.kind(), upstream) {
             (PreparedKind::Chat(chat), Upstream::Buffered(response)) => {
+                if let Some(limit) = recovery::output_limit(chat, &response)? {
+                    return Ok(limit);
+                }
                 let decoded: ChatResponse = parse(response, "chat")?;
                 let completion = decoded.for_client(chat.client_model.as_deref());
                 Ok(OperationResult::Chat(ChatCompletion::OpenAi(Box::new(
@@ -94,7 +96,10 @@ impl Adapter for OpenAi {
                 Ok(OperationResult::Stream(Box::new(response)))
             }
             // a refused stream arrives as a finished body, which the caller renders as the provider's own error
-            (PreparedKind::Stream(_), Upstream::Buffered(response)) => {
+            (PreparedKind::Stream(chat), Upstream::Buffered(response)) => {
+                if let Some(limit) = recovery::output_limit(chat, &response)? {
+                    return Ok(limit);
+                }
                 success(response)?;
                 Err(unsupported())
             }
@@ -116,8 +121,6 @@ impl Adapter for OpenAi {
     }
 }
 
-impl TransformOnUnprocessable for OpenAi {}
-
 fn unsupported() -> OperationError {
     OperationError::UnsupportedOperation {
         provider: String::from(OpenAi::NAME),
@@ -131,18 +134,29 @@ fn chat_request(
     catalog: &CatalogCapabilities,
     stream: bool,
 ) -> Result<PreparedRequest, OperationError> {
-    let body = encode(chat_fields(&chat.request, &chat.model, catalog)?)?;
+    let body = encode(chat_fields(
+        &chat.request,
+        &chat.model,
+        catalog,
+        deployment,
+    )?)?;
     let http = PreparedHttp {
         method: Method::POST,
         url: deployment.endpoint.clone(),
-        headers: chat_headers(deployment, stream)?,
+        headers: openai_headers(deployment, stream, Some(&chat.request))?,
         body,
         deadline: deployment.timeout,
         body_limit: None,
     };
+    // LiteLLM's for _ in range(2) resend loop runs only when litellm.drop_params is on
+    let retry = if deployment.global_drop_params {
+        TransformRetry::bounded(2)?
+    } else {
+        TransformRetry::DISABLED
+    };
     let prepared = PreparedChat {
         http,
-        retry: TransformRetry::DISABLED,
+        retry,
         client_model: chat.request.model.clone(),
     };
     Ok(if stream {
@@ -150,32 +164,6 @@ fn chat_request(
     } else {
         PreparedRequest::Chat(Box::new(prepared))
     })
-}
-
-fn chat_headers(deployment: &Deployment, stream: bool) -> Result<HeaderMap, OperationError> {
-    let authorization = deployment
-        .credential()
-        .ok_or(OperationError::MissingApiKey)?;
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        AUTHORIZATION,
-        authorization_value(authorization.expose_secret())?,
-    );
-    headers.insert(
-        ACCEPT,
-        HeaderValue::from_static(if stream {
-            "text/event-stream"
-        } else {
-            "application/json"
-        }),
-    );
-    if let Some(organization) = &deployment.organization {
-        headers.insert(
-            HeaderName::from_static("openai-organization"),
-            header_value(organization, "openai-organization")?,
-        );
-    }
-    Ok(headers)
 }
 
 fn embedding_request(
@@ -214,3 +202,5 @@ fn embedding_request(
         client_model: embedding.request.model.clone(),
     })))
 }
+
+mod recovery;

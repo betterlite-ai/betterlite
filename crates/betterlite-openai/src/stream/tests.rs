@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use rstest::rstest;
 
-use super::chunk::Chunk;
+use super::event::parse_event;
 use super::{SseParser, event_end};
 
 #[rstest]
@@ -70,7 +70,7 @@ fn replays_the_sse_events_corpus(#[files("fuzz/corpus/sse_events/*")] path: Path
     for chunk in bytes.chunks(1) {
         if let Ok(events) = parser.push(chunk) {
             for event in events {
-                let _mapped = Chunk::parse(&event, "corpus", true);
+                let _mapped = parse_event(&event, "corpus", true);
             }
         }
     }

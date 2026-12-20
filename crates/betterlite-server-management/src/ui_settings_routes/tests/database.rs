@@ -1,0 +1,59 @@
+use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_postgres_fixture::connection::PostgresFixture;
+use clap::Parser;
+use deadpool_postgres::{Manager, Pool};
+use secrecy::{ExposeSecret as _, SecretString};
+use tokio_postgres::NoTls;
+
+use crate::ui_settings_routes::database::DatabaseUiSettingsStore;
+use crate::ui_settings_routes::ports::UiSettingsStore as _;
+use crate::ui_settings_state::decode::decode_stored_ui_settings;
+
+use super::support::settings;
+
+const SCHEMA: &str = r#"
+CREATE TABLE "LiteLLM_UISettings" (
+    id TEXT PRIMARY KEY,
+    ui_settings JSONB,
+    updated_at TIMESTAMPTZ DEFAULT now()
+);
+"#;
+
+const ROW_SETTINGS: &str = r#"{"enable_chat_ui": true}"#;
+
+#[derive(Parser)]
+struct Environment {
+    #[arg(long, env = "POSTGRES_TEST_URL")]
+    url: Option<String>,
+}
+
+#[tokio::test]
+async fn database_store_round_trips_the_ui_settings_row() {
+    let environment = Environment::parse_from(["ui-settings-routes-tests"]);
+    let url = environment.url.map(SecretString::from);
+    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), vec![SCHEMA.to_owned()])
+        .resolve()
+        .await
+        .unwrap();
+    let manager = Manager::new(fixture.options.url.expose_secret().parse().unwrap(), NoTls);
+    let pool = Pool::builder(manager).max_size(1).build().unwrap();
+    let store = PostgresStore { pool: Some(pool) };
+    let availability = Availability::default();
+    let adapter = DatabaseUiSettingsStore {
+        store: &store,
+        availability: &availability,
+    };
+    assert_eq!(adapter.stored_ui_settings().await.unwrap(), None);
+    adapter.upsert_ui_settings(ROW_SETTINGS).await.unwrap();
+    let text = adapter
+        .stored_ui_settings()
+        .await
+        .unwrap()
+        .expect("the row exists");
+    assert_eq!(
+        decode_stored_ui_settings(text.as_bytes()).unwrap(),
+        settings(ROW_SETTINGS)
+    );
+    fixture.close_async().await.unwrap();
+}

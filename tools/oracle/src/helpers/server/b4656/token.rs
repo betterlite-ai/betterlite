@@ -1,5 +1,5 @@
-use betterlite_server::mcp::outbound_credentials::OAuthTokenStore as _;
-use betterlite_server::mcp::outbound_credentials::presented_store::PresentedOAuthTokenStore;
+use betterlite_server_mcp::mcp::outbound_credentials::OAuthTokenStore as _;
+use betterlite_server_mcp::mcp::outbound_credentials::presented_store::PresentedOAuthTokenStore;
 use serde_json::Value;
 
 use super::{parse_token, runtime, value_error, view};

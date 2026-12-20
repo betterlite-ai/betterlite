@@ -1,0 +1,22 @@
+kind: helper
+name: mcp-oauth-identity-binding-match-stored-proof-equal
+call:
+  b4659:
+    function: 'credential_binding_matches'
+    binding: {mode: 'enforce', issuer: 'https://issuer.example', jwks_url: 'https://issuer.example/jwks', audiences: ['client-1'], principal_claim: 'email', caller_field: 'user_email', require_email_verified: true}
+    server_id: 'srv'
+    user_id: 'u1'
+    principal: null
+    upstream: null
+    caller: null
+    stored_proof: '3e7b1df004bfda7c8bcb86daca85f2ba3edb47214aec5b26f081b80433cedce2'
+    caller_email: 'a@b.c'
+    jwks: null
+    jwks_error: null
+    token_response: null
+    grant_type: null
+    ownership: null
+    expected_nonce: null
+    stored_credential: null
+env: {}
+compare: {ignore: []}

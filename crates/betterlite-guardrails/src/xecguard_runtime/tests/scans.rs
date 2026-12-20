@@ -314,6 +314,7 @@ fn blocked_object(failure: &GuardrailFailure) -> (u16, &IndexMap<String, Guardra
         | GuardrailFailure::BlockedPii { .. }
         | GuardrailFailure::SensitiveDataRoute(_)
         | GuardrailFailure::Http { .. }
+        | GuardrailFailure::Undeliverable(_)
         | GuardrailFailure::Other(_)) => panic!("an object failure: {other:?}"),
     }
 }

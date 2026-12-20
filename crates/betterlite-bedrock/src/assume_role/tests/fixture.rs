@@ -15,7 +15,7 @@ use aws_smithy_runtime_api::http::StatusCode;
 use aws_smithy_types::body::SdkBody;
 use aws_types::os_shim_internal::Fs;
 
-use crate::aws_settings::sources::NativeSources;
+use betterlite_http::aws_sources::NativeSources;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Reply {

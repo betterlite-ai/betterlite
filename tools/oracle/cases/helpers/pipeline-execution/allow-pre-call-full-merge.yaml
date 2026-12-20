@@ -1,0 +1,21 @@
+kind: helper
+name: pipeline-execution-allow-pre-call-full-merge
+call:
+  b10160:
+    result:
+      terminal_action: allow
+      step_results:
+        - {guardrail_name: pii, outcome: pass, action_taken: allow}
+      modified_data:
+        model: gpt-4o
+        edited: true
+        metadata: {applied_guardrails: [pii]}
+      modify_response_message: null
+      original_exception: null
+    data:
+      model: gpt
+      metadata: {keep: true}
+    policy_name: policy
+    original_response: null
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,1 @@
+{"template_id":"competitor-mention-detection","parameters":{"brand_name":"Acme","extra":[1,null]},"model":"gpt-4o-mini","competitors":["Globex","Initech"],"instruction":"add more"}

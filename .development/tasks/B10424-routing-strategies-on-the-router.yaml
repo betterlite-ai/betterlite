@@ -1,0 +1,101 @@
+id: B10424
+title: The stateful routing strategies read their selector's state through the router's services
+description: >-
+  LiteLLM's Router.__init__ calls routing_strategy_init (router.py L1150-L1160, L1446-L1473), which builds the
+  configured strategy's selector over the router cache (_build_strategy_selector, L1338-L1380): LeastBusyLoggingHandler,
+  LowestTPMLoggingHandler, LowestTPMLoggingHandler_v2, LowestLatencyLoggingHandler or LowestCostLoggingHandler, and
+  _init_routing_groups (L1160) builds one for each routing group's own strategy. The strategy then selects from the
+  state its selector holds. betterlite's strategy arms read cold state: crates/betterlite-router/src/strategy/
+  latency_routing.rs reads ModelGroupSamples::default(), usage_routing.rs WindowCounts::default(), usage_routing_v2.rs
+  no counter store and cost_routing.rs ColdWindows; only least-busy has a RouteServices accessor
+  (router_core/services.rs least_busy). The services that hold the state exist (betterlite-router least_busy.rs,
+  latency_observations.rs, usage_routing/record.rs, usage_v2_accounting.rs, cost_routing/service.rs) and the server
+  resolves their settings (crates/betterlite-server/src/routing/least_busy.rs, latency_observations.rs,
+  usage_v2_accounting.rs). This task builds the services once and gives the arms read access; B10431 writes them
+  from request logging and lets startup accept every strategy.
+
+
+  Read seams. RouteServices gains `latency(&self)`, `usage(&self)`, `usage_v2(&self)` and `cost(&self)`, each an
+  Option of its service, default None, beside least_busy. Each arm in strategy/ reads its service when present and
+  keeps today's cold answer when absent, so a router without the strategy's state picks as before.
+
+
+  The services. In the server, build each service once over the routing value store
+  (routing/routing_value_store.rs local_store and shared_store, the router cache's memory and Redis tiers): the
+  least-busy one with least_busy::build, the latency one with latency_observations::latency_settings, usage v1 over
+  the same store, v2 with usage_v2_accounting::resolve, cost with CostRouter::new over the stored windows. Build a
+  service for the configured routing_strategy and for each routing group whose strategy needs one (B323's groups,
+  config.sections.routing_groups); the cache keys name the model group, so one service per strategy serves every
+  group, as LiteLLM's selectors share self.cache. Hold them in a `StrategyState` in
+  crates/betterlite-server/src/routing/router_core/strategy_state.rs (a new file; declare it in router_core.rs), built
+  once per process and reachable from ServerState the way B10403 reaches the cooldown service (through
+  io_token_limits::Runtime or a field of the same kind), and hand them to RouterServices through
+  `with_strategy_state` in routing/router_core.rs; B8630's router_completion assembly passes it. The v2 pre-call
+  check B364 runs through B8630's pre-call adapter reads the same UsageV2Accounting.
+
+
+  Tests. In betterlite-router, strategy tests named `stateful_` (strategy/tests.rs, which B10425 adds): each arm
+  picks from a service that holds state (the fewest in-flight calls, the lowest latency, the lowest usage, the
+  lowest cost) and falls back to its cold answer without one. In betterlite-server, routing::router_core::strategy_state
+  tests: each configured strategy and each routing group's strategy gets its service, and one strategy kind is built
+  once; app::inference::router_completion tests named `strategy_seeded_` seed the latency and least-busy services
+  through their own record methods and check that RouterCompletion's selection over two deployments against a
+  betterlite_http_fixture mock upstream follows them. No HTTP case: startup still refuses these strategies until
+  B10431.
+scope:
+  paths:
+  - crates/betterlite-router/src/router_core/services.rs
+  - crates/betterlite-router/src/strategy.rs
+  - crates/betterlite-router/src/strategy/**
+  - crates/betterlite-server/src/routing/router_core.rs
+  - crates/betterlite-server/src/routing/router_core/**
+  - crates/betterlite-server/src/routing/io_token_limits.rs
+  - crates/betterlite-server/src/routing/io_token_limits/**
+  - crates/betterlite-server/src/app/inference/router_completion.rs
+  - crates/betterlite-server/src/app/inference/router_completion/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1338-L1389
+  why: _build_strategy_selector, which selector each strategy builds over the router cache.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1446-L1473
+  why: routing_strategy_init.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1150-L1160
+  why: The default selector and the routing groups' selectors are built when the router is.
+dod:
+- text: Each stateful strategy arm reads its service through RouteServices and keeps its cold answer without one.
+  proof: [strategy-tests]
+- text: >-
+    The server builds each needed strategy service once over the router cache, for the configured strategy and the
+    routing groups, and RouterCompletion's selection reads them.
+  proof: [state-tests, selection-tests]
+checks:
+  optional: [mutants]
+  commands:
+  - id: strategy-tests
+    why: A strategy arm still reads cold state when its service holds data.
+    run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^strategy::tests::stateful_/)'
+  - id: state-tests
+    why: A strategy's service is missing, built twice or not handed to the router's services.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::router_core::strategy_state::/)'
+  - id: selection-tests
+    why: RouterCompletion's selection ignores the state a service holds.
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::tests::strategy_seeded_/)'
+  - id: regressions
+    why: The new accessors or services broke a router, strategy or server routing test.
+    run: >-
+      test -s crates/betterlite-server/src/routing/router_core/strategy_state.rs
+      && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^strategy::/) | test(/^router_core::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::router_core::/) | test(/^routing::io_token_limits::/) | test(/^app::inference::router_completion::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The callback loggers that write the services, their registration and startup accepting every strategy: B10431."
+- "The strategy algorithms and their state services: B395, B016 and the strategy owners. lar1: B395's apply path."
+- "Scoped weights in the simple-shuffle arm: B10425."
+pitfalls:
+- 'A strategy whose service is absent must keep today''s cold pick, so a router built without Redis or without the strategy configured selects exactly as before.'
+- 'Build the services once per process, never per routes() call or per request, or the state one call writes never reaches the next.'
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

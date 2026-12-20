@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::future::IntoFuture as _;
-use std::net::TcpListener as StdTcpListener;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -11,6 +10,7 @@ use axum::routing::get;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_test_ports::refused_port::RefusedPort;
 use http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use rstest::rstest;
 use tokio::net::TcpListener;
@@ -267,9 +267,8 @@ async fn card_resolver_root_path_on_trailing_slash_base_requests_the_bare_base()
 
 #[tokio::test]
 async fn card_resolver_unreachable_agent_lists_every_probe_without_a_status() {
-    let closed = StdTcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
+    let closed = RefusedPort::bind().unwrap();
+    let base = format!("http://{}", closed.address);
     let resolver = CardResolver {
         base_url: base.clone(),
         client: pooled_client(),

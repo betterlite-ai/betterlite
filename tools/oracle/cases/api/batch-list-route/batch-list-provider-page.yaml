@@ -1,0 +1,40 @@
+name: batch-list-provider-page
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: list-model
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}"
+        api_key: sk-batch-list
+env: {}
+request:
+  method: GET
+  path: /v1/batches?model=list-model&after=batch_previous&limit=7
+  body: null
+  headers:
+    authorization: Bearer oracle-master
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      object: list
+      data:
+        - id: batch_abc
+          object: batch
+          status: completed
+          endpoint: /v1/chat/completions
+          input_file_id: file_in
+          completion_window: 24h
+          created_at: 1700000000
+          output_file_id: file_out
+          error_file_id: ""
+      first_id: batch_abc
+      last_id: batch_abc
+      has_more: false
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

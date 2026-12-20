@@ -1,0 +1,36 @@
+name: team-activity-canonical-dates-and-400-boundary
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: team-activity-canonical-dates-and-400-boundary}
+request:
+  method: GET
+  path: "/team/spend/by_user?team_ids=team-red&start_date=2024-01-01&end_date=2025-02-04"
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+database:
+  seed:
+    users: [{user_id: alice, user_email: alice@example.com}]
+    keys: [{token: sk-alice-token, user_id: alice, team_id: team-red}]
+    teams: [{team_id: team-red, team_alias: Red}]
+    dashboard:
+      logs:
+        - request_id: req-end
+          call_type: acompletion
+          start_time: "2025-02-04 12:00:00"
+          end_time: "2025-02-04 12:00:01"
+          key_index: 0
+          user: alice
+          team_id: team-red
+          status: success
+          spend: 1.25
+          prompt_tokens: 10
+          completion_tokens: 20
+          total_tokens: 30
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore: []

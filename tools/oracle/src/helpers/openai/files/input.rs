@@ -1,5 +1,6 @@
 use std::num::NonZeroUsize;
 
+use betterlite_http::client_kind::ClientKind;
 use betterlite_openai::files::records::CreatePurpose;
 use indexmap::IndexMap;
 use serde::Deserialize;
@@ -18,13 +19,6 @@ pub(super) enum Action {
     Client,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Supplied {
-    Sync,
-    Async,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ClientSpec {
@@ -33,7 +27,7 @@ pub(super) struct ClientSpec {
     pub(super) timeout: Option<u64>,
     pub(super) max_retries: Option<u32>,
     pub(super) organization: Option<String>,
-    pub(super) supplied: Option<Supplied>,
+    pub(super) supplied: Option<ClientKind>,
     pub(super) is_async: bool,
     #[serde(default)]
     pub(super) missing: bool,

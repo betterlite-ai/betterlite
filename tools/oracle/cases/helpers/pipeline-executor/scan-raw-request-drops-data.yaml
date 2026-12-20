@@ -1,0 +1,19 @@
+kind: helper
+name: pipeline-scan-raw-request-drops-data
+call:
+  b3247:
+    function: execute_steps
+    mode: pre_call
+    steps:
+      - {guardrail: scanner}
+    data:
+      messages: []
+    guardrails:
+      - name: scanner
+        scan_raw_request: true
+        pre: {kind: map, value: {messages: [{role: user, content: rewritten}]}}
+        post: {kind: none}
+env: {}
+compare:
+  ignore:
+    - {pointer: /value/modified_data/metadata/_pre_call_executed_guardrails, why: LiteLLM's pre-call marker carries a per-process random token}

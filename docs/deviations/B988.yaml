@@ -1,0 +1,9 @@
+task: B988
+deviations:
+- what: The iteration-cap warning is returned as a warning-level SelectionDiagnostic on MessagesMcpResult instead of being written to the LiteLLM logger when the loop exhausts. The text, level and last-response fallback are the same, and the caller logs the diagnostic.
+  why: This slice has no logger; B988 returns diagnostics from the entry so the route that owns logging emits the same line.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/anthropic/pass_through/messages/mcp_handler.py#L175-L180
+- what: The message and tool counts are checked against ApiLimits before every provider call; LiteLLM sends whatever lists it holds.
+  why: betterlite bounds every decoded request at its API boundary, and the default limits leave ordinary requests unchanged.
+  link: ""
+kept_bugs: []

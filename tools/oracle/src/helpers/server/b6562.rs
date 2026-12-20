@@ -1,5 +1,5 @@
-use betterlite_server::guardrails::form_tables_b::tables_b;
-use betterlite_server::guardrails::provider_forms::project::project_model;
+use betterlite_server_guardrails::guardrails::form_tables_b::tables_b;
+use betterlite_server_guardrails::guardrails::provider_forms::project::project_model;
 use serde::Deserialize;
 use serde_json::Value;
 

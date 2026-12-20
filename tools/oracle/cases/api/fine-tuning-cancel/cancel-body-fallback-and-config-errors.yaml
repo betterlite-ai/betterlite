@@ -1,0 +1,35 @@
+kind: helper
+name: cancel-body-fallback-and-config-errors
+call:
+  b1054:
+    calls:
+      # request.json() failures recover to {}, so the request takes the openai default
+      - job_id: ft_a
+        body: '{"custom_llm_provider":'
+        config: []
+      - job_id: ft_a
+        body: ''
+        config: []
+      # a parsed list is not an object: .get raises and the failure is a 500 with the Python message
+      - job_id: ft_a
+        body: '[]'
+        config: []
+      - job_id: ft_a
+        body: 'null'
+        config: []
+      # an unset finetune_settings raises before any provider lookup
+      - job_id: ft_a
+        body: '{}'
+      # an unmatched selector leaves the openai default and no provider values
+      - job_id: ft_a
+        body: '{"custom_llm_provider":"openai"}'
+        config:
+          - custom_llm_provider: azure
+            api_base: https://azure.mock
+      # a null SDK answer is the handler's own 400
+      - job_id: ft_a
+        body: '{}'
+        config: []
+        sdk: none
+env: {}
+compare: {ignore: []}

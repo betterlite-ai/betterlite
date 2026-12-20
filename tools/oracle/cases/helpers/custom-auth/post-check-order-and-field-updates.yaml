@@ -1,0 +1,21 @@
+kind: helper
+name: custom-auth-post-check-order-and-field-updates
+call:
+  custom_auth:
+    function: post_checks
+    post:
+      post_enabled: true
+      run_common_checks: false
+      end_user_id: true
+      end_user_row: true
+      models: [gpt-4, gpt-4]
+      token: sk-abcdefghijklmnopqrstuvwx
+      key_model_max_budget: true
+      user_id: u1
+      user_budget: {gpt-4: 3.0}
+      end_user_model_max_budget: true
+      project_id: p1
+      start_metadata: true
+      project_row: true
+env: {}
+compare: {ignore: []}

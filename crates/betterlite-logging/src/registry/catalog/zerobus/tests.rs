@@ -12,6 +12,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::registry::catalog::{CatalogError, CatalogInputs};
 
 use super::build;
@@ -34,6 +35,7 @@ fn inputs(source: &str, variables: &[(&str, &str)]) -> CatalogInputs {
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(config),
         http: ProxiedClient::outbound(&policy).expect("the HTTP client builds"),
         env: Arc::new(environment),

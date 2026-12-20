@@ -1,0 +1,1 @@
+{"index_name":"docs","litellm_params":{"vector_store_index":"real","vector_store_name":"azure-ai-search"}}

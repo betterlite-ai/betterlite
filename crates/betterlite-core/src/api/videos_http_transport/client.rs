@@ -1,13 +1,12 @@
-use std::future::Future;
 use std::str::from_utf8;
 use std::time::{Duration, Instant};
 
 use betterlite_config::tls::TlsPolicyError;
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::multipart::MultipartPart;
-use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_http::proxy::pool::PoolError;
-use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_http::selected_client::Selected;
 use http::Method;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use thiserror::Error;
@@ -16,12 +15,8 @@ use url::Url;
 use super::error::{SendFailure, VideoTransportError, convert, failed_send};
 use super::multipart::boundary;
 use super::video_config::{Headers, Params, VideoHttpConfig};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientKind {
-    Sync,
-    Asynchronous,
-}
+use crate::api::vector_store_http_write::service::{WriteRequest, WriteTransport};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 // What _get_httpx_client and get_async_httpx_client key their cached client on
 #[derive(Clone, Copy, Debug)]
@@ -63,29 +58,6 @@ pub(crate) enum ServeBody<'source> {
     Parts(Vec<MultipartPart>),
 }
 
-// The sync and async HTTP handler classes over one transport: the request a video call sends
-pub trait VideoTransport: Send + Sync {
-    fn send(
-        &self,
-        request: VideoRequest,
-    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send;
-}
-
-// One built wire request: the URL, the headers and the body httpx would send, with the timeout LiteLLM passed
-#[derive(Debug)]
-pub struct VideoRequest {
-    pub method: Method,
-    pub url: Url,
-    pub headers: HeaderMap,
-    pub body: RequestBody,
-    pub timeout: Option<Duration>,
-}
-
-pub struct SuppliedClient<'client, Client> {
-    pub kind: ClientKind,
-    pub transport: &'client Client,
-}
-
 // The collaborators every video transport call shares: the provider config, the client source and a caller-supplied client
 pub struct VideoDeps<'deps, C, S: ClientSource> {
     pub config: &'deps C,
@@ -94,7 +66,7 @@ pub struct VideoDeps<'deps, C, S: ClientSource> {
 }
 
 pub trait ClientSource: Send + Sync {
-    type Client: VideoTransport;
+    type Client: WriteTransport;
 
     fn client(&self, request: ClientRequest<'_>) -> Result<Self::Client, ClientError>;
 }
@@ -107,21 +79,6 @@ pub enum ClientError {
     Pool(#[from] PoolError),
     #[error("\"{provider}\" is not a provider betterlite knows")]
     UnknownProvider { provider: String },
-}
-
-pub(crate) enum Selected<'client, Client> {
-    Supplied(&'client Client),
-    Created(Client),
-}
-
-impl<Client> Selected<'_, Client> {
-    #[must_use]
-    pub(crate) const fn get(&self) -> &Client {
-        match self {
-            Self::Supplied(client) => client,
-            Self::Created(client) => client,
-        }
-    }
 }
 
 // A supplied client of the other kind is not the one LiteLLM would use, so the source builds the one asked for
@@ -148,13 +105,14 @@ pub(crate) fn build(
     headers: &Headers,
     body: ServeBody<'_>,
     timeout: Option<Duration>,
-) -> Result<VideoRequest, SendFailure> {
+) -> Result<WriteRequest, SendFailure> {
     let parsed = Url::parse(url).map_err(|source| SendFailure::Other {
         message: format!("the request URL {url} is not a URL: {source}"),
     })?;
-    Ok(VideoRequest {
+    Ok(WriteRequest {
         method,
         url: parsed,
+        query: Vec::new(),
         headers: wire_headers(headers)?,
         body: wire_body(body)?,
         timeout,
@@ -196,12 +154,12 @@ fn wire_body(body: ServeBody<'_>) -> Result<RequestBody, SendFailure> {
 pub(crate) async fn exchange<C, Client>(
     config: &C,
     client: &Client,
-    request: Result<VideoRequest, SendFailure>,
+    request: Result<WriteRequest, SendFailure>,
     sent: Sent,
 ) -> Result<UpstreamResponse, VideoTransportError<C::Error>>
 where
     C: VideoHttpConfig,
-    Client: VideoTransport,
+    Client: WriteTransport,
 {
     let outcome = match request {
         Ok(built) => send(client, built, sent).await,
@@ -212,11 +170,11 @@ where
 
 async fn send<Client>(
     client: &Client,
-    request: VideoRequest,
+    request: WriteRequest,
     sent: Sent,
 ) -> Result<UpstreamResponse, SendFailure>
 where
-    Client: VideoTransport,
+    Client: WriteTransport,
 {
     let started = Instant::now();
     let reply = client.send(request).await;
@@ -261,22 +219,4 @@ fn body_text(body: &[u8]) -> String {
         |_| format!("{} bytes that are not UTF-8", body.len()),
         ToOwned::to_owned,
     )
-}
-
-// The pooled client's wire adapter: the request's timeout or the client's own read timeout sets the deadline
-impl VideoTransport for ProxiedClient {
-    async fn send(&self, request: VideoRequest) -> Result<UpstreamResponse, TransportError> {
-        let deadline = request.timeout.unwrap_or(self.limits.read_timeout);
-        self.send_following(OutboundRequest {
-            method: request.method,
-            url: request.url,
-            query: Vec::new(),
-            headers: request.headers,
-            body: request.body,
-            deadline,
-        })
-        .await?
-        .buffered(self.limits.body_bytes)
-        .await
-    }
 }

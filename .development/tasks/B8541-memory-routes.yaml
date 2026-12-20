@@ -2,11 +2,11 @@ id: B8541
 title: Memory API routes
 description: >-
   LiteLLM's memory API (litellm/proxy/memory/memory_endpoints.py) stores small key/value entries scoped to a user, a team or both.
-  B4530 built everything below the routes in crates/betterlite-server/src/memory_records: the row and request models, the
+  B4530 built everything below the routes in crates/betterlite-server-ops/src/memory_records: the row and request models, the
   visibility and key filters, scope resolution, the write-access check, the unique-violation test, the database-missing and
   internal-error builders and the two scoped lookups (_find_memory_for_caller, _find_visible_memory_or_none). Read that module and
   call its functions as they are; do not write a second filter or access check. This task builds the five handlers and the router in
-  a new betterlite-server module `memory_routes` (crates/betterlite-server/src/memory_routes.rs and memory_routes/, declared by the
+  a new betterlite-server module `memory_routes` (crates/betterlite-server-ops/src/memory_routes.rs and memory_routes/, declared by the
   skeleton). `memory_routes(state) -> Router` registers the paths once. B8770 builds the management mount `memory_sso::mount` without it, so add the one line that merges this router there (crates/betterlite-server/src/app/management/memory_sso.rs, built once with `state.shared.db`, None without one), as is and never under a prefix, since the key path keeps slashes.
 
   Paths, all tagged "memory management" and all behind B003's key auth middleware (LiteLLM's user_api_key_auth), so a missing or wrong key is answered by that layer:
@@ -56,8 +56,8 @@ description: >-
   create-no-key (no Authorization header, answered by B003's middleware before the handler runs).
 scope:
   paths:
-    - crates/betterlite-server/src/memory_routes.rs
-    - crates/betterlite-server/src/memory_routes/**
+    - crates/betterlite-server-ops/src/memory_routes.rs
+    - crates/betterlite-server-ops/src/memory_routes/**
     - tools/oracle/helpers/b8541.py
     - tools/oracle/helpers/b8541/**
     - tools/oracle/src/helpers/server/b8541.rs
@@ -92,10 +92,10 @@ checks:
   commands:
     - id: memory-route-tests
       why: A route, its validation order or a handler branch is missing or differs from LiteLLM
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^memory_routes::/) - test(/postgres/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^memory_routes::/) - test(/postgres/)'
     - id: memory-postgres-tests
       why: The database-backed create, list, race and access cases are missing or fail
-      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^memory_routes::/) & test(/postgres/)'
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^memory_routes::/) & test(/postgres/)'
 oracle_cases:
 - tools/oracle/cases/memory/create-missing-value.yaml
 - tools/oracle/cases/memory/create-no-database.yaml

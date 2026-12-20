@@ -5,13 +5,36 @@ use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_models::decisions::Json;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::error::CountError;
-use betterlite_tokenizer::count::request::{TextInput, TokenRequest};
+use betterlite_tokenizer::count::request::{Message, TextInput, TokenRequest};
 use betterlite_tokenizer::reservation::count_input_tokens_for_model;
 use indexmap::IndexMap;
 
 // completion_cost counts the request's messages with LiteLLM's token_counter, which the reservation port implements.
 pub struct TokenizerCounter {
     pub counter: Arc<Counter>,
+}
+
+impl TokenizerCounter {
+    // One LiteLLM token_counter call over a text or a message list; the flag is its count_response_tokens.
+    pub async fn count_tokens(
+        &self,
+        model: &str,
+        text: Option<&str>,
+        messages: Option<&[Message]>,
+        count_response_tokens: bool,
+    ) -> Result<usize, CountError> {
+        let input = text.map(|value| TextInput::One(value.to_owned()));
+        let request = TokenRequest {
+            model,
+            custom_tokenizer: None,
+            text: input.as_ref(),
+            messages,
+            count_response_tokens: Some(count_response_tokens),
+            tools: None,
+            tool_choice: None,
+        };
+        self.counter.count(&request).await
+    }
 }
 
 #[async_trait]
@@ -28,16 +51,6 @@ impl BillingTokenCounter for TokenizerCounter {
         if text.is_empty() {
             return Ok(0);
         }
-        let input = TextInput::One(text.to_owned());
-        let request = TokenRequest {
-            model,
-            custom_tokenizer: None,
-            text: Some(&input),
-            messages: None,
-            count_response_tokens: Some(false),
-            tools: None,
-            tool_choice: None,
-        };
-        self.counter.count(&request).await
+        self.count_tokens(model, Some(text), None, false).await
     }
 }

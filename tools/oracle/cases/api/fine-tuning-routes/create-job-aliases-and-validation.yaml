@@ -1,0 +1,56 @@
+kind: helper
+name: create-job-aliases-and-validation
+call:
+  b088:
+    calls:
+      # the bare alias with every declared field: null-declared fields drop, explicit empty and zero values stay
+      - method: POST
+        path: /fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"file_train","custom_llm_provider":"openai","hyperparameters":{"n_epochs":2},"suffix":"","seed":0,"integrations":[],"extra_key":"kept"}'
+        config: &openai
+          - custom_llm_provider: openai
+            api_base: https://openai.mock
+            api_key: sk-oa
+        call_id: call-1
+      # the v1 alias with the shortest accepted body
+      - method: POST
+        path: /v1/fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"file_train","custom_llm_provider":"openai"}'
+        config: *openai
+        call_id: call-2
+      # the config entry replaces caller fields, the model included
+      - method: POST
+        path: /fine_tuning/jobs
+        body: '{"model":"caller-model","training_file":"file_train","custom_llm_provider":"openai"}'
+        config:
+          - custom_llm_provider: openai
+            model: config-model
+            api_base: https://openai.mock
+            api_key: sk-oa
+        call_id: call-x
+      # framework validation reports both required fields together
+      - method: POST
+        path: /fine_tuning/jobs
+        body: '{}'
+        config: []
+      # the provider literal is validated before the handler
+      - method: POST
+        path: /v1/fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"file_train","custom_llm_provider":"zzz"}'
+        config: []
+      # integrations is a list of strings
+      - method: POST
+        path: /fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"file_train","integrations":[1]}'
+        config: []
+      # a native training file with no provider: the ValueError becomes a 500
+      - method: POST
+        path: /v1/fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"file_train"}'
+        config: []
+      # a provider with no finetune_settings in the config
+      - method: POST
+        path: /fine_tuning/jobs
+        body: '{"model":"gpt-4o-mini","training_file":"file_train","custom_llm_provider":"openai"}'
+env: {}
+compare: {ignore: []}

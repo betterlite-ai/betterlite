@@ -1,0 +1,19 @@
+kind: helper
+name: key spend reset writes no counter when the row read fails
+call:
+  b780:
+    key: task-sk-middle
+    body:
+      reset_to: 1.25
+    caller:
+      user_id: admin-1
+      user_role: proxy_admin
+    record:
+      spend: 2.5
+      max_budget: 5.0
+    team: null
+    now: "2026-01-01T00:00:00.123456+00:00"
+    fail_find: true
+env: {}
+compare:
+  ignore: []

@@ -1,0 +1,13 @@
+id: B10476
+milestone: M8 platform
+title: GigaChat's token, credential and base names are read per call through LiveSecrets
+status: todo
+depends_on: [B10470]
+file: tasks/B10476-gigachat-live-secrets.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -1,0 +1,15 @@
+task: B1211
+deviations:
+  - what: When audit logging is enabled, betterlite writes the team-callback audit row for a disable request. LiteLLM schedules the same row through create_audit_log_for_update, which returns before writing unless the proxy runs as a premium user, so on a self-hosted install it drops the row the endpoint documents.
+    why: betterlite has no premium tier, and silently losing the audit row of a logging-control action is the behavior no working setup can rely on. The oracle compares the two endpoints with audit logging off on both sides, and a Rust test proves the row betterlite writes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/audit_logs.py#L211-L217
+  - what: A disable request against a team whose stored metadata is null starts from an empty object, writes the default callback_settings and an empty logging list, and succeeds. LiteLLM reads team.metadata.get("callback_settings", {}) on the None and ends in its generic Exception branch as a 500 ProxyException carrying the AttributeError text.
+    why: docs/compatibility.md maps an absent value to its default, and a NULL column is an absent value. The LiteLLM 500 leaves logging enabled, which is what the endpoint exists to turn off. Proven by the null_metadata_starts_from_empty_object test.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L639-L642
+  - what: After the update the management function refreshes the team through an injected TeamObjectCache, but the route passes a cache that stores nothing because ServerState carries no team-object cache yet. LiteLLM refreshes the request-time team cache so live keys stop sending to the callbacks immediately.
+    why: The team-object cache and its invalidation belong to B734. Until it is wired the call site keeps its shape, so connecting the real cache is a one-line change in the route.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L674-L678
+  - what: A stored callback_settings whose callback_vars carry a name outside the shared team-callback variable contract fails the disable with a 500 that names callback_settings, where LiteLLM rebuilds TeamCallbackMetadata from the mapping, keeps those variables and clears both callback slots.
+    why: The disable path reuses the same TeamCallbackMetadata contract as the team callback write and read paths, so a legacy row with a variable no current callback declares cannot be rewritten. Preserving it would need a lenient parse of stored metadata that the other two callers do not use.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/team_callback_endpoints.py#L641-L649
+kept_bugs: []

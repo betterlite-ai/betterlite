@@ -1,0 +1,26 @@
+use thiserror::Error;
+
+use crate::api::response_id_traversal::response_id::ResponseRewriteError;
+use crate::api::responses_parameters::error::ResponsesParametersError;
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{message}")]
+pub struct StreamError {
+    pub status_code: Option<u16>,
+    pub message: String,
+}
+
+#[derive(Debug, Error)]
+pub enum RoundError {
+    #[error(transparent)]
+    Parameters(#[from] ResponsesParametersError),
+    #[error(transparent)]
+    Rewrite(#[from] ResponseRewriteError),
+    #[error(transparent)]
+    Stream(#[from] StreamError),
+    #[error("{field} must be {expected}")]
+    Field {
+        field: &'static str,
+        expected: &'static str,
+    },
+}

@@ -2,7 +2,7 @@ id: B8770
 title: Mount the memory API and the SSO routes and prove the login entry and callbacks over HTTP
 description: >-
   The SSO routers are built and never mounted, so their paths answer 404. B063 composes them in
-  crates/betterlite-server/src/sso from the route owners B1615, B1625, B1627 and B1628 (B1613, B1614 and B1626 add
+  crates/betterlite-server-management/src/sso from the route owners B1615, B1625, B1627 and B1628 (B1613, B1614 and B1626 add
   theirs later), keeping the routes LiteLLM serves without a key apart
   from the ones behind it: GET /sso/key/generate, GET /sso/callback, POST /sso/saml/callback, the SAML login and
   metadata routes and the CLI start, complete and poll routes are public; /sso/get/ui_settings, /sso/readiness and the
@@ -23,6 +23,9 @@ description: >-
   `state.shared.cache` and the outbound client `state.shared.http`. Read B063's module for the exact function names
   and pass what it asks for; do not register any SSO or memory path here.
 
+  The SSO services' `row_count` is a live reader, never a constant. LiteLLM's /sso/get/ui_settings answers NUM_SPEND_LOGS_ROWS and DISABLE_EXPENSIVE_DB_QUERIES from proxy_state's spend_logs_row_count (ui_sso.py L2675-L2697), the value B10292's database lifecycle publishes into B10298's Started.proxy_state. B8610's StartupOutputs (server/inputs.rs) gains `spend_logs_row_count: Arc<dyn Fn() -> i64 + Send + Sync>`, run_proxy builds it once over a clone of Started.proxy_state (it reads ProxyStateVariable::SpendLogsRowCount on each call), and Shared (state/shared.rs) gains the same field, set from it in application(). memory_sso passes `Arc::clone(&state.shared.spend_logs_row_count)` as the row_count. Add the field to every Shared and StartupOutputs literal the tests in scope build; shared_state::shared gives a reader that returns 0. A memory_sso test over a Shared whose reader returns 47 gets "NUM_SPEND_LOGS_ROWS":47 from GET /sso/get/ui_settings with the master key, and a test in lifespan/handoff_tests.rs named `handoff_spend_logs_row_count` sets SpendLogsRowCount to 7 on Started.proxy_state and reads 7 through the StartupOutputs reader the hand-off builds.
+
+
 
   Tests in app::management::memory_sso::tests build a ServerState without a database, call mount and mount_public on
   an empty Router and send requests with tower's oneshot: GET /sso/key/generate with no key is not a
@@ -32,7 +35,7 @@ description: >-
   HTTP oracle cases through the booted proxy. The cases below moved here from B063, B1628 and B1615,
   whose tasks now test their handlers with tower's oneshot over their own routers only. Write each case from that
   task's text: the login entry cases from B1628's, the OAuth callback cases from B1615's, the composition cases
-  from B063's. B1613 and B1614 take the CLI cases and B1626 the SAML callback cases when they add their routers. Use
+  from B063's. B1613 lands the invalid CLI session case and this task runs it, since only this task's public mount reaches the login entry; B1614 lands two CLI cases (cli-then-browser-login, cli-code-and-browser-token-required) and this task runs them too and B1626 the SAML callback cases when they add their routers. Use
   the SSO fixtures B1630 provides; do not add another fixture. When a case shows a product bug, fix the owning task's module
   in a follow-up, not here.
 scope:
@@ -40,6 +43,16 @@ scope:
     - crates/betterlite-server/src/app/management.rs
     - crates/betterlite-server/src/app/management/memory_sso.rs
     - crates/betterlite-server/src/app/management/memory_sso/**
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/state/shared/**
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/server/inputs.rs
+    - crates/betterlite-server/src/server/inputs/**
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/server/shared_state/**
+    - crates/betterlite-server/src/server/tests.rs
+    - crates/betterlite/src/lifespan.rs
+    - crates/betterlite/src/lifespan/**
     - tools/oracle/cases/memory/**
     - tools/oracle/cases/sso/services/**
     - tools/oracle/cases/sso/login-entry/**
@@ -53,11 +66,15 @@ references:
     why: GET /sso/callback, also public.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2149-L2175
     why: The SAML login, metadata and callback routes, all public.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/ui_sso.py#L2675-L2697
+    why: get_ui_settings reads proxy_state spend_logs_row_count on each request for NUM_SPEND_LOGS_ROWS and DISABLE_EXPENSIVE_DB_QUERIES.
 dod:
   - text: B063's authenticated SSO routes answer inside the auth layers and the public SSO routes outside them.
     proof: [memory-sso-mount-tests, oracle]
   - text: Over HTTP, the SSO composition, login entry and OAuth callback routes answer as LiteLLM does.
     proof: [memory-sso-cases, oracle]
+  - text: GET /sso/get/ui_settings reads the spend log row count Started.proxy_state holds on each request, through the one reader StartupOutputs and Shared carry.
+    proof: [memory-sso-mount-tests, spend-row-count-handoff]
 checks:
   optional: []
   commands:
@@ -70,16 +87,21 @@ checks:
         test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/sso/login-entry)" &&
         test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/sso/oauth-callback)" &&
         test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/sso/services)"
+    - id: spend-row-count-handoff
+      why: the SSO row count is a constant or a copy, so the UI never sees the spend log count the database lifecycle publishes
+      run: cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::handoff_tests::handoff_spend_logs_row_count$/)'
 oracle_cases:
   - tools/oracle/cases/sso/services/route-auth-boundaries.yaml
   - tools/oracle/cases/sso/services/provider-precedence-with-saml-configured.yaml
   - tools/oracle/cases/sso/services/password-fallback-keeps-return-target.yaml
+  - tools/oracle/cases/sso/services/cli-then-browser-login.yaml
   - tools/oracle/cases/sso/login-entry/disabled-ui-before-configuration.yaml
   - tools/oracle/cases/sso/login-entry/local-password-form-return-cookie.yaml
   - tools/oracle/cases/sso/login-entry/generic-authorization-with-pkce.yaml
   - tools/oracle/cases/sso/login-entry/plain-oauth-preserves-pkce-cookie.yaml
   - tools/oracle/cases/sso/login-entry/microsoft-common-tenant-authorization.yaml
   - tools/oracle/cases/sso/login-entry/saml-only-provider.yaml
+  - tools/oracle/cases/sso/login-entry/invalid-cli-session.yaml
   - tools/oracle/cases/sso/oauth-callback/oauth-error-before-db.yaml
   - tools/oracle/cases/sso/oauth-callback/database-before-master-key.yaml
   - tools/oracle/cases/sso/oauth-callback/empty-google-id-wins.yaml
@@ -87,10 +109,12 @@ oracle_cases:
   - tools/oracle/cases/sso/oauth-callback/pkce-cookie-mismatch.yaml
   - tools/oracle/cases/sso/oauth-callback/multiple-team-selection.yaml
   - tools/oracle/cases/sso/oauth-callback/restricted-group-denial.yaml
+  - tools/oracle/cases/sso/oauth-callback/cli-code-and-browser-token-required.yaml
 deviations: []
 out_of_scope:
   - "The memory router, its mount line and its cases: B8541. The SSO handlers: B1613, B1614, B1615, B1625, B1626, B1627 and B1628, and the routers and cases of B1613, B1614 and B1626. Their composition and service graph: B063."
   - "The CLI flow, CLI poll, SAML provider and status and debug cases: B8771."
+  - "The spend log row counter and its publishing: B4172 and B10292. Started.proxy_state: B10298."
 pitfalls:
   - "The SSO login entry, callbacks, SAML and CLI routes carry no auth dependency in LiteLLM; mounting them inside the key check turns every browser login into a 401."
   - "/sso/get/ui_settings and /sso/readiness do need a key, so B063's two routers must not be merged into one place."

@@ -1,0 +1,17 @@
+litellm_settings:
+  default_key_generate_params:
+    max_budget: 50
+    user_id: shared-user
+    team_id: platform
+    max_parallel_requests: 4
+    tpm_limit: 200000
+    rpm_limit: 120
+    budget_duration: 30d
+    duration: 90d
+    models:
+      - gpt-4o-mini
+    metadata:
+      owner: platform
+    object_permission:
+      mcp_servers:
+        - github

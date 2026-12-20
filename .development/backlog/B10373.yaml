@@ -1,0 +1,13 @@
+id: B10373
+milestone: M8 platform
+title: The lifespan starts the audit service and drains it at stop
+status: done
+depends_on: [B10298, B10295, B10294, B065]
+file: tasks/B10373-lifespan-audit.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4233

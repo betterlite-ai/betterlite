@@ -1,0 +1,3 @@
+environment_variables:
+  LITELLM_EXPIRED_UI_SESSION_KEY_CLEANUP_BATCH_SIZE: "5"
+model_list: []

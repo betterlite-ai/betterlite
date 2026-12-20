@@ -1,0 +1,74 @@
+name: team-member-bulk-all-users-replaces-input
+config: |
+  general_settings:
+    master_key: oracle-master-bulk-all-users
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - user_id: everyone
+        user_email: everyone@example.com
+    teams:
+      - team_id: team-bulk
+        team_alias: Team Bulk
+    scim:
+      teams:
+        - team_id: team-bulk
+          members_with_roles: []
+request:
+  method: POST
+  path: /team/bulk_member_add
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master-bulk-all-users
+  body:
+    team_id: team-bulk
+    members:
+      - user_id: body-only
+        role: user
+    all_users: true
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /updated_team/created_at
+      why: the two fixtures seed their team rows at different instants
+    - pointer: /updated_team/updated_at
+      why: each gateway stamps the team row's update at its own instant
+    - pointer: /updated_team/updated_users/0/created_at
+      why: the two fixtures seed their user rows at different instants
+    - pointer: /updated_team/updated_users/0/updated_at
+      why: each gateway stamps the user row's update at its own instant
+    - pointer: /results/0/updated_user/created_at
+      why: the two fixtures seed their user rows at different instants
+    - pointer: /results/0/updated_user/updated_at
+      why: each gateway stamps the user row's update at its own instant
+  expected_difference:
+    - pointer: /updated_team/spend
+      reference: 0.0
+      rust: 0
+      why: LiteLLM's team spend is a float and prints 0.0, while betterlite reads the same zero from its DOUBLE PRECISION column as an exact decimal and prints 0
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L191
+    - pointer: /updated_team/updated_team_memberships/0/spend
+      reference: 0.0
+      rust: 0
+      why: LiteLLM's membership spend is a float and prints 0.0, while betterlite reads the same zero from its DOUBLE PRECISION column as an exact decimal and prints 0
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L788
+    - pointer: /updated_team/updated_team_memberships/0/total_spend
+      reference: 0.0
+      rust: 0
+      why: LiteLLM's membership total_spend is a float and prints 0.0, while betterlite reads the same zero from its DOUBLE PRECISION column as an exact decimal and prints 0
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L789
+    - pointer: /results/0/updated_team_membership/spend
+      reference: 0.0
+      rust: 0
+      why: LiteLLM's membership spend is a float and prints 0.0, while betterlite reads the same zero from its DOUBLE PRECISION column as an exact decimal and prints 0
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L788
+    - pointer: /results/0/updated_team_membership/total_spend
+      reference: 0.0
+      rust: 0
+      why: LiteLLM's membership total_spend is a float and prints 0.0, while betterlite reads the same zero from its DOUBLE PRECISION column as an exact decimal and prints 0
+      link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/schema.prisma#L789

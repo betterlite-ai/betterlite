@@ -1,0 +1,14 @@
+name: files-invalid-dot-dot
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /health/liveliness
+  headers: {}
+  body: null
+upstream: []
+files:
+  ../escape.json: |
+    {}

@@ -1,0 +1,13 @@
+id: B10478
+milestone: M8 platform
+title: Rerank reads its provider keys and bases through LiveSecrets on every call
+status: todo
+depends_on: [B10470]
+file: tasks/B10478-rerank-reads-live-secrets.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

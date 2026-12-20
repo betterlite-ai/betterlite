@@ -1,0 +1,18 @@
+task: B773
+deviations:
+  - what: Invalid custom-key diagnostics name the reason but omit even the source's first/last-four-character masked key.
+    why: Keys stay secret on our error paths; the HTTP 400 status, the parameter and the rest of the message are unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L1490-L1495
+  - what: A generate carrying model_max_budget is accepted without an enterprise license, where LiteLLM raises a not-premium ValueError before it inserts the key.
+    why: betterlite has no paid tier; the field is part of the request model and a free deployment must be able to use it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L7813-L7827
+  - what: A generate carrying metadata tags is accepted without an enterprise license, where LiteLLM raises a not-premium ValueError when it moves tags into metadata.
+    why: betterlite has no paid tier, so the tags move keeps running for every deployment.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L1421-L1434
+  - what: A key generated with the get_spend_routes permission is accepted without an enterprise license, where LiteLLM raises a not-premium ValueError while it builds the key row.
+    why: betterlite has no paid tier; the permission stays as the caller sent it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L4766-L4770
+  - what: A generate naming an organization that does not exist answers HTTP 400 with "Organization not found for organization_id=...", where LiteLLM's organization lookup raises OrganizationNotFoundError before its own 400 branch runs.
+    why: The 400 names the same condition, and the source's None branch is unreachable because get_org_object raises instead of returning None.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L1534-L1539
+kept_bugs: []

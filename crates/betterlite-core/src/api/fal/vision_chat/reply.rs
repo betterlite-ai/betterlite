@@ -1,9 +1,11 @@
 use betterlite_models::call_helpers::finish_reason::map_finish_reason;
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use betterlite_openai::api::image_contracts::records::ImageHeaders;
 use betterlite_openai::chat::response::{
     AssistantMessage, ChatResponse, ChatUsage, MessageProviderFields,
 };
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 use crate::api::fal::vision_chat::error::FalAIError;
 use crate::api::fal::vision_chat::token_count::TokenCount;
@@ -51,7 +53,7 @@ pub struct FalChatCompletion {
 pub fn decode_fal_chat(headers: &ImageHeaders, body: &[u8]) -> Result<FalChatReply, FalAIError> {
     let raw: RawReply =
         serde_json::from_slice(body).map_err(|source| FalAIError::UnexpectedResponse {
-            text: replaced_text(body),
+            text: decode_replacing_invalid(body),
             headers: headers.clone(),
             source: Some(source),
         })?;
@@ -60,7 +62,7 @@ pub fn decode_fal_chat(headers: &ImageHeaders, body: &[u8]) -> Result<FalChatRep
     let total_tokens = prompt_tokens
         .checked_add(completion_tokens)
         .ok_or_else(|| FalAIError::UnexpectedResponse {
-            text: replaced_text(body),
+            text: decode_replacing_invalid(body),
             headers: headers.clone(),
             source: None,
         })?;
@@ -98,6 +100,7 @@ pub fn transform_response(
     response.created = created;
     model.clone_into(&mut response.model);
     response.usage = ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens: reply.prompt_tokens,
         completion_tokens: reply.completion_tokens,
         total_tokens: reply.total_tokens,
@@ -108,16 +111,4 @@ pub fn transform_response(
         response,
         reasoning_content: reply.reasoning,
     })
-}
-
-// httpx replaces each invalid sequence with one U+FFFD, which clippy.toml keeps String::from_utf8_lossy from doing
-fn replaced_text(body: &[u8]) -> String {
-    let mut text = String::with_capacity(body.len());
-    for chunk in body.utf8_chunks() {
-        text.push_str(chunk.valid());
-        if !chunk.invalid().is_empty() {
-            text.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    text
 }

@@ -1,0 +1,13 @@
+id: B10490
+milestone: M8 platform
+title: The model listing's team public names, caller aliases, display names and Claude Code view ids, as LiteLLM computes them
+status: done
+depends_on: []
+file: tasks/B10490-model-listing-names.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4207

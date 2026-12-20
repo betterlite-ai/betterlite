@@ -1,0 +1,12 @@
+task: B954
+deviations:
+  - what: A non-streaming follow-up emits one gateway error and ends iteration.
+    why: LiteLLM leaves the exhausted iterator and collected response installed, which can repeat follow-ups forever; no working stream can rely on that hang.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L938-L942
+  - what: Each next iteration enforces the injected Duration timeout, and ApiLimits bound emitted event bytes, queued and emitted item counts, and collected response and tool-result bytes.
+    why: The provider, tool execution, and follow-up awaits at L476, L797, and L934 otherwise wait without these bounds; supplied limits prevent unbounded work and memory use.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L476-L934
+  - what: A failed initial provider call emits one mcp_gateway_error event after the queued discovery events and then ends.
+    why: LiteLLM raises StopAsyncIteration at L477-L484 after initial-response failure at L529-L536, losing the saved error instead of reaching its finished phase. Preserving that error prevents a failed provider call from appearing successful.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/mcp/mcp_streaming_iterator.py#L477-L536
+kept_bugs: []

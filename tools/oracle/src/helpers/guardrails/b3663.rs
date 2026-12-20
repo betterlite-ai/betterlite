@@ -1,4 +1,4 @@
-use betterlite_server::guardrail_message_scope::assistant_text::assistant_text_from_response;
+use betterlite_server_guardrails::guardrail_message_scope::assistant_text::assistant_text_from_response;
 use serde::Deserialize;
 use serde_json::json;
 

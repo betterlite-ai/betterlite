@@ -1,0 +1,16 @@
+kind: helper
+name: jwt-provisioning-role-sync
+call:
+  jwt_provisioning:
+    # the role write and cache refresh come first, then the claim roster replaces the stored teams
+    fields:
+      user_id_jwt_field: sub
+      team_ids_jwt_field: team_ids
+      team_id_jwt_field: team_id
+      roles_jwt_field: roles
+      jwt_litellm_role_map: [{jwt_role: admin, litellm_role: proxy_admin}]
+      sync_user_role_and_teams: true
+    claims: {sub: user-1, roles: [admin], team_ids: [new-team]}
+    user: {user_id: user-1, teams: [old-team], user_role: internal_user}
+env: {}
+compare: {ignore: []}

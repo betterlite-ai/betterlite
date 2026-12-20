@@ -22,6 +22,7 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::assistants::records::{
     AssistantObject, AssistantTool, ResponseFormat, ToolResources,
 };
+use betterlite_oracle_helper_api::entry_point::EntryPoint;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -33,14 +34,6 @@ use super::error::SdkHttpError;
 use super::result::kinds::SdkResult;
 use super::result::{Failure, Nullable};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Entry {
-    #[default]
-    Sync,
-    Async,
-}
-
 // "mock" hands the mock origin over as the provider base; "absent" leaves the base to the environment
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,13 +43,13 @@ pub enum ApiBase {
     Absent,
 }
 
-// The SDK-visible create_assistants arguments; acreate_assistants is the same call with Entry::Async.
+// The SDK-visible create_assistants arguments; acreate_assistants is the same call with EntryPoint::Async.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Call {
     pub provider: String,
     pub model: String,
     #[serde(default)]
-    pub entry: Entry,
+    pub entry: EntryPoint,
     #[serde(default)]
     pub api_base: ApiBase,
     pub api_key: Option<String>,
@@ -157,8 +150,8 @@ async fn send(
         transport: Arc::new(transport),
     };
     let outcome = match call.entry {
-        Entry::Sync => service.create_assistants(&input).await,
-        Entry::Async => service.acreate_assistants(&input).await,
+        EntryPoint::Sync => service.create_assistants(&input).await,
+        EntryPoint::Async => service.acreate_assistants(&input).await,
     };
     Ok(SdkResult::AssistantCreate {
         value: Box::new(answer(outcome)?),

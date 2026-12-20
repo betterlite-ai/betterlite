@@ -15,7 +15,8 @@ description: >-
   Also add the server wiring `api::ocr_wiring`. It builds B6800's `OcrClient` from the proxy HTTP
   clients, settings and secret source, and implements the three injected traits over the credential
   services other tasks own: `AzureTokenSource` over B529's Azure credential selection,
-  `AwsRequestSigner` over B594 and B595's signing, and `VertexTokenSource` over B1301's credential
+  `AwsRequestSigner` over B595's signing with credentials from `state.shared.aws_credentials` (B10175's AWS
+  credential chain, B594's resolution behind it), and `VertexTokenSource` over B1301's credential
   sources. Each adapter only calls the existing service and adds no credential logic.
   Where this entry's coverage ends: B3300 owns the response types and request parsing, B6800 to B6809
   own the SDK side of OCR (providers, provider choice, request preparation and the aocr function).
@@ -82,6 +83,7 @@ deviations: []
 
 out_of_scope:
   - Request parsing and OCRResponse types are B3300. Providers, provider choice, request preparation and aocr are B6800 to B6809.
+  - "route_request's router branch for aocr and its router executor: B10526, which moves the aocr call onto the call steps after this task."
   - Guardrail translation for Mistral OCR is B036 and Foundry passthrough conversion is B566.
   - Health probes for OCR call B6809's aocr through B4449's OcrProbeCall. This entry adds nothing for them.
 

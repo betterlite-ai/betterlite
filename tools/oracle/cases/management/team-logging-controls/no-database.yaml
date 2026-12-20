@@ -1,0 +1,11 @@
+kind: helper
+name: team-logging-controls-no-database
+call:
+  b1211:
+    steps:
+      - {"function": "get", "team_id": "team-1", "caller": {"user_id": "admin", "user_role": "proxy_admin", "api_key": "hashed-admin"}, "team": null, "database": false, "find_failure": null, "update_failure": null, "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+      - {"function": "disable", "team_id": "team-1", "caller": {"user_id": "admin", "user_role": "proxy_admin", "api_key": "hashed-admin"}, "team": null, "database": false, "find_failure": null, "update_failure": null, "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+      - {"function": "get", "team_id": "team-1", "caller": {"user_id": "user-1", "user_role": "internal_user", "api_key": "hashed-user"}, "team": null, "database": false, "find_failure": null, "update_failure": null, "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+      - {"function": "disable", "team_id": "team-1", "caller": {"user_id": null, "user_role": null, "api_key": null}, "team": null, "database": false, "find_failure": null, "update_failure": null, "update_missing": false, "changed_by": null, "stored_encrypted": false, "org_admin": false}
+env: {}
+compare: {ignore: []}

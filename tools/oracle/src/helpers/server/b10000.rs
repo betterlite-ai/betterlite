@@ -1,5 +1,5 @@
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use betterlite_server::mcp_identifier_resolution::{ServerNames, identifier_matches};
+use betterlite_server_base::mcp_identifier_resolution::{ServerNames, identifier_matches};
 use serde::Deserialize;
 
 pub(crate) struct Op;

@@ -1,0 +1,195 @@
+id: B10471
+title: Router text completion and embedding attempts read the provider default key, base and organization through the live secret reader
+description: >-
+  LiteLLM fills a model_list row's missing key and base on every call. text_completion runs get_llm_provider (the
+  provider's own names, such as NEBIUS_API_KEY, get_llm_provider_logic.py L681-L683), sends an openai row whose model
+  is not a chat model to text-completion-openai (main.py L7653-L7658), and completion() then reads OPENAI_BASE_URL,
+  OPENAI_API_BASE and OPENAI_API_KEY through get_secret in _complete_text_completion_openai (L1771-L1830, no
+  organization), or the chat chain with OPENAI_ORGANIZATION for a chat model (L2612-L2629). embedding runs
+  get_llm_provider (L6399-L6404) and its OpenAI branch reads the bases, OPENAI_ORGANIZATION and OPENAI_API_KEY
+  through get_secret_str (L6504-L6555). get_secret asks the configured manager first when hosted_keys is unset or
+  lists the name (secret_managers/main.py L316-L395). B10460 gives the router's chat attempts these reads through a
+  ManagedEnvironment over its own Arc<SecretLookup> and the startup map, inside ChatTarget. B10419's atext_completion
+  and aembedding executors find their ChatDeployment with B9946's lookup over the startup map, so a key held only in
+  Vault, AWS Secrets Manager, CyberArk or a custom manager never reaches /v1/completions or /v1/embeddings through
+  the router, and a rotated one never refreshes. This task gives all three call types one per-attempt step over
+  B10470's LiveSecrets. Paths without a crate are under crates/betterlite-server/src/.
+
+
+  One home. Create app/inference/default_keys.rs (the skeleton declares it in app/inference.rs). It stays in
+  betterlite-server because the step reads ServerState and calls B9946's per-entry function in
+  server/chat_setup/entry.rs. Move B10460's module out of the chat target: delete
+  app/inference/router_completion/chat_target/default_keys.rs and its `mod default_keys;` line in chat_target.rs,
+  put ManagedEnvironment in default_keys/managed_environment.rs, and move B10460's `default_key_` tests to
+  default_keys/tests.rs under the same names.
+
+
+  ManagedEnvironment over LiveSecrets. It becomes `ManagedEnvironment { secrets: LiveSecrets, runtime:
+  tokio::runtime::Handle, withheld: Option<&'static str>, asked: AtomicBool }` and keeps implementing
+  betterlite-models' EnvironmentLookup. `secrets` is a clone of `state.shared.live_secrets` (B10470), whose lookup is
+  Shared.secrets and whose map is the live one the database overlay writes, so the struct holds no SecretLookup and
+  no map of its own. `lookup(name)` for the withheld name sets `asked` and answers None without reading anything;
+  for any other name it runs `runtime.block_on(secrets.secret_str(name))` and answers the secret's text. LiveSecrets
+  already reads an empty text and a boolean as None, so add no second filter. An error is logged as a warning that
+  names the variable, never the value, and reads as unset, as B10460 does.
+
+
+  The step. In default_keys.rs write `pub(crate) async fn attempt_deployment(state: &ServerState, arguments, call:
+  AttemptCall<'_>) -> Result<ChatDeployment, ...>`, with `arguments` the request map B9946's lookup takes and the
+  error that lookup answers, and `pub(crate) enum AttemptCall<'call> { Completion, Embedding, TextCompletion {
+  execution: &'call CompletionExecutor } }`. Its body is the per-attempt code that answers an attempt's deployment
+  today, moved from the chat target (B9946's lookup and B10460's resolution): the request's model_info.id names the
+  executor's startup ChatDeployment, else the row is built from the request map; the row resolves with B9946's
+  per-entry function and a ResolutionContext whose environment is the ManagedEnvironment, inside a
+  JoinSet::spawn_blocking the step awaits at once; the attempt's copy takes the resolved api_key, api_base (through
+  override_base when it differs) and organization. ChatTarget calls it with Completion, B10419's aembedding executor
+  with Embedding and its atext_completion executor with TextCompletion and the CompletionExecutor it already holds
+  for its provider call. Each executor drops its own lookup for this call, so no file under the chat target or the
+  text executors builds a ManagedEnvironment.
+
+
+  The organization on text completions. Completion and Embedding withhold nothing: completion()'s chat chain and
+  embedding() both read OPENAI_ORGANIZATION, and betterlite's embedding requests already carry no organization
+  header (betterlite-provider openai_dispatch.rs L169-L205), as LiteLLM's embedding client never sees
+  openai.organization. TextCompletion withholds OPENAI_ORGANIZATION, taking the name from the constant B10460 wrote
+  in betterlite-openai chat/deployment/openai_chain.rs (make it pub there if it is private; never a second literal).
+  Once the copy is built the step asks `execution.endpoint(&deployment)` (text_completion_execution.rs L85-L91).
+  When the answer is CompletionEndpoint::Chat and the resolution asked for the withheld name, which happens only for
+  an OpenAI-chain row whose own and litellm_settings organization are unset, the step awaits
+  `state.shared.live_secrets.secret_str` for OPENAI_ORGANIZATION and sets the copy's organization, so a chat-backed
+  text call reads and sends it as the chat route does. CompletionEndpoint::Text reads nothing more, and neither does
+  a bridged row outside the chain (groq, anthropic), whose resolution never asks.
+
+
+  No deviation row describes these reads: B10044, B3731, B3794, B4004 and B10157 cover other names on other paths and
+  stay as they are.
+
+
+  The recording reader in the tests below is B10470's RecordingReader with live_with_reader (betterlite-secret-managers
+  feature testing, as a dev-dependency); write no fake of your own.
+  Tests. default_keys/tests.rs keeps B10460's `default_key_` tests; where they set a name in the resolution
+  environment, set it in Shared.live_secrets' map, since the attempt reads that map now. Add
+  `default_key_live_map_reaches_the_next_attempt`: OPENAI_API_KEY written into the live map between two chat calls
+  changes the second call's Bearer. default_keys/managed_environment/tests.rs, names starting `managed_`, over a
+  LiveSecrets whose lookup holds a recording reader with hosted_keys [OPENAI_API_KEY]: a withheld OPENAI_API_KEY
+  answers None, sets asked and the reader records no read; OPENAI_API_KEY looked up inside spawn_blocking answers the
+  reader's value; OPENAI_BASE_URL answers the live map's value. app/inference/router_calls/text_executors/tests.rs
+  (declare it in text_executors.rs), names starting `default_key_`, over a ServerState from a config.yaml against a
+  betterlite_http_fixture mock upstream, with a recording reader installed as a Vault client in Shared.secrets' cell
+  and access_mode read_only, calling POST /v1/embeddings and /v1/completions so the router's executors run:
+  an openai/text-embedding-3-small row with no api_key and hosted_keys [OPENAI_API_KEY] sends Bearer with the
+  reader's value, and changing the reader's answer between two calls changes the second call's header; with
+  hosted_keys [NEBIUS_API_KEY] and OPENAI_API_KEY in the live map the embedding sends the map's value and the reader
+  records no read; a row naming its api_key sends it and the reader records no OPENAI_API_KEY read; with hosted_keys
+  [OPENAI_ORGANIZATION] and a row naming its key the reader records OPENAI_ORGANIZATION and the upstream request has
+  no OpenAI-Organization header; a nebius/BAAI/bge-en-icl row with api_base "{fixture}/v1", no api_key and
+  hosted_keys [NEBIUS_API_KEY] sends the reader's value; an openai/gpt-3.5-turbo-instruct row with no api_key and
+  hosted_keys [OPENAI_API_KEY, OPENAI_ORGANIZATION] sends the reader's key, records no OPENAI_ORGANIZATION read, and a
+  changed answer reaches the next call; an openai/gpt-4o row naming its key, called on /v1/completions with
+  hosted_keys [OPENAI_ORGANIZATION], records the read and the upstream sees OpenAI-Organization with the reader's
+  value; a groq/llama-3.1-8b-instant row naming its key and base, called on /v1/completions with hosted_keys
+  [OPENAI_ORGANIZATION], records no read.
+
+
+  HTTP cases in tools/oracle/cases/secret-managers/executors/, modeled on B10460's vault-held-openai-key.yaml:
+  vault-held-openai-embedding-key.yaml (model_list embed-model, model openai/text-embedding-3-small, api_base
+  "{{upstream}}", no api_key; general_settings.key_management_system hashicorp_vault,
+  key_management_settings.hosted_keys [OPENAI_API_KEY]; env HCP_VAULT_ADDR "{{upstream}}" and HCP_VAULT_TOKEN
+  oracle-vault-token; upstream answers the KV v2 read with {"data": {"data": {"key": "vault-embedding-secret"}}} and
+  then the embedding list; POST /v1/embeddings; compare content-type and the upstream authorization header) and
+  vault-held-openai-completion-key.yaml (the same over text-model, model openai/gpt-3.5-turbo-instruct, the KV answer
+  "vault-completion-secret", then a text_completion body; POST /v1/completions).
+scope:
+  paths:
+    - crates/betterlite-server/src/app/inference/default_keys.rs
+    - crates/betterlite-server/src/app/inference/default_keys/**
+    - crates/betterlite-server/src/app/inference/router_completion/chat_target.rs
+    - crates/betterlite-server/src/app/inference/router_completion/chat_target/**
+    - crates/betterlite-server/src/app/inference/router_calls/text_executors.rs
+    - crates/betterlite-server/src/app/inference/router_calls/text_executors/**
+    - crates/betterlite-openai/src/chat/deployment/openai_chain.rs
+    - tools/oracle/cases/secret-managers/executors/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6504-L6555
+    why: embedding's OpenAI branch reads the bases, OPENAI_ORGANIZATION and OPENAI_API_KEY per call through get_secret_str.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7653-L7658
+    why: text_completion sends an openai row whose model is not a chat model to text-completion-openai.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1771-L1830
+    why: The native text branch reads the bases and OPENAI_API_KEY and never OPENAI_ORGANIZATION.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2612-L2629
+    why: The chat chain a chat-backed text completion runs, with the row's organization, litellm.organization and then OPENAI_ORGANIZATION.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6399-L6404
+    why: embedding's get_llm_provider call, which reads the provider's own default names per call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L681-L683
+    why: A provider's own default read in get_llm_provider, NEBIUS_API_KEY through get_secret_str, used by the nebius test.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/main.py#L316-L395
+    why: get_secret's manager branch and the hosted_keys and access_mode gate.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/hashicorp_secret_manager.py#L293-L330
+    why: The Vault KV v2 URL the HTTP cases answer, HCP_VAULT_ADDR then /v1/secret/data/ and the name.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/secret_managers/hashicorp_secret_manager.py#L433-L465
+    why: The Vault read, cached by URL, with the value under data.data.key.
+dod:
+  - text: One step in app/inference/default_keys.rs answers every chat, text completion and embedding attempt's deployment, through a ManagedEnvironment over Shared.live_secrets, and no copy stays in the chat target or the text executors.
+    proof: [one-step, default-key-tests]
+  - text: A router text completion or embedding attempt sends a manager-held default key, a changed answer reaches the next call, and a name outside hosted_keys reads the live map.
+    proof: [executor-tests, oracle]
+  - text: A native text completion never asks for OPENAI_ORGANIZATION, a chat-backed OpenAI one reads and sends it, a bridged row outside the OpenAI chain never asks, and an embedding reads it and sends no header.
+    proof: [executor-tests, default-key-tests]
+  - text: A chat attempt reads the live map, so a value written after startup reaches the next call, and B10460's chat tests still pass in their new home.
+    proof: [default-key-tests]
+  - text: The router, chat, completions, embeddings, chat setup and OpenAI deployment tests still pass.
+    proof: [regressions]
+checks:
+  optional: [mutants]
+  commands:
+    - id: one-step
+      why: the chat target or the text executors keep their own lookup, ManagedEnvironment keeps its own SecretLookup, or a caller skips the step
+      run: >-
+        test ! -e crates/betterlite-server/src/app/inference/router_completion/chat_target/default_keys.rs
+        && ! grep -rq 'ManagedEnvironment' crates/betterlite-server/src/app/inference/router_completion/chat_target.rs crates/betterlite-server/src/app/inference/router_completion/chat_target crates/betterlite-server/src/app/inference/router_calls/text_executors.rs crates/betterlite-server/src/app/inference/router_calls/text_executors
+        && grep -rq 'attempt_deployment' crates/betterlite-server/src/app/inference/router_completion/chat_target.rs crates/betterlite-server/src/app/inference/router_completion/chat_target
+        && grep -rq 'attempt_deployment' crates/betterlite-server/src/app/inference/router_calls/text_executors.rs crates/betterlite-server/src/app/inference/router_calls/text_executors
+        && grep -q 'LiveSecrets' crates/betterlite-server/src/app/inference/default_keys/managed_environment.rs
+        && ! grep -q 'Arc<SecretLookup>' crates/betterlite-server/src/app/inference/default_keys/managed_environment.rs
+    - id: default-key-tests
+      why: the moved chat tests fail, the chat attempt still reads the startup map, or ManagedEnvironment reads a withheld name
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::default_keys::/)'
+    - id: executor-tests
+      why: a text completion or embedding attempt keeps the startup default, reads once, asks for OPENAI_ORGANIZATION where LiteLLM does not, or skips it where LiteLLM sends it
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::text_executors::tests::default_key_/)'
+    - id: regressions
+      why: the moved step or the withheld name broke the router target, the executors, a route or the OpenAI chain
+      run: >-
+        test -s crates/betterlite-server/src/app/inference/default_keys.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::/) | test(/^app::inference::router_calls::/) | test(/^routes::completions::/) | test(/^routes::embeddings::/) | test(/^routes::chat::/) | test(/^server::chat_setup::/)'
+        && cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^chat::deployment::/)'
+oracle_cases:
+  - tools/oracle/cases/secret-managers/executors/vault-held-openai-embedding-key.yaml
+  - tools/oracle/cases/secret-managers/executors/vault-held-openai-completion-key.yaml
+  - tools/oracle/cases/secret-managers/default-keys/vault-held-openai-key.yaml
+  - tools/oracle/cases/embeddings/string-input.yaml
+  - tools/oracle/cases/completions/string-prompt.yaml
+deviations: []
+out_of_scope:
+  - "LiveSecrets and Shared.live_secrets: B10470. The chat attempt's first ManagedEnvironment, the lookup trait object and the lazy OpenAI chain: B10460. The executors and the routes on the router: B10419. ChatTarget and the per-entry function: B9946."
+  - "LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT (main.py L6529-L6533, get_secret_str per call) and EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER, which the openai_provider section reads once at load and betterlite-provider's runtimes carry: unowned, since B10479 leaves the openai_provider section out; moving them means threading LiveSecrets into those provider runtimes."
+  - "embedding()'s other provider branches (Azure, databricks, hosted_vllm, openai_like, cohere, openrouter, vercel_ai_gateway, gemini, vertex_ai, mistral and the rest) and the adapters that read their section snapshots: B10472 for the Azure composition, B10477 for OpenRouter, Vercel AI Gateway and CometAPI, and the compatible and regional family tasks for the rest."
+  - "OPENAI_CHAIN membership (betterlite-openai chat/deployment/provider.rs): embedding() also sends together_ai and nvidia_nim through the OpenAI key and organization (main.py L6504-L6508), and completion() sends deepinfra, perplexity, nvidia_nim and the other openai_compatible_providers through _complete_custom_openai (L5930-L5956); unowned, reported to the architect."
+  - "A mocked attempt: LiteLLM answers mock_response after get_llm_provider and before the OpenAI branch reads the key and organization (main.py L5748-L5760, L6445-L6446); betterlite's step reads them first. Closing it needs the step to reuse each call's own mock decision (permission and configured mocks); unowned, reported to the architect."
+  - "completion()'s responses_api_bridge_check reads OPENAI_BASE_URL and OPENAI_API_BASE for every provider whose base is unset (main.py L5496, L1165), values unused outside the OpenAI rows; betterlite reads them only for OpenAI-chain rows. Shared with B10460's chat path; unowned, reported to the architect."
+  - "The routes' direct branch (no router, the CLI user_model, B10320) resolves with B9946's per-entry function over the startup map, so a manager-held key does not reach a direct text completion or embedding, while chat's direct branch gets the step through ChatTarget; unowned, reported to the architect."
+pitfalls:
+  - "LiteLLM's HashicorpSecretManager refuses a proxy without premium_user (hashicorp_secret_manager.py L122-L124), so every Vault case sets `native_feature_eligibility: true`, as the management/vault-config cases do."
+  - "Handle::block_on panics on a runtime worker thread, so ManagedEnvironment runs only inside the step's spawn_blocking, and the deferred OPENAI_ORGANIZATION read awaits LiveSecrets::secret_str directly."
+  - "LiveSecrets::secret_str already answers None for an empty text and for true or false; map Some to its text and add no empty filter of your own."
+  - "CompletionExecutor::endpoint answers Chat for every row that is not Text, groq and anthropic included, so the deferred read needs the asked flag too; the endpoint alone would read OPENAI_ORGANIZATION for rows whose LiteLLM branch never does."
+  - "openai/gpt-3.5-turbo-instruct resolves as an openai row, yet text_completion sends it to text-completion-openai, so the check runs on the endpoint and the asked flag, never on the row's provider alone."
+  - "embedding() writes OPENAI_ORGANIZATION into openai.organization, a module global its client never reads, so the embedding test expects the read and no OpenAI-Organization header."
+  - "B10460's tests put names in the startup resolution map; after the move the attempt reads Shared.live_secrets' map, so a test that keeps the old map fails for the wrong reason."
+  - "The mock upstream answers in arrival order and the case compares each provider request's method and path by index, so the Vault GET to /v1/secret/data/OPENAI_API_KEY must come before the provider POST on both sides; HashicorpSecretManager caches a read body by URL for a day (L131), so LiteLLM sends one GET however often it reads."
+  - "hosted_keys decides per name: both cases list only OPENAI_API_KEY, so OPENAI_ORGANIZATION and the bases read the environment and the Vault mock sees one request."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

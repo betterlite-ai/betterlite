@@ -2,7 +2,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use betterlite_bedrock::embedding_jobs::logging::{StatusEvent, StatusLogger, log_call};
-use betterlite_bedrock::image_call::plan::LogContext;
+use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, LogRecord, LogSink, PrePostEnv,
 };

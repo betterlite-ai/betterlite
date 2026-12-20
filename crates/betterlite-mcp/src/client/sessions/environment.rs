@@ -24,7 +24,24 @@ pub const SAFE_STDIO_KEYS: [&str; 19] = [
 ];
 
 // The MCP SDK inherits these from the proxy process and merges them under the configured env
+#[cfg(unix)]
 pub const SDK_DEFAULT_KEYS: [&str; 6] = ["HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER"];
+// DEFAULT_INHERITED_ENV_VARS on Windows
+#[cfg(windows)]
+pub const SDK_DEFAULT_KEYS: [&str; 12] = [
+    "APPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LOCALAPPDATA",
+    "PATH",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "TEMP",
+    "USERNAME",
+    "USERPROFILE",
+];
 
 #[must_use]
 pub fn safe_stdio_env(

@@ -1,0 +1,13 @@
+id: B10393
+milestone: M8 platform
+title: Pass-through keys and route bases are read per call from the live environment and the secret lookup
+status: done
+depends_on: [B3602, B8614, B10295, B10193, B10365, B3612, B3619, B3620, B3628, B3647, B10372]
+file: tasks/B10393-passthrough-live-secrets.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4222

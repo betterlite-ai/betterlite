@@ -27,7 +27,7 @@ use crate::api::file_http_metadata::service::{
     DeleteCall, ListCall, MetadataCall, MetadataDeps, MetadataTarget, MetadataValue, RetrieveCall,
 };
 use crate::api::vector_store_http_write::error::HeaderMap;
-use crate::api::vector_store_http_write::service::{ClientKind, SuppliedClient};
+use betterlite_http::client_kind::{ClientKind, SuppliedClient};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Attempt {

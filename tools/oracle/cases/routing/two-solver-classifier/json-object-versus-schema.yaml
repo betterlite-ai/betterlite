@@ -1,0 +1,46 @@
+kind: probe
+name: json-object-versus-schema
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: response_format
+        mode: json_schema
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: response_format
+        mode: json_object
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: system_prompt
+        config:
+          efficient_tier: SIMPLE
+          capable_tier: REASONING
+          efficient_profile: fast
+          capable_profile: capable
+          harness: harness
+          max_quality_gap: "0.1"
+          response_format: json_object
+        efficient_model: efficient-model
+        capable_model: capable-model
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      two_solver_classifier:
+        function: system_prompt
+        config:
+          efficient_tier: SIMPLE
+          capable_tier: REASONING
+          efficient_profile: fast
+          capable_profile: capable
+          harness: harness
+          max_quality_gap: "0.1"
+          response_format: json_schema
+        efficient_model: efficient-model
+        capable_model: capable-model
+compare: {ignore: []}

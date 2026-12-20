@@ -1,0 +1,13 @@
+id: B10441
+milestone: M8 platform
+title: The config load resolves os.environ/ references through the secret manager the raw file selects
+status: todo
+depends_on: [B10372]
+file: tasks/B10441-load-time-manager-references.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

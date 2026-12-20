@@ -1,0 +1,13 @@
+id: B10465
+milestone: M8 platform
+title: An optional_pre_call_checks update naming router_budget_limiting creates the router budget limiter when none exists
+status: todo
+depends_on: [B10417, B10464]
+file: tasks/B10465-runtime-router-budget-limiting.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

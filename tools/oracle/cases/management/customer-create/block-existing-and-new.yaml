@@ -1,0 +1,47 @@
+name: customer-create-block-existing-and-new
+config: |
+  general_settings:
+    master_key: oracle-master-block-existing
+env: {}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+steps:
+  # The alias and the default columns a later block must not reset.
+  - request:
+      method: POST
+      path: /customer/new
+      headers:
+        Authorization: Bearer oracle-master-block-existing
+      body:
+        user_id: block-existing-customer
+        alias: Before Block
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  # One id already exists and keeps its alias, the other one is created blocked. /customer/block answers 500
+  # for every non-empty list in LiteLLM, whose response model calls .get on the Prisma row, so the write is
+  # compared through the same handler's hidden alias without a response model.
+  - request:
+      method: POST
+      path: /end_user/block
+      headers:
+        Authorization: Bearer oracle-master-block-existing
+      body:
+        user_ids: [block-existing-customer, block-new-customer]
+    compare:
+      headers: []
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - pointer: /blocked_users/0/litellm_budget_table
+          why: the hidden alias has no response model, so an unpopulated relation comes from Prisma's row dump rather than the typed response model
+        - pointer: /blocked_users/0/object_permission
+          why: the hidden alias has no response model, so an unpopulated relation comes from Prisma's row dump rather than the typed response model
+        - pointer: /blocked_users/1/litellm_budget_table
+          why: the hidden alias has no response model, so an unpopulated relation comes from Prisma's row dump rather than the typed response model
+        - pointer: /blocked_users/1/object_permission
+          why: the hidden alias has no response model, so an unpopulated relation comes from Prisma's row dump rather than the typed response model

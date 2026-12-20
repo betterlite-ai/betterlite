@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use secrecy::{ExposeSecret as _, SecretString};
 
-use crate::context::{GatewayTarget, SessionContext};
+use crate::context::SessionContext;
 use crate::errors::HarnessError;
 use crate::events::Event;
 use crate::options::OpenCodeOptions;
@@ -13,7 +13,7 @@ use crate::transformation::{
     BaseCLIHarnessConfig, BaseHarnessConfig as _, HarnessSessionSetup, HarnessTurnRequest,
     HarnessTurnResponse, PersistedDir, TurnInput,
 };
-use crate::types::{Harness, JsonObject};
+use crate::types::JsonObject;
 
 #[path = "capabilities.rs"]
 mod capabilities;
@@ -39,20 +39,12 @@ use stream::OpenCodeStreamState;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OpenCodeHarnessConfig;
 
-const fn session_gateway<S>(context: &SessionContext<S>) -> Result<&GatewayTarget, HarnessError> {
-    let Some(gateway) = context.settings.gateway.as_ref() else {
-        return Err(HarnessError::OptionsMismatch {
-            given: "SessionSettings.gateway",
-            harness: Harness::OpenCode,
-            expected: "a configured session model endpoint",
-        });
-    };
-    Ok(gateway)
-}
-
-fn session_files(gateway_token: &[u8], instructions: Option<&String>) -> BTreeMap<String, Vec<u8>> {
+fn session_files(
+    endpoint_token: &[u8],
+    instructions: Option<&String>,
+) -> BTreeMap<String, Vec<u8>> {
     let mut files = BTreeMap::new();
-    files.insert(TOKEN_FILENAME.to_owned(), gateway_token.to_vec());
+    files.insert(TOKEN_FILENAME.to_owned(), endpoint_token.to_vec());
     if let Some(text) = instructions {
         files.insert(INSTRUCTIONS_FILENAME.to_owned(), text.clone().into_bytes());
     }
@@ -65,9 +57,21 @@ fn session_config_text<S>(
     options: &OpenCodeOptions,
     instructions: Option<&String>,
     private_dir: &str,
-) -> Result<String, HarnessError> {
-    let gateway = session_gateway(context)?;
-    let base_url = format!("{}/v1", gateway.api_base.trim_end_matches('/'));
+) -> Result<String, HarnessError>
+where
+    S: Sandbox,
+{
+    let endpoint = context
+        .endpoint
+        .as_ref()
+        .ok_or(HarnessError::OpenCodeEndpoint)?;
+    let base_url = format!(
+        "{}/v1",
+        context
+            .sandbox
+            .host_url(endpoint.port)
+            .trim_end_matches('/')
+    );
     let config = build_opencode_config(&ConfigInputs {
         model,
         base_url,
@@ -121,7 +125,7 @@ impl BaseCLIHarnessConfig for OpenCodeHarnessConfig {
         "npm install -g opencode-ai (or brew install sst/tap/opencode)"
     }
 
-    // the gateway stand-in and its token-file isolation mirror B4835; see docs/deviations/B4836.yaml
+    // the endpoint token file and the private XDG homes mirror B4836; see docs/deviations/B4836.yaml
     fn transform_session_setup<S>(
         &self,
         context: &SessionContext<S>,
@@ -130,20 +134,21 @@ impl BaseCLIHarnessConfig for OpenCodeHarnessConfig {
     where
         S: Sandbox,
     {
-        let gateway = session_gateway(context)?;
+        let endpoint = context
+            .endpoint
+            .as_ref()
+            .ok_or(HarnessError::OpenCodeEndpoint)?;
         let model = context
             .settings
             .model
-            .clone()
-            .ok_or(HarnessError::OptionsMismatch {
-                given: "SessionSettings.model",
-                harness: Harness::OpenCode,
-                expected: "a model name",
-            })?;
+            .as_ref()
+            .or(endpoint.model.as_ref())
+            .ok_or(HarnessError::OpenCodeModel)?
+            .clone();
         let options = self.get_options(context)?;
         let instructions = build_instructions(context)?;
         let files = session_files(
-            gateway.api_key.expose_secret().as_bytes(),
+            endpoint.token.expose_secret().as_bytes(),
             instructions.as_ref(),
         );
         let config_text = session_config_text(
@@ -173,15 +178,17 @@ impl BaseCLIHarnessConfig for OpenCodeHarnessConfig {
     where
         S: Sandbox,
     {
+        let endpoint_model = context
+            .endpoint
+            .as_ref()
+            .and_then(|endpoint| endpoint.model.as_ref());
         let model = context
             .settings
             .model
-            .clone()
-            .ok_or(HarnessError::OptionsMismatch {
-                given: "SessionSettings.model",
-                harness: Harness::OpenCode,
-                expected: "a model name",
-            })?;
+            .as_ref()
+            .or(endpoint_model)
+            .ok_or(HarnessError::OpenCodeModel)?
+            .clone();
         let options = self.get_options(context)?;
         let mut argv = vec![
             OPENCODE_BINARY.to_owned(),

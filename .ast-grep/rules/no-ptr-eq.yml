@@ -1,0 +1,12 @@
+id: no-ptr-eq
+language: rust
+severity: error
+message: ptr::eq also compares a dyn pointer's vtable, and one type can get two vtables, so the answer depends on codegen; use ptr::addr_eq
+rule:
+  any:
+    - kind: call_expression
+      has:
+        field: function
+        regex: ^((std|core)::)?ptr::eq$
+    - kind: use_declaration
+      regex: ptr::(eq\b|\{[^}]*\beq\b)

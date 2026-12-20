@@ -55,6 +55,7 @@ pub fn resolve_usage(
         .checked_add(completion_tokens)
         .ok_or(AlephAlphaError::Usage)?;
     Ok(ChatUsage {
+        passthrough: BTreeMap::new(),
         prompt_tokens,
         completion_tokens,
         total_tokens,

@@ -1,3 +1,5 @@
+use indexmap::IndexMap;
+use std::collections::BTreeMap;
 use std::future::{self, Future};
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -17,6 +19,7 @@ pub(super) fn response() -> ChatResponse {
         model: "supplied-model".to_owned(),
         choices: Vec::new(),
         usage: ChatUsage {
+            passthrough: BTreeMap::new(),
             prompt_tokens: 1,
             completion_tokens: 2,
             total_tokens: 3,
@@ -25,6 +28,7 @@ pub(super) fn response() -> ChatResponse {
         },
         system_fingerprint: Some("fp-fixture".to_owned()),
         service_tier: Some("standard".to_owned()),
+        extra: IndexMap::new(),
     }
 }
 

@@ -1,0 +1,24 @@
+kind: helper
+name: daily-activity-scopes-id-splitting
+call:
+  b3094:
+    function: team_query
+    query: {team_ids: "a,,b", start_date: null, end_date: null, model: null, api_key: null, exclude_team_ids: "x,", timezone: null}
+calls:
+  - b3094:
+      function: team_query
+      query: {team_ids: "", start_date: null, end_date: null, model: null, api_key: null, exclude_team_ids: "", timezone: null}
+  - b3094:
+      function: team_query
+      query: {team_ids: null, start_date: null, end_date: null, model: null, api_key: null, exclude_team_ids: null, timezone: null}
+  - b3094:
+      function: team_query
+      query: {team_ids: ",", start_date: null, end_date: null, model: null, api_key: null, exclude_team_ids: " a , a ", timezone: null}
+  - b3094:
+      function: team_query
+      query: {team_ids: "a,a", start_date: null, end_date: null, model: null, api_key: null, exclude_team_ids: "x,,y", timezone: null}
+  - b3094:
+      function: team_query
+      query: {team_ids: "team-b,team-a", start_date: null, end_date: null, model: null, api_key: null, exclude_team_ids: ",", timezone: null}
+env: {}
+compare: {ignore: []}

@@ -1,0 +1,64 @@
+name: responses-read-owner-denial
+config: |
+  model_list:
+    - model_name: mock-model
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: sk-mock
+  general_settings:
+    master_key: oracle-master
+    enable_oauth2_proxy_auth: true
+    trusted_proxy_ranges:
+      - "127.0.0.1/32"
+    oauth2_config_mappings:
+      user_id: x-user-id
+      team_id: x-team-id
+env:
+  LITELLM_SALT_KEY: fuzz-salt
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /v1/responses/resp_AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBwuImF_H46ArIj7zSslrFD2oahfzryfkdsjR8NreOdx8syYKQBHwEQ0uUmnW2vt4-FRVydVyK8aOP78Ic99onuwO5PvzJ-OVxW8swC8F0RNTlMz1dNMnMbKiWq5WoxA==
+      headers: {content-type: application/json, x-user-id: user-b, x-team-id: team-b}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "the two gateways word the foreign-owner denial differently"}
+  - request:
+      method: DELETE
+      path: /v1/responses/resp_AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBwuImF_H46ArIj7zSslrFD2oahfzryfkdsjR8NreOdx8syYKQBHwEQ0uUmnW2vt4-FRVydVyK8aOP78Ic99onuwO5PvzJ-OVxW8swC8F0RNTlMz1dNMnMbKiWq5WoxA==
+      headers: {content-type: application/json, x-user-id: user-b, x-team-id: team-b}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "the two gateways word the foreign-owner denial differently"}
+  - request:
+      method: POST
+      path: /v1/responses/resp_AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBwuImF_H46ArIj7zSslrFD2oahfzryfkdsjR8NreOdx8syYKQBHwEQ0uUmnW2vt4-FRVydVyK8aOP78Ic99onuwO5PvzJ-OVxW8swC8F0RNTlMz1dNMnMbKiWq5WoxA==/cancel
+      headers: {content-type: application/json, x-user-id: user-b, x-team-id: team-b}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "the two gateways word the foreign-owner denial differently"}
+  - request:
+      method: GET
+      path: /v1/responses/resp_AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBwuImF_H46ArIj7zSslrFD2oahfzryfkdsjR8NreOdx8syYKQBHwEQ0uUmnW2vt4-FRVydVyK8aOP78Ic99onuwO5PvzJ-OVxW8swC8F0RNTlMz1dNMnMbKiWq5WoxA==/input_items
+      headers: {content-type: application/json, x-user-id: user-b, x-team-id: team-b}
+      body: {model: mock-model}
+    compare:
+      headers: []
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: "the two gateways word the foreign-owner denial differently"}

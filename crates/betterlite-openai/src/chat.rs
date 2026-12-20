@@ -19,7 +19,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 use serde_with::skip_serializing_none;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -31,7 +31,7 @@ pub enum RequestError {
     },
     #[error("betterlite does not support the {name} request parameter yet")]
     Unsupported { name: String },
-    #[error("the {name} request parameter must be a string")]
+    #[error("the {name} request parameter has the wrong type")]
     FieldType { name: &'static str },
 }
 pub type MockChatBuilder =
@@ -41,6 +41,8 @@ pub type MockEmbeddingBuilder =
 #[derive(Debug, Clone, Default)]
 pub struct MockSettings {
     pub responses: BTreeMap<String, MockResponse>,
+    // the model ids whose deployment sets litellm_params.mock_timeout, beside its mock response
+    pub mock_timeouts: BTreeSet<String>,
     pub usage: UsageDefaults,
     pub permission: MockPermission,
 }
@@ -74,7 +76,7 @@ pub fn choice_finish_reason(raw: Option<&str>) -> (String, BTreeMap<String, Valu
     (mapped.to_owned(), native.unwrap_or_default())
 }
 #[skip_serializing_none]
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ChatRequest {
     pub model: Option<String>,
     pub messages: Vec<ChatMessage>,
@@ -111,14 +113,15 @@ pub struct ChatRequest {
     #[serde(default, skip_serializing)]
     pub disable_fallbacks: Option<bool>,
     // parameters betterlite does not model: LiteLLM forwards unknown ones and filters the OpenAI ones it knows
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "crate::request::serialize_passthrough")]
     pub passthrough: IndexMap<String, Value>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct StreamOptions {
-    #[serde(default)]
-    pub include_usage: bool,
+    // absent stays absent, so the proxy's usage policy can tell an omitted choice from an explicit false
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_usage: Option<bool>,
 }
 
 // LiteLLM strips a client mock field before it reads it, so a denied field is never decoded
@@ -274,11 +277,16 @@ pub struct ToolCall {
     #[serde(rename = "type")]
     pub kind: String,
     pub function: FunctionCall,
+    // the keys ChatCompletionMessageToolCall keeps beyond these three, such as a v2 Cohere call's index
+    #[serde(flatten, default)]
+    pub passthrough: IndexMap<String, Value>,
 }
 
+// the proxy drops a null Function.name on the way out, so an absent name writes no key
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct FunctionCall {
-    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub arguments: String,
 }
 

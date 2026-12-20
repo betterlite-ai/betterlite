@@ -1,0 +1,24 @@
+task: B8591
+deviations:
+  - what: "The UI folders /ui, /_next and /litellm-asset-prefix/_next are served by tower-http ServeDir rather than Starlette's StaticFiles with html=True."
+    why: "ServeDir serves the same files at the same paths; directory index behavior follows ServeDir. B9093 owns the compatibility follow-up for /ui/login/ style indexes and the restructured route folders."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2358-L2371
+  - what: "cors_layer answers through tower-http's CorsLayer, whose wire behavior differs from the Starlette CORSMiddleware LiteLLM installs: every OPTIONS request gets the preflight answer, a 200 with an empty body, where Starlette answers a real preflight (Origin plus Access-Control-Request-Method) with 200 OK text or 400 Disallowed CORS ..., and lets other OPTIONS requests reach the app; Access-Control-Allow-Origin is sent for a wildcard even without an Origin, and Access-Control-Expose-Headers without one, where Starlette sends no CORS headers without an Origin; a wildcard with credentials mirrors the request Origin, where Starlette sends * unless the request carries a cookie; Vary is sent as origin only, where Starlette sends Origin on simple responses and Origin, Access-Control-Request-Method, Access-Control-Request-Headers, Access-Control-Request-Private-Network on preflight; list values are comma-joined without the spaces Starlette writes; an origin string that cannot be a header value is left out of the allowed list."
+    why: "The task builds the layer with tower-http; cors_config and the settings handed to the layer are the same, and the differences come from the middleware skeleton, not from origins, credentials or exposed headers."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2430-L2437
+  - what: "_dir_has_content treats every fs::read_dir error as an empty folder, so a runtime folder it cannot read is treated like an empty one and the selection either populates it or falls back to the packaged folder, where LiteLLM's _dir_has_content catches only FileNotFoundError and a PermissionError or other OSError escapes to the outer try that abandons the whole UI setup and mounts no UI."
+    why: "betterlite has no outer try inside the module; a folder state is returned to the caller, which logs and swallows, and an unreadable runtime folder cannot be prepared in place."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2135-L2139
+  - what: "A UI file or folder name that is not UTF-8 is ignored by the restructuring, the root path rewrite and the restructured-pattern scan, where LiteLLM sees such names through surrogate escapes and moves or rewrites them."
+    why: "The HTML and binary suffix tests read the names as strings; a Next.js export does not produce non-UTF-8 names, and leaving such files untouched keeps their contents intact."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2373-L2397
+  - what: "The copied UI tree keeps file contents and permission bits but not the modification and access times that shutil.copytree's copy2 preserves."
+    why: "std::fs::copy copies contents and permissions only; the served files and their paths are the same."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2217-L2230
+  - what: "An exception header whose name or value cannot go on an HTTP response is dropped with a warning, where LiteLLM hands exc.headers to JSONResponse and an invalid one makes the error handler itself fail."
+    why: "an invalid header cannot be sent; dropping it keeps the exception's status and body answerable, and no working setup depends on a header HTTP cannot carry."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L1906-L1910
+kept_bugs:
+  - what: "LITELLM_CORS_ALLOW_CREDENTIALS=true with wildcard origins admits every origin with credentials, which is a browser security hazard; betterlite keeps the opt-in because a setup that sets the variable relies on the Access-Control-Allow-Credentials header being present."
+    why: "The variable exists to restore the old behavior after the wildcard default was changed, and a working proxy setup sets it on purpose for non-browser clients."
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L2108-L2113

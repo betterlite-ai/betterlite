@@ -1,0 +1,13 @@
+id: B10319
+milestone: M8 platform
+title: The batch rate limiter behind the v3 limiter's batch call type
+status: done
+depends_on: [B10316, B10318, B1043, B1044, B1045, B1046, B1047]
+file: tasks/B10319-batch-rate-limiter.yaml
+covers: []
+parent: B8666
+split_from: B8666
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4124

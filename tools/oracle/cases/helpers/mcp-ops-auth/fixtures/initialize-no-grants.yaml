@@ -1,0 +1,27 @@
+{
+  "kind": "helper",
+  "name": "mcp-ops-auth-initialize-no-grants",
+  "call": {
+    "b8196": {
+      "operation": "initialize",
+      "server": {
+        "server_id": "one",
+        "name": "one",
+        "alias": "first",
+        "transport": "http",
+        "auth_type": "none"
+      },
+      "servers": [],
+      "per_server": null,
+      "fallback": "oracle-gateway-key",
+      "oauth": null,
+      "raw": null,
+      "credential": null,
+      "user": null
+    }
+  },
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

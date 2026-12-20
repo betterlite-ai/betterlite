@@ -16,6 +16,7 @@ use tokio_util::task::TaskTracker;
 
 use super::adapter::BraintrustAdapter;
 use super::build;
+use crate::aws_credentials::tests::NoAwsCredentials;
 use crate::braintrust_logging::logger::BraintrustLogger;
 use crate::braintrust_logging::settings::Settings;
 use crate::callback_logger::CallbackLogger as _;
@@ -172,6 +173,7 @@ fn inputs(environment: &[(&str, &str)]) -> CatalogInputs {
         ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).expect("valid proxy policy"),
     );
     CatalogInputs {
+        aws: Arc::new(NoAwsCredentials),
         config: Arc::new(
             ConfigLoader {
                 lookup: BTreeMap::new(),

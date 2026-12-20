@@ -54,7 +54,7 @@ pub(super) async fn execute(
         source: &origin,
         supplied: None,
     };
-    let prepared = fixture.prepare(&deps, call.mode.client_kind(), &read)?;
+    let prepared = fixture.prepare(&deps, call.mode, &read)?;
     let answer = outcome(send(prepared).await)?;
     Ok(SdkResult::VectorStoreCreateReadTransport {
         value: Box::new(answer),

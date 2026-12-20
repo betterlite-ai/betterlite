@@ -1,12 +1,12 @@
 id: B018
 title: Fallback management API and persistent configuration
-description: 'Serve POST /fallback and GET/DELETE /fallback/{model} using B309''s typed plans and B066''s
-  settings persistence. Reuse B003''s key auth middleware and B051''s existing schema; no new schema or table is
+description: 'Serve POST /fallback and GET/DELETE /fallback/{model} using B309''s typed plans and B725''s
+  ConfigRepository (betterlite-db resource_repository::config) for the router_settings upsert. Reuse B003''s key auth middleware and B051''s existing schema; no new schema or table is
   needed. Persist before publishing the new immutable router snapshot, and retain the old snapshot when
   the write fails. Use B300 scenarios for create/read/replace/delete sequences and B301 adapters with
   a typed repository fixture when database setup is not expressible as an HTTP case. Keep the three fallback
   categories independent and include parser fuzzing for the management request body. Implement the owned
-  native service in crates/betterlite-server/src/fallback_management.rs. B301 registers ProbeOperation::FallbackManagement and its Python entry as stubs, so fill only tools/oracle/src/router_probes/fallback_management.rs and tools/oracle/litellm/probes/fallback_management.py and leave mod.rs and registry.py as they are; the adapters only call
+  native service in crates/betterlite-server-ops/src/fallback_management.rs. B301 registers ProbeOperation::FallbackManagement and its Python entry as stubs, so fill only tools/oracle/src/router_probes/fallback_management.rs and tools/oracle/litellm/probes/fallback_management.py and leave mod.rs and registry.py as they are; the adapters only call
   production services. Budget allocation: at
   most 360 implementation lines, 220 behavior-test lines, 140 Rust/Python adapter lines and 80 parser/fuzz/integration
   lines (800 total); fixture/corpus files use only the existing checks.yaml exclusions. Reuse predecessor
@@ -18,8 +18,8 @@ description: 'Serve POST /fallback and GET/DELETE /fallback/{model} using B309''
   path).'
 scope:
   paths:
-  - crates/betterlite-server/src/fallback_management.rs
-  - crates/betterlite-server/src/fallback_management/**
+  - crates/betterlite-server-ops/src/fallback_management.rs
+  - crates/betterlite-server-ops/src/fallback_management/**
   - crates/betterlite-server/src/routes.rs
   - crates/betterlite-server/src/routes/**
   - crates/betterlite-server/src/state.rs
@@ -75,6 +75,7 @@ dod:
   proof:
   - mutants
 checks:
+  mutants_tests: 'test(/fallback_management/)'
   optional:
   - mutants
   commands:
@@ -120,7 +121,7 @@ pitfalls:
 - A write requires STORE_MODEL_IN_DB and a database; an in-memory-only API would not match the pin.
 - Do not assume every error uses the inference error envelope; management detail bodies have their own
   cases.
-- Scope is limited to server adapters over the B051/B066 repository interfaces.
+- Scope is limited to server adapters over the B051/B725 repository interfaces.
 - Warnings preserve the pinned fallback path; an unavailable optional observation must not silently become
   a hard request error.
 - The 800-line budget includes Rust/Python adapters, behavior tests and fuzz targets; split source modules

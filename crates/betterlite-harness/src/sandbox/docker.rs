@@ -12,6 +12,7 @@ pub mod snapshot;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::Mutex;
 
@@ -152,10 +153,10 @@ impl DockerSandbox {
             return Err(HarnessError::from(DockerSandboxError::RunFailed {
                 image: self.image.clone(),
                 code,
-                stderr: process::decode_utf8(&stderr).trim().to_owned(),
+                stderr: decode_replacing_invalid(&stderr).trim().to_owned(),
             }));
         }
-        let container_id = process::decode_utf8(&stdout).trim().to_owned();
+        let container_id = decode_replacing_invalid(&stdout).trim().to_owned();
         if container_id.is_empty() {
             return Err(HarnessError::from(DockerSandboxError::NoContainerId));
         }

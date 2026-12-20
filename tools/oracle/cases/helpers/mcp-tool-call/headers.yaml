@@ -1,0 +1,407 @@
+{
+  "kind": "helper",
+  "name": "mcp-tool-call-headers",
+  "call": {
+    "b8465": {
+      "servers": [
+        {
+          "server_id": "one",
+          "name": "My Server",
+          "alias": "alias",
+          "transport": "http",
+          "extra_headers": [
+            "X-Trace"
+          ],
+          "static_headers": {
+            "X-Trace": "static",
+            "X-Static": "kept"
+          }
+        }
+      ],
+      "owners": {
+        "alias-work": "alias"
+      },
+      "server_name": "alias",
+      "name": "work",
+      "global_header": null,
+      "per_server": null,
+      "oauth": null,
+      "raw": {
+        "x-trace": "inbound"
+      },
+      "hook": {
+        "X-Trace": "hook"
+      }
+    }
+  },
+  "calls": [
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http"
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "alias",
+        "name": "work",
+        "global_header": "credential",
+        "per_server": null,
+        "oauth": null,
+        "raw": {},
+        "hook": {
+          "authorization": "injected",
+          "X-Hook": "added"
+        }
+      }
+    },
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http",
+            "auth_type": "api_key"
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "alias",
+        "name": "work",
+        "global_header": "credential",
+        "per_server": null,
+        "oauth": null,
+        "raw": {},
+        "hook": {
+          "authorization": "injected"
+        }
+      }
+    },
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http"
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "alias",
+        "name": "work",
+        "global_header": "global",
+        "per_server": {
+          "ALIAS": {
+            "Authorization": "per-server"
+          }
+        },
+        "oauth": null,
+        "raw": {},
+        "hook": {
+          "AUTHORIZATION": "injected"
+        }
+      }
+    },
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http"
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "alias",
+        "name": "work",
+        "global_header": null,
+        "per_server": {
+          "alias": {
+            "X-Key": "secret"
+          }
+        },
+        "oauth": null,
+        "raw": {},
+        "hook": {
+          "Authorization": "allowed"
+        }
+      }
+    },
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http",
+            "static_headers": {
+              "Authorization": "static"
+            }
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "alias",
+        "name": "work",
+        "global_header": null,
+        "per_server": null,
+        "oauth": null,
+        "raw": {},
+        "hook": {
+          "authorization": "injected"
+        }
+      }
+    },
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http",
+            "auth_type": "oauth2",
+            "extra_headers": [
+              "Authorization",
+              "X-Copy"
+            ]
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "alias",
+        "name": "work",
+        "global_header": null,
+        "per_server": null,
+        "oauth": {
+          "Authorization": "Bearer client",
+          "X-OAuth": "value"
+        },
+        "raw": {
+          "authorization": "Bearer raw",
+          "x-copy": "copied",
+          "x-litellm-api-key": "gateway"
+        },
+        "hook": null
+      }
+    },
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http",
+            "auth_type": "true_passthrough",
+            "extra_headers": [
+              "Authorization",
+              "X-Copy"
+            ]
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "alias",
+        "name": "work",
+        "global_header": null,
+        "per_server": null,
+        "oauth": {
+          "Authorization": "Bearer client",
+          "X-OAuth": "value"
+        },
+        "raw": {
+          "authorization": "Bearer raw",
+          "x-copy": "copied",
+          "x-litellm-api-key": "gateway"
+        },
+        "hook": null
+      }
+    },
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http",
+            "auth_type": "oauth_delegate",
+            "extra_headers": [
+              "Authorization",
+              "X-Copy"
+            ]
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "alias",
+        "name": "work",
+        "global_header": null,
+        "per_server": null,
+        "oauth": {
+          "Authorization": "Bearer client",
+          "X-OAuth": "value"
+        },
+        "raw": {
+          "authorization": "Bearer raw",
+          "x-copy": "copied",
+          "x-litellm-api-key": "gateway"
+        },
+        "hook": null
+      }
+    },
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http",
+            "auth_type": "oauth2_token_exchange",
+            "extra_headers": [
+              "Authorization",
+              "X-Copy"
+            ]
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "alias",
+        "name": "work",
+        "global_header": null,
+        "per_server": null,
+        "oauth": {
+          "Authorization": "Bearer client",
+          "X-OAuth": "value"
+        },
+        "raw": {
+          "authorization": "Bearer raw",
+          "x-copy": "copied",
+          "x-litellm-api-key": "gateway"
+        },
+        "hook": null
+      }
+    },
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http",
+            "auth_type": "oauth2_id_jag",
+            "extra_headers": [
+              "Authorization",
+              "X-Copy"
+            ]
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "alias",
+        "name": "work",
+        "global_header": null,
+        "per_server": null,
+        "oauth": {
+          "Authorization": "Bearer client",
+          "X-OAuth": "value"
+        },
+        "raw": {
+          "authorization": "Bearer raw",
+          "x-copy": "copied",
+          "x-litellm-api-key": "gateway"
+        },
+        "hook": null
+      }
+    },
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http",
+            "auth_type": "none",
+            "extra_headers": [
+              "Authorization",
+              "X-Copy"
+            ]
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "alias",
+        "name": "work",
+        "global_header": null,
+        "per_server": null,
+        "oauth": {
+          "Authorization": "Bearer client",
+          "X-OAuth": "value"
+        },
+        "raw": {
+          "authorization": "Bearer raw",
+          "x-copy": "copied",
+          "x-litellm-api-key": "gateway"
+        },
+        "hook": null
+      }
+    },
+    {
+      "b8465": {
+        "servers": [
+          {
+            "server_id": "one",
+            "name": "My Server",
+            "alias": "alias",
+            "transport": "http",
+            "auth_type": "oauth2",
+            "oauth2_flow": "client_credentials"
+          }
+        ],
+        "owners": {
+          "alias-work": "alias"
+        },
+        "server_name": "alias",
+        "name": "work",
+        "global_header": null,
+        "per_server": null,
+        "oauth": {
+          "Authorization": "Bearer ignored",
+          "X-OAuth": "ignored"
+        },
+        "raw": {},
+        "hook": null
+      }
+    }
+  ],
+  "env": {},
+  "compare": {
+    "ignore": []
+  }
+}

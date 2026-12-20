@@ -1,0 +1,18 @@
+task: B3247
+deviations:
+  - what: The 400 detail after `Invalid pipeline` plus a colon and space is betterlite's own reason text, built from B3240's validation messages, and not pydantic's multi-line ValidationError text.
+    why: Pydantic's text includes its library version URL and line layout, which no Rust validator produces; the status 400 and the prefix match.
+    link: ""
+  - what: The 422 body for a bad request body uses the server's shared validation response and its wording, not FastAPI's `loc` and `msg` strings.
+    why: Every route in the server shares one validation response shape, and this route follows it.
+    link: ""
+  - what: The unified guardrail is passed to B3680's hooks as a typed argument and `guardrail_to_apply` is never a key in the request data.
+    why: LiteLLM's unified hooks pop that key before returning, so no data ever carries it; the typed argument is the same in effect (B3680 states the same deviation).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/unified_guardrail/unified_guardrail.py#L195-L240
+  - what: An HTTPException whose detail is a dict reports the detail as JSON text; LiteLLM's `_extract_error_message` returns `str(detail)`, which is Python's dict repr with single quotes and `None`.
+    why: Betterlite never writes Python repr text; the detail is the same map in standard JSON, and no Rust value has a repr form.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/pipeline_executor.py#L718-L726
+  - what: A step's `modified_data` in `step_results` is a snapshot of what that step returned, so the guardrail override of a later step never appears in it; LiteLLM's recorded step 0 result gains `metadata.guardrails` of the next step because the working data shares the metadata map the step returned.
+    why: The shared map is Python object identity leaking a later step's mutation into an earlier step's recorded result; no working setup can rely on it, and betterlite records each step's result by value.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/policy_engine/pipeline_executor.py#L279-L281
+kept_bugs: []

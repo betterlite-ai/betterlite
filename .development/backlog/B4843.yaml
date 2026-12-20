@@ -1,14 +1,14 @@
 id: B4843
 milestone: M9 agents and mcp
 title: Serve authenticated per-session harness model endpoints
-status: blocked
+status: done
 depends_on: [B173, B4841, B4842]
 file: tasks/B4843-harness-endpoint-server.yaml
 covers:
   - "litellm/harness/endpoint.py"
 parent: B143
 split_from: B143
-resolution: null
+resolution: merged
 superseded_by: null
-blocked_reason: "deferred until the core is done (Max, 11-19): later, agent harnesses can wait"
-pr: null
+blocked_reason: null
+pr: 3583

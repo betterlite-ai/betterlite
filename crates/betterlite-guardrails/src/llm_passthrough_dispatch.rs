@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_core::routes::CallType;
 
-use crate::guardrail_translation::{BaseTranslation, TranslationCall};
+use crate::guardrail_base::contract::GuardrailContract;
+use crate::guardrail_translation::{BaseTranslation, GuardrailToApply, TranslationCall};
 
 pub struct LlmPassthroughRouteHandler<H: BaseTranslation> {
     providers: BTreeMap<String, H>,
@@ -21,23 +22,24 @@ impl<H: BaseTranslation> LlmPassthroughRouteHandler<H> {
     }
 }
 
-// the trait hands back a Send future, so the handler, its guardrail and its log target must be Send too
+// the trait hands back a Send future, so the handler and its log target must be Send too
 impl<H> BaseTranslation for LlmPassthroughRouteHandler<H>
 where
     H: BaseTranslation + Sync,
-    H::Guardrail: Sync,
     H::LogTarget: Send,
 {
-    type Guardrail = H::Guardrail;
     type LogTarget = H::LogTarget;
     type Failure = H::Failure;
 
-    async fn process_input_messages(
+    async fn process_input_messages<G>(
         &self,
         data: &mut BTreeMap<String, GuardrailValue>,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         logging_obj: Option<&mut Self::LogTarget>,
-    ) -> Result<(), Self::Failure> {
+    ) -> Result<(), Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let found = provider_name(data).and_then(|name| self.providers.get(name));
         let Some(handler) = found else {
             log_no_handler(data.get("custom_llm_provider"));
@@ -48,12 +50,15 @@ where
             .await
     }
 
-    async fn process_output_response(
+    async fn process_output_response<G>(
         &self,
         response: GuardrailValue,
-        guardrail: &Self::Guardrail,
+        guardrail: &GuardrailToApply<G>,
         call: TranslationCall<'_, Self::LogTarget>,
-    ) -> Result<GuardrailValue, Self::Failure> {
+    ) -> Result<GuardrailValue, Self::Failure>
+    where
+        G: GuardrailContract + Send + Sync,
+    {
         let TranslationCall {
             user_api_key_dict,
             request_data,

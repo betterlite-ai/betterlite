@@ -1,0 +1,9 @@
+model_list:
+  - model_name: classifier-context-router
+    litellm_params:
+      model: openai/gpt-4o
+      complexity_router_config:
+        classifier_context_window_size: 4
+        classifier_context_budget_chars: 1200
+        classifier_context_per_turn_chars: 400
+        classifier_context_include_assistant_turns: true

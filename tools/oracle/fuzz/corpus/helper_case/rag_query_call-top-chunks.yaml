@@ -1,0 +1,15 @@
+kind: helper
+name: rag_query_call-seed-top-chunks
+call:
+  b3461:
+    function: top_chunks
+    search:
+      data:
+        - {content: [{type: text, text: a}]}
+        - {content: [{type: text, text: b}]}
+    rerank:
+      results:
+        - {index: 1, relevance_score: 0.9}
+        - {index: -2, relevance_score: 0.5}
+env: {}
+compare: {ignore: []}

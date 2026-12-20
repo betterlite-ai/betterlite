@@ -1,11 +1,67 @@
 id: B9762
-title: Verify MCP tool testing, policy editing and network settings requests
+title: Prove guardrail monitoring, tool policy and MCP tool testing requests and run the retained governance pages
 description: >-
-  Add HTTP cases for the MCP tool drawer, connection test, ToolDetail and network/rules
-  settings. The budget is about 650 lines of transcripts; no backend handler or dashboard
-  function changes ownership. B9943 supplies the MCP mock's id correlation for requests
-  under /__mcp_fixture/; script initialize, the initialized notification and each call, and
-  use its $mcp_request_id response marker instead of assuming the SDK's next integer id.
+  Add the missing HTTP cases for the guardrail monitor, the tool policy pages, the MCP tool
+  drawer and the network/rules settings, plus a browser check of the actual retained pages.
+  B9090 already takes in every covered file from the hash-checked archive. B9751 tests
+  guardrail forms/submissions. The policy pages (B9752 and B9753, over B8669, B8790 and B9321)
+  are deferred, and their HTTP cases go to those tasks. This task implements no proxy handler,
+  generated client or replacement React page, and no backend handler or dashboard function
+  changes ownership. All product routes below have owners. Use their production mounts and
+  B9750's optional governance database fixture, never a successful mock response for a
+  management endpoint. The MCP part is about 650 lines of transcripts. B9943 supplies the MCP
+  mock's id correlation for requests under /__mcp_fixture/; script initialize, the initialized
+  notification and each call, and use its $mcp_request_id response marker instead of assuming
+  the SDK's next integer id.
+
+  Monitoring inventory. GuardrailsMonitorView defaults to today minus seven days through
+  today. useGuardrailsUsageOverview and useGuardrailsUsageDetail use the retained typed $api
+  client, not networking.tsx: GET /guardrails/usage/overview and GET /guardrails/usage/detail/
+  <guardrail_id> with start_date,end_date as YYYY-MM-DD. B8772 owns both handlers and mounts;
+  B3689 owns projection helpers. Overview reads rows[] with id,name,type,provider,status,
+  requestsEvaluated,failRate,avgScore,avgLatency,trend,usageUnits,cost,
+  untrackedUsageUnits; chart[] date/passed/blocked; totalRequests,totalBlocked,passRate,
+  totalUsageUnits,totalCost,totalUntrackedUsageUnits. Detail reads guardrail_id/name,type,
+  provider,status,description,requestsEvaluated,failRate,avgScore,avgLatency,trend,time_series,
+  usage_units,usage_units_daily,usage_units_by_team/by_key,cost,cost_by_unit/by_team/by_key,
+  untracked_usage_units and its by_team/by_key maps. Null cost is unpriced, never zero.
+
+  GuardrailDetail calls networking.getGuardrailsUsageLogs: GET /guardrails/usage/logs with
+  guardrail_id,page=1,page_size=50,start_date,end_date; no policy_id or action query is sent.
+  Its local action filter and sample-size control do not fetch another page. Read logs[]
+  id,timestamp,action,score,model,input_snippet,output_snippet,reason and total. B8772 also owns
+  this route. Seed current and preceding-window metrics, priced and unpriced usage units,
+  and an indexed blocked log tied to a config guardrail. Compare the populated overview,
+  detail and log requests, then another valid window with no matching rows. B8772's planned
+  empty-window/config-only/error cases do not exercise these populated responses.
+
+  The monitor log viewer calls uiSpendLogsCall when a row is opened: GET
+  /spend/logs/ui?start_date=<UTC YYYY-MM-DD HH:mm:ss>&end_date=<UTC end-of-day>&page=1&
+  page_size=10&request_id=<selected-id>. B1732 builds this route and B8662 mounts it through
+  B069's spend composition. The caller finds data[].request_id, falling back to data[0], and
+  passes that whole lean ViewLogsLogEntry to B147's LogDetailsDrawer. Compare its model,
+  custom_llm_provider,spend,total_tokens,prompt_tokens,completion_tokens,startTime,endTime,
+  metadata,team_id,api_key and user fields. The drawer then GETs /spend/logs/ui/<request_id>
+  with start_date=<the same UTC window start>, reading messages,response,proxy_server_request
+  from B1729's payload route, also mounted by B8662. This differs from B9741's row-startTime
+  case, so include the exact window-start handoff in guardrail-logs-and-request-drawer.yaml.
+  With a nonempty row.user, useUserLookup additionally GETs /user/list?user_ids=<id>&page=1&
+  page_size=1 (B796), consuming users[].user_id,user_email,user_alias; reuse B9732's lookup
+  case. LogViewer supplies no sessionId, so this entry does not send /spend/logs/session/ui.
+  Do not require heavy message columns in B1732's deliberately lean list response.
+  EvaluationSettingsModal GETs /model_group/info (B060), reads
+  data[].model_group and fetchAvailableModels metadata and only stores its settings locally.
+  Neither monitor caller supplies onRunEvaluation at the pin, so there is no evaluation API
+  request to build. Reuse B9735's model-group case.
+
+  Audit. No existing on-disk HTTP case sends these monitor or request-drawer calls.
+  B9732 supplies the shared user lookup. If an
+  identical dependency case lands first, reuse its path and document its matching request;
+  do not recreate any endpoint. All new cases use Bearer auth with discovery's header name,
+  default Authorization, compare status/content-type/error type/param/code and full stable
+  projections, and capture only generated values and per-gateway IDs. Add admin-viewer and
+  ordinary-user requests to prove the actual existing permission decisions, not invented
+  UI access. Current defaults and accepted owner config/env keys remain unchanged.
 
   Tool request audit. GET /mcp-rest/tools/list?server_id=<id> reads tools[].name,description,
   inputSchema,annotations and error/status data. The edit form adds
@@ -44,7 +100,7 @@ description: >-
   uses size=50, so add this size=100 request. Its TeamDropdown GET /v2/team/list sends
   page=1,page_size=20 (team_dropdown.tsx defaults to 20 and ToolDetail passes no override), optional team_alias and user_id for a nonadmin; read teams[] and
   pagination totals (B813), already included in B9731's legacy-and-all-page-selectors
-  plan through useInfiniteTeams. Share only the new key-picker case with B9763. Guardrail
+  plan through useInfiniteTeams. Share only the new key-picker case with B149. Guardrail
   selection uses GET /v2/guardrails/list with GET /guardrails/list fallback (B3684/B8667),
   consuming guardrails[].guardrail_name and info; reuse B9735's existing planned case.
 
@@ -69,14 +125,40 @@ description: >-
   param/code and content-type as well as the fields the drawer consumes; normalize only
   per-process identifiers and measured times. New decoder/fuzz targets are unnecessary.
 
-  Tool policy table. B148 left the tool policy pages to this task. ToolPoliciesPanel sends GET /v1/tool/list with no query or body (B1607), and networking unwraps tools[] locally. The panel and table read tool_id, tool_name, input_policy, output_policy, call_count, created_at, team_id, key_hash, key_alias, user_agent and user.user_alias, user_email and user_id; filtering, sorting and new-today counts are local. Each dropdown separately POSTs /v1/tool/policy with {tool_name,input_policy} or {tool_name,output_policy}, omitting the other policy and all scope fields (B062). The page ignores the return body and updates its local row cache after success. Add tools/oracle/cases/ui/governance-monitor-tools/tool-list-and-partial-updates.yaml, comparing a refetch after each partial write so the untouched policy cannot be lost, with B9750's tool rows. Keep useCan("viewToolPolicies") and every server permission; no subscription-only gate exists in these components.
+  Tool policy table. ToolPoliciesPanel sends GET /v1/tool/list with no query or body (B1607), and networking unwraps tools[] locally. The panel and table read tool_id, tool_name, input_policy, output_policy, call_count, created_at, team_id, key_hash, key_alias, user_agent and user.user_alias, user_email and user_id; filtering, sorting and new-today counts are local. Each dropdown separately POSTs /v1/tool/policy with {tool_name,input_policy} or {tool_name,output_policy}, omitting the other policy and all scope fields (B062). The page ignores the return body and updates its local row cache after success. Add tools/oracle/cases/ui/governance-monitor-tools/tool-list-and-partial-updates.yaml, comparing a refetch after each partial write so the untouched policy cannot be lost, with B9750's tool rows. Keep useCan("viewToolPolicies") and every server permission; no subscription-only gate exists in these components.
 
-  Browser. B148 ships the retained governance browser check (tools/dashboard-browser/tests/dashboard_governance.rs, test dashboard_governance_pages, over B144's support lifecycle) without this page, so add its steps as a spec file in tools/dashboard/browser/governance, which that test runs. Do not modify B148's test file or the shared package, config, runner or support files. Sign in against the real proxy as admin; in governance/tool-policies.spec.ts, open the tool-policies page, change a tool input policy and reload the page. Assert the displayed persisted values and the captured outgoing request shapes, with no unexpected 404 or 500 and no hydration error. Provider responses alone may be deterministic mocks.
+  Browser. B144 explicitly provides the locked tools/dashboard/browser Playwright package,
+  the betterlite-dashboard-browser test package and real-binary/database lifecycle. B144's
+  tools/dashboard-browser/tests/support/mod.rs holds that lifecycle: a FixtureSeed and proxy
+  config in, the URL out, owned process and database cleanup. Use that support in the new
+  tools/dashboard-browser/tests/dashboard_governance.rs, test dashboard_governance_pages.
+  Add tools/dashboard/browser/governance/*.spec.ts and run everything with bash
+  tools/dashboard/browser-check.sh --test dashboard_governance. That script builds and installs
+  the bundle, sets up the locked browser, runs strict TypeScript, eslint and prettier over the
+  browser package and then exactly this test with --no-tests=fail. Do not modify the shared
+  package, config, runner or support files. Missing Chromium, database or test is a failure.
+
+  Sign in against the real proxy as admin; run at root and /gateway with the discovered
+  header. Navigate guardrails and guardrails-monitor. Create/read/
+  PATCH a local content guardrail. Open a
+  populated monitor detail/log drawer, then reload the page.
+  Assert displayed persisted values and captured outgoing request shapes from B9751,
+  no unexpected 404/500, no hydration error and no missing first-party assets. Keep ordinary
+  auth/management responses real; provider responses alone may be deterministic mocks.
+  Choose the date window before selecting the guardrail, matching the pinned query cache.
+  Assert the normal role-denial view in a second authenticated session. Keep test lifetimes
+  bounded and cleanup owned by the shared support. Around 400 HTTP fixture/case lines and
+  350 browser/runner lines fit this final part; zero upstream executable logic is ported.
+  In governance/tool-policies.spec.ts, open the tool-policies page, change a tool input
+  policy and reload the page. Assert the displayed persisted values and the captured outgoing
+  request shapes, with no unexpected 404 or 500 and no hydration error.
 scope:
   paths:
     - tools/dashboard/browser/governance/**
     - tools/oracle/cases/ui/mcp-tools/**
-    - tools/oracle/cases/ui/governance-monitor-tools/tool-list-and-partial-updates.yaml
+    - tools/oracle/cases/ui/governance-monitor-tools/**
+    - tools/dashboard-browser/tests/dashboard_governance.rs
+    - tools/dashboard-browser/tests/dashboard_governance/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L5102-L5260
@@ -103,7 +185,33 @@ references:
     why: Real permission check, list cache and two partial policy mutations.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/tool_management_endpoints.py#L161-L231
     why: B1607 options and list handlers used without filters.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/hooks/guardrails/useGuardrailsUsage.ts#L1-L36
+    why: The two typed-client monitor requests, outside networking.tsx.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/guardrails-monitor/_components/GuardrailDetail.tsx#L30-L94
+    why: Fixed page/size, date arguments and consumed detail/log fields.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/GuardrailsMonitor/LogViewer.tsx#L37-L87
+    why: UTC request-drawer query and full-row selection passed to the shared drawer.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L3785-L3824
+    why: Guardrail usage log query construction.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L1923-L1979
+    why: Request-drawer spend-log query and pagination.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/networking.tsx#L4677-L4707
+    why: The imported drawer requests heavy payloads separately with the supplied window start.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/usage_endpoints.py#L553-L741
+    why: B8772 overview and detail decorators, with projection helpers owned by B3689.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/usage_endpoints.py#L864-L960
+    why: Decorated B8772 usage logs route, not the unrelated policies overview route.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_management_endpoints.py#L2458-L2474
+    why: B1732 registers both spend-list aliases; B1728 owns the query signature immediately below.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_management_endpoints.py#L3385-L3475
+    why: B1729's payload route authorizes before looking up the selected request.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2218-L2388
+    why: B796's user-list route powers the reused single-user lookup.
 dod:
+  - text: Populated monitor/detail/log requests preserve date windows, usage units, unpriced costs and the actual request-drawer response through both booted proxies.
+    proof: [monitor-tool-cases, oracle]
+  - text: The production dashboard completes guardrail and monitoring interactions against betterlite at both deployment roots.
+    proof: [governance-browser]
   - text: The tool-policies page changes a tool input policy that survives a reload in the retained governance browser check.
     proof: [governance-browser]
   - text: Connection preview, editable tool listing and execution succeed with separate gateway/provider credentials and the exact optional metadata.
@@ -118,8 +226,11 @@ checks:
   optional: []
   commands:
     - id: governance-browser
-      why: HTTP contracts may pass while the retained page cannot render, authenticate or submit.
+      why: HTTP contracts may pass while the retained page cannot render, authenticate, submit or consume SSE.
       run: bash tools/dashboard/browser-check.sh --test dashboard_governance
+    - id: monitor-tool-cases
+      why: Existing empty monitor and generic tool cases cannot prove the page-specific populated sequence.
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/ui/governance-monitor-tools)"
     - id: tool-page-cases
       why: No existing transcript sends the tool drawer's headers, query values and settings bodies together.
       run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/ui/mcp-tools)"
@@ -133,17 +244,30 @@ oracle_cases:
   - tools/oracle/cases/ui/management-selectors/mcp-toolsets-and-tools.yaml
   - tools/oracle/cases/ui/management-selectors/guardrail-v2-and-v1.yaml
   - tools/oracle/cases/ui/governance-monitor-tools/tool-list-and-partial-updates.yaml
+  - tools/oracle/cases/ui/governance-monitor-tools/overview-detail-units-and-window.yaml
+  - tools/oracle/cases/ui/governance-monitor-tools/guardrail-logs-and-request-drawer.yaml
+  - tools/oracle/cases/ui/governance-monitor-tools/viewer-and-user-permissions.yaml
+  - tools/oracle/cases/ui/guardrail-forms/team-dropdown-and-visibility.yaml
+  - tools/oracle/cases/ui/management-selectors/model-groups-for-router-fallbacks.yaml
+  - tools/oracle/cases/ui/users/infinite-picker-and-id-lookups.yaml
 deviations: []
 out_of_scope:
   - Every tool decoder, executor and policy/report function stays with B4727/B4728/B4729/B062/B1607; B9943 owns the MCP mock's id correlation.
-  - B9090 retains ToolDetail, its tests, MCP tool components, useTestMCPConnection and all settings components; B9761 tests their credential-management endpoints.
+  - B9090 retains ToolDetail, its tests, MCP tool components, useTestMCPConnection, all settings components, every covered monitor UI function and test, including static monitor mockData and calculation helpers; B9091/B9092/B9093 own build, branding and serving, and B144 owns authentication/bootstrap and browser support. B9761 tests the credential-management endpoints.
   - B8595/B8675 own config persistence and B782/B813 the shared picker APIs; route fixes discovered by cases must be returned to those owners.
+  - B9750 owns fixture schema/rows; B9751 owns the other guardrail page HTTP contracts. B9752 and B9753 own the policy pages' HTTP contracts and browser steps. This task never duplicates their route implementations or case files.
+  - B8772 owns monitoring routes, B3689 projections, B1607 tool reads, B062 tool mutations, B1728/B1732 query/list handling, B1729 payloads, B8662 their mount and B060 model groups.
+  - B147 retains LogDetailsDrawer and fetchAvailableModels; B9732 supplies user lookup coverage.
+  - B8667/B8668/B8669/B8790 own guardrail/policy production composition; B9321 owns B3250/B3252 route mounting and the enrichment model adapter.
 pitfalls:
   - Tool names must be encoded as one path segment before adding /detail, /logs or /overrides.
   - The log query uses a space-separated date-time string, not the ISO string convenient to a Rust test.
   - A successful empty tools array cannot prove that include_disabled_tools reached the backend.
   - "Tool input and output changes are separate POST bodies; a combined body cannot catch accidental deletion of the omitted policy."
+  - Monitor overview/detail use the generated $api client while the log fetch still uses networking.tsx; testing only one transport misses part of the page.
+  - The guardrail log query key omits dates at the pin, so changing dates while that detail remains selected does not promise a new log fetch.
+  - EvaluationSettingsModal has no onRunEvaluation callback from either monitor caller at this pin, so inventing an evaluation endpoint creates unused work.
 review_level: security
 budget:
-  max_changed_lines: 1800
+  max_changed_lines: 3300
   max_new_expects: 0

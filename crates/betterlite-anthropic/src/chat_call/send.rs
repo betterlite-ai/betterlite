@@ -9,14 +9,16 @@ use url::Url;
 
 use crate::anthropic_http_stream::error::PostFailure;
 use crate::anthropic_http_stream::transport::StreamPost;
-use crate::response::{Logging, RawResponse, ResponseRequest};
+use crate::response::{RawResponse, ResponseRequest};
 use crate::usage::ReasoningTokenCounter;
+use betterlite_logging::logging_pre_post::context::LogContext;
 
 use super::config::{ChatConfig, TransformResponse};
 use super::error::ChatCallError;
 use super::prepare::Prepared;
-use super::transport::{BufferedReply, ChatTransport, ClientKind};
+use super::transport::{BufferedReply, ChatTransport};
 use super::{CallFacts, CallStyle, ChatDeps, ChatOutcome, ChatResult};
+use betterlite_http::client_kind::ClientKind;
 
 pub mod streams;
 struct ReplyFacts<'call> {
@@ -52,7 +54,7 @@ where
             deadline: call.timeout,
         })
         .await;
-    let logging = Logging {
+    let logging = LogContext {
         state: &mut *deps.state,
         env: deps.env,
     };
@@ -71,7 +73,7 @@ fn reply_outcome<Config, ClientFailure, Counter>(
     config: &Config,
     facts: ReplyFacts<'_>,
     reply: BufferedReply,
-    logging: Logging<'_>,
+    logging: LogContext<'_, '_>,
     counter: &Counter,
 ) -> Result<ChatOutcome<ClientFailure, Counter>, ChatCallError<ClientFailure, Counter::Failure>>
 where
@@ -114,13 +116,13 @@ fn buffered_failure<ClientFailure, CounterFailure>(
     failure: PostFailure<ClientFailure>,
     call: &CallFacts<'_>,
     body: &IndexMap<String, Json>,
-    logging: Logging<'_>,
+    logging: LogContext<'_, '_>,
 ) -> ChatCallError<ClientFailure, CounterFailure>
 where
     ClientFailure: StdError + Send + Sync + 'static,
     CounterFailure: StdError + Send + Sync + 'static,
 {
-    let Logging { state, env } = logging;
+    let LogContext { state, env } = logging;
     let (status_code, message, headers) = match failure {
         PostFailure::Status(status) => {
             let details = *status;

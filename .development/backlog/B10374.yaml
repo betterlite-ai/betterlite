@@ -1,0 +1,13 @@
+id: B10374
+milestone: M8 platform
+title: The server installs the v3 parallel request limiter in application()
+status: done
+depends_on: [B8610, B10316, B10317, B10318, B10319, B8399, B10339, B019]
+file: tasks/B10374-v3-limiter-in-application.yaml
+covers: []
+parent: null
+split_from: B10298
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4223

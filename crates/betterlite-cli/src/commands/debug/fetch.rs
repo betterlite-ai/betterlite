@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use betterlite_models::utf8_text::decode_replacing_invalid;
 use http::Method;
 use serde::de::DeserializeOwned;
 use url::Url;
@@ -102,10 +103,9 @@ impl SpendLogsFetcher<'_> {
             return Err(DebugError::Status {
                 uri: uri.to_owned(),
                 status: response.status,
-                body: response
-                    .body
-                    .utf8_chunks()
-                    .flat_map(|chunk| chunk.valid().chars())
+                // requests reads text/* without a charset as ISO-8859-1, while these proxy error bodies are JSON
+                body: decode_replacing_invalid(&response.body)
+                    .chars()
                     .take(TRANSPORT_BODY_CHARS)
                     .collect(),
             });

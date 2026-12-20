@@ -1,0 +1,19 @@
+kind: helper
+name: skills-pre-call-fetch-error-skipped
+call:
+  b095:
+    call_type: completion
+    data:
+      model: gpt-4o
+      messages:
+        - {role: user, content: hi}
+      container:
+        skills:
+          - {skill_id: litellm_skill_broken}
+          - {skill_id: native_skill_one}
+    skills:
+      litellm_skill_broken:
+        status: error
+        message: database offline
+env: {}
+compare: {ignore: []}

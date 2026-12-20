@@ -1,0 +1,21 @@
+kind: helper
+name: no-tools-direct-call
+call:
+  responses_mcp_dispatch:
+    scenario: direct
+    request: {input: what is the weather, model: gpt-5, previous_response_id: null}
+    call: {store: null, stream: null, tool_choice: null}
+    tools: null
+    served_names: []
+    discovery_tools: []
+    tool_server_map: {}
+    refetched_tools: []
+    kwargs: {litellm_trace_id: trace-1}
+    file_search: false
+    skip_mcp_handler: false
+    script:
+      responses: []
+      tool_results: []
+      search_results: []
+env: {}
+compare: {ignore: []}

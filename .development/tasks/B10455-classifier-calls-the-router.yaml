@@ -1,0 +1,191 @@
+id: B10455
+title: The complexity router's LLM and capability classifiers call the gateway router's acompletion and aresponses
+description: >-
+  LiteLLM's complexity router makes every classifier call through one method, _call_classifier_model
+  (complexity_router.py L2628-L2700), for the llm, heuristic-first and hybrid classifiers (_classify_with_llm, L2489)
+  and the capability classifier (_classify_with_capability_llm, L2547). It calls the router it belongs to:
+  `litellm_router_instance.aresponses` when the request carries an encrypted delegated task, `acompletion` otherwise,
+  with model = classifier_llm_config.model, stream=False, timeout = timeout_ms / 1000, num_retries=0,
+  disable_fallbacks=True, the forwarded metadata, proxy_server_request, turn_off_message_logging (None when unset), the
+  payload (messages, response_format and reasoning_effort when set, or the native input, instructions, text, store,
+  _require_encrypted_task_support and reasoning), max_tokens on the chat form or max_output_tokens on the native form
+  when a limit is set, and the parent session kwargs. It answers the reply text (choices[0].message.content, or the
+  Responses output_text, types/llms/openai.py L1476-L1506; None reads as "") and the cost from
+  `_hidden_params.response_cost` when that is a number and not a bool (_response_cost_or_none, L412-L419).
+
+
+  betterlite has the arguments but no call. B331 built ClassifierCall and the `ClassifierCompletion` trait
+  (crates/betterlite-router/src/llm_classifier/call.rs), B332 built CapabilityCall and `CapabilityCompletion`
+  (capability_classifier/call.rs). Each call value already carries the model, messages, response format, reasoning
+  effort, native payload, timeout, metadata, proxy_server_request, turn_off_message_logging and session kwargs, and
+  CapabilityCall its max_output_tokens. The only implementations are test fakes (llm_classifier/tests.rs,
+  capability_classifier/tests/support.rs and the oracle probes tools/oracle/src/router_probes/llm_classifier.rs and
+  capability_classifier.rs), so ClassifierService and CapabilityClassifierService cannot be built in production.
+  This task writes the one production implementation of both traits over the router, in shared code the server and
+  the Python crate can both build.
+
+
+  Shared dispatch. In crates/betterlite-router-ports/src/classifier_ports.rs and classifier_ports/ (the architect
+  declares `pub mod classifier_ports;` in the crate's lib.rs) declare the port `ClassifierRouter: Send + Sync` with
+  `async fn acompletion(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError>` and `async fn
+  aresponses(&self, request: RequestMap) -> Result<GenericOutcome, GenericError>` (betterlite-sdk's types), and write
+  `RouterClassifier { router: Arc<dyn ClassifierRouter> }` implementing ClassifierCompletion and CapabilityCompletion.
+  Both impls borrow their call into one pub view (the fields above, the response format as JSON, and the output limit:
+  none for ClassifierCall, the call's max_output_tokens for CapabilityCall) and call one pub function that builds the
+  router request, picks the leg and reads the answer. The two classifiers share it, and B10489 implements B10488's
+  SolverCompletion over the same view for the llm_v2 call. An AsyncAnswer::Response reads choices[0].message.content; a GenericOutcome::Json
+  reads output_text, the text of every output_text part of every message output, joined in order; any other answer
+  shape is ClassifierCallError::Failed. The cost is the Decimal of a numeric response_cost, None for a bool, a string
+  or a missing key. A router error whose class is ErrorClass::Timeout (or a GenericError whose cause is that class)
+  answers ClassifierCallError::Timeout, as _is_classifier_timeout counts litellm.Timeout (L1212-L1219); every other
+  error answers Failed with its text. Classifier logging (classifier_logging.py) stays B021's.
+
+
+  Server port. In crates/betterlite-server/src/app/inference/router_calls/classifier.rs (declare it in
+  router_calls.rs) write `SlotClassifierRouter { state: Weak<ServerState> }` implementing ClassifierRouter over B9946's
+  one RouterCalls. Each call upgrades the Weak, takes `state.router_calls.router_calls(&state)`, and calls
+  `calls.completion.acompletion(request, None)` or `calls.call_types.call("aresponses", request)`, B8354's table.
+  B10421 registers the aresponses executor there, so until it lands a delegated-task classification answers
+  UnknownCallType and the classifier takes its configured fallback. A classifier call opens its own logging, as
+  LiteLLM passes no litellm_logging_obj, so the handle is None. A state that is gone or a RouterPortError answers a
+  RouterError or GenericError from its text. The Weak is deliberate: the strategies that hold the classifier live
+  under ServerState, so an Arc there would be a reference cycle.
+
+
+  Registration. ComplexityRouter.__init__ hands its classifiers the router it belongs to, and every classifier call
+  goes through that router. B400's server registration (crates/betterlite-server/src/routing/strategy_registration)
+  skips a complexity router deployment whose classifier needs a model call, through the one check in
+  strategy_registration/pending_classifier.rs, because no production completion existed. Build ClassifierService and
+  CapabilityClassifierService there with `RouterClassifier { router: Arc::new(SlotClassifierRouter { state:
+  Arc::downgrade(state) }) }` as their completion, and take ClassifierKind::Llm, Capability, HeuristicFirst and Hybrid
+  out of that check, so only LlmV2 and Jev stay skipped until B10489 builds them. Never a fake or a second dispatch.
+
+
+  Oracle. The llm-classifier and capability-classifier router probes already run LiteLLM's classifier against a
+  patched router and compare part of the call (model, origin, session, logging flag, masked request, image parts).
+  Make each probe's Rust side drive its service with RouterClassifier over a scripted ClassifierRouter in place of
+  its ClassifierCompletion or CapabilityCompletion fake. The scripted router records the request map and answers a
+  chat completion, or on the aresponses leg a Responses body with one message output, carrying the scripted content
+  and `_hidden_params.response_cost`. Add to both sides' CallOut the leg, stream, timeout, num_retries,
+  disable_fallbacks, max_tokens, max_output_tokens, reasoning_effort and the sorted request keys, read on the Python
+  side from the kwargs the patched acompletion or aresponses receives. Then the existing cases compare the router
+  request and the reply reading with LiteLLM's. Add tools/oracle/Cargo.toml's dependency on betterlite-router-ports.
+
+
+  Tests. classifier_ports/tests.rs, names starting with `classifier_`, over a recording ClassifierRouter: a
+  ClassifierCall without a native payload sends acompletion a request with the model, stream false, the timeout in
+  seconds, num_retries 0, disable_fallbacks true, the metadata, proxy_server_request, messages, response_format,
+  reasoning_effort only when set, and the session keys at the top level, and answers the content and a response_cost
+  of 0.0003 as that Decimal; a CapabilityCall adds max_tokens; a native ClassifierCall goes to aresponses with input,
+  instructions, text, store false, _require_encrypted_task_support true and reasoning, a native CapabilityCall adds
+  max_output_tokens, and two message outputs read as one joined output_text; a null content answers "" and a
+  response_cost of true answers no cost; a Timeout class answers Timeout and a 500 class answers Failed. The server
+  tests in router_calls/classifier/tests.rs, names starting with `classifier_`, build a ServerState from a config.yaml
+  with a classifier model whose upstream is a betterlite_http_fixture mock and router_settings num_retries 2 and
+  fallbacks to a second model: a call answers the upstream's content; an upstream 500 is called once and the
+  fallback model never, since the request carries num_retries 0 and disable_fallbacks; a dropped state answers
+  Failed. routing::strategy_registration tests named `classifier_`: a complexity router deployment with
+  classifier_type llm is registered with no skip warning, and its strategy's classification of a request calls the
+  classifier model's mock upstream once; one with classifier_type llm_v2 is still skipped with the warning. No HTTP
+  oracle case: no route reaches the complexity classifier until B021 wires the automatic router, and B021's cases
+  cover it.
+scope:
+  paths:
+  - crates/betterlite-router-ports/src/classifier_ports.rs
+  - crates/betterlite-router-ports/src/classifier_ports/**
+  - crates/betterlite-router-ports/Cargo.toml
+  - Cargo.lock
+  - crates/betterlite-server/src/app/inference/router_calls.rs
+  - crates/betterlite-server/src/app/inference/router_calls/classifier.rs
+  - crates/betterlite-server/src/app/inference/router_calls/classifier/**
+  - crates/betterlite-server/src/routing/strategy_registration.rs
+  - crates/betterlite-server/src/routing/strategy_registration/**
+  - tools/oracle/Cargo.toml
+  - tools/oracle/src/router_probes/llm_classifier.rs
+  - tools/oracle/src/router_probes/llm_classifier/**
+  - tools/oracle/src/router_probes/capability_classifier.rs
+  - tools/oracle/src/router_probes/capability_classifier/**
+  - tools/oracle/litellm/probes/llm_classifier.py
+  - tools/oracle/litellm/probes/capability_classifier.py
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L2628-L2700
+  why: _call_classifier_model, the one classifier call this task builds, its arguments and its two router legs.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L412-L419
+  why: _response_cost_or_none, the cost a reply carries.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/complexity_router.py#L1212-L1219
+  why: _is_classifier_timeout counts a litellm.Timeout as a classifier timeout.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/llms/openai.py#L1476-L1506
+  why: ResponsesAPIResponse.output_text, how the native leg's reply text is read.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L6869-L6873
+  why: Router.aresponses runs the generic call with fallbacks, the same table the server's aresponses goes through.
+dod:
+- text: >-
+    RouterClassifier implements ClassifierCompletion and CapabilityCompletion through one dispatch that sends
+    LiteLLM's classifier request to acompletion, or to aresponses for an encrypted task, and reads the reply text and
+    cost as LiteLLM does.
+  proof: [dispatch-tests, one-dispatch, probe-python, oracle]
+- text: A router timeout answers ClassifierCallError::Timeout and any other router failure answers Failed.
+  proof: [dispatch-tests, oracle]
+- text: >-
+    The server's SlotClassifierRouter calls the one RouterCalls through a Weak state, and a classifier call reaches
+    its model once, with no retry and no fallback.
+  proof: [server-tests]
+- text: >-
+    B400's server registration builds the classifier services over RouterClassifier, and only LlmV2 and Jev stay in
+    its pending check.
+  proof: [registration-tests]
+checks:
+  optional: []
+  commands:
+  - id: dispatch-tests
+    why: the request, the leg choice, the reply text, the cost or the timeout mapping differs from LiteLLM's classifier call
+    run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^classifier_ports::tests::classifier_/)'
+  - id: one-dispatch
+    why: a classifier trait has a production implementation outside classifier_ports, or none there
+    run: >-
+      grep -rqE 'impl ClassifierCompletion for' crates/betterlite-router-ports/src/classifier_ports.rs crates/betterlite-router-ports/src/classifier_ports &&
+      grep -rqE 'impl CapabilityCompletion for' crates/betterlite-router-ports/src/classifier_ports.rs crates/betterlite-router-ports/src/classifier_ports &&
+      test -z "$(grep -rlE --exclude=tests.rs --exclude-dir=tests 'impl (ClassifierCompletion|CapabilityCompletion) for' crates/betterlite-server/src crates/betterlite-python/src crates/betterlite-router/src tools/oracle/src/router_probes)"
+  - id: probe-python
+    why: the probes' Python side does not record the router request, or fails the strict checks
+    run: >-
+      test -n "$(git diff --name-only "$GATE_BASE" -- tools/oracle/litellm/probes/llm_classifier.py tools/oracle/litellm/probes/capability_classifier.py)" &&
+      uv run --locked --project tools/oracle/litellm ruff check tools/oracle/litellm/probes &&
+      uv run --locked --project tools/oracle/litellm basedpyright tools/oracle/litellm/probes
+  - id: server-tests
+    why: the server port does not reach the one RouterCalls, holds the state strongly, or lets the router retry or fall back
+    run: grep -q 'Weak<ServerState>' crates/betterlite-server/src/app/inference/router_calls/classifier.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::classifier::tests::classifier_/)'
+  - id: registration-tests
+    why: the registration still skips an llm, capability, heuristic_first or hybrid classifier, or does not build it over RouterClassifier
+    run: >-
+      test -f crates/betterlite-server/src/routing/strategy_registration/pending_classifier.rs &&
+      test -z "$(grep -nE 'ClassifierKind::(Llm|Capability|Hybrid|HeuristicFirst)\b' crates/betterlite-server/src/routing/strategy_registration/pending_classifier.rs)" &&
+      cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::strategy_registration::tests::classifier_/)'
+oracle_cases:
+- tools/oracle/cases/routing/llm-classifier/encrypted-native-call.yaml
+- tools/oracle/cases/routing/llm-classifier/half-open-single-call.yaml
+- tools/oracle/cases/routing/llm-classifier/heuristic-first-needs-signal.yaml
+- tools/oracle/cases/routing/llm-classifier/hybrid-boundary-margin.yaml
+- tools/oracle/cases/routing/llm-classifier/image-forces-classifier.yaml
+- tools/oracle/cases/routing/llm-classifier/redacted-cost-attribution.yaml
+- tools/oracle/cases/routing/llm-classifier/timeout-opens-circuit.yaml
+- tools/oracle/cases/routing/capability-classifier/malformed-fails-capable.yaml
+- tools/oracle/cases/routing/capability-classifier/redact-crux-retain-derived-signals.yaml
+deviations: []
+out_of_scope:
+- "The strategy construction, its registration and the pending check this task narrows: B400, before this task."
+- "The classifier's arguments, its circuit, its fallbacks and its verdict parsing: B331, B332, B375, built. Classifier audit logging: B021."
+- "The aresponses executor the table calls: B10421. The call type table: B8354. The one RouterCalls and its slot: B9946."
+- "The llm_v2 classifier's call (_classify_with_llm_v2, L2571-L2626): B353 built its messages and verdict; B10488 builds the call site and B10489 its production completion and registration."
+- "A Python-side ClassifierRouter: the Python crate builds no complexity strategy yet."
+pitfalls:
+- "CapabilityCall's response_format is the ResponseFormat enum; send the JSON body capability_forecast::prompt::response_format builds, never the enum's own serialization."
+- "The output limit is max_tokens on the chat leg and max_output_tokens on the native leg, and the llm classifier sends neither."
+- "serde_json has arbitrary_precision in this crate: read response_cost from the number's text into Decimal, and treat a JSON bool as no cost, as LiteLLM's isinstance(cost, bool) check does."
+- "turn_off_message_logging goes into the request even when it is None, as LiteLLM passes the keyword; write it as JSON null."
+- "The probes' scripted timeouts must still surface as ClassifierCallError::Timeout through RouterClassifier: answer them as a RouterError of class Timeout, not by skipping the dispatch."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

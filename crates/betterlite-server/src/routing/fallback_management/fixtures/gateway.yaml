@@ -1,0 +1,7 @@
+model_list:
+  - {model_name: p, litellm_params: {model: openai/gpt-4}}
+  - {model_name: b, litellm_params: {model: openai/gpt-4o}}
+router_settings:
+  context_window_fallbacks: [{p: [{model: b}]}]
+general_settings:
+  master_key: sk-test

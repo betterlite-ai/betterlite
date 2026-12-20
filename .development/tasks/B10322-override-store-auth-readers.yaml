@@ -1,0 +1,126 @@
+id: B10322
+title: Shared carries the runtime override store, and the login budget and three auth checks read it per call
+description: >-
+  A stored LiteLLM_Config litellm_settings row changes LiteLLM's module attributes in place: for each of the 23
+  LITELLM_SETTINGS_SAFE_DB_OVERRIDES keys the row holds, _apply_litellm_settings_db_values (proxy_server.py L8058-L8062)
+  calls setattr(litellm, key, value) with the merged store's value, skipping None, and every reader picks the new
+  value up on its next call. B10289 stores those values in `RuntimeOverrides` (betterlite-server-ops
+  config_overlay_port/runtime_overrides.rs), B10372 makes the one `Arc<RuntimeOverrides>` as
+  Started.config_sync.runtime_overrides, and B10377 hands it to the server as `shared.config_sync.runtime_overrides`.
+  Every betterlite reader still uses the value the config file gave at startup, so a stored override needs a restart.
+  This task switches the readers of four keys that gate logins and auth to that store. B10327 switches the user and
+  team defaults, and B10323 to B10326 the other keys, over the same store.
+
+
+  The store. This task adds no Shared field and no StartupOutputs member: it reads
+  `shared.config_sync.runtime_overrides`, the Arc B10377 sets from StartupOutputs where Shared is built, and tests over
+  StartupOutputs::in_memory() get B10377's empty offline store. Each reader below goes through B10329's `RuntimeOverrides::current(key,
+  startup, parse)`: the parsed stored value when one is stored, the startup value otherwise, and one warning per
+  refused stored value. A key no row ever set, or one a later row left out, behaves as before (LiteLLM keeps a module
+  attribute's last value).
+
+
+  Parse entry points. Each key parses through its own betterlite-config section, so the stored JSON and the config file
+  read the same way; make the private parsers reachable without copying them, each taking the JSON value and an env
+  lookup (pass `shared.environment`, as the config load resolves os.environ/ references): session_token_codec's budget convert
+  (max_ui_session_budget: a missing key is Some(1), null is None, a number goes through parse_money), budget_primitives'
+  throttle convert (budget_exceeded_throttle_percentage) and auth_errors' flag (log_auth_failure_key_identity).
+  block_requests_for_models_without_pricing uses the auth_common_checks flag parse B10329 made reachable for its cost
+  port.
+
+
+  The readers, each switched to `shared.config_sync.runtime_overrides.current(...)` at the place that runs per request:
+
+  - max_ui_session_budget: routes/login/state.rs `LoginState::build` (L70) captures it into the SessionTokenCodec and
+  a copy of the sections; routes/login/handler.rs `password_login` (L170-L203) reads it per login instead
+  (login_utils.py L345, L375, L430).
+
+  - budget_exceeded_throttle_percentage: stored at state/auth_key_validation.rs L66, read per request in
+  auth/auth_key_validation.rs `dependencies()` (L24); read the store there (budget_throttle.py L25).
+
+  - block_requests_for_models_without_pricing: stored at state/auth_common_checks.rs L16, read per request in
+  auth/auth_common_checks.rs `settings_for` (L172); read the store there (auth_checks.py L989).
+
+  - log_auth_failure_key_identity: stored at state/auth_errors.rs L47, read where AuthErrorHandler is built,
+  auth/auth_errors.rs `respond` (L129-L135) and auth/auth_admission.rs `prefetch` (L77-L80); read the store there
+  (auth_exception_handler.py L113).
+
+
+  Tests. In betterlite-server, one test per key named
+  `db_override_<key>` beside each reader's existing tests: with the config value set and a different value stored
+  through RuntimeOverrides, the next request answers with the stored one (a login token the stored session budget, an over-budget key the stored throttle, an unpriced
+  model the stored block flag, an auth failure log the stored key identity flag).
+scope:
+  paths:
+    - crates/betterlite-server/src/server/inputs.rs
+    - crates/betterlite-server/src/server/inputs/**
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/state/shared/**
+    - crates/betterlite-server/src/state/custom_auth/tests.rs
+    - crates/betterlite-server/src/app/inference/native_compaction/tests.rs
+    - crates/betterlite-server/src/pass_through_lifecycle/websocket/tests/support/sockets.rs
+    - crates/betterlite-server/src/utility_routes/provider_counter/vertex/tests.rs
+    - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/server/tests.rs
+    - crates/betterlite-server/src/routes/tests.rs
+    - crates/betterlite-server/src/cost_service/tests.rs
+    - crates/betterlite-config/src/sections/session_token_codec.rs
+    - crates/betterlite-config/src/sections/session_token_codec/**
+    - crates/betterlite-config/src/sections/budget_primitives.rs
+    - crates/betterlite-config/src/sections/budget_primitives/**
+    - crates/betterlite-config/src/sections/auth_errors.rs
+    - crates/betterlite-config/src/sections/auth_errors/**
+    - crates/betterlite-server/src/state/auth_key_validation.rs
+    - crates/betterlite-server/src/state/auth_common_checks.rs
+    - crates/betterlite-server/src/state/auth_errors.rs
+    - crates/betterlite-server/src/routes/login/state.rs
+    - crates/betterlite-server/src/routes/login/handler.rs
+    - crates/betterlite-server/src/routes/login/tests.rs
+    - crates/betterlite-server/src/routes/login/tests/**
+    - crates/betterlite-server/src/auth/auth_key_validation.rs
+    - crates/betterlite-server/src/auth/auth_key_validation/**
+    - crates/betterlite-server/src/auth/auth_common_checks.rs
+    - crates/betterlite-server/src/auth/auth_common_checks/**
+    - crates/betterlite-server/src/auth/auth_errors.rs
+    - crates/betterlite-server/src/auth/auth_errors/**
+    - crates/betterlite-server/src/auth/auth_admission.rs
+    - crates/betterlite-server/src/auth/auth_admission/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L8058-L8062
+    why: _apply_litellm_settings_db_values, the setattr of each safe key with a value that is not None.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/login_utils.py#L340-L432
+    why: The per-login reads of max_ui_session_budget.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/budget_throttle.py#L20-L30
+    why: The per-request read of budget_exceeded_throttle_percentage.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_checks.py#L985-L995
+    why: common_checks reads block_requests_for_models_without_pricing per request.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_exception_handler.py#L108-L118
+    why: The per-failure read of log_auth_failure_key_identity.
+dod:
+  - text: A stored max_ui_session_budget, budget_exceeded_throttle_percentage, block_requests_for_models_without_pricing or log_auth_failure_key_identity applies on the next request without a restart.
+    proof: [auth-override-readers]
+  - text: The config sections, auth lookup and routes whose readers moved still pass their tests.
+    proof: [auth-override-regression]
+checks:
+  optional: []
+  commands:
+    - id: auth-override-readers
+      why: a reader still uses the startup value, so a stored override needs a restart
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_max_ui_session_budget/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_budget_exceeded_throttle_percentage/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_block_requests_for_models_without_pricing/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_log_auth_failure_key_identity/)'
+    - id: auth-override-regression
+      why: a parser made reachable or a reader moved to a per-call read changed what the config file or a request gives
+      run: grep -q 'runtime_overrides' crates/betterlite-server/src/routes/login/handler.rs && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::session_token_codec::/) | test(/^sections::budget_primitives::/) | test(/^sections::auth_common_checks::/) | test(/^sections::auth_errors::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::login::/) | test(/^auth::/) | test(/^state::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "default_internal_user_params and default_team_params: B10327. The URL policy and the Anthropic caching keys: B10323. openai_system_messages_first: B10326. Cost adjustments, turn_off_message_logging and public_model_groups: B10324. Keys whose readers are not built yet and budget_rollover: B10325."
+  - "RuntimeOverrides::current and the block flag parse: B10329. The store in Started.config_sync: B10372. Its config_sync member in StartupOutputs and Shared: B10377."
+pitfalls:
+  - "LiteLLM skips a stored None, and betterlite's overlay already filters null before RuntimeOverrides; never treat a missing key as clearing an earlier override."
+  - "max_ui_session_budget has three states (missing is 1 USD, null is no budget, a number); parse the stored value with the same convert, not as a plain Option<Decimal>."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

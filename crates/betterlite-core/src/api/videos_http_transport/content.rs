@@ -1,13 +1,14 @@
 use std::time::Duration;
 
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::selected_client::Selected;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_openai::error::ProviderError;
 use secrecy::SecretString;
 
 use super::client::{
-    ClientKind, ClientRequest, ClientSource, HttpVerb, Selected, Sent, ServeBody, VideoDeps, build,
-    exchange, select_client,
+    ClientRequest, ClientSource, HttpVerb, Sent, ServeBody, VideoDeps, build, exchange,
+    select_client,
 };
 use super::error::VideoTransportError;
 use super::params;
@@ -15,6 +16,7 @@ use super::video_config::{
     ErrorFacts, Headers, Params, VideoEnvironment, VideoHttpConfig, VideoLogging,
     VideoRequestContext,
 };
+use betterlite_http::client_kind::ClientKind;
 
 // The caller's side of LiteLLM's video_content, whose timeout argument no send of it ever uses
 pub struct VideoContentCall<'call> {

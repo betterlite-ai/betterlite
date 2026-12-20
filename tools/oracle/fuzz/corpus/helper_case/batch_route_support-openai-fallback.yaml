@@ -1,0 +1,14 @@
+kind: helper
+name: batch_route_support-openai-fallback
+call:
+  batch_route_support:
+    plan:
+      op: openai_fallback
+      call:
+        requested_provider: null
+        api_key: null
+        not_found_message: "No such File object: file-abc"
+    litellm_settings: {}
+    environment: {}
+env: {}
+compare: {ignore: []}

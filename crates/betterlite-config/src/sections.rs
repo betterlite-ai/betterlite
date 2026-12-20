@@ -58,10 +58,12 @@ pub mod azure_endpoints;
 pub mod azure_image_transport;
 pub mod azure_managed_identity;
 pub mod azure_oidc_exchange;
+pub mod azure_provider_globals;
 pub mod azure_responses;
 pub mod azure_search;
 pub mod azure_transcription;
 pub mod azure_url_policy;
+pub mod background_job_settings;
 pub mod batch_cost_finalize;
 pub mod batch_create_route;
 pub mod batch_limit_descriptors;
@@ -99,6 +101,7 @@ pub mod budget_admission_handoff;
 pub mod budget_primitives;
 pub mod budget_reset;
 pub mod budget_windows;
+pub mod bug_report_link;
 pub mod cache_cost_routing;
 pub mod callback_settings;
 pub mod capability_classifier;
@@ -172,7 +175,10 @@ pub mod default_user_teams;
 pub mod deployment_affinity;
 pub mod deployment_catalog;
 pub mod deployment_clients;
+pub mod deployment_construction;
 pub mod deployment_identity;
+pub mod deployment_pricing_params;
+pub mod deployment_request_params;
 pub mod detailed_timing;
 pub mod drop_params;
 pub mod dynamic_rate_limit_health;
@@ -180,10 +186,10 @@ pub mod dynamic_rate_limit_policy;
 pub mod dynamoai_moderation;
 pub mod embedding_host_settings;
 pub mod embedding_provider_settings;
-pub mod end_user_identity;
 pub mod end_user_registry;
 pub mod enkryptai_detection;
 pub mod enterprise_ml_credentials;
+pub mod env_credential_login;
 pub mod error_body_call_id;
 pub mod executed_batch_runner;
 pub mod fallback_budget;
@@ -220,6 +226,7 @@ pub mod health_probe_policy;
 pub mod health_readiness;
 pub mod health_services;
 pub mod hiddenlayer_evaluation;
+pub mod hook_callback_args;
 pub mod host_identity_settings;
 pub mod hosted_chat_settings;
 pub mod hosted_platform_keys;
@@ -234,17 +241,9 @@ pub mod includes;
 pub mod io_token_reservations;
 pub mod jev_classifier;
 pub mod jina_infinity_rerank;
-pub mod jwt_auth;
-pub mod jwt_claims;
-pub mod jwt_db_teams;
-pub mod jwt_key_resolution;
 pub mod jwt_keys;
-pub mod jwt_permissions;
-pub mod jwt_provisioning;
-pub mod jwt_role_claims;
 pub mod jwt_settings;
 pub mod jwt_team_authorization;
-pub mod jwt_team_selection;
 pub mod jwt_verification;
 pub mod key_access;
 pub mod key_context;
@@ -281,6 +280,8 @@ pub mod mcp_client_side_auth;
 pub mod mcp_discovery;
 pub mod mcp_env_values;
 pub mod mcp_gateway_env;
+pub mod mcp_management_mode;
+pub mod mcp_redirect_trust;
 pub mod mcp_registry;
 pub mod mcp_required_fields;
 pub mod mcp_sso_assertion_cache;
@@ -296,6 +297,7 @@ pub mod messages_native_stream;
 pub mod messages_response_call;
 pub mod messages_responses_output;
 pub mod messages_thinking;
+pub mod microsoft_sso;
 pub mod migration_drift;
 pub mod migration_ledger;
 pub mod migration_recovery;
@@ -316,6 +318,7 @@ pub mod model_rate_limits;
 pub mod model_visibility;
 pub mod moderation_model;
 pub mod native_messages_hosts_settings;
+pub mod non_llm_config;
 pub mod oauth_tokens;
 pub mod ollama_model_metadata;
 pub mod openai_chat_content;
@@ -365,6 +368,7 @@ pub mod rag_records_and_chunking;
 pub mod rate_limit_usage;
 pub mod rate_limiter_settings;
 pub mod rds_credentials;
+pub mod realtime_deployments;
 pub mod redis_cache;
 pub mod redis_cache_primitives;
 pub mod redis_credentials;
@@ -415,6 +419,7 @@ pub mod settings;
 pub mod smtp_transport;
 pub mod speech_call;
 pub mod spend_reseed;
+pub mod sso_callback_input;
 pub mod sso_presence;
 pub mod static_eligibility;
 pub mod stream_usage_cost;
@@ -438,6 +443,7 @@ pub mod trusted_network;
 pub mod two_solver_classifier;
 pub mod ui_discovery;
 pub mod ui_session_cleanup;
+pub mod ui_session_token;
 pub mod usage_routing;
 pub mod usage_routing_v2;
 pub mod usage_v2_accounting;
@@ -459,7 +465,6 @@ pub mod vertex_image_identity_settings;
 pub mod vertex_schema_shaping;
 pub mod vigil_runtime;
 pub mod virtual_key_auth;
-pub mod virtual_key_routes;
 pub mod voyage_credentials;
 pub mod websearch_request_hooks;
 pub mod weighted_failover;
@@ -477,12 +482,21 @@ use crate::api::fine_tuning_provider_config;
 use crate::api::realtime_session_state;
 use crate::api::response_chat_request;
 use crate::api::responses_hook_policy;
+use crate::api::responses_poll_state;
 use crate::api::vector_context_shaping;
 use crate::api::vector_store_registry;
+use crate::cli_login_flow;
 use crate::loader::{ConfigError, EnvironmentLookup, parse_view};
+use crate::search_settings;
+use crate::sso_status_debug;
 
 pub trait Section: DeserializeOwned + Default {
     type Settings;
+
+    // A section whose keys need the document's own scalar text reads the file itself; every other view parses once.
+    fn parse(source: &str) -> Result<(Self, BTreeSet<String>), ConfigError> {
+        parse_view(source)
+    }
 
     fn convert<L>(self, lookup: &L) -> Result<Self::Settings, ConfigError>
     where
@@ -518,9 +532,9 @@ fn parse_section<Raw>(
     ignored: &mut Vec<BTreeSet<String>>,
 ) -> Result<Box<Raw>, ConfigError>
 where
-    Raw: DeserializeOwned,
+    Raw: Section,
 {
-    let (raw, paths) = parse_view(source)?;
+    let (raw, paths) = <Raw as Section>::parse(source)?;
     ignored.push(paths);
     Ok(Box::new(raw))
 }
@@ -543,29 +557,30 @@ macro_rules! sections {
             $($name: Box<$name::Raw>,)*
         }
 
+        // one let per section keeps the cleanup paths linear; a ? inside the struct literal grew them with the square of the section count
         impl RawSections {
             pub(crate) fn parse(
                 source: &str,
                 ignored: &mut Vec<BTreeSet<String>>,
             ) -> Result<Self, ConfigError> {
-                Ok(Self {
-                    $($name: parse_section(source, ignored)?,)*
-                })
+                $(let $name = parse_section(source, ignored)?;)*
+                Ok(Self { $($name,)* })
             }
 
             pub(crate) fn convert<L>(self, lookup: &L) -> Result<Sections, ConfigError>
             where
                 L: EnvironmentLookup,
             {
-                Ok(Sections {
-                    $($name: Section::convert(*self.$name, lookup)?,)*
-                })
+                let Self { $($name,)* } = self;
+                $(let $name = Section::convert(*$name, lookup)?;)*
+                Ok(Sections { $($name,)* })
             }
         }
     };
 }
 
 sections! {
+    search_settings,
     access_windows, adaptive_classification, admission_control, agent_host_settings, agent_routes, agent_search, agent_tracing,
     aim_inspection, aiohttp_transport_toggle, akto_mirroring, alert_settings,
     alice_conduct_decisions, anthropic_beta_config, anthropic_capability_catalog,
@@ -578,8 +593,10 @@ sections! {
     auth_prefetch, auth_pricing, auth_reconnect, auth_request_policy, auth_route_patterns,
     auth_route_policy, auth_user_lookup, available_models, azure_arc_identity, azure_blob_cache,
     azure_client_secret, azure_content_safety, azure_credentials, azure_default_chain, azure_endpoints,
-    azure_image_transport, azure_managed_identity, azure_oidc_exchange, azure_responses,
-    azure_search, azure_transcription, azure_url_policy, batch_cost_finalize, batch_create_route,
+    azure_image_transport, azure_managed_identity, azure_oidc_exchange, azure_provider_globals,
+    azure_responses,
+    azure_search, azure_transcription, azure_url_policy, background_job_settings,
+    batch_cost_finalize, batch_create_route,
     batch_limit_descriptors, batch_managed_records, batch_provider_cancel, batch_provider_create,
     batch_provider_list, batch_provider_read, batch_read_routes, batch_route_support,
     bedrock_agentcore_request, bedrock_aws_endpoints, bedrock_aws_settings,
@@ -589,11 +606,12 @@ sections! {
     bedrock_services_batch_create, bedrock_services_batch_records, bedrock_services_invoke_agent,
     bedrock_services_s3_access, bedrock_services_s3_signing, bedrock_services_search,
     bedrock_services_vector_stores, bedrock_settings, bedrock_web_identity, billing_metrics,
-    budget_admission_handoff, budget_primitives, budget_reset, budget_windows, cache_cost_routing,
+    budget_admission_handoff, budget_primitives, budget_reset, budget_windows, bug_report_link,
+    cache_cost_routing,
     callback_settings, capability_classifier, capability_forecast, catalog_source, catalog_updates,
     cato_lifecycle, cato_projections, central_auth_checks, chatgpt_headers, chatgpt_token_store,
     cisco_verdict_contracts, classifier_context, classifier_message_text, claude_gateway_oauth,
-    claude_gateway_policy, claude_platform_inputs, claude_skill_write, clickhouse_spend_logging,
+    claude_gateway_policy, claude_platform_inputs, claude_skill_write, cli_login_flow, clickhouse_spend_logging,
     cloud_storage, code_interpreter_interception, codestral_credentials, cohere_rerank_settings, cometapi_embedding_credentials,
     compatible_embedding_settings, compatible_image_credentials, compatible_provider_settings, compatible_providers_m_z,
     complexity_adaptive_placement, complexity_config, complexity_placement,
@@ -605,33 +623,32 @@ sections! {
     database_failures, database_reencryption, database_refresh_loop, database_startup,
     database_tls, database_tokens, database_urls, deepinfra_settings, deepkeep_firewall,
     deepseek_identity, default_user_teams, deployment_affinity, deployment_catalog,
-    deployment_clients, deployment_identity, detailed_timing, drop_params, dynamic_rate_limit_health,
-    dynamic_rate_limit_policy, dynamoai_moderation, embedding_host_settings,
-    embedding_provider_settings, end_user_identity, end_user_registry, enkryptai_detection,
+    deployment_clients, deployment_construction, deployment_identity, deployment_pricing_params, deployment_request_params, detailed_timing,
+    drop_params, dynamic_rate_limit_health, dynamic_rate_limit_policy, dynamoai_moderation,
+    embedding_host_settings,
+    embedding_provider_settings, end_user_registry, enkryptai_detection, env_credential_login,
     error_body_call_id, executed_batch_runner, fallback_budget, fallback_plans,
     file_upload_options, file_upload_routing, file_upload_validation, fine_tuning_provider_config, focus_export_schedule,
     foundry_credentials, foundry_image_edits, foundry_vector_stores, full_model_metadata,
     gcs_response_cache, gdc_settings, gemini_cache_create, gemini_cache_prefix, generic_guardrail_api, gigachat_auth, gigachat_route, grayswan,
     guardrail_identity, guardrail_judge, guardrail_message_skip, guardrail_modes, guardrail_params, guardrail_scan_cache, guardrail_translation,
     headroom_compression, headroom_hiddenlayer_support, health_check_settings, health_probe_policy, health_readiness,
-    health_services, hiddenlayer_evaluation, host_identity_settings, hosted_chat_settings, huggingface_hub,
+    health_services, hiddenlayer_evaluation, hook_callback_args, host_identity_settings, hosted_chat_settings, huggingface_hub,
     huggingface_oidc, ibm_guardrails, image_edit_call, image_generation_call, image_url_download,
     image_variations, includes, io_token_reservations, jev_classifier, jina_infinity_rerank,
-    jwt_auth, jwt_claims, jwt_db_teams, jwt_key_resolution, jwt_keys, jwt_permissions,
-    jwt_provisioning, jwt_role_claims, jwt_settings, jwt_team_authorization, jwt_team_selection,
-    jwt_verification, key_access, key_context, key_create, key_event_sinks, key_limit_policy,
+    jwt_keys, jwt_settings, jwt_team_authorization, jwt_verification, key_access, key_context, key_create, key_event_sinks, key_limit_policy,
     key_management_settings, key_persistence, key_policy_fields, key_rotation, key_rotation_write, lakera_callback,
     langfuse_settings, langsmith_settings, lar1_routing, lasso_classification, latency_observations, latency_routing, least_busy, legacy_guardrails,
     lemonade_model_metadata, llm_classifier, local_ttl_cache, logging_privacy, login_form,
     login_return, login_routes, login_throttle, management_rbac, mcp_access_requirements,
     mcp_allow_all_scope, mcp_bearer_credentials, mcp_client_side_auth, mcp_env_values,
-    mcp_gateway_env, mcp_registry, mcp_required_fields, mcp_sso_assertion_cache, mcp_tool_helpers, mcp_tools, mcp_toolset_storage, member_row_write, messages_advisor, messages_dispatch, messages_mcp,
+    mcp_gateway_env, mcp_management_mode, mcp_redirect_trust, mcp_registry, mcp_required_fields, mcp_sso_assertion_cache, mcp_tool_helpers, mcp_tools, mcp_toolset_storage, member_row_write, messages_advisor, messages_dispatch, messages_mcp,
     messages_native_call, messages_native_stream, messages_response_call,
-    messages_responses_output, messages_thinking, migration_drift, migration_ledger,
+    messages_responses_output, messages_thinking, microsoft_sso, migration_drift, migration_ledger,
     migration_recovery, mistral_credentials, mistral_options, mistral_resources, mock_response, mock_testing_params,
     model_create, model_effective_fields, model_generalizations, model_info_v1, model_management,
     model_patch, model_public_settings, model_rate_limits, model_visibility, moderation_model,
-    native_messages_hosts_settings, oauth_tokens, ollama_model_metadata, openai_chat_content,
+    native_messages_hosts_settings, non_llm_config, oauth_tokens, ollama_model_metadata, openai_chat_content,
     openai_credentials, openai_like_settings, openai_mock_transport, openai_provider,
     openai_realtime, openai_workload_identity, org_admin_keys, otel_settings, panw_prisma_airs,
     pass_through_registry, passthrough_request_policies, passthrough_runtime, passthrough_websocket, password_login, password_policy, payload_exclusions, pillar_runtime, pointfive_params, policy_engine,
@@ -639,23 +656,23 @@ sections! {
     prometheus_exporter, prometheus_request_budget, prompt_affinity, prompt_cache_accounting, prompt_injection, prompt_repositories, prompt_runtime, provider_resolution,
     provider_url_destination, proxy_base_url, proxy_custom_dispatch, proxy_hook_selection, proxy_provider_options, public_discovery, public_router_presets,
     quality_router, rag_records_and_chunking, rate_limit_usage, rate_limiter_settings,
-    rds_credentials, realtime_session_state, redis_cache, redis_cache_primitives, redis_credentials, redis_failure_policy,
+    rds_credentials, realtime_deployments, realtime_session_state, redis_cache, redis_cache_primitives, redis_credentials, redis_failure_policy,
     request_body, request_body_safety, request_form, request_headers, request_intake,
     request_metadata_safety, request_model_overrides, request_records, request_root_paths,
     request_scheduler, request_setup, request_setup_options, request_size_limit, resource_sdk_settings,
-    response_chat_request, responses_hook_policy, responses_id_security, responses_mcp_execute, responses_parameters, responses_ws_auth,
+    response_chat_request, responses_hook_policy, responses_poll_state, responses_id_security, responses_mcp_execute, responses_parameters, responses_ws_auth,
     responses_ws_native, retry_policy, router_compaction, router_core, router_weights,
     routing_budgets, routing_groups, routing_plugins, routing_state, routing_state_store,
     routing_timeouts, s3_response_cache, sandbox_dispatch, scheduled_job_stagger, secret_manager_bootstrap,
     security_headers, self_hosted_dispatch, semantic_embedding_inputs, semantic_router, sensitive_data_routing, service_callback,
     session_iteration_limits, session_token_codec, settings, speech_call, spend_reseed,
-    sso_presence, static_eligibility, stream_usage_cost, streaming_logging, studio_identity, summary_model_access, tag_matchers, tag_routing,
+    sso_callback_input, sso_presence, sso_status_debug, static_eligibility, stream_usage_cost, streaming_logging, studio_identity, summary_model_access, tag_matchers, tag_routing,
     team_admin_fields, team_create, team_fields, team_limits, team_state, tier_artifact_predictor,
     tier_definitions, tinyfish_route, token_counting, tokenizer_engines, transcription_call, trusted_network,
-    two_solver_classifier, ui_discovery, ui_session_cleanup, usage_routing, usage_routing_v2,
+    two_solver_classifier, ui_discovery, ui_session_cleanup, ui_session_token, usage_routing, usage_routing_v2,
     usage_v2_accounting, user_delete, user_fields, user_info, user_update, user_url_policy,
     vector_context_shaping, vector_store_registry, verbose_hooks, vertex_credential_sources, vertex_embedding_dispatch,
-    vertex_gcs_settings, vertex_image_credentials, vertex_schema_shaping, vigil_runtime, virtual_key_auth, virtual_key_routes, voyage_credentials,
+    vertex_gcs_settings, vertex_image_credentials, vertex_schema_shaping, vigil_runtime, virtual_key_auth, voyage_credentials,
     websearch_request_hooks, worker_options_reload, xai_identity, xai_oauth_settings, xecguard_runtime,
     config_param_cache, data_cloud_credentials, db_watchdog, enterprise_ml_credentials, fallback_errors, gateway_provider_keys, hosted_platform_keys, mcp_discovery, model_hub_credentials, prompts, public_skills_index, regional_host_keys, smtp_transport, weighted_failover,
 }

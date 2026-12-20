@@ -11,7 +11,9 @@ use crate::spec::task::Task;
 use crate::validate::agents::runner_problems;
 use crate::validate::command_args::{argument_problems, filtered_runs};
 use crate::validate::needs::{self, needed_paths};
-use crate::validate::task::{banned_tooling, crate_root_problems, scope_root_problems};
+use crate::validate::task::{
+    banned_tooling, command_problems, crate_root_problems, scope_root_problems,
+};
 use crate::validate::validate;
 use crate::yaml::read_yaml;
 
@@ -484,5 +486,23 @@ fn a_filterset_no_test_path_can_match_is_a_problem() {
     assert_eq!(
         argument_problems("cargo nextest run -p a -E 'test(/^a::tests::(::|$)/)'"),
         vec!["passes the filterset test(/^a::tests::(::|$)/) but no test path can match ::(::|$)"]
+    );
+}
+
+#[test]
+fn mutants_tests_needs_the_mutants_check_and_a_filterset_nextest_parses() {
+    let problems = |optional: &str, filterset: &str| {
+        let text = format!(
+            "{{id: B999, title: Probe, description: Probe., scope: {{paths: [crates/probe/**], lint_tables: false}}, references: [], dod: [{{text: Done., proof: [scope]}}], checks: {{optional: [{optional}], commands: [], mutants_tests: '{filterset}'}}, oracle_cases: [], deviations: [], out_of_scope: [], pitfalls: [], review_level: standard, budget: {{max_changed_lines: 100, max_new_expects: 0}}}}"
+        );
+        command_problems(&serde_saphyr::from_str::<Task>(&text).unwrap())
+    };
+    assert!(problems("mutants", "test(/^probe::/)").is_empty());
+    assert_eq!(
+        problems("", "test(/^probe::)"),
+        vec![
+            "B999: checks.mutants_tests narrows the mutants check, so checks.optional must list mutants",
+            "B999: checks.mutants_tests passes the filterset test(/^probe::) that cargo nextest can't parse (expected close regex)",
+        ]
     );
 }

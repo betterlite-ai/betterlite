@@ -4,7 +4,8 @@ description: >-
   Add HTTP oracle coverage for the regional chat configurations that B8170, B8172,
   B8173, B8175 and B8177 currently prove through helpers. B8312 builds their executable
   bindings and already tests ordinary MiniMax and NLP Cloud chat. This task verifies
-  the remaining transformations through that binding and B024's compatible-chat arm.
+  the remaining transformations through that binding and the compatible-chat routes
+  B10230 and B10232 add to the gateway.
   Write only fixtures; an implementation failure belongs to the component named below.
   No provider, selector, configuration section or route is registered here. The source
   functions are already assigned, so this task owns zero additional LiteLLM logic
