@@ -40,7 +40,7 @@ fn ports_for(
         config,
         environment: env,
         chat,
-        aws: &aws,
+        aws,
         logging: &started.proxy_logging,
         secrets: &started.secrets,
         live_environment: &started.environment,
@@ -53,7 +53,7 @@ fn aws_for(started: &Started, chat: &ChatExecutor, env: &Env) -> AwsCredentialCh
         .unwrap()
 }
 
-fn check_services(ports: &ClassPortInputs) {
+fn check_services(ports: &ClassPortInputs, chat: &ChatExecutor, started: &Started) {
     assert_eq!(ports.tool_cache.default_in_memory_ttl, Some(42.0_f64));
     assert!(!ports.routes.routes.is_empty());
     assert!(ports.embedder.get().is_none());
@@ -65,6 +65,16 @@ fn check_services(ports: &ClassPortInputs) {
     let before = SystemTime::now();
     let observed = ports.clock.now();
     assert!((before..=SystemTime::now()).contains(&observed));
+    assert!(Arc::ptr_eq(&ports.client.policy, &chat.client.policy));
+    assert!(Arc::ptr_eq(
+        &ports.client.deployments,
+        &chat.client.deployments
+    ));
+    assert!(Arc::ptr_eq(&ports.catalog, &chat.bundled_catalog));
+    assert!(Arc::ptr_eq(
+        &ports.usage_cache,
+        &started.proxy_logging.internal_usage_cache()
+    ));
 }
 
 #[tokio::test]
@@ -81,7 +91,7 @@ async fn handoff_vendor_ports_filled() {
     let chat = &handoff.startup.as_ref().unwrap().chat;
     let aws = aws_for(started, chat, &env);
     let ports = ports_for(&handoff, &config, &env, chat, &aws).unwrap();
-    check_services(&ports);
+    check_services(&ports, chat, started);
     assert!(!ports.strict_modes);
     assert!(!ports.add_function_to_prompt);
     let legacy = &ports.legacy_guardrails.by_name;
@@ -99,16 +109,6 @@ async fn handoff_vendor_ports_filled() {
     );
     assert!(ports.presidio.output_parse_pii);
     assert_eq!(ports.tls.verification, Verification::Disabled);
-    assert!(Arc::ptr_eq(&ports.client.policy, &chat.client.policy));
-    assert!(Arc::ptr_eq(
-        &ports.client.deployments,
-        &chat.client.deployments
-    ));
-    assert!(Arc::ptr_eq(&ports.catalog, &chat.bundled_catalog));
-    assert!(Arc::ptr_eq(
-        &ports.usage_cache,
-        &started.proxy_logging.internal_usage_cache()
-    ));
     handoff.stop().await;
 }
 
