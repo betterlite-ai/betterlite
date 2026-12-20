@@ -160,6 +160,10 @@ fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
     let usage_cache = logging.internal_usage_cache();
     for (name, requires_database) in PROXY_HOOKS {
         if requires_database && !logging.database_present {
+            tracing::debug!(
+                "Skipping proxy hook {}: it requires a database and no prisma client is configured",
+                name
+            );
             continue;
         }
         let installed = if name == "parallel_request_limiter" {
@@ -170,15 +174,13 @@ fn register_builtin_hooks(logging: &ProxyLogging) -> Result<(), RegistryError> {
         let callback = if let Some(callback) = installed {
             callback
         } else {
-            let Some(builtin) = logging
+            let builtin = logging
                 .builtin_hooks
                 .get()
                 .and_then(|hooks| hooks.entries.get(name))
-            else {
-                return Err(RegistryError::UnavailableAdapter {
+                .ok_or_else(|| RegistryError::UnavailableAdapter {
                     name: name.to_owned(),
-                });
-            };
+                })?;
             builtin(&usage_cache)
         };
         logging
