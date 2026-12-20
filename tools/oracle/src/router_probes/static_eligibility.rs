@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
 use betterlite_router::deployment_catalog::types::Candidates;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -114,12 +117,16 @@ async fn counted_facts(
     if !input.enable_pre_call_checks || (facts.messages.is_none() && facts.input.is_none()) {
         return facts;
     }
+    let Ok(tool_calls) = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)) else {
+        return facts;
+    };
     let payload = TokenPayload {
         messages: facts.messages.as_deref(),
         input: facts.input.as_ref(),
         instructions: facts.instructions.as_deref(),
         system: None,
         tools: &facts.tools,
+        tool_calls: &tool_calls,
     };
     facts.input_token_count = count_for_pre_call_checks(
         &lookup.model,
