@@ -50,7 +50,7 @@ const FLAG: &str = "LITELLM_ENABLE_PTU_COST_ATTRIBUTION";
 struct FlagManager;
 
 impl CustomSecretManager for FlagManager {
-    fn secret_manager_name(&self) -> &str {
+    fn secret_manager_name(&self) -> &'static str {
         "test"
     }
 

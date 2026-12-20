@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
@@ -646,7 +646,7 @@ fn world_reads_the_shared_secret_lookup() {
 struct RouteManager(Mutex<Vec<String>>);
 
 impl CustomSecretManager for RouteManager {
-    fn secret_manager_name(&self) -> &str {
+    fn secret_manager_name(&self) -> &'static str {
         "routes"
     }
 
@@ -664,7 +664,10 @@ impl CustomSecretManager for RouteManager {
         secret_name: &str,
         _optional_params: Option<&CustomParams>,
     ) -> Result<Option<SecretString>, CustomSecretError> {
-        self.0.lock().unwrap().push(secret_name.to_owned());
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(secret_name.to_owned());
         Ok(match secret_name {
             "WRITER" => Some(SecretString::from("postgresql://localhost/db")),
             PTU_COST_ATTRIBUTION_ENV_VAR => Some(SecretString::from("true")),
