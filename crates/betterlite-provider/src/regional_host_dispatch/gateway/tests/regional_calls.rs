@@ -499,8 +499,8 @@ fn typed_projection_keeps_a_wrapped_usage_chunk_as_shaped() {
     let omitted = projection::frame(event.as_bytes(), "m", false, UsageMode::Typed)
         .expect("a frame")
         .expect("a chunk");
-    let text = serde_json::to_string(&omitted).expect("json");
-    assert!(!text.contains("usage"), "{text}");
+    let omitted_text = serde_json::to_string(&omitted).expect("json");
+    assert!(!omitted_text.contains("usage"), "{omitted_text}");
 }
 
 // A usage-only upstream frame still gets the client choice and completion details the typed reader builds.
@@ -518,7 +518,9 @@ fn typed_projection_completes_a_usage_only_frame() {
     let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":1}"#;
     assert!(text.contains(details), "{text}");
     let malformed = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{}}"#;
-    assert!(projection::frame(malformed.as_bytes(), "m", true, UsageMode::Typed).is_err());
+    let error = projection::frame(malformed.as_bytes(), "m", true, UsageMode::Typed)
+        .expect_err("a malformed usage object is refused");
+    assert!(error.to_string().contains("prompt_tokens"), "{error}");
 }
 
 // Bedrock's grafted usage still fills the completion details its summary leaves out.
