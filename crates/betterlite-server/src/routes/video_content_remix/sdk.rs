@@ -35,6 +35,7 @@ use betterlite_openai::videos::VideoOptions;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use super::openai::{OpenAi, TransformError};
 
@@ -136,14 +137,20 @@ pub(super) fn rejected(message: String) -> VideoRouterError {
 }
 
 impl Calls {
-    // The plan consumes one logging state, through either the router port or the SDK port.
-    fn take_logging(&self) -> Result<Box<LoggingState>, VideoRouterError> {
+    // Both ports share a single logging state. Only take it once the input has decoded.
+    fn prepare<Input: DeserializeOwned>(
+        &self,
+        fields: VideoOptions,
+    ) -> Result<(Input, Box<LoggingState>), VideoRouterError> {
+        let input = serde_path_to_error::deserialize(JsonValue::Object(fields))
+            .map_err(|error| rejected(error.to_string()))?;
         let logging = self
             .logging
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        logging.ok_or_else(|| rejected("the video request was already dispatched".to_owned()))
+            .take()
+            .ok_or_else(|| rejected("the video request was already dispatched".to_owned()))?;
+        Ok((input, logging))
     }
 
     fn env(&self) -> PrePostEnv<'_> {
@@ -167,8 +174,7 @@ impl Calls {
 #[async_trait]
 impl Direct for Calls {
     async fn content(&self, fields: VideoOptions) -> Result<Vec<u8>, VideoRouterError> {
-        let input: Content = serde_path_to_error::deserialize(JsonValue::Object(fields))
-            .map_err(|error| rejected(error.to_string()))?;
+        let (input, mut logging) = self.prepare::<Content>(fields)?;
         let call = VideoContentRequest {
             video_id: input.video_id,
             custom_llm_provider: input.custom_llm_provider,
@@ -179,22 +185,17 @@ impl Direct for Calls {
             timeout: None,
             kwargs: input.kwargs,
         };
-        let mut logging = self.take_logging()?;
-        Box::pin(self.caller.avideo_content(call, None, &mut logging))
-            .await
-            .map_err(|error| {
-                if let VideoContentCallError::Mapped { class, message } = error {
-                    VideoRouterError::Mapped { class, message }
-                } else {
-                    rejected(error.to_string())
-                }
-            })
+        match Box::pin(self.caller.avideo_content(call, None, &mut logging)).await {
+            Ok(bytes) => Ok(bytes),
+            Err(VideoContentCallError::Mapped { class, message }) => {
+                Err(VideoRouterError::Mapped { class, message })
+            }
+            Err(error) => Err(rejected(error.to_string())),
+        }
     }
 
     async fn remix(&self, fields: VideoOptions) -> Result<JsonValue, VideoRouterError> {
-        let input: Remix = serde_path_to_error::deserialize(JsonValue::Object(fields))
-            .map_err(|error| rejected(error.to_string()))?;
-        let mut logging = self.take_logging()?;
+        let (input, mut logging) = self.prepare::<Remix>(fields)?;
         let transport = VideoRemixListTransport {
             source: self.caller.providers.clone(),
         };

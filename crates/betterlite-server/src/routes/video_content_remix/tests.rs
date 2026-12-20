@@ -120,6 +120,21 @@ async fn deployment_team_boundary() {
 }
 
 #[tokio::test]
+async fn logging_taken_after_decode() {
+    let direct = job("cinema").await.direct;
+    let mut fields = VideoOptions::new();
+    fields.insert("video_id".to_owned(), JsonValue::from("video_123"));
+    fields.insert("custom_llm_provider".to_owned(), JsonValue::from("unknown"));
+    let malformed = direct.remix(fields.clone()).await.unwrap_err();
+    assert!(malformed.to_string().contains("prompt"));
+    let unsupported = direct.content(fields.clone()).await.unwrap_err();
+    assert!(unsupported.to_string().contains("unknown"));
+    fields.insert("prompt".to_owned(), JsonValue::from("change"));
+    let duplicate = direct.remix(fields).await.unwrap_err();
+    assert!(duplicate.to_string().contains("already dispatched"));
+}
+
+#[tokio::test]
 async fn unsupported_router_operations() {
     let calls = job("cinema").await.router.unwrap();
     let check = |result: Result<VideoReply, VideoRouterError>| {

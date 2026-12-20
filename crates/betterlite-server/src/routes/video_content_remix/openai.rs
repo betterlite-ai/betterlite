@@ -96,6 +96,14 @@ impl VideoConfigLookup for OpenAi {
     }
 }
 
+type Transformed<T> = Result<T, TransformError>;
+
+// Both OpenAI request transforms return a provider URL and JSON fields.
+fn render(request: Result<(String, VideoOptions), VideoError>) -> Transformed<(String, Params)> {
+    let (url, data) = request?;
+    Ok((url, transcode(&data)?))
+}
+
 impl VideoHttpConfig for OpenAi {
     type Error = TransformError;
 
@@ -103,12 +111,7 @@ impl VideoHttpConfig for OpenAi {
         self.headers(request.api_key, request.litellm_params)
     }
 
-    fn get_complete_url(
-        &self,
-        _model: &str,
-        api_base: Option<&str>,
-        _params: &Params,
-    ) -> Result<String, Self::Error> {
+    fn get_complete_url(&self, _: &str, api_base: Option<&str>, _: &Params) -> Transformed<String> {
         Ok(complete_url(api_base))
     }
 
@@ -118,7 +121,7 @@ impl VideoHttpConfig for OpenAi {
         _prompt: &str,
         _params: &Params,
         _context: VideoRequestContext<'_>,
-    ) -> Result<(Params, RequestFiles, String), Self::Error> {
+    ) -> Transformed<(Params, RequestFiles, String)> {
         Err(TransformError::Operation)
     }
 
@@ -128,7 +131,7 @@ impl VideoHttpConfig for OpenAi {
         _model: &str,
         _reply: VideoReply<'_>,
         _data: Option<&Params>,
-    ) -> Result<VideoObject, Self::Error> {
+    ) -> Transformed<VideoObject> {
         Err(TransformError::Operation)
     }
 
@@ -138,9 +141,8 @@ impl VideoHttpConfig for OpenAi {
         id: &str,
         variant: Option<&str>,
         context: VideoRequestContext<'_>,
-    ) -> Result<(String, Params), Self::Error> {
-        let (url, data) = content_request(id, context.api_base, variant)?;
-        Ok((url, transcode(&data)?))
+    ) -> Transformed<(String, Params)> {
+        render(content_request(id, context.api_base, variant))
     }
 
     // ast-grep-ignore: no-long-names
@@ -148,7 +150,7 @@ impl VideoHttpConfig for OpenAi {
         &self,
         reply: &UpstreamResponse,
         _log: &mut VideoLogging,
-    ) -> Result<Vec<u8>, Self::Error> {
+    ) -> Transformed<Vec<u8>> {
         // OpenAI's content GET hands every response body to the download route.
         Ok(reply.body.clone())
     }
@@ -161,11 +163,12 @@ impl VideoRemixListConfig for OpenAi {
 
     fn get_complete_url(
         &self,
-        _model: &str,
+        model: &str,
         api_base: Option<&str>,
-        _params: &Params,
+        params: &Params,
     ) -> Result<String, ConfigFailure> {
-        Ok(complete_url(api_base))
+        VideoHttpConfig::get_complete_url(self, model, api_base, params)
+            .map_err(ConfigFailure::from)
     }
 
     fn transform_video_remix_request(
@@ -180,9 +183,7 @@ impl VideoRemixListConfig for OpenAi {
             .transpose()
             .map_err(TransformError::from)?
             .unwrap_or_default();
-        let (url, data) =
-            remix_request(id, prompt, context.api_base, &body).map_err(TransformError::from)?;
-        Ok((url, transcode(&data).map_err(TransformError::from)?))
+        render(remix_request(id, prompt, context.api_base, &body)).map_err(ConfigFailure::from)
     }
 
     fn transform_video_remix_response(
