@@ -1,0 +1,9 @@
+task: B3427
+deviations:
+  - what: An invalid JSON body or a non-object returns HTTP 400 invalid_request_error with param request_body on update, delete and cancel.
+    why: LiteLLM decodes and writes the path ID before its exception handler, so these input errors otherwise escape as a plain 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L352-L357
+  - what: An eval mutation body cannot set api_base. The handler rejects it with HTTP 400.
+    why: A request must never redirect the server's credentials to a caller-selected URL. Deployment configuration can supply api_base after admission.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L354-L370
+kept_bugs: []

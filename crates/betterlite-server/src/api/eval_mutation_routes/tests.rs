@@ -1,8 +1,8 @@
 #![cfg(test)]
 
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -18,7 +18,9 @@ use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_base::auth_context::testing::master_caller;
+use futures_util::stream;
 use rstest::rstest;
+use tokio::sync::OnceCell;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
@@ -97,7 +99,11 @@ impl EvalExceptions for Calls {
             Some("research")
         );
         assert_eq!(call.version, env!("CARGO_PKG_VERSION"));
-        assert_eq!(call.data.get("eval_id").unwrap(), "ev-123");
+        assert_eq!(
+            call.data.get("eval_id"),
+            self.admitted.get().unwrap().data.get("eval_id")
+        );
+        assert!(call.request.uri.path().starts_with("/v1/evals/"));
         if matches!(failure, Failure::PreCall(_)) {
             assert_eq!(call.data.get("stage").unwrap(), "stopped");
             assert!(call.logging.is_none());
@@ -218,7 +224,7 @@ async fn model_selection(
     let mut incoming = request(Method::POST, &format!("{ITEM}{query}"), body);
     incoming
         .headers_mut()
-        .insert("X-LiteLLM-Model", header.parse().unwrap());
+        .insert("x-litellm-model", header.parse().unwrap());
     let observed = inspect(incoming).await;
     assert_eq!(observed.model.as_deref(), expected);
     assert_eq!(
@@ -228,13 +234,18 @@ async fn model_selection(
 }
 
 #[rstest]
-#[case::update(Method::POST, ITEM, r#"{"eval_id":"body"}"#)]
-#[case::delete(Method::DELETE, ITEM, r#"{"eval_id":null}"#)]
-#[case::cancel(Method::POST, CANCEL, r#"{"eval_id":{"invalid":"ignored"}}"#)]
+#[case::update(Method::POST, "/v1/evals/ev%20two", r#"{"eval_id":"body"}"#, "ev two")]
+#[case::delete(Method::DELETE, ITEM, r#"{"eval_id":null}"#, "ev-123")]
+#[case::cancel(Method::POST, CANCEL, r#"{"eval_id":{"invalid":"ignored"}}"#, "ev-123")]
 #[tokio::test]
-async fn path_id_override(#[case] method: Method, #[case] path: &str, #[case] body: &str) {
+async fn path_id_override(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] body: &str,
+    #[case] expected: &str,
+) {
     let observed = inspect(request(method, path, body)).await;
-    assert_eq!(observed.data.get("eval_id").unwrap(), "ev-123");
+    assert_eq!(observed.data.get("eval_id").unwrap(), expected);
 }
 
 #[rstest]
@@ -371,8 +382,9 @@ async fn finish(server: Serving) -> Captured {
 
 mod error_handling {
     use super::{
-        CANCEL, Deployment, Duration, EvalRouteError, Failure, ITEM, Method, StatusCode, app,
-        finish, inspect, proceed, reply, request, rstest, serve,
+        Body, CANCEL, Deployment, Duration, EvalRouteError, Failure, ITEM, Method, StatusCode, app,
+        empty_config, finish, inspect, io, proceed, reply, request, rstest, serve, state_for,
+        stream,
     };
     use tower::ServiceExt as _;
 
@@ -380,6 +392,18 @@ mod error_handling {
     async fn pre_call_failure() {
         let observed = inspect(request(Method::POST, ITEM, "{}")).await;
         assert_eq!(observed.route, "aupdate_eval");
+    }
+
+    #[tokio::test]
+    async fn wrong_model_type_kept_for_validation() {
+        let observed = inspect(request(
+            Method::DELETE,
+            "/v1/evals/ev-123?model=query",
+            r#"{"model":9}"#,
+        ))
+        .await;
+        assert_eq!(observed.model, None);
+        assert_eq!(observed.data.get("model").unwrap(), 9_u8);
     }
 
     #[tokio::test]
@@ -393,6 +417,61 @@ mod error_handling {
         assert!(
             matches!(calls.caught.get(), Some(Failure::BadArguments(error)) if error.path().to_string() == "name")
         );
+    }
+
+    #[tokio::test]
+    async fn invalid_timeout() {
+        let (router, calls) = app(Some(Deployment(String::new())));
+        let response = router
+            .oneshot(proceed(Method::POST, CANCEL, r#"{"timeout":-1}"#))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(matches!(calls.caught.get(), Some(Failure::Timeout(_))));
+    }
+
+    #[rstest]
+    #[case::delete(Method::DELETE, ITEM)]
+    #[case::cancel(Method::POST, CANCEL)]
+    #[tokio::test]
+    async fn unsupported_provider(#[case] method: Method, #[case] path: &str) {
+        let (router, calls) = app(Some(Deployment(String::new())));
+        let response = router
+            .oneshot(proceed(method, path, r#"{"custom_llm_provider":"azure"}"#))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let Some(Failure::Lifecycle(failure)) = calls.caught.get() else {
+            panic!("expected a lifecycle failure");
+        };
+        assert_eq!(failure.class.metadata().status_code, 400);
+        assert!(failure.error.to_string().contains("azure"));
+    }
+
+    #[tokio::test]
+    async fn unreadable_stream() {
+        let (router, calls) = app(None);
+        let mut incoming = request(Method::POST, ITEM, "");
+        let broken = Err::<String, _>(io::Error::other("broken body"));
+        *incoming.body_mut() = Body::from_stream(stream::iter([broken]));
+        let response = router.oneshot(incoming).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(calls.admitted.get().is_none());
+        assert!(calls.caught.get().is_none());
+    }
+
+    #[tokio::test]
+    async fn oversized_body() {
+        let (router, calls) = app(None);
+        let mut incoming = request(Method::DELETE, ITEM, "");
+        let mut config = empty_config();
+        config.sections.request_size_limit.max_request_size_mb = Some(0.5_f64);
+        incoming.extensions_mut().insert(state_for(&config));
+        *incoming.body_mut() = Body::from(vec![b' '; 524_289]);
+        let response = router.oneshot(incoming).await.unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(calls.admitted.get().is_none());
+        assert!(calls.caught.get().is_none());
     }
 
     #[tokio::test]
@@ -489,7 +568,7 @@ async fn response_contracts(
     )
     .unwrap();
     let (router, calls) = app(Some(Deployment(format!("http://{}", server.address))));
-    let payload = r#"{"eval_id":"wrong","model":"before","name":"new","metadata":{"topic":"abc","headers":"private"},"extra_body":{"choice":true},"custom_llm_provider":null}"#;
+    let payload = r#"{"eval_id":"wrong","model":"before","timeout":8,"extra_headers":{"x-extra":"forwarded"},"name":"new","metadata":{"topic":"abc","headers":"private"},"extra_body":{"choice":true},"custom_llm_provider":null}"#;
     let incoming = proceed(method.clone(), path, payload);
     let response = router.oneshot(incoming).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -505,20 +584,29 @@ async fn response_contracts(
     assert_eq!(bytes.as_ref(), expected.as_bytes());
     assert!(calls.caught.get().is_none());
     let wire = finish(server).await;
+    assert_wire(&wire, &method, path);
+}
+
+fn assert_wire(wire: &Captured, method: &Method, path: &str) {
     assert_eq!(wire.line, format!("{method} {path} HTTP/1.1"));
     assert!(
         wire.head
             .to_ascii_lowercase()
             .contains("authorization: bearer deployment-token")
     );
+    assert!(
+        wire.head
+            .to_ascii_lowercase()
+            .contains("x-extra: forwarded")
+    );
     if path == CANCEL {
         assert_eq!(wire.body, "{}");
-    } else if method == Method::DELETE {
+    } else if *method == Method::DELETE {
         assert!(wire.body.is_empty());
     } else {
         let fields: Object = serde_json::from_str(&wire.body).unwrap();
         assert_eq!(fields.get("name").unwrap(), "new");
-        assert_eq!(fields.get("choice").unwrap(), true);
+        assert_eq!(fields.get("choice"), Some(&JsonValue::Bool(true)));
         let metadata = fields.get("metadata").unwrap();
         assert_eq!(metadata.get("topic").unwrap(), "abc");
         assert!(metadata.get("headers").is_none());
