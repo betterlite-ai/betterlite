@@ -85,6 +85,7 @@ dod:
   proof: [v2-pre-call-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^strategy::/) | test(/^router_core::/) | test(/^routing::router_core::/) | test(/^routing::io_token_limits::/) | test(/^app::inference::router_completion::/)'
   commands:
   - id: strategy-tests
     why: A strategy arm still reads cold state when its service holds data.
