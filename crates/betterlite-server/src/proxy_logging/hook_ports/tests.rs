@@ -378,7 +378,7 @@ async fn hook_ports_listed_guardrail_applies_the_content_filter(
     } else {
         assert_eq!(outcome.unwrap().texts, Some(vec![said.to_owned()]));
     }
-    let recorded = request.get("metadata").unwrap().clone();
+    let recorded = request["metadata"].clone();
     assert_eq!(
         target,
         GuardrailLogTarget {
