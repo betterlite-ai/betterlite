@@ -391,6 +391,7 @@ pub mod resource_sdk_settings;
 pub mod responses_id_security;
 pub mod responses_mcp_execute;
 pub mod responses_parameters;
+pub mod responses_session_lookup;
 pub mod responses_ws_auth;
 pub mod responses_ws_native;
 pub mod retry_policy;

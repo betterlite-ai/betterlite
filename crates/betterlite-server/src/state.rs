@@ -154,6 +154,7 @@ pub struct ServerState {
     pub request_body_safety: request_body_safety::Slot,
     pub request_intake: request_intake::Slot,
     pub request_setup: request_setup::Slot,
+    pub sdk_callbacks: sdk_callbacks::Slot,
     pub self_hosted_runtime: self_hosted_runtime::Slot,
     pub spend_runtime: spend_runtime::Slot,
     // the server's one subscription runtime, shared by every chatgpt and github_copilot deployment
@@ -247,6 +248,7 @@ impl ServerState {
             request_body_safety: request_body_safety::Slot::new(config, &shared),
             request_intake: request_intake::Slot::new(config, &shared),
             request_setup: request_setup::Slot::new(config, &shared),
+            sdk_callbacks: sdk_callbacks::Slot::default(),
             self_hosted_runtime: self_hosted_runtime::Slot::new(config, &shared),
             spend_runtime: spend_runtime::Slot::new(config, &shared),
             subscription_runtime: Arc::new(SubscriptionRuntime::new(config, &shared.client)),

@@ -1,0 +1,195 @@
+id: B10606
+title: /utils/model_info reads the live router's registered cost map and model info cache, and that map follows runtime deployment upserts
+description: >-
+  LiteLLM keeps one litellm.model_cost. Every deployment its router adds registers the model id and the backend key
+  there (router.py L10083-L10155 into register_model, utils.py L3317-L3423, which stores the looked-up record under the
+  record's own key), and every register_model clears both get_model_info caches (utils.py L5576-L5588).
+  model_info_lookup (GET /utils/model_info, proxy_server.py L14105-L14135) calls the cached litellm.get_model_info and
+  answers 404 unless the answer's key is a litellm.model_cost key, so a registered deployment answers 200: a config
+  deployment of openai/acme-finetune with model_info limits registers that backend key, and an ollama/test-runtime
+  deployment registers test-runtime with its /api/show limits (B10574), after which Ollama's static check finds the key
+  (ollama/common_utils.py L142-L154) and the route asks no server. A deployment the database sync adds registers the
+  same way. betterlite's utility routes read the bundled asset instead (MetadataState::build,
+  crates/betterlite-server/src/utility_routes/metadata.rs L35-L56, parses it on every request), so a model only a
+  registration knows answers 404.
+
+
+  The router's map. ProxyRouter (crates/betterlite-router-ports/src/proxy_router/router.rs L54) keeps `cost_map:
+  ModelCostMap`, built once from its registry after set_model_list (construction.rs L176-L177). deployment_sync's
+  upsert_live (crates/betterlite/src/deployment_sync/router_port/catalog.rs L177-L219) registers a database deployment
+  into `router.registry` only, so the map that model info and group info read (proxy_router/model_info.rs L107,
+  crates/betterlite-server/src/proxy_router/source.rs L122 and L128) never sees it. Make the field `cost_map:
+  RwLock<Arc<ModelCostMap>>`, add `cost_map_snapshot(&self) -> Arc<ModelCostMap>`, read per call the way
+  catalog_snapshot is, and `refresh_cost_map(&self, registry: &ModelRegistry) -> Result<(), ProxyRouterError>`, which
+  swaps in the map built from registry.model_cost. Both go in router.rs's one impl block. Move construction.rs's
+  serialize-and-parse lines into one function there that build_catalog and refresh_cost_map both call. upsert_live
+  calls refresh_cost_map after an upsert that added or changed a deployment, while it still holds the registry guard
+  and before publish; a failure logs at error level with the deployment id, as the upsert's own failures do. After the
+  swap it clears the router's model info caches (the model_info_cache invalidate_router_caches clears, and the read
+  MetadataCaches B10574 adds), since a read between the registration's clear and the swap could cache a record built
+  over the old map. delete_live stays as it is: LiteLLM's delete_deployment leaves litellm.model_cost alone
+  (router.py L10183-L10220). Update every reader of the field; grep `\.cost_map` in betterlite-router-ports,
+  betterlite-server and betterlite.
+
+
+  The utility routes. MetadataState::build takes the installed router, `state.shared.router.get()`, as a third
+  argument and keeps it. With a router, its cost_map (now `Arc<ModelCostMap>`) is the router's cost_map_snapshot(),
+  LiteLLM's litellm.model_cost with every registration; with an empty handle it parses the bundled asset as it does now.
+  All four callers pass it (model_info.rs L59, provider_counter.rs L76, supported_params.rs L56, transform.rs L121),
+  since LiteLLM's token counter, supported params and transform read the same global. The resolution stays
+  MetadataState's own: the router's lookup reads other tables (proxy_router/build.rs L118-L136: no JSON provider
+  registry until B10609, the router's environment rather than environment_variables), so only the cost map comes
+  from the router.
+
+
+  One record, one cache. typed_model_info and model_info_fields (utility_routes/model_info.rs L75-L130), with
+  MetadataState::fireworks_catalog (metadata.rs L71-L89), rebuild what router-ports' full_model_info
+  (proxy_router/model_info.rs L111-L148, with its fireworks_catalog L174-L193) already assembles over
+  full_model_metadata::get_model_info: the helper record, the provider overlay, then supported_openai_params. Make
+  full_model_info pub, taking the dynamic source and the MetadataCaches as arguments if B10574 has not already, and
+  call it from the route with MetadataState's resolution and cost map, B10575's SelfHostedMetadata and the HF client
+  the route builds now. Pass the installed router's read MetadataCaches (B10574's port of _cached_get_model_info,
+  utils.py L6407-L6500), so /utils/model_info and /model/info share one cache that every registration clears, and
+  with no router a zero-capacity MetadataCaches, the stand-in full_model_info uses today (L138-L142). Delete the
+  route's two functions and MetadataState::fireworks_catalog, which then has no caller. A None answer stays the
+  route's 404. full_model_info returns a copy of the record's fields, so the raw entry from metadata.cost_map under
+  the record's key is merged into that copy and never into the cached record.
+
+
+  Tests. betterlite-router-ports proxy_router tests, names containing `cost_map_refresh_`: after the registry gains a
+  key, refresh_cost_map makes cost_map_snapshot answer it, and a snapshot taken before keeps the old map. deployment_sync
+  router_port tests, names starting `cost_map_follows_`: upserting openai/acme-finetune with model_info max_input_tokens
+  4096 into a built router puts the key in cost_map_snapshot and makes RouterModelInfoLookup::model_info answer 4096;
+  upserting the same deployment again keeps the same Arc (Arc::ptr_eq). utility_routes tests, names starting
+  `registered_`, with a router built from hand-written RouterParts entries and installed with state.shared.router's
+  install (install_from_config would drop the model_info limits the tests read): /utils/model_info answers
+  200 for the openai/acme-finetune deployment's backend key with its model_info limits; the same lookup with an empty
+  handle answers 404; on the multi-thread runtime against a local TCP server, two lookups of lemonade/test-runtime with
+  a router installed send one GET.
+
+
+  HTTP cases. tools/oracle/cases/utils/registered-model-info.yaml: general_settings master_key sk-test and
+  background_health_checks false; deployments acme (litellm_params openai/acme-finetune, api_key sk-provider,
+  input_cost_per_token 0.000001 and output_cost_per_token 0.000002, the custom pricing keys the config loader accepts;
+  model_info id acme-id) and runtime (ollama/test-runtime, api_base {{upstream}}, model_info id
+  runtime-ollama); env OLLAMA_API_BASE={{upstream}}; one upstream 200 reply for startup's /api/show with model_info
+  llama.context_length 8192 and a template that mentions Tools. Two steps with Authorization Bearer sk-test: GET
+  /utils/model_info?model=openai/acme-finetune answers 200 over the backend key the registration wrote (its
+  shared entry carries no custom pricing, types/utils.py L3866-L3875), and GET
+  /utils/model_info?model=ollama/test-runtime answers 200 with key test-runtime, the 8192 limits and
+  supports_function_calling true; neither step sends an upstream request. tools/oracle/cases/utils/registered-lemonade-model-info.yaml:
+  one deployment lemon (lemonade/test-runtime, model_info id runtime-lemonade), env LEMONADE_API_BASE={{upstream}}/api/v1,
+  upstream replies with recipe_options.ctx_size 2048 for startup's registration and 8192 for the first lookup; two
+  steps GET /utils/model_info?model=lemonade/test-runtime both answer 200, the first sends GET
+  /api/v1/models/test-runtime and the second sends nothing, since LiteLLM's get_model_info cache answers it. Both
+  cases compare status, body and content-type, and the upstream method, path and authorization. Before this task
+  both cases answer 404 on every step, the Ollama step asks /api/show again and the Lemonade steps ask twice.
+  Roughly 500 changed lines.
+scope:
+  paths:
+  - crates/betterlite-router-ports/src/proxy_router/router.rs
+  - crates/betterlite-router-ports/src/proxy_router/construction.rs
+  - crates/betterlite-router-ports/src/proxy_router/model_info.rs
+  - crates/betterlite-router-ports/src/proxy_router/model_info/**
+  - crates/betterlite-router-ports/src/proxy_router/tests.rs
+  - crates/betterlite-router-ports/src/proxy_router/tests/**
+  - crates/betterlite-server/src/proxy_router/source.rs
+  - crates/betterlite-server/src/utility_routes/metadata.rs
+  - crates/betterlite-server/src/utility_routes/model_info.rs
+  - crates/betterlite-server/src/utility_routes/provider_counter.rs
+  - crates/betterlite-server/src/utility_routes/supported_params.rs
+  - crates/betterlite-server/src/utility_routes/transform.rs
+  - crates/betterlite-server/src/utility_routes/tests.rs
+  - crates/betterlite-server/src/utility_routes/tests/**
+  - crates/betterlite/src/deployment_sync/router_port/catalog.rs
+  - crates/betterlite/src/deployment_sync/router_port/catalog/**
+  - crates/betterlite/src/deployment_sync/router_port/tests.rs
+  - crates/betterlite/src/deployment_sync/router_port/tests/**
+  - tools/oracle/cases/utils/registered-model-info.yaml
+  - tools/oracle/cases/utils/registered-lemonade-model-info.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L14105-L14135
+  why: The route, its cached get_model_info call and the 404 for a key litellm.model_cost lacks.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10083-L10155
+  why: Each deployment registers its model id and backend key into litellm.model_cost.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3317-L3423
+  why: register_model stores the looked-up record under that record's key and updates the map in place.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5576-L5588
+  why: Every cost-map change clears both model info caches.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6407-L6500
+  why: get_model_info's lru cache, shared by the route and the router's reads.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/ollama/common_utils.py#L142-L154
+  why: The Ollama static check reads litellm.model_cost, registrations included.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10183-L10220
+  why: delete_deployment leaves litellm.model_cost unchanged, so a delete refreshes nothing.
+dod:
+- text: >-
+    The router's cost map is read per call and follows its registry: a runtime upsert that adds or changes a
+    deployment swaps in the rebuilt map and clears the router's model info caches.
+  proof: [cost-map-follows, regressions]
+- text: >-
+    The four utility routes read the installed router's registered cost map, so /utils/model_info answers 200 for a
+    registered deployment as LiteLLM does, and the bundled map only with no router installed.
+  proof: [registered-tests, oracle]
+- text: >-
+    /utils/model_info builds its record through router-ports' full_model_info over the router's read caches, so a
+    repeated Lemonade lookup asks its server once, and the route's own composition and Fireworks catalog are gone.
+  proof: [registered-tests, one-record, oracle]
+- text: The router, utility route, proxy router source and deployment sync tests keep passing.
+  proof: [regressions]
+checks:
+  mutants_tests: 'test(/^proxy_router::/) | test(/^utility_routes::/) | test(/^deployment_sync::/)'
+  optional: [mutants]
+  commands:
+  - id: registered-tests
+    why: the utility routes still read the bundled map, or the lookup skips the router's cache
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^utility_routes::tests::registered_/)'
+  - id: cost-map-follows
+    why: the router's map stays the one built at start, or an upsert does not reach it
+    run: >-
+      cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::.*cost_map_refresh_/)'
+      && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::router_port::tests::cost_map_follows_/)'
+  - id: one-record
+    why: the route still composes its own record and Fireworks catalog instead of calling full_model_info
+    run: >-
+      test -z "$(grep -n -E 'fn (typed_model_info|model_info_fields)' crates/betterlite-server/src/utility_routes/model_info.rs)"
+      && test -z "$(grep -n 'fn fireworks_catalog' crates/betterlite-server/src/utility_routes/metadata.rs)"
+      && grep -q 'full_model_info' crates/betterlite-server/src/utility_routes/model_info.rs
+  - id: regressions
+    why: the locked map or the new route record broke a router, utility route, source or sync test
+    run: >-
+      grep -q 'fn refresh_cost_map' crates/betterlite-router-ports/src/proxy_router/router.rs
+      && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^utility_routes::/) | test(/^proxy_router::/) | test(/^routes::model_info_v1::/) | test(/^routes::model_info_v2::/) | test(/^routes::model_management::/)'
+      && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^deployment_sync::/) | test(/^lifespan::router_boot::/)'
+oracle_cases:
+- tools/oracle/cases/utils/registered-model-info.yaml
+- tools/oracle/cases/utils/registered-lemonade-model-info.yaml
+- tools/oracle/cases/utils/self-hosted-model-info.yaml
+- tools/oracle/cases/utils/wiring/supported-params.yaml
+- tools/oracle/cases/utils/wiring/token-counter.yaml
+- tools/oracle/cases/utils/wiring/transform-request.yaml
+- tools/oracle/cases/self-hosted-native/metadata/ollama-metadata.yaml
+- tools/oracle/cases/self-hosted-native/metadata/lemonade-metadata.yaml
+- tools/oracle/cases/self-hosted-native/metadata/metadata-fallback.yaml
+deviations: []
+out_of_scope:
+- "The self-hosted source at registration and on /model/info, and the router's read MetadataCaches: B10574, before this task. The route's SelfHostedMetadata: B10575, before this task."
+- "A cost-map reload reaching the router: B10428, which calls refresh_cost_map from follow and pairs fast_mode with the map."
+- "The store the no-router branch reads after a reload: B10410."
+- "/model_group/info and /model/deprecations on the live router: B10607."
+- "The router's resolution tables, its JSON provider registry and its environment: B10609. The route keeps MetadataState's resolution."
+pitfalls:
+- "B10574 adds the read MetadataCaches and edits router.rs, model_info.rs and catalog.rs before this task; keep its reads and its cache clears, and change only the map field and its readers."
+- "upsert_live holds the registry Mutex; take the map's write lock inside it, the order source.rs uses (registry, then map), never the reverse."
+- "An upsert that answers Ok(None) changed nothing, so refresh only on Ok(Some(_)): the rebuild serializes the whole registry, about 3 MB."
+- "Load cost_map_snapshot once in MetadataState::build, so the record, the static Ollama check and the raw-entry merge of one request read the same map."
+- "The shared cache keys on CacheKey::for_request; pass api_base None and api_key None as the route does now, or the route and /model/info miss each other's entries."
+- "full_model_info returns None when get_model_info refuses a record that already carries supported_openai_params, as LiteLLM's ModelInfo(**...) raises; that is the route's 404 like any lookup failure."
+- "catalog.rs is at 248 lines and B10574 adds to it; if the refresh takes it past 300, put the refresh in catalog/cost_map.rs and declare it in catalog.rs."
+- "B10410 rewrites MetadataState::build's bundled branch, and B10411 and B10447 edit router.rs and model_info.rs; whichever lands second keeps both changes. B10428 lands after this task and builds on refresh_cost_map."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

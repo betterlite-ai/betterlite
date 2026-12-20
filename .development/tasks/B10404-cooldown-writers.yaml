@@ -53,6 +53,10 @@ description: >-
   response_headers, then litellm_response_headers, the first that is set; exception_mapping_utils.py L193-L210) and
   reads its retry-after case-insensitively through retry_policy::retry_after::parse_retry_after and seconds_until, a
   value that does not parse reading as -1 (utils.py L7197-L7228). The exception text is the ExceptionFacts message.
+  B10617 builds the same facts for a Python router attempt, which has the attempt's request map and its ErrorClass but
+  no LoggingState, so write the reads over litellm_params (the deployment id, the model group, the cost-poll guard, and
+  the caller-timeout facts with the call's start and end times as arguments) and the message reads (the wrapped APIConnectionError, the exception text) as functions
+  that take the litellm_params map or the message, which from_logging calls with model_call_details' litellm_params.
 
 
   Success and rpm facts. In crates/betterlite-router/src/router_observations/logged.rs (declare it in
@@ -62,6 +66,8 @@ description: >-
   a failure's LoggingState, and `DeploymentUsage` from a DeploymentSpec: the deployment's tpm and rpm, its
   litellm_params tpm and rpm, its model_info tpm and rpm and whether it has io token limits (router.py
   L8145-L8180), the reads _increment_deployment_usage makes.
+  Write the litellm_params reads here (model group, deployment name, model_info id, the counted-tokens marker) over
+  the params map as well, with total_tokens an argument, since B10617 calls them with a router attempt's request.
 
 
   Server adapters. In routing/cooldown_policy/listener.rs write `RouterFailures`, built from the routing Runtime
@@ -188,6 +194,7 @@ out_of_scope:
   - "Running failure_handler for chat failures and the FailureDeps parts: B10353 and B10344. Running the success handlers on a served chat call: B10346."
   - "Per-attempt failure logging inside RouterCompletion's retry and fallback walk, where LiteLLM's inner wrapper logs each failed deployment: B9946, whose router target gets the request's logging handle on every attempt and runs B10353's call step when the dispatch fails. The gateway routes make one attempt until B10418 moves chat onto RouterCompletion."
   - "The fallback trigger (_trigger_cooldown_for_failed_deployment): the fallback walk."
+  - "The Python router's callbacks around its attempts, over the attempt's request map: B10617."
 pitfalls:
   - "Read the deployment id only from litellm_params.model_info, which the server stamps when it picks; never from request metadata a caller controls."
   - "There is no From<normalize::class::Class> for FailureClass; write the table in failed_call.rs from litellm/exceptions.py's hierarchy, ContentPolicyViolationError before BadRequestError."
