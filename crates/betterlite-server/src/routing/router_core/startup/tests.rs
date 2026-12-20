@@ -11,9 +11,9 @@ use betterlite_logging::logging_metadata::base64::Base64Truncator;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_prompts::arguments::json::Object as PromptObject;
-use betterlite_prompts::cache_accounting::dialect::ModelFacts;
+use betterlite_prompts::cache_accounting::dialect::ModelFacts as _;
 use betterlite_prompts::cache_defaults::chat::{RouterProjection, messages_with_defaults};
-use betterlite_prompts::cache_defaults::{CacheFacts, CachePolicy};
+use betterlite_prompts::cache_defaults::{CacheFacts as _, CachePolicy};
 use betterlite_prompts::message_content::Message;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::io_token_reservations::clock::minute_label;
@@ -42,6 +42,7 @@ use serde_json::Number;
 use super::startup_services;
 use crate::routing::prompt_affinity::DualCachePins;
 use crate::routing::prompt_affinity::facts;
+use crate::routing::router_core::RouterServices;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -49,6 +50,14 @@ use crate::state::ServerState;
 const FLAG_ENV: &str = "LITELLM_ENABLE_ANTHROPIC_PROMPT_CACHING";
 const RAW_MESSAGES: &str = r#"[{"role":"user","content":"hello"}]"#;
 const PINNED_MESSAGES: &str = r#"[{"role":"system","content":"be brief"},{"role":"user","content":"why is the sky blue","cache_control":{"type":"ephemeral"}}]"#;
+const AFFINITY_SOURCE: &str = "model_list: []
+litellm_settings:
+  anthropic_prompt_caching_ttl: 1h
+  model_alias_map:
+    claude-alias: claude-sonnet-4-5
+router_settings:
+  optional_pre_call_checks: [prompt_caching]
+";
 
 fn load_with(source: &str, environment: &BTreeMap<String, String>) -> Config {
     ConfigLoader {
@@ -301,16 +310,7 @@ fn the_facts_read_the_provider_and_breakpoint_flag_from_the_cost_map() {
     assert_eq!(facts.cache_breakpoint_flag("no-such-model"), None);
 }
 
-#[tokio::test]
-async fn the_prompt_affinity_reads_the_cache_flag_ttl_and_alias_map() {
-    let source = "model_list: []
-litellm_settings:
-  anthropic_prompt_caching_ttl: 1h
-  model_alias_map:
-    claude-alias: claude-sonnet-4-5
-router_settings:
-  optional_pre_call_checks: [prompt_caching]
-";
+fn affinity_state() -> ServerState {
     let environment = BTreeMap::from([
         (FLAG_ENV.to_owned(), String::from("TRUE")),
         (
@@ -318,7 +318,59 @@ router_settings:
             String::from("1"),
         ),
     ]);
-    let state = state_with(source, &environment);
+    state_with(AFFINITY_SOURCE, &environment)
+}
+
+fn affinity_injected(
+    messages: &[Message],
+    alias_map: &BTreeMap<String, String>,
+    model_facts: &facts::CatalogCacheFacts,
+    request_kwargs: &PromptObject,
+) -> Vec<Message> {
+    let models = vec![String::from("claude-alias")];
+    messages_with_defaults(
+        &RouterProjection {
+            messages,
+            models: models.as_slice(),
+            tools: None,
+            enable_prompt_caching: Some(false),
+            request_kwargs,
+            alias_map,
+            policy: CachePolicy {
+                global_enabled: true,
+                ttl: Some("1h"),
+            },
+        },
+        model_facts,
+    )
+}
+
+async fn affinity_selected(
+    services: &RouterServices,
+    pool: &[DeploymentSpec],
+    messages: &[Message],
+    request_kwargs: &PromptObject,
+) -> Option<String> {
+    let selected = services
+        .prompt_affinity()
+        .unwrap()
+        .filter_deployments(&FilterRequest {
+            model: "claude-alias",
+            deployments: pool,
+            messages: Some(messages),
+            request_kwargs: Some(request_kwargs),
+            priority_group: false,
+            target_order: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(selected.len(), 1);
+    selected[0].id().map(str::to_owned)
+}
+
+#[tokio::test]
+async fn the_prompt_affinity_reads_the_cache_flag_ttl_and_alias_map() {
+    let state = affinity_state();
     let services = startup_services(&state).unwrap();
     let messages: Vec<Message> = serde_json::from_str(RAW_MESSAGES).unwrap();
     let expected_facts = facts::bundled_facts().unwrap();
@@ -327,22 +379,7 @@ router_settings:
         String::from("claude-sonnet-4-5"),
     )]);
     let request_kwargs = PromptObject::new();
-    let models = vec![String::from("claude-alias")];
-    let injected = messages_with_defaults(
-        &RouterProjection {
-            messages: messages.as_slice(),
-            models: models.as_slice(),
-            tools: None,
-            enable_prompt_caching: Some(false),
-            request_kwargs: &request_kwargs,
-            alias_map: &alias_map,
-            policy: CachePolicy {
-                global_enabled: true,
-                ttl: Some("1h"),
-            },
-        },
-        &expected_facts,
-    );
+    let injected = affinity_injected(&messages, &alias_map, &expected_facts, &request_kwargs);
     assert_ne!(injected, messages);
     let injected_json = messages_json(&injected);
     let truncator = Base64Truncator::new(64).unwrap();
@@ -357,21 +394,8 @@ router_settings:
         deployment("claude-alias", "dep-a"),
         deployment("claude-alias", "dep-b"),
     ];
-    let selected = services
-        .prompt_affinity()
-        .unwrap()
-        .filter_deployments(&FilterRequest {
-            model: "claude-alias",
-            deployments: &pool,
-            messages: Some(messages.as_slice()),
-            request_kwargs: Some(&request_kwargs),
-            priority_group: false,
-            target_order: None,
-        })
-        .await
-        .unwrap();
-    assert_eq!(selected.len(), 1);
-    assert_eq!(selected[0].id(), Some("dep-a"));
+    let selected_id = affinity_selected(&services, &pool, &messages, &request_kwargs).await;
+    assert_eq!(selected_id, Some(String::from("dep-a")));
 }
 
 #[tokio::test]
