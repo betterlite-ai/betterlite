@@ -27,6 +27,12 @@ enum Attempt {
     Retry,
 }
 
+#[derive(Clone, Copy)]
+enum Mode {
+    Async,
+    Blocking,
+}
+
 fn resolve_deployment(client: &Client, request: &RequestMap) -> Result<ChatDeployment, CallError> {
     let Some(Json::Text(model)) = request.get("model") else {
         return Err(field_error("model", "a string"));
@@ -34,41 +40,40 @@ fn resolve_deployment(client: &Client, request: &RequestMap) -> Result<ChatDeplo
     client.deployment(model).map_err(CallError::from)
 }
 
-async fn call_async(
-    client: &Client,
+async fn dispatch<T: CallTarget>(
+    target: &T,
     request: RequestMap,
     logging: Option<&LoggingHandle>,
     attempt: Attempt,
 ) -> Result<CallOutcome, CallError> {
-    let deployment = resolve_deployment(client, &request)?;
-    let deadline = Deadline(deployment.timeout);
-    let bridge = client.bridge();
-    let calls: Arc<dyn ChatCall> = Arc::clone(&client.calls);
-    let target = AsyncCompletionTarget {
-        inner: client.target(deployment, &bridge, &deadline, calls)?,
-        callbacks: &[],
-        fake_stream: client.runtime.as_ref(),
-    };
     match attempt {
         Attempt::Call => target.call(request, logging).await,
         Attempt::Retry => target.retry(request, logging).await,
     }
 }
 
-async fn call_blocking(
+async fn call_target(
     client: &Client,
     request: RequestMap,
     logging: Option<&LoggingHandle>,
+    mode: Mode,
     attempt: Attempt,
 ) -> Result<CallOutcome, CallError> {
     let deployment = resolve_deployment(client, &request)?;
     let deadline = Deadline(deployment.timeout);
     let bridge = client.bridge();
     let calls: Arc<dyn ChatCall> = Arc::clone(&client.calls);
-    let target = client.target(deployment, &bridge, &deadline, calls)?;
-    match attempt {
-        Attempt::Call => target.call(request, logging).await,
-        Attempt::Retry => target.retry(request, logging).await,
+    let inner = client.target(deployment, &bridge, &deadline, calls)?;
+    match mode {
+        Mode::Async => {
+            let target = AsyncCompletionTarget {
+                inner,
+                callbacks: &[],
+                fake_stream: client.runtime.as_ref(),
+            };
+            dispatch(&target, request, logging, attempt).await
+        }
+        Mode::Blocking => dispatch(&inner, request, logging, attempt).await,
     }
 }
 
@@ -83,7 +88,7 @@ impl CallTarget for SdkAsyncTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        call_async(&self.client, request, logging, Attempt::Call).await
+        call_target(&self.client, request, logging, Mode::Async, Attempt::Call).await
     }
 
     async fn retry(
@@ -91,7 +96,7 @@ impl CallTarget for SdkAsyncTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        call_async(&self.client, request, logging, Attempt::Retry).await
+        call_target(&self.client, request, logging, Mode::Async, Attempt::Retry).await
     }
 }
 
@@ -106,7 +111,14 @@ impl CallTarget for SdkBlockingTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        call_blocking(&self.client, request, logging, Attempt::Call).await
+        call_target(
+            &self.client,
+            request,
+            logging,
+            Mode::Blocking,
+            Attempt::Call,
+        )
+        .await
     }
 
     async fn retry(
@@ -114,6 +126,13 @@ impl CallTarget for SdkBlockingTarget {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        call_blocking(&self.client, request, logging, Attempt::Retry).await
+        call_target(
+            &self.client,
+            request,
+            logging,
+            Mode::Blocking,
+            Attempt::Retry,
+        )
+        .await
     }
 }
