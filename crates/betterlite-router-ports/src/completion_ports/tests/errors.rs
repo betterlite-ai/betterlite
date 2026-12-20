@@ -399,8 +399,9 @@ async fn failed_stream_hands_over_slot() {
     assert_eq!(releases.load(Ordering::SeqCst), 1);
 }
 
+#[rstest]
 #[tokio::test]
-async fn missing_router_releases_slot() {
+async fn missing_router_releases_slot(#[values(false, true)] close_first: bool) {
     let adapter = StreamsAdapter {
         source: Arc::new(Absent),
         fallbacks: Arc::new(fallbacks_adapter(two_deployments())),
@@ -416,6 +417,10 @@ async fn missing_router_releases_slot() {
         stream.hidden_params().get("model_id"),
         Some(&text("primary"))
     );
+    if close_first {
+        stream.close().await;
+        assert_eq!(releases.load(Ordering::SeqCst), 1);
+    }
     let error = stream.next_chunk().await.unwrap_err();
     assert_eq!(error.to_string(), NO_ROUTER);
     assert_eq!(releases.load(Ordering::SeqCst), 1);
