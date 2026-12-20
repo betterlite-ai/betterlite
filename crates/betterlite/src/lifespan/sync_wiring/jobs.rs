@@ -5,6 +5,7 @@ use betterlite_auth::auth_cache::AuthCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
 use betterlite_config::sections::alert_settings::types::SlackAlertingArgs;
+use betterlite_config::sections::settings::SettingsStore;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -33,8 +34,8 @@ use crate::db_object_sync::DbObjectSync;
 use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::config_params::CachedConfigParams;
 use crate::deployment_sync::ports::DatabaseHandle;
-use crate::job_scheduler::Clock;
 use crate::job_scheduler::env::JobDefaults;
+use crate::job_scheduler::{BoxFuture, Clock};
 
 // The instances the deployment sync, the object sync and the overlay already hold, handed to the jobs unchanged
 pub struct JobShared<'inputs> {
@@ -70,6 +71,18 @@ pub struct JobParts {
     pub ptu_rollup: Arc<dyn PtuRollupJobs>,
     pub spend_capture_rate: Arc<dyn CaptureRateJobs>,
     pub spend_exports: Arc<dyn SpendExports>,
+}
+
+// _current_general_settings: each call reads the ProxyConfigState a reload last bound, never a startup copy
+#[must_use]
+pub fn live_general_settings(overlay: Arc<AsyncMutex<OverlayState>>) -> CurrentGeneralSettings {
+    Arc::new(move || -> BoxFuture<'static, SettingsStore> {
+        let state = Arc::clone(&overlay);
+        Box::pin(async move {
+            let live = state.lock().await.live_config();
+            live.lock().await.general_settings.clone()
+        })
+    })
 }
 
 // initialize_scheduled_background_jobs reads general_settings and the environment as they stand when it runs

@@ -1,3 +1,4 @@
+pub(super) mod deployment;
 pub mod leases;
 
 use std::collections::BTreeMap;
