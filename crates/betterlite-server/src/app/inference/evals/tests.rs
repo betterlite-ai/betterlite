@@ -164,9 +164,12 @@ impl GuardrailBalancer for EvalHooks {
         false
     }
 
-    fn available_guardrail(&self, name: &str) -> Result<Arc<dyn ProxyCallback>, BalanceError> {
+    fn available_guardrail(
+        &self,
+        guardrail_name: &str,
+    ) -> Result<Arc<dyn ProxyCallback>, BalanceError> {
         Err(BalanceError::NoCallback {
-            guardrail_name: name.to_owned(),
+            guardrail_name: guardrail_name.to_owned(),
         })
     }
 }
@@ -222,6 +225,23 @@ async fn auth_precedes_guardrails() {
     let error = read_error(response, StatusCode::UNAUTHORIZED).await;
     assert_eq!(error.kind, "auth_error");
     assert_eq!(error.param.as_deref(), Some("None"));
+}
+
+#[rstest]
+#[case::create("/v1/evals?model=judge")]
+#[case::update("/v1/evals/ev_42?model=judge")]
+#[tokio::test]
+async fn auth_rejects_malformed_json(#[case] path: &str) {
+    let malformed = "{\"generated_text\":\"hello over nlp cloud\"}\0";
+    let request = Request::post(path)
+        .header(AUTHORIZATION, "Bearer sk-master")
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(malformed))
+        .unwrap();
+    let response = deployed("127.0.0.1:9").oneshot(request).await.unwrap();
+    let error = read_error(response, StatusCode::BAD_REQUEST).await;
+    assert_eq!(error.kind, "invalid_request_error");
+    assert_eq!(error.param.as_deref(), Some("request_body"));
 }
 
 #[rstest]
