@@ -293,6 +293,15 @@ async fn environment_attribution_reads_the_flag_through_the_lookup() {
     assert!(attribution.enabled().await);
 }
 
+#[tokio::test]
+async fn environment_attribution_is_disabled_without_the_flag() {
+    let attribution = EnvironmentAttribution {
+        configured: BTreeMap::from([(FLAG.to_owned(), None)]),
+        secrets: Arc::new(SecretLookup::environment_only()),
+    };
+    assert!(!attribution.enabled().await);
+}
+
 #[test]
 fn the_null_oidc_ports_answer_absent_and_read_the_system_clock() {
     let lookup = SecretLookup::environment_only();

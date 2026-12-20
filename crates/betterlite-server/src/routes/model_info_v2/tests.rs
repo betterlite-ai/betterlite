@@ -803,3 +803,15 @@ fn world_reads_the_shared_secret_lookup() {
     let world = World::new(&state);
     assert!(Arc::ptr_eq(&world.secrets, &state.shared.secrets));
 }
+
+#[test]
+fn world_rows_keep_model_info_overlays_aligned_after_a_skipped_deployment() {
+    let source = "model_list:\n  - model_name: skipped\n    litellm_params: {model: openai/gpt-4o}\n    model_info: {id: skipped-id, ptu_count: 1000001, team_id: team-a, discoverable: false}\n  - model_name: kept\n    litellm_params: {model: openai/gpt-4o}\n    model_info: {id: kept-id, team_id: team-b, discoverable: true}\n";
+    let state = state_with_shared(source, BTreeMap::new(), SecretLookup::environment_only());
+    let world = World::new(&state);
+    let rows = world.rows();
+    assert_eq!(rows.len(), 1);
+    let info = object_field(&rows[0], "model_info");
+    assert_eq!(info.get("team_id"), Some(&text("team-b")));
+    assert_eq!(info.get("discoverable"), Some(&Json::Bool(true)));
+}

@@ -45,7 +45,7 @@ use crate::job_scheduler::SchedulerState;
 use crate::lifespan::ports::{Env, ModelInfoRefreshRequest, ShutdownSteps as _, StartupSteps as _};
 use crate::lifespan::production::ProductionStartup;
 use crate::lifespan::router_boot::tests::support::{
-    BootEnv, MockVault, config_from, environment, run_without_cache,
+    BootEnv, MockVault, config_from, config_with_lookup, environment, run_without_cache,
 };
 
 async fn stop_health(startup: &ProductionStartup) {
@@ -630,7 +630,7 @@ fn ptu_yaml_flag_resolved_through_the_manager_enables_attribution() {
         Some("true")
     );
     let env = BootEnv::new(effective).with_secrets(lookup);
-    let mut config = config_from(&source);
+    let mut config = config_with_lookup(&source, &[("SOURCE_FLAG", "false")]);
     run_without_cache(&env, &mut config).expect("the router installs");
     let router = env.router().expect("the router is installed");
     assert!(router.catalog_snapshot().models.is_empty());

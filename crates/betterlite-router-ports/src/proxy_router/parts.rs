@@ -76,26 +76,25 @@ impl RouterParts {
         config: &Config,
         cache_enabled: bool,
         secrets: &SecretLookup,
-        entries: Vec<ModelEntry>,
+        mut entries: Vec<ModelEntry>,
         environment: &BTreeMap<String, String>,
     ) -> Self {
         let settings = &config.sections.deployment_construction;
         let deployments = off_runtime(|| settings.resolve_with(secrets, environment))
             .unwrap_or_else(|| settings.deployments.iter().cloned().map(Some).collect());
-        let mut kept = Vec::with_capacity(entries.len());
-        for (index, mut entry) in entries.into_iter().enumerate() {
+        for (index, entry) in entries.iter_mut().enumerate() {
             if matches!(config.model_list.get(index), Some(row) if row.model_info.id.is_none()) {
                 entry.model_info.shift_remove("id");
             }
-            if deployments
+            let bounds_ok = deployments
                 .get(index)
-                .is_none_or(|resolved| resolved.as_ref().is_some_and(Deployment::bounds_valid))
-            {
-                kept.push(entry);
+                .is_none_or(|resolved| resolved.as_ref().is_some_and(Deployment::bounds_valid));
+            if !bounds_ok {
+                entry.model_info.insert("id".to_owned(), Json::Bool(true));
             }
         }
         let mut parts = Self::from_config(config, cache_enabled);
-        parts.entries = kept;
+        parts.entries = entries;
         parts.construction = router_construction(secrets, environment, &parts.entries);
         parts
     }
@@ -123,25 +122,27 @@ fn router_construction(
 
 fn config_entries(config: &Config, deployments: &[Option<Deployment>]) -> Vec<ModelEntry> {
     let rows = &config.sections.model_info_v1.deployments;
-    config
-        .model_list
-        .iter()
-        .enumerate()
-        .filter_map(|(index, deployment)| {
-            let resolved = deployments.get(index)?.as_ref();
-            let fields = resolved.filter(|fields| fields.bounds_valid())?;
-            let mut entry = model_entry(deployment);
-            if let Some(team_id) = rows.get(index).and_then(|row| row.team_id.as_ref()) {
-                entry
-                    .model_info
-                    .insert("team_id".to_owned(), Json::Text(team_id.clone()));
-            }
-            for (key, value) in fields.entry_fields() {
+    let mut entries = Vec::with_capacity(config.model_list.len());
+    for (index, deployment) in config.model_list.iter().enumerate() {
+        let mut entry = model_entry(deployment);
+        if let Some(team_id) = rows.get(index).and_then(|row| row.team_id.as_ref()) {
+            entry
+                .model_info
+                .insert("team_id".to_owned(), Json::Text(team_id.clone()));
+        }
+        let bounds = deployments.get(index).and_then(Option::as_ref);
+        if let Some(bound) = bounds {
+            for (key, value) in bound.entry_fields() {
                 entry.model_info.insert(key.to_owned(), value);
             }
-            Some(entry)
-        })
-        .collect()
+        }
+        // An invalid id makes the router skip the deployment while keeping its model_list position.
+        if !bounds.is_some_and(Deployment::bounds_valid) {
+            entry.model_info.insert("id".to_owned(), Json::Bool(true));
+        }
+        entries.push(entry);
+    }
+    entries
 }
 
 // LiteLLM reads the PTU flag only when a config deployment declares PTU fields outside database models.

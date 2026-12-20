@@ -535,6 +535,24 @@ fn from_config_entries_carry_the_ptu_fields_and_db_model() {
 }
 
 #[test]
+fn from_shared_resolves_environment_references_through_the_lookup() {
+    let source = "model_list:\n  - model_name: ptu-deployment\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: os.environ/PTU_COUNT\n";
+    let config = config_from(source);
+    let environment = BTreeMap::from([("PTU_COUNT".to_owned(), "12".to_owned())]);
+    let parts = RouterParts::from_shared(
+        &config,
+        false,
+        &SecretLookup::environment_only(),
+        &environment,
+    );
+    let count: Number = "12".parse().expect("literal number");
+    assert_eq!(
+        parts.entries[0].model_info.get("ptu_count"),
+        Some(&Json::Number(count))
+    );
+}
+
+#[test]
 fn from_shared_carries_the_configured_team_id_for_a_complete_reservation() {
     let source = "model_list:\n  - model_name: ptu-deployment\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: ptu-id\n      team_id: team-a\n      ptu_count: 10\n      cost_per_ptu_per_hour: 2.5\n      ptu_effective_from: \"2026-01-01T00:00:00Z\"\n";
     let config = config_from(source);
@@ -581,12 +599,13 @@ fn from_shared_skips_out_of_bounds_ptu_fields_when_attribution_is_disabled() {
         &BTreeMap::new(),
     );
     assert!(!parts.construction.ptu_cost_attribution);
-    assert_eq!(parts.entries.len(), 1);
-    assert_eq!(parts.entries[0].model_name, "boundary");
+    assert_eq!(parts.entries.len(), 4);
+    assert_eq!(parts.entries[3].model_name, "boundary");
     let router = ProxyRouter::build(parts).expect("the router builds with the valid deployment");
     let snapshot = router.catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1);
     assert_eq!(snapshot.models[0].model_name, "boundary");
+    assert_eq!(snapshot.model_names.len(), 4);
 }
 
 #[test]
@@ -599,12 +618,13 @@ fn from_shared_skips_inverted_ptu_windows_when_attribution_is_disabled() {
         &SecretLookup::environment_only(),
         &BTreeMap::new(),
     );
-    assert_eq!(parts.entries.len(), 1);
-    assert_eq!(parts.entries[0].model_name, "ordered");
+    assert_eq!(parts.entries.len(), 3);
+    assert_eq!(parts.entries[2].model_name, "ordered");
     let router = ProxyRouter::build(parts).expect("the router builds with the valid deployment");
     let snapshot = router.catalog_snapshot();
     assert_eq!(snapshot.models.len(), 1);
     assert_eq!(snapshot.models[0].model_name, "ordered");
+    assert_eq!(snapshot.model_names.len(), 3);
 }
 
 #[test]
@@ -658,13 +678,18 @@ fn from_resolved_strips_implicit_ids_and_drops_out_of_bounds_deployments() {
         parts.construction.environment.as_deref(),
         Some("production")
     );
-    assert_eq!(parts.entries.len(), 3);
+    assert_eq!(parts.entries.len(), 4);
     assert_eq!(parts.entries[0].model_name, "ptu");
     assert!(!parts.entries[0].model_info.contains_key("id"));
-    assert_eq!(parts.entries[1].model_name, "explicit");
+    assert_eq!(parts.entries[1].model_name, "invalid");
     assert_eq!(
         parts.entries[1].model_info.get("id"),
+        Some(&Json::Bool(true))
+    );
+    assert_eq!(parts.entries[2].model_name, "explicit");
+    assert_eq!(
+        parts.entries[2].model_info.get("id"),
         Some(&Json::Text("explicit-id".to_owned()))
     );
-    assert_eq!(parts.entries[2].model_name, "extra");
+    assert_eq!(parts.entries[3].model_name, "extra");
 }

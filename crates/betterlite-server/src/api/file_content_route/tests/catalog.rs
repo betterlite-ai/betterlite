@@ -293,3 +293,20 @@ fn a_complete_ptu_reservation_keeps_its_team_id() {
         Some(&Json::Text(String::from("team-a")))
     );
 }
+
+#[test]
+fn provider_secrets_stay_aligned_after_a_skipped_deployment() {
+    let source = "model_list:\n  - model_name: skipped\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: sk-skipped\n    model_info:\n      id: skipped-id\n      ptu_count: 1000001\n  - model_name: kept\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: sk-kept\n    model_info:\n      id: kept-id\n";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .unwrap();
+    let catalog =
+        ConfigCatalog::from_shared(&config, &SecretLookup::environment_only(), &BTreeMap::new());
+    assert!(catalog.provider_secret("skipped-id", None).is_none());
+    let secret = catalog.provider_secret("kept", None).unwrap();
+    assert_eq!(secret.expose_secret(), "sk-kept");
+    assert_eq!(catalog.deployments().unwrap().len(), 1);
+    assert_eq!(catalog.deployments().unwrap()[0].model_name, "kept");
+}

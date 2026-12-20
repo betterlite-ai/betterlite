@@ -130,8 +130,8 @@ impl Deployment {
     }
     #[must_use]
     pub fn entry_fields(&self) -> Vec<(&'static str, Json)> {
-        let rate = self.cost_per_ptu_per_hour.as_ref().map(|rate| {
-            let text = rate.to_string();
+        let rate = self.cost_per_ptu_per_hour.as_ref().map(|hourly| {
+            let text = hourly.to_string();
             let value = text
                 .parse::<Number>()
                 .map_or_else(|_| Json::Text(text), Json::Number);
@@ -148,7 +148,7 @@ impl Deployment {
             .map(|count| ("ptu_count", Json::Number(Number::from(count))))
             .into_iter()
             .chain(rate)
-            .chain(stamps)
+            .chain(stamps.into_iter().flatten())
             .chain(self.db_model.map(|flag| ("db_model", Json::Bool(flag))))
             .collect()
     }
@@ -193,7 +193,7 @@ fn instant(
 ) -> Result<Option<DateTime<Utc>>, ConfigError> {
     let text = match value {
         None => return Ok(None),
-        Some(RawField::Text(text)) => text,
+        Some(RawField::Text(source)) => source,
         Some(RawField::Value(_) | RawField::Other(_)) => return Err(invalid_scalar(path)),
     };
     match text.strip_prefix("os.environ/") {
@@ -202,8 +202,8 @@ fn instant(
             .ok_or_else(|| invalid_scalar(path)),
         Some(variable) => match env(variable) {
             None => Ok(None),
-            Some(value) if value.trim().is_empty() => Ok(None),
-            Some(value) => decode_billed_at(value.trim())
+            Some(resolved) if resolved.trim().is_empty() => Ok(None),
+            Some(resolved) => decode_billed_at(resolved.trim())
                 .map(Some)
                 .ok_or_else(|| invalid_scalar(path)),
         },
