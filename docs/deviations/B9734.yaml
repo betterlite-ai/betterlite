@@ -1,0 +1,11 @@
+task: B9734
+deviations:
+  - what: >-
+      The project pages show “Project management is unavailable in this build” for a 404
+      from the list or detail API. They withhold writes and dependent team and key requests
+      until the project lookup succeeds. Other failures show the error with a manual retry.
+    why: >-
+      The pinned MIT proxy has no project handlers. Treating a missing route as an empty list
+      or a missing project would invite users to try writes that cannot succeed.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L950-L971
+kept_bugs: []
