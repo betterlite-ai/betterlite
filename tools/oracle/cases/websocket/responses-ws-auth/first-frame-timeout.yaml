@@ -14,7 +14,7 @@ config: |
     - model_name: gpt-4o
       litellm_params:
         model: openai/gpt-4o
-        api_base: __WEBSOCKET_PROVIDER__/v1
+        api_base: __HTTP_PROVIDER__/v1
         api_key: sk-provider
 no_upstream: true
 frames: []

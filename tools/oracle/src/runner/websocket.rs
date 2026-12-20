@@ -104,10 +104,11 @@ fn config_path(
     } else {
         &case.config
     };
-    let config = template.replace(
+    let websocket = template.replace(
         "__WEBSOCKET_PROVIDER__",
         &format!("ws://{}", provider.address),
     );
+    let config = websocket.replace("__HTTP_PROVIDER__", &format!("http://{}", provider.address));
     let path = root.join("config.yaml");
     fs::write(&path, config).map_err(|source| OracleError::Filesystem {
         path: path.clone(),
@@ -143,6 +144,13 @@ fn attempt(
     let (observed, upstream) = result?;
     stopped?;
     compare_transcript(case, &observed).map_err(|pointer| scenario_invalid(case, &pointer))?;
+    compare_provider(case, upstream)
+}
+
+fn compare_provider(
+    case: &WebSocketCase,
+    upstream: Option<ProviderObservation>,
+) -> Result<bool, OracleError> {
     let Some(record) = upstream else {
         return Ok(false);
     };
