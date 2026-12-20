@@ -26,6 +26,13 @@ fn counter_amount(value: Decimal) -> Result<f64, WindowCounterError> {
     Ok(amount)
 }
 
+fn counter_from_json(value: &Json) -> Option<Decimal> {
+    match value {
+        Json::Number(number) => amount_from_text(&number.to_string()),
+        Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => None,
+    }
+}
+
 impl WindowCounterCache for ResetCaches {
     type Failure = WindowCounterError;
 
@@ -75,11 +82,8 @@ impl WindowCounterCache for ResetCaches {
 
     fn read<'cache>(&'cache self, key: &'cache str) -> CounterReadFuture<'cache, Self::Failure> {
         Box::pin(async move {
-            let Some(Json::Number(number)) = self.spend_counters.async_get_cache(key, false).await
-            else {
-                return Ok(None);
-            };
-            Ok(amount_from_text(&number.to_string()))
+            let cached = self.spend_counters.async_get_cache(key, false).await;
+            Ok(cached.as_ref().and_then(counter_from_json))
         })
     }
 }
