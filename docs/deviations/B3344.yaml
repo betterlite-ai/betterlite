@@ -1,0 +1,24 @@
+task: B3344
+deviations:
+  - what: Non-object remix JSON returns 400 invalid_request_error with param request_body.
+    why: B1100 rejects invalid request shapes before processing. The pinned proxy assumes a dictionary and fails with 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L461-L462
+  - what: A direct request with an unknown provider returns 400 invalid_request_error.
+    why: B3339 and B3340 treat an unsupported provider as bad input. The pinned SDK maps the provider lookup failure to 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L331-L335
+  - what: A caller cannot set a non-null api_base in the remix body.
+    why: The proxy must keep its outbound destination and provider credentials under operator control.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L493
+  - what: An id containing a line break cannot produce a download header and gets a 400 video_id error.
+    why: Returning the interpolated header would permit invalid HTTP framing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L402
+  - what: The route adapter uses the OpenAI video config and selects a deployment through the router catalog without a retry loop.
+    why: The shared video runtime is pending. These routes bind the existing core call ports to the configured catalog and HTTP client.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5345-L5351
+kept_bugs:
+  - what: An upstream content GET returning 404 still downloads the response body as a video with status 200.
+    why: The OpenAI transform returns bytes for every GET status. B3333 preserves this behavior for callers of the content transport.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/videos/transformation.py#L270
+  - what: Content drops variant and other query fields and discards the common response headers.
+    why: The pinned endpoint only extracts a provider hint from the query and creates a fresh download response. Clients can rely on getting the video even with extra query fields.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L354-L403
