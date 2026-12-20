@@ -96,14 +96,6 @@ impl VideoConfigLookup for OpenAi {
     }
 }
 
-// Both OpenAI request transforms return a provider URL and JSON fields.
-fn render(
-    request: Result<(String, VideoOptions), VideoError>,
-) -> Result<(String, Params), Failure> {
-    let (url, data) = request?;
-    Ok((url, transcode(&data)?))
-}
-
 impl VideoHttpConfig for OpenAi {
     type Error = Failure;
 
@@ -138,11 +130,14 @@ impl VideoHttpConfig for OpenAi {
     // ast-grep-ignore: no-long-names
     fn transform_video_content_request(
         &self,
-        id: &str,
+        video_id: &str,
         variant: Option<&str>,
-        context: VideoRequestContext<'_>,
-    ) -> Result<(String, Params), Failure> {
-        render(content_request(id, context.api_base, variant))
+        VideoRequestContext { api_base, .. }: VideoRequestContext<'_>,
+    ) -> Result<(String, Params), Self::Error> {
+        // The content transport selects GET when its request fields are empty.
+        content_request(video_id, api_base, variant)
+            .map(|(url, _)| (url, Params::new()))
+            .map_err(Failure::Video)
     }
 
     // ast-grep-ignore: no-long-names
@@ -155,6 +150,8 @@ impl VideoHttpConfig for OpenAi {
         Ok(reply.body.clone())
     }
 }
+
+type RequestParts = (String, remix::Params);
 
 impl VideoRemixListConfig for OpenAi {
     fn validate_environment(&self, request: remix::VideoEnvironment<'_>) -> Headers {
@@ -175,15 +172,17 @@ impl VideoRemixListConfig for OpenAi {
         &self,
         id: &str,
         prompt: &str,
-        extra: Option<&Params>,
+        extra: Option<&remix::Params>,
         context: remix::VideoRequestContext<'_>,
-    ) -> Result<(String, Params), ConfigFailure> {
+    ) -> Result<RequestParts, ConfigFailure> {
         let body: VideoOptions = extra
             .map(transcode)
             .transpose()
             .map_err(Failure::from)?
             .unwrap_or_default();
-        render(remix_request(id, prompt, context.api_base, &body)).map_err(ConfigFailure::from)
+        let (url, data) =
+            remix_request(id, prompt, context.api_base, &body).map_err(Failure::from)?;
+        Ok((url, transcode(&data).map_err(Failure::from)?))
     }
 
     fn transform_video_remix_response(
@@ -199,7 +198,7 @@ impl VideoRemixListConfig for OpenAi {
         &self,
         _query: remix::VideoListQuery<'_>,
         _context: remix::VideoRequestContext<'_>,
-    ) -> Result<(String, Params), ConfigFailure> {
+    ) -> Result<RequestParts, ConfigFailure> {
         Err(ConfigFailure::from(Failure::Operation))
     }
 

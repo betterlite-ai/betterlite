@@ -19,6 +19,7 @@ use betterlite_core::api::videos_http_transport::video_config::{
 };
 use betterlite_core::operation::video_content::VideoContentRequest;
 use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::decisions::Json;
 use betterlite_openai::videos::VideoOptions;
 
 use super::{bind, caller};
@@ -148,6 +149,40 @@ async fn unsupported_router_operations() {
     check(calls.avideo_get_character("m", args(false)).await);
     check(calls.avideo_edit("m", args(false)).await);
     check(calls.avideo_extension("m", args(false)).await);
+}
+
+#[tokio::test]
+async fn download_and_remix_payloads() {
+    let runtime = caller(&configured("cinema")).unwrap();
+    let provider = &runtime.providers;
+    let params = Params::new();
+    let headers = Headers::new();
+    let api_base = "https://example.test/videos";
+    let download = VideoRequestContext {
+        api_base,
+        litellm_params: &params,
+        headers: &headers,
+    };
+    let (url, fields) = provider
+        .transform_video_content_request("video_123", None, download)
+        .unwrap();
+    assert_eq!(url, "https://example.test/videos/video_123/content");
+    assert!(fields.is_empty());
+
+    let edit = remix::VideoRequestContext {
+        api_base,
+        litellm_params: &params,
+        headers: &headers,
+    };
+    let overlay = Params::from([
+        ("prompt".to_owned(), Json::Text("replacement".to_owned())),
+        ("flag".to_owned(), Json::Bool(false)),
+    ]);
+    let (target, body) = provider
+        .transform_video_remix_request("video_123", "original", Some(&overlay), edit)
+        .unwrap();
+    assert_eq!(target, "https://example.test/videos/video_123/remix");
+    assert_eq!(body, overlay);
 }
 
 #[tokio::test]
