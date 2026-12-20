@@ -34,9 +34,9 @@ def run(input_value: Input) -> Answer:
     ]
     router = Router(model_list=deployments) if input_value["router"] else None
     settings = input_value["litellm_settings"]
-    # dispatch.py runs one call per process, so litellm.callbacks starts without a semantic filter hook
+    # dispatch.py runs one call per process, so no filter hook is registered before this one
     with redirect_stdout(io.StringIO()):
-        asyncio.run(ProxyStartupEvent._initialize_semantic_tool_filter(router, settings))  # type: ignore[misc]  # noqa: E501, SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10323-L10355
+        asyncio.run(ProxyStartupEvent._initialize_semantic_tool_filter(router, settings))  # type: ignore[misc]  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10323-L10355
     manager = litellm.logging_callback_manager
     found = manager.get_custom_loggers_for_type(SemanticToolFilterHook)
     hooks = cast("list[SemanticToolFilterHook]", found)  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/logging_callback_manager.py#L389-L398

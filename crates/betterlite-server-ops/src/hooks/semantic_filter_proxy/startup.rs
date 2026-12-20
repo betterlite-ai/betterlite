@@ -18,7 +18,7 @@ pub enum FilterBlockError {
     },
 }
 
-pub async fn initialize_semantic_tool_filter(
+pub async fn start_semantic_filter(
     settings: Option<&SemanticToolFilterConfig>,
     router: Option<&Arc<dyn SemanticFilterRuntime>>,
     slot: &SemanticFilterSlot,
@@ -58,7 +58,7 @@ pub async fn initialize_from_block(
             return;
         }
     };
-    initialize_semantic_tool_filter(settings.as_ref(), router, slot).await;
+    start_semantic_filter(settings.as_ref(), router, slot).await;
 }
 
 pub(super) fn filter_config(

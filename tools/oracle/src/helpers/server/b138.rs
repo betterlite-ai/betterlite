@@ -9,7 +9,7 @@ use betterlite_server_ops::hooks::mcp_semantic_filter::{
     SemanticToolFilterSettings, SemanticToolIndex,
 };
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
-use betterlite_server_ops::hooks::semantic_filter_proxy::startup::initialize_semantic_tool_filter;
+use betterlite_server_ops::hooks::semantic_filter_proxy::startup::start_semantic_filter;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::runtime::Builder;
@@ -98,11 +98,7 @@ impl Helper for Op {
             .then(|| -> Arc<dyn SemanticFilterRuntime> { Arc::new(EmptyRegistry) });
         let slot = SemanticFilterSlot::default();
         let settings = input.litellm_settings.mcp_semantic_tool_filter.as_ref();
-        runtime.block_on(initialize_semantic_tool_filter(
-            settings,
-            router.as_ref(),
-            &slot,
-        ));
+        runtime.block_on(start_semantic_filter(settings, router.as_ref(), &slot));
         let answer = slot.current().map_or(
             Answer {
                 registered: 0_usize,

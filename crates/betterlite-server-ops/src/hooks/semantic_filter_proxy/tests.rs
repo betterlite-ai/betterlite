@@ -25,7 +25,7 @@ use tracing_subscriber::fmt::fmt;
 use super::SemanticFilterSlot;
 use super::callback::SemanticFilterCallback;
 use super::startup::{
-    FilterBlockError, filter_config, initialize_from_block, initialize_semantic_tool_filter,
+    FilterBlockError, filter_config, initialize_from_block, start_semantic_filter,
 };
 use crate::db_settings_reload::ports::{SemanticFilterConfig, SemanticFilterReload as _};
 use crate::hooks::mcp_semantic_filter::{
@@ -490,7 +490,7 @@ async fn startup_skips_a_block_that_is_not_enabled(
     let (logs, _guard) = capture();
     let filter_runtime = runtime(false);
     let slot = SemanticFilterSlot::default();
-    initialize_semantic_tool_filter(config.as_ref(), Some(&router(&filter_runtime)), &slot).await;
+    start_semantic_filter(config.as_ref(), Some(&router(&filter_runtime)), &slot).await;
     assert!(slot.current().is_none());
     assert!(filter_runtime.built().is_empty());
     let text = logs.text();
@@ -524,7 +524,7 @@ async fn startup_registers_the_built_hook(
     let (logs, _guard) = capture();
     let filter_runtime = runtime(false);
     let slot = SemanticFilterSlot::default();
-    initialize_semantic_tool_filter(Some(&config), Some(&router(&filter_runtime)), &slot).await;
+    start_semantic_filter(Some(&config), Some(&router(&filter_runtime)), &slot).await;
     assert_eq!(slot.current().unwrap().settings, expected);
     assert_eq!(filter_runtime.built(), vec![expected]);
     let text = logs.text();
@@ -545,7 +545,7 @@ async fn startup_warns_when_no_hook_comes_back(
     let filter_runtime = runtime(fails);
     let shared = router(&filter_runtime);
     let slot = SemanticFilterSlot::default();
-    initialize_semantic_tool_filter(
+    start_semantic_filter(
         Some(&enabled_config()),
         with_router.then_some(&shared),
         &slot,
@@ -565,7 +565,7 @@ async fn startup_keeps_a_hook_the_slot_already_holds() {
     let slot = SemanticFilterSlot::default();
     let held = hook(fake_index(true), "held");
     assert!(slot.add(Arc::clone(&held)));
-    initialize_semantic_tool_filter(
+    start_semantic_filter(
         Some(&enabled_config()),
         Some(&router(&filter_runtime)),
         &slot,
