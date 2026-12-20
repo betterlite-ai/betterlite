@@ -34,10 +34,4 @@ steps:
       - {name: alias, source: {body: {pointer: /user_alias}}}
       - {name: team, source: {body: {pointer: /teams/0}}}
       - {name: model, source: {body: {pointer: /models/0}}}
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [],
-      expected_difference: [
-        {pointer: /created_at, reference: "2025-01-03T00:00:00Z", rust: "2025-01-03T00:00:00",
-          why: &zone Prisma adds a UTC suffix to the timezone-free database timestamp,
-          link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1155"},
-        {pointer: /updated_at, reference: "2025-01-04T00:00:00Z", rust: "2025-01-04T00:00:00",
-          why: *zone, link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1156"}]}
+    compare: *json

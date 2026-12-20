@@ -37,11 +37,6 @@ steps:
         - {pointer: /results/0/updated_user/data/updated_at, why: &clock Each gateway stamps the update independently}
         - {pointer: /results/2/updated_user/data/updated_at, why: *clock}
       expected_difference:
-        - {pointer: /results/0/updated_user/data/created_at, reference: "2025-01-02T00:00:00Z", rust: "2025-01-02T00:00:00",
-            why: &zone Prisma adds a UTC suffix to the timezone-free database timestamp,
-            link: &row "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1799"}
-        - {pointer: /results/2/updated_user/data/created_at, reference: &benUtc "2025-01-03T00:00:00Z",
-            rust: &ben "2025-01-03T00:00:00", why: *zone, link: *row}
         - {pointer: /total_requested, reference: 3, rust: 3, why: Count every selected ID,
             link: &counts "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1825"}
         - {pointer: /successful_updates, reference: 2, rust: 2, why: Continue after a failed row, link: *counts}
@@ -50,9 +45,7 @@ steps:
             link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1796"}
   - request: {method: GET, path: "/v2/user/info?user_id={{capture:last:query}}", headers: *admin, body: null}
     captures: [{name: office, source: {body: {pointer: /metadata/office}}}]
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /updated_at, why: *clock}],
-      expected_difference: [{pointer: /created_at, reference: *benUtc, rust: *ben, why: *zone,
-        link: &detail "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1155"}]}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /updated_at, why: *clock}]}
   - request: {method: POST, path: /user/bulk_update, headers: *admin, body: {all_users: true, user_updates: {max_budget: 12.5}}}
     captures: [{name: email, source: {body: {pointer: /results/0/user_email}}}]
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [],
@@ -63,7 +56,5 @@ steps:
           link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1997"}]}
   - request: {method: GET, path: "/v2/user/info?user_id=operator", headers: *admin, body: null}
     compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /updated_at, why: *clock}],
-      expected_difference: [
-        {pointer: /created_at, reference: "2025-01-01T00:00:00Z", rust: "2025-01-01T00:00:00", why: *zone, link: *detail},
-        {pointer: /max_budget, reference: 12.5, rust: 12.5, why: The unselected operator was updated,
+      expected_difference: [{pointer: /max_budget, reference: 12.5, rust: 12.5, why: The unselected operator was updated,
         link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1150"}]}
