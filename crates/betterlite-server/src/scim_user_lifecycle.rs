@@ -17,7 +17,6 @@ use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::auth_pubsub::endpoint::RedisAuthPubSub;
 use betterlite_auth::auth_pubsub::publish::PublishTasks;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_auth::route_match::templates::check_route_access;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_base::json_body::decode_body;
 use betterlite_server_management::scim_access_reconciliation::cleanup::postgres::PostgresScimUserReferences;
@@ -43,14 +42,6 @@ const COLLECTION: &str = "/scim/v2/Users";
 const RESOURCE: &str = "/scim/v2/Users/{user_id}";
 // Pydantic reads these lax booleans, so their custom decode errors keep its boolean issue.
 const BOOLEANS: [&str; 2] = ["active", "primary"];
-
-pub(crate) fn admits(route: &str, method: &str) -> bool {
-    match method {
-        "POST" => route == COLLECTION,
-        "PUT" | "DELETE" => check_route_access(route, &[RESOURCE]),
-        _ => false,
-    }
-}
 
 struct Service {
     state: Arc<ServerState>,

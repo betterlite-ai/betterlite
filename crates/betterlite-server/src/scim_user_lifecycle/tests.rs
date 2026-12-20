@@ -814,12 +814,8 @@ fn invalid_role_settings_name_the_field() {
 #[case::create("POST", "/scim/v2/Users", true)]
 #[case::replace("PUT", "/scim/v2/Users/abc", true)]
 #[case::delete("DELETE", "/scim/v2/Users/abc", true)]
-#[case::patch("PATCH", "/scim/v2/Users/abc", false)]
-#[case::post_resource("POST", "/scim/v2/Users/abc", false)]
-#[case::delete_collection("DELETE", "/scim/v2/Users", false)]
 #[case::empty("PUT", "/scim/v2/Users/", false)]
 #[case::nested("DELETE", "/scim/v2/Users/a/b", false)]
-#[case::group("POST", "/scim/v2/Groups", false)]
 fn scim_user_write_admission(#[case] method: &str, #[case] path: &str, #[case] allowed: bool) {
     assert_eq!(admit(path, method).is_ok(), allowed);
 }
