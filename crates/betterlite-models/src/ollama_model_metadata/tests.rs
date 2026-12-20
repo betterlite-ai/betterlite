@@ -11,10 +11,14 @@ use secrecy::{ExposeSecret, SecretString};
 
 use super::reply::{MAX_REPLY_BYTES, OllamaMetadataError, decode_ollama_model_reply};
 use super::{
-    DEFAULT_API_BASE, LiteLlmGlobals, OllamaModelInfo, OllamaSettings, OllamaTransport,
-    RuntimeModelInfo, ShowBody, ShowRequest, ShowResponse, strip_ollama_model_prefix,
+    DEFAULT_API_BASE, KnownModelNames as _, LiteLlmGlobals, OllamaModelInfo, OllamaSettings,
+    OllamaTransport, RuntimeModelInfo, ShowBody, ShowRequest, ShowResponse,
+    strip_ollama_model_prefix,
 };
 use crate::catalog::{ModelCatalog, UnknownFields};
+use crate::decisions::Json;
+use crate::model_metadata_resolution::names::ModelCostMap;
+use crate::model_registration::JsonObject;
 
 #[derive(Debug, thiserror::Error)]
 #[error("fixture transport failure")]
@@ -150,7 +154,7 @@ fn resolve(
     let resolver = OllamaModelInfo {
         settings: fixture.settings,
         globals: fixture.globals,
-        catalog: fixture.catalog,
+        known: fixture.catalog,
         transport: &transport,
     };
     let key = api_key.map(SecretString::from);
@@ -352,7 +356,7 @@ fn unmapped_model_queries_http() {
     let resolver = OllamaModelInfo {
         settings: fixture.settings,
         globals: fixture.globals,
-        catalog: fixture.catalog,
+        known: fixture.catalog,
         transport: &transport,
     };
     let info = resolver
@@ -399,7 +403,7 @@ fn static_catalog_first() {
     let resolver = OllamaModelInfo {
         settings: fixture.settings,
         globals: fixture.globals,
-        catalog: fixture.catalog,
+        known: fixture.catalog,
         transport: &transport,
     };
     for model in STATIC_MODELS {
@@ -412,6 +416,22 @@ fn static_catalog_first() {
     }
     assert!(transport.recorded().is_empty());
     unmapped_model_queries_http();
+}
+
+#[test]
+fn known_model_names_match_any_key_ignoring_case() {
+    let mut registry = JsonObject::new();
+    registry.insert("Ollama/Registry-Model".to_owned(), Json::Null);
+    assert!(registry.contains_ignoring_case("ollama/registry-model"));
+    assert!(registry.contains_ignoring_case("OLLAMA/REGISTRY-MODEL"));
+    assert!(!registry.contains_ignoring_case("ollama/absent"));
+    let cost_map = ModelCostMap::parse(b"{\"Ollama/Cost-Map-Model\":{}}").unwrap();
+    assert!(
+        cost_map
+            .entries
+            .contains_ignoring_case("ollama/cost-map-model")
+    );
+    assert!(!cost_map.entries.contains_ignoring_case("ollama/absent"));
 }
 
 fn query_request_shape() {
@@ -445,7 +465,7 @@ fn query_status_fallbacks() {
         let resolver = OllamaModelInfo {
             settings: fixture.settings,
             globals: fixture.globals,
-            catalog: fixture.catalog,
+            known: fixture.catalog,
             transport: &transport,
         };
         let info = resolver
@@ -461,7 +481,7 @@ fn query_status_fallbacks() {
     let resolver = OllamaModelInfo {
         settings: fixture.settings,
         globals: fixture.globals,
-        catalog: fixture.catalog,
+        known: fixture.catalog,
         transport: &failing,
     };
     let info = resolver
@@ -481,7 +501,7 @@ fn query_success_boundary() {
     let resolver = OllamaModelInfo {
         settings: &empty_settings,
         globals: &nothing,
-        catalog: &empty_catalog,
+        known: &empty_catalog,
         transport: &transport,
     };
     let info = resolver
@@ -563,7 +583,7 @@ fn field_cases() {
         let resolver = OllamaModelInfo {
             settings: fixture.settings,
             globals: fixture.globals,
-            catalog: fixture.catalog,
+            known: fixture.catalog,
             transport: &transport,
         };
         let info = resolver
@@ -600,7 +620,7 @@ fn field_decode_failures() {
         let resolver = OllamaModelInfo {
             settings: &empty_settings,
             globals: &nothing,
-            catalog: &empty_catalog,
+            known: &empty_catalog,
             transport: &transport,
         };
         assert!(
@@ -684,13 +704,13 @@ fn isolation_first_calls() {
     let first = OllamaModelInfo {
         settings: &first_settings,
         globals: &nothing,
-        catalog: &first_catalog,
+        known: &first_catalog,
         transport: &first_transport,
     };
     let second = OllamaModelInfo {
         settings: &second_settings,
         globals: &nothing,
-        catalog: &second_catalog,
+        known: &second_catalog,
         transport: &second_transport,
     };
     let first_info = first.get_runtime_model_info("shared", None, None).unwrap();
@@ -716,13 +736,13 @@ fn isolation_static_checks() {
     let first = OllamaModelInfo {
         settings: &first_settings,
         globals: &nothing,
-        catalog: &first_catalog,
+        known: &first_catalog,
         transport: &first_transport,
     };
     let second = OllamaModelInfo {
         settings: &second_settings,
         globals: &nothing,
-        catalog: &second_catalog,
+        known: &second_catalog,
         transport: &second_transport,
     };
     assert!(
@@ -767,7 +787,7 @@ fn secret_safe_debug_outputs() {
     let resolver = OllamaModelInfo {
         settings: &fixture_settings,
         globals: &fixture_globals,
-        catalog: &empty_catalog,
+        known: &empty_catalog,
         transport: &transport,
     };
     let info = resolver
@@ -803,7 +823,7 @@ fn secret_safe_encode_errors() {
     let resolver = OllamaModelInfo {
         settings: &settings,
         globals: &nothing,
-        catalog: &empty_catalog,
+        known: &empty_catalog,
         transport: &transport,
     };
     let first = resolver
@@ -825,7 +845,7 @@ fn secret_safe_failure_paths() {
     let resolver = OllamaModelInfo {
         settings: &fixture_settings,
         globals: &nothing,
-        catalog: &empty_catalog,
+        known: &empty_catalog,
         transport: &transport,
     };
     let error = resolver

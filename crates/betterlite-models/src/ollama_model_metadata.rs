@@ -1,10 +1,12 @@
-use std::collections::BTreeSet;
 use std::error::Error;
 
+use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use serde_json::value::RawValue;
 
 use crate::catalog::ModelCatalog;
+use crate::model_registration::JsonObject;
 use reply::{OllamaMetadataError, ShowReply, decode_ollama_model_reply};
 
 pub mod reply;
@@ -64,6 +66,11 @@ pub trait OllamaTransport: Send + Sync {
     fn post_show(&self, request: &ShowRequest) -> Result<ShowResponse, Self::Error>;
 }
 
+// LiteLLM's static check reads litellm.model_cost, which holds the bundled catalog and every registered deployment
+pub trait KnownModelNames: Sync {
+    fn contains_ignoring_case(&self, name: &str) -> bool;
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct RuntimeModelInfo {
     pub key: String,
@@ -82,7 +89,7 @@ pub struct RuntimeModelInfo {
 pub struct OllamaModelInfo<'context, Transport> {
     pub settings: &'context OllamaSettings,
     pub globals: &'context LiteLlmGlobals,
-    pub catalog: &'context ModelCatalog,
+    pub known: &'context dyn KnownModelNames,
     pub transport: &'context Transport,
 }
 
@@ -165,16 +172,37 @@ impl<Transport: OllamaTransport> OllamaModelInfo<'_, Transport> {
             format!("{OLLAMA_PREFIX}{stripped}"),
             format!("{OLLAMA_CHAT_PREFIX}{stripped}"),
         ];
-        let keys: BTreeSet<String> = self
-            .catalog
-            .lookup
-            .keys()
-            .map(|key| key.to_lowercase())
-            .collect();
         candidates
             .iter()
-            .any(|candidate| keys.contains(&candidate.to_lowercase()))
+            .any(|candidate| self.known.contains_ignoring_case(candidate))
     }
+}
+
+impl KnownModelNames for ModelCatalog {
+    fn contains_ignoring_case(&self, name: &str) -> bool {
+        keys_contain_ignoring_case(self.lookup.keys(), name)
+    }
+}
+
+impl KnownModelNames for JsonObject {
+    fn contains_ignoring_case(&self, name: &str) -> bool {
+        keys_contain_ignoring_case(self.keys(), name)
+    }
+}
+
+impl KnownModelNames for IndexMap<String, Box<RawValue>> {
+    fn contains_ignoring_case(&self, name: &str) -> bool {
+        keys_contain_ignoring_case(self.keys(), name)
+    }
+}
+
+fn keys_contain_ignoring_case<Keys>(mut keys: Keys, name: &str) -> bool
+where
+    Keys: Iterator,
+    Keys::Item: AsRef<str>,
+{
+    let folded = name.to_lowercase();
+    keys.any(|key| key.as_ref().to_lowercase() == folded)
 }
 
 // get_server_api_base: the passed base, OLLAMA_API_BASE, the local server, without a known endpoint suffix
