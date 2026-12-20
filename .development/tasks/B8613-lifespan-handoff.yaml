@@ -191,6 +191,12 @@ scope:
     - crates/betterlite-server/src/server/shared_state.rs
     - crates/betterlite-server/src/state/shared.rs
     - crates/betterlite-server/src/state/shared/**
+    - crates/betterlite/src/lifespan/guardrail_boot.rs
+    - crates/betterlite/src/lifespan/guardrail_boot/tests/support.rs
+    - crates/betterlite-server/src/server/inputs/memory.rs
+    - crates/betterlite-guardrails/src/third_party_hooks_a/tests/lakera_tests.rs
+    - tools/oracle/src/helpers/guardrails/b3683.rs
+    - tools/oracle/src/helpers/guardrails/b9451/lakera.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7008-L7018
@@ -244,9 +250,10 @@ out_of_scope:
   - "Routing plugin resolution in place of B10296's refusal: B363. The policy runtime in place of B10295's refusal: B9320; this task only carries it into Started and Shared. McpRegistry and VectorStores: B9997 and B9998."
   - "Calling init_callbacks: B8742's callback_loggers slot, from app::callbacks::start."
 pitfalls:
+  - "Architect ruling (12-20): the Started struct literal builds one line per field, so it carries one #[expect(clippy::too_many_lines, reason = 'one line per Started field')] inside max_new_expects 1, as B10395 does for Shared. No field grouping to dodge the limit; reviewers do not ask to split it."
   - "The ClassStore must exist before boot_guardrails: a handler built without with_classes initializes guardrails with no class build, so a NotBuilt kind gets through."
   - "A second GuardrailClasses or ClassPorts built anywhere later splits the callback cache between ProxyLogging and the policy routes."
 review_level: security
 budget:
   max_changed_lines: 2050
-  max_new_expects: 0
+  max_new_expects: 1

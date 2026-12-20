@@ -164,6 +164,8 @@ pub(crate) fn boot_guardrail_config(
         environment: variables,
         tool_policies: Arc::new(Mutex::new(ToolPolicyRegistry::default())),
         class_ports: ports(),
+        jwt_signer: Arc::default(),
+        router_present: true,
         store_slot: Arc::new(OnceLock::new()),
         availability: Arc::new(Availability::default()),
         usage: Arc::new(Mutex::new(None)),
