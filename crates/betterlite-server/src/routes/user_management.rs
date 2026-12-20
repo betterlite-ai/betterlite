@@ -180,10 +180,10 @@ impl Engine {
     }
 }
 
-struct Effects<'call> {
-    engine: &'call Arc<Engine>,
-    store: &'call PostgresStore,
-    tasks: &'call TaskTracker,
+pub(crate) struct Effects<'call> {
+    pub(crate) engine: &'call Arc<Engine>,
+    pub(crate) store: &'call PostgresStore,
+    pub(crate) tasks: &'call TaskTracker,
 }
 impl Effects<'_> {
     async fn run(
