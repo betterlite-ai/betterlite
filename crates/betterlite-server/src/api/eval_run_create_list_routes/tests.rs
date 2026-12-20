@@ -683,7 +683,7 @@ async fn failure_hook_replaces_error(#[case] method: Method) {
 async fn bounded_post_body() {
     let mut config = empty_config();
     // The size layer truncates this fractional MiB limit to two bytes.
-    config.sections.request_size_limit.max_request_size_mb = Some(0.000_002);
+    config.sections.request_size_limit.max_request_size_mb = Some(0.000_002_f64);
     let state = state_for(&config);
     let recorder = Arc::new(Recorder::default());
     let calls = EvalCallRoute::new(None, Arc::new(Policy), None);

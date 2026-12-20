@@ -216,11 +216,10 @@ impl Call<'_> {
             traceback: None,
             logging: None,
         };
-        match post_call_failure_hook(&self.state.server.shared.proxy_logging, call).await {
-            Some(replacement) => {
+        post_call_failure_hook(&self.state.server.shared.proxy_logging, call)
+            .await
+            .map_or(exception, |replacement| {
                 Failure::Replacement(replacement).exception(&self.state.server.executor.redactor)
-            }
-            None => exception,
-        }
+            })
     }
 }
