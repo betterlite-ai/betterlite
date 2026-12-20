@@ -8,12 +8,12 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_openai::openai_base_config::Object;
-use futures_util::{SinkExt as _, StreamExt as _};
-use http::{HeaderValue, Request, StatusCode, header};
+use futures_util::{SinkExt as _, Stream, StreamExt as _};
+use http::{HeaderMap, HeaderValue, Request, StatusCode, header};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
-use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest as _};
+use tokio_tungstenite::tungstenite::{Error, Message, client::IntoClientRequest as _};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, accept_async, connect_async};
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -55,7 +55,7 @@ pub(super) async fn denied(path: &str, auth: Option<&str>, expected: &str) {
             .headers_mut()
             .insert(header::AUTHORIZATION, HeaderValue::from_str(value).unwrap());
     }
-    dependency_denial(&state, &request, expected).await;
+    dependency_denial(&state, request.headers(), path, expected).await;
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(
@@ -98,44 +98,42 @@ async fn connect(
     client
 }
 
-pub(super) async fn routed(path: &str) {
+async fn receive<Peer>(peer: &mut Peer) -> Message
+where
+    Peer: Stream<Item = Result<Message, Error>> + Unpin + Send,
+{
+    timeout(Duration::from_secs(5), peer.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+}
+
+async fn native_pair(
+    path: &str,
+    first: &str,
+    tasks: &mut JoinSet<()>,
+) -> (Client, WebSocketStream<TcpStream>) {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", upstream.local_addr().unwrap());
-    let mut tasks = JoinSet::new();
-    let mut client = connect(path, server(&base), &mut tasks, "beta").await;
-    client.send(Message::text(FLAT)).await.unwrap();
+    let mut client = connect(path, server(&base), tasks, "beta").await;
+    client.send(Message::text(first)).await.unwrap();
     let (tcp, _address) = timeout(Duration::from_secs(10), upstream.accept())
         .await
         .unwrap()
         .unwrap();
-    let mut backend = accept_async(tcp).await.unwrap();
-    assert_eq!(
-        timeout(Duration::from_secs(5), backend.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap(),
-        Message::text(FLAT)
-    );
+    (client, accept_async(tcp).await.unwrap())
+}
+
+pub(super) async fn routed(path: &str) {
+    let mut tasks = JoinSet::new();
+    let (mut client, mut backend) = native_pair(path, FLAT, &mut tasks).await;
+    assert_eq!(receive(&mut backend).await, Message::text(FLAT));
     let reply = Message::text(r#"{"type":"response.created"}"#);
     backend.send(reply.clone()).await.unwrap();
-    assert_eq!(
-        timeout(Duration::from_secs(5), client.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap(),
-        reply
-    );
+    assert_eq!(receive(&mut client).await, reply);
     client.close(None).await.unwrap();
-    assert!(matches!(
-        timeout(Duration::from_secs(5), backend.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap(),
-        Message::Close(_)
-    ));
+    assert!(matches!(receive(&mut backend).await, Message::Close(_)));
     tasks.shutdown().await;
 }
 
@@ -150,21 +148,12 @@ pub(super) async fn accepted(path: &str) {
     .await;
     client.send(Message::text("{")).await.unwrap();
     assert_eq!(
-        timeout(Duration::from_secs(5), client.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap(),
+        receive(&mut client).await,
         Message::text(
             r#"{"type": "error", "error": {"type": "invalid_request_error", "message": "First message is not valid JSON."}}"#
         )
     );
-    let Message::Close(Some(close)) = timeout(Duration::from_secs(5), client.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap()
-    else {
+    let Message::Close(Some(close)) = receive(&mut client).await else {
         panic!("expected close")
     };
     assert_eq!(u16::from(close.code), 1008);
@@ -201,11 +190,7 @@ async fn managed_warmup() {
 }
 
 async fn warmup_event(client: &mut Client, kind: &str) {
-    let reply = timeout(Duration::from_secs(5), client.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    let reply = receive(client).await;
     let data: Object = serde_json::from_str(reply.to_text().unwrap()).unwrap();
     assert_eq!(data.get("type").unwrap(), kind);
     let response = data.get("response").unwrap();
@@ -222,43 +207,34 @@ async fn warmup_event(client: &mut Client, kind: &str) {
 
 #[tokio::test]
 async fn rewritten_first_text() {
-    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", upstream.local_addr().unwrap());
     let mut tasks = JoinSet::new();
-    let mut client = connect("/responses?model=gpt-4o", server(&base), &mut tasks, "beta").await;
-    client
-        .send(Message::text(r#"{"type":"response.create"}"#))
-        .await
-        .unwrap();
-    let (tcp, _address) = timeout(Duration::from_secs(10), upstream.accept())
-        .await
-        .unwrap()
-        .unwrap();
-    let mut backend = accept_async(tcp).await.unwrap();
-    let first = timeout(Duration::from_secs(5), backend.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    let (mut client, mut backend) = native_pair(
+        "/responses?model=gpt-4o",
+        r#"{"type":"response.create"}"#,
+        &mut tasks,
+    )
+    .await;
+    let first = receive(&mut backend).await;
     assert_eq!(
         first,
         Message::text(r#"{"type": "response.create", "model": "gpt-4o"}"#)
     );
     client.send(Message::text(FLAT)).await.unwrap();
-    let next = timeout(Duration::from_secs(5), backend.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    let next = receive(&mut backend).await;
     assert_eq!(next, Message::text(FLAT));
     tasks.shutdown().await;
 }
 
-async fn dependency_denial(state: &Arc<ServerState>, request: &Request<Body>, expected: &str) {
+async fn dependency_denial(
+    state: &Arc<ServerState>,
+    headers: &HeaderMap,
+    path: &str,
+    expected: &str,
+) {
     let socket = SocketRequest {
-        headers: request.headers(),
+        headers,
         query: None,
-        scope_path: Some(request.uri().path()),
+        scope_path: Some(path),
         root_path: None,
         app_root_path: None,
         body: Vec::new(),
@@ -302,11 +278,7 @@ async fn upstream_rate_limit() {
             r#"{"type": "error", "status": 429, "error": {"type": "rate_limit_exceeded", "message": "the websocket upgrade was answered with HTTP 429"}}"#
         )
     );
-    let end = timeout(Duration::from_secs(5), client.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    let end = receive(&mut client).await;
     let Message::Close(Some(close)) = end else {
         panic!("expected close")
     };

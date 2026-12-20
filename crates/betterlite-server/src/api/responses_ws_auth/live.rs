@@ -80,7 +80,7 @@ pub(crate) async fn upgrade(
     }
     Ok(upgrade.on_upgrade(move |socket| async move {
         let client = Client::from(socket);
-        gateway.session(&client, parts, key, query).await;
+        Box::pin(gateway.session(&client, parts, key, query)).await;
     }))
 }
 

@@ -136,7 +136,7 @@ pub(super) async fn dispatch(
     };
     let backend = open(deployment, &name, provider, limits)
         .await
-        .map_err(connect_failure)?;
+        .map_err(|error| connect_failure(&error))?;
     let session = Native {
         backend,
         provider,
@@ -146,9 +146,9 @@ pub(super) async fn dispatch(
     session.relay(call).await
 }
 
-fn connect_failure(error: WebSocketClientError) -> Failure {
+fn connect_failure(error: &WebSocketClientError) -> Failure {
     let code = if let WebSocketClientError::Status { status } = error {
-        i64::from(status)
+        i64::from(*status)
     } else {
         500
     };

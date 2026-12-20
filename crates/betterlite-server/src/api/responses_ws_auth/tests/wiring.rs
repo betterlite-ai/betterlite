@@ -184,7 +184,16 @@ async fn native_no_guard() {
 async fn managed_events() {
     let resolver = Selected("anthropic/claude".to_owned());
     assert_eq!(resolver.resolve("group").unwrap(), "anthropic");
-    let router = mock_turns();
+    check_events("data: 1\n\ndata: 2\n\ndata: [DONE]\n\n").await;
+}
+
+#[tokio::test]
+async fn managed_eof() {
+    check_events("data: 1\n\ndata: 2").await;
+}
+
+async fn check_events(payload: &'static str) {
+    let router = mock_turns(payload);
     let state = state_for(&empty_config());
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(
         serde_json::from_str(r#"{"token":"hash-1","models":["allowed"]}"#).unwrap(),
@@ -281,12 +290,12 @@ async fn live_failure() {
     let socket = trace(FLAT, Mode::Normal, false);
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let request = Request::get(PATH).body(()).unwrap();
-    live.session(
+    Box::pin(live.session(
         socket.as_ref(),
         request.into_parts().0,
         key,
         Some("unlisted".to_owned()),
-    )
+    ))
     .await;
     let logs = record.0.lock().unwrap();
     assert!(
@@ -339,15 +348,15 @@ async fn turn_logging() {
     );
 }
 
-fn mock_turns() -> Router {
+fn mock_turns(payload: &'static str) -> Router {
     Router::new().route(
         PATH,
-        post(|body: Bytes| async move {
+        post(move |body: Bytes| async move {
             let data: JsonObject = serde_json::from_slice(&body).unwrap();
             assert_eq!(data.get("model"), Some(&Json::Text("allowed".to_owned())));
             assert_eq!(data.get("stream"), Some(&Json::Bool(true)));
             assert!(!data.contains_key("api_key"));
-            "data: 1\n\ndata: 2\n\ndata: [DONE]\n\n"
+            payload
         }),
     )
 }

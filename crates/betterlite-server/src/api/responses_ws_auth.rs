@@ -99,7 +99,7 @@ impl Gateway {
             Err(_elapsed) => {
                 socket
                     .close(1008, "Timed out waiting for first message")
-                    .await
+                    .await;
             }
             Ok(Err(SocketError::Transport(_) | SocketError::Binary | SocketError::Timeout)) => {
                 self.services
@@ -168,8 +168,8 @@ impl Gateway {
             Ok(Some(failure)) => self.services.failed(&mut call, &failure).await,
             Err(failure) => {
                 self.services.log("Responses WebSocket error");
-                let text = ErrorFrame::text(&failure.message, Some(failure.code()));
-                let _sent = socket.send(&text).await;
+                let failure_text = ErrorFrame::text(&failure.message, Some(failure.code()));
+                let _sent = socket.send(&failure_text).await;
                 self.services.failed(&mut call, &failure).await;
                 socket.close(1011, INTERNAL).await;
             }

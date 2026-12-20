@@ -95,14 +95,13 @@ impl Trace {
             .body(())
             .unwrap();
         let auth = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
-        gateway
-            .session(
-                self.as_ref(),
-                request.into_parts().0,
-                auth,
-                query.map(str::to_owned),
-            )
-            .await;
+        Box::pin(gateway.session(
+            self.as_ref(),
+            request.into_parts().0,
+            auth,
+            query.map(str::to_owned),
+        ))
+        .await;
     }
 }
 

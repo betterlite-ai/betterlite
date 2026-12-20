@@ -89,6 +89,7 @@ pub(super) async fn serve(
     router: &Router,
     state: &ServerState,
 ) {
+    let first_message = call.data.get("first_message").and_then(JsonValue::as_str);
     let connection = Connection {
         websocket: Frames(call.socket),
         model: deployment.model_group.clone(),
@@ -99,11 +100,7 @@ pub(super) async fn serve(
         api_base: None,
         timeout: None,
         custom_llm_provider: None,
-        first_message: call
-            .data
-            .get("first_message")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned),
+        first_message: first_message.map(str::to_owned),
         quota_callbacks: None,
         kwargs: JsonObject::new(),
     };
@@ -208,22 +205,20 @@ pub(super) struct Events {
 
 impl Events {
     async fn read(&mut self) -> Result<Option<ProviderChunk>, TurnError> {
-        loop {
-            if let Some(payload) = self.pending.pop_front() {
-                if payload == b"[DONE]" {
-                    return Ok(None);
-                }
-                return Ok(Some(ProviderChunk::Json(serde_json::from_slice(&payload)?)));
-            }
-            if let Some(bytes) = self.body.next().await {
-                self.pending.extend(self.parser.push(&bytes?)?);
-            } else {
+        while self.pending.is_empty() {
+            let Some(bytes) = self.body.next().await else {
                 self.pending.extend(self.parser.finish());
-                if self.pending.is_empty() {
-                    return Ok(None);
-                }
-            }
+                break;
+            };
+            self.pending.extend(self.parser.push(&bytes?)?);
         }
+        let Some(payload) = self.pending.pop_front() else {
+            return Ok(None);
+        };
+        if payload == b"[DONE]" {
+            return Ok(None);
+        }
+        Ok(Some(ProviderChunk::Json(serde_json::from_slice(&payload)?)))
     }
 }
 

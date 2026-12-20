@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::{Future, ready};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -86,13 +87,13 @@ impl PresidioGuardrailCallback for NoGuard {
     fn presidio_settings(&self, _data: &BTreeMap<String, Box<RawValue>>) -> Option<Self::Settings> {
         None
     }
-    async fn check_pii<'call>(
+    fn check_pii<'call>(
         &'call self,
         text: &'call str,
         _output_parse_pii: bool,
         _presidio_config: Option<&'call Self::Settings>,
         _request_data: &'call BTreeMap<String, Box<RawValue>>,
-    ) -> Result<String, Self::Error> {
-        Ok(text.to_owned())
+    ) -> impl Future<Output = Result<String, Self::Error>> + Send + 'call {
+        ready(Ok(text.to_owned()))
     }
 }
