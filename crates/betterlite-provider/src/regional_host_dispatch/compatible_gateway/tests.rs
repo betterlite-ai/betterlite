@@ -16,6 +16,7 @@ use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::arguments::json::{Json, Object};
 use rstest::rstest;
 use secrecy::SecretString;
+use serde_json::Number;
 use url::Url;
 
 use crate::operation::{ChatOperation, OperationError, OperationRequest};
@@ -213,6 +214,23 @@ fn compatible_calls_accept_json() {
         .unwrap();
     let headers = &compatible_call(&prepared).chat.http.headers;
     assert_eq!(headers.get("accept").unwrap(), "application/json");
+}
+
+#[test]
+fn volcengine_auto_thinking_reaches_the_body() {
+    let input = br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"thinking":{"type":"auto"},"max_completion_tokens":96}"#;
+    let deployment = entry("doubao-1.5", "https://host");
+    let prepared = Provider::Regional(Regional::Volcengine)
+        .prepare(&request(input), &deployment, &catalog())
+        .unwrap();
+    let body: Object = serde_json::from_slice(&compatible_call(&prepared).chat.http.body).unwrap();
+    assert_eq!(
+        body["thinking"],
+        serde_json::from_str::<Json>(r#"{"type":"auto"}"#).unwrap()
+    );
+    assert_eq!(body["max_tokens"], Json::Number(Number::from(96_u8)));
+    assert!(!body.contains_key("max_completion_tokens"));
+    assert!(!body.contains_key("extra_body"));
 }
 
 // add_provider_specific_params_to_optional_params: an unknown caller name travels under extra_body and is lifted before the post.

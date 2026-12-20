@@ -377,6 +377,15 @@ fn extra_body_typed_name_is_rejected() {
     assert!(matches!(error, ParameterError::ReservedParameter { name } if name == "temperature"));
 }
 
+fn auto_thinking_maps_through() {
+    let mapped = mapping(
+        r#"{"thinking":{"type":"auto"}}"#,
+        r#"{"allowed_openai_params":["thinking"]}"#,
+    )
+    .unwrap();
+    assert_eq!(mapped.standard["thinking"], value(r#"{"type":"auto"}"#));
+}
+
 fn thinking_without_type_maps_through() {
     let mapping = mapping(
         r#"{"thinking": {"budget_tokens": 2048}}"#,
@@ -468,6 +477,7 @@ fn nested_drop_paths_are_rejected() {
 #[case::extra_body_model_key_is_dropped_and_reported(extra_body_model_key_is_dropped_and_reported)]
 #[case::extra_body_reserved_key_is_rejected(extra_body_reserved_key_is_rejected)]
 #[case::extra_body_typed_name_is_rejected(extra_body_typed_name_is_rejected)]
+#[case::auto_thinking_maps_through(auto_thinking_maps_through)]
 #[case::thinking_without_type_maps_through(thinking_without_type_maps_through)]
 #[case::extra_body_whole_drop_removes_provider_fields(
     extra_body_whole_drop_removes_provider_fields
