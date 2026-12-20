@@ -152,7 +152,7 @@ async fn prepare(
                 .filter(|name| !name.is_empty())
                 .map(str::to_owned)
         })
-        .or(decoded.custom_llm_provider.filter(|name| !name.is_empty()));
+        .or_else(|| decoded.custom_llm_provider.filter(|name| !name.is_empty()));
     if route == Endpoint::Content {
         fields.clear();
     }

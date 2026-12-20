@@ -182,11 +182,9 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if matched.is_none() && route.starts_with("/project/") {
         return RouteMatchError::Unrecognized.into_response();
     }
-    if matched.is_some_and(|path| {
-        let pattern = path.as_str();
-        matches!(pattern, LIST_PATH | GET_PATH)
-            && route_matches_pattern(&RouteValue::Text(&route), pattern)
-    }) {
+    if let Some(pattern @ (LIST_PATH | GET_PATH)) = matched.map(MatchedPath::as_str)
+        && route_matches_pattern(&RouteValue::Text(&route), pattern)
+    {
         return next.run(mark_admitted(request)).await;
     }
     let method = request.method().as_str().to_owned();

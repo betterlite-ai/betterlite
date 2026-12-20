@@ -92,7 +92,7 @@ fn request(method: Method, path: &str, body: &str) -> Request<Body> {
 async fn send(app: Router, input: Request<Body>, status: StatusCode) -> (HeaderMap, Bytes) {
     let response = app.oneshot(input).await.unwrap();
     let (parts, stream) = response.into_parts();
-    let bytes = to_bytes(stream, 65_536).await.unwrap();
+    let bytes = to_bytes(stream, 0x0001_0000).await.unwrap();
     assert_eq!(parts.status, status, "{bytes:?}");
     (parts.headers, bytes)
 }

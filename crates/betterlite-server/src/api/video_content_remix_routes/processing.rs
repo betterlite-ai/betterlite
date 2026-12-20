@@ -35,40 +35,10 @@ pub(super) async fn run(
     data: Object,
     (route, id): (Endpoint, &str),
 ) -> Response {
-    let input = PreCallInput {
-        data,
-        request,
-        key,
-        route_type: match route {
-            Endpoint::Content => RouteType::VideoContent,
-            Endpoint::Remix => RouteType::VideoRemix,
-        },
-        model: None,
-        version: Some(env!("CARGO_PKG_VERSION")),
-        skip_guardrails: false,
+    let (prepared, headers) = match prepare_call(routes, request, key, data, route).await {
+        Ok(call) => call,
+        Err(response) => return *response,
     };
-    let prepared = match routes.step.pre_call(input).await {
-        Ok(output) => output,
-        Err(error) => return pre_call_failure(error),
-    };
-    let Some(headers) = headers(routes, key, &prepared) else {
-        return internal_error();
-    };
-    let allowed = routes.server.config.sections.mock_testing_params.allowed;
-    if let Err(error) = mock_params_disallowed(&prepared.data, allowed) {
-        return failure(routes, request, &headers, invalid(error.to_string(), None));
-    }
-    if prepared
-        .data
-        .get("api_base")
-        .is_some_and(|base| !base.is_null())
-    {
-        let error = invalid(
-            "video api_base must come from the deployment".to_owned(),
-            None,
-        );
-        return failure(routes, request, &headers, error);
-    }
     let context = CallContext::start(CallInputs {
         now: || SystemTime::from(routes.server.virtual_key_auth.clock.now()),
         id: || Uuid::parse_str(&prepared.logging.litellm_call_id).unwrap_or_default(),
@@ -89,6 +59,46 @@ pub(super) async fn run(
         },
     };
     answer.unwrap_or_else(|error| failure(routes, request, &headers, error))
+}
+
+async fn prepare_call(
+    routes: &Routes,
+    request: &Parts,
+    key: &UserAPIKeyAuth,
+    data: Object,
+    route: Endpoint,
+) -> Result<(PreCallOutput, HeaderMap), Box<Response>> {
+    let input = PreCallInput {
+        data,
+        request,
+        key,
+        route_type: match route {
+            Endpoint::Content => RouteType::VideoContent,
+            Endpoint::Remix => RouteType::VideoRemix,
+        },
+        model: None,
+        version: Some(env!("CARGO_PKG_VERSION")),
+        skip_guardrails: false,
+    };
+    let prepared = routes
+        .step
+        .pre_call(input)
+        .await
+        .map_err(|error| Box::new(pre_call_failure(error)))?;
+    let headers = headers(routes, key, &prepared).ok_or_else(|| Box::new(internal_error()))?;
+    let reject = |message| Box::new(failure(routes, request, &headers, invalid(message, None)));
+    let allowed = routes.server.config.sections.mock_testing_params.allowed;
+    mock_params_disallowed(&prepared.data, allowed).map_err(|error| reject(error.to_string()))?;
+    if prepared
+        .data
+        .get("api_base")
+        .is_some_and(|base| !base.is_null())
+    {
+        return Err(reject(
+            "video api_base must come from the deployment".to_owned(),
+        ));
+    }
+    Ok((prepared, headers))
 }
 
 fn headers(routes: &Routes, key: &UserAPIKeyAuth, prepared: &PreCallOutput) -> Option<HeaderMap> {
