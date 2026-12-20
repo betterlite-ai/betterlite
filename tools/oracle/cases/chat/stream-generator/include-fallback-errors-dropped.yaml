@@ -1,7 +1,6 @@
 name: chat-stream-generator-include-fallback-errors-dropped
 config: |
   general_settings:
-    disable_budget_reservation: true
   model_list:
     - model_name: oracle-model
       litellm_params:

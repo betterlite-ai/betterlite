@@ -2,7 +2,6 @@ name: usage-ai-chat-auth-required
 config: |
   general_settings:
     master_key: oracle-master
-    disable_budget_reservation: true
 env: {}
 request:
   method: POST
