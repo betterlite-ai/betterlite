@@ -7,6 +7,7 @@ use betterlite_bedrock::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::chat_choices::{
     stream::chunk_parser,
     wire::{StreamDelta, StreamReply},
@@ -201,6 +202,7 @@ pub(super) fn usage(
 const TYPED_DELTA_KEYS: [&str; 7] = ["role", "content", "refusal", "tool_calls", "function_call", "reasoning_content", "thinking_blocks"];
 
 // Bedrock's usage carries details the typed reader rejects, so that origin lifts it aside and grafts it back after the parse.
+// A provider chunk that carries choices already has usage shaped for the client and keeps it without the typed fill.
 #[derive(Clone, Copy, Debug)]
 pub enum UsageMode {
     Typed,
@@ -214,9 +216,11 @@ pub fn frame(
     mode: UsageMode,
 ) -> Result<Option<Json>, ChunkError> {
     let mut body: JsonObject = serde_json::from_slice(event)?;
+    let shaped = matches!(mode, UsageMode::Typed)
+        && matches!(body.get("choices"), Some(Json::List(choices)) if !choices.is_empty());
     let usage = match mode {
-        UsageMode::Typed => None,
-        UsageMode::Grafted => body.shift_remove("usage"),
+        UsageMode::Typed if !shaped => None,
+        UsageMode::Typed | UsageMode::Grafted => body.shift_remove("usage"),
     };
     if let Some(Json::List(choices)) = body.get_mut("choices") {
         for choice in choices {
@@ -233,9 +237,14 @@ pub fn frame(
     };
     let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&chunk)?)?;
     if include_usage && let Some(raw @ Json::Object(_)) = usage {
-        let mut record: UsageRecord = serde_json::from_value(serde_json::to_value(&raw)?)?;
-        record.fill_completion_details();
-        let projected: Json = serde_json::from_value(serde_json::to_value(record)?)?;
+        let projected: Json = if shaped {
+            let parsed: ChatUsage = serde_json::from_value(serde_json::to_value(raw)?)?;
+            serde_json::from_value(serde_json::to_value(parsed)?)?
+        } else {
+            let mut record: UsageRecord = serde_json::from_value(serde_json::to_value(raw)?)?;
+            record.fill_completion_details();
+            serde_json::from_value(serde_json::to_value(record)?)?
+        };
         reply.insert(String::from("usage"), projected);
     }
     Ok(Some(Json::Object(reply)))

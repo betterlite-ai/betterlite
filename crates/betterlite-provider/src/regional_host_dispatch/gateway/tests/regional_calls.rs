@@ -24,6 +24,7 @@ use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
+use crate::bedrock_dispatch::frames::projection::{self, UsageMode};
 use crate::hosted_platform_dispatch::call::CompletionCall;
 use crate::operation::{
     ChatCompletion, ChatOperation, OperationError, OperationRequest, OperationResult,
@@ -483,6 +484,53 @@ async fn stream_end_after_a_source_error_skips_finish_and_usage() {
     let mut frames = stream_frames::frames(source, "gigachat", &request, "GigaChat-2");
     assert!(matches!(frames.next().await, Some(Err(HttpError::Timeout))));
     assert!(frames.next().await.is_none());
+}
+
+// The relay's typed reader keeps a wrapped provider's shaped usage without adding completion details.
+#[test]
+fn typed_projection_keeps_a_wrapped_usage_chunk_as_shaped() {
+    let event = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22,"prompt_tokens_details":{"cached_tokens":4}}}"#;
+    let chunk = projection::frame(event.as_bytes(), "m", true, UsageMode::Typed)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(text.contains(r#""cached_tokens":4"#), "{text}");
+    assert!(!text.contains("completion_tokens_details"), "{text}");
+    let omitted = projection::frame(event.as_bytes(), "m", false, UsageMode::Typed)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&omitted).expect("json");
+    assert!(!text.contains("usage"), "{text}");
+}
+
+// A usage-only upstream frame still gets the client choice and completion details the typed reader builds.
+#[test]
+fn typed_projection_completes_a_usage_only_frame() {
+    let event = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#;
+    let chunk = projection::frame(event.as_bytes(), "m", true, UsageMode::Typed)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(
+        text.contains(r#""choices":[{"index":0,"delta":{}}]"#),
+        "{text}"
+    );
+    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":1}"#;
+    assert!(text.contains(details), "{text}");
+    let malformed = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{}}"#;
+    assert!(projection::frame(malformed.as_bytes(), "m", true, UsageMode::Typed).is_err());
+}
+
+// Bedrock's grafted usage still fills the completion details its summary leaves out.
+#[test]
+fn grafted_projection_fills_missing_completion_details() {
+    let event = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#;
+    let chunk = projection::frame(event.as_bytes(), "m", true, UsageMode::Grafted)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":1}"#;
+    assert!(text.contains(details), "{text}");
 }
 
 const DASHSCOPE_ERROR: &str = r#"{"error":{"message":"the model is overloaded","code":500}}"#;

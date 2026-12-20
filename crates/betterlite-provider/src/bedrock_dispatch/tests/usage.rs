@@ -153,3 +153,67 @@ fn usage_is_omitted_unless_requested() {
     assert!(text.contains("hi"), "{text}");
     assert!(!text.contains("usage"), "{text}");
 }
+
+// A wrapped provider's usage chunk is already shaped; the typed reader keeps it without adding completion details.
+#[test]
+fn typed_usage_with_choices_keeps_the_supplied_shape() {
+    let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22,"prompt_tokens_details":{"cached_tokens":4}}}"#;
+    let chunk = frame(event.as_bytes(), "m", true, UsageMode::Typed)
+        .expect("chunk")
+        .expect("chunk frame");
+    let Json::Object(fields) = chunk else {
+        panic!("chunk object");
+    };
+    let usage = fields.get("usage").expect("usage");
+    let projected = serde_json::to_string(usage).expect("usage json");
+    let actual: Json = serde_json::from_str(&projected).expect("usage");
+    let expected: Json = serde_json::from_str(
+        r#"{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22,"prompt_tokens_details":{"cached_tokens":4}}"#,
+    )
+    .expect("expected usage");
+    assert_eq!(actual, expected);
+}
+
+// Completion details a provider supplied on a shaped usage chunk stay exactly as sent.
+#[test]
+fn typed_usage_with_supplied_details_keeps_them() {
+    let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":4,"completion_tokens":5,"total_tokens":9,"completion_tokens_details":{"reasoning_tokens":3,"text_tokens":2}}}"#;
+    let chunk = frame(event.as_bytes(), "m", true, UsageMode::Typed)
+        .expect("chunk")
+        .expect("chunk frame");
+    let text = serde_json::to_string(&chunk).expect("json");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":3,"text_tokens":2}"#;
+    assert!(text.contains(details), "{text}");
+    assert!(!text.contains(r#""reasoning_tokens":0"#), "{text}");
+}
+
+// A usage-only upstream frame still gains the empty choice and completion details LiteLLM's stream builder fills.
+#[test]
+fn typed_usage_only_frame_gets_the_built_choice_and_details() {
+    let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#;
+    let chunk = frame(event.as_bytes(), "m", true, UsageMode::Typed)
+        .expect("chunk")
+        .expect("chunk frame");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(
+        text.contains(r#""choices":[{"index":0,"delta":{}}]"#),
+        "{text}"
+    );
+    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":1}"#;
+    assert!(text.contains(details), "{text}");
+}
+
+// A shaped usage chunk drops its usage unless the client asked for it.
+#[test]
+fn typed_usage_is_omitted_unless_requested() {
+    let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
+    let chunk = frame(event.as_bytes(), "m", false, UsageMode::Typed)
+        .expect("chunk")
+        .expect("chunk frame");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(
+        text.contains(r#""choices":[{"index":0,"delta":{}}]"#),
+        "{text}"
+    );
+    assert!(!text.contains("usage"), "{text}");
+}

@@ -471,10 +471,13 @@ async fn a_text_usage_chunk_needs_the_client_usage_choice() {
     let unasked = bridged(vec![usage], false).await;
     assert_eq!(unasked.len(), 1);
     let asked = bridged(vec![usage], true).await;
-    let frame = payload(&asked[0]);
-    let counted = frame.usage.expect("usage");
+    let counted = payload(&asked[0]).usage.expect("usage");
     assert_eq!(counted.total_tokens, 5);
-    let details = counted.completion_tokens_details.expect("details");
+    assert!(counted.completion_tokens_details.is_none());
+    let detailed = r#"{"id":"cmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5,"completion_tokens_details":{"text_tokens":2}}}"#;
+    let kept = bridged(vec![detailed], true).await;
+    let kept_usage = payload(&kept[0]).usage.expect("usage");
+    let details = kept_usage.completion_tokens_details.expect("details");
     assert_eq!(details.text_tokens, 2);
 }
 
@@ -573,14 +576,15 @@ async fn relayed(stream_options: &str, events: &str) -> String {
     written
 }
 
-// the relay keeps an upstream usage chunk only when the client's stream_options asked for usage
+// the relay keeps an upstream usage chunk only when the client's stream_options asked for usage, without adding completion details
 #[tokio::test]
 async fn relay_bytes_keeps_the_usage_chunk_only_when_the_client_asks() {
-    let usage = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\ndata: [DONE]\n\n";
+    let usage = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{}}],\"usage\":{\"prompt_tokens\":16,\"completion_tokens\":6,\"total_tokens\":22,\"prompt_tokens_details\":{\"cached_tokens\":4}}}\n\ndata: [DONE]\n\n";
     let asked = relayed(r#","stream_options":{"include_usage":true}"#, usage).await;
-    assert!(asked.contains(r#""total_tokens":5"#), "{asked}");
+    assert!(asked.contains(r#""cached_tokens":4"#), "{asked}");
+    assert!(!asked.contains("completion_tokens_details"), "{asked}");
     let empty = relayed(r#","stream_options":{}"#, usage).await;
-    assert!(!empty.contains(r#""total_tokens":5"#), "{empty}");
+    assert!(!empty.contains(r#""total_tokens":22"#), "{empty}");
 }
 
 // a provider's typed failure reaches the client as LiteLLM's error event and ends the relay without [DONE]
