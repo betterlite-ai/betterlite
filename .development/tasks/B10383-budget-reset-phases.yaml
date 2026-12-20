@@ -121,6 +121,7 @@ scope:
     - crates/betterlite/src/lifespan/sync_wiring.rs
     - crates/betterlite/src/lifespan/sync_wiring/rollover.rs
     - crates/betterlite/src/lifespan/sync_wiring/rollover/**
+    - crates/betterlite-core/src/budget_reset.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/reset_budget_job.py#L573-L660
