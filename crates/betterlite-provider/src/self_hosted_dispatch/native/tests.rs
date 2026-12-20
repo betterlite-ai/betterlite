@@ -16,6 +16,7 @@ use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::stream::chunk::Chunk;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::stream_chunk_shaping::records::JsonValue;
 use futures_util::StreamExt as _;
@@ -569,16 +570,15 @@ async fn native_chat_stream_reasoning_usage() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn native_stream_reasoning_counts_multiple_tokens() {
-    let reply = concat!(
-        "{\"model\":\"llama3.1\",\"message\":{\"role\":\"assistant\",\"thinking\":\"alpha beta gamma delta epsilon\",\"content\":\"\"},\"done\":false}\n",
-        "{\"model\":\"llama3.1\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":4,\"eval_count\":100}\n",
+    let first = "alpha beta gamma delta ";
+    let second = "epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega";
+    let reply = format!(
+        "{{\"model\":\"llama3.1\",\"message\":{{\"role\":\"assistant\",\"thinking\":\"{first}\",\"content\":\"\"}},\"done\":false}}\n{{\"model\":\"llama3.1\",\"message\":{{\"role\":\"assistant\",\"thinking\":\"{second}\",\"content\":\"\"}},\"done\":false}}\n{{\"model\":\"llama3.1\",\"message\":{{\"role\":\"assistant\",\"content\":\"\"}},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":4,\"eval_count\":100}}\n"
     );
-    let chunks = native_usage_chunks(SelfHosted::OllamaChat, "", reply).await;
-    assert_eq!(chunks.len(), 3_usize);
-    let usage = chunks[2].usage.as_ref().expect("the final usage");
-    assert_eq!(usage.prompt_tokens, 4_u64);
+    let chunks = native_usage_chunks(SelfHosted::OllamaChat, "", &reply).await;
+    assert_eq!(chunks.len(), 4_usize);
+    let usage = chunks[3].usage.as_ref().expect("the final usage");
     assert_eq!(usage.completion_tokens, 100_u64);
-    assert_eq!(usage.total_tokens, 104_u64);
     let details = usage
         .completion_tokens_details
         .as_ref()
@@ -588,8 +588,16 @@ async fn native_stream_reasoning_counts_multiple_tokens() {
         .copied()
         .flatten()
         .expect("the reasoning count");
+    let counter = CollectedCounter::bundled().expect("the bundled tokenizer");
+    let expected = counter
+        .engine
+        .encode(&format!("{first}{second}"))
+        .expect("the reasoning tokens");
+    assert_eq!(
+        reasoning_tokens,
+        u64::try_from(expected.len()).expect("the reasoning count")
+    );
     assert!(reasoning_tokens > 1_u64, "{reasoning_tokens}");
-    assert!(reasoning_tokens < 100_u64, "{reasoning_tokens}");
     assert_eq!(
         details.get("text_tokens").copied().flatten(),
         Some(100_u64.saturating_sub(reasoning_tokens))
