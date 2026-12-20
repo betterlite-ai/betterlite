@@ -526,6 +526,47 @@ fn prefix_tools_limit_counts_namespace_members() {
 }
 
 #[test]
+fn prefix_rejects_null_function_call_output() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"function_call_output","call_id":"call_null","output":null}]"#,
+    )
+    .unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let error = prefix.messages(&items, &request).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Validation(
+            RequestValidationError::MissingField {
+                position: 0,
+                kind: "function_call_output",
+                field: "output",
+            }
+        ))
+    ));
+}
+
+#[test]
+fn prefix_rejects_untyped_message_missing_fields() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> = serde_json::from_str(r#"[{"role":"user"}]"#).unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let error = prefix.messages(&items, &request).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Validation(
+            RequestValidationError::MissingField {
+                position: 0,
+                kind: "message",
+                field: "content",
+            }
+        ))
+    ));
+}
+
+#[test]
 fn compactor_input_reads_the_cache() {
     let prefix = CachedPrefix {
         cache: Arc::new(cache_with_cached_call("call_cached")),
