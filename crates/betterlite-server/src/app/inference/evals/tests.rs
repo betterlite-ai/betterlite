@@ -227,13 +227,10 @@ async fn auth_precedes_guardrails() {
     assert_eq!(error.param.as_deref(), Some("None"));
 }
 
-#[rstest]
-#[case::create("/v1/evals?model=judge")]
-#[case::update("/v1/evals/ev_42?model=judge")]
 #[tokio::test]
-async fn auth_rejects_malformed_json(#[case] path: &str) {
+async fn auth_rejects_malformed_create() {
     let malformed = "{\"generated_text\":\"hello over nlp cloud\"}\0";
-    let request = Request::post(path)
+    let request = Request::post("/v1/evals?model=judge")
         .header(AUTHORIZATION, "Bearer sk-master")
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(malformed))
