@@ -1,0 +1,36 @@
+use super::{NativeSyncDeps, PreparedNative, record_call};
+use crate::api::agents::item::error::ProviderFailure;
+use crate::api::interactions::create::error::InteractionCreateError;
+use crate::api::interactions::create::prepare::Prepared;
+use crate::api::interactions::create::request::InteractionCreateRequest;
+use crate::api::interactions::utils::selection::InteractionsProvider;
+use betterlite_http::interactions::create::synchronous::create_interaction;
+use betterlite_http::interactions::create::{CreateInteractionConfig, CreateOutcome};
+use std::error::Error as StdError;
+
+pub(crate) fn call_sync<Config, Call>(
+    config: &Config,
+    deps: NativeSyncDeps<'_>,
+    request: &InteractionCreateRequest<'_>,
+    prepared: &Prepared,
+    kind: InteractionsProvider,
+) -> Result<
+    CreateOutcome<Config::Output, Config::SyncStream>,
+    InteractionCreateError<Config::Error, Call>,
+>
+where
+    Config: CreateInteractionConfig,
+    Config::Error: ProviderFailure,
+    Call: StdError + Send + Sync + 'static,
+{
+    let NativeSyncDeps {
+        clients,
+        http,
+        logging,
+    } = deps;
+    record_call(logging, prepared)?;
+    let native = PreparedNative::new::<Config, Call>(request, prepared)?;
+    let sent = native.sent(request, prepared, kind);
+    create_interaction(config, clients, http, None, &sent)
+        .map_err(|error| InteractionCreateError::Native(Box::new(error)))
+}

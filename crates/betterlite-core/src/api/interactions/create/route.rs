@@ -34,8 +34,10 @@ pub(crate) fn route(
     requested: Option<&str>,
     resolution: &ResolutionContext<'_>,
 ) -> Result<Routed, RouteError> {
-    let credentials = credentials(stripped_kwargs).map_err(RouteError::Client)?;
-    let named = requested.map(str::to_owned);
+    let credentials = routing_credentials(stripped_kwargs).map_err(RouteError::Client)?;
+    let named = requested
+        .filter(|provider| !provider.is_empty())
+        .map(str::to_owned);
     let mut model = request.model.map(str::to_owned);
     if request.agent.is_some() && model.as_deref() == request.agent {
         model = None;
@@ -61,7 +63,7 @@ pub(crate) fn route(
         provider: resolved.provider.slug().to_owned(),
     })
 }
-fn credentials(kwargs: &IndexMap<String, Json>) -> Result<Credentials, ClientError> {
+fn routing_credentials(kwargs: &IndexMap<String, Json>) -> Result<Credentials, ClientError> {
     let api_base = optional_text(kwargs, "api_base")?;
     let api_key = optional_text(kwargs, "api_key")?.map(SecretString::from);
     Ok(Credentials { api_base, api_key })

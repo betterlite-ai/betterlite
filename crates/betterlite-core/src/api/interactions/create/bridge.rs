@@ -4,18 +4,18 @@ use super::request::InteractionCreateRequest;
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::responses_handler::async_iterator::InteractionsAsyncIterator;
 use crate::api::responses_handler::dispatch::{
-    AsyncHandlerRequest, HandlerRequest, InteractionsAnswer, async_interactions_api_handler,
-    interactions_api_handler,
+    AsyncHandlerRequest, InteractionsAnswer, async_interactions_api_handler,
 };
 use crate::api::responses_handler::error::InteractionsHandlerError;
-use crate::api::responses_handler::operation::{AsyncResponsesOperation, ResponsesOperation};
+use crate::api::responses_handler::operation::AsyncResponsesOperation;
 use crate::api::responses_handler::state::IteratorSetup;
-use crate::api::responses_handler::sync_iterator::InteractionsSyncIterator;
 use crate::api::responses_transform::request::to_responses_request;
 use betterlite_anthropic::stream_state::state::IdSource;
 use betterlite_http::interactions::base::Params;
 use betterlite_models::controls::json_value::JsonValue;
 use jiff::tz::TimeZone;
+mod sync;
+pub(crate) use self::sync::call_sync;
 pub(crate) struct BridgeCall<'call> {
     pub(crate) model: &'call str,
     pub(crate) input_json: Option<&'call JsonValue>,
@@ -50,28 +50,6 @@ impl<'call> BridgeCall<'call> {
         }
     }
 }
-pub(crate) fn call_sync<Operation>(
-    operation: &Operation,
-    context: Operation::Context,
-    call: &BridgeCall<'_>,
-) -> Result<
-    InteractionsAnswer<InteractionsSyncIterator<Operation::Error>>,
-    InteractionsHandlerError<Operation::Error>,
->
-where
-    Operation: ResponsesOperation,
-{
-    let setup = iterator_setup(call, Some(call.provider));
-    let request = HandlerRequest {
-        setup,
-        stream: call.stream,
-        extras: call.extras,
-        zone: call.zone,
-    };
-    let handler: &dyn ResponsesOperation<Context = Operation::Context, Error = Operation::Error> =
-        operation;
-    interactions_api_handler::<Operation::Context, Operation::Error>(handler, &request, context)
-}
 pub(crate) async fn call_async<Operation>(
     operation: &Operation,
     context: Operation::Context,
@@ -86,7 +64,7 @@ where
     let extras = async_extras(call);
     let responses_request =
         to_responses_request(call.model, call.input_json, call.optional_params, &extras)
-            .map_err(InteractionsHandlerError::Transform)?;
+            .map_err(InteractionsHandlerError::<Operation::Error>::Transform)?;
     let setup = iterator_setup(call, None);
     let request = AsyncHandlerRequest {
         responses_request: &responses_request,

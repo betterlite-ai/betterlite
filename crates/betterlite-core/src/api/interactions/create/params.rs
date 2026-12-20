@@ -62,100 +62,66 @@ pub(crate) fn input_json(
     });
     converted.transpose()
 }
+fn optional_text(value: Option<&str>) -> JsonValue {
+    match value {
+        Some(text) => JsonValue::Text(String::from(text)),
+        None => JsonValue::Null,
+    }
+}
 fn request_params(request: &InteractionCreateRequest<'_>, input: Option<&JsonValue>) -> Params {
+    let model = optional_text(request.model);
+    let agent = optional_text(request.agent);
+    let input_value = input.cloned().unwrap_or(JsonValue::Null);
+    let tools = request.tools.cloned().unwrap_or(JsonValue::Null);
+    let system_instruction = optional_text(request.system_instruction);
+    let generation_config = request
+        .generation_config
+        .cloned()
+        .unwrap_or(JsonValue::Null);
+    let stream = request.stream.map_or(JsonValue::Null, JsonValue::Bool);
+    let store = request.store.map_or(JsonValue::Null, JsonValue::Bool);
+    let background = request.background.map_or(JsonValue::Null, JsonValue::Bool);
+    let environment = request.environment.cloned().unwrap_or(JsonValue::Null);
+    let response_modalities = request
+        .response_modalities
+        .cloned()
+        .unwrap_or(JsonValue::Null);
+    let response_format = request.response_format.cloned().unwrap_or(JsonValue::Null);
+    let response_mime_type = optional_text(request.response_mime_type);
+    let previous = optional_text(request.previous_interaction_id);
     Params::from([
-        (
-            "model".to_owned(),
-            request
-                .model
-                .map_or(JsonValue::Null, |value| JsonValue::Text(value.to_owned())),
-        ),
-        (
-            "agent".to_owned(),
-            request
-                .agent
-                .map_or(JsonValue::Null, |value| JsonValue::Text(value.to_owned())),
-        ),
-        (
-            "input".to_owned(),
-            input.cloned().unwrap_or(JsonValue::Null),
-        ),
-        (
-            "tools".to_owned(),
-            request.tools.cloned().unwrap_or(JsonValue::Null),
-        ),
-        (
-            "system_instruction".to_owned(),
-            request
-                .system_instruction
-                .map_or(JsonValue::Null, |value| JsonValue::Text(value.to_owned())),
-        ),
-        (
-            "generation_config".to_owned(),
-            request
-                .generation_config
-                .cloned()
-                .unwrap_or(JsonValue::Null),
-        ),
-        (
-            "stream".to_owned(),
-            request.stream.map_or(JsonValue::Null, JsonValue::Bool),
-        ),
-        (
-            "store".to_owned(),
-            request.store.map_or(JsonValue::Null, JsonValue::Bool),
-        ),
-        (
-            "background".to_owned(),
-            request.background.map_or(JsonValue::Null, JsonValue::Bool),
-        ),
-        (
-            "environment".to_owned(),
-            request.environment.cloned().unwrap_or(JsonValue::Null),
-        ),
-        (
-            "response_modalities".to_owned(),
-            request
-                .response_modalities
-                .cloned()
-                .unwrap_or(JsonValue::Null),
-        ),
-        (
-            "response_format".to_owned(),
-            request.response_format.cloned().unwrap_or(JsonValue::Null),
-        ),
-        (
-            "response_mime_type".to_owned(),
-            request
-                .response_mime_type
-                .map_or(JsonValue::Null, |value| JsonValue::Text(value.to_owned())),
-        ),
-        (
-            "previous_interaction_id".to_owned(),
-            request
-                .previous_interaction_id
-                .map_or(JsonValue::Null, |value| JsonValue::Text(value.to_owned())),
-        ),
+        (String::from("model"), model),
+        (String::from("agent"), agent),
+        (String::from("input"), input_value),
+        (String::from("tools"), tools),
+        (String::from("system_instruction"), system_instruction),
+        (String::from("generation_config"), generation_config),
+        (String::from("stream"), stream),
+        (String::from("store"), store),
+        (String::from("background"), background),
+        (String::from("environment"), environment),
+        (String::from("response_modalities"), response_modalities),
+        (String::from("response_format"), response_format),
+        (String::from("response_mime_type"), response_mime_type),
+        (String::from("previous_interaction_id"), previous),
     ])
 }
 fn transport_params(request: &InteractionCreateRequest<'_>) -> Params {
-    Params::from([
-        (
-            "extra_headers".to_owned(),
-            extra_headers_value(&request.extra_headers),
-        ),
-        (
-            "extra_body".to_owned(),
-            request.extra_body.map_or(JsonValue::Null, params_value),
-        ),
-        ("timeout".to_owned(), timeout_value(request.timeout)),
-        (
-            "custom_llm_provider".to_owned(),
-            request
-                .custom_llm_provider
-                .map_or(JsonValue::Null, |value| JsonValue::Text(value.to_owned())),
-        ),
-    ])
+    let mut params = Params::new();
+    params.insert(
+        String::from("extra_headers"),
+        extra_headers_value(&request.extra_headers),
+    );
+    params.insert(
+        String::from("extra_body"),
+        request.extra_body.map_or(JsonValue::Null, params_value),
+    );
+    params.insert(String::from("timeout"), timeout_value(request.timeout));
+    params.insert(
+        String::from("custom_llm_provider"),
+        optional_text(request.custom_llm_provider),
+    );
+    params
 }
 pub(crate) fn completion_kwargs(
     request: &InteractionCreateRequest<'_>,

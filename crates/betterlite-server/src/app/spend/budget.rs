@@ -154,51 +154,36 @@ fn entry(path: &str, value: &Json) -> PayloadResult<ReservationEntry> {
             "an object",
         ));
     };
-    let entity_type = match required(fields, "entity_type", format!("{path}.entity_type"))? {
-        Json::Text(name) => entity_type(name).ok_or_else(|| {
-            ReservationPayloadError::EntityType(format!("{path}.entity_type"), name.clone())
-        })?,
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
-            return Err(ReservationPayloadError::FieldType(
-                format!("{path}.entity_type"),
-                "a string",
-            ));
-        }
-    };
-    let entity_id = match required(fields, "entity_id", format!("{path}.entity_id"))? {
-        Json::Text(id) => id.clone(),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
-            return Err(ReservationPayloadError::FieldType(
-                format!("{path}.entity_id"),
-                "a string",
-            ));
-        }
-    };
+    let entity_type_path = format!("{path}.entity_type");
+    let name = text_value(
+        required(fields, "entity_type", entity_type_path.clone())?,
+        entity_type_path.clone(),
+    )?;
+    let kind = entity_type(&name)
+        .ok_or_else(|| ReservationPayloadError::EntityType(entity_type_path, name))?;
+    let entity_id_path = format!("{path}.entity_id");
+    let entity_id = text_value(
+        required(fields, "entity_id", entity_id_path.clone())?,
+        entity_id_path,
+    )?;
+    let applied_path = format!("{path}.applied_adjustment");
     Ok(ReservationEntry {
-        counter_key: optional_field(fields, path, "counter_key", |value, field| match value {
-            Json::Text(text) => Ok(text.clone()),
-            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => {
-                Err(ReservationPayloadError::FieldType(field, "a string"))
-            }
-        })?,
-        entity_type,
+        counter_key: optional_field(fields, path, "counter_key", text_value)?,
+        entity_type: kind,
         entity_id,
-        reserved_cost: optional_field(fields, path, "reserved_cost", |value, field| match value {
-            Json::Number(number) => parse_decimal_lexeme(&number.to_string())
-                .map_err(|source| ReservationPayloadError::Decimal(field, source)),
-            Json::Null | Json::Bool(_) | Json::Text(_) | Json::List(_) | Json::Object(_) => {
-                Err(ReservationPayloadError::FieldType(field, "a number"))
-            }
-        })?,
+        reserved_cost: optional_field(fields, path, "reserved_cost", decimal_value)?,
         applied_adjustment: decimal_value(
-            required(
-                fields,
-                "applied_adjustment",
-                format!("{path}.applied_adjustment"),
-            )?,
-            format!("{path}.applied_adjustment"),
+            required(fields, "applied_adjustment", applied_path.clone())?,
+            applied_path,
         )?,
     })
+}
+
+fn text_value(value: &Json, path: String) -> PayloadResult<String> {
+    let Json::Text(text) = value else {
+        return Err(ReservationPayloadError::FieldType(path, "a string"));
+    };
+    Ok(text.clone())
 }
 
 fn optional_field<T, Parse: FnOnce(&Json, String) -> PayloadResult<T>>(

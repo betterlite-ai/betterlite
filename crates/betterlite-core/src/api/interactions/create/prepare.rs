@@ -40,7 +40,7 @@ where
 {
     let mut stripped_kwargs = request.kwargs.clone();
     let _flag = stripped_kwargs.shift_remove(ASYNC_FLAG);
-    let extra_kwargs = kwargs_pairs(&stripped_kwargs).collect();
+    let extra_kwargs: Params = kwargs_pairs(&stripped_kwargs).collect();
     let input = input_json(request.input);
     let mut context = stage_context(
         request,
@@ -62,12 +62,9 @@ where
         &mut context,
         redactor,
     )?;
-    let selected = select_interactions_provider(Some(routed.provider.as_str())).and_then(|kind| {
-        let config = lookup.config(kind, routed.model.as_deref())?;
-        Some((kind, config))
-    });
+    let selected = selected_config(lookup, &routed);
     overlay_kwargs(&mut context.completion_kwargs, &stripped_kwargs);
-    let optional_params = extract_optional::<Lookup, Call>(&mut context, redactor)?;
+    let optional_params = extract_optional::<Lookup, Call>(&context, redactor)?;
     Ok(PreparedConfig {
         prepared: Prepared {
             stripped_kwargs,
@@ -100,14 +97,14 @@ where
             )
         })?;
     let routed =
-        route(request, stripped_kwargs, requested.as_deref(), resolution).map_err(|error| {
+        route(request, stripped_kwargs, requested.as_deref(), resolution).map_err(|source| {
             let mut stage = context.clone();
             stage.provider = requested.clone().unwrap_or_default();
-            let error = match error {
-                RouteError::Resolution(source) => InteractionCreateError::Resolution(source),
-                RouteError::Client(source) => InteractionCreateError::Client(Box::new(source)),
+            let fault = match source {
+                RouteError::Resolution(cause) => InteractionCreateError::Resolution(cause),
+                RouteError::Client(cause) => InteractionCreateError::Client(Box::new(cause)),
             };
-            failure(error, stage, redactor)
+            failure(fault, stage, redactor)
         })?;
     context.model.clone_from(&routed.model);
     routed.provider.clone_into(&mut context.provider);
@@ -126,8 +123,21 @@ fn stage_context(
         extra_kwargs,
     }
 }
+fn selected_config<Lookup>(
+    lookup: &Lookup,
+    routed: &Routed,
+) -> Option<(InteractionsProvider, Arc<Lookup::Config>)>
+where
+    Lookup: InteractionConfigLookup,
+{
+    select_interactions_provider(Some(routed.provider.as_str())).and_then(|kind| {
+        lookup
+            .config(kind, routed.model.as_deref())
+            .map(|config| (kind, config))
+    })
+}
 fn extract_optional<Lookup, Call>(
-    context: &mut FailureContext,
+    context: &FailureContext,
     redactor: &Redactor,
 ) -> Result<Params, PrepareFailure<Lookup, Call>>
 where

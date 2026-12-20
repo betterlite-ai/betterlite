@@ -98,45 +98,66 @@ where
     Call: StdError + Send + Sync + 'static,
 {
     match error {
-        InteractionCreateError::Resolution(carried) => {
-            let mut raw = resolution_failure(&carried.to_string(), context.model.as_deref());
-            raw.custom_llm_provider.clone_from(&context.provider);
-            dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
-        }
+        InteractionCreateError::Resolution(carried) => resolution_class(carried, context, redactor),
         InteractionCreateError::OptionalParams(carried) => {
-            let field = match carried {
-                NotText { field } | NotAnObject { field } | NotList { field } => *field,
-            };
-            field_class(carried.to_string(), field, &context.provider)
+            optional_class(carried, &context.provider)
         }
         InteractionCreateError::Client(carried) => {
             client_class(carried.as_ref(), &error.to_string(), context, redactor)
         }
         InteractionCreateError::Native(carried) => match carried.as_ref() {
             CreateInteractionError::Client(client) | CreateInteractionError::Parameters(client) => {
-                client_class(client.as_ref(), &error.to_string(), context, redactor)
+                client_class(client, &error.to_string(), context, redactor)
             }
             CreateInteractionError::Provider(provider) => {
-                let message = provider.message();
-                let mut raw = raw_exception(message, Some(provider.status_code()), context);
-                raw.status_code_is_synthesized = false;
-                dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
+                provider_class(provider, context, redactor)
             }
             CreateInteractionError::Input(_) | CreateInteractionError::Transport(_) => {
                 value_class(error.to_string(), context, redactor)
             }
         },
-        InteractionCreateError::Bridge(carried) => {
-            let source = carried
-                .source()
-                .map_or_else(|| carried.to_string(), ToString::to_string);
-            value_class(source, context, redactor)
-        }
+        InteractionCreateError::Bridge(carried) => bridge_class(carried, context, redactor),
         InteractionCreateError::LoggingMissing
         | InteractionCreateError::Logging(_)
         | InteractionCreateError::Timeout { .. }
         | InteractionCreateError::Input(_) => value_class(error.to_string(), context, redactor),
     }
+}
+fn resolution_class(
+    error: &ResolutionError,
+    context: &FailureContext,
+    redactor: &Redactor,
+) -> ErrorClass {
+    let mut raw = resolution_failure(&error.to_string(), context.model.as_deref());
+    raw.custom_llm_provider.clone_from(&context.provider);
+    dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
+}
+fn optional_class(error: &InteractionsUtilsError, provider: &str) -> ErrorClass {
+    let field = match error {
+        NotText { field } | NotAnObject { field } | NotList { field } => *field,
+    };
+    field_class(error.to_string(), field, provider)
+}
+fn provider_class<Provider: ProviderFailure>(
+    provider: &Provider,
+    context: &FailureContext,
+    redactor: &Redactor,
+) -> ErrorClass {
+    let raw = raw_exception(provider.message(), Some(provider.status_code()), context);
+    dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
+}
+fn bridge_class<Call>(
+    error: &InteractionsHandlerError<Call>,
+    context: &FailureContext,
+    redactor: &Redactor,
+) -> ErrorClass
+where
+    Call: StdError + Send + Sync + 'static,
+{
+    let source = error
+        .source()
+        .map_or_else(|| error.to_string(), ToString::to_string);
+    value_class(source, context, redactor)
 }
 fn client_class(
     carried: &ClientError,
@@ -150,9 +171,13 @@ fn client_class(
             field,
             &context.provider,
         ),
-        ClientError::UnknownProvider { provider } => ErrorClass::BadRequest(Box::new(
-            ResponseDetails::for_provider(carried.to_string(), Some(String::new()), provider),
-        )),
+        ClientError::UnknownProvider { provider } => {
+            ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::for_provider(
+                carried.to_string(),
+                Some(String::new()),
+                provider,
+            )))
+        }
         ClientError::Tls(_) | ClientError::Build(_) => {
             value_class(error_text.to_owned(), context, redactor)
         }
@@ -190,5 +215,5 @@ fn field_class(message: String, field: &str, provider: &str) -> ErrorClass {
         body_param: Some(field.to_owned()),
         body_code: None,
     };
-    ErrorClass::BadRequest(Box::new(ResponseDetails::with_status(context, None)))
+    ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(context, None)))
 }

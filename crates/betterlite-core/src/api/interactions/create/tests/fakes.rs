@@ -92,11 +92,6 @@ enum PlannedAnswer {
     Stream,
 }
 
-struct AnswerMap<T> {
-    complete: fn(Box<ResponsesApiResponse>) -> T,
-    stream: fn() -> T,
-}
-
 impl Operation {
     #[must_use]
     pub(super) fn new() -> Self {
@@ -160,23 +155,21 @@ impl Operation {
             Plan::Fail(message) => Err(OperationError::Refused(message.to_owned())),
         }
     }
-
-    fn answer<T>(
-        &self,
-        asynchronous: bool,
-        request: &ResponsesRequest,
-        context: String,
-        map: AnswerMap<T>,
-    ) -> Result<T, OperationError> {
-        match self.execute(asynchronous, request, context)? {
-            PlannedAnswer::Complete(response) => Ok((map.complete)(response)),
-            PlannedAnswer::Stream => Ok((map.stream)()),
-        }
-    }
 }
 
 fn complete_response(body: &str) -> Box<ResponsesApiResponse> {
     Box::new(serde_json::from_str(body).expect("the responses fixture parses"))
+}
+
+fn sync_answer(planned: PlannedAnswer) -> SyncResponsesAnswer<OperationError> {
+    match planned {
+        PlannedAnswer::Complete(response) => ResponsesAnswer::Complete(response),
+        PlannedAnswer::Stream => {
+            let stream: Box<dyn SyncResponsesEventStream<Error = OperationError>> =
+                Box::new(EmptySyncStream);
+            ResponsesAnswer::Stream(stream)
+        }
+    }
 }
 
 pub(super) struct EmptySyncStream;
@@ -209,19 +202,7 @@ impl ResponsesOperation for Operation {
         request: &ResponsesRequest,
         context: Self::Context,
     ) -> Result<SyncResponsesAnswer<Self::Error>, Self::Error> {
-        self.answer(
-            false,
-            request,
-            context,
-            AnswerMap {
-                complete: ResponsesAnswer::Complete,
-                stream: || {
-                    let stream: Box<dyn SyncResponsesEventStream<Error = Self::Error>> =
-                        Box::new(EmptySyncStream);
-                    ResponsesAnswer::Stream(stream)
-                },
-            },
-        )
+        self.execute(false, request, context).map(sync_answer)
     }
 }
 
@@ -235,18 +216,14 @@ impl AsyncResponsesOperation for Operation {
         request: &ResponsesRequest,
         context: Self::Context,
     ) -> Result<AsyncResponsesAnswer<Self::Error>, Self::Error> {
-        self.answer(
-            true,
-            request,
-            context,
-            AnswerMap {
-                complete: ResponsesAnswer::Complete,
-                stream: || {
-                    let stream: Box<dyn AsyncResponsesEventStream<Error = Self::Error>> =
-                        Box::new(EmptyAsyncStream);
-                    ResponsesAnswer::Stream(stream)
-                },
-            },
-        )
+        let planned = self.execute(true, request, context)?;
+        match planned {
+            PlannedAnswer::Complete(response) => Ok(ResponsesAnswer::Complete(response)),
+            PlannedAnswer::Stream => {
+                let stream: Box<dyn AsyncResponsesEventStream<Error = Self::Error>> =
+                    Box::new(EmptyAsyncStream);
+                Ok(ResponsesAnswer::Stream(stream))
+            }
+        }
     }
 }

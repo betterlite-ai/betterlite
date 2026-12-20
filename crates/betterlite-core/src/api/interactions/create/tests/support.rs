@@ -71,11 +71,6 @@ pub(super) const INTERACTION_BODY: &str = r#"{
     "model": "gemini-2.5-flash"
 }"#;
 
-pub(super) const INTERACTION_POLL_BODY: &str = r#"{
-    "id": "interaction_poll", "object": "interaction", "status": "in_progress",
-    "model": "custom-model"
-}"#;
-
 pub(super) const TERMINAL_POLL_BODY: &str = r#"{
     "id": "interaction_poll", "object": "interaction", "status": "completed"
 }"#;
@@ -89,12 +84,10 @@ pub(super) fn number(value: i64) -> Json {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Seen {
-    Response {
-        model: Option<String>,
-        status: u16,
-        input: String,
-    },
+pub(super) struct Seen {
+    pub(super) model: Option<String>,
+    pub(super) status: u16,
+    pub(super) input: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -118,23 +111,12 @@ impl ProviderFailure for FixtureError {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Config {
     calls: Mutex<Vec<Seen>>,
-    headers: RequestHeaders,
 }
 
 impl Config {
-    #[must_use]
-    pub(super) fn new() -> Self {
-        Self {
-            calls: Mutex::new(Vec::new()),
-            headers: RequestHeaders::from([(
-                String::from("x-fixture"),
-                SecretString::from("config"),
-            )]),
-        }
-    }
-
     #[must_use]
     pub(super) fn calls(&self) -> Vec<Seen> {
         self.calls
@@ -155,7 +137,7 @@ impl Config {
             .pre_call
             .as_ref()
             .map_or_else(String::new, |call| call.input.clone());
-        self.record(Seen::Response {
+        self.record(Seen {
             model: model.map(str::to_owned),
             status: response.status_code,
             input,
@@ -186,7 +168,10 @@ impl CreateInteractionConfig for Config {
         &self,
         _request: &EnvironmentRequest<'_>,
     ) -> Result<RequestHeaders, FixtureError> {
-        Ok(self.headers.clone())
+        Ok(RequestHeaders::from([(
+            String::from("x-fixture"),
+            SecretString::from("config"),
+        )]))
     }
 
     fn get_complete_url(&self, request: &CompleteUrlRequest<'_>) -> Result<String, FixtureError> {
@@ -226,9 +211,12 @@ impl SyncStreamingConfig for Config {
         model: Option<&str>,
         _logging: &mut Logging,
     ) -> Result<Self::SyncStream, FixtureError> {
-        let model = model.map(str::to_owned);
+        let recorded_model = model.map(str::to_owned);
         let status = response.status_code;
-        Ok(FakeSyncStream { model, status })
+        Ok(FakeSyncStream {
+            model: recorded_model,
+            status,
+        })
     }
 }
 
@@ -237,12 +225,12 @@ impl AsyncStreamingConfig for Config {
 
     fn create_async_stream_iterator(
         &self,
-        _response: StreamResponse,
-        model: Option<&str>,
-        _logging: &mut Logging,
+        _stream: StreamResponse,
+        requested_model: Option<&str>,
+        _log: &mut Logging,
     ) -> Result<Self::AsyncStream, FixtureError> {
         Ok(FakeAsyncStream {
-            model: model.map(String::from),
+            model: requested_model.map(String::from),
         })
     }
 }
@@ -538,18 +526,25 @@ impl HarnessParts {
         }
     }
 
-    fn deps<'deps, 'resolution>(
+    fn refs<'deps, 'resolution>(
         &'deps mut self,
         resolution: &'deps ResolutionContext<'resolution>,
-    ) -> HarnessDeps<'deps, 'resolution> {
-        HarnessDeps {
-            clients: &mut self.clients,
-            http: &mut self.http,
-            redactor: &self.redactor,
+    ) -> (
+        &'deps mut HttpClients,
+        &'deps mut Logging,
+        &'deps Redactor,
+        &'deps ResolutionContext<'resolution>,
+        &'deps FixedIds,
+        &'deps TimeZone,
+    ) {
+        (
+            &mut self.clients,
+            &mut self.http,
+            &self.redactor,
             resolution,
-            ids: &self.ids,
-            zone: &self.zone,
-        }
+            &self.ids,
+            &self.zone,
+        )
     }
 
     fn sync_logging(&self) -> LoggingState {
@@ -562,15 +557,6 @@ impl HarnessParts {
             correlation: CorrelationContext::default(),
         })))
     }
-}
-
-struct HarnessDeps<'deps, 'resolution> {
-    clients: &'deps mut HttpClients,
-    http: &'deps mut Logging,
-    redactor: &'deps Redactor,
-    resolution: &'deps ResolutionContext<'resolution>,
-    ids: &'deps FixedIds,
-    zone: &'deps TimeZone,
 }
 
 pub(super) struct SyncHarness {
@@ -590,15 +576,15 @@ impl SyncHarness {
         &'deps mut self,
         resolution: &'deps ResolutionContext<'resolution>,
     ) -> InteractionCreateDeps<'deps, 'resolution> {
-        let base = self.parts.deps(resolution);
+        let (clients, http, redactor, resolution_ctx, ids, zone) = self.parts.refs(resolution);
         InteractionCreateDeps {
-            clients: base.clients,
-            http: base.http,
+            clients,
+            http,
             logging: &mut self.logging,
-            redactor: base.redactor,
-            resolution: base.resolution,
-            ids: base.ids,
-            zone: base.zone,
+            redactor,
+            resolution: resolution_ctx,
+            ids,
+            zone,
             limits: ApiLimits::default(),
         }
     }
@@ -632,17 +618,17 @@ impl AsyncHarness {
         fetch: FetchInteraction<InteractionLoggingObject<FakeRelease>, FetchError>,
         settings: PollSettings,
     ) -> AsyncInteractionCreateDeps<'deps, 'resolution, FakeRelease, FetchError> {
-        let base = self.parts.deps(resolution);
+        let (clients, http, redactor, resolution_ctx, ids, zone) = self.parts.refs(resolution);
         AsyncInteractionCreateDeps {
-            clients: base.clients,
-            http: base.http,
+            clients,
+            http,
             logging: &self.logging,
             callbacks: &self.callbacks,
             release: self.release.clone(),
-            redactor: base.redactor,
-            resolution: base.resolution,
-            ids: base.ids,
-            zone: base.zone,
+            redactor,
+            resolution: resolution_ctx,
+            ids,
+            zone,
             limits: ApiLimits::default(),
             polling: PollingDeps {
                 registry: &mut self.registry,
