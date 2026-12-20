@@ -140,8 +140,8 @@ impl ProxyRouterView {
 }
 
 // the serving router's model list, read on each check, as production_rule's access view walks it
-struct RouterRows {
-    router: Option<Arc<ProxyRouter>>,
+pub(super) struct RouterRows {
+    pub(super) router: Option<Arc<ProxyRouter>>,
 }
 
 impl CredentialSource for RouterRows {

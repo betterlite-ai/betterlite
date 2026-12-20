@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
 use betterlite_core::api::managed_store_access::error::UNABLE_TO_VALIDATE_DETAIL;
+use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use rstest::rstest;
@@ -18,6 +20,7 @@ use self::support::{
 use super::adapters::{ManagedStores, StreamOptions};
 use super::key::StepKey;
 use super::pre_call_step;
+use super::router_view::RouterRows;
 use crate::api::vector_search_routes::registry::{RegistryError, Stores};
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::key::PreCallKey as _;
@@ -31,6 +34,7 @@ use crate::state::ServerState;
 const ALIAS_KEY: &str =
     r#"{"api_key":"key-1","router_settings":{"model_group_alias":{"alias":"second"}}}"#;
 const ALIAS_BODY: &str = r#"{"model":"alias","messages":[{"role":"user","content":"hello"}]}"#;
+const GROUPED_SECOND: &str = "model_list:\n  - {model_name: second, litellm_params: {model: openai/up-second, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key}, model_info: {id: dep-2, access_groups: [beta]}}\n";
 const FIRST_BODY: &str = r#"{"model":"first","messages":[{"role":"user","content":"hello"}]}"#;
 
 async fn run(
@@ -102,13 +106,12 @@ async fn denied_alias_keeps_the_model() {
 #[case::live_router(true)]
 #[tokio::test]
 async fn access_group_alias_allowed(#[case] live: bool) {
-    let grouped = "model_list:\n  - {model_name: second, litellm_params: {model: openai/up-second, api_base: 'http://127.0.0.1:9/v1', api_key: deployment-key}, model_info: {access_groups: [beta]}}\n";
-    let state = server_state(if live { TWO_MODELS } else { grouped });
+    let state = server_state(if live { TWO_MODELS } else { GROUPED_SECOND });
     if live {
         let installed = state
             .shared
             .router
-            .install_from_config(&server_state(grouped).config, false)
+            .install_from_config(&server_state(GROUPED_SECOND).config, false)
             .expect("the live router installs");
         assert!(installed, "the grouped router replaces the empty handle");
     }
@@ -307,4 +310,37 @@ async fn unknown_vector_store_passes() {
         .assert_access("vs_unknown", &caller)
         .await
         .expect("a store the registry does not manage passes");
+}
+
+#[test]
+fn router_rows_read_the_router() {
+    let state = server_state(GROUPED_SECOND);
+    let built = ProxyRouter::build(RouterParts::from_config(&state.config, false))
+        .expect("the grouped router builds");
+    let rows = RouterRows {
+        router: Some(Arc::new(built)),
+    };
+    let second = vec![String::from("second")];
+    assert_eq!(rows.model_names(None).expect("the names list"), second);
+    let groups = rows.model_access_groups().expect("the access groups");
+    assert_eq!(groups.get("beta"), Some(&second));
+    let listed = rows.deployments().expect("the model list");
+    let names: Vec<&str> = listed.iter().map(|row| row.model_name.as_str()).collect();
+    assert_eq!(names, ["second"]);
+    let info = rows
+        .resolved_model_info("dep-2")
+        .expect("the model info lookup")
+        .expect("dep-2 is served");
+    assert!(
+        info.contains_key("access_groups"),
+        "the model info as configured: {info:?}"
+    );
+    let credentials = rows.credentials_with_provider("dep-2", None);
+    assert_eq!(
+        credentials.expect("the alias check reads no credentials"),
+        None
+    );
+    let empty = RouterRows { router: None };
+    assert!(empty.deployments().expect("an empty model list").is_empty());
+    assert_eq!(empty.resolved_model_info("dep-2").expect("no router"), None);
 }
