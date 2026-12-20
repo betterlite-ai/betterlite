@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use axum::Router;
 
+use crate::proxy_logging::startup::init_callbacks;
 use crate::server::ServerError;
 use crate::state::ServerState;
 
@@ -33,5 +34,12 @@ pub fn mount_public(router: Router, _state: &Arc<ServerState>) -> Router {
 // install awaits nothing and an async fn without an await fails clippy::unused_async, so start returns a ready future
 pub fn start(state: &Arc<ServerState>) -> Ready<Result<(), ServerError>> {
     // this module has an alerting of its own, so the server's alerting is named from the crate root
-    ready(super::super::alerting::bindings::install(state).map_err(ServerError::from))
+    let started = super::super::alerting::bindings::install(state)
+        .map_err(ServerError::from)
+        // init_callbacks must find the alert loggers installed, so it runs after the bindings
+        .and_then(|()| {
+            let configured = hooks::configured(state)?;
+            init_callbacks(&state.shared.proxy_logging, configured).map_err(ServerError::from)
+        });
+    ready(started)
 }

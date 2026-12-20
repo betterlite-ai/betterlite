@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
@@ -34,9 +35,9 @@ use super::super::adapters::{
     PhasesAdapter, RowsAdapter, TagAdapter,
 };
 use super::super::error::JobBodyError;
-use super::super::inputs::{JobBodyInputs, SpendFlushInputs};
+use super::super::inputs::{CleanupJobInputs, JobBodyInputs, SpendFlushInputs};
 use super::super::job_handles;
-use super::super::jobs::spend_cleanup::SharedCleanupClock;
+use super::super::jobs::spend_cleanup::{SharedCleanupClock, cleanup_job};
 use super::super::locks::SharedLockCache;
 use super::support::{
     Case, FixedClock, FixedSpendCleanupClock, QuietService, RecordingAlert, RecordingDeletedHook,
@@ -48,6 +49,7 @@ use super::support::{
 use crate::background_jobs::inputs::CurrentGeneralSettings;
 use crate::background_jobs::ports::SpendLockManager;
 use crate::deployment_sync::ports::DatabaseHandle;
+use crate::job_scheduler::BoxFuture;
 
 const RUNS_METRIC: &str = "litellm_spend_log_cleanup_runs_total";
 
@@ -93,12 +95,11 @@ impl Fakes {
         handle: DatabaseHandle,
         spend_runtime: Option<Arc<SpendRuntime>>,
     ) -> JobBodyInputs {
-        let settings: CurrentGeneralSettings = Arc::new(general_settings);
+        let cleanup = cleanup_job(self.cleanup_inputs(&handle));
         JobBodyInputs {
             budget_reset_settings: reset_settings(),
             budget_phases: Arc::<RecordingPhases>::clone(&self.phases),
             database: handle,
-            spend_lock: Arc::<RecordingLock>::clone(&self.lock),
             spend_runtime,
             spend_flush: SpendFlushInputs {
                 redis_pass: Arc::<RecordingPass>::clone(&self.redis_pass),
@@ -107,8 +108,7 @@ impl Fakes {
                 memory_tags: Arc::<RecordingTag>::clone(&self.memory_tags),
                 logs: Arc::<RecordingLogs>::clone(&self.logs),
             },
-            current_general_settings: settings,
-            environment: BTreeMap::new(),
+            current_general_settings: current(general_settings()),
             timezones: TimeZoneDatabase::none(),
             tasks: tracker(),
             periodic_reloads: Arc::new(PeriodicReloads::new(&catalog_provenance(), fixed_now())),
@@ -124,16 +124,31 @@ impl Fakes {
             deleted_key_hook: Arc::new(RecordingDeletedHook),
             ui_cleanup_clock: Arc::new(FixedClock::at_fixed_now()),
             ui_cleanup_batch_size: 10,
-            cleanup_partitions: Arc::<RecordingPartitions>::clone(&self.partitions),
-            cleanup_clock: Arc::new(FixedSpendCleanupClock::at(Instant::now(), fixed_now())),
-            prometheus_registry: Arc::clone(&self.registry),
-            cleanup_timezone: None,
+            cleanup,
+        }
+    }
+
+    fn cleanup_inputs(&self, handle: &DatabaseHandle) -> CleanupJobInputs {
+        CleanupJobInputs {
+            store: Arc::clone(&handle.store),
+            lock: Arc::<RecordingLock>::clone(&self.lock),
+            current_settings: current(general_settings()),
+            environment: BTreeMap::new(),
+            partitions: Arc::<RecordingPartitions>::clone(&self.partitions),
+            clock: Arc::new(FixedSpendCleanupClock::at(Instant::now(), fixed_now())),
+            registry: Arc::clone(&self.registry),
+            timezone: None,
+            timezones: TimeZoneDatabase::none(),
         }
     }
 
     fn lock(&self) -> Arc<dyn SpendLockManager> {
         Arc::<RecordingLock>::clone(&self.lock)
     }
+}
+
+fn current(store: SettingsStore) -> CurrentGeneralSettings {
+    Arc::new(move || -> BoxFuture<'static, SettingsStore> { Box::pin(ready(store.clone())) })
 }
 
 fn settings_from_yaml(yaml: &str) -> SettingsStore {
@@ -331,9 +346,8 @@ async fn handles_periodic_reload_reads_schedule_only_when_object_is_loaded() {
     (enabled_handles.periodic_reload)().await;
     assert_eq!(fakes.rows.schedule_reads.load(Ordering::SeqCst), 1);
     let disabled = settings_from_yaml("{\"supported_db_objects\":[\"callbacks\"]}");
-    let settings: CurrentGeneralSettings = Arc::new(move || disabled.clone());
     let mut inputs = fakes.inputs(handle_without_database(), None);
-    inputs.current_general_settings = settings;
+    inputs.current_general_settings = current(disabled);
     let disabled_handles = job_handles(inputs);
     (disabled_handles.periodic_reload)().await;
     assert_eq!(fakes.rows.schedule_reads.load(Ordering::SeqCst), 1);
@@ -464,8 +478,8 @@ async fn handles_ui_cleanup_lock_outcomes() {
 async fn handles_cleanup_records_skipped_disabled_without_locking() {
     let case = Case::new().await;
     let fakes = Fakes::new(Some(true));
-    let handles = job_handles(fakes.inputs(case.handle(), None));
-    (handles.cleanup)().await;
+    let cleanup = cleanup_job(fakes.cleanup_inputs(&case.handle()));
+    cleanup().await;
     assert!(fakes.registry.get(RUNS_METRIC).is_some());
     assert!(fakes.lock.events().is_empty());
     assert_eq!(fakes.partitions.probe_calls.load(Ordering::SeqCst), 0);
@@ -475,13 +489,12 @@ async fn handles_cleanup_records_skipped_disabled_without_locking() {
 #[tokio::test]
 async fn handles_cleanup_malformed_environment_skips_run() {
     let fakes = Fakes::new(Some(true));
-    let mut inputs = fakes.inputs(handle_without_database(), None);
+    let mut inputs = fakes.cleanup_inputs(&handle_without_database());
     inputs.environment.insert(
         String::from("SPEND_LOG_CLEANUP_BATCH_SIZE"),
         String::from("nope"),
     );
-    let handles = job_handles(inputs);
-    (handles.cleanup)().await;
+    cleanup_job(inputs)().await;
     assert!(fakes.registry.get(RUNS_METRIC).is_none());
     assert!(fakes.lock.events().is_empty());
 }
@@ -492,10 +505,9 @@ async fn handles_cleanup_granted_lock_runs_partition_maintenance() {
     let yaml =
         "{\"maximum_spend_logs_retention_period\":\"1d\",\"use_spend_logs_partitioning\":true}";
     let granted = Fakes::with_partitions(Some(true), true);
-    let mut granted_inputs = granted.inputs(case.handle(), None);
-    granted_inputs.current_general_settings = Arc::new(move || settings_from_yaml(yaml));
-    let handles = job_handles(granted_inputs);
-    (handles.cleanup)().await;
+    let mut granted_inputs = granted.cleanup_inputs(&case.handle());
+    granted_inputs.current_settings = current(settings_from_yaml(yaml));
+    cleanup_job(granted_inputs)().await;
     assert_eq!(
         granted.lock.events(),
         vec![
@@ -516,10 +528,9 @@ async fn handles_cleanup_denied_lock_skips_partition_maintenance() {
     let yaml =
         "{\"maximum_spend_logs_retention_period\":\"1d\",\"use_spend_logs_partitioning\":true}";
     let denied = Fakes::with_partitions(Some(false), true);
-    let mut denied_inputs = denied.inputs(case.handle(), None);
-    denied_inputs.current_general_settings = Arc::new(move || settings_from_yaml(yaml));
-    let handles = job_handles(denied_inputs);
-    (handles.cleanup)().await;
+    let mut denied_inputs = denied.cleanup_inputs(&case.handle());
+    denied_inputs.current_settings = current(settings_from_yaml(yaml));
+    cleanup_job(denied_inputs)().await;
     assert_eq!(
         denied.lock.events(),
         vec![String::from("acquire:spend_log_cleanup:None:true")]
@@ -535,10 +546,9 @@ async fn handles_cleanup_unavailable_lock_runs_without_partition_maintenance() {
     let yaml =
         "{\"maximum_spend_logs_retention_period\":\"1d\",\"use_spend_logs_partitioning\":true}";
     let unavailable = Fakes::with_partitions(None, false);
-    let mut unavailable_inputs = unavailable.inputs(case.handle(), None);
-    unavailable_inputs.current_general_settings = Arc::new(move || settings_from_yaml(yaml));
-    let handles = job_handles(unavailable_inputs);
-    (handles.cleanup)().await;
+    let mut unavailable_inputs = unavailable.cleanup_inputs(&case.handle());
+    unavailable_inputs.current_settings = current(settings_from_yaml(yaml));
+    cleanup_job(unavailable_inputs)().await;
     assert_eq!(
         unavailable.lock.events(),
         vec![
@@ -552,6 +562,21 @@ async fn handles_cleanup_unavailable_lock_runs_without_partition_maintenance() {
         0
     );
     assert_eq!(unavailable.partitions.drop_calls.load(Ordering::SeqCst), 0);
+    case.close().await;
+}
+
+#[tokio::test]
+async fn cleanup_inputs_build_the_cleanup_job() {
+    let case = Case::new().await;
+    let fakes = Fakes::new(Some(true));
+    let held = cleanup_job(fakes.cleanup_inputs(&case.handle()));
+    let mut inputs = fakes.inputs(case.handle(), None);
+    inputs.cleanup = Arc::clone(&held);
+    let handles = job_handles(inputs);
+    assert!(Arc::ptr_eq(&handles.cleanup, &held));
+    assert!(fakes.registry.get(RUNS_METRIC).is_none());
+    (handles.cleanup)().await;
+    assert!(fakes.registry.get(RUNS_METRIC).is_some());
     case.close().await;
 }
 
