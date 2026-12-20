@@ -1,0 +1,60 @@
+name: usage-chat-tools-without-database
+config: |
+  general_settings:
+    master_key: oracle-master
+    disable_budget_reservation: true
+  litellm_settings:
+    num_retries: 0
+env:
+  OPENAI_API_KEY: sk-oracle-usage-chat
+  OPENAI_API_BASE: "{{upstream}}/v1"
+  TZ: UTC
+request:
+  method: POST
+  path: /usage/ai/chat
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body:
+    messages: [{role: user, content: "Compare total spend, teams and tags for January 1 and 2, 2026."}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-offline
+      object: chat.completion
+      created: 1767398400
+      model: gpt-4o-mini
+      choices:
+        - index: 0
+          finish_reason: tool_calls
+          message:
+            role: assistant
+            content: null
+            tool_calls:
+              - id: call_global
+                type: function
+                function:
+                  name: get_usage_data
+                  arguments: '{"start_date":"2026-01-01","end_date":"2026-01-02"}'
+              - id: call_teams
+                type: function
+                function:
+                  name: get_team_usage_data
+                  arguments: '{"start_date":"2026-01-01","end_date":"2026-01-02","team_ids":" team-a, ,team-b "}'
+              - id: call_tags
+                type: function
+                function:
+                  name: get_tag_usage_data
+                  arguments: '{"start_date":"2026-01-01","end_date":"2026-01-02","tags":"tag-a,tag-b"}'
+      usage: {prompt_tokens: 120, completion_tokens: 15, total_tokens: 135}
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-offline-final","object":"chat.completion.chunk","created":1767398401,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-offline-final","object":"chat.completion.chunk","created":1767398401,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":"Usage data is unavailable."},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-offline-final","object":"chat.completion.chunk","created":1767398401,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+compare:
+  headers: [content-type, cache-control, x-accel-buffering]
+  headers_present: [content-type, cache-control, x-accel-buffering]
+  upstream_headers: [authorization]
+  ignore: []
