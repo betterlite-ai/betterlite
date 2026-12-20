@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,13 +26,16 @@ use rstest::rstest;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
-use super::routes;
+use super::{create_data, routes};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::eval_call_route::{EvalCallRoute, EvalDeployments};
 use crate::api::responses_routes::processing::Admission;
+use crate::guardrails::callback_caps::errors::HttpException;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput, PreCallSettings, PreCallStep};
+use crate::proxy_logging::state::callbacks::install_hooks_service;
+use crate::proxy_logging::testing::RecordingProxyHooks;
 use crate::routes::tests::{empty_config, state_for};
 
 const PATH: &str = "/v1/evals/eval_4/runs";
@@ -113,7 +117,7 @@ fn request(method: Method, query: &str, body: &str, model: Option<&str>) -> Requ
 
 async fn payload(response: Response, expected: StatusCode) -> JsonValue {
     let (parts, body) = response.into_parts();
-    let bytes = to_bytes(body, 65536).await.unwrap();
+    let bytes = to_bytes(body, 0x0001_0000).await.unwrap();
     assert_eq!(parts.status, expected, "{bytes:?}");
     assert_eq!(
         parts.headers.get("content-type").unwrap(),
@@ -256,7 +260,7 @@ async fn list_no_body() {
     let mut incoming = request(Method::GET, "?eval_id=bad&unknown=x", "", None);
     *incoming.body_mut() = Body::from_stream(stream::once(async move {
         marker.store(true, Ordering::SeqCst);
-        Err::<Bytes, _>(std::io::Error::other("body was polled"))
+        Err::<Bytes, _>(io::Error::other("body was polled"))
     }));
     let seen = inspect(incoming).await;
     assert!(!polled.load(Ordering::SeqCst));
@@ -463,29 +467,7 @@ async fn response_contracts(#[case] method: Method) {
         incoming.extensions_mut().insert(master_caller());
         let reply_body = format!(r#"{{"data":[{RUN}],"last_id":"run_9","has_more":true}}"#);
         let (response, sent) = exchange(incoming, "200 OK", &reply_body).await;
-        let query = sent
-            .line
-            .strip_prefix("GET /v1/evals/eval_4/runs?")
-            .unwrap()
-            .strip_suffix(" HTTP/1.1")
-            .unwrap();
-        let actual: BTreeMap<String, String> = form_urlencoded::parse(query.as_bytes())
-            .into_owned()
-            .collect();
-        let expected = [
-            ("limit", "5"),
-            ("before", "old"),
-            ("after", "new"),
-            ("order", "asc"),
-        ];
-        assert_eq!(
-            actual,
-            expected
-                .map(|(key, value)| (key.to_owned(), value.to_owned()))
-                .into_iter()
-                .collect()
-        );
-        assert!(sent.body.is_empty());
+        assert_query(&sent);
         let listed = ListRunsResponse {
             object: "list".to_owned(),
             data: vec![run],
@@ -528,6 +510,32 @@ async fn error_handling(#[case] method: Method) {
     );
     let provider = payload(rejected, StatusCode::BAD_REQUEST).await;
     assert_error(&provider, "invalid_request_error", "400", &JsonValue::Null);
+}
+
+fn assert_query(sent: &CapturedRequest) {
+    let query = sent
+        .line
+        .strip_prefix("GET /v1/evals/eval_4/runs?")
+        .unwrap()
+        .strip_suffix(" HTTP/1.1")
+        .unwrap();
+    let actual: BTreeMap<String, String> = form_urlencoded::parse(query.as_bytes())
+        .into_owned()
+        .collect();
+    let expected = [
+        ("limit", "5"),
+        ("before", "old"),
+        ("after", "new"),
+        ("order", "asc"),
+    ];
+    assert_eq!(
+        actual,
+        expected
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .into_iter()
+            .collect()
+    );
+    assert!(sent.body.is_empty());
 }
 
 #[tokio::test]
@@ -587,14 +595,19 @@ async fn invalid_sdk_argument(#[case] body: &str, #[case] field: &str) {
     );
 }
 
+#[rstest]
+#[case::api_base("api_base")]
+#[case::base_url("base_url")]
+#[case::headers("extra_headers")]
+#[case::mock("mock_response")]
 #[tokio::test]
-async fn caller_destination_rejected() {
+async fn caller_destination_rejected(#[case] field: &str) {
     let recorder = Arc::new(Recorder::default());
     let router = app(Arc::<Recorder>::clone(&recorder), None);
     let incoming = request(
         Method::POST,
         "",
-        r#"{"api_base":"https://untrusted.invalid"}"#,
+        &format!(r#"{{"{field}":"https://untrusted.invalid"}}"#),
         None,
     );
     let response = router.oneshot(incoming).await.unwrap();
@@ -604,7 +617,95 @@ async fn caller_destination_rejected() {
             .unwrap()
             .as_str()
             .unwrap()
-            .contains("api_base")
+            .contains(field)
     );
     assert!(recorder.0.lock().unwrap().is_none());
+}
+
+#[rstest]
+#[case::create(Method::POST)]
+#[case::list(Method::GET)]
+#[tokio::test]
+async fn failure_hook_replaces_error(#[case] method: Method) {
+    let server = state_for(&empty_config());
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    hooks.set_failure(Some(HttpException {
+        status: 403,
+        detail: "policy".to_owned(),
+    }));
+    hooks.set_headers(BTreeMap::from([
+        ("x-hook".to_owned(), "ran".to_owned()),
+        ("content-length".to_owned(), "1".to_owned()),
+    ]));
+    install_hooks_service(
+        &server.shared.proxy_logging,
+        Arc::<RecordingProxyHooks>::clone(&hooks),
+    );
+    let calls = EvalCallRoute::new(None, Arc::new(Policy), None);
+    let router = routes(&server, Arc::new(Recorder::default()), Arc::new(calls));
+    let response = router
+        .oneshot(request(method, "", CREATE, None))
+        .await
+        .unwrap();
+    assert_eq!(hooks.calls().failures, 1);
+    assert_eq!(hooks.calls().headers, 1);
+    assert_eq!(response.headers().get("x-hook").unwrap(), "ran");
+    assert_ne!(
+        response
+            .headers()
+            .get("content-length")
+            .and_then(|value| value.to_str().ok()),
+        Some("1")
+    );
+    let body = payload(response, StatusCode::FORBIDDEN).await;
+    assert_error(&body, "permission_error", "403", &JsonValue::Null);
+    assert_eq!(body.pointer("/error/message").unwrap(), "policy");
+}
+
+#[tokio::test]
+async fn bounded_post_body() {
+    let at_limit = create_data(Body::from("{}"), 2).await.unwrap();
+    assert!(at_limit.is_empty());
+    let over = create_data(Body::from("{} "), 2).await.unwrap_err();
+    let body = payload(*over, StatusCode::PAYLOAD_TOO_LARGE).await;
+    assert_error(
+        &body,
+        "invalid_request_error",
+        "request_too_large",
+        &JsonValue::from("body"),
+    );
+    let interrupted = stream::once(async { Err::<Bytes, _>(io::Error::other("broken")) });
+    let broken = create_data(Body::from_stream(interrupted), 2)
+        .await
+        .unwrap_err();
+    assert_eq!(broken.status(), StatusCode::BAD_REQUEST);
+}
+
+#[rstest]
+#[case::create(Method::POST)]
+#[case::list(Method::GET)]
+#[tokio::test]
+async fn deployment_lookup_failure(#[case] method: Method) {
+    let router = app(admitted(), None);
+    let response = router
+        .oneshot(request(method, "?model=unknown", CREATE, None))
+        .await
+        .unwrap();
+    let body = payload(response, StatusCode::BAD_REQUEST).await;
+    assert_error(&body, "invalid_request_error", "400", &JsonValue::Null);
+    let detail = body
+        .pointer("/error/provider_specific_fields/error")
+        .unwrap();
+    assert_eq!(body.pointer("/error/message"), Some(detail));
+    assert!(detail.as_str().unwrap().contains("/evals/{eval_id}/runs"));
+}
+
+#[tokio::test]
+async fn bad_model_from_pre_call() {
+    let router = app(admitted(), None);
+    let incoming = request(Method::POST, "", r#"{"model":42}"#, None);
+    let response = router.oneshot(incoming).await.unwrap();
+    let body = payload(response, StatusCode::BAD_REQUEST).await;
+    assert_eq!(body.pointer("/error/param").unwrap(), "model");
+    assert_eq!(body.pointer("/error/code").unwrap(), "400");
 }

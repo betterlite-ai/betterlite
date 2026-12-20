@@ -1,0 +1,12 @@
+task: B3428
+deviations:
+  - what: An invalid JSON document or a non-object POST body returns 400 invalid_request_error with param request_body.
+    why: LiteLLM decodes and writes the path ID outside the exception handler, so those client errors otherwise become a plain 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L629-L632
+  - what: A POST without data_source returns 400 invalid_request_error with param data_source.
+    why: The SDK requires an object for data_source. A missing argument would otherwise fail inside the proxy with a server error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/evals/main.py#L1095-L1098
+  - what: POST rejects api_base, base_url, extra_headers and mock_response supplied in the request body.
+    why: The gateway reserves upstream destinations, headers and mock responses for configuration. A request must not redirect deployment credentials or substitute a provider response.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L629-L648
+kept_bugs: []
