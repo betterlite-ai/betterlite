@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod flows;
 pub(crate) mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,13 +12,10 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
 use betterlite_router::deployment_catalog::types::Authority;
-use betterlite_router::retry_policy::backoff::BackoffSettings;
-use betterlite_router::retry_policy::policy::RetryPolicies;
 use betterlite_router::router_core::pipeline::{self, StrategyRoute};
 use betterlite_router::router_core::route::{
     PromptInputs, RouteContext, RoutePolicy, RouteRequest,
 };
-use betterlite_router::routing_timeouts::plan::RouterTimeouts;
 use betterlite_router::static_eligibility::optional::DeploymentPreCallCheck;
 use betterlite_router::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
@@ -36,12 +34,11 @@ use rstest::rstest;
 use serde_json::Number;
 
 use self::support::{
-    Absent, COOLDOWN, Cooldowns, OverLimit, Services, Unknown, Unlimited, chat_request, lock,
-    routing_config, server_error, text, two_deployments,
+    Absent, COOLDOWN, Cooldowns, OverLimit, Services, Unknown, Unlimited, chat_request,
+    fallbacks_adapter, lock, routing_config, server_error, text, two_deployments,
 };
 use super::compaction::CompactionAdapter;
 use super::errors::{RETRY_SKIPPED, sdk_deployment};
-use super::fallbacks::{FallbacksAdapter, FallbacksConfig};
 use super::routing::RoutingAdapter;
 use super::routing_helpers::{RoutingView, facts_for, resolved_aliases};
 use super::stamps::StampsAdapter;
@@ -256,28 +253,7 @@ impl AsyncAttempt for FirstPickFails {
 #[tokio::test]
 async fn fallback_takes_second_pick() {
     let router = two_deployments();
-    let fallbacks = FallbacksAdapter {
-        source: Arc::new(Arc::clone(&router)),
-        config: Arc::new(FallbacksConfig {
-            policies: RetryPolicies::default(),
-            num_retries: 1,
-            backoff: BackoffSettings {
-                initial_retry_delay: 0.0_f64,
-                max_retry_delay: 0.0_f64,
-                jitter: 0.0_f64,
-                min_timeout: 0.0_f64,
-            },
-            timeouts: RouterTimeouts {
-                timeout: COOLDOWN,
-                stream_timeout: None,
-                request_timeout: None,
-                default_stream_timeout: None,
-            },
-            max_fallbacks: 5,
-            access: None,
-            budget: None,
-        }),
-    };
+    let fallbacks = fallbacks_adapter(Arc::clone(&router));
     let attempt = Arc::new(FirstPickFails {
         routing: adapter(router),
         picks: Mutex::new(Vec::new()),

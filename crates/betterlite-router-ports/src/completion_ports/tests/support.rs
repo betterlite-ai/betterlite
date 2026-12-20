@@ -17,6 +17,8 @@ use betterlite_router::cooldown_policy::service::CooldownCall;
 use betterlite_router::deployment_clients::clients::CachedClients;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
+use betterlite_router::retry_policy::backoff::BackoffSettings;
+use betterlite_router::retry_policy::policy::RetryPolicies;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_observations::counter::{CounterError, CounterSink, Increment};
 use betterlite_router::router_predicates::params::{ParamSupport, ResolvedProvider};
@@ -45,6 +47,7 @@ use tokio::runtime::Handle;
 use crate::completion_ports::api_base::RuntimeApiBase;
 use crate::completion_ports::clients::{ClientsAdapter, ClientsConfig};
 use crate::completion_ports::compaction::CompactionAdapter;
+use crate::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
 use crate::completion_ports::metrics::MetricsAdapter;
 use crate::completion_ports::prompts::{PromptCompiler, PromptsAdapter};
 use crate::completion_ports::reasoning::ReasoningAdapter;
@@ -331,6 +334,32 @@ impl FallbackRuns for Walks {
     ) -> Result<SyncAnswer, RouterError> {
         lock(&self.0).push(run.request);
         Ok(SyncAnswer::Response(Box::new(text("walked"))))
+    }
+}
+
+// B310's walk with one retry and no backoff, so a failed pick moves straight to the next deployment.
+pub(crate) fn fallbacks_adapter(router: Arc<ProxyRouter>) -> FallbacksAdapter {
+    FallbacksAdapter {
+        source: Arc::new(router),
+        config: Arc::new(FallbacksConfig {
+            policies: RetryPolicies::default(),
+            num_retries: 1,
+            backoff: BackoffSettings {
+                initial_retry_delay: 0.0_f64,
+                max_retry_delay: 0.0_f64,
+                jitter: 0.0_f64,
+                min_timeout: 0.0_f64,
+            },
+            timeouts: RouterTimeouts {
+                timeout: Seconds(600.0_f64),
+                stream_timeout: None,
+                request_timeout: None,
+                default_stream_timeout: None,
+            },
+            max_fallbacks: 5,
+            access: None,
+            budget: None,
+        }),
     }
 }
 

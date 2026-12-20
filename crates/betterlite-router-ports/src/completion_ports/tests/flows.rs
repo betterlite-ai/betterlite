@@ -1,0 +1,113 @@
+use std::sync::Arc;
+
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_sdk::call_setup::correlation::{CallOutcome, ChatStream};
+use betterlite_sdk::router_completion::ports::Routing as _;
+use betterlite_sdk::router_completion::types::AsyncAnswer;
+use rstest::rstest;
+
+use super::support::{
+    Cooldowns, Target, chat_request, completion, fallbacks_adapter, lock, routing_config, text,
+    two_deployments,
+};
+use crate::completion_ports::prompts::UnmanagedPrompts;
+use crate::completion_ports::routing::RoutingAdapter;
+
+fn json(source: &str) -> Json {
+    serde_json::from_str(source).unwrap()
+}
+
+const BLOCKED: &str = r#"{"choices":[{"index":0,"finish_reason":"content_filter"}]}"#;
+
+#[rstest]
+#[case::listed_group(r#"[{"chat":["backup"]}]"#, BLOCKED, None, true)]
+#[case::object_chain(r#"{"chat":"backup"}"#, BLOCKED, None, true)]
+#[case::wildcard(r#"[{"*":["backup"]}]"#, BLOCKED, None, true)]
+#[case::model_entry(r#"[{"model":"backup"}]"#, BLOCKED, None, true)]
+#[case::other_group(r#"[{"other":["backup"]}]"#, BLOCKED, None, false)]
+#[case::no_chain("null", BLOCKED, None, false)]
+#[case::finished(
+    r#"[{"chat":["backup"]}]"#,
+    r#"{"choices":[{"finish_reason":"stop"}]}"#,
+    None,
+    false
+)]
+#[case::no_choices(r#"[{"chat":["backup"]}]"#, "{}", None, true)]
+#[case::request_turns_off(r#"[{"chat":["backup"]}]"#, BLOCKED, Some("null"), false)]
+#[case::request_chain("null", BLOCKED, Some(r#"[{"chat":["backup"]}]"#), true)]
+fn content_filter_needs_a_chain(
+    #[case] configured: &str,
+    #[case] response: &str,
+    #[case] requested: Option<&str>,
+    #[case] blocked: bool,
+) {
+    let mut config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
+    config.content_policy_fallbacks = json(configured);
+    let routing = RoutingAdapter {
+        source: Arc::new(two_deployments()),
+        config: Arc::new(config),
+    };
+    let mut request = chat_request("chat");
+    if let Some(chain) = requested {
+        request.insert(String::from("content_policy_fallbacks"), json(chain));
+    }
+    assert_eq!(routing.blocks("chat", &json(response), &request), blocked);
+}
+
+fn hidden_of(body: &Json) -> JsonObject {
+    let Json::Object(fields) = body else {
+        panic!("the router answers with an object");
+    };
+    let Some(Json::Object(hidden)) = fields.get("_hidden_params") else {
+        panic!("the router answer carries its deployment");
+    };
+    hidden.clone()
+}
+
+#[rstest]
+#[case::body(false)]
+#[case::stream(true)]
+#[tokio::test]
+async fn acompletion_over_the_adapters(#[case] streaming: bool) {
+    let router = two_deployments();
+    let target = Arc::new(Target::default());
+    let chunk = json(
+        r#"{"id":"chunk-1","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}"#,
+    );
+    let outcome = if streaming {
+        CallOutcome::ChatStream(ChatStream {
+            model_response: Json::List(vec![chunk]),
+            json_mode: false,
+            converted_from_mock: false,
+        })
+    } else {
+        CallOutcome::Response(json(r#"{"choices":[{"index":0,"finish_reason":"stop"}]}"#))
+    };
+    lock(&target.answers).push_back(Ok(outcome));
+    let walk = Arc::new(fallbacks_adapter(Arc::clone(&router)));
+    let prompts = Arc::new(UnmanagedPrompts);
+    let routed = completion(router, Arc::clone(&target), walk, prompts);
+    let mut request = chat_request("chat");
+    request.insert(String::from("stream"), Json::Bool(streaming));
+    let hidden = match routed.acompletion(request).await.unwrap() {
+        AsyncAnswer::Response(body) => hidden_of(&body),
+        AsyncAnswer::Stream(mut stream) => {
+            assert!(stream.next_chunk().await.unwrap().is_some());
+            assert_eq!(stream.next_chunk().await.unwrap(), None);
+            stream.hidden_params()
+        }
+    };
+    let sent = lock(&target.seen).clone();
+    assert_eq!(sent.len(), 1);
+    let Some(Json::Text(id)) = hidden.get("model_id") else {
+        panic!("the answer names the deployment that served it");
+    };
+    assert!(["dep-a", "dep-b"].contains(&id.as_str()));
+    let picked = if id == "dep-a" {
+        "openai/gpt-4o"
+    } else {
+        "openai/gpt-4o-mini"
+    };
+    assert_eq!(sent.first().unwrap().get("model"), Some(&text(picked)));
+}
