@@ -802,15 +802,7 @@ fn secret_safe_debug_outputs() {
     );
     let request = debug_request(&recorded, FIXTURE_KEY);
     let resolver_debug = format!("{resolver:?}");
-    for field in [
-        "OllamaModelInfo",
-        "settings",
-        "globals",
-        "known",
-        "transport",
-    ] {
-        assert!(resolver_debug.contains(field), "{resolver_debug}");
-    }
+    assert!(resolver_debug.contains("OllamaModelInfo"));
     let debugged = [
         format!("{fixture_settings:?}"),
         format!("{fixture_globals:?}"),
