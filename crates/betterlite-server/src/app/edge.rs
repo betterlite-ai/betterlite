@@ -6,13 +6,18 @@ pub mod ui;
 
 mod tests;
 
+use std::collections::BTreeMap;
 use std::future::{Ready, ready};
 use std::sync::Arc;
 
-use axum::Router;
-use axum::middleware::from_fn_with_state;
+use crate::auth::failures::stage_failure_response;
+use crate::virtual_key_auth::authenticate;
+use axum::extract::{Request, State};
+use axum::middleware::{Next, from_fn_with_state};
+use axum::{Extension, Router};
+use betterlite_auth::auth_route_patterns::public_routes::check_configured_public_routes;
 use betterlite_config::loader::startup::process_environment;
-use betterlite_openapi::docs_settings::DocsEnv;
+use betterlite_openapi::docs_settings::{DocsEnv, DocsUrls};
 use betterlite_server_base::middleware::billable_request_metrics::record_billable_request;
 use betterlite_server_ops::prometheus_auth_middleware::{
     PrometheusAuthMiddleware, prometheus_auth,
@@ -23,15 +28,24 @@ use crate::docs_routes::{DocsRouteConfig, docs_router};
 use crate::public_endpoints::providers::providers_routes;
 use crate::state::ServerState;
 
-#[cfg_attr(test, mutants::skip)]
-pub fn mount(router: Router, _state: &Arc<ServerState>) -> Router {
-    // the area owner adds its keyed routes
-    router.merge(Router::new())
+pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
+    let mut directory = route_directory::router();
+    let additional = &state.config.sections.auth_route_patterns.public_routes;
+    // The outer auth stage skips configured public paths entirely, but get_routes always has the dependency.
+    if check_configured_public_routes(route_directory::PATH, Ok(additional)) {
+        directory = directory.route_layer(from_fn_with_state(
+            Arc::clone(state),
+            |State(server): State<Arc<ServerState>>, request: Request, next: Next| async move {
+                let key = server.config.general_settings.master_key.clone();
+                authenticate(server, key, request, next, stage_failure_response).await
+            },
+        ));
+    }
+    router.merge(directory)
 }
 
-pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
-    let environment = process_environment();
-    let resolved = DocsEnv {
+fn docs_urls(environment: &BTreeMap<String, String>) -> DocsUrls {
+    DocsEnv {
         docs_url: environment.get("DOCS_URL").cloned(),
         redoc_url: environment.get("REDOC_URL").cloned(),
         openapi_url: environment.get("OPENAPI_URL").cloned(),
@@ -40,7 +54,12 @@ pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
         no_openapi: environment.get("NO_OPENAPI").cloned(),
         root_redirect_url: environment.get("ROOT_REDIRECT_URL").cloned(),
     }
-    .resolve();
+    .resolve()
+}
+
+pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
+    let environment = process_environment();
+    let resolved = docs_urls(&environment);
     let server_root_path = state
         .config
         .sections
@@ -69,11 +88,13 @@ pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
 pub fn wrap(router: Router, state: &Arc<ServerState>) -> Router {
     let environment = process_environment();
     let policy = server_span::policy(&environment);
+    let catalog = route_directory::RouteCatalog::registered(&router, &docs_urls(&environment));
     let auth = PrometheusAuthMiddleware::new(
         &state.config.sections.auth_headers,
         Arc::new(metrics::VirtualKey(Arc::clone(state))),
     );
     let application = error_map::install(router)
+        .layer(Extension(catalog))
         .layer(from_fn_with_state(
             cors::settings(&environment),
             cors::apply,
