@@ -24,13 +24,16 @@ pub fn compute_budget_reset_at(
     now: DateTime<Utc>,
     database: &TimeZoneDatabase,
 ) -> Result<Reset, DurationError> {
-    let timezone = &settings.timezone;
-    let reset_time_of_day = settings.reset_time_of_day;
+    let BudgetResetSettings {
+        timezone,
+        reset_time_of_day,
+        budget_rollover: _,
+    } = settings;
     next_standardized_reset_time(
         duration,
         now,
         Some(timezone.as_str()),
-        reset_time_of_day,
+        *reset_time_of_day,
         database,
     )
 }
