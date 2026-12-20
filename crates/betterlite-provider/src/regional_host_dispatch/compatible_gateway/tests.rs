@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::str::from_utf8;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,7 +24,7 @@ use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
-use super::super::gateway::{Call, Regional};
+use super::super::gateway::{Call, CompatibleCall, Regional};
 
 fn config() -> Config {
     ConfigLoader {
@@ -167,12 +168,7 @@ fn compatible_slugs(
     let prepared = Provider::Regional(regional)
         .prepare(&request(body), &entry, &catalog())
         .expect("the prepared compatible call");
-    let PreparedRequest::Regional(regional_prepared) = prepared else {
-        panic!("a regional prepared request");
-    };
-    let Call::Compatible(call) = &regional_prepared.call else {
-        panic!("a compatible call");
-    };
+    let call = compatible_call(&prepared);
     assert_eq!(call.chat.http.url.as_str(), url);
     assert_eq!(
         call.chat
@@ -199,15 +195,24 @@ fn with_runtime(mut entry: Deployment, runtime: Arc<RegionalRuntime>) -> Deploym
     entry
 }
 
-// The compatible body after the client widened it with the caller's own provider names.
-fn sent_compatible(prepared: PreparedRequest) -> String {
+fn compatible_call(prepared: &PreparedRequest) -> &CompatibleCall {
     let PreparedRequest::Regional(regional) = prepared else {
         panic!("a regional prepared request");
     };
     let Call::Compatible(call) = &regional.call else {
         panic!("a compatible call");
     };
-    String::from_utf8(call.chat.http.body.clone()).expect("the body text")
+    call
+}
+
+#[test]
+fn compatible_calls_accept_json() {
+    let deployment = entry("qwen-plus", "https://host");
+    let prepared = Provider::Regional(Regional::Dashscope)
+        .prepare(&request(PLAIN), &deployment, &catalog())
+        .unwrap();
+    let headers = &compatible_call(&prepared).chat.http.headers;
+    assert_eq!(headers.get("accept").unwrap(), "application/json");
 }
 
 // add_provider_specific_params_to_optional_params: an unknown caller name travels under extra_body and is lifted before the post.
@@ -217,7 +222,7 @@ fn a_provider_parameter_reaches_the_body_top_level() {
     let prepared = Provider::Regional(Regional::Volcengine)
         .prepare(&request(CUSTOM), &entry, &catalog())
         .expect("the prepared call");
-    let sent = sent_compatible(prepared);
+    let sent = from_utf8(&compatible_call(&prepared).chat.http.body).unwrap();
     assert!(sent.contains("\"route_marker\":\"kept\""), "{sent}");
     assert!(!sent.contains("extra_body"), "{sent}");
 }
@@ -232,7 +237,7 @@ fn a_reasoning_tencent_model_maps_the_effort_into_thinking() {
     let prepared = Provider::Regional(Regional::Tencent)
         .prepare(&request(REASONING), &entry, &catalog())
         .expect("the prepared call");
-    let sent = sent_compatible(prepared);
+    let sent = from_utf8(&compatible_call(&prepared).chat.http.body).unwrap();
     assert!(
         sent.contains("\"thinking\":{\"type\":\"enabled\"}"),
         "{sent}"
@@ -248,7 +253,7 @@ fn tencent_thinking_body(model: &str) -> Object {
     let prepared = Provider::Regional(Regional::Tencent)
         .prepare(&request(input), &deployment, &catalog())
         .unwrap();
-    serde_json::from_str(&sent_compatible(prepared)).unwrap()
+    serde_json::from_slice(&compatible_call(&prepared).chat.http.body).unwrap()
 }
 
 #[test]
