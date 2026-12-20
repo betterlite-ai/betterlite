@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
@@ -14,7 +14,10 @@ use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 
-struct HeaderProbe;
+#[derive(Default)]
+struct HeaderProbe {
+    failures: Mutex<Vec<ProxyHookError>>,
+}
 
 impl ProxyHooks for HeaderProbe {
     fn pre_call_hook<'call>(
@@ -48,10 +51,7 @@ impl ProxyHooks for HeaderProbe {
         &'call self,
         input: FailureHookInput<'call>,
     ) -> BoxFuture<'call, Option<HttpException>> {
-        assert!(matches!(
-            input.error,
-            ProxyHookError::Other(message) if message.contains("the eval reply does not match its model")
-        ));
+        self.failures.lock().unwrap().push(input.error.clone());
         Box::pin(async { None })
     }
 
@@ -83,7 +83,8 @@ async fn callback_header_source(
     #[case] source: &str,
 ) {
     let (app, server) = provider(status, body);
-    install_hooks_service(&app.logging, Arc::new(HeaderProbe));
+    let probe = Arc::new(HeaderProbe::default());
+    install_hooks_service(&app.logging, Arc::<HeaderProbe>::clone(&probe));
     let mut incoming = request(Method::GET, ITEM, "");
     incoming.headers_mut().append(
         "X-Source".parse::<HeaderName>().unwrap(),
@@ -95,7 +96,13 @@ async fn callback_header_source(
     let response = app.send(incoming, expected).await;
     assert_eq!(response.headers()["x-hook-source"], source);
     if expected == StatusCode::OK {
+        assert!(probe.failures.lock().unwrap().is_empty());
         assert_eq!(response.headers()["x-litellm-response-cost"], "0.25");
+    } else {
+        assert!(matches!(
+            probe.failures.lock().unwrap().as_slice(),
+            [ProxyHookError::Other(message)] if message.contains("the eval reply does not match its model")
+        ));
     }
     assert_eq!(
         finish(server).await.line,
