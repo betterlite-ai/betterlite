@@ -67,7 +67,7 @@ pub(crate) enum CompletionError {
 }
 
 impl CompletionError {
-    const fn into_resolution(self) -> Result<ResolutionError, Self> {
+    fn into_resolution(self) -> Result<ResolutionError, Self> {
         match self {
             Self::Resolve(source) | Self::Deployment(DeploymentError::Resolution { source }) => {
                 Ok(source)
