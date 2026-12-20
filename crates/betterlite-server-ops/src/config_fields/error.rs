@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 use thiserror::Error;
 
@@ -30,21 +31,11 @@ pub enum ConfigFieldError {
 }
 
 #[derive(Serialize)]
-struct DetailBody<'text> {
-    detail: DetailText<'text>,
-}
-
-#[derive(Serialize)]
 struct DetailText<'text> {
     error: &'text str,
 }
 
 // FastAPI's 422 answer when the request itself doesn't parse: {"detail": "<sentence>"}
-#[derive(Serialize)]
-struct ParseDetail<'text> {
-    detail: &'text str,
-}
-
 impl IntoResponse for ConfigFieldError {
     fn into_response(self) -> Response {
         match self {
@@ -52,7 +43,7 @@ impl IntoResponse for ConfigFieldError {
             Self::BadRequest { detail } => bad_request(&detail),
             Self::Unprocessable { detail } => {
                 let status = StatusCode::UNPROCESSABLE_ENTITY;
-                (status, Json(ParseDetail { detail })).into_response()
+                (status, Json(DetailBody { detail })).into_response()
             }
             Self::Unavailable => {
                 SettingsUpdateError::from(ConfigOverlayPortError::DatabaseUnavailable)

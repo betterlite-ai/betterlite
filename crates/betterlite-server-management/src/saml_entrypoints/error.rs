@@ -4,12 +4,8 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::saml_provider::error::{
     NO_USABLE_IDP_DETAIL, SamlProviderError, UNAVAILABLE_DETAIL, UNCONFIGURED_DETAIL,
 };
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
-
-#[derive(Serialize)]
-struct DetailBody<'detail> {
-    detail: &'detail str,
-}
 
 #[derive(Serialize)]
 struct InternalBody {

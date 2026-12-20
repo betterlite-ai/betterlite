@@ -4,6 +4,7 @@ use axum::Json as AxumJson;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_team_lookup::error::{Detail, TeamLookupError};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::{
     ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
 };
@@ -57,12 +58,6 @@ fn lookup_answer(error: &TeamLookupError) -> Response {
         Detail::Text => Json::Text(error.to_string()),
     };
     (status_code, AxumJson(DetailBody { detail })).into_response()
-}
-
-// Starlette's HTTPException body: the detail under its own key, at the answer's status
-#[derive(Serialize)]
-pub(super) struct DetailBody {
-    pub(super) detail: Json,
 }
 
 // otel_unhandled_exception_handler: a failure outside LiteLLM's typed handlers answers this generic 500

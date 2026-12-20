@@ -7,7 +7,7 @@ use betterlite_db::budget_permission_rows::{
     JsonData, OrganizationMembership, ProjectedUserEmail, Timestamp,
 };
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
-use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_error::envelope::{DetailBody, ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use rust_decimal::Decimal;
 use serde::Serialize;
@@ -58,11 +58,6 @@ struct AddResponse {
     organization_id: String,
     updated_users: Vec<LiteLLMUserTable>,
     updated_organization_memberships: Vec<MembershipResponse>, // ast-grep-ignore: no-long-names - the LiteLLM add response field name
-}
-
-#[derive(Serialize)]
-struct DetailBody<T> {
-    detail: T,
 }
 
 #[derive(Serialize)]
