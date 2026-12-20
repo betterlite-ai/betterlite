@@ -1,0 +1,100 @@
+id: B10620
+title: Boot resolves the config file's model_list, search_tools and cache_params references against the environment from before environment_variables applies
+description: >-
+  LiteLLM reads two environments at startup. get_config resolves every os.environ/ reference in the file through
+  get_secret (_check_for_os_environ_vars, proxy_server.py L5748-L5787, called at L6069-L6071), and load_config only then
+  runs _load_environment_variables (L6275, body L6181-L6230), which writes the file's environment_variables into
+  os.environ. So a deployment's `api_key: os.environ/ORACLE_KEY` or `model_info.id: os.environ/RES_ID` takes the value
+  the process started with, even when environment_variables sets the same name, while every later read of a name (the
+  cache's REDIS_HOST, REDIS_PORT and REDIS_PASSWORD, the PTU flag Router(...) asks at L6992, provider defaults per call)
+  sees the overlay.
+
+
+  betterlite resolves the typed Config's references against the process map (lifespan/config_source.rs `load` builds
+  `ConfigLoader { lookup: environment.clone() }` at L89 before the overlay), but the boot router resolves the raw
+  document again after it. lifespan/startup/shared.rs `resolve` replaces `inputs.environment` with
+  resolve_environment's overlay (L82-L83), and startup/loading.rs hands that map to boot_router (L74) and boot_cache
+  (L176). There router_boot's Resolver (router_boot/deployment.rs, used by models.rs `run`), search.rs `entries`
+  (through parse_search_tools) and cache.rs `resolve_cache_entries` resolve references with raw.rs `resolve_text`
+  against it, so a name both maps hold registers the overlay's value: the upstream sees the YAML key, and the
+  deployment's id differs from LiteLLM's.
+
+
+  The change. `Resolved` (startup/shared.rs L62) gains `references: BTreeMap<String, String>`, the copy of
+  inputs.environment that `resolve` takes before L83 replaces it, which is the map resolve_environment starts its
+  overlay from. RouterBootInputs and CacheBootInputs (router_boot.rs) gain `references: &BTreeMap<String, String>`,
+  and loading.rs fills both from the StartupConfig's `resolved`. models::run's Resolver, search::entries and
+  resolve_cache_entries read config references against `references`. `environment` keeps every read of a name: the
+  REDIS_* defaults in cache.rs redis_env_params, B10366's RouterConstruction::read for the PTU flag and
+  LITELLM_ENVIRONMENT, and the alerting and audit inputs loading.rs builds. The startup map Started and Shared carry stays the overlay.
+
+
+  Tests. lifespan::router_boot tests, names starting `pre_overlay_`: a model_list api_key os.environ/ORACLE_KEY with
+  references holding process-key and environment holding yaml-key boots a router whose entry carries process-key; a
+  model_info.id os.environ/RES_ID registers the references value; a cache_params host reference reads references while
+  the REDIS_HOST default reads environment; a search tool api_key reference reads references; a PTU flag set only in
+  environment turns attribution on. startup/sync/tests.rs's `resolved` fixture fills the new field.
+
+
+  HTTP cases under tools/oracle/cases/chat/environment-overlay/, shaped like chat/deployments-path.yaml with the
+  master key oracle-master, router_settings num_retries 0 and one upstream 200 chat answer. api-key-before-overlay.yaml:
+  env {ORACLE_KEY: process-key}, environment_variables {ORACLE_KEY: yaml-key}, a deployment overlay-model on openai/
+  with api_base {{upstream}} and api_key os.environ/ORACLE_KEY; compare the upstream authorization header, which
+  LiteLLM sends as Bearer process-key. model-id-before-overlay.yaml: env {ORACLE_DEPLOYMENT_ID: process-id},
+  environment_variables {ORACLE_DEPLOYMENT_ID: yaml-id}, model_info.id os.environ/ORACLE_DEPLOYMENT_ID and a literal
+  api_key; compare x-litellm-model-id, which LiteLLM answers as process-id.
+scope:
+  paths:
+    - crates/betterlite/src/lifespan/startup/shared.rs
+    - crates/betterlite/src/lifespan/startup/loading.rs
+    - crates/betterlite/src/lifespan/startup/sync/tests.rs
+    - crates/betterlite/src/lifespan/router_boot.rs
+    - crates/betterlite/src/lifespan/router_boot/models.rs
+    - crates/betterlite/src/lifespan/router_boot/deployment.rs
+    - crates/betterlite/src/lifespan/router_boot/search.rs
+    - crates/betterlite/src/lifespan/router_boot/cache.rs
+    - crates/betterlite/src/lifespan/router_boot/raw.rs
+    - crates/betterlite/src/lifespan/router_boot/tests.rs
+    - crates/betterlite/src/lifespan/router_boot/tests/**
+    - tools/oracle/cases/chat/environment-overlay/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6060-L6075
+    why: get_config brings the manager up and resolves the file's references before it returns.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5748-L5787
+    why: The walk replaces each os.environ/ string with get_secret's answer, model_list included.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6271-L6275
+    why: load_config takes get_config's resolved dict, then applies environment_variables.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6181-L6230
+    why: _load_environment_variables writes each environment_variables entry into os.environ, after the references were read.
+dod:
+  - text: Boot resolves model_list, search_tools and cache_params references against the process environment from before environment_variables applies, and reads REDIS_* names and the PTU flag after it.
+    proof: [reference-tests, oracle]
+  - text: Startup keeps that map once, in Resolved, and the environment Started and Shared carry stays the overlay.
+    proof: [reference-tests, regressions]
+checks:
+  optional: []
+  commands:
+    - id: reference-tests
+      why: boot still resolves config references against the overlay, or a named test is missing
+      run: grep -q 'references' crates/betterlite/src/lifespan/router_boot.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::router_boot::tests::.*pre_overlay_/)'
+    - id: regressions
+      why: the new inputs broke a boot, startup or router case
+      run: grep -q 'references' crates/betterlite/src/lifespan/startup/shared.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::router_boot::/) | test(/^lifespan::startup::/) | test(/^lifespan::production::tests::router_cases::/)'
+oracle_cases:
+  - tools/oracle/cases/chat/environment-overlay/api-key-before-overlay.yaml
+  - tools/oracle/cases/chat/environment-overlay/model-id-before-overlay.yaml
+deviations: []
+out_of_scope:
+  - "The PTU flag read at router build: B10366, which reads it after the overlay."
+  - "Manager-held references at config load and the lookup the load uses: B10441."
+  - "The database config overlay's reload resolver (db_config_overlay), which runs after startup against the live map: B8379's."
+  - "Guardrail, callback, alerting and audit initializers keep the overlay map; they read names at init, as LiteLLM's initializers read os.environ after _load_environment_variables."
+pitfalls:
+  - "Take the copy before L83 overwrites inputs.environment; after that line the process values are gone."
+  - "redis_env_params and resolve_cache_entries sit in one call chain (cache.rs params): hand both maps down rather than resolving the defaults against references."
+  - "The typed Config's api_key already holds the process value, so a test that reads config.model_list proves nothing; read the installed router's entries."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

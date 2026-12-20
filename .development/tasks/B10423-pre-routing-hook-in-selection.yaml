@@ -103,6 +103,7 @@ dod:
   proof: [server-tests, regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^router_core::/) | test(/^automatic_router_pipeline::/) | test(/^completion_ports::/) | test(/^call_ports::/) | test(/^router_completion::/) | test(/^router_generic::/) | test(/^router_single_calls::/) | test(/^app::inference::router_completion::/) | test(/^routing::router_core::/)'
   commands:
   - id: pipeline-tests
     why: The selection resolves the group before the hook, ignores its answer or loses the pins.

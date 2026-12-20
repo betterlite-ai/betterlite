@@ -84,6 +84,7 @@ dod:
     proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^router_core::/) | test(/^completion_ports::/) | test(/^responses_affinity::/) | test(/^call_ports::/) | test(/^routing::router_core::/) | test(/^app::inference::router_completion::/)'
   commands:
     - id: route-tests
       why: the filter is not in the route, runs after another callback filter, or loses its request edits

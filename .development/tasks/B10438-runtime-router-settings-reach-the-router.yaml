@@ -154,6 +154,7 @@ dod:
     proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^router_runtime_settings::/) | test(/^cooldown_policy::/) | test(/^completion_ports::/) | test(/^call_ports::/) | test(/^router_completion::/) | test(/^routing::io_token_limits::/) | test(/^app::inference::router_completion::/) | test(/^sections::retry_policy::/) | test(/^sections::fallback_plans::/) | test(/^deployment_sync::/) | test(/^proxy_router::/) | test(/^routing::cooldown_state::/) | test(/^router_single_calls::/) | test(/^router_generic::/)'
   commands:
     - id: applied-parse-tests
       why: the live keys are not parsed, use a second parser, or a failing pair hides the keys applied before it
