@@ -6,7 +6,10 @@ use betterlite_http::interactions::base::Params;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_interactions::types::content::{Content, FunctionCallContent, TextContent};
-use betterlite_interactions::types::interaction::{InteractionInput, Turn, TurnContent};
+use betterlite_interactions::types::interaction::{
+    InteractionInput, InteractionInputItem, InteractionItemList, InteractionStep,
+    InteractionStepContent, InteractionStepKind,
+};
 use betterlite_interactions::types::json::{Json as InteractionJson, Object as InteractionObject};
 use betterlite_interactions::types::tools::{Function, Tool};
 use betterlite_models::controls::json_value::JsonValue;
@@ -15,10 +18,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 
 use crate::api::interactions::create::error::InteractionCreateError;
-use crate::api::interactions::create::request::{
-    InteractionCreateInput, InteractionEnvironment, InteractionInputItem, InteractionStep,
-    InteractionStepContent, InteractionStepKind,
-};
+use crate::api::interactions::create::request::InteractionEnvironment;
 use crate::api::interactions::create::tests::fakes::Operation;
 use crate::api::interactions::create::tests::support::{
     Config, FixtureRequest, INTERACTION_BODY, Lookup, ResolutionFixture, SyncHarness,
@@ -26,8 +26,8 @@ use crate::api::interactions::create::tests::support::{
 };
 use crate::api::interactions::create::{CreateAnswer, create};
 
-fn rich_step_input() -> InteractionCreateInput {
-    InteractionCreateInput::List(vec![
+fn rich_step_input() -> InteractionInput {
+    InteractionInput::ItemList(InteractionItemList(vec![
         InteractionInputItem::Step(InteractionStep {
             kind: InteractionStepKind::UserInput,
             content: Some(InteractionStepContent::Text(String::from("hi"))),
@@ -41,7 +41,7 @@ fn rich_step_input() -> InteractionCreateInput {
                 },
             ))),
         }),
-    ])
+    ]))
 }
 
 fn interaction_number(value: f64) -> InteractionJson {
@@ -141,22 +141,7 @@ fn assert_map_texts(fields: &IndexMap<String, JsonValue>, expected: &[(&str, &st
 }
 
 fn assert_rich_input(seen: &TransformSeen) {
-    assert_eq!(
-        seen.input,
-        Some(InteractionInput::TurnList(vec![
-            Turn {
-                role: Some(String::from("user")),
-                content: Some(TurnContent::Text(String::from("hi"))),
-            },
-            Turn {
-                role: Some(String::from("assistant")),
-                content: Some(TurnContent::Content(vec![Content::Text(TextContent {
-                    text: Some(String::from("answer")),
-                    annotations: None,
-                })])),
-            },
-        ]))
-    );
+    assert_eq!(seen.input, Some(rich_step_input()));
 }
 
 fn assert_rich_environment(config: &Config, api_base: &str) {
@@ -276,25 +261,14 @@ fn assert_rich_transform(config: &Config, api_base: &str) {
 }
 
 fn assert_posted_input(fields: &IndexMap<String, JsonValue>) {
-    let Some(JsonValue::Array(turns)) = fields.get("input") else {
-        panic!("the posted body carries the converted turns");
-    };
-    assert_eq!(turns.len(), 2_usize);
-    let JsonValue::Object(first) = &turns[0] else {
-        panic!("the first turn is an object");
-    };
-    assert_map_texts(first, &[("role", "user"), ("content", "hi")]);
-    let JsonValue::Object(second) = &turns[1] else {
-        panic!("the second turn is an object");
-    };
-    assert_map_texts(second, &[("role", "assistant")]);
-    let Some(JsonValue::Array(content)) = second.get("content") else {
-        panic!("the assistant turn carries content items");
-    };
-    let JsonValue::Object(item) = &content[0] else {
-        panic!("the assistant content item is an object");
-    };
-    assert_map_texts(item, &[("type", "text"), ("text", "answer")]);
+    let steps: JsonValue = serde_json::from_str(
+        r#"[
+            {"type": "user_input", "content": "hi"},
+            {"type": "model_output", "content": {"type": "text", "text": "answer"}}
+        ]"#,
+    )
+    .expect("the expected steps parse");
+    assert_eq!(fields.get("input"), Some(&steps));
 }
 
 fn assert_posted_optional(fields: &IndexMap<String, JsonValue>) {
@@ -488,7 +462,7 @@ fn null_schema_default_and_null_function_argument_are_forwarded() {
         .model("gemini-2.5-flash")
         .provider("gemini")
         .tools(vec![tool])
-        .input(InteractionCreateInput::Content(call));
+        .input(InteractionInput::Content(call));
 
     let prepared = super::prepared_config(&request, &Lookup::new(None)).prepared;
 

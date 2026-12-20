@@ -174,7 +174,7 @@ impl PreparedNative {
         HttpCreateRequest {
             model: prepared.routed.model.as_deref(),
             agent: request.agent,
-            input: prepared.native_input.as_ref(),
+            input: request.input,
             optional_params: &prepared.optional_params,
             litellm_params: &self.litellm_params,
             provider: provider_id(kind, &prepared.routed.provider),

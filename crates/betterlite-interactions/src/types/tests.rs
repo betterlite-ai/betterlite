@@ -61,8 +61,10 @@ fn input_shape(input: &InteractionInput) -> &'static str {
     match input {
         InteractionInput::Text(_) => "text",
         InteractionInput::Content(_) => "content",
+        InteractionInput::Step(_) => "step",
         InteractionInput::Turn(_) => "turn",
         InteractionInput::ContentList(_) => "content_list",
+        InteractionInput::ItemList(_) => "item_list",
         InteractionInput::TurnList(_) => "turn_list",
     }
 }
@@ -331,6 +333,7 @@ fn agent_configs_read_every_declared_type(#[case] fixture: &str, #[case] deep_re
 #[rstest]
 #[case::text(r#""hello""#, "text")]
 #[case::content(r#"{"type":"text","text":"hello"}"#, "content")]
+#[case::step(r#"{"type":"model_output","content":"hello"}"#, "step")]
 #[case::turn(r#"{"role":"user","content":"hello"}"#, "turn")]
 #[case::content_list(
     r#"[{"type":"text","text":"a"},{"type":"image","uri":"u"}]"#,
@@ -340,9 +343,25 @@ fn agent_configs_read_every_declared_type(#[case] fixture: &str, #[case] deep_re
     r#"[{"role":"user","content":"a"},{"role":"model","content":[{"type":"text","text":"b"}]}]"#,
     "turn_list"
 )]
+#[case::step_list(
+    r#"[{"type":"user_input","content":"a"},{"type":"model_output","content":[{"type":"text","text":"b"}]}]"#,
+    "item_list"
+)]
+#[case::content_and_turn(
+    r#"[{"type":"text","text":"a"},{"role":"user","content":"b"}]"#,
+    "item_list"
+)]
 fn interaction_input_reads_every_declared_shape(#[case] fixture: &str, #[case] shape: &str) {
     let input: InteractionInput = parse(fixture);
     assert_eq!(input_shape(&input), shape);
+}
+
+#[test]
+fn interaction_input_writes_steps_back_with_their_type_tags() {
+    let fixture = r#"[{"type":"user_input","content":"a"},{"type":"model_output","content":{"type":"text","text":"b"}},{"role":"user","content":"c"}]"#;
+    let input: InteractionInput = parse(fixture);
+    let written = serde_json::to_string(&input).expect("the input serializes");
+    assert_eq!(parse::<Json>(&written), parse::<Json>(fixture));
 }
 
 #[rstest]

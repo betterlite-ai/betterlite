@@ -22,10 +22,7 @@ use super::error::InteractionCreateError;
 use super::native::provider_id;
 use super::polling::{PollSchedule, schedule};
 use super::prepare::{PrepareOptions, PreparedConfig, prepare};
-use super::request::{
-    InteractionCreateInput, InteractionEndpoint, InteractionInputItem, InteractionStep,
-    InteractionStepContent, InteractionStepKind, PollingDeps,
-};
+use super::request::{InteractionEndpoint, PollingDeps};
 use super::{CreateAnswer, acreate, create};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::interactions::create::tests::fakes::{Operation, Plan, RESPONSES_POLLABLE_BODY};
@@ -36,8 +33,7 @@ use crate::api::interactions::create::tests::support::{
 use crate::api::interactions::utils::selection::InteractionsProvider;
 use betterlite_error::error::ErrorClass;
 use betterlite_interactions::poll_settings::PollSettings;
-use betterlite_interactions::types::content::{Content, TextContent};
-use betterlite_interactions::types::interaction::{InteractionInput, Turn, TurnContent};
+use betterlite_interactions::types::interaction::InteractionInput;
 use betterlite_interactions::types::json::{Json as InteractionJson, Object as InteractionObject};
 use betterlite_interactions::types::response::InteractionsApiResponse;
 use betterlite_interactions::types::tools::Tool;
@@ -199,7 +195,7 @@ fn rich_bridge_request() -> FixtureRequest {
             Json::Object(IndexMap::from([(String::from("trace"), text("t1"))])),
         )
         .kwarg("user", text("u1"));
-    request.input = Some(InteractionCreateInput::Text(String::from("hello")));
+    request.input = Some(InteractionInput::Text(String::from("hello")));
     request.system_instruction = Some(String::from("be brief"));
     request.tools = Some(rich_tools());
     request.generation_config = Some(rich_generation_config());
@@ -801,31 +797,4 @@ fn native_provider_id_follows_the_selected_kind(
     #[case] expected: ProviderId,
 ) {
     assert_eq!(provider_id(kind, name), expected);
-}
-
-#[test]
-fn content_input_items_become_user_turns() {
-    let input = InteractionCreateInput::List(vec![
-        InteractionInputItem::Content(Content::Text(TextContent {
-            text: Some(String::from("hello")),
-            annotations: None,
-        })),
-        InteractionInputItem::Step(InteractionStep {
-            kind: InteractionStepKind::UserInput,
-            content: Some(InteractionStepContent::Text(String::from("next"))),
-        }),
-    ]);
-    let InteractionInput::TurnList(turns) = input.native_input() else {
-        panic!("mixed items become turns");
-    };
-    assert_eq!(
-        turns[0],
-        Turn {
-            role: Some(String::from("user")),
-            content: Some(TurnContent::Content(vec![Content::Text(TextContent {
-                text: Some(String::from("hello")),
-                annotations: None,
-            })])),
-        }
-    );
 }

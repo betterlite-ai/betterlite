@@ -19,7 +19,6 @@ use crate::api::interactions::utils::selection::{
 };
 use betterlite_context::call_context::CallState;
 use betterlite_http::interactions::base::Params;
-use betterlite_interactions::types::interaction::InteractionInput;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::{ResolutionContext, ResolutionError};
@@ -31,7 +30,6 @@ type PrepareFailure<Lookup, Call> = InteractionCreateFailure<CreateProviderError
 pub(crate) struct Prepared {
     pub(crate) extras: Params,
     pub(crate) input_json: Option<JsonValue>,
-    pub(crate) native_input: Option<InteractionInput>,
     pub(crate) routed: Routed,
     pub(crate) optional_params: Params,
     pub(crate) failure: FailureContext,
@@ -203,12 +201,10 @@ where
     let selected = selected_config::<Lookup>(lookup, &routed, stage.1.call_state);
     overlay_kwargs(&mut context.completion_kwargs, &converted);
     let optional_params = stage.extract_optional(&context)?;
-    let native_input = request.input.map(|input| input.native_input());
     Ok(PreparedConfig {
         prepared: Prepared {
             extras,
             input_json: encoded.input,
-            native_input,
             routed,
             optional_params,
             failure: context,

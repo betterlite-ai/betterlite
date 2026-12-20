@@ -66,8 +66,7 @@ use crate::api::interactions::utils::selection::InteractionsProvider;
 
 use super::super::request::{
     AsyncInteractionCreateDeps, InteractionConfigLookup, InteractionCreateDeps,
-    InteractionCreateInput, InteractionCreateRequest, InteractionEndpoint, InteractionEnvironment,
-    PollingDeps,
+    InteractionCreateRequest, InteractionEndpoint, InteractionEnvironment, PollingDeps,
 };
 
 pub(super) const INTERACTION_BODY: &str = r#"{
@@ -779,7 +778,7 @@ impl AsyncHarness {
 pub(super) struct FixtureRequest {
     pub(super) model: Option<String>,
     pub(super) agent: Option<String>,
-    pub(super) input: Option<InteractionCreateInput>,
+    pub(super) input: Option<InteractionInput>,
     pub(super) tools: Option<Vec<Tool>>,
     pub(super) system_instruction: Option<String>,
     pub(super) generation_config: Option<InteractionObject>,
@@ -819,7 +818,7 @@ impl FixtureRequest {
     }
 
     #[must_use]
-    pub(super) fn input(mut self, value: InteractionCreateInput) -> Self {
+    pub(super) fn input(mut self, value: InteractionInput) -> Self {
         self.input = Some(value);
         self
     }

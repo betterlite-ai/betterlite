@@ -9,8 +9,7 @@ use betterlite_http::interactions::create::CreateInteractionConfig;
 use betterlite_interactions::poll_settings::PollSettings;
 use betterlite_interactions::polling::host::FetchInteraction;
 use betterlite_interactions::polling::registry::BackgroundPollRegistry;
-use betterlite_interactions::types::content::Content;
-use betterlite_interactions::types::interaction::{InteractionInput, Turn, TurnContent};
+use betterlite_interactions::types::interaction::InteractionInput;
 use betterlite_interactions::types::json::Object;
 use betterlite_interactions::types::response::InteractionsApiResponse;
 use betterlite_interactions::types::tools::Tool;
@@ -29,105 +28,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InteractionStepKind {
-    UserInput,
-    ModelOutput,
-}
-impl InteractionStepKind {
-    const fn role(self) -> &'static str {
-        match self {
-            Self::UserInput => "user",
-            Self::ModelOutput => "assistant",
-        }
-    }
-}
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(untagged)]
-pub enum InteractionStepContent {
-    Text(String),
-    Content(Content),
-    ContentList(Vec<Content>),
-}
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct InteractionStep {
-    #[serde(rename = "type")]
-    pub kind: InteractionStepKind,
-    pub content: Option<InteractionStepContent>,
-}
-impl InteractionStep {
-    fn turn(&self) -> Turn {
-        Turn {
-            role: Some(self.kind.role().to_owned()),
-            content: self.content.as_ref().map(|content| match content {
-                InteractionStepContent::Text(text) => TurnContent::Text(text.clone()),
-                InteractionStepContent::Content(item) => TurnContent::Content(vec![item.clone()]),
-                InteractionStepContent::ContentList(items) => TurnContent::Content(items.clone()),
-            }),
-        }
-    }
-}
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(untagged)]
-pub enum InteractionInputItem {
-    Content(Content),
-    Step(InteractionStep),
-    Turn(Turn),
-}
-impl InteractionInputItem {
-    fn turn(&self) -> Turn {
-        match self {
-            Self::Content(content) => content_turn(content),
-            Self::Step(step) => step.turn(),
-            Self::Turn(turn) => turn.clone(),
-        }
-    }
-}
-fn content_turn(content: &Content) -> Turn {
-    Turn {
-        role: Some(String::from("user")),
-        content: Some(TurnContent::Content(vec![content.clone()])),
-    }
-}
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(untagged)]
-pub enum InteractionCreateInput {
-    Text(String),
-    Content(Content),
-    Step(InteractionStep),
-    Turn(Turn),
-    List(Vec<InteractionInputItem>),
-}
-impl InteractionCreateInput {
-    pub(crate) fn native_input(&self) -> InteractionInput {
-        match self {
-            Self::Text(text) => InteractionInput::Text(text.clone()),
-            Self::Content(content) => InteractionInput::Content(content.clone()),
-            Self::Step(step) => InteractionInput::Turn(step.turn()),
-            Self::Turn(turn) => InteractionInput::Turn(turn.clone()),
-            Self::List(items) => {
-                if items
-                    .iter()
-                    .all(|item| matches!(item, InteractionInputItem::Content(_)))
-                {
-                    let contents = items
-                        .iter()
-                        .filter_map(|item| match item {
-                            InteractionInputItem::Content(content) => Some(content.clone()),
-                            InteractionInputItem::Step(_) | InteractionInputItem::Turn(_) => None,
-                        })
-                        .collect();
-                    InteractionInput::ContentList(contents)
-                } else {
-                    InteractionInput::TurnList(
-                        items.iter().map(InteractionInputItem::turn).collect(),
-                    )
-                }
-            }
-        }
-    }
-}
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum InteractionEnvironment {
@@ -176,7 +76,7 @@ pub type CreateProviderError<Lookup> =
 pub struct InteractionCreateRequest<'request> {
     pub model: Option<&'request str>,
     pub agent: Option<&'request str>,
-    pub input: Option<&'request InteractionCreateInput>,
+    pub input: Option<&'request InteractionInput>,
     pub tools: Option<&'request [Tool]>,
     pub system_instruction: Option<&'request str>,
     pub generation_config: Option<&'request Object>,

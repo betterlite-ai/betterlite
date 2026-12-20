@@ -6,6 +6,10 @@ use betterlite_error::error::ErrorClass;
 use betterlite_http::interactions::base::Params;
 use betterlite_interactions::poll_settings::PollSettings;
 use betterlite_interactions::types::content::{Content, FunctionCallContent, TextContent};
+use betterlite_interactions::types::interaction::{
+    InteractionInput, InteractionInputItem, InteractionItemList, InteractionStep,
+    InteractionStepContent, InteractionStepKind,
+};
 use betterlite_interactions::types::json::{Json as InteractionJson, Object as InteractionObject};
 use betterlite_interactions::types::tools::{Function, Tool};
 use betterlite_models::controls::json_value::JsonValue;
@@ -14,10 +18,7 @@ use indexmap::IndexMap;
 use uuid::Uuid;
 
 use crate::api::interactions::create::error::InteractionCreateError;
-use crate::api::interactions::create::request::{
-    InteractionCallContext, InteractionCreateInput, InteractionInputItem, InteractionStep,
-    InteractionStepContent, InteractionStepKind,
-};
+use crate::api::interactions::create::request::InteractionCallContext;
 use crate::api::interactions::create::tests::fakes::{
     CallContextOperation, Operation, PinnedOperation,
 };
@@ -27,8 +28,8 @@ use crate::api::interactions::create::tests::support::{
 };
 use crate::api::interactions::create::{CreateAnswer, acreate, create};
 
-fn two_item_input() -> InteractionCreateInput {
-    InteractionCreateInput::List(vec![
+fn two_item_input() -> InteractionInput {
+    InteractionInput::ItemList(InteractionItemList(vec![
         InteractionInputItem::Step(InteractionStep {
             kind: InteractionStepKind::UserInput,
             content: Some(InteractionStepContent::Text(String::from("one"))),
@@ -37,7 +38,7 @@ fn two_item_input() -> InteractionCreateInput {
             kind: InteractionStepKind::ModelOutput,
             content: Some(InteractionStepContent::Text(String::from("two"))),
         }),
-    ])
+    ]))
 }
 
 fn assert_limit_rejected(class: &ErrorClass, status: u16, code: &str) {
@@ -507,9 +508,9 @@ fn request_item_limit_counts_content_inside_a_single_step() {
     let request =
         FixtureRequest::default()
             .model("openai/gpt-4o")
-            .input(InteractionCreateInput::List(vec![
+            .input(InteractionInput::ItemList(InteractionItemList(vec![
                 InteractionInputItem::Step(step),
-            ]));
+            ])));
 
     assert_item_budget(&request, 15_usize);
 }
@@ -606,7 +607,7 @@ fn request_item_limit_counts_function_call_arguments() {
     };
     let request = FixtureRequest::default()
         .model("openai/gpt-4o")
-        .input(InteractionCreateInput::Step(step));
+        .input(InteractionInput::Step(step));
 
     assert_item_budget(&request, 8_usize);
 }
