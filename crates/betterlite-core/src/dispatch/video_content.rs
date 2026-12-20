@@ -101,10 +101,14 @@ pub(super) fn rejected(error: VideoRouterError) -> DispatchError {
     }
 }
 
-pub async fn execute<Metadata: Sync, Client: Sync>(
+pub async fn execute<Metadata, Client>(
     request: VideoContentRequest,
     _context: &CallContext<'_, Metadata, Client>,
-) -> Result<VideoContentResult, DispatchError> {
+) -> Result<VideoContentResult, DispatchError>
+where
+    Metadata: Sync,
+    Client: Sync,
+{
     let kind = VideoCallKind::Content;
     match plan(request, kind)? {
         Target::Direct(calls, fields) => calls.content(fields).await.map_err(rejected),

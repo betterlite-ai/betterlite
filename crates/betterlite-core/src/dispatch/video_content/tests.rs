@@ -24,8 +24,8 @@ impl VideoRouteView for Trace {
     fn is_recognized_model(&self, model: &str) -> bool {
         model == "cinema"
     }
-    fn map_team_model(&self, model: &str, team: &str) -> Option<String> {
-        (team == "studio" && model == "public").then(|| "cinema".to_owned())
+    fn map_team_model(&self, model: &str, team_id: &str) -> Option<String> {
+        (team_id == "studio" && model == "public").then(|| "cinema".to_owned())
     }
     fn team_public_model_names_has(&self, _model: &str) -> bool {
         false
@@ -61,8 +61,8 @@ impl Direct for Trace {
 
 type Answer = Result<VideoReply, VideoRouterError>;
 
-fn routed(trace: &Trace, model: &str, args: &VideoCallArgs, reply: VideoReply) -> Answer {
-    trace.push(match &reply {
+fn record_route(trace: &Trace, model: &str, args: &VideoCallArgs, reply: &VideoReply) {
+    trace.push(match reply {
         VideoReply::Bytes(_) => "router-content",
         VideoReply::Json(_) => "router-remix",
     });
@@ -70,6 +70,10 @@ fn routed(trace: &Trace, model: &str, args: &VideoCallArgs, reply: VideoReply) -
     assert_eq!(args.specific_deployment, model == "sora");
     assert!(args.uploads.is_empty());
     trace.push(model);
+}
+
+fn routed(trace: &Trace, model: &str, args: &VideoCallArgs, reply: VideoReply) -> Answer {
+    record_route(trace, model, args, &reply);
     if model == "fails" {
         return Err(VideoRouterError::Mapped {
             class: ErrorClass::NotFound(Box::new(ResponseDetails::for_provider(
