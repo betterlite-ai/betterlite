@@ -3,14 +3,12 @@ use std::sync::Arc;
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_config::types::Config;
-use betterlite_models::source::CatalogProvenance;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
-use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
-use chrono::Utc;
 use rust_decimal::Decimal;
 
 use super::first::First;
+use super::guardrails::StartupConfig;
 use super::handoff::{Booted, Ending, started, stop_parts};
 use super::loading::{self, Loaded};
 use super::model_sync::{ModelSyncParts, deployment};
@@ -49,26 +47,24 @@ impl Booting<'_, '_> {
     pub(super) async fn boot(&mut self, first: &First) -> Result<Startup, LifespanError> {
         let prometheus_directory = prometheus_directory(&self.runner.inputs.environment);
         self.runner.early(prometheus_directory.as_deref()).await?;
-        let config_path = self.runner.configuration().await?;
+        let (config_path, worker_prompt) = self.runner.configuration().await?;
         let resolved = shared::resolve(self.runner, config_path.as_deref()).await?;
         shared::settle_config(self.runner).await?;
         let directory = prometheus_directory.as_deref();
         let shared = shared::shared(self.runner, first, &resolved, directory)?;
         boot::run(self.runner, config_path.as_deref()).await?;
-        let (loaded, read) = loading::load(
-            self.runner,
-            first,
-            &shared,
-            config_path.as_deref(),
-            &resolved.chat.client,
-        )
-        .await?;
+        let startup = StartupConfig {
+            path: config_path.as_deref(),
+            resolved: &resolved,
+            worker_prompt,
+        };
+        let (loaded, read) = loading::load(self.runner, first, &shared, startup).await?;
         let config = &self.runner.inputs.config;
         let non_llm = non_llm::load(config, config_path.as_deref(), &resolved).await?;
         let agents = &non_llm.agents;
         database::open(self.runner, first, &shared, agents, &mut self.opened).await?;
         let built = self.build_model_sync(&resolved, &loaded)?;
-        let config_sync = sync::step(self, &shared, &loaded, read, &non_llm).await?;
+        let config_sync = sync::step(self, &shared, (&loaded, read), &non_llm, &built).await?;
         let assembled = Assembled {
             prometheus_directory,
             shared,
@@ -99,14 +95,12 @@ impl Booting<'_, '_> {
         let environment = &self.runner.inputs.environment;
         let opened = self.opened.take();
         let (database, stop) = stop_parts(first, opened, ending, prometheus_directory, environment);
-        let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
         let booted = Booted {
             model_sync,
             loaded,
             redis,
             database,
             stop,
-            reloads: Arc::new(reloads),
             agents,
             config_sync,
         };

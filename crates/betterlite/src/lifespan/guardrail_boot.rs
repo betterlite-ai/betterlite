@@ -28,6 +28,8 @@ use betterlite_guardrails::guardrail_startup::legacy::{
 };
 use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
 use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
+use betterlite_guardrails::hook_registry::ports::HookPorts;
+use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_server_guardrails::guardrail_dispatch::classes::ClassStore;
 use betterlite_server_guardrails::guardrail_dispatch::ports::{ClassPortInputs, StreamPartsError};
@@ -42,12 +44,15 @@ pub struct GuardrailBootInputs<'inputs> {
     pub environment: &'inputs BTreeMap<String, String>,
     pub tool_policies: Arc<Mutex<ToolPolicyRegistry>>,
     pub class_ports: ClassPortInputs,
+    pub jwt_signer: Arc<JwtSignerSlot>,
+    pub router_present: bool,
     pub store_slot: Arc<OnceLock<Arc<PostgresStore>>>,
     pub availability: Arc<Availability>,
     pub usage: Arc<Mutex<Option<Arc<RedisCache>>>>,
 }
 
 pub struct GuardrailBoot {
+    pub store: Arc<ClassStore>,
     pub runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
 }
 
@@ -65,14 +70,24 @@ pub fn boot_guardrails(
     inputs: GuardrailBootInputs<'_>,
 ) -> Result<GuardrailBoot, GuardrailBootError> {
     let stream_parts = super::guardrail_classes::stream_parts()?;
-    let classes = Arc::new(ClassStore::new(
+    let hooks = HookPorts {
+        secrets: Arc::clone(&inputs.class_ports.secrets),
+        environment: Arc::clone(&inputs.class_ports.environment),
+        client: inputs.class_ports.client.client.clone(),
+        slot: inputs.jwt_signer,
+        registered: Arc::default(),
+        router_present: inputs.router_present,
+    };
+    let store = Arc::new(ClassStore::new(
         inputs.class_ports.with_stream_parts(stream_parts),
     ));
     let names = AuthToolNames::new()?;
     let policies = Arc::new(StoreToolPolicies {
         registry: inputs.tool_policies,
     });
-    let factories = GuardrailFactories::new(policies, Arc::new(names)).with_classes(classes);
+    let factories = GuardrailFactories::new(policies, Arc::new(names))
+        .with_hooks(hooks)
+        .with_classes(Arc::<ClassStore>::clone(&store));
     let settings = HandlerSettings {
         strict_modes: inputs.config.sections.guardrail_modes.strict,
         global_skip_tool_message: inputs
@@ -87,7 +102,7 @@ pub fn boot_guardrails(
     let rows = DatabaseGuardrailRows::new(inputs.store_slot, inputs.availability, publish);
     let registry = GuardrailRegistry::new(rows);
     let runtime = Arc::new(GuardrailRuntime::new(handler, registry));
-    Ok(GuardrailBoot { runtime })
+    Ok(GuardrailBoot { runtime, store })
 }
 
 pub fn start_legacy(

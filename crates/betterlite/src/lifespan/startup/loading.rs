@@ -12,6 +12,7 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 
 use super::Runner;
 use super::first::First;
+use super::guardrails::{self, Guardrails, StartupConfig};
 use super::redis::redis_wiring;
 use super::shared::Shared;
 use crate::db_config_overlay::source::{ConfigSource, read_config};
@@ -28,6 +29,7 @@ use crate::lifespan::sync_wiring::overlay::proxy_config;
 use crate::lifespan::sync_wiring::values::{SyncValues, sync_values};
 
 pub(super) struct Loaded {
+    pub(super) guardrails: Guardrails,
     pub(super) cache: CacheBoot,
     pub(super) audit: Arc<AuditService>,
     pub(super) prompts: Prompts,
@@ -48,16 +50,16 @@ pub(super) async fn load(
     runner: &mut Runner<'_>,
     first: &First,
     shared: &Shared,
-    config_path: Option<&str>,
-    client: &ProxiedClient,
+    startup: StartupConfig<'_>,
 ) -> Result<(Loaded, ConfigRead), LifespanError> {
+    let config_path = startup.path;
     let settings = &runner.inputs.config;
     let param_cache = settings.sections.config_param_cache;
     let clock = Arc::clone(&first.clock);
     let values = sync_values(&settings.general_settings, param_cache, clock)?;
     let (config_state, read) = file_state(runner, &values, config_path).await?;
     let cache = caches(runner, first, shared, &values)?;
-    let audit = start_audit(runner, first, shared, client).await?;
+    let audit = start_audit(runner, first, shared, &startup.resolved.chat.client).await?;
     apply_alerting(&runner.inputs.config, Arc::clone(&shared.proxy_logging))?;
     fill_alerts(runner, first, shared)?;
     let timezones = runner.inputs.startup.timezones();
@@ -75,9 +77,11 @@ pub(super) async fn load(
         handle: shared.router.as_ref(),
         plugins,
     })?;
+    let guardrails = guardrails::load(runner.inputs, first, shared, startup, &cache).await?;
     let callbacks = Arc::clone(&shared.callbacks);
     let prompts = load_prompts(&runner.inputs.config, file, callbacks).await?;
     let loaded = Loaded {
+        guardrails,
         cache,
         audit,
         prompts,
