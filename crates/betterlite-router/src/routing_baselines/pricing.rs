@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::sync::Arc;
 
 use betterlite_models::cost_usage::{CostUsage, PromptDetails};
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::merge::update_dictionary;
+use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::{JsonObject, ModelInfoLookup, ModelRegistry};
 use betterlite_models::off_peak::schema::OffPeakBlockEntry;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
+use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::tiered_pricing::Tier;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_models::token_cost::{GenericCostRequest, generic_cost_per_token};
@@ -13,6 +15,12 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
+
+use crate::catalog_updates::catalog::DeploymentCatalog;
+use crate::deployment_model_info::cache::DiscoveryCache;
+use crate::deployment_model_info::deployment_info::get_deployment_model_info;
+use crate::deployment_model_info::discovery::CatalogSnapshot;
+use crate::deployment_model_info::metadata::{ModelMetadataSource, RouterMetadata};
 
 const CACHE_READ_FIELD: &str = "cache_read_input_token_cost";
 const REFERENCE_PROMPT_TOKENS: i64 = 20_000;
@@ -28,20 +36,23 @@ struct Tables {
     off_peak_pricing: Option<BTreeMap<String, IgnoredAny>>,
 }
 
-fn object_of(entry: Option<&Json>) -> Option<&JsonObject> {
-    match entry {
-        Some(Json::Object(fields)) => Some(fields),
-        None
-        | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
-            None
-        }
-    }
-}
+struct LookupSource<'lookup, Lookup>(&'lookup Lookup, &'lookup JsonObject);
 
-fn nonempty_text(map: &JsonObject, field: &str) -> Option<&str> {
-    match map.get(field) {
-        Some(Json::Text(text)) if !text.is_empty() => Some(text),
-        _ => None,
+impl<Lookup> ModelMetadataSource for LookupSource<'_, Lookup>
+where
+    Lookup: ModelInfoLookup,
+{
+    type Error = Infallible;
+
+    async fn get_model_info(
+        &self,
+        model: &str,
+        keys: &mut ModelCostKeys,
+    ) -> Result<Option<JsonObject>, Infallible> {
+        if model.is_empty() {
+            return Ok(None);
+        }
+        Ok(self.0.get_model_info(model, self.1, keys).await)
     }
 }
 
@@ -51,59 +62,31 @@ pub async fn deployment_model_info<Lookup>(
     model: &str,
     registry: &mut ModelRegistry,
     lookup: &Lookup,
+    resolution: &ResolutionContext<'_>,
 ) -> Option<JsonObject>
 where
     Lookup: ModelInfoLookup,
 {
-    let mut custom = deployment_id
-        .and_then(|id| object_of(registry.model_cost.get(id)))
-        .cloned();
-    let builtin = lookup
-        .get_model_info(model, &registry.model_cost, &mut registry.keys)
-        .await;
-    let mut base_model_key: Option<String> = None;
-    if let Some(fields) = &custom {
-        if let Some(base_model) = nonempty_text(fields, "base_model") {
-            if let Some(base) = lookup
-                .get_model_info(base_model, &registry.model_cost, &mut registry.keys)
-                .await
-            {
-                if let Some(Json::Text(key)) = base.get("key") {
-                    base_model_key = Some(key.clone());
-                }
-                let mut merged = base;
-                update_dictionary(&mut merged, fields);
-                custom = Some(merged);
-            }
-        }
-    }
-    let mut merged = match (custom, builtin.clone()) {
-        (Some(fields), Some(builtin)) => {
-            let mut merged = builtin;
-            update_dictionary(&mut merged, &fields);
-            merged
-        }
-        (Some(fields), None) => fields,
-        (None, Some(builtin)) => builtin,
-        (None, None) => return None,
+    let mut keys = ModelCostKeys {
+        lowercase_index: registry.keys.lowercase_index.clone(),
+        generation: registry.keys.generation,
     };
-    let builtin_key = builtin.as_ref().and_then(|info| {
-        if let Some(Json::Text(key)) = info.get("key") {
-            Some(key.as_str())
-        } else {
-            None
-        }
-    });
-    let keys: Vec<&str> = [deployment_id.unwrap_or(""), builtin_key.unwrap_or("")]
-        .into_iter()
-        .chain(base_model_key.as_deref())
-        .filter(|key| !key.is_empty())
-        .collect();
-    if registry.cost_map_omits_token_price(&keys) {
-        merged.insert("input_cost_per_token".to_owned(), Json::Null);
-        merged.insert("output_cost_per_token".to_owned(), Json::Null);
-    }
-    Some(merged)
+    let info = {
+        let catalog = Arc::new(DeploymentCatalog::default());
+        let snapshot = CatalogSnapshot { catalog: &catalog };
+        let discovery = DiscoveryCache::for_deployments(1);
+        let source = LookupSource(lookup, &registry.model_cost);
+        let metadata = RouterMetadata {
+            snapshot: &snapshot,
+            discovery: &discovery,
+            registry,
+            resolution,
+            source: &source,
+        };
+        get_deployment_model_info(&metadata, deployment_id.unwrap_or(""), model, &mut keys).await
+    };
+    registry.keys = keys;
+    info
 }
 
 // Keeps the tiered and off-peak tables a PriceRecord cannot carry, the way the catalog lookup reads them.
@@ -126,9 +109,18 @@ fn priced_model(info: &JsonObject) -> Option<PricedModel> {
     })
 }
 
-// The fixed reference request every baseline candidate is ranked on, never the incoming request.
-fn reference_usage() -> CostUsage {
-    CostUsage {
+// _priced: the reference request costed through the shared engine, or None when it prices to nothing.
+pub fn reference_cost(
+    info: &JsonObject,
+    model: &str,
+    provider: &str,
+    lookup: &dyn PriceLookup,
+    database: &jiff::tz::TimeZoneDatabase,
+    moment: DateTime<Utc>,
+) -> Option<Decimal> {
+    let priced = priced_model(info)?;
+    // The fixed reference request every baseline candidate is ranked on, never the incoming request.
+    let usage = CostUsage {
         prompt_tokens: REFERENCE_PROMPT_TOKENS,
         completion_tokens: REFERENCE_COMPLETION_TOKENS,
         total_tokens: 21_000,
@@ -142,11 +134,8 @@ fn reference_usage() -> CostUsage {
         completion_details: None,
         cache_read_tokens: Some(REFERENCE_CACHED_TOKENS),
         numeric_extras: BTreeMap::new(),
-    }
-}
-
-fn reference_extras() -> PromptExtras {
-    PromptExtras {
+    };
+    let extras = PromptExtras {
         cache_write_tokens: None,
         cache_creation_tokens: Some(REFERENCE_CREATION_TOKENS),
         cache_creation_token_details: None,
@@ -156,21 +145,7 @@ fn reference_extras() -> PromptExtras {
         video_length_seconds: None,
         audio_length_seconds: None,
         query_count: None,
-    }
-}
-
-// _priced: the reference request costed through the shared engine, or None when it prices to nothing.
-pub fn reference_cost(
-    info: &JsonObject,
-    model: &str,
-    provider: &str,
-    lookup: &dyn PriceLookup,
-    database: &jiff::tz::TimeZoneDatabase,
-    moment: DateTime<Utc>,
-) -> Option<Decimal> {
-    let priced = priced_model(info)?;
-    let usage = reference_usage();
-    let extras = reference_extras();
+    };
     let request = GenericCostRequest {
         model,
         custom_llm_provider: Some(provider),

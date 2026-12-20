@@ -3,6 +3,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
 use betterlite_anthropic::cache_prediction_targets::target::WireRequest;
+use betterlite_core::routes::CallType;
 use betterlite_models::baseline_history::usage::Usage;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::decisions::Json;
@@ -61,10 +62,11 @@ fn deployment_spec(deployment: &DeploymentInput) -> DeploymentSpec {
 
 fn route_deployment<'input>(input: &'input Input) -> Option<&'input DeploymentInput> {
     let route: &RouteInput = input.route.as_ref()?;
+    let id = route.baseline_deployment_id.as_str();
     input
         .deployments
         .iter()
-        .find(|deployment| deployment.id.as_deref() == Some(route.baseline_deployment_id.as_str()))
+        .find(|deployment| deployment.id.as_deref() == Some(id))
 }
 
 fn pre_call_request<'input>(
@@ -74,6 +76,7 @@ fn pre_call_request<'input>(
 ) -> PreCallRequest<'input> {
     PreCallRequest {
         route,
+        call_type: CallType::AnthropicMessages,
         caller_hash: &input.caller_hash,
         metadata_session: None,
         session_id: step.session.as_deref(),
@@ -135,6 +138,7 @@ pub(super) async fn run(input: &Input) -> Result<Output, String> {
         ProbeRouter {
             deployments: &specs,
             entries: &input.catalog,
+            resolution: &resolution,
         },
         ProbeCounter(AtomicUsize::new(0)),
         Thinking,

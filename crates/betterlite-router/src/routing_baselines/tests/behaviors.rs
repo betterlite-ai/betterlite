@@ -1,19 +1,19 @@
+use betterlite_core::routes::CallType;
 use betterlite_models::baseline_history::model::Outcome;
-use betterlite_models::model_registration::ModelRegistry;
 use rstest::rstest;
 use url::Url;
 
 use super::support::{
-    BASELINE_INFO, BODY, CACHED_USAGE, CostMapInfo, MESSAGES_URL, Prices, Router, ScriptedCounter,
-    TWO_PREFIXES, TestClock, TestCollector, World, collector, database, event, headers, json,
-    moment, object, registry, request, route, router_with_baseline, spec, usage,
+    BASELINE_INFO, BODY, CACHED_USAGE, MESSAGES_URL, Router, ScriptedCounter, TWO_PREFIXES,
+    TestClock, TestCollector, World, collector, event, headers, json, object, registry, request,
+    resolve, route, router_with_baseline, spec, usage,
 };
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::routing_baselines::baseline::{
-    Baseline, BaselineResolver, PinnedSavingsBaseline, canonical_model, hardest_tier_models,
-    models_in,
+    Baseline, PinnedSavingsBaseline, canonical_model, hardest_tier_models, models_in,
 };
-use crate::routing_baselines::collector::{BaselineLog, PreCallRequest};
+use crate::routing_baselines::collector::{BaselineLog, PreCallRequest, RouteStamp};
+use crate::routing_baselines::digest::canonical_sha256;
 use crate::tier_definitions::model::{TierDefinition, TierModelEntry, TierPool, TierSet};
 use indexmap::IndexMap;
 
@@ -54,6 +54,8 @@ enum Behavior {
     CountMemoScope,
     IncompleteStream,
     DigestMatchesPythonJson,
+    ChatCompletionCallIgnored,
+    ScopeSeparatesInputs,
 }
 
 #[rstest]
@@ -92,6 +94,8 @@ enum Behavior {
 #[case::count_memo_scope(Behavior::CountMemoScope)]
 #[case::incomplete_stream(Behavior::IncompleteStream)]
 #[case::digest_matches_python_json(Behavior::DigestMatchesPythonJson)]
+#[case::chat_completion_call_ignored(Behavior::ChatCompletionCallIgnored)]
+#[case::scope_separates_inputs(Behavior::ScopeSeparatesInputs)]
 #[tokio::test]
 async fn routing_baselines_behaviors(#[case] behavior: Behavior) {
     match behavior {
@@ -546,6 +550,7 @@ async fn routing_baselines_behaviors(#[case] behavior: Behavior) {
             let route = route();
             let request = PreCallRequest {
                 route: Some(&route),
+                call_type: CallType::AnthropicMessages,
                 caller_hash: "caller-hash",
                 metadata_session: Some("metadata-session"),
                 session_id: None,
@@ -602,33 +607,155 @@ async fn routing_baselines_behaviors(#[case] behavior: Behavior) {
         }
         Behavior::DigestMatchesPythonJson => {
             assert_eq!(
-                crate::routing_baselines::digest::digest(&json("null")),
+                canonical_sha256(&json("null")),
                 "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
             );
             assert_eq!(
-                crate::routing_baselines::digest::digest(&json(r#"{"b":1,"a":"é"}"#)),
+                canonical_sha256(&json(r#"{"b":1,"a":"é"}"#)),
                 "6d9eb45284090145dc16661b06abe01185a16a7dabba07c992a131bffa6b8114"
             );
             assert_eq!(
-                crate::routing_baselines::digest::digest(&json(r#"{"t":"a\"b\\c\nd"}"#)),
+                canonical_sha256(&json(r#"{"t":"a\"b\\c\nd"}"#)),
                 "7d33c74e439e5eb7c7ef1ba28a3cff0e9cbc90bf2c74ebee38c585024a899417"
             );
             assert_eq!(
-                crate::routing_baselines::digest::digest(&json(r#"["x",true,-2]"#)),
+                canonical_sha256(&json(r#"["x",true,-2]"#)),
                 "65253c5bbb168bd42a28df2bc44104a65ab670099909c2bfa95579f51c95bf02"
             );
             assert_eq!(
-                crate::routing_baselines::digest::digest(&json(r#"" ""#)),
+                canonical_sha256(&json(r#"" ""#)),
                 "52109349dabf69106e04ec2f493fb8b6ade94ea100227cccce6559ab8b96553f"
             );
             assert_eq!(
-                crate::routing_baselines::digest::digest(&json(r#""~""#)),
+                canonical_sha256(&json(r#""~""#)),
                 "16eb8153916778ee5d314967029a338bc6e510c9972c48f1cffb93639389e7dd"
             );
             assert_eq!(
-                crate::routing_baselines::digest::digest(&json(r#""\u0001""#)),
+                canonical_sha256(&json(r#""\u0001""#)),
                 "b81cfb0a6715e53b373345b49e8ad94eb55fd777519dc539373d0634973c186e"
             );
+        }
+        Behavior::ChatCompletionCallIgnored => {
+            let collector = collector(
+                TestClock::at(100.0),
+                router_with_baseline(),
+                ScriptedCounter::fixed(5000),
+            );
+            let world = World::new();
+            let route = route();
+            let mut request = request(&route);
+            request.call_type = CallType::Completion;
+            let mut fresh = BaselineLog::default();
+            collector
+                .pre_call(&mut fresh, &request, &world.resolution())
+                .await;
+            assert!(fresh.context.is_none());
+            assert!(fresh.observation.is_none());
+            let (_, mut existing) = attached(ScriptedCounter::fixed(5000)).await;
+            assert!(existing.context.is_some());
+            collector
+                .pre_call(&mut existing, &request, &world.resolution())
+                .await;
+            assert!(existing.context.is_some());
+            assert!(existing.observation.is_none());
+            assert!(
+                existing
+                    .context
+                    .as_ref()
+                    .is_some_and(|context| context.invalidated.is_none())
+            );
+        }
+        Behavior::ScopeSeparatesInputs => {
+            let base_router = router_with_baseline();
+            let base_route = route();
+            let first = captured_scope(
+                base_router.clone(),
+                &base_route,
+                "caller-hash",
+                "baseline-session",
+            )
+            .await;
+            let repeated = captured_scope(
+                base_router.clone(),
+                &base_route,
+                "caller-hash",
+                "baseline-session",
+            )
+            .await;
+            assert_eq!(first, repeated);
+            let caller_scope = captured_scope(
+                base_router.clone(),
+                &base_route,
+                "other-caller",
+                "baseline-session",
+            )
+            .await;
+            assert_ne!(caller_scope, first);
+            let session_scope = captured_scope(
+                base_router.clone(),
+                &base_route,
+                "caller-hash",
+                "other-session",
+            )
+            .await;
+            assert_ne!(session_scope, first);
+            let mut router_route = base_route.clone();
+            router_route.router_name = "other-router".to_owned();
+            let router_scope = captured_scope(
+                base_router.clone(),
+                &router_route,
+                "caller-hash",
+                "baseline-session",
+            )
+            .await;
+            assert_ne!(router_scope, first);
+            let mut deployment_route = base_route.clone();
+            deployment_route.baseline_deployment_id = "other-baseline".to_owned();
+            let mut deployment_router = base_router.clone();
+            if let Some(deployment_entry) = deployment_router.deployments.first_mut() {
+                deployment_entry
+                    .model_info
+                    .insert("id".to_owned(), json(r#""other-baseline""#));
+            }
+            if let Some(moved_prices) = deployment_router.prices.remove("baseline") {
+                deployment_router
+                    .prices
+                    .insert("other-baseline".to_owned(), moved_prices);
+            }
+            let deployment_scope = captured_scope(
+                deployment_router,
+                &deployment_route,
+                "caller-hash",
+                "baseline-session",
+            )
+            .await;
+            assert_ne!(deployment_scope, first);
+            let mut params_router = base_router.clone();
+            if let Some(params_entry) = params_router.deployments.first_mut() {
+                params_entry
+                    .litellm_params
+                    .insert("rpm".to_owned(), json("10"));
+            }
+            let params_scope = captured_scope(
+                params_router,
+                &base_route,
+                "caller-hash",
+                "baseline-session",
+            )
+            .await;
+            assert_ne!(params_scope, first);
+            let mut prices_router = base_router;
+            if let Some(entry) = prices_router.prices.get_mut("baseline") {
+                entry.insert("input_cost_per_token".to_owned(), json("0.001"));
+            }
+            let prices_scope = captured_scope(
+                prices_router,
+                &base_route,
+                "caller-hash",
+                "baseline-session",
+            )
+            .await;
+            assert_ne!(prices_scope, first);
         }
     }
 }
@@ -686,26 +813,6 @@ fn tier_set(definitions: Option<Vec<TierDefinition>>, pools: &[(&str, Vec<&str>)
     }
 }
 
-async fn resolve(
-    registry: ModelRegistry,
-    deployments: &[DeploymentSpec],
-    groups: &[&str],
-) -> Option<Baseline> {
-    let world = World::new();
-    let resolution = world.resolution();
-    let prices = Prices::new();
-    let database = database();
-    let mut registry = registry;
-    let mut resolver = BaselineResolver {
-        deployments,
-        registry: &mut registry,
-        lookup: &CostMapInfo,
-        prices: &prices,
-        database: &database,
-    };
-    resolver.resolve(groups, &resolution, moment()).await
-}
-
 fn target() -> betterlite_anthropic::cache_prediction_targets::target::NativePredictionTarget {
     betterlite_anthropic::cache_prediction_targets::target::NativePredictionTarget {
         model: "claude-opus-5".to_owned(),
@@ -740,4 +847,22 @@ async fn finished(counter: ScriptedCounter) -> BaselineLog {
     );
     collector.finalize(&mut log, &event).await;
     log
+}
+
+async fn captured_scope(
+    router: Router,
+    route: &RouteStamp,
+    caller_hash: &str,
+    session: &str,
+) -> String {
+    let collector = collector(TestClock::at(100.0), router, ScriptedCounter::fixed(5000));
+    let mut log = BaselineLog::default();
+    let world = World::new();
+    let mut request = request(route);
+    request.caller_hash = caller_hash;
+    request.session_id = Some(session);
+    collector
+        .pre_call(&mut log, &request, &world.resolution())
+        .await;
+    log.context.expect("the capture attaches").capture.scope
 }

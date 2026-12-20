@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use betterlite_anthropic::cache_aware_routing::services::MinimumCacheTokens;
-use betterlite_anthropic::cache_prediction_targets::counting::TokenCounter;
 use betterlite_anthropic::cache_prediction_targets::plan_counting::ThinkingCacheSupport;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
@@ -13,8 +12,9 @@ use betterlite_models::model_registration::{
 };
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::provider_model_sets::ProviderModelSets;
+use betterlite_models::resolution::ResolutionContext;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::routing_baselines::collector::{BaselineRouter, Clock};
+use betterlite_router::routing_baselines::collector::{BaselineRouter, Clock, TokenCounter};
 use betterlite_router::routing_baselines::pricing::deployment_model_info;
 use secrecy::SecretString;
 
@@ -23,11 +23,17 @@ const DEFAULT_MINIMUM: i64 = 1024;
 const COUNT_RESULTS: [i64; 6] = [5_000, 3_000, 3_000, 7_000, 6_000, 6_000];
 const COUNT_FALLBACK: i64 = 9_000;
 
-pub(super) fn cost_map(entries: &BTreeMap<String, JsonObject>) -> JsonObject {
-    entries
-        .iter()
-        .map(|(name, entry)| (name.clone(), Json::Object(entry.clone())))
-        .collect()
+pub(super) fn model_registry(entries: &BTreeMap<String, JsonObject>) -> ModelRegistry {
+    ModelRegistry {
+        model_cost: entries
+            .iter()
+            .map(|(name, entry)| (name.clone(), Json::Object(entry.clone())))
+            .collect(),
+        runtime_registered: ModelCostEntries::new(),
+        provider_sets: ProviderModelSets::default(),
+        keys: ModelCostKeys::default(),
+        live_replay: None,
+    }
 }
 
 fn bare(model: &str) -> &str {
@@ -60,7 +66,13 @@ impl Clock for ProbeClock {
 pub(super) struct ProbeCounter(pub(super) AtomicUsize);
 
 impl TokenCounter for ProbeCounter {
-    async fn count(&self, _model: &str, _api_key: &SecretString, _body: &Json) -> Option<i64> {
+    async fn count(
+        &self,
+        _model: &str,
+        _api_key: &SecretString,
+        _body: &Json,
+        _api_base: &str,
+    ) -> Option<i64> {
         let index = self.0.fetch_add(1, Ordering::Relaxed);
         Some(COUNT_RESULTS.get(index).copied().unwrap_or(COUNT_FALLBACK))
     }
@@ -78,21 +90,14 @@ pub(super) struct Minimum<'input>(pub(super) &'input BTreeMap<String, JsonObject
 
 impl MinimumCacheTokens for Minimum<'_> {
     fn minimum_tokens(&self, model: &str) -> i64 {
-        let configured =
-            self.0
-                .get(bare(model))
-                .and_then(|entry| match entry.get("prompt_cache_min_tokens") {
-                    Some(Json::Number(tokens)) => tokens.as_i64(),
-                    Some(
-                        Json::Null
-                        | Json::Bool(_)
-                        | Json::Text(_)
-                        | Json::List(_)
-                        | Json::Object(_),
-                    )
-                    | None => None,
-                });
-        configured.unwrap_or(DEFAULT_MINIMUM)
+        let Some(Json::Number(tokens)) = self
+            .0
+            .get(bare(model))
+            .and_then(|entry| entry.get("prompt_cache_min_tokens"))
+        else {
+            return DEFAULT_MINIMUM;
+        };
+        tokens.as_i64().unwrap_or(DEFAULT_MINIMUM)
     }
 }
 
@@ -102,10 +107,7 @@ pub(super) struct Catalog {
 }
 
 fn price_record(entry: &JsonObject) -> Option<PriceRecord> {
-    match serde_json::to_value(entry) {
-        Ok(value) => serde_json::from_value(value).ok(),
-        Err(_error) => None,
-    }
+    serde_json::from_value(serde_json::to_value(entry).ok()?).ok()
 }
 
 impl ModelInfoLookup for Catalog {
@@ -115,19 +117,14 @@ impl ModelInfoLookup for Catalog {
         model_cost: &JsonObject,
         _keys: &mut ModelCostKeys,
     ) -> impl Future<Output = Option<JsonObject>> + Send {
-        let found = [model, bare(model)]
-            .into_iter()
-            .find_map(|key| match model_cost.get(key) {
-                Some(Json::Object(entry)) => {
-                    let mut info = entry.clone();
-                    info.insert("key".to_owned(), Json::Text(key.to_owned()));
-                    Some(info)
-                }
-                Some(
-                    Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_),
-                )
-                | None => None,
-            });
+        let found = [model, bare(model)].into_iter().find_map(|key| {
+            let Some(Json::Object(entry)) = model_cost.get(key) else {
+                return None;
+            };
+            let mut info = entry.clone();
+            info.insert("key".to_owned(), Json::Text(key.to_owned()));
+            Some(info)
+        });
         ready(found)
     }
 
@@ -137,11 +134,11 @@ impl ModelInfoLookup for Catalog {
 impl PriceLookup for Catalog {
     fn effective_model_info(&self, model: &str, provider: Option<&str>) -> Option<PriceRecord> {
         let qualified = provider.map_or_else(|| model.to_owned(), |name| format!("{name}/{model}"));
-        price_record(
-            self.entries
-                .get(&qualified)
-                .or_else(|| self.entries.get(model))?,
-        )
+        let entry = self
+            .entries
+            .get(&qualified)
+            .or_else(|| self.entries.get(model))?;
+        price_record(entry)
     }
 
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
@@ -153,12 +150,13 @@ impl PriceLookup for Catalog {
     }
 }
 
-pub(super) struct ProbeRouter<'input> {
+pub(super) struct ProbeRouter<'input, 'resolution, 'context> {
     pub(super) deployments: &'input [DeploymentSpec],
     pub(super) entries: &'input BTreeMap<String, JsonObject>,
+    pub(super) resolution: &'resolution ResolutionContext<'context>,
 }
 
-impl BaselineRouter for ProbeRouter<'_> {
+impl BaselineRouter for ProbeRouter<'_, '_, '_> {
     fn deployment(&self, deployment_id: &str) -> Option<DeploymentSpec> {
         self.deployments
             .iter()
@@ -173,16 +171,20 @@ impl BaselineRouter for ProbeRouter<'_> {
     ) -> impl Future<Output = Option<JsonObject>> + Send {
         let deployment = deployment_id.map(str::to_owned);
         let name = model.to_owned();
+        let resolution = self.resolution;
         let catalog = Catalog {
             entries: self.entries.clone(),
         };
-        let mut registry = ModelRegistry {
-            model_cost: cost_map(self.entries),
-            runtime_registered: ModelCostEntries::new(),
-            provider_sets: ProviderModelSets::default(),
-            keys: ModelCostKeys::default(),
-            live_replay: None,
-        };
-        async move { deployment_model_info(deployment.as_deref(), &name, &mut registry, &catalog).await }
+        let mut registry = model_registry(self.entries);
+        async move {
+            deployment_model_info(
+                deployment.as_deref(),
+                &name,
+                &mut registry,
+                &catalog,
+                resolution,
+            )
+            .await
+        }
     }
 }

@@ -1,11 +1,11 @@
 use std::sync::atomic::Ordering;
 
 use betterlite_anthropic::cache_aware_routing::services::MinimumCacheTokens;
-use betterlite_anthropic::cache_prediction_targets::counting::TokenCounter;
 use betterlite_anthropic::cache_prediction_targets::plan_counting::ThinkingCacheSupport;
 use betterlite_anthropic::cache_prediction_targets::target::{
     resolve_baseline_target, supported_baseline_recipient,
 };
+use betterlite_core::routes::CallType;
 use betterlite_models::baseline_history::model::{BaselineObservation, Outcome};
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionContext;
@@ -13,26 +13,20 @@ use betterlite_models::resolution::ResolutionContext;
 use super::{
     BaselineContext, BaselineLog, BaselineRouter, CapturedObservation, Clock, Collector,
     CompletionEvent, MAX_SESSION_LENGTH, PreCallRequest, PredictionTarget, SCOPE_PREFIX,
+    TokenCounter,
 };
-use crate::routing_baselines::digest::digest;
-
-fn text_of(value: Option<&Json>) -> Option<&str> {
-    match value {
-        Some(Json::Text(text)) => Some(text),
-        _ => None,
-    }
-}
+use crate::routing_baselines::digest::canonical_sha256;
 
 fn session<'request>(request: &PreCallRequest<'request>) -> Option<&'request str> {
-    [
+    let found = [
         request.session_id,
         request.metadata_session,
         request.call_session_id,
     ]
     .into_iter()
     .flatten()
-    .find(|session| !session.is_empty())
-    .filter(|session| session.len() <= MAX_SESSION_LENGTH)
+    .find(|session| !session.is_empty())?;
+    (found.chars().count() <= MAX_SESSION_LENGTH).then_some(found)
 }
 
 fn uncertain(
@@ -61,7 +55,7 @@ where
         request: &PreCallRequest<'_>,
         resolution: &ResolutionContext<'_>,
     ) {
-        if request.internal_call {
+        if request.call_type != CallType::AnthropicMessages || request.internal_call {
             return;
         }
         if log.context.is_some() {
@@ -89,19 +83,19 @@ where
             .router
             .prices(Some(&route.baseline_deployment_id), &route.baseline_model)
             .await;
-        let mut scope_value = vec![
+        let scope_value = vec![
             Json::Text(request.caller_hash.to_owned()),
             Json::Text(session_id.to_owned()),
             Json::Text(route.router_name.clone()),
             Json::Text(route.baseline_deployment_id.clone()),
             Json::Object(deployment.litellm_params.clone()),
+            prices.clone().map_or(Json::Null, Json::Object),
         ];
-        scope_value.push(match &prices {
-            Some(prices) => Json::Object(prices.clone()),
-            None => Json::Null,
-        });
         let capture = CapturedObservation {
-            scope: format!("{SCOPE_PREFIX}{}", digest(&Json::List(scope_value))),
+            scope: format!(
+                "{SCOPE_PREFIX}{}",
+                canonical_sha256(&Json::List(scope_value))
+            ),
             api_key_hash: request.caller_hash.to_owned(),
             session_id: session_id.to_owned(),
             router_name: route.router_name.clone(),
@@ -208,7 +202,10 @@ where
             return None;
         };
         let same = event.router_model_id == Some(context.baseline_deployment_id.as_str())
-            && text_of(fields.get("model")).is_some_and(|model| model == target.model.as_str());
+            && matches!(
+                fields.get("model"),
+                Some(Json::Text(model)) if model.as_str() == target.model.as_str()
+            );
         let (plan, reason) = self
             .plan(target, &event.wire, event.body, event.usage)
             .await;

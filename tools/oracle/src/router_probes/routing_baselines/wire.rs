@@ -22,7 +22,6 @@ pub(super) struct Input {
     pub(super) deployments: Vec<DeploymentInput>,
     #[serde(default)]
     pub(super) tiers: BTreeMap<String, Vec<String>>,
-    #[serde(default)]
     pub(super) route: Option<RouteInput>,
     #[serde(default)]
     pub(super) steps: Vec<StepInput>,
@@ -33,17 +32,11 @@ pub(super) struct Input {
 pub(super) struct DeploymentInput {
     pub(super) model_name: String,
     pub(super) model: String,
-    #[serde(default)]
     pub(super) id: Option<String>,
-    #[serde(default)]
     pub(super) api_key: Option<String>,
-    #[serde(default)]
     pub(super) api_base: Option<String>,
-    #[serde(default)]
     pub(super) custom_llm_provider: Option<String>,
-    #[serde(default)]
     pub(super) base_model: Option<String>,
-    #[serde(default)]
     pub(super) info_base_model: Option<String>,
 }
 
@@ -77,7 +70,6 @@ pub(super) struct StepInput {
     pub(super) started_millis: i64,
     #[serde(default)]
     pub(super) completion_millis: i64,
-    #[serde(default)]
     pub(super) session: Option<String>,
     #[serde(default)]
     pub(super) stream: bool,
@@ -85,7 +77,6 @@ pub(super) struct StepInput {
     pub(super) complete_stream: bool,
     #[serde(default)]
     pub(super) cache_hit: bool,
-    #[serde(default)]
     pub(super) router_model_id: Option<String>,
     #[serde(default)]
     pub(super) prompt_tokens: i64,

@@ -1,29 +1,29 @@
 use std::future::{Future, ready};
+use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_anthropic::cache_aware_routing::services::MinimumCacheTokens;
-use betterlite_anthropic::cache_prediction_targets::counting::TokenCounter;
 use betterlite_anthropic::cache_prediction_targets::plan_counting::ThinkingCacheSupport;
 use betterlite_anthropic::cache_prediction_targets::target::{NativePredictionTarget, WireRequest};
+use betterlite_core::routes::CallType;
 use betterlite_models::baseline_history::model::{BaselineObservation, Outcome};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::{JsonObject, ModelInfoLookup, ModelRegistry};
 use rstest::rstest;
 use secrecy::SecretString;
+use tokio::task::JoinSet;
 use url::Url;
 
 use super::support::{
-    BODY, CACHED_USAGE, CostMapInfo, MESSAGES_URL, Minimum, NeverCounter, PLAIN_BODY, Prices,
-    Router, ScriptedCounter, THINKING_BODY, TWO_PREFIXES, TestClock, TestCollector, Thinking,
-    World, collector, database, event, headers, json, moment, object, registry, request, route,
-    router_with_baseline, spec, usage,
+    BODY, BlockingCounter, CACHED_USAGE, CostMapInfo, DelayedCounter, MESSAGES_URL, Minimum,
+    PLAIN_BODY, Prices, Router, ScriptedCounter, THINKING_BODY, TWO_PREFIXES, TestClock,
+    TestCollector, Thinking, World, collector, database, event, finish_plain, headers, json,
+    moment, object, registry, request, resolve, route, router_with_baseline, spec, usage,
 };
-use crate::deployment_identity::spec::DeploymentSpec;
-use crate::routing_baselines::baseline::{
-    Baseline, BaselineResolver, hardest_tier_models, models_in,
-};
+use crate::routing_baselines::baseline::{Baseline, hardest_tier_models, models_in};
 use crate::routing_baselines::collector::{
-    BaselineLog, BaselineRouter, Clock, Collector, CompletionEvent, PreCallRequest,
+    BaselineLog, BaselineRouter, Clock, Collector, CompletionEvent, PreCallRequest, TokenCounter,
 };
 use crate::routing_baselines::pricing::{deployment_model_info, reference_cost};
 use crate::tier_definitions::model::{TierModelEntry, TierPool, TierSet};
@@ -83,6 +83,11 @@ enum Boundary {
     BaseModelPricing,
     ReferenceRequestCacheCreation,
     ImplicitCacheCreationDetails,
+    SessionUnicodeAtLimit,
+    SessionUnicodeTooLong,
+    CountBelowTimeout,
+    CountUsesDeploymentApiBase,
+    CountSlots,
 }
 
 #[rstest]
@@ -119,6 +124,11 @@ enum Boundary {
 #[case::base_model_pricing(Boundary::BaseModelPricing)]
 #[case::reference_request_cache_creation(Boundary::ReferenceRequestCacheCreation)]
 #[case::implicit_cache_creation_details(Boundary::ImplicitCacheCreationDetails)]
+#[case::session_unicode_at_limit(Boundary::SessionUnicodeAtLimit)]
+#[case::session_unicode_too_long(Boundary::SessionUnicodeTooLong)]
+#[case::count_below_timeout(Boundary::CountBelowTimeout)]
+#[case::count_uses_deployment_api_base(Boundary::CountUsesDeploymentApiBase)]
+#[case::count_slots(Boundary::CountSlots)]
 #[tokio::test]
 async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
     match boundary {
@@ -242,7 +252,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
             let collector = Collector::new(
                 TestClock::at(100.0),
                 router_with_baseline(),
-                NeverCounter,
+                DelayedCounter::new(Duration::from_millis(3001), 5000),
                 Thinking(true),
                 Minimum(1024),
             );
@@ -252,7 +262,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
             collector
                 .pre_call(&mut log, &request(&route), &world.resolution())
                 .await;
-            finish(&collector, &mut log, 200, false, false, BODY, "baseline").await;
+            finish_plain(&collector, &mut log).await;
             let observed = log.observation.expect("the request publishes");
             assert_eq!(observed.observation.outcome, Outcome::Complete);
             assert!(observed.observation.plan.is_none());
@@ -321,6 +331,8 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
             assert!(resolve(registry(), &deployments, &["free"]).await.is_none());
         }
         Boundary::OmittedTokenPrice => {
+            let world = World::new();
+            let resolution = world.resolution();
             let mut registry = registry();
             let Some(Json::Object(haiku)) = registry.model_cost.get_mut("claude-haiku-4-5") else {
                 panic!("the fixture prices haiku");
@@ -338,6 +350,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
                 "anthropic/claude-haiku-4-5",
                 &mut registry,
                 &CostMapInfo,
+                &resolution,
             )
             .await
             .expect("the deployment still resolves");
@@ -354,6 +367,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
                 "anthropic/claude-haiku-4-5",
                 &mut registry,
                 &CostMapInfo,
+                &resolution,
             )
             .await
             .expect("the deployment still resolves");
@@ -643,6 +657,8 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
             );
         }
         Boundary::BaseModelPricing => {
+            let world = World::new();
+            let resolution = world.resolution();
             let mut alias = registry();
             alias.model_cost.insert(
                 "alias-deployment".to_owned(),
@@ -655,6 +671,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
                 "anthropic/claude-alias-5",
                 &mut alias,
                 &CostMapInfo,
+                &resolution,
             )
             .await
             .expect("the alias deployment resolves");
@@ -677,6 +694,7 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
                 "anthropic/claude-alias-5",
                 &mut empty_registry,
                 &EmptyLookup,
+                &resolution,
             )
             .await
             .expect("the empty base deployment resolves");
@@ -704,7 +722,123 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
                 Some("implicit_cache_without_breakpoints")
             );
         }
+        Boundary::SessionUnicodeAtLimit => {
+            assert!(with_session(&"é".repeat(256)).await.context.is_some());
+        }
+        Boundary::SessionUnicodeTooLong => {
+            assert!(with_session(&"é".repeat(257)).await.context.is_none());
+        }
+        Boundary::CountBelowTimeout => {
+            tokio::time::pause();
+            let collector = Collector::new(
+                TestClock::at(100.0),
+                router_with_baseline(),
+                DelayedCounter::new(Duration::from_millis(2999), 5000),
+                Thinking(true),
+                Minimum(1024),
+            );
+            let mut log = BaselineLog::default();
+            let world = World::new();
+            let route = route();
+            collector
+                .pre_call(&mut log, &request(&route), &world.resolution())
+                .await;
+            finish_plain(&collector, &mut log).await;
+            let observed = log.observation.expect("the request publishes");
+            assert_eq!(observed.observation.outcome, Outcome::Complete);
+            let plan = observed.observation.plan.expect("the plan counts");
+            assert_eq!(plan.total_tokens, 5000);
+            assert!(observed.observation.reason.is_none());
+        }
+        Boundary::CountUsesDeploymentApiBase => {
+            let counter = ScriptedCounter::fixed(5000);
+            let mut router = router_with_baseline();
+            let Some(deployment) = router.deployments.first_mut() else {
+                panic!("the router has a baseline deployment");
+            };
+            deployment.litellm_params.insert(
+                "api_base".to_owned(),
+                Json::Text("https://proxy.example".to_owned()),
+            );
+            let collector = collector(TestClock::at(100.0), router, counter.clone());
+            let mut log = BaselineLog::default();
+            let world = World::new();
+            let route = route();
+            collector
+                .pre_call(&mut log, &request(&route), &world.resolution())
+                .await;
+            let url =
+                Url::parse("https://proxy.example/v1/messages").expect("the messages url parses");
+            let headers = headers();
+            let usage = usage(CACHED_USAGE);
+            let event = event(
+                WireRequest {
+                    headers: &headers,
+                    url: &url,
+                },
+                &usage,
+                BODY,
+            );
+            collector.finalize(&mut log, &event).await;
+            let observed = log.observation.expect("the request publishes");
+            assert_eq!(observed.observation.outcome, Outcome::Complete);
+            assert_eq!(
+                observed
+                    .observation
+                    .plan
+                    .expect("the plan counts")
+                    .total_tokens,
+                5000
+            );
+            let bases = counter.api_bases();
+            assert!(!bases.is_empty());
+            assert!(
+                bases
+                    .iter()
+                    .all(|base| base.as_str() == "https://proxy.example")
+            );
+        }
+        Boundary::CountSlots => {
+            tokio::time::pause();
+            let counter = BlockingCounter::new();
+            let collector = Arc::new(Collector::new(
+                TestClock::at(100.0),
+                Router::default(),
+                counter.clone(),
+                Thinking(true),
+                Minimum(1024),
+            ));
+            let mut tasks = spawn_counts(&collector, &target());
+            assert!(counter.wait_for(8).await);
+            assert_eq!(counter.entered(), 8);
+            assert!(!counter.wait_for(9).await);
+            counter.release(1);
+            assert!(counter.wait_for(9).await);
+            counter.release(8);
+            let results = tasks.join_all().await;
+            assert!(
+                results
+                    .into_iter()
+                    .all(|result| result.expect("the count task finishes") == Some(1))
+            );
+        }
     }
+}
+
+fn spawn_counts(
+    collector: &Arc<Collector<TestClock, Router, BlockingCounter, Thinking, Minimum>>,
+    target: &NativePredictionTarget,
+) -> JoinSet<Option<i64>> {
+    let mut tasks = JoinSet::new();
+    for index in 0..9_u32 {
+        let task_collector = Arc::clone(collector);
+        let task_target = target.clone();
+        let _task = tasks.spawn(async move {
+            let body = object(&format!(r#"{{"a": {index}}}"#));
+            task_collector.count(&task_target, &body).await
+        });
+    }
+    tasks
 }
 
 async fn implicit_reason(details: &str) -> Option<String> {
@@ -755,6 +889,7 @@ async fn with_session(session: &str) -> BaselineLog {
     let route = route();
     let request = PreCallRequest {
         route: Some(&route),
+        call_type: CallType::AnthropicMessages,
         caller_hash: "caller-hash",
         metadata_session: None,
         session_id: Some(session),
@@ -848,24 +983,4 @@ async fn finished_with(
     )
     .await;
     log.observation.expect("the attempt publishes").observation
-}
-
-async fn resolve(
-    registry: ModelRegistry,
-    deployments: &[DeploymentSpec],
-    groups: &[&str],
-) -> Option<Baseline> {
-    let world = World::new();
-    let resolution = world.resolution();
-    let prices = Prices::new();
-    let database = database();
-    let mut registry = registry;
-    let mut resolver = BaselineResolver {
-        deployments,
-        registry: &mut registry,
-        lookup: &CostMapInfo,
-        prices: &prices,
-        database: &database,
-    };
-    resolver.resolve(groups, &resolution, moment()).await
 }

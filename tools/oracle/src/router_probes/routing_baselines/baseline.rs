@@ -1,8 +1,5 @@
 use std::collections::BTreeMap;
 
-use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_registration::{ModelCostEntries, ModelRegistry};
-use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::routing_baselines::baseline::{
@@ -12,7 +9,7 @@ use betterlite_router::tier_definitions::model::{TierModelEntry, TierPool, TierS
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
 
-use super::fake::{Catalog, cost_map};
+use super::fake::{Catalog, model_registry};
 use super::wire::{BaselineView, Input};
 
 const REFERENCE_SECONDS: i64 = 1_700_000_000;
@@ -50,13 +47,7 @@ pub(super) async fn resolve_baseline(
     }
     let groups = hardest_tier_models(&tier_set(&input.tiers));
     let names: Vec<&str> = groups.iter().map(String::as_str).collect();
-    let mut registry = ModelRegistry {
-        model_cost: cost_map(&input.catalog),
-        runtime_registered: ModelCostEntries::new(),
-        provider_sets: ProviderModelSets::default(),
-        keys: ModelCostKeys::default(),
-        live_replay: None,
-    };
+    let mut registry = model_registry(&input.catalog);
     let catalog = Catalog {
         entries: input.catalog.clone(),
     };

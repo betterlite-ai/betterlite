@@ -3,7 +3,7 @@ use sha2::{Digest as _, Sha256};
 
 // _digest: sha256 over compact JSON with every object's keys sorted, as json.dumps(sort_keys=True) writes it.
 #[must_use]
-pub fn digest(value: &Json) -> String {
+pub fn canonical_sha256(value: &Json) -> String {
     let mut text = String::new();
     write_json(value, &mut text);
     hex::encode(Sha256::digest(text.as_bytes()))

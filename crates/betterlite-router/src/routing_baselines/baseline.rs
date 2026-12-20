@@ -94,20 +94,17 @@ pub fn hardest_tier_models(set: &TierSet) -> Vec<String> {
         }
         return names;
     }
-    for tier in tier_severity_order(set.non_reasoning).iter().rev() {
-        let Some(pool) = set.pools.get(tier.name()) else {
-            continue;
-        };
-        if pool.is_empty() {
-            continue;
-        }
-        return pool
-            .models()
-            .iter()
-            .map(|entry| entry.model_name.clone())
-            .collect();
-    }
-    Vec::new()
+    tier_severity_order(set.non_reasoning)
+        .into_iter()
+        .rev()
+        .filter_map(|tier| set.pools.get(tier.name()))
+        .find(|pool| !pool.is_empty())
+        .map_or_else(Vec::new, |pool| {
+            pool.models()
+                .iter()
+                .map(|entry| entry.model_name.clone())
+                .collect()
+        })
 }
 
 fn pricier(candidate: &(Decimal, Baseline), best: &(Decimal, Baseline)) -> bool {
@@ -132,13 +129,19 @@ impl<Lookup> BaselineResolver<'_, Lookup>
 where
     Lookup: ModelInfoLookup,
 {
-    async fn cost(&mut self, baseline: &Baseline, moment: DateTime<Utc>) -> Option<Decimal> {
+    async fn cost(
+        &mut self,
+        baseline: &Baseline,
+        moment: DateTime<Utc>,
+        resolution: &ResolutionContext<'_>,
+    ) -> Option<Decimal> {
         let (provider, model_name) = baseline.model.split_once('/')?;
         let info = deployment_model_info(
             baseline.deployment_id.as_deref(),
             &baseline.model,
             self.registry,
             self.lookup,
+            resolution,
         )
         .await?;
         reference_cost(
@@ -161,7 +164,7 @@ where
         let mut best: Option<(Decimal, Baseline)> = None;
         for group in groups {
             for baseline in models_in(self.deployments, group, resolution) {
-                let Some(cost) = self.cost(&baseline, moment).await else {
+                let Some(cost) = self.cost(&baseline, moment, resolution).await else {
                     continue;
                 };
                 let priced = (cost, baseline);

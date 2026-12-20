@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::{Future, ready};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use betterlite_anthropic::cache_aware_routing::services::MinimumCacheTokens;
-use betterlite_anthropic::cache_prediction_targets::counting::TokenCounter;
 use betterlite_anthropic::cache_prediction_targets::plan_counting::ThinkingCacheSupport;
 use betterlite_anthropic::cache_prediction_targets::target::WireRequest;
+use betterlite_core::routes::CallType;
 use betterlite_models::baseline_history::usage::Usage;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::decisions::Json;
@@ -23,10 +23,14 @@ use betterlite_models::resolution::ResolutionContext;
 use http::{HeaderMap, HeaderValue};
 use secrecy::SecretString;
 use serde_json::Number;
+use tokio::sync::{Semaphore, watch};
+use url::Url;
 
 use crate::deployment_identity::spec::DeploymentSpec;
+use crate::routing_baselines::baseline::{Baseline, BaselineResolver};
 use crate::routing_baselines::collector::{
-    BaselineRouter, Clock, Collector, CompletionEvent, PreCallRequest, RouteStamp,
+    BaselineLog, BaselineRouter, Clock, Collector, CompletionEvent, PreCallRequest, RouteStamp,
+    TokenCounter,
 };
 
 pub(crate) const MESSAGES_URL: &str = "https://api.anthropic.com/v1/messages";
@@ -215,9 +219,11 @@ impl Clock for TestClock {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct ScriptedCounter {
-    calls: Mutex<Vec<String>>,
-    values: Mutex<VecDeque<Option<i64>>>,
+    calls: Arc<Mutex<Vec<String>>>,
+    bases: Arc<Mutex<Vec<String>>>,
+    values: Arc<Mutex<VecDeque<Option<i64>>>>,
 }
 
 impl ScriptedCounter {
@@ -226,8 +232,9 @@ impl ScriptedCounter {
         Values: IntoIterator<Item = Option<i64>>,
     {
         Self {
-            calls: Mutex::new(Vec::new()),
-            values: Mutex::new(values.into_iter().collect()),
+            calls: Arc::new(Mutex::new(Vec::new())),
+            bases: Arc::new(Mutex::new(Vec::new())),
+            values: Arc::new(Mutex::new(values.into_iter().collect())),
         }
     }
 
@@ -245,14 +252,31 @@ impl ScriptedCounter {
             .unwrap_or_else(PoisonError::into_inner)
             .len()
     }
+
+    pub(crate) fn api_bases(&self) -> Vec<String> {
+        self.bases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 impl TokenCounter for ScriptedCounter {
-    async fn count(&self, model: &str, _api_key: &SecretString, _body: &Json) -> Option<i64> {
+    async fn count(
+        &self,
+        model: &str,
+        _api_key: &SecretString,
+        _body: &Json,
+        api_base: &str,
+    ) -> Option<i64> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(model.to_owned());
+        self.bases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(api_base.to_owned());
         self.values
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -261,36 +285,76 @@ impl TokenCounter for ScriptedCounter {
     }
 }
 
-pub(crate) struct NeverCounter;
+#[derive(Clone)]
+pub(crate) struct DelayedCounter {
+    delay: Duration,
+    tokens: i64,
+}
 
-impl TokenCounter for NeverCounter {
-    async fn count(&self, _model: &str, _api_key: &SecretString, _body: &Json) -> Option<i64> {
-        std::future::pending().await
+impl DelayedCounter {
+    pub(crate) const fn new(delay: Duration, tokens: i64) -> Self {
+        Self { delay, tokens }
     }
 }
 
-pub(crate) struct ConstantCounter {
-    tokens: i64,
-    calls: AtomicUsize,
+impl TokenCounter for DelayedCounter {
+    async fn count(
+        &self,
+        _model: &str,
+        _api_key: &SecretString,
+        _body: &Json,
+        _api_base: &str,
+    ) -> Option<i64> {
+        tokio::time::sleep(self.delay).await;
+        Some(self.tokens)
+    }
 }
 
-impl ConstantCounter {
-    pub(crate) fn new(tokens: i64) -> Self {
+#[derive(Clone)]
+pub(crate) struct BlockingCounter {
+    entered: watch::Sender<usize>,
+    release: Arc<Semaphore>,
+}
+
+impl BlockingCounter {
+    pub(crate) fn new() -> Self {
+        let (entered, _receiver) = watch::channel(0_usize);
         Self {
-            tokens,
-            calls: AtomicUsize::new(0),
+            entered,
+            release: Arc::new(Semaphore::new(0)),
         }
     }
 
-    pub(crate) fn calls(&self) -> usize {
-        self.calls.load(Ordering::Relaxed)
+    pub(crate) fn entered(&self) -> usize {
+        *self.entered.borrow()
+    }
+
+    pub(crate) async fn wait_for(&self, count: usize) -> bool {
+        let mut receiver = self.entered.subscribe();
+        let waited = tokio::time::timeout(
+            Duration::from_secs(2),
+            receiver.wait_for(|entered| *entered >= count),
+        )
+        .await;
+        matches!(waited, Ok(Ok(_)))
+    }
+
+    pub(crate) fn release(&self, permits: usize) {
+        self.release.add_permits(permits);
     }
 }
 
-impl TokenCounter for ConstantCounter {
-    async fn count(&self, _model: &str, _api_key: &SecretString, _body: &Json) -> Option<i64> {
-        self.calls.fetch_add(1, Ordering::Relaxed);
-        Some(self.tokens)
+impl TokenCounter for BlockingCounter {
+    async fn count(
+        &self,
+        _model: &str,
+        _api_key: &SecretString,
+        _body: &Json,
+        _api_base: &str,
+    ) -> Option<i64> {
+        self.entered.send_modify(|entered| *entered += 1);
+        let _permit = self.release.acquire().await.ok()?;
+        Some(1)
     }
 }
 
@@ -391,6 +455,7 @@ pub(crate) fn route() -> RouteStamp {
 pub(crate) fn request<'request>(route: &'request RouteStamp) -> PreCallRequest<'request> {
     PreCallRequest {
         route: Some(route),
+        call_type: CallType::AnthropicMessages,
         caller_hash: "caller-hash",
         metadata_session: None,
         session_id: Some("baseline-session"),
@@ -419,6 +484,8 @@ pub(crate) const PLAIN_BODY: &str =
 
 pub(crate) const CACHED_USAGE: &str = r#"{"prompt_tokens": 20000, "completion_tokens": 10, "total_tokens": 20010,
     "cache_read_input_tokens": 19000, "cache_creation_input_tokens": 1000}"#;
+pub(crate) const PLAIN_USAGE: &str =
+    r#"{"prompt_tokens": 20000, "completion_tokens": 10, "total_tokens": 20010}"#;
 
 pub(crate) fn event<'event>(
     wire: WireRequest<'event>,
@@ -437,4 +504,48 @@ pub(crate) fn event<'event>(
         usage: Some(usage),
         router_model_id: Some("baseline"),
     }
+}
+
+pub(crate) async fn finish_plain<C, R, T, S, M>(
+    collector: &Collector<C, R, T, S, M>,
+    log: &mut BaselineLog,
+) where
+    C: Clock,
+    R: BaselineRouter,
+    T: TokenCounter,
+    S: ThinkingCacheSupport,
+    M: MinimumCacheTokens,
+{
+    let url = Url::parse(MESSAGES_URL).expect("the messages url parses");
+    let headers = headers();
+    let usage = usage(PLAIN_USAGE);
+    let event = event(
+        WireRequest {
+            headers: &headers,
+            url: &url,
+        },
+        &usage,
+        PLAIN_BODY,
+    );
+    collector.finalize(log, &event).await;
+}
+
+pub(crate) async fn resolve(
+    registry: ModelRegistry,
+    deployments: &[DeploymentSpec],
+    groups: &[&str],
+) -> Option<Baseline> {
+    let world = World::new();
+    let resolution = world.resolution();
+    let prices = Prices::new();
+    let database = database();
+    let mut store = registry;
+    let mut resolver = BaselineResolver {
+        deployments,
+        registry: &mut store,
+        lookup: &CostMapInfo,
+        prices: &prices,
+        database: &database,
+    };
+    resolver.resolve(groups, &resolution, moment()).await
 }

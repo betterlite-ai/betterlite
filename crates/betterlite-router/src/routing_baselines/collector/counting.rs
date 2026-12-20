@@ -1,19 +1,47 @@
 use betterlite_anthropic::cache_aware_routing::services::MinimumCacheTokens;
 use betterlite_anthropic::cache_plan::{UnsupportedCachePlan, parse_cache_plan};
-use betterlite_anthropic::cache_prediction_targets::counting::TokenCounter;
+use betterlite_anthropic::cache_prediction_targets::counting::{
+    PromptCount, PromptTokenCounter, TokenCounter as PlanTokenCounter, count_prompt_tokens,
+};
 use betterlite_anthropic::cache_prediction_targets::headers::supported_prediction_headers;
+use betterlite_anthropic::cache_prediction_targets::messages_url::MessagesUrl;
 use betterlite_anthropic::cache_prediction_targets::plan_counting::{
     ThinkingCacheSupport, count_cache_plan,
 };
 use betterlite_anthropic::cache_prediction_targets::target::{NativePredictionTarget, WireRequest};
+use betterlite_anthropic::count_tokens::handler::CountTokensTransport;
 use betterlite_models::baseline_history::cache_plan::CountedPromptCachePlan;
 use betterlite_models::baseline_history::usage::Usage;
 use betterlite_models::decisions::Json;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::time::timeout;
 
-use super::{BaselineRouter, COUNT_TIMEOUT, COUNT_TTL_SECONDS, Clock, Collector, MAX_COUNTS};
-use crate::routing_baselines::digest::digest;
+use super::{
+    BaselineRouter, COUNT_TIMEOUT, COUNT_TTL_SECONDS, Clock, Collector, MAX_COUNTS, TokenCounter,
+};
+use crate::routing_baselines::digest::canonical_sha256;
+
+impl<Transport, Builder> TokenCounter for PromptTokenCounter<'_, Transport, Builder>
+where
+    Transport: CountTokensTransport,
+    Builder: MessagesUrl,
+{
+    async fn count(
+        &self,
+        model: &str,
+        api_key: &SecretString,
+        body: &Json,
+        api_base: &str,
+    ) -> Option<i64> {
+        let call = PromptCount {
+            model,
+            api_key,
+            body,
+            api_base: Some(api_base),
+        };
+        count_prompt_tokens(self.handler, self.messages_url, &call).await
+    }
+}
 
 // LiteLLM's token_counter closure: the plan's counts all route through the collector's memo.
 struct PlanCounter<'run, C, R, T, S, M> {
@@ -21,7 +49,7 @@ struct PlanCounter<'run, C, R, T, S, M> {
     target: &'run NativePredictionTarget,
 }
 
-impl<C, R, T, S, M> TokenCounter for PlanCounter<'_, C, R, T, S, M>
+impl<C, R, T, S, M> PlanTokenCounter for PlanCounter<'_, C, R, T, S, M>
 where
     C: Clock,
     R: BaselineRouter,
@@ -100,7 +128,7 @@ where
             Json::Text(target.api_base.clone()),
             body.clone(),
         ]);
-        let key = digest(&key_value);
+        let key = canonical_sha256(&key_value);
         let now = self.clock.now();
         if let Some(tokens) = self.cached(&key, now) {
             return Some(tokens);
@@ -108,7 +136,7 @@ where
         let permit = self.slots.acquire().await.ok()?;
         let counted = self
             .counter
-            .count(&target.model, &target.api_key, body)
+            .count(&target.model, &target.api_key, body, &target.api_base)
             .await;
         drop(permit);
         let tokens = counted.filter(|tokens| *tokens >= 0)?;
@@ -118,10 +146,8 @@ where
 
     fn cached(&self, key: &str, now: f64) -> Option<i64> {
         let counts = self.counts.lock().ok()?;
-        counts
-            .get(key)
-            .filter(|(_, expires_at)| *expires_at > now)
-            .map(|(tokens, _)| *tokens)
+        let (tokens, expires_at) = counts.get(key)?;
+        (*expires_at > now).then_some(*tokens)
     }
 
     fn retain(&self, key: &str, tokens: i64, expires_at: f64, now: f64) {

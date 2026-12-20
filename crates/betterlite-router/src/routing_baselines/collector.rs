@@ -4,16 +4,18 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_anthropic::cache_aware_routing::services::MinimumCacheTokens;
-use betterlite_anthropic::cache_prediction_targets::counting::TokenCounter;
 use betterlite_anthropic::cache_prediction_targets::plan_counting::ThinkingCacheSupport;
 use betterlite_anthropic::cache_prediction_targets::target::{
     NativePredictionTarget, UnsupportedPredictionTarget, WireRequest,
 };
 use betterlite_anthropic::credentials::AnthropicSettings;
+use betterlite_core::routes::CallType;
 use betterlite_models::baseline_history::model::BaselineObservation;
 use betterlite_models::baseline_history::usage::Usage;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 use tokio::sync::Semaphore;
 
 use crate::deployment_identity::spec::DeploymentSpec;
@@ -31,6 +33,17 @@ const SCOPE_PREFIX: &str = "autorouter-baseline:v3:";
 // time.time for the cache TTLs and observation windows, injected so no capture reads the wall clock.
 pub trait Clock: Send + Sync {
     fn now(&self) -> f64;
+}
+
+// _count calls count_prompt_tokens with the target's own api_base, so each deployment counts at its endpoint.
+pub trait TokenCounter: Sync {
+    fn count(
+        &self,
+        model: &str,
+        api_key: &SecretString,
+        body: &Json,
+        api_base: &str,
+    ) -> impl Future<Output = Option<i64>> + Send;
 }
 
 // The router facts a capture reads: the deployment it routed to, and what that deployment is charged.
@@ -54,6 +67,7 @@ pub struct RouteStamp {
 
 pub struct PreCallRequest<'request> {
     pub route: Option<&'request RouteStamp>,
+    pub call_type: CallType,
     pub caller_hash: &'request str,
     pub metadata_session: Option<&'request str>,
     pub session_id: Option<&'request str>,
@@ -154,9 +168,9 @@ where
 
     #[must_use]
     pub fn counts_len(&self) -> usize {
-        match self.counts.lock() {
-            Ok(counts) => counts.len(),
-            Err(poisoned) => poisoned.into_inner().len(),
-        }
+        self.counts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
     }
 }
