@@ -131,10 +131,10 @@ async fn null_base_selects_default() {
     };
     let mut request = args(false);
     request.fields = serde_json::from_str(
-        r#"{"model":"cinema","custom_llm_provider":"other","api_key":"sk-client","api_base":null,"timeout":5}"#,
+        r#"{"model":"public","custom_llm_provider":"other","api_key":"sk-client","api_base":null,"timeout":5}"#,
     ).unwrap();
     let fields = calls
-        .fields(VideoCallKind::Remix, "cinema", request)
+        .fields(VideoCallKind::Remix, "public", request)
         .unwrap();
     assert_eq!(fields.get("model").unwrap(), "openai/sora-2");
     assert_eq!(fields.get("custom_llm_provider").unwrap(), "openai");

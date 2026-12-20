@@ -6,6 +6,7 @@ use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_router_calls::calls::{VideoRouterCalls, VideoRouterError};
 use betterlite_core::api::video_router_calls::route::VideoRouteView;
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
+use betterlite_core::dispatch::video_content::has_api_key_or_base;
 use betterlite_core::operation::video_content::Direct;
 use betterlite_error::error::{ErrorClass, ErrorContext, details::ApiDetails};
 use betterlite_openai::videos::VideoOptions;
@@ -92,21 +93,25 @@ impl DeploymentCalls {
         &self,
         kind: VideoCallKind,
         model: &str,
-        specific: bool,
+        args: &VideoCallArgs,
     ) -> Result<DeploymentSpec, VideoRouterError> {
         let snapshot = self.router.catalog_snapshot();
         let team = self.team.as_deref();
-        // Keep paused rows until the lookup mode and team scope are known.
-        let (mut rows, status) = if specific {
-            let named = snapshot
+        let listed = snapshot.model_names.contains(model);
+        let upstream = || {
+            snapshot
                 .models
                 .iter()
                 .filter(|row| litellm_model(row) == model)
                 .cloned()
-                .collect();
-            (named, 429)
-        } else if let Some(found) =
-            deployment_by_id(&snapshot, model).map_err(|error| rejected(error.to_string()))?
+                .collect::<Vec<_>>()
+        };
+        // A group name takes precedence over a deployment with the same id.
+        let (mut rows, status) = if args.specific_deployment {
+            (upstream(), 429)
+        } else if !listed
+            && let Some(found) =
+                deployment_by_id(&snapshot, model).map_err(|error| rejected(error.to_string()))?
         {
             (vec![found.deployment], 503)
         } else {
@@ -116,7 +121,14 @@ impl DeploymentCalls {
                 .lookup
                 .get_model_list(Some(model), team)
                 .map_err(|error| rejected(error.to_string()))?;
-            (group, 403)
+            if group.is_empty() && !listed {
+                (upstream(), 429)
+            } else if has_api_key_or_base(&args.fields) {
+                // The credential shortcut bypasses the proxy's fully blocked group check.
+                (group, 429)
+            } else {
+                (group, 403)
+            }
         };
         rows.retain(|row| deployment_usable_by_team(row, team));
         if all_blocked(&rows) {
@@ -133,7 +145,7 @@ impl DeploymentCalls {
         model: &str,
         args: VideoCallArgs,
     ) -> Result<VideoOptions, VideoRouterError> {
-        let row = self.select(kind, model, args.specific_deployment)?;
+        let row = self.select(kind, model, &args)?;
         let mut fields: VideoOptions =
             transcode(&row.litellm_params).map_err(|error| rejected(error.to_string()))?;
         // Only the deployment selects the provider and upstream model.

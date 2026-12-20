@@ -544,39 +544,91 @@ async fn null_base_is_admitted() {
     ));
 }
 
+const PAUSED_MEMBER: &str = "  - model_name: cinema\n    litellm_params: {model: openai/paused, api_key: paused, api_base: 'http://127.0.0.1:9'}\n    model_info: {id: cinema, blocked: true}\n";
+const OTHER_GROUP: &str = "  - model_name: foreign\n    litellm_params: {model: openai/other, api_key: other, api_base: 'http://127.0.0.1:9'}\n    model_info: {id: cinema}\n";
+
 #[rstest]
-#[case::active("openai/sora-2", StatusCode::OK, None)]
-#[case::partially_paused("cinema", StatusCode::OK, None)]
-#[case::paused(
-    "openai/sora-2",
-    StatusCode::TOO_MANY_REQUESTS,
-    Some("rate_limit_error")
+#[case::active(
+    r#"{"model":"openai/sora-2","prompt":"new"}"#,
+    "",
+    StatusCode::OK,
+    Ok("deployed")
 )]
-#[case::group("cinema", StatusCode::FORBIDDEN, Some("permission_error"))]
+#[case::paused(
+    r#"{"model":"openai/sora-2","prompt":"new"}"#,
+    "",
+    StatusCode::TOO_MANY_REQUESTS,
+    Err("rate_limit_error")
+)]
+#[case::group(
+    r#"{"model":"cinema","prompt":"new"}"#,
+    "",
+    StatusCode::FORBIDDEN,
+    Err("permission_error")
+)]
 #[case::id(
-    "fixed",
+    r#"{"model":"fixed","prompt":"new"}"#,
+    "",
     StatusCode::SERVICE_UNAVAILABLE,
-    Some("internal_server_error")
+    Err("internal_server_error")
+)]
+#[case::group_before_paused_id(
+    r#"{"model":"cinema","prompt":"new"}"#,
+    PAUSED_MEMBER,
+    StatusCode::OK,
+    Ok("deployed")
+)]
+#[case::group_before_foreign_id(
+    r#"{"model":"cinema","prompt":"new"}"#,
+    OTHER_GROUP,
+    StatusCode::FORBIDDEN,
+    Err("permission_error")
+)]
+#[case::group_with_key(
+    r#"{"model":"cinema","prompt":"new","api_key":"sk-x"}"#,
+    "",
+    StatusCode::TOO_MANY_REQUESTS,
+    Err("rate_limit_error")
+)]
+#[case::group_with_null_base(
+    r#"{"model":"cinema","prompt":"new","api_base":null}"#,
+    "",
+    StatusCode::TOO_MANY_REQUESTS,
+    Err("rate_limit_error")
+)]
+#[case::upstream_with_key(
+    r#"{"model":"openai/sora-2","prompt":"new","api_key":"sk-x"}"#,
+    "",
+    StatusCode::OK,
+    Ok("sk-x")
+)]
+#[case::paused_upstream_with_key(
+    r#"{"model":"openai/sora-2","prompt":"new","api_key":"sk-x"}"#,
+    "",
+    StatusCode::TOO_MANY_REQUESTS,
+    Err("rate_limit_error")
+)]
+#[case::paused_upstream_null_base(
+    r#"{"model":"openai/sora-2","prompt":"new","api_base":null}"#,
+    "",
+    StatusCode::TOO_MANY_REQUESTS,
+    Err("rate_limit_error")
 )]
 #[tokio::test]
 async fn specific_deployment(
-    #[case] model: &str,
+    #[case] body: &str,
+    #[case] sibling: &str,
     #[case] status: StatusCode,
-    #[case] error: Option<&str>,
+    #[case] expected: Result<&str, &str>,
 ) {
-    let blocked = error.is_some();
+    let blocked = expected.is_err();
     let mock = serve(
         reply("200 OK", &[("content-type", "application/json")], VIDEO),
         Duration::ZERO,
     )
     .unwrap();
-    let paused = if model == "cinema" && !blocked {
-        "  - model_name: cinema\n    litellm_params: {model: openai/paused, api_key: paused, api_base: 'http://127.0.0.1:9'}\n    model_info: {id: paused, blocked: true}\n"
-    } else {
-        ""
-    };
     let source = format!(
-        "general_settings: {{master_key: sk-master}}\nmodel_list:\n{paused}  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: 'http://{}'}}\n    model_info: {{id: fixed, blocked: {blocked}}}\n",
+        "general_settings: {{master_key: sk-master}}\nmodel_list:\n{sibling}  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_key: deployed, api_base: 'http://{}'}}\n    model_info: {{id: fixed, blocked: {blocked}}}\n",
         mock.address
     );
     let config = ConfigLoader {
@@ -585,12 +637,21 @@ async fn specific_deployment(
     .load(&source)
     .unwrap();
     let app = router(state_for(&config), Router::new(), Router::new());
-    let body = format!(r#"{{"model":"{model}","prompt":"new"}}"#);
-    let (_, bytes) = send(app, request(Method::POST, REMIX, &body), status).await;
-    if let Some(kind) = error {
-        assert!(matches!(captured(mock).await, Err(FixtureError::NoRequest)));
-        error_fields(&bytes, kind, None, status.as_str());
-    } else {
-        assert_eq!(captured(mock).await.unwrap().body, PROMPT);
+    let (_, bytes) = send(app, request(Method::POST, REMIX, body), status).await;
+    match expected {
+        Err(kind) => {
+            assert!(matches!(captured(mock).await, Err(FixtureError::NoRequest)));
+            error_fields(&bytes, kind, None, status.as_str());
+        }
+        Ok(key) => {
+            let sent = captured(mock).await.unwrap();
+            assert_eq!(sent.line, "POST /videos/video_123/remix HTTP/1.1");
+            assert_eq!(sent.body, PROMPT);
+            assert!(
+                sent.head
+                    .to_lowercase()
+                    .contains(&format!("authorization: bearer {key}"))
+            );
+        }
     }
 }
