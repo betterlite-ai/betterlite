@@ -74,6 +74,11 @@ impl EvalLifecycleConfigLookup for Services {
     }
 }
 
+enum Call<'call> {
+    Update(UpdateEvalCall<'call>),
+    Lifecycle(Action, EvalLifecycleCall<'call>),
+}
+
 enum Action {
     Delete,
     Cancel,
@@ -136,7 +141,7 @@ impl Services {
                         kwargs: &changes.kwargs,
                     },
                 };
-                return self.update(&call, context).await;
+                return self.send(Call::Update(call), context).await;
             }
             Mutation::Delete => Action::Delete,
             Mutation::Cancel => Action::Cancel,
@@ -150,52 +155,52 @@ impl Services {
             timeout,
             kwargs: &lifecycle.kwargs,
         };
-        self.lifecycle(&call, context, action).await
+        self.send(Call::Lifecycle(action, call), context).await
     }
 
-    async fn update(
+    async fn send(
         &self,
-        call: &UpdateEvalCall<'_>,
-        context: LogContext<'_, '_>,
-    ) -> Result<Reply, Failure> {
-        let service = EvalsGetUpdateService {
-            handler: &BaseLlmHttpHandler,
-            configs: &self.configs,
-            client: &self.server.shared.client,
-            core: &self.core,
-            redactor: context.env.redactor,
-        };
-        let eval = service
-            .aupdate_eval(EvalUpdate {
-                call,
-                logging: context.state,
-                env: context.env,
-            })
-            .await
-            .map_err(Box::new)?;
-        Ok(Reply::Updated(Box::new(eval)))
-    }
-
-    async fn lifecycle(
-        &self,
-        call: &EvalLifecycleCall<'_>,
+        request: Call<'_>,
         mut context: LogContext<'_, '_>,
-        action: Action,
     ) -> Result<Reply, Failure> {
-        let deps = EvalLifecycleDeps {
-            configs: self,
-            client: &self.server.shared.client,
-            redactor: context.env.redactor,
-            request_timeout: Duration::try_from_secs_f64(self.core.request_timeout_seconds)?,
-        };
-        let mut service = EvalLifecycles {
-            deps: &deps,
-            log: &mut context,
-        };
-        let result = match action {
-            Action::Delete => service.adelete_eval(call).await.map(Reply::Deleted),
-            Action::Cancel => service.acancel_eval(call).await.map(Reply::Cancelled),
-        };
-        result.map_err(|error| Failure::Lifecycle(Box::new(error)))
+        let client = &self.server.shared.client;
+        let redactor = context.env.redactor;
+        match request {
+            Call::Update(call) => {
+                let service = EvalsGetUpdateService {
+                    handler: &BaseLlmHttpHandler,
+                    configs: &self.configs,
+                    client,
+                    core: &self.core,
+                    redactor,
+                };
+                let update = EvalUpdate {
+                    call: &call,
+                    logging: context.state,
+                    env: context.env,
+                };
+                let eval = service.aupdate_eval(update).await.map_err(Box::new)?;
+                Ok(Reply::Updated(Box::new(eval)))
+            }
+            Call::Lifecycle(action, call) => {
+                let deps = EvalLifecycleDeps {
+                    configs: self,
+                    client,
+                    redactor,
+                    request_timeout: Duration::try_from_secs_f64(
+                        self.core.request_timeout_seconds,
+                    )?,
+                };
+                let mut service = EvalLifecycles {
+                    deps: &deps,
+                    log: &mut context,
+                };
+                let result = match action {
+                    Action::Delete => service.adelete_eval(&call).await.map(Reply::Deleted),
+                    Action::Cancel => service.acancel_eval(&call).await.map(Reply::Cancelled),
+                };
+                result.map_err(|error| Failure::Lifecycle(Box::new(error)))
+            }
+        }
     }
 }
