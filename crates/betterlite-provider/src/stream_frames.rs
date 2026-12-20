@@ -17,12 +17,17 @@ use uuid::Uuid;
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
 const REPEATED_CHUNK_LIMIT: usize = 100;
 
+enum Source<S> {
+    Reading(S),
+    Finishing,
+    Done,
+}
+
 struct Frames<S> {
-    stream: S,
+    source: Source<S>,
     wrapper: StreamWrapper,
     model: String,
     include_usage: bool,
-    done: bool,
     provider: &'static str,
 }
 
@@ -57,11 +62,10 @@ where
         next_id: Uuid::new_v4,
     };
     let frames = Frames {
-        stream: chunks,
+        source: Source::Reading(chunks),
         wrapper: StreamWrapper::new(provider, setup),
         model: model.to_owned(),
         include_usage,
-        done: false,
         provider,
     };
     stream::unfold(frames, |mut state| async move {
@@ -98,10 +102,12 @@ where
     S: Stream<Item = Result<ProviderChunk, E>> + Unpin,
     E: Display,
 {
-    if frames.done {
-        return Step::End;
-    }
-    let chunk = match frames.stream.next().await {
+    let source = match &mut frames.source {
+        Source::Reading(stream) => stream,
+        Source::Finishing => return ending(frames),
+        Source::Done => return Step::End,
+    };
+    let chunk = match source.next().await {
         Some(Ok(chunk)) => chunk,
         Some(Err(error)) => return failed(frames, &error, "source"),
         None => return ending(frames),
@@ -127,19 +133,23 @@ fn frame<S>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) ->
 }
 
 fn ending<S>(frames: &mut Frames<S>) -> Step {
-    frames.done = true;
-    frames
-        .wrapper
-        .finish()
-        .map_or(Step::End, |ended| match ended {
-            Ok(chunk) => frame(frames, &chunk, "ended"),
-            Err(error) => failed(frames, &error, "ended"),
-        })
+    // The wrapper can yield a finish reason and then usage on separate polls.
+    match frames.wrapper.finish() {
+        Some(Ok(chunk)) => {
+            frames.source = Source::Finishing;
+            frame(frames, &chunk, "ended")
+        }
+        Some(Err(error)) => failed(frames, &error, "ended"),
+        None => {
+            frames.source = Source::Done;
+            Step::End
+        }
+    }
 }
 
 fn failed<S>(frames: &mut Frames<S>, error: &dyn Display, stage: &'static str) -> Step {
     let provider = frames.provider;
     tracing::warn!(message = %error, stage, "the {provider} provider stream failed");
-    frames.done = true;
+    frames.source = Source::Done;
     Step::Fail(HttpError::Timeout)
 }

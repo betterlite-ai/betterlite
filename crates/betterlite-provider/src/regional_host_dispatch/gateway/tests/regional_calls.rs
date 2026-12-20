@@ -10,7 +10,7 @@ use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
-use betterlite_prompts::arguments::json::Object;
+use betterlite_prompts::arguments::json::{Json, Object};
 use futures_util::StreamExt as _;
 use http::{HeaderMap, HeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -380,17 +380,23 @@ const GIGACHAT_STREAM: &str = concat!(
     "data: [DONE]\n\n",
 );
 
-// GigaChat's native SSE events become the data frames the route relays.
-#[tokio::test]
-async fn gigachat_streams_the_frames_of_its_native_reply() {
+const GIGACHAT_TOOL_STREAM: &str = concat!(
+    r#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Checking the clock."},"finish_reason":null}]}"#,
+    "\n\n",
+    r#"data: {"choices":[{"index":0,"delta":{"function_call":{"name":"current_time","arguments":{}}},"finish_reason":"function_call"}],"usage":{"prompt_tokens":12,"completion_tokens":6,"total_tokens":18,"precached_prompt_tokens":4}}"#,
+    "\n\n",
+    "data: [DONE]\n\n",
+);
+
+async fn gigachat_frames(input: &'static [u8], events: &str) -> String {
     let (listener, api_base) = loopback().await;
     let entry = regional_entry("GigaChat-2", &api_base, token_runtime());
-    let prepared = Provider::Regional(Regional::Gigachat)
-        .prepare(&chat_request(STREAM_CHAT, true), &entry, &catalog())
-        .expect("the prepared GigaChat stream");
     let provider = Provider::Regional(Regional::Gigachat);
+    let prepared = provider
+        .prepare(&chat_request(input, true), &entry, &catalog())
+        .expect("the prepared GigaChat stream");
     let client = client();
-    let response = reply(200, "text/event-stream", GIGACHAT_STREAM);
+    let response = reply(200, "text/event-stream", events);
     let (upstream, _sent) = tokio::join!(
         provider.execute(&client, &prepared, &entry),
         serve_once(listener, &response),
@@ -403,16 +409,64 @@ async fn gigachat_streams_the_frames_of_its_native_reply() {
         panic!("a regional stream");
     };
     let written = timeout(Duration::from_secs(5), async {
-        let mut written = Vec::new();
+        let mut bytes = Vec::new();
         while let Some(frame) = frames.next().await {
-            written.extend_from_slice(&frame.expect("a frame"));
+            bytes.extend_from_slice(&frame.expect("a frame"));
         }
-        written
+        bytes
     })
     .await
     .expect("the stream ends");
-    let text = String::from_utf8(written).expect("the frame text");
+    String::from_utf8(written).unwrap()
+}
+
+// GigaChat's native SSE events become the data frames the route relays.
+#[tokio::test]
+async fn gigachat_streams_the_frames_of_its_native_reply() {
+    let text = gigachat_frames(STREAM_CHAT, GIGACHAT_STREAM).await;
     assert!(text.contains("hello"), "{text}");
+}
+
+async fn tool_frames(input: &'static [u8]) -> Vec<Object> {
+    let text = gigachat_frames(input, GIGACHAT_TOOL_STREAM).await;
+    let frames: Vec<Object> = text
+        .split_terminator("\n\n")
+        .map(|frame| serde_json::from_str(frame.strip_prefix("data: ").unwrap()).unwrap())
+        .collect();
+    let finish = r#"[{"index":0,"delta":{},"finish_reason":"tool_calls"}]"#;
+    assert_eq!(
+        frames[2]["choices"],
+        serde_json::from_str::<Json>(finish).unwrap()
+    );
+    assert!(
+        frames
+            .iter()
+            .take(3)
+            .all(|frame| !frame.contains_key("usage"))
+    );
+    frames
+}
+
+#[tokio::test]
+async fn stream_end_writes_the_usage_chunk_after_the_finish_chunk() {
+    let frames = tool_frames(STREAM_USAGE_CHAT).await;
+    assert_eq!(frames.len(), 4);
+    let choices = r#"[{"index":0,"delta":{}}]"#;
+    let usage = r#"{"completion_tokens":6,"prompt_tokens":16,"prompt_tokens_details":{"cached_tokens":4},"total_tokens":22}"#;
+    assert_eq!(
+        frames[3]["choices"],
+        serde_json::from_str::<Json>(choices).unwrap()
+    );
+    assert_eq!(
+        frames[3]["usage"],
+        serde_json::from_str::<Json>(usage).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn stream_end_without_include_usage_stops_at_the_finish_chunk() {
+    let frames = tool_frames(STREAM_CHAT).await;
+    assert_eq!(frames.len(), 3);
 }
 
 const DASHSCOPE_ERROR: &str = r#"{"error":{"message":"the model is overloaded","code":500}}"#;
@@ -483,35 +537,7 @@ async fn a_compatible_call_posts_the_raw_response_only_on_an_error() {
 // The client's include_usage reaches the frames writer, so the closing GigaChat chunk carries the usage.
 #[tokio::test]
 async fn gigachat_frames_carry_usage_when_the_client_asks() {
-    let (listener, api_base) = loopback().await;
-    let entry = regional_entry("GigaChat-2", &api_base, token_runtime());
-    let provider = Provider::Regional(Regional::Gigachat);
-    let prepared = provider
-        .prepare(&chat_request(STREAM_USAGE_CHAT, true), &entry, &catalog())
-        .expect("the prepared GigaChat stream");
-    let client = client();
-    let response = reply(200, "text/event-stream", GIGACHAT_STREAM);
-    let (upstream, _sent) = tokio::join!(
-        provider.execute(&client, &prepared, &entry),
-        serve_once(listener, &response),
-    );
-    let stream = upstream.expect("the upstream stream");
-    let OperationResult::Regional(RegionalResult::Stream(mut frames)) = provider
-        .decode(&prepared, stream)
-        .expect("the regional stream")
-    else {
-        panic!("a regional stream");
-    };
-    let written = timeout(Duration::from_secs(5), async {
-        let mut written = Vec::new();
-        while let Some(frame) = frames.next().await {
-            written.extend_from_slice(&frame.expect("a frame"));
-        }
-        written
-    })
-    .await
-    .expect("the stream ends");
-    let text = String::from_utf8(written).expect("the frame text");
+    let text = gigachat_frames(STREAM_USAGE_CHAT, GIGACHAT_STREAM).await;
     assert!(text.contains("\"usage\":{"), "{text}");
     assert!(text.contains("\"prompt_tokens\""), "{text}");
 }
