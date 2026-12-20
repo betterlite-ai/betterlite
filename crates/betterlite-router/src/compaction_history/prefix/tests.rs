@@ -24,6 +24,7 @@ use crate::compaction_history::compactor::{
 use crate::compaction_history::contracts::{History, ResponsesPayload, SummaryTools};
 use crate::compaction_history::error::{CompactionSource, ErrorKind, RequestValidationError};
 use crate::compaction_history::prefix::CachedPrefix;
+use crate::compaction_history::prefix::validation::validate_input_items;
 
 #[derive(Clone, Default)]
 struct Logs(Arc<Mutex<Vec<String>>>);
@@ -604,6 +605,32 @@ fn prefix_rejects_incomplete_output_content_block() {
             }
         ))
     ));
+}
+
+#[test]
+fn prefix_validation_accepts_every_item_kind() {
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[
+            {"type":"message","role":"user","content":"hi"}, {"type":"function_call","call_id":"call_a","name":"lookup","arguments":"{}"},
+            {"type":"custom_tool_call","call_id":"call_b","input":"raw","name":"custom"}, {"type":"function_call_output","call_id":"call_a","output":"42"},
+            {"type":"custom_tool_call_output","call_id":"call_b","output":"raw"}, {"type":"computer_call","call_id":"call_c","id":"cu_1","pending_safety_checks":[],"status":"completed"},
+            {"type":"computer_call_output","call_id":"call_c","output":{"type":"computer_screenshot"}}, {"type":"file_search_call","id":"fs_1","queries":["q"],"status":"completed"},
+            {"type":"web_search_call","id":"ws_1","action":{"type":"search","query":"q"},"status":"completed"}, {"type":"tool_search_call","arguments":{}},
+            {"type":"tool_search_output","tools":[]}, {"type":"additional_tools","role":"developer","tools":[]},
+            {"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"thought"}]}, {"type":"compaction","encrypted_content":"enc"},
+            {"type":"image_generation_call","id":"ig_1","result":null,"status":"completed"}, {"type":"code_interpreter_call","id":"ci_1","code":null,"container_id":"cnt","outputs":null,"status":"completed"},
+            {"type":"local_shell_call","id":"ls_1","call_id":"call_d","status":"completed","action":{"type":"exec","command":["ls"],"env":{}}}, {"type":"local_shell_call_output","id":"ls_1","output":"ok"},
+            {"type":"shell_call","call_id":"call_e","action":{"commands":["ls"]}}, {"type":"shell_call_output","call_id":"call_e","output":[{"outcome":{"type":"exit","exit_code":0},"stderr":"","stdout":"ok"}]},
+            {"type":"apply_patch_call","call_id":"call_f","operation":{"type":"delete_file","path":"a.txt"},"status":"completed"}, {"type":"apply_patch_call_output","call_id":"call_f","status":"completed"},
+            {"type":"mcp_list_tools","id":"mcp_1","server_label":"srv","tools":[{"name":"tool","input_schema":{}}]}, {"type":"mcp_approval_request","arguments":"{}","id":"mcp_2","name":"tool","server_label":"srv"},
+            {"type":"mcp_approval_response","approval_request_id":"mcp_2","approve":true}, {"type":"mcp_call","arguments":"{}","id":"mcp_3","name":"tool","server_label":"srv"},
+            {"type":"compaction_trigger"}, {"id":"item_ref","type":"item_reference"},
+            {"type":"program","call_id":"call_g","code":"print(1)","fingerprint":"fp","id":"prog_1"}, {"type":"program_output","call_id":"call_g","id":"prog_1","result":"1","status":"completed"}
+        ]"#,
+    )
+    .unwrap();
+    assert_eq!(items.len(), 30);
+    validate_input_items(&items).unwrap();
 }
 
 #[test]
