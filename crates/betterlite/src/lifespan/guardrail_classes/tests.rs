@@ -288,7 +288,7 @@ async fn handoff_prompt_flag(
     } else {
         format!("{LAKERA}litellm_settings: {{add_function_to_prompt: {file_prompt}}}\n")
     };
-    fs::write(&path, yaml).unwrap();
+    fs::write(&path, &yaml).unwrap();
     let mut vars = Vec::new();
     if let Some(raw) = worker {
         vars.push(("WORKER_CONFIG", raw));

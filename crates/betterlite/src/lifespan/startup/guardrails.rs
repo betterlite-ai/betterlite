@@ -19,7 +19,7 @@ use crate::lifespan::router_boot::CacheBoot;
 
 pub(super) struct Guardrails {
     pub(super) runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
-    pub(super) router_list: Arc<Vec<RouterGuardrail>>,
+    pub(super) router_list: Vec<RouterGuardrail>,
     pub(super) classes: Arc<GuardrailClasses<DatabaseGuardrailRows>>,
     pub(super) tool_policies: Arc<Mutex<ToolPolicyRegistry>>,
     pub(super) policies: Arc<PolicyRuntime>,

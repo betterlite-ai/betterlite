@@ -102,7 +102,7 @@ pub fn boot_guardrails(
     let rows = DatabaseGuardrailRows::new(inputs.store_slot, inputs.availability, publish);
     let registry = GuardrailRegistry::new(rows);
     let runtime = Arc::new(GuardrailRuntime::new(handler, registry));
-    Ok(GuardrailBoot { runtime, store })
+    Ok(GuardrailBoot { store, runtime })
 }
 
 pub fn start_legacy(
@@ -116,8 +116,8 @@ pub fn start_legacy(
 pub async fn start_configured(
     boot: &GuardrailBoot,
     settings: &GuardrailSettings,
-) -> Result<Arc<Vec<RouterGuardrail>>, GuardrailBootError> {
+) -> Result<Vec<RouterGuardrail>, GuardrailBootError> {
     let entries = start_from_config(boot.runtime.as_ref(), settings).await?;
     tracing::debug!("Started {} configured guardrail(s)", entries.len());
-    Ok(Arc::new(entries))
+    Ok(entries)
 }

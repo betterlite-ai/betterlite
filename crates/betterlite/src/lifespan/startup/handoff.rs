@@ -108,7 +108,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         callbacks: shared.callbacks,
         proxy_logging: shared.proxy_logging,
         guardrail_runtime: booted.loaded.guardrails.runtime,
-        router_guardrails: booted.loaded.guardrails.router_list,
+        router_guardrails: Arc::new(booted.loaded.guardrails.router_list),
         guardrail_classes: booted.loaded.guardrails.classes,
         policy_registry: Arc::clone(&booted.loaded.guardrails.policies.policies),
         attachment_registry: Arc::clone(&booted.loaded.guardrails.policies.attachments),

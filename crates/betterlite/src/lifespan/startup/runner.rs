@@ -96,13 +96,13 @@ impl Booting<'_, '_> {
         let opened = self.opened.take();
         let (database, stop) = stop_parts(first, opened, ending, prometheus_directory, environment);
         let booted = Booted {
-            model_sync,
             loaded,
             redis,
             database,
             stop,
             agents,
             config_sync,
+            model_sync,
         };
         Ok(Startup {
             started: started(first, shared, booted),
