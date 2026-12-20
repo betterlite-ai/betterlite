@@ -11,7 +11,7 @@ pub mod mcp;
 pub mod pass_through;
 pub mod spend;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 

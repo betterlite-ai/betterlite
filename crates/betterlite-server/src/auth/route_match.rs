@@ -1,7 +1,7 @@
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use axum::Json;
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{MatchedPath, Request};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -12,6 +12,7 @@ use betterlite_auth::route_match::classifier;
 use betterlite_auth::route_match::templates::{
     RouteValue, check_route_access, route_matches_pattern,
 };
+use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
 use betterlite_server_spend::daily_activity_router::is_registered_path;
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
@@ -53,7 +54,6 @@ const CUSTOMER_WRITE_ROUTES: [&str; 10] = [
 ];
 // B1709's callback-ingest path: the route and this gate must admit exactly the same string
 pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
-
 const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
     "/models/{model_id}",
     "/v1/models/{model_id}",
@@ -91,8 +91,8 @@ const TAG_ROUTE_PATHS: [&str; 4] = ["/tag/new", "/tag/info", "/tag/update", "/ta
 // The tool path converter keeps a slash, so an empty tool name reads /v1/tool//overrides.
 const TOOL_ROUTE_PATTERNS: [&str; 1] = ["/v1/tool/{tool_name:path}"];
 
-// B1642's discovery routes answer before the SCIM resource routers carry a route of their own
-const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
+// B1642's discovery routes and B1641's directory reads; the other SCIM methods share the resource paths
+const SCIM_ROUTES: [&str; 11] = [
     "/scim/v2",
     "/scim/v2/",
     "/scim/v2/ResourceTypes",
@@ -100,6 +100,10 @@ const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
     "/scim/v2/Schemas",
     "/scim/v2/Schemas/{schema_id:path}",
     "/scim/v2/ServiceProviderConfig",
+    "/scim/v2/Users",
+    "/scim/v2/Users/{user_id}",
+    "/scim/v2/Groups",
+    "/scim/v2/Groups/{group_id}",
 ];
 
 // B1208's members/me is self-managed in LiteLLM, so no admitted table carries it
@@ -136,13 +140,10 @@ pub enum RouteMatchError {
 
 impl IntoResponse for RouteMatchError {
     fn into_response(self) -> Response {
-        (
-            StatusCode::NOT_FOUND,
-            Json(NotFoundBody {
-                detail: "Not Found",
-            }),
-        )
-            .into_response()
+        let body = NotFoundBody {
+            detail: "Not Found",
+        };
+        (StatusCode::NOT_FOUND, Json(body)).into_response()
     }
 }
 
@@ -163,7 +164,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || BUDGET_ROUTES.contains(&route)
         || TAG_ROUTE_PATHS.contains(&route)
         || check_route_access(route, &TOOL_ROUTE_PATTERNS)
-        || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
+        || check_route_access(route, &SCIM_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == DEBUG_REPORT_PATH
@@ -209,6 +210,18 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     }
     if let Some(response) = search_method_error(&route, request.method()) {
         return response;
+    }
+    // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
+    let matched = request.extensions().get::<MatchedPath>();
+    if matched.is_none() && route.starts_with("/project/") {
+        return RouteMatchError::Unrecognized.into_response();
+    }
+    if matched.is_some_and(|path| {
+        let pattern = path.as_str();
+        matches!(pattern, LIST_PATH | GET_PATH)
+            && route_matches_pattern(&RouteValue::Text(&route), pattern)
+    }) {
+        return next.run(mark_admitted(request)).await;
     }
     let method = request.method().as_str().to_owned();
     if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
@@ -263,14 +276,8 @@ async fn vector_auth(request: Request, next: Next) -> Response {
     let Some(master) = server.config.general_settings.master_key.clone() else {
         return next.run(request).await;
     };
-    match Box::pin(authorize(
-        server,
-        Some(master),
-        request,
-        stage_failure_response,
-    ))
-    .await
-    {
+    let auth = authorize(server, Some(master), request, stage_failure_response);
+    match Box::pin(auth).await {
         Ok(authorized) => next.run(authorized).await,
         Err(denial) => {
             let failure = denial.failure.as_deref();
