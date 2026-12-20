@@ -644,17 +644,19 @@ fn typed_projection_ignores_reasoning_on_a_later_choice() {
 fn provider_origin_keeps_its_slug_and_usage_state() {
     let origin = ProviderOrigin::new("gigachat");
     assert_eq!(origin.slug(), "gigachat");
-    let event = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}]}"#;
-    projection::typed_frame(event.as_bytes(), "m", true, &mut origin.state())
+    let event = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"function_call":{"name":"current_time","arguments":""}}}]}"#;
+    let first = projection::typed_frame(event.as_bytes(), "m", true, &mut origin.state())
         .expect("a frame")
         .expect("a chunk");
+    let first_text = serde_json::to_string(&first).expect("json");
+    assert!(first_text.contains("current_time"), "{first_text}");
     let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
     let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut origin.state())
         .expect("a frame")
         .expect("a chunk");
     let text = serde_json::to_string(&chunk).expect("json");
-    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":6}"#;
-    assert!(text.contains(details), "{text}");
+    assert!(text.contains(r#""total_tokens":22"#), "{text}");
+    assert!(!text.contains("completion_tokens_details"), "{text}");
 }
 
 // A usage-only upstream frame still gets the client choice and completion details the typed reader builds.
