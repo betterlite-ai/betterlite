@@ -7,7 +7,7 @@ use betterlite_db::policy_versions::error::PolicyVersionError;
 use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
-use super::request::{Issue, PolicyVersionRequestError};
+use super::request::PolicyVersionRequestError;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::caller_identity::caller_identity;
 

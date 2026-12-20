@@ -4,7 +4,7 @@ use axum::response::{IntoResponse, Response};
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
-use betterlite_server_management::user_activity::query::{QueryIssue, QueryIssues};
+use betterlite_server_management::user_activity::query::QueryIssues;
 use thiserror::Error;
 
 const SPEND_FORBIDDEN_DETAIL: &str =

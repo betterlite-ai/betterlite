@@ -58,7 +58,6 @@ impl From<Vec<QueryIssue>> for CustomerQueryError {
     }
 }
 
-#[cfg_attr(test, mutants::skip)]
 impl IntoResponse for CustomerQueryError {
     fn into_response(self) -> Response {
         (

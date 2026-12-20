@@ -6,7 +6,7 @@ use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Serialize;
 
 use crate::config_overlay_port::ConfigOverlayPortError;
-use betterlite_server_mcp::proxy_config_state::error::{ConfigOwnedDetail, ConfigStateError};
+use betterlite_server_mcp::proxy_config_state::error::ConfigStateError;
 
 const STORE_MODEL_IN_DB_MESSAGE: &str =
     "Set `'STORE_MODEL_IN_DB='True'` in your env to enable this feature.";
