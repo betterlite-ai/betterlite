@@ -1,13 +1,13 @@
 id: B10581
 milestone: M8 platform
 title: The interaction stream iterators own their config and logging, and a call's stream logs its terminal chunk through the production success handlers
-status: todo
+status: done
 depends_on: []
 file: tasks/B10581-interaction-streams-owned.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4309
