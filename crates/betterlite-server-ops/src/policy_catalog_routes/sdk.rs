@@ -177,7 +177,7 @@ impl SdkSuggestModel {
             openai: self.credentials.clone(),
             litellm_api_base: None,
         };
-        let deadline = Deadline(Duration::from_secs(6000));
+        let deadline = Deadline(Duration::from_mins(100));
         let target = AsyncCompletionTarget {
             inner: self.target(deployment, &bridge, &deadline)?,
             callbacks: &[],

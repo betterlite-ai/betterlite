@@ -89,7 +89,7 @@ async fn sdk_runtime() {
     let start = Instant::now();
     runtime.sleep(Duration::from_secs(1)).await;
     assert_eq!(start.elapsed(), Duration::from_secs(1));
-    let deadline = Deadline(Duration::from_secs(6000));
+    let deadline = Deadline(Duration::from_mins(100));
     let timeout = deadline
         .resolve(&TimeoutRequest {
             model_timeout: None,
