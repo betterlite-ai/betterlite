@@ -125,3 +125,7 @@ pub trait PromptManagement: Send + Sync {
     fn is_prompt_management_model(&self, model: &str) -> bool;
     async fn factory(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError>;
 }
+
+pub trait ApiBaseLookup: Send + Sync {
+    fn api_base(&self, model: &str, litellm_params: &JsonObject) -> Option<String>;
+}

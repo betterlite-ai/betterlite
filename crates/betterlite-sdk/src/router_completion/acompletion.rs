@@ -9,7 +9,7 @@ use super::mirror::silent_mirrors;
 use super::support::{
     AttemptContext, ClientKind, content_policy_error, debug_value, finish_arguments,
     initial_hidden_params, message_list, optional_text_removed, provider_name, release_slot,
-    text_field,
+    text_field, with_identity,
 };
 use super::types::{
     AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, RouterError, RouterService, Selection,
@@ -125,6 +125,7 @@ fn finish_outcome(
 ) -> Result<AsyncAnswer, RouterError> {
     let parts = router.parts.as_ref();
     let model_name = context.model_name.clone().unwrap_or_default();
+    let hidden = initial_hidden_params(&context.deployment, parts.api_base.as_ref());
     match outcome {
         CallOutcome::Response(response) => {
             release_slot(slot);
@@ -135,11 +136,10 @@ fn finish_outcome(
                 return Err(content_policy_error(&context.group));
             }
             router.record_count(&model_name, CountKind::Success);
-            Ok(AsyncAnswer::Response(Box::new(response)))
+            Ok(AsyncAnswer::Response(with_identity(response, hidden)))
         }
         CallOutcome::ChatStream(stream) => {
             router.record_count(&model_name, CountKind::Success);
-            let hidden = initial_hidden_params(&context.deployment);
             let provider = provider_name(&context.deployment.litellm_params, &model_name);
             let takeover = StreamTakeover {
                 hidden,
@@ -155,7 +155,7 @@ fn finish_outcome(
         CallOutcome::ResponsesStream(body) => {
             release_slot(slot);
             router.record_count(&model_name, CountKind::Success);
-            Ok(AsyncAnswer::Response(Box::new(body)))
+            Ok(AsyncAnswer::Response(with_identity(body, hidden)))
         }
     }
 }

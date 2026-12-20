@@ -1,3 +1,4 @@
+use crate::router_completion::tests::TestLookup;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
@@ -448,6 +449,7 @@ pub(crate) fn router_with(
 fn completion_parts() -> RouterCompletionParts {
     RouterCompletionParts {
         routing: Arc::new(NoDeployment),
+        api_base: Arc::new(TestLookup),
         stamps: Arc::new(Unused),
         fallbacks: Arc::new(Unused),
         helpers: Arc::new(Unused),

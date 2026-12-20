@@ -1,4 +1,5 @@
 use super::*;
+use crate::router_completion::tests::TestLookup;
 
 pub(crate) fn harness() -> Harness {
     let fakes = fakes();
@@ -129,6 +130,7 @@ fn completion_parts(fakes: &Fakes) -> RouterCompletionParts {
     let clients = Arc::clone(&fakes.clients);
     RouterCompletionParts {
         routing,
+        api_base: Arc::new(TestLookup),
         stamps,
         fallbacks: Arc::new(Unused),
         helpers: Arc::new(Unused),

@@ -9,4 +9,21 @@ mod acompletion_stream;
 mod batch_helpers;
 mod completion_sync;
 mod defaults_handling;
+mod hidden_params;
 mod stream_fallback_sync;
+
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+
+use super::ports::ApiBaseLookup;
+
+pub(crate) struct TestLookup;
+
+impl ApiBaseLookup for TestLookup {
+    fn api_base(&self, _model: &str, params: &JsonObject) -> Option<String> {
+        match params.get("api_base") {
+            Some(Json::Text(base)) => Some(base.clone()),
+            _ => None,
+        }
+    }
+}

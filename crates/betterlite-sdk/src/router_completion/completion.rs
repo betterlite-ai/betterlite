@@ -10,7 +10,7 @@ use super::acompletion::attempt_request;
 use super::mirror::silent_mirrors;
 use super::support::{
     AttemptContext, ClientKind, content_policy_error, finish_arguments, initial_hidden_params,
-    provider_name, text_field,
+    provider_name, text_field, with_identity,
 };
 use super::types::{RouterError, Selection, SyncAnswer, SyncAttempt, SyncChunkStream};
 use crate::call_setup::RequestMap;
@@ -83,6 +83,7 @@ async fn run_sync_attempt(
         .await
         .map_err(RouterError::from)?;
     let model_name = context.model_name.clone().unwrap_or_default();
+    let hidden = initial_hidden_params(&context.deployment, parts.api_base.as_ref());
     match outcome {
         CallOutcome::Response(response) => {
             if parts
@@ -91,10 +92,9 @@ async fn run_sync_attempt(
             {
                 return Err(content_policy_error(&context.group));
             }
-            Ok(SyncAnswer::Response(Box::new(response)))
+            Ok(SyncAnswer::Response(with_identity(response, hidden)))
         }
         CallOutcome::ChatStream(stream) => {
-            let hidden = initial_hidden_params(&context.deployment);
             let provider = provider_name(&context.deployment.litellm_params, &model_name);
             let source = buffered_source(stream, model_name, provider, hidden);
             let fallback = router.completion_stream_fallback(
@@ -104,7 +104,7 @@ async fn run_sync_attempt(
             );
             Ok(SyncAnswer::Stream(Box::new(fallback)))
         }
-        CallOutcome::ResponsesStream(body) => Ok(SyncAnswer::Response(Box::new(body))),
+        CallOutcome::ResponsesStream(body) => Ok(SyncAnswer::Response(with_identity(body, hidden))),
     }
 }
 

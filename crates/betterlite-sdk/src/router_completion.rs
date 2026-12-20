@@ -8,7 +8,7 @@ mod mirror;
 mod stream_fallback;
 mod support;
 
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,7 +30,7 @@ use self::acompletion::{
 use self::batch::stamp_fastest;
 use self::completion::run_sync_fallbacks;
 use self::ports::{
-    Compaction, DeploymentClients, ErrorStamps, FallbackRuns, FallbackStreamHelpers,
+    ApiBaseLookup, Compaction, DeploymentClients, ErrorStamps, FallbackRuns, FallbackStreamHelpers,
     PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
 };
 use self::stream_fallback::{Phase, SyncFallbackStream};
@@ -50,6 +50,7 @@ pub(crate) const CONTENT_BLOCKED: &str = "Response output was blocked.";
 
 // The services a router call reaches, each one a port because betterlite-sdk cannot depend on betterlite-router.
 pub struct RouterCompletionParts {
+    pub api_base: Arc<dyn ApiBaseLookup>,
     pub routing: Arc<dyn Routing>,
     pub stamps: Arc<dyn ErrorStamps>,
     pub fallbacks: Arc<dyn FallbackRuns>,

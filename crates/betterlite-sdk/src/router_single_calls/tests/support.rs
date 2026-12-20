@@ -1,3 +1,4 @@
+use crate::router_completion::tests::TestLookup;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -705,6 +706,7 @@ impl Fakes {
         let clients = Arc::clone(&self.clients);
         RouterCompletionParts {
             routing,
+            api_base: Arc::new(TestLookup),
             stamps: Arc::new(StubStamps),
             fallbacks,
             helpers: Arc::new(StubHelpers),

@@ -1,3 +1,4 @@
+use crate::router_completion::tests::TestLookup;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::{Future, pending};
 use std::pin::Pin;
@@ -725,6 +726,7 @@ impl Fakes {
         let second_caller = Arc::clone(&self.sync_target);
         RouterCompletionParts {
             routing: route,
+            api_base: Arc::new(TestLookup),
             stamps: labels,
             fallbacks: chains,
             helpers: stream_helpers,
