@@ -12,7 +12,6 @@ use betterlite_router::router_core::headers::Response;
 use betterlite_router::routing_retries::attempt::ProviderFailure;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError, SyncAnswer};
 
-use super::errors::err;
 use super::fallback_helpers::{Answer, AttemptKind};
 
 pub(super) struct NameTables {
@@ -75,15 +74,15 @@ pub(super) fn provider_failure(error: RouterError) -> ProviderFailure {
 pub(super) fn fallback_error(error: FallbackError) -> RouterError {
     match error {
         FallbackError::Provider(class) => RouterError::from(*class),
-        FallbackError::Routing(routing) => err(routing.to_string()),
-        FallbackError::Timeout(timeout) => err(timeout.to_string()),
-        FallbackError::Backoff { seconds, source } => err(format!(
+        FallbackError::Routing(routing) => RouterError::from(routing.to_string()),
+        FallbackError::Timeout(timeout) => RouterError::from(timeout.to_string()),
+        FallbackError::Backoff { seconds, source } => RouterError::from(format!(
             "the retry backoff of {seconds} seconds failed: {source}"
         )),
         FallbackError::InvalidField { field, expected } => {
-            err(format!("the request field {field} must be {expected}"))
+            RouterError::from(format!("the request field {field} must be {expected}"))
         }
-        FallbackError::Unsupported { feature } => err(format!(
+        FallbackError::Unsupported { feature } => RouterError::from(format!(
             "the {feature} fallback successor is not executed by the fallback engine"
         )),
     }
@@ -103,22 +102,22 @@ pub(super) fn answer_from_response(
     }
     let mut held = stash.lock().unwrap_or_else(PoisonError::into_inner);
     held.take()
-        .ok_or_else(|| err("the fallback walk returned no answer"))
+        .ok_or_else(|| RouterError::from("the fallback walk returned no answer"))
 }
 
 pub(super) fn into_async(answer: Answer) -> Result<AsyncAnswer, RouterError> {
-    match answer {
-        Answer::Async(answer) => Ok(answer),
-        Answer::Sync(_) => Err(err(
-            "the asynchronous fallback walk returned a synchronous answer",
-        )),
+    if let Answer::Async(answer) = answer {
+        return Ok(answer);
     }
+    Err(RouterError::from(
+        "the asynchronous fallback walk returned a synchronous answer",
+    ))
 }
 
 pub(super) fn into_sync(answer: Answer) -> Result<SyncAnswer, RouterError> {
     match answer {
         Answer::Sync(answer) => Ok(answer),
-        Answer::Async(_) => Err(err(
+        Answer::Async(_) => Err(RouterError::from(
             "the synchronous fallback walk returned an asynchronous answer",
         )),
     }

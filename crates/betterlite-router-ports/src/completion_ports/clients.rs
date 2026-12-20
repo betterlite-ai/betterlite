@@ -7,11 +7,12 @@ use betterlite_router::deployment_clients::clients::{
 };
 use betterlite_router::deployment_clients::guard::{DeploymentSlot as GuardSlot, LimitSource};
 use betterlite_router::deployment_clients::request::{DeploymentView, RequestContext};
+use betterlite_router::fallback_attempts::metadata::router_metadata_key;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 
-use super::errors::{RETRY_SKIPPED, current, integer_field, list, metadata_key, object, text};
+use super::errors::{RETRY_SKIPPED, integer, list, object, text};
 use crate::router_source::RouterSource;
 
 // B303's cached clients and deployment slot plus the kwargs update with the chosen deployment.
@@ -21,8 +22,8 @@ pub struct ClientsConfig {
 }
 
 pub struct ClientsAdapter {
-    source: Arc<dyn RouterSource>,
-    config: Arc<ClientsConfig>,
+    pub source: Arc<dyn RouterSource>,
+    pub config: Arc<ClientsConfig>,
 }
 
 struct HeldSlot(Option<GuardSlot>);
@@ -78,18 +79,13 @@ fn client_object(client: &CachedClient, deployment: &Deployment, kind: ClientKin
 }
 
 impl ClientsAdapter {
-    #[must_use]
-    pub fn new(source: Arc<dyn RouterSource>, config: Arc<ClientsConfig>) -> Self {
-        Self { source, config }
-    }
-
     fn lookup_client(
         &self,
         kind: ClientKind,
         deployment: &Deployment,
         request: &RequestMap,
     ) -> Json {
-        if current(self.source.as_ref()).is_err() {
+        if self.source.current().is_err() {
             return Json::Null;
         }
         let lookup = ClientLookup {
@@ -109,17 +105,17 @@ impl ClientsAdapter {
     }
 
     fn acquire_slot(&self, deployment: &Deployment) -> Option<Box<dyn DeploymentSlot>> {
-        if current(self.source.as_ref()).is_err() {
+        if self.source.current().is_err() {
             return None;
         }
         let model_id = text(&deployment.model_info, "id")?;
         let source = LimitSource {
-            max_parallel_requests: integer_field(
-                &deployment.litellm_params,
-                "max_parallel_requests",
-            ),
-            rpm: integer_field(&deployment.litellm_params, "rpm"),
-            tpm: integer_field(&deployment.litellm_params, "tpm"),
+            max_parallel_requests: deployment
+                .litellm_params
+                .get("max_parallel_requests")
+                .and_then(integer),
+            rpm: deployment.litellm_params.get("rpm").and_then(integer),
+            tpm: deployment.litellm_params.get("tpm").and_then(integer),
             default_max_parallel_requests: self.config.default_max_parallel_requests,
         };
         let found =
@@ -139,8 +135,8 @@ impl ClientsAdapter {
 
 impl DeploymentClients for ClientsAdapter {
     fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
-        let _router = current(self.source.as_ref())?;
-        let key = metadata_key(request);
+        let _router = self.source.current()?;
+        let key = router_metadata_key(text(request, "original_function"));
         let metadata = object(request, key);
         let tools = list(request, "tools");
         let mut context = RequestContext {

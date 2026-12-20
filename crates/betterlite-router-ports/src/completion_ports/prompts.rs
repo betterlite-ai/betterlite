@@ -12,7 +12,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::{DeploymentClients, PromptManagement, Routing};
 use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError, Selection};
 
-use super::errors::{current, deployment_spec, request_model, sdk_deployment};
+use super::errors::{deployment_spec, request_model, sdk_deployment};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 
@@ -114,7 +114,9 @@ impl PromptPorts for AdapterPorts<'_> {
     }
 
     fn has_deployments(&self, model: &str) -> bool {
-        current(self.adapter.source.as_ref())
+        self.adapter
+            .source
+            .current()
             .is_ok_and(|router| router.catalog_snapshot().name_index.contains_key(model))
     }
 
@@ -133,14 +135,14 @@ impl PromptPorts for AdapterPorts<'_> {
 #[async_trait]
 impl PromptManagement for PromptsAdapter {
     fn is_prompt_management_model(&self, model: &str) -> bool {
-        let Ok(router) = current(self.source.as_ref()) else {
+        let Ok(router) = self.source.current() else {
             return false;
         };
         is_prompt_model(&Self::deployments_of(&router, model), &KNOWN_CALLBACKS)
     }
 
     async fn factory(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        let _router = current(self.source.as_ref())?;
+        let _router = self.source.current()?;
         let model = request_model(&request)?;
         let messages = match request.get("messages") {
             Some(Json::List(items)) => items.clone(),

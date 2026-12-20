@@ -7,20 +7,13 @@ use betterlite_sdk::router_completion::ports::RouterMetrics;
 use betterlite_sdk::router_completion::types::{Deployment, RouterService};
 use chrono::{DateTime, FixedOffset};
 
-use super::errors::{current, text};
+use super::errors::text;
 use crate::router_source::RouterSource;
 
 // B397's router metric hooks: the deployment usage counter is the only sink a betterlite router has.
 pub struct MetricsAdapter {
-    source: Arc<dyn RouterSource>,
-    counters: Arc<dyn CounterSink>,
-}
-
-impl MetricsAdapter {
-    #[must_use]
-    pub fn new(source: Arc<dyn RouterSource>, counters: Arc<dyn CounterSink>) -> Self {
-        Self { source, counters }
-    }
+    pub source: Arc<dyn RouterSource>,
+    pub counters: Arc<dyn CounterSink>,
 }
 
 impl RouterMetrics for MetricsAdapter {
@@ -34,7 +27,7 @@ impl RouterMetrics for MetricsAdapter {
     }
 
     fn track_deployment(&self, deployment: &Deployment) {
-        if current(self.source.as_ref()).is_err() {
+        if self.source.current().is_err() {
             return;
         }
         let observations = RouterObservations {

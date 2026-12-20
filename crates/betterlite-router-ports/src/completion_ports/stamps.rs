@@ -6,20 +6,15 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::ErrorStamps;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError};
 
-use super::errors::{current, integer, text};
+use super::errors::{integer, text};
 use crate::router_source::RouterSource;
 
 // B017's deployment num_retries and failed deployment id stamps on a router error.
 pub struct StampsAdapter {
-    source: Arc<dyn RouterSource>,
+    pub source: Arc<dyn RouterSource>,
 }
 
 impl StampsAdapter {
-    #[must_use]
-    pub fn new(source: Arc<dyn RouterSource>) -> Self {
-        Self { source }
-    }
-
     // _set_deployment_num_retries_on_exception reads a number or a numeric string and ignores anything else.
     fn deployment_retries(deployment: &Deployment) -> Option<i64> {
         let value = deployment.litellm_params.get("num_retries")?;
@@ -48,7 +43,7 @@ impl StampsAdapter {
 
 impl ErrorStamps for StampsAdapter {
     fn stamp(&self, error: &mut RouterError, deployment: &Deployment, request: &RequestMap) {
-        if current(self.source.as_ref()).is_err() {
+        if self.source.current().is_err() {
             return;
         }
         if error.num_retries.is_none() {

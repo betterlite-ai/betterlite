@@ -15,21 +15,13 @@ use betterlite_sdk::router_completion::types::{
     PreparedHidden, RouterError, RouterStream, StreamTakeover,
 };
 
-use super::errors::current;
 use super::stream_wrapper;
 use crate::router_source::RouterSource;
 
 // B311's stream wrapper: the primary stream owns its deployment slot until the fallbacks hand it over.
 pub struct StreamsAdapter {
-    source: Arc<dyn RouterSource>,
-    fallbacks: Arc<dyn FallbackRuns>,
-}
-
-impl StreamsAdapter {
-    #[must_use]
-    pub fn new(source: Arc<dyn RouterSource>, fallbacks: Arc<dyn FallbackRuns>) -> Self {
-        Self { source, fallbacks }
-    }
+    pub source: Arc<dyn RouterSource>,
+    pub fallbacks: Arc<dyn FallbackRuns>,
 }
 
 impl StreamWrappers for StreamsAdapter {
@@ -40,15 +32,10 @@ impl StreamWrappers for StreamsAdapter {
 
 // B311's fallback stream helpers, read from the router on every call.
 pub struct StreamHelpersAdapter {
-    source: Arc<dyn RouterSource>,
+    pub source: Arc<dyn RouterSource>,
 }
 
 impl StreamHelpersAdapter {
-    #[must_use]
-    pub fn new(source: Arc<dyn RouterSource>) -> Self {
-        Self { source }
-    }
-
     fn chunks(raw: &[Json]) -> Option<Vec<Chunk>> {
         let mut parsed = Vec::with_capacity(raw.len());
         for chunk in raw {
@@ -91,7 +78,7 @@ impl AsMut<Option<JsonObject>> for ItemHidden {
 
 impl FallbackStreamHelpers for StreamHelpersAdapter {
     fn partial_usage(&self, chunks: &[Json]) -> Option<JsonObject> {
-        if current(self.source.as_ref()).is_err() {
+        if self.source.current().is_err() {
             return None;
         }
         let parsed = Self::chunks(chunks)?;
@@ -103,7 +90,7 @@ impl FallbackStreamHelpers for StreamHelpersAdapter {
         fallback: &JsonObject,
         partial: &JsonObject,
     ) -> Result<JsonObject, RouterError> {
-        let _router = current(self.source.as_ref())?;
+        let _router = self.source.current()?;
         let combined = combine(&Self::parse_usage(fallback)?, &Self::parse_usage(partial)?)
             .map_err(|error| RouterError::from(error.to_string()))?;
         Self::usage_object(&combined)
@@ -111,7 +98,7 @@ impl FallbackStreamHelpers for StreamHelpersAdapter {
     }
 
     fn has_generated_content(&self, chunks: &[Json]) -> bool {
-        if current(self.source.as_ref()).is_err() {
+        if self.source.current().is_err() {
             return false;
         }
         let Some(parsed) = Self::chunks(chunks) else {
@@ -121,7 +108,7 @@ impl FallbackStreamHelpers for StreamHelpersAdapter {
     }
 
     fn prepare_hidden(&self, hidden: JsonObject) -> PreparedHidden {
-        if current(self.source.as_ref()).is_err() {
+        if self.source.current().is_err() {
             return PreparedHidden {
                 hidden: JsonObject::new(),
                 headers: AdditionalHeaders::new(),
@@ -135,14 +122,14 @@ impl FallbackStreamHelpers for StreamHelpersAdapter {
     }
 
     fn adopted_hidden(&self, prepared: &PreparedHidden) -> Option<(JsonObject, JsonObject)> {
-        if current(self.source.as_ref()).is_err() {
+        if self.source.current().is_err() {
             return None;
         }
         adoption::adopted(&Self::router_prepared(prepared))
     }
 
     fn apply_to_item(&self, item: &mut Json, prepared: &PreparedHidden) {
-        if current(self.source.as_ref()).is_err() {
+        if self.source.current().is_err() {
             return;
         }
         let Json::Object(fields) = item else {

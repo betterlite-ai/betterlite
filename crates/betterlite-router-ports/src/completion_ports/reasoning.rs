@@ -8,13 +8,13 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::ReasoningSteps;
 use betterlite_sdk::router_completion::types::Deployment;
 
-use super::errors::{current, deployment_spec};
+use super::errors::deployment_spec;
 use crate::router_source::RouterSource;
 
 // B323's reasoning steps: the classifier effort drop and the deployment params with the request override.
 pub struct ReasoningAdapter {
-    source: Arc<dyn RouterSource>,
-    params: Arc<dyn ParamSupport + Send + Sync>,
+    pub source: Arc<dyn RouterSource>,
+    pub params: Arc<dyn ParamSupport + Send + Sync>,
 }
 
 // drop_classifier_effort takes a sized ParamSupport; this newtype lends it the shared trait object.
@@ -45,16 +45,9 @@ impl ParamSupport for DynSupport<'_> {
     }
 }
 
-impl ReasoningAdapter {
-    #[must_use]
-    pub fn new(source: Arc<dyn RouterSource>, params: Arc<dyn ParamSupport + Send + Sync>) -> Self {
-        Self { source, params }
-    }
-}
-
 impl ReasoningSteps for ReasoningAdapter {
     fn drop_effort(&self, deployment: &Deployment, model: &str, request: &mut RequestMap) {
-        if current(self.source.as_ref()).is_err() {
+        if self.source.current().is_err() {
             return;
         }
         if let Ok(spec) = deployment_spec(deployment) {
@@ -64,7 +57,7 @@ impl ReasoningSteps for ReasoningAdapter {
     }
 
     fn params(&self, deployment: &Deployment, request: &RequestMap) -> JsonObject {
-        if current(self.source.as_ref()).is_err() {
+        if self.source.current().is_err() {
             return JsonObject::new();
         }
         params_with_reasoning_override(&deployment.litellm_params, request)

@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::Settings;
 use betterlite_router::fallback_attempts::engine::{self, FallbackRun as EngineRun, RetrySettings};
 use betterlite_router::fallback_attempts::hops::{FallbackAccessCheck, FallbackBudgetCheck};
+use betterlite_router::fallback_attempts::metadata::router_metadata_key;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
 use betterlite_router::fallback_observations::observer::FallbackObserver;
 use betterlite_router::retry_policy::backoff::BackoffSettings;
@@ -20,7 +21,7 @@ use betterlite_sdk::router_completion::types::{
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
-use super::errors::{current, err, metadata_key};
+use super::errors::text;
 use super::fallback_helpers::{Answer, AttemptKind, Source, Successors};
 use super::fallback_support::{
     NameTables, answer_from_response, fallback_error, into_async, into_sync, parse_chain,
@@ -39,16 +40,11 @@ pub struct FallbacksConfig {
 }
 
 pub struct FallbacksAdapter {
-    source: Arc<dyn RouterSource>,
-    config: Arc<FallbacksConfig>,
+    pub source: Arc<dyn RouterSource>,
+    pub config: Arc<FallbacksConfig>,
 }
 
 impl FallbacksAdapter {
-    #[must_use]
-    pub fn new(source: Arc<dyn RouterSource>, config: Arc<FallbacksConfig>) -> Self {
-        Self { source, config }
-    }
-
     fn settings_for(&self, run: &FallbackRun) -> Settings {
         Settings {
             fallbacks: parse_chain(&run.fallbacks),
@@ -65,7 +61,7 @@ impl FallbacksAdapter {
             &RequestTimeouts::default(),
             &DeploymentTimeouts::default(),
         )
-        .map_err(err)
+        .map_err(|error| RouterError::from(error.to_string()))
     }
 
     fn retry_settings<'plan>(&'plan self, plan: &'plan TimeoutPlan) -> RetrySettings<'plan> {
@@ -78,7 +74,7 @@ impl FallbacksAdapter {
     }
 
     async fn execute(&self, run: FallbackRun, kind: AttemptKind) -> Result<Answer, RouterError> {
-        let router = current(self.source.as_ref())?;
+        let router = self.source.current()?;
         let snapshot = router.catalog_snapshot();
         let settings = self.settings_for(&run);
         let plan = self.timeout_plan()?;
@@ -94,7 +90,11 @@ impl FallbacksAdapter {
             budget: self.config.budget.as_deref(),
             observers: &observers,
         };
-        let mut source = Source::new(kind.clone(), snapshot);
+        let mut source = Source {
+            kind: kind.clone(),
+            snapshot,
+            stash: Mutex::new(None),
+        };
         let mut successors = Successors;
         let mut request_map = run.request;
         let mut random = StdRng::from_os_rng();
@@ -107,16 +107,17 @@ impl FallbacksAdapter {
         )
         .await
         .map_err(fallback_error)?;
-        answer_from_response(response, kind, source.stash())
+        answer_from_response(response, kind, &source.stash)
     }
 }
 
 #[async_trait]
 impl FallbackRuns for FallbacksAdapter {
     fn update(&self, model: &str, request: &mut RequestMap) -> Result<(), RouterError> {
-        let router = current(self.source.as_ref())?;
-        update_kwargs_before_fallbacks(request, model, &router.aliases, metadata_key(request))
-            .map_err(err)
+        let router = self.source.current()?;
+        let key = router_metadata_key(text(request, "original_function"));
+        update_kwargs_before_fallbacks(request, model, &router.aliases, key)
+            .map_err(|error| RouterError::from(error.to_string()))
     }
 
     async fn run(
@@ -133,7 +134,8 @@ impl FallbackRuns for FallbacksAdapter {
         run: Box<FallbackRun>,
         attempt: Arc<dyn SyncAttempt>,
     ) -> Result<SyncAnswer, RouterError> {
-        let answer = self.execute(*run, AttemptKind::Sync(attempt)).await?;
-        into_sync(answer)
+        self.execute(*run, AttemptKind::Sync(attempt))
+            .await
+            .and_then(into_sync)
     }
 }

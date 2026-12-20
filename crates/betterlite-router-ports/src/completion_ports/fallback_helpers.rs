@@ -41,23 +41,9 @@ pub(super) enum Answer {
 }
 
 pub(super) struct Source {
-    kind: AttemptKind,
-    snapshot: Arc<DeploymentCatalog>,
-    stash: Mutex<Option<Answer>>,
-}
-
-impl Source {
-    pub(super) const fn new(kind: AttemptKind, snapshot: Arc<DeploymentCatalog>) -> Self {
-        Self {
-            kind,
-            snapshot,
-            stash: Mutex::new(None),
-        }
-    }
-
-    pub(super) fn stash(&self) -> &Mutex<Option<Answer>> {
-        &self.stash
-    }
+    pub(super) kind: AttemptKind,
+    pub(super) snapshot: Arc<DeploymentCatalog>,
+    pub(super) stash: Mutex<Option<Answer>>,
 }
 
 pub(super) struct Dispatch<'hop> {

@@ -6,7 +6,7 @@ use betterlite_router::chat_stream_fallback::adoption::StreamItem;
 use betterlite_router::chat_stream_fallback::ports::{DeploymentHold, StreamFailure};
 use betterlite_sdk::router_completion::types::{DeploymentSlot, RouterError, RouterStream};
 
-use super::errors::no_router;
+use crate::router_source::NoRouter;
 
 pub(super) struct SlotHold(pub(super) Box<dyn DeploymentSlot>);
 
@@ -34,7 +34,7 @@ impl MissingStream {
 impl RouterStream for MissingStream {
     async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
         self.release();
-        Err(no_router())
+        Err(RouterError::from(NoRouter))
     }
 
     async fn close(&mut self) {

@@ -15,7 +15,7 @@ use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::Selection;
 
-use super::errors::{RETRY_SKIPPED, integer_field, list, text};
+use super::errors::{RETRY_SKIPPED, integer, list, text};
 use crate::proxy_router::router::ProxyRouter;
 
 pub(super) enum ChainState {
@@ -95,7 +95,7 @@ pub(super) fn facts_for(selection: &Selection<'_>, request: &RequestMap) -> Requ
         system: request.get("system").cloned(),
         tools: list(request, "tools"),
         response_format: request.contains_key("response_format"),
-        target_order: integer_field(request, "_target_order"),
+        target_order: request.get("_target_order").and_then(integer),
         input_token_count: None,
         compaction_pending: false,
     }

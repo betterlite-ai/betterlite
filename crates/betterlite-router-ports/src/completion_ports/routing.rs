@@ -35,7 +35,7 @@ use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selectio
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
-use super::errors::{current, deployment_spec, err, sdk_deployment};
+use super::errors::{deployment_spec, sdk_deployment};
 use super::routing_helpers::{self, RoutingView};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
@@ -58,8 +58,8 @@ pub struct RoutingConfig {
 }
 
 pub struct RoutingAdapter {
-    source: Arc<dyn RouterSource>,
-    config: Arc<RoutingConfig>,
+    pub source: Arc<dyn RouterSource>,
+    pub config: Arc<RoutingConfig>,
 }
 
 async fn pre_call_tokens(
@@ -89,11 +89,6 @@ async fn pre_call_tokens(
 }
 
 impl RoutingAdapter {
-    #[must_use]
-    pub fn new(source: Arc<dyn RouterSource>, config: Arc<RoutingConfig>) -> Self {
-        Self { source, config }
-    }
-
     fn policy(&self) -> RoutePolicy<'static> {
         RoutePolicy {
             enable_pre_call_checks: self.config.enable_pre_call_checks,
@@ -127,7 +122,8 @@ impl RoutingAdapter {
             model_alias_map: &model_alias,
             view: &view,
         };
-        let mut dispatch = StrategyDispatch::new(self.config.strategy, None).map_err(err)?;
+        let mut dispatch = StrategyDispatch::new(self.config.strategy, None)
+            .map_err(|error| RouterError::from(error.to_string()))?;
         let groups = RoutingGroups::default();
         let shadowing = BTreeSet::new();
         let mut strategy_route = StrategyRoute {
@@ -138,7 +134,8 @@ impl RoutingAdapter {
                 shadowing: &shadowing,
             },
         };
-        let resolved = pipeline::prepare(&resolver, &context, &mut strategy_route).map_err(err)?;
+        let resolved = pipeline::prepare(&resolver, &context, &mut strategy_route)
+            .map_err(|error| RouterError::from(error.to_string()))?;
         Ok((dispatch, resolved))
     }
 
@@ -161,7 +158,7 @@ impl RoutingAdapter {
         let mut random = StdRng::from_os_rng();
         pipeline::route(&context, &mut dispatch, resolved, &mut random)
             .await
-            .map_err(err)
+            .map_err(|error| RouterError::from(error.to_string()))
     }
 
     async fn route_facts(
@@ -187,7 +184,7 @@ impl RoutingAdapter {
     }
 
     async fn run_check(&self, deployment: &Deployment) -> Result<(), RouterError> {
-        let router = current(self.source.as_ref())?;
+        let router = self.source.current()?;
         let (spec, checks) = self.pre_call_parts(deployment)?;
         let snapshot = router.catalog_snapshot();
         let lookup = CatalogLookup {
@@ -207,25 +204,25 @@ impl RoutingAdapter {
                 self.config.cooldown_time,
             )
             .await
-            .map_err(err)
+            .map_err(|error| RouterError::from(error.to_string()))
     }
 
     fn run_sync_check(&self, deployment: &Deployment) -> Result<(), RouterError> {
-        let _router = current(self.source.as_ref())?;
+        let _router = self.source.current()?;
         let (spec, checks) = self.pre_call_parts(deployment)?;
         PreCallChecks {
             deployment: &spec,
             checks: &checks,
         }
         .run()
-        .map_err(err)
+        .map_err(|error| RouterError::from(error.to_string()))
     }
 }
 
 #[async_trait]
 impl Routing for RoutingAdapter {
     async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
-        let router = current(self.source.as_ref())?;
+        let router = self.source.current()?;
         let snapshot = router.catalog_snapshot();
         let facts = self.route_facts(&snapshot, selection).await;
         let skipped = routing_helpers::skipped_ids(selection.3);
@@ -249,12 +246,14 @@ impl Routing for RoutingAdapter {
     }
 
     fn model_names_contains(&self, model: &str) -> bool {
-        current(self.source.as_ref())
+        self.source
+            .current()
             .is_ok_and(|router| router.catalog_snapshot().model_names.contains(model))
     }
 
     fn has_model_id(&self, model: &str) -> bool {
-        current(self.source.as_ref())
+        self.source
+            .current()
             .is_ok_and(|router| router.catalog_snapshot().id_index.contains_key(model))
     }
 
@@ -275,7 +274,7 @@ impl Routing for RoutingAdapter {
     }
 
     fn blocks(&self, model: &str, response: &Json, request: &RequestMap) -> bool {
-        if current(self.source.as_ref()).is_err() {
+        if self.source.current().is_err() {
             return false;
         }
         let (has_choices, first_finish_reason) = routing_helpers::first_choice(response);
