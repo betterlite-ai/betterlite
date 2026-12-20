@@ -3,6 +3,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use betterlite_models::cost_usage::{CostUsage, PromptDetails};
+use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::{JsonObject, ModelInfoLookup, ModelRegistry};
 use betterlite_models::off_peak::schema::OffPeakBlockEntry;
@@ -13,8 +14,6 @@ use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_models::token_cost::{GenericCostRequest, generic_cost_per_token};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
-use serde::Deserialize;
-use serde::de::IgnoredAny;
 
 use crate::catalog_updates::catalog::DeploymentCatalog;
 use crate::deployment_model_info::cache::DiscoveryCache;
@@ -27,14 +26,6 @@ const REFERENCE_PROMPT_TOKENS: i64 = 20_000;
 const REFERENCE_COMPLETION_TOKENS: i64 = 1_000;
 const REFERENCE_CACHED_TOKENS: i64 = 19_000;
 const REFERENCE_CREATION_TOKENS: i64 = 1_000;
-
-#[derive(Deserialize)]
-struct Tables {
-    #[serde(default)]
-    tiered_pricing: Option<Vec<Tier>>,
-    #[serde(default)]
-    off_peak_pricing: Option<BTreeMap<String, IgnoredAny>>,
-}
 
 struct LookupSource<'lookup, Lookup>(&'lookup Lookup, &'lookup JsonObject);
 
@@ -90,20 +81,40 @@ where
 }
 
 // Keeps the tiered and off-peak tables a PriceRecord cannot carry, the way the catalog lookup reads them.
-fn priced_model(info: &JsonObject) -> Option<PricedModel> {
-    let value = serde_json::to_value(info).ok()?;
-    let record: PriceRecord = serde_json::from_value(value.clone()).ok()?;
-    let tables: Tables = serde_json::from_value(value).ok()?;
-    let off_peak_pricing = info
-        .get("off_peak_pricing")
-        .and_then(|block| serde_json::from_value::<OffPeakBlockEntry>(block.clone()).ok())
-        .and_then(|entry| entry.as_block().cloned());
-    let off_peak_cache_read_present = tables
-        .off_peak_pricing
-        .is_some_and(|block| block.contains_key(CACHE_READ_FIELD));
+pub fn priced_model(info: &JsonObject, public: Option<&PricedModel>) -> Option<PricedModel> {
+    let mut record: PriceRecord = serde_json::from_value(serde_json::to_value(info).ok()?).ok()?;
+    if let Some(public_pricing) = public {
+        for (key, value) in &public_pricing.record {
+            record.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    let tiered_pricing = match info.get("tiered_pricing") {
+        Some(value) => serde_json::to_string(value)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Vec<Tier>>(&text).ok())
+            .unwrap_or_default(),
+        None => public.map_or_else(Vec::new, |priced| priced.tiered_pricing.clone()),
+    };
+    let (off_peak_pricing, off_peak_cache_read_present) = match info.get("off_peak_pricing") {
+        Some(value) => {
+            let block = serde_json::to_string(value)
+                .ok()
+                .and_then(|text| serde_json::from_str::<OffPeakBlockEntry>(&text).ok())
+                .and_then(|entry| entry.as_block().cloned());
+            let present =
+                matches!(value, Json::Object(fields) if fields.contains_key(CACHE_READ_FIELD));
+            (block, present)
+        }
+        None => public.map_or((None, false), |priced| {
+            (
+                priced.off_peak_pricing.clone(),
+                priced.off_peak_cache_read_present,
+            )
+        }),
+    };
     Some(PricedModel {
         record,
-        tiered_pricing: tables.tiered_pricing.unwrap_or_default(),
+        tiered_pricing,
         off_peak_pricing,
         off_peak_cache_read_present,
     })
@@ -118,7 +129,7 @@ pub fn reference_cost(
     database: &jiff::tz::TimeZoneDatabase,
     moment: DateTime<Utc>,
 ) -> Option<Decimal> {
-    let priced = priced_model(info)?;
+    let priced = priced_model(info, None)?;
     // The fixed reference request every baseline candidate is ranked on, never the incoming request.
     let usage = CostUsage {
         prompt_tokens: REFERENCE_PROMPT_TOKENS,
