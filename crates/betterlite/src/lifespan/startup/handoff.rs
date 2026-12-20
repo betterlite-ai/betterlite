@@ -85,6 +85,7 @@ pub(super) fn stop_parts(
     (database, stop)
 }
 
+#[expect(clippy::too_many_lines, reason = "one line per Started field")]
 pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started {
     Started {
         tasks: first.tasks.clone(),
