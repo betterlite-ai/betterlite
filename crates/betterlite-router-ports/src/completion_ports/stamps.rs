@@ -1,0 +1,60 @@
+use std::sync::Arc;
+
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::ports::ErrorStamps;
+use betterlite_sdk::router_completion::types::{Deployment, RouterError};
+
+use super::errors::{current, integer, text};
+use crate::router_source::RouterSource;
+
+// B017's deployment num_retries and failed deployment id stamps on a router error.
+pub struct StampsAdapter {
+    source: Arc<dyn RouterSource>,
+}
+
+impl StampsAdapter {
+    #[must_use]
+    pub fn new(source: Arc<dyn RouterSource>) -> Self {
+        Self { source }
+    }
+
+    // _set_deployment_num_retries_on_exception reads a number or a numeric string and ignores anything else.
+    fn deployment_retries(deployment: &Deployment) -> Option<i64> {
+        let value = deployment.litellm_params.get("num_retries")?;
+        if let Json::Text(raw) = value {
+            raw.trim().parse::<i64>().ok()
+        } else {
+            integer(value)
+        }
+    }
+
+    // _stamp_failed_deployment_id_with_effective_model_info prefers the model_info the kwargs carry.
+    fn failed_id<'request>(
+        deployment: &'request Deployment,
+        request: &'request RequestMap,
+    ) -> Option<&'request str> {
+        let effective: &'request JsonObject =
+            if let Some(Json::Object(info)) = request.get("model_info") {
+                info
+            } else {
+                &deployment.model_info
+            };
+        text(effective, "id")
+    }
+}
+
+impl ErrorStamps for StampsAdapter {
+    fn stamp(&self, error: &mut RouterError, deployment: &Deployment, request: &RequestMap) {
+        if current(self.source.as_ref()).is_err() {
+            return;
+        }
+        if error.num_retries.is_none() {
+            error.num_retries = Self::deployment_retries(deployment);
+        }
+        if error.failed_deployment_id.is_none() {
+            error.failed_deployment_id = Self::failed_id(deployment, request).map(str::to_owned);
+        }
+    }
+}
