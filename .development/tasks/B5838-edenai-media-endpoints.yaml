@@ -144,6 +144,7 @@ dod:
     proof: [oracle]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^edenai_transcription::/) | test(/^edenai_videos::/) | test(/^edenai_speech::/) | test(/^edenai_image::/)'
   commands:
     - id: edenai-transcription-tests
       why: The transcription request or reply transform is missing or fails

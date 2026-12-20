@@ -3,10 +3,11 @@ use std::collections::BTreeMap;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_base::error_body::ModelError;
 use betterlite_server_base::model_query::read_query;
+use betterlite_server_management::key_list::query::QueryIssue;
 use betterlite_server_management::key_list::query::values::{IntegerBounds, integer_param};
-use betterlite_server_management::key_list::query::{QueryIssue, ValidationBody};
 
 use crate::agent_endpoints::search::DEFAULT_AGENT_SEARCH_TOP_K;
 
@@ -92,7 +93,7 @@ pub fn parse_list_query(raw: Option<&str>) -> Result<AgentListQuery, Vec<QueryIs
 pub(crate) fn validation_response(issues: Vec<QueryIssue>) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody { detail: issues }),
+        Json(DetailBody { detail: issues }),
     )
         .into_response()
 }

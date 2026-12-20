@@ -584,3 +584,50 @@ fn callback_type_from_a_missing_variable_names_its_path() {
         if variable == "GENERIC_CB_TYPE" && path == "callback_settings.my_webhook.callback_type")
     );
 }
+
+#[test]
+fn interception_list_keeps_order() {
+    let settings = load(
+        "litellm_settings:\n  callbacks: [websearch_interception, prometheus, code_interpreter_interception, compression_interception, websearch_interception]\n",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        settings.callbacks,
+        [
+            "websearch_interception",
+            "prometheus",
+            "code_interpreter_interception",
+            "compression_interception",
+            "websearch_interception",
+        ]
+    );
+}
+
+#[rstest]
+#[case::search("websearch_interception")]
+#[case::interpreter("code_interpreter_interception")]
+fn interception_is_list_only(#[case] name: &str) {
+    assert!(CallbackName::from_name(name).is_none());
+    let source = format!(
+        "litellm_settings:\n  callbacks: [{name}]\n  success_callback: [{name}]\n  failure_callback: [{name}]\n"
+    );
+    let error = load(&source, &[]).unwrap_err();
+    assert!(matches!(error, ConfigError::Unsupported { paths }
+        if paths == ["litellm_settings.success_callback", "litellm_settings.failure_callback"]));
+    let scalar = format!("litellm_settings:\n  callbacks: {name}\n");
+    let error_scalar = load(&scalar, &[]).unwrap_err();
+    assert!(matches!(error_scalar, ConfigError::Unsupported { paths }
+        if paths == ["litellm_settings.callbacks"]));
+}
+
+#[test]
+fn interception_rejects_unknown() {
+    let error = load(
+        "litellm_settings:\n  callbacks: [websearch_interception, unknown_interception]\n",
+        &[],
+    )
+    .unwrap_err();
+    assert!(matches!(error, ConfigError::Unsupported { paths }
+        if paths == ["litellm_settings.callbacks"]));
+}

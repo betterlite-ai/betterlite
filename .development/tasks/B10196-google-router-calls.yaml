@@ -59,6 +59,7 @@ dod:
     proof: [deviation-rows]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^app::inference::google_sdk_call::/) | test(/^app::inference::router_routing::/) | test(/^app::inference::router_calls::/) | test(/^messages_call::/)'
   commands:
     - id: sdk-call-tests
       why: the data split loses a field, the adapter is not used, the answer shape is wrong or an executor answers the wrong outcome

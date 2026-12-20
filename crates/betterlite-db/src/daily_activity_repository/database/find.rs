@@ -27,7 +27,9 @@ pub async fn find_daily_query(
     let rows = client.query(sql.as_str(), &params).await.map_err(backend)?;
     let mut decoded = Vec::with_capacity(rows.len());
     for row in &rows {
-        decoded.push(daily_activity_row(row).map_err(|source| DbError::InvalidRecord { source })?);
+        decoded.push(
+            daily_activity_row(row, table).map_err(|source| DbError::InvalidRecord { source })?,
+        );
     }
     Ok(decoded)
 }

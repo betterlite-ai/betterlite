@@ -95,7 +95,7 @@ out_of_scope:
   - "The step and its ports: B8800, B8801 and B8802. The preparation itself: B1103. The ProxyLogging hooks and their pub methods: B8399 over B8392, B8394 and B8395."
   - "The chat stream body (the SSE data generator, the stream guardrail wrapper and the per-chunk hook): B8633 over B8632 and B6370."
   - "The proxy-logging, unified-lifecycle and limiter HTTP cases, which need the hooks service B10341 installs: B10579."
-  - "Arming the chat stream's RequestParking when post-call guardrails are active (B10334's ChatWrapper producer): unowned; B10351 does it for /v1/messages and /v1/responses only."
+  - "Arming the chat stream's RequestParking when post-call guardrails are active (B10334's ChatWrapper producer): B10596; B10351 does it for /v1/messages and /v1/responses only."
 pitfalls:
   - "The path model of /engines/{model}/chat/completions and /engines/{model}/completions is the input model, not a body field, so resolve_inference_model must see it."
   - "Picking the deployment before the pre-call routes on the client's model and misses aliases and the router settings override."

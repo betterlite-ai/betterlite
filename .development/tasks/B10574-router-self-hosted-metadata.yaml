@@ -129,6 +129,7 @@ dod:
   proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^proxy_router::/) | test(/^routes::model_info_v1::/) | test(/^routes::model_info_v2::/) | test(/^lifespan::router_boot::/) | test(/^lifespan::sync_wiring::/) | test(/^deployment_sync::/)'
   commands:
   - id: live-tests
     why: the live router does not ask, asks more than LiteLLM does, or a config copy asks too
@@ -164,8 +165,8 @@ oracle_cases:
 deviations: []
 out_of_scope:
 - "SelfHostedHttp, SelfHostedCredentials, SelfHostedMetadata and the KnownModelNames view: B10573, before this task."
-- "/utils/model_info: B10575. The /models listing, its rows and the wildcard deployment rows: B10491 and B10576."
-- "The config copies' rows (model_info_shared.rs build_router, model_management state, file_content_route catalog) keep their own router; moving them onto the live router is outside this task, and they read the cost map only."
+- "/utils/model_info: B10575, then B10606 over this task's read caches. The /models listing, its rows and the wildcard deployment rows: B10491 and B10576."
+- "The model_management routes move onto the live router in B10607, after this task. The model_info_v1 and v2 rows, the EnrichContext registry, the discovered info and the file_content_route catalog move onto the live router in B10608, after this task, which also removes the empty-handle fallback."
 - "Swapping the cost map under a running router: B10428, which edits the same builders and model_info.rs."
 pitfalls:
 - "B10411 moves the cost-map read in router_model_info (model_info.rs L107) to a per-call load and B10428 makes the builders take the live store; whichever lands first, keep its read and add the self-hosted source and the read cache beside it."
@@ -174,6 +175,7 @@ pitfalls:
 - "Lemonade has no static check, so the lookup after registration asks again; only the read cache stops the /v1/model/info step from asking a third time."
 - "RouterModelInfo is built in ProxyRouter::build before the router exists; give it the lookups from build_live's argument, not from a router field."
 - "The model_info_v1 and v2 tests build states with no installed router; the live_router_ tests install one through state.shared.router."
+- "B10606 hands the read MetadataCaches to /utils/model_info, so keep it a pub field of ProxyRouter and clear it with model_info_cache in invalidate_router_caches too."
 review_level: standard
 budget:
   max_changed_lines: 1500

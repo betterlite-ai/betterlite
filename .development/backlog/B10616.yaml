@@ -1,0 +1,13 @@
+id: B10616
+milestone: M8 platform
+title: The router's counters, cooldown service, queue and cooldown reads build outside the server, for the server and the Python router
+status: todo
+depends_on: [B10544]
+file: tasks/B10616-shared-router-caches.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

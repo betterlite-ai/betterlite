@@ -2242,6 +2242,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "betterlite-config",
+ "betterlite-error",
  "betterlite-http-fixture",
  "betterlite-interactions",
  "betterlite-models",
@@ -4760,15 +4761,18 @@ dependencies = [
 name = "betterlite-router-ports"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "betterlite-bedrock",
  "betterlite-config",
  "betterlite-context",
  "betterlite-core",
+ "betterlite-http",
  "betterlite-models",
  "betterlite-openai",
  "betterlite-redis",
  "betterlite-router",
  "betterlite-secret-managers",
+ "betterlite-tokenizer",
  "futures-util",
  "indexmap 2.14.2",
  "jiff",
