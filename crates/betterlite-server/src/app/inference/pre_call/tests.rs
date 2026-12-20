@@ -52,6 +52,14 @@ async fn run(
         .await
 }
 
+// PreCallOutput has no Debug, so a refusal is read with a pattern instead of expect_err
+async fn refused(state: &Arc<ServerState>, caller: &UserAPIKeyAuth, body: &str) -> PreCallError {
+    let Err(error) = run(state, caller, body).await else {
+        panic!("the pre-call step refuses the request");
+    };
+    error
+}
+
 fn model(data: &JsonMap) -> Option<&str> {
     data.get("model").and_then(JsonValue::as_str)
 }
@@ -80,9 +88,7 @@ async fn denied_alias_keeps_the_model() {
     let caller = key(
         r#"{"api_key":"key-1","models":["first"],"router_settings":{"model_group_alias":{"alias":"second"}}}"#,
     );
-    let denied = run(&state, &caller, ALIAS_BODY)
-        .await
-        .expect_err("the key may not call the alias target");
+    let denied = refused(&state, &caller, ALIAS_BODY).await;
     let PreCallFailure::Proxy(exception) = &denied.failure else {
         panic!("the denial is a proxy exception: {denied:?}");
     };
@@ -112,6 +118,15 @@ async fn access_group_alias_allowed() {
     "",
     r#"{"api_key":"key-1","router_settings":{"fallbacks":[{"first":["second"]}]}}"#
 )]
+#[case::generic_entry("", r#"{"router_settings":{"fallbacks":[{"*":["second"]}]}}"#)]
+#[case::group_before_generic(
+    "",
+    r#"{"router_settings":{"fallbacks":[{"*":["first"]},{"first":["second"]}]}}"#
+)]
+#[case::parameter_target(
+    "",
+    r#"{"router_settings":{"fallbacks":[{"first":[{"model":"second"}]}]}}"#
+)]
 #[tokio::test]
 async fn limited_model_falls_back(#[case] setting: &str, #[case] wire: &str) {
     let state = server_state(&format!("{TWO_MODELS}{setting}"));
@@ -126,9 +141,7 @@ async fn limited_model_falls_back(#[case] setting: &str, #[case] wire: &str) {
 async fn limit_without_fallbacks_fails() {
     let state = server_state(TWO_MODELS);
     install_guardrail(&state, TestGuardrail::LimitModel("first"));
-    let limited = run(&state, &key(r#"{"api_key":"key-1"}"#), FIRST_BODY)
-        .await
-        .expect_err("no fallback is configured for the limited group");
+    let limited = refused(&state, &key(r#"{"api_key":"key-1"}"#), FIRST_BODY).await;
     assert!(
         matches!(limited.failure, PreCallFailure::RateLimited(_)),
         "the local limit stays a rate limit: {limited:?}"
@@ -139,9 +152,7 @@ async fn limit_without_fallbacks_fails() {
 async fn guardrail_blocks_the_request() {
     let state = server_state(TWO_MODELS);
     install_guardrail(&state, TestGuardrail::Block);
-    let blocked = run(&state, &key(r#"{"api_key":"key-1"}"#), FIRST_BODY)
-        .await
-        .expect_err("the pre_call guardrail refuses the request");
+    let blocked = refused(&state, &key(r#"{"api_key":"key-1"}"#), FIRST_BODY).await;
     assert_eq!(
         blocked.failure,
         PreCallFailure::Http {
