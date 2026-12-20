@@ -81,14 +81,17 @@ async fn exhausted_group_answers_429(#[case] cooling: &[&str], #[case] error_typ
     assert_eq!(metadata.provider.as_deref(), Some(""));
 }
 
-// get_model_list falls back to the first "*" entry of router_settings.fallbacks for a model no group serves
+// get_model_list falls back to the first "*" entry of router_settings.fallbacks for a model no group serves; a parameterized entry routes its model group (deviation)
+#[rstest]
+#[case::bare(r#""chat""#)]
+#[case::parameterized(r#"{"model":"chat","api_base":"https://alt.example/v1"}"#)]
 #[tokio::test]
-async fn wildcard_default_fallback_routes_unknown_models() {
+async fn wildcard_default_fallback_routes_unknown_models(#[case] configured: &str) {
     let mut settings = parts(vec![
         entry("chat", "dep-a", "openai/gpt-4o"),
         entry("chat", "dep-b", "openai/gpt-4o-mini"),
     ]);
-    let target = FallbackTarget::Model(String::from("chat"));
+    let target = serde_json::from_str::<FallbackTarget>(configured).unwrap();
     settings.settings.fallbacks = vec![BTreeMap::from([(String::from("*"), vec![target])])];
     let router = Arc::new(ProxyRouter::build(settings).unwrap());
     let picked = pick(router, plain_config(), "missing").await.unwrap();

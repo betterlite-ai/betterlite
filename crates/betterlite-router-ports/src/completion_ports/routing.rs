@@ -34,7 +34,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::Routing;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
 use rand::SeedableRng as _;
-use rand::rngs::StdRng;
+use rand::rngs::{StdRng, SysRng};
 
 use super::chains::{parse_chain, resolve};
 use super::error_classes::{pre_call_error, routing_error};
@@ -138,7 +138,11 @@ impl RoutingAdapter {
             policy: self.policy(),
             clients: None,
         };
-        let mut random = StdRng::from_os_rng();
+        let mut random = StdRng::try_from_rng(&mut SysRng).map_err(|error| {
+            RouterError::from(format!(
+                "the router could not seed its random source: {error}"
+            ))
+        })?;
         pipeline::route(&context, &mut dispatch, resolved, &mut random)
             .await
             .map_err(routing_error)

@@ -245,6 +245,43 @@ async fn fallback_hops_carry_attempted_targets() {
     );
 }
 
+fn backup_fails_down(request: &RequestMap) -> Option<ErrorClass> {
+    (request.get("model") == Some(&text("backup"))).then(server_error)
+}
+
+// a mid-stream fallback re-enters the walk with its hop's request: the tried groups stay tried and chat's chain still resolves
+#[tokio::test]
+async fn reentered_hops_keep_the_walk() {
+    let entries = vec![
+        entry("chat", "dep-a", "openai/gpt-4o"),
+        entry("chat", "dep-b", "openai/gpt-4o-mini"),
+        entry("backup", "dep-c", "openai/gpt-4.1"),
+        entry("backup", "dep-d", "openai/gpt-4.1-mini"),
+        entry("third", "dep-e", "openai/gpt-4.1-nano"),
+    ];
+    let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
+    let chains = [r#"[{"chat":["backup","third"]}]"#, "null", "null"];
+    let services = Arc::new(Services);
+    let first_run = run_of(chat_request("chat"), chains);
+    let first = walk(
+        Arc::clone(&router),
+        Arc::clone(&services),
+        first_run,
+        chat_fails_down,
+    )
+    .await;
+    assert_eq!(first.models, models(&["chat", "chat", "backup"]));
+    let hop = first.seen.last().unwrap().clone();
+    let walked = walk(router, services, run_of(hop, chains), backup_fails_down).await;
+    assert_eq!(walked.models, models(&["backup", "backup", "third"]));
+    let third = walked.seen.last().unwrap();
+    assert_eq!(
+        third.get(ATTEMPTED_TARGETS),
+        Some(&Json::List(vec![text("backup"), text("chat")]))
+    );
+    walked.answer.unwrap();
+}
+
 fn ordered(id: &str, order: u8, in_model_info: bool) -> ModelEntry {
     let mut deployment = entry("chat", id, "openai/gpt-4o");
     let level = Json::Number(Number::from(order));

@@ -24,6 +24,7 @@ use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteSe
 use betterlite_router::router_observations::counter::{CounterError, CounterSink, Increment};
 use betterlite_router::router_predicates::params::{ParamSupport, ResolvedProvider};
 use betterlite_router::routing_timeouts::plan::RouterTimeouts;
+use betterlite_router::routing_timeouts::seconds::Seconds as TimeoutSeconds;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallError};
 use betterlite_router::static_eligibility::tokens::{TokenCountError, TokenCounter, TokenLimits};
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
@@ -371,7 +372,7 @@ impl FallbackRuns for Walks {
 // the ten-minute router timeout every adapter case runs under
 pub(crate) fn router_timeouts() -> RouterTimeouts {
     RouterTimeouts {
-        timeout: Seconds(600.0_f64),
+        timeout: TimeoutSeconds(600.0_f64),
         stream_timeout: None,
         request_timeout: None,
         default_stream_timeout: None,

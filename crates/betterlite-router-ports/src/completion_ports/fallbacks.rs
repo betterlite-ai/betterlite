@@ -3,13 +3,16 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::Settings;
-use betterlite_router::fallback_attempts::engine::{self, FallbackRun as EngineRun, RetrySettings};
+use betterlite_router::fallback_attempts::engine::{
+    self, AttemptState, FallbackRun as EngineRun, RetrySettings, Walk,
+};
 use betterlite_router::fallback_attempts::hops::{FallbackAccessCheck, FallbackBudgetCheck};
 use betterlite_router::fallback_attempts::metadata::router_metadata_key;
 use betterlite_router::fallback_attempts::targets::update_kwargs_before_fallbacks;
 use betterlite_router::fallback_plans::chains::ProviderNames;
 use betterlite_router::retry_policy::backoff::BackoffSettings;
 use betterlite_router::retry_policy::policy::RetryPolicies;
+use betterlite_router::router_core::headers::Response;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::routing_timeouts::plan::{
     DeploymentTimeouts, RequestTimeouts, RouterTimeouts, TimeoutPlan,
@@ -20,7 +23,7 @@ use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterError, SyncAnswer, SyncAttempt,
 };
 use rand::SeedableRng as _;
-use rand::rngs::StdRng;
+use rand::rngs::{StdRng, SysRng};
 
 use super::chains::ParsedChains;
 use super::error_classes::timeout_error;
@@ -29,6 +32,7 @@ use super::fallback_helpers::{Answer, AttemptKind, Source};
 use super::fallback_support::{
     NameTables, answer_from_response, fallback_error, into_async, into_sync,
 };
+use super::routing_helpers::stamped_attempts;
 use super::successors::Successors;
 use crate::router_source::RouterSource;
 
@@ -117,18 +121,36 @@ impl FallbacksAdapter {
             router: &router,
             snapshot: &snapshot,
         };
-        let mut random = StdRng::from_os_rng();
-        let response = engine::run(
-            &mut source,
-            &mut successors,
-            &mut run.request,
-            &engine_run,
-            &mut random,
-        )
-        .await
-        .map_err(fallback_error)?;
+        let response =
+            walk_hops(&mut source, &mut successors, &mut run.request, &engine_run).await?;
         answer_from_response(response, kind, &source.stash)
     }
+}
+
+// a mid-stream fallback re-enters with its hop's request, so the walk keeps the stamped targets and the first hop's metadata
+async fn walk_hops(
+    source: &mut Source<'_>,
+    successors: &mut Successors<'_>,
+    request: &mut RequestMap,
+    engine_run: &EngineRun<'_>,
+) -> Result<Response, RouterError> {
+    let carried = stamped_attempts(request, text(request, "model").unwrap_or_default());
+    let mut state = AttemptState {
+        tracked: carried.is_some(),
+        attempted: carried.unwrap_or_default(),
+    };
+    let mut walk = Walk {
+        state: &mut state,
+        run: engine_run,
+    };
+    let mut random = StdRng::try_from_rng(&mut SysRng).map_err(|error| {
+        RouterError::from(format!(
+            "the router could not seed its random source: {error}"
+        ))
+    })?;
+    engine::async_function_with_fallbacks(source, successors, request, &mut walk, &mut random)
+        .await
+        .map_err(fallback_error)
 }
 
 #[async_trait]

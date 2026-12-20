@@ -95,7 +95,7 @@ impl ApiBaseHooks for VertexHooks {
 impl RuntimeApiBase {
     #[must_use]
     pub fn bundled() -> Self {
-        let catalog = BundledCatalog::default();
+        let mut catalog = BundledCatalog::default();
         Self {
             tables: CatalogTables::new(catalog.get()),
         }

@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::deployment_catalog::types::{CandidateView, CatalogLookupError};
+use betterlite_router::deployment_catalog::error::CatalogLookupError;
+use betterlite_router::deployment_catalog::types::CandidateView;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::targets::target_model_group;
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;

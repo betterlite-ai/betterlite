@@ -136,9 +136,10 @@ impl AttemptDispatch for Dispatch<'_> {
     // _async_get_healthy_deployments, whose lookup failure leaves no deployments, then the three chains as given
     async fn availability(&mut self) -> Result<Availability, RoutingError> {
         let source = self.source;
-        let queries = source.router.catalog_queries(source.snapshot);
         let group = Some(self.hop.model_group.as_str());
-        let all = queries
+        let all = source
+            .router
+            .catalog_queries(source.snapshot)
             .lookup
             .get_model_list(group, None)
             .unwrap_or_default();
