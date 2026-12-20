@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use axum::http::header::HeaderMap;
 use betterlite_config::sections::settings::JsonValue;
@@ -6,6 +7,8 @@ use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 use crate::api::mcp_rest_tools::reply::ToolListReply;
+
+use super::ToolCallFailure;
 
 #[derive(Serialize)]
 pub(super) struct ParameterDetail<'detail> {
@@ -43,5 +46,12 @@ pub(super) fn detail_message(detail: &JsonValue) -> String {
         | JsonValue::Number(_)
         | JsonValue::Array(_)
         | JsonValue::Object(_)) => other.to_string(),
+    }
+}
+
+// The serde error is behind an Arc because a test fake returns a stored failure, and serde_json::Error is not Clone
+impl From<serde_json::Error> for ToolCallFailure {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Serialization(Arc::new(error))
     }
 }
