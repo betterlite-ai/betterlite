@@ -126,14 +126,25 @@ async fn aggregator_start_completes() {
     assert!(get_proxy_hook(logging, "parallel_request_limiter").is_none());
     start(&state).await.unwrap();
     let active = callbacks(logging).await;
-    assert!(PROXY_HOOKS.iter().all(|(name, _)| {
-        let hook = get_proxy_hook(logging, name).unwrap();
-        active
+    assert!(
+        PROXY_HOOKS
             .iter()
-            .filter(|built| Arc::ptr_eq(built, &hook))
-            .count()
-            == 1
-    }));
+            .copied()
+            .all(|(name, requires_database)| {
+                let hook = get_proxy_hook(logging, name);
+                if requires_database {
+                    return hook.is_none();
+                }
+                let Some(hook) = hook else {
+                    return false;
+                };
+                active
+                    .iter()
+                    .filter(|built| Arc::ptr_eq(built, &hook))
+                    .count()
+                    == 1
+            })
+    );
     logging_wiring::Slot::wiring(&state)
         .unwrap()
         .pipeline
