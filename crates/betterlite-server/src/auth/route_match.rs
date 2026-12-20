@@ -67,12 +67,6 @@ const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
 const MODEL_BLOCK_ROUTES: [&str; 2] = ["/model/block", "/model/unblock"];
 // model_deprecations serves both spellings, and no admitted table carries either
 const MODEL_DEPRECATION_ROUTES: [&str; 2] = ["/model/deprecations", "/v1/model/deprecations"];
-// key_management_endpoints registers these two routes without adding them to LiteLLM's route tables
-const CREDENTIAL_MIGRATION_ROUTES: [&str; 2] = [
-    "/credentials/migrate-encryption",
-    "/credentials/migrate-encryption/check",
-];
-
 // B2342's organization settings form patches through the v2 route; no route table carries the template
 const ORGANIZATION_V2_PATCH_PATTERN: &str = "/v2/organization/{organization_id}";
 
@@ -161,7 +155,6 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || CUSTOMER_WRITE_ROUTES.contains(&route)
         || route == TEAM_FILTER_UI_PATH
         || check_route_access(route, &management_routes::admin_viewer_routes())
-        || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
         || credential_routes::methods(route).is_some()
         || BUDGET_ROUTES.contains(&route)
         || TAG_ROUTE_PATHS.contains(&route)

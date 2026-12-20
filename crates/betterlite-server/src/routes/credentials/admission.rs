@@ -2,8 +2,13 @@ use axum::http::{Method, header::ALLOW};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::route_match::templates::check_route_access;
 
-use super::CREDENTIAL_MIGRATION_ROUTES;
 use crate::api::vector_file_routes::failure::detail_response;
+
+// These static paths share the credential prefix but the rotation router owns their methods.
+const MIGRATION_ROUTES: [&str; 2] = [
+    "/credentials/migrate-encryption",
+    "/credentials/migrate-encryption/check",
+];
 
 // Starlette uses the first partial match's method in Allow. Its :path converter accepts an empty name.
 pub(super) fn methods(route: &str) -> Option<&'static [&'static str]> {
@@ -19,7 +24,7 @@ pub(super) fn methods(route: &str) -> Option<&'static [&'static str]> {
 }
 
 pub(super) fn method_error(route: &str, method: &Method) -> Option<Response> {
-    if CREDENTIAL_MIGRATION_ROUTES.contains(&route) {
+    if MIGRATION_ROUTES.contains(&route) {
         return None;
     }
     let allowed = methods(route)?;

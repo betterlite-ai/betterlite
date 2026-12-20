@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
+use axum::response::Response;
 use betterlite_config::credentials::CredentialItem;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_db::auxiliary_repository::repository::TableError;
@@ -499,6 +500,27 @@ fn auth_rejects_unregistered_paths(#[case] method: &str, #[case] path: &str) {
     admit(path, method).unwrap_err();
 }
 
+async fn request_without_key(method: Method, path: &str) -> Response {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-credential-admin"));
+    let app = router(state_for(&config), Router::new(), Router::new());
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
+    app.oneshot(request).await.unwrap()
+}
+
+#[rstest]
+#[case::migrate(Method::POST, "/credentials/migrate-encryption")]
+#[case::check(Method::GET, "/credentials/migrate-encryption/check")]
+#[tokio::test]
+async fn migration_reaches_auth(#[case] method: Method, #[case] path: &str) {
+    let response = request_without_key(method, path).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
 #[rstest]
 #[case::collection(Method::PUT, "/credentials", "POST")]
 #[case::wrong_method(Method::PUT, "/credentials/team/key", "DELETE")]
@@ -510,15 +532,7 @@ fn auth_rejects_unregistered_paths(#[case] method: &str, #[case] path: &str) {
 #[case::model(Method::PUT, "/credentials/by_model/id", "GET")]
 #[tokio::test]
 async fn method_error_before_auth(#[case] method: Method, #[case] path: &str, #[case] allow: &str) {
-    let mut config = empty_config();
-    config.general_settings.master_key = Some(SecretString::from("sk-credential-admin"));
-    let app = router(state_for(&config), Router::new(), Router::new());
-    let request = Request::builder()
-        .method(method)
-        .uri(path)
-        .body(Body::empty())
-        .unwrap();
-    let response = app.oneshot(request).await.unwrap();
+    let response = request_without_key(method, path).await;
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(response.headers().get(header::ALLOW).unwrap(), allow);
     let body = to_bytes(response.into_body(), 1024).await.unwrap();
