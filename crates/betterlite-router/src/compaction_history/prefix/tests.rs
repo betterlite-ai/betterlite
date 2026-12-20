@@ -736,6 +736,50 @@ fn prefix_accepts_output_blocks_without_detail() {
 }
 
 #[test]
+fn prefix_rejects_message_image_without_detail() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"message","role":"user","content":[{"type":"input_image"}]}]"#,
+    )
+    .unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let error = prefix.messages(&items, &request).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Validation(
+            RequestValidationError::Invalid {
+                position: 0,
+                kind,
+                ..
+            }
+        )) if kind == "message"
+    ));
+}
+
+#[test]
+fn prefix_rejects_null_message_file_detail() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"message","role":"user","content":[{"type":"input_file","detail":null}]}]"#,
+    )
+    .unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let error = prefix.messages(&items, &request).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Validation(
+            RequestValidationError::Invalid {
+                position: 0,
+                kind,
+                ..
+            }
+        )) if kind == "message"
+    ));
+}
+
+#[test]
 fn compactor_input_reads_the_cache() {
     let prefix = CachedPrefix {
         cache: Arc::new(cache_with_cached_call("call_cached")),
