@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_character_calls::error::CharacterCallFailure;
@@ -17,6 +18,7 @@ use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKi
 use betterlite_core::operation::video_create_character::Direct;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
+use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_logging::logging_pre_post::env::{
     DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
 };
@@ -31,8 +33,6 @@ use serde::Deserialize;
 use super::catalog::Catalog;
 use super::transport::Provider;
 use crate::state::ServerState;
-use betterlite_config::tls::TlsPolicy;
-use betterlite_http::interactions::base::clients::HttpClients;
 
 pub(super) struct Calls {
     pub(super) server: Arc<ServerState>,
@@ -230,7 +230,11 @@ impl Arguments {
                 litellm_call_id: self.litellm_call_id,
                 timeout: self.timeout,
                 extra: self.extra,
-                ..CreateCharacterCall::default()
+                extra_body: None,
+                extra_query: None,
+                extra_headers: None,
+                mock_response: None,
+                is_async: true,
             };
             avideo_create_character(handler, deps, &call).await
         } else {
@@ -240,7 +244,11 @@ impl Arguments {
                 litellm_call_id: self.litellm_call_id,
                 timeout: self.timeout,
                 extra: self.extra,
-                ..GetCharacterCall::default()
+                extra_body: None,
+                extra_query: None,
+                extra_headers: None,
+                mock_response: None,
+                is_async: true,
             };
             avideo_get_character(handler, deps, &call).await
         }
