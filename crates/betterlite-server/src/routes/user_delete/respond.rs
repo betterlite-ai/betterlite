@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_server_management::user_delete::error::{
     FailureStatus, UserDeleteError, UserDeleteRejection,
@@ -10,11 +11,6 @@ use serde::Serialize;
 use crate::error_body::json_error;
 
 mod tests;
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: ErrorDetail,
-}
 
 #[derive(Serialize)]
 struct ErrorDetail {

@@ -15,6 +15,7 @@ use betterlite_db::team_repository::decoder::decode_team_record;
 use betterlite_db::team_repository::repository::TeamTable;
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
 use betterlite_server_base::team_access::access::OrgRoles;
@@ -127,11 +128,6 @@ pub(crate) fn team_callback_audit(state: &Arc<ServerState>) -> TeamCallbackAudit
 
 // FastAPI's 422 for a body the AddTeamCallback validator rejects
 #[derive(Serialize)]
-struct ValidationBody {
-    detail: [ValidationIssue; 1],
-}
-
-#[derive(Serialize)]
 struct ValidationIssue {
     #[serde(rename = "type")]
     issue_type: &'static str,
@@ -142,7 +138,7 @@ struct ValidationIssue {
 pub(crate) fn validation_response(error: &MemberContractError) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody {
+        Json(DetailBody {
             detail: [ValidationIssue {
                 issue_type: "value_error",
                 loc: ["body"],
@@ -151,11 +147,6 @@ pub(crate) fn validation_response(error: &MemberContractError) -> Response {
         }),
     )
         .into_response()
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: ErrorDetail,
 }
 
 fn proxy_response(
