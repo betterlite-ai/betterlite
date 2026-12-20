@@ -3,9 +3,9 @@ use axum::extract::{Extension, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_management::user_activity::query::QueryIssue;
-use serde::Serialize;
 
 use crate::daily_activity_common::scope::resolved_scope;
 use crate::daily_activity_entities::EntityScopeContext;
@@ -110,12 +110,7 @@ fn scoped<'caller>(
 fn validation(issues: Vec<QueryIssue>) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(ValidationBody { detail: issues }),
+        Json(DetailBody { detail: issues }),
     )
         .into_response()
-}
-
-#[derive(Serialize)]
-struct ValidationBody {
-    detail: Vec<QueryIssue>,
 }
