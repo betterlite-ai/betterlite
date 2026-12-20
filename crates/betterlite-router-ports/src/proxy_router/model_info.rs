@@ -1,5 +1,5 @@
 use std::convert::Infallible;
-use std::sync::PoisonError;
+use std::sync::{Arc, MutexGuard, PoisonError};
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_core::cost::completion::lookup::NoHfConfig;
@@ -15,10 +15,13 @@ use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_metadata_resolution::{MetadataEnvironment, MetadataRequest};
-use betterlite_models::model_registration::{JsonObject, ModelInfoLookup};
+use betterlite_models::model_registration::{JsonObject, ModelInfoLookup, ModelRegistry};
 use betterlite_models::provider_metadata_factory::selection::MetadataQuery;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_router::deployment_model_info::metadata::ModelMetadataSource;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::deployment_model_info::cache::DiscoveryCache;
+use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
+use betterlite_router::deployment_model_info::metadata::{ModelMetadataSource, RouterMetadata};
 use futures_util::FutureExt as _;
 
 use super::parameters::OpenAiParameters;
@@ -54,6 +57,47 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
     #[cfg_attr(test, mutants::skip)]
     fn clear_caches(&self) {
         self.cache.cache_clear();
+    }
+}
+
+// The tables one installed-router read borrows: its catalog snapshot, resolver, port and registration registry.
+pub struct InstalledRouter<'router> {
+    pub snapshot: Arc<DeploymentCatalog>,
+    pub resolution: ResolutionContext<'router>,
+    pub discovery: &'router DiscoveryCache,
+    pub source: RouterModelMetadata<'router>,
+    pub registry: MutexGuard<'router, ModelRegistry>,
+}
+
+impl<'router> InstalledRouter<'router> {
+    #[must_use]
+    pub fn new(router: &'router ProxyRouter) -> Self {
+        let registry = router
+            .registry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Self {
+            snapshot: router.catalog_snapshot(),
+            resolution: router.lookup.resolution(),
+            discovery: &router.discovery,
+            source: RouterModelMetadata { router },
+            registry,
+        }
+    }
+
+    // the metadata the deployment read and the group aggregation both borrow
+    #[must_use]
+    pub fn metadata<'read, 'catalog>(
+        &'read self,
+        catalog: &'read CatalogSnapshot<'catalog>,
+    ) -> RouterMetadata<'read, 'catalog, 'router, RouterModelMetadata<'router>> {
+        RouterMetadata {
+            snapshot: catalog,
+            discovery: self.discovery,
+            registry: &self.registry,
+            resolution: &self.resolution,
+            source: &self.source,
+        }
     }
 }
 

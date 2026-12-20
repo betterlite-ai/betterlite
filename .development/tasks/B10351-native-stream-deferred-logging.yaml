@@ -17,22 +17,24 @@ description: >-
 
 
   Arming. For every streamed /v1/messages request, native or bridged, since LiteLLM's arming site cannot tell the
-  producers apart, and every streamed /v1/responses create: when B10334's has_post_call_guardrails answers true for
-  ProxyLogging's callbacks, build one RequestParking over the request's state and call arm_deferred_stream_dispatch
-  with the Native producer and the route type (anthropic_messages or aresponses) as soon as the outcome is a stream,
-  before the generator takes its first chunk. For /v1/messages that is in the pipeline (api/anthropic_messages_routes/
+  producers apart, and every streamed /v1/responses create: call B10596's arm_request (proxy_logging/deferred_stream/
+  arming.rs) with `StreamProducer::Native(worker)` and the route type (anthropic_messages or aresponses) as soon as
+  the outcome is a stream, before the generator takes its first chunk. arm_request runs B10346's
+  post_call_guardrails_active itself and builds the one RequestParking over the request's state with its live request
+  data handle; pass B10596's SlotCosts as its costs, its counter a TokenizerCounter over the `Extension<Arc<Counter>>` server.rs layers on every route, and B10596's success_logging deferred DeferredSuccess over the
+  request's state as its success. For /v1/messages that is in the pipeline (api/anthropic_messages_routes/
   pipeline/), where the stream outcome arrives; for /v1/responses it is in stream.rs. Its worker is the pass-through
-  runtime's LoggingWorker<StreamLoggingJob> (B8640's RuntimeInputs.worker), and its request data handle is the
-  DeferredRequestData B8633 builds for chat. A request with no post-call guardrail arms nothing and logs as it does
-  today.
+  runtime's LoggingWorker<StreamLoggingJob> (B8640's RuntimeInputs.worker), and its request data is the request data
+  the generator gets, converted to RequestData. A request with no post-call guardrail arms nothing and logs as it
+  does today.
 
 
   The generator. The same RequestParking must reach the generator's cleanup and its stream hooks' deferred fire, as
   B8633 hands it for chat. The cleanup is B8633's per-request constructor, which B7980 (routes/anthropic_messages.rs)
-  and B8636 (routes/responses.rs) already call: pass it this RequestParking. For the hooks, use the argument B8633
-  uses for chat; when B8632's stream_generator (app/inference/stream_generator.rs) and B7980's shared_stream_generator
-  (app/inference/shared_stream_ports/) take none, add one optional `Option<Arc<RequestParking>>` argument to both,
-  None for every route that does not arm.
+  and B8636 (routes/responses.rs) already call: pass it this RequestParking. For the hooks, B8632's stream_generator
+  (app/inference/stream_generator.rs) already takes `parking: Option<Arc<RequestParking>>`, which B10596 passes for
+  chat; pass the armed parking there, and when B7980's shared_stream_generator (app/inference/shared_stream_ports/)
+  takes none, add the same optional argument to it, None for every route that does not arm.
 
 
   Messages (routes/anthropic_messages/gateway/stream_logging/ and port/). When the native stream ends and the
@@ -104,7 +106,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "The parked state, RequestParking, the arming function and the deferred guardrail run: B10334. The fire in the stream hooks: B8632."
+  - "The parked state, RequestParking, the arming function and the deferred guardrail run: B10334. arm_request, the live request data handle, SlotCosts and the deferred DeferredSuccess: B10596. The fire in the stream hooks: B8632."
   - "Chat streams: B8633. Bridged /v1/messages streams, which park their assembled chat response: B10352."
   - "The stream logging these streams do when nothing is armed: B10348 and B10349."
 pitfalls:

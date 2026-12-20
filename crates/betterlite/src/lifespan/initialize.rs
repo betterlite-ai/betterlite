@@ -73,7 +73,7 @@ impl CliModelConfig {
 pub async fn run(
     inputs: &mut LifespanInputs,
     values: &CliValues,
-) -> Result<Option<String>, LifespanError> {
+) -> Result<(Option<String>, CliModelConfig), LifespanError> {
     show_banner(inputs.output.as_mut())?;
     if !feedback_suppressed(&inputs.environment)? {
         inputs
@@ -95,7 +95,7 @@ pub async fn run(
     }
     let cli_model = CliModelConfig::from_values(values);
     inputs.startup.install_cli_model(&cli_model).await?;
-    Ok(loaded.map(str::to_owned))
+    Ok((loaded.map(str::to_owned), cli_model))
 }
 
 fn feedback_suppressed(environment: &BTreeMap<String, String>) -> Result<bool, LifespanError> {
