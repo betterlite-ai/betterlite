@@ -110,6 +110,8 @@ impl EvalExceptions for Calls {
         } else {
             assert_eq!(call.logging.unwrap().litellm_call_id, "call-eval");
             assert_eq!(call.data.get("model").unwrap(), "selected");
+            assert!(!call.data.contains_key("api_key"));
+            assert!(!call.data.contains_key("api_base"));
         }
         self.caught.set(failure).unwrap();
         (StatusCode::CONFLICT, [("x-handled", "yes")], "handled").into_response()
@@ -192,6 +194,9 @@ async fn inspect(incoming: Request<Body>) -> Observed {
 #[case::delete_cancel(Method::DELETE, CANCEL, StatusCode::METHOD_NOT_ALLOWED)]
 #[case::collection(Method::POST, "/v1/evals", StatusCode::NOT_FOUND)]
 #[case::no_version(Method::DELETE, "/evals/ev-123", StatusCode::NOT_FOUND)]
+#[case::update_slash(Method::POST, "/v1/evals/ev-123/", StatusCode::NOT_FOUND)]
+#[case::delete_slash(Method::DELETE, "/v1/evals/ev-123/", StatusCode::NOT_FOUND)]
+#[case::cancel_slash(Method::POST, "/v1/evals/ev-123/cancel/", StatusCode::NOT_FOUND)]
 #[tokio::test]
 async fn http_routes(#[case] method: Method, #[case] path: &str, #[case] expected: StatusCode) {
     let (router, calls) = app(None);
@@ -202,6 +207,17 @@ async fn http_routes(#[case] method: Method, #[case] path: &str, #[case] expecte
         .unwrap();
     let response = router.oneshot(incoming).await.unwrap();
     assert_eq!(response.status(), expected);
+    if matches!(
+        expected,
+        StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+    ) {
+        assert!(
+            to_bytes(response.into_body(), 128)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
     assert!(calls.admitted.get().is_none());
     assert!(calls.caught.get().is_none());
 }
@@ -384,7 +400,7 @@ mod error_handling {
     use super::{
         Body, CANCEL, Deployment, Duration, EvalRouteError, Failure, ITEM, Method, StatusCode, app,
         empty_config, finish, inspect, io, proceed, reply, request, rstest, serve, state_for,
-        stream,
+        stream, to_bytes,
     };
     use tower::ServiceExt as _;
 
@@ -452,10 +468,14 @@ mod error_handling {
     async fn unreadable_stream() {
         let (router, calls) = app(None);
         let mut incoming = request(Method::POST, ITEM, "");
-        let broken = Err::<String, _>(io::Error::other("broken body"));
-        *incoming.body_mut() = Body::from_stream(stream::iter([broken]));
+        let chunks = [Ok("{"), Err(io::Error::other("broken body"))];
+        *incoming.body_mut() = Body::from_stream(stream::iter(chunks));
         let response = router.oneshot(incoming).await.unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            to_bytes(response.into_body(), 128).await.unwrap(),
+            "Failed to buffer the request body"
+        );
         assert!(calls.admitted.get().is_none());
         assert!(calls.caught.get().is_none());
     }
