@@ -27,11 +27,33 @@ pub struct RouterParts {
     pub timezones: TimeZoneDatabase,
 }
 
+// Whether router construction reads the PTU attribution flag through the shared lookup.
+#[derive(Clone, Copy, Debug)]
+pub enum PtuFlagRead {
+    Resolve,
+    Skip,
+}
+
 impl RouterParts {
     // load_config's own values: cache_responses comes from whether a response cache exists, not from router_settings.
     #[must_use]
     pub fn from_config(config: &Config, cache_enabled: bool, secrets: &SecretLookup) -> Self {
+        Self::from_config_with_ptu_flag(config, cache_enabled, secrets, PtuFlagRead::Resolve)
+    }
+
+    // boot skips the read when no deployment declares PTU fields, since LiteLLM's PTU checks never ask for it then.
+    #[must_use]
+    pub fn from_config_with_ptu_flag(
+        config: &Config,
+        cache_enabled: bool,
+        secrets: &SecretLookup,
+        ptu_flag: PtuFlagRead,
+    ) -> Self {
         let section = &config.sections.deployment_construction;
+        let ptu_cost_attribution = match ptu_flag {
+            PtuFlagRead::Resolve => load_ptu_cost_flag(secrets, &section.flag_environment),
+            PtuFlagRead::Skip => false,
+        };
         Self {
             entries: config.model_list.iter().map(model_entry).collect(),
             settings: config.router_settings.as_ref().clone(),
@@ -41,7 +63,7 @@ impl RouterParts {
             cache_responses: cache_enabled,
             construction: RouterConstruction {
                 environment: section.environment.clone(),
-                ptu_cost_attribution: load_ptu_cost_flag(secrets, &section.flag_environment),
+                ptu_cost_attribution,
             },
             timezones: TimeZoneDatabase::from_env(),
         }

@@ -50,7 +50,7 @@ use tracing_subscriber::fmt::{MakeWriter, fmt};
 use uuid::Uuid;
 
 use super::error::ProxyRouterError;
-use super::parts::{RouterParts, model_entry};
+use super::parts::{PtuFlagRead, RouterParts, model_entry};
 use super::router::ProxyRouter;
 
 const OPENAI_KEY: &str = "OPENAI_KEY";
@@ -386,6 +386,22 @@ fn from_config_reads_the_ptu_flag_through_the_lookup() {
     let environment_only =
         RouterParts::from_config(&config, false, &SecretLookup::environment_only());
     assert!(!environment_only.construction.ptu_cost_attribution);
+}
+
+#[test]
+fn from_config_can_skip_the_ptu_flag_read() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("{}")
+    .expect("the empty config loads");
+    let parts = RouterParts::from_config_with_ptu_flag(
+        &config,
+        false,
+        &lookup_answering_flag("true"),
+        PtuFlagRead::Skip,
+    );
+    assert!(!parts.construction.ptu_cost_attribution);
 }
 
 #[test]

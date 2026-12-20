@@ -14,11 +14,9 @@ use betterlite_cache::disk::Clock;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::types::Config;
 use betterlite_env::EnvError;
-use betterlite_models::decisions::Json;
 use betterlite_redis::redis_cache::RedisCache;
-use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
-use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::parts::{PtuFlagRead, RouterParts};
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::error::SecretLookupError;
@@ -143,7 +141,13 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
     let entries = models::run(config, secrets, environment, timezones)?;
     let search_tools = search::entries(config, secrets, environment)?;
     let cache_enabled = cache.runtime.slot.get().is_some();
-    let mut parts = configured_parts(config, cache_enabled, secrets, &entries);
+    let ptu_flag = if config.sections.deployment_construction.ptu_declared {
+        PtuFlagRead::Resolve
+    } else {
+        PtuFlagRead::Skip
+    };
+    let mut parts =
+        RouterParts::from_config_with_ptu_flag(config, cache_enabled, secrets, ptu_flag);
     parts.entries = entries;
     parts.search_tools = search_tools;
     parts.timezones = timezones.clone();
@@ -165,38 +169,4 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
         debug!("router already had a Redis cache attached");
     }
     Ok(())
-}
-
-const PTU_FIELDS: [&str; 4] = [
-    "ptu_count",
-    "cost_per_ptu_per_hour",
-    "ptu_effective_from",
-    "ptu_effective_to",
-];
-
-// LiteLLM reads is_ptu_cost_attribution_enabled only for config deployments that declare PTU fields.
-fn declares_ptu(entry: &ModelEntry) -> bool {
-    let db_model = matches!(entry.model_info.get("db_model"), Some(Json::Bool(true)));
-    let declared = PTU_FIELDS.iter().any(|field| {
-        entry
-            .model_info
-            .get(*field)
-            .is_some_and(|value| !matches!(value, Json::Null))
-    });
-    declared && !db_model
-}
-
-fn configured_parts(
-    config: &Config,
-    cache_enabled: bool,
-    secrets: &SecretLookup,
-    entries: &[ModelEntry],
-) -> RouterParts {
-    let environment_only = SecretLookup::environment_only();
-    let lookup = if entries.iter().any(declares_ptu) {
-        secrets
-    } else {
-        &environment_only
-    };
-    RouterParts::from_config(config, cache_enabled, lookup)
 }
