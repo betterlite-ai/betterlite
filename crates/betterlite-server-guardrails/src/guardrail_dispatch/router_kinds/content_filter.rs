@@ -1,17 +1,16 @@
-use std::sync::Arc;
-
 use betterlite_config::sections::content_filter_records::BlockedWord;
 use betterlite_guardrails::content_filter_guard::ContentFilterGuardrail;
 use betterlite_guardrails::content_filter_init::args::ContentFilterArgs;
 use betterlite_guardrails::content_filter_streaming::hook::StreamFilterSettings;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract as _;
+use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::router_kind_error::RouterKindError;
 
-use super::completion::RouterImages;
+use super::completion::{CompletionSlot, RouterImages};
 use super::content_stream::filter_stream;
 use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::ports::ClassPorts;
@@ -23,22 +22,19 @@ use crate::guardrails::callback_caps::traits::{
 
 pub(super) struct ContentFilterHook {
     pub(super) guard: ContentFilterGuardrail<RouterImages>,
+    pub(super) slot: CompletionSlot,
     pub(super) settings: StreamFilterSettings,
     // the blocked words as the filter source reads them, built once instead of on every stream
     pub(super) words: Vec<BlockedWord>,
 }
 
-// LiteLLM hands the router over at init, so the slot is read once here and never per request
 pub(in crate::guardrail_dispatch) fn build(
     ports: &ClassPorts,
     args: &ContentFilterArgs,
 ) -> Result<LiveGuardrail, ClassBuildError> {
-    let router = ports
-        .completion
-        .get()
-        .filter(|completion| completion.has_router())
-        .map(|completion| RouterImages(Arc::clone(completion)));
-    let guard = ContentFilterGuardrail::new(args.clone(), router).map_err(RouterKindError::from)?;
+    let router = RouterImages(ports.completion.clone());
+    let guard =
+        ContentFilterGuardrail::new(args.clone(), Some(router)).map_err(RouterKindError::from)?;
     let settings = StreamFilterSettings {
         guardrail_name: args.name.clone(),
         event_hook: guard
@@ -62,6 +58,7 @@ pub(in crate::guardrail_dispatch) fn build(
     }
     Ok(LiveGuardrail::Vendor(Box::new(ContentFilterHook {
         guard,
+        slot: ports.completion.clone(),
         settings,
         words,
     })))
@@ -100,6 +97,33 @@ impl VendorHook for ContentFilterHook {
         input_type: GuardrailInputType,
         log: Option<&'call mut GuardrailLogTarget>,
     ) -> HookFuture<'call, GuardrailApiInputs> {
-        Box::pin(self.guard.apply_guardrail(inputs, data, input_type, log))
+        Box::pin(apply_filter(self, inputs, data, input_type, log))
     }
+}
+
+// LiteLLM's _process_images returns early when the proxy has no router, so the images skip the scan and come back as sent
+async fn apply_filter(
+    hook: &ContentFilterHook,
+    mut inputs: GuardrailApiInputs,
+    data: &mut Object,
+    input_type: GuardrailInputType,
+    log: Option<&mut GuardrailLogTarget>,
+) -> Result<GuardrailApiInputs, GuardrailFailure> {
+    let routerless = hook
+        .slot
+        .get()
+        .is_some_and(|completion| !completion.has_router());
+    if !routerless {
+        return hook
+            .guard
+            .apply_guardrail(inputs, data, input_type, log)
+            .await;
+    }
+    let images = inputs.images.take();
+    let mut checked = hook
+        .guard
+        .apply_guardrail(inputs, data, input_type, log)
+        .await?;
+    checked.images = images;
+    Ok(checked)
 }

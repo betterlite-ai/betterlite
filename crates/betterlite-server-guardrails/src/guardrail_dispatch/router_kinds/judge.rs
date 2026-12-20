@@ -43,11 +43,6 @@ pub(in crate::guardrail_dispatch) fn build(
     base: &GuardrailBase,
 ) -> Result<LiveGuardrail, ClassBuildError> {
     let guardrail_name = base.settings.guardrail_name.as_deref();
-    let Some(completion) = ports.completion.get() else {
-        return Err(ClassBuildError::from(RouterKindError::EmptySlot {
-            guardrail: guardrail_name.unwrap_or_default().to_owned(),
-        }));
-    };
     let judge_params = parsed_params(params).map_err(|source| RouterKindError::JudgeMode {
         guardrail: guardrail_name.unwrap_or_default().to_owned(),
         source,
@@ -57,13 +52,14 @@ pub(in crate::guardrail_dispatch) fn build(
         litellm_params: Some(LitellmParamsSource::Mapping(&params.base.extra.0)),
     };
     let mut collected: Collected<LLMAsAJudgeGuardrail<GuardCompletionError>> = Collected(None);
+    // the judge reads the slot on every call, as judge_acompletion looks the router up per call
     let guard = initialize_guardrail(
         &judge_params,
         &entry,
-        Arc::new(RouterJudge(Arc::clone(completion))),
+        Arc::new(RouterJudge(ports.completion.clone())),
         &mut collected,
     )
-    .map_err(RouterKindError::from)?;
+    .map_err(|error| RouterKindError::Judge(Box::new(error)))?;
     Ok(LiveGuardrail::Vendor(Box::new(JudgeHook {
         guard,
         base: base.clone(),

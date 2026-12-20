@@ -1,3 +1,4 @@
+use std::ops::Deref;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -27,9 +28,33 @@ pub trait GuardCompletion: Send + Sync {
     fn has_router(&self) -> bool;
 }
 
-pub type CompletionSlot = OnceCell<Arc<dyn GuardCompletion>>;
+// guardrails build at boot before B8790 fills the slot, so every clone shares one cell and reads it per call
+#[derive(Clone)]
+pub struct CompletionSlot(Arc<OnceCell<Arc<dyn GuardCompletion>>>);
 
-pub struct RouterJudge(pub Arc<dyn GuardCompletion>);
+impl CompletionSlot {
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - the task names CompletionSlot::new() for with_stream_parts
+    pub fn new() -> Self {
+        Self(Arc::new(OnceCell::new()))
+    }
+}
+
+impl Default for CompletionSlot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Deref for CompletionSlot {
+    type Target = OnceCell<Arc<dyn GuardCompletion>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+pub struct RouterJudge(pub CompletionSlot);
 
 #[async_trait]
 impl JudgeCompletion for RouterJudge {
@@ -39,11 +64,12 @@ impl JudgeCompletion for RouterJudge {
         &self,
         request: &JudgeCompletionRequest,
     ) -> Result<JudgeCompletionResponse, Self::Error> {
-        self.0.judge(request).await
+        let completion = self.0.get().ok_or(GuardCompletionError::EmptySlot)?;
+        completion.judge(request).await
     }
 }
 
-pub struct RouterImages(pub Arc<dyn GuardCompletion>);
+pub struct RouterImages(pub CompletionSlot);
 
 #[async_trait]
 impl ImageDescriptionCompletion for RouterImages {
@@ -53,6 +79,7 @@ impl ImageDescriptionCompletion for RouterImages {
         &self,
         request: &ImageDescriptionRequest,
     ) -> Result<ImageDescriptionResponse, Self::Error> {
-        self.0.describe_image(request).await
+        let completion = self.0.get().ok_or(GuardCompletionError::EmptySlot)?;
+        completion.describe_image(request).await
     }
 }

@@ -29,11 +29,9 @@ use betterlite_guardrails::judge::initialize::initialize_guardrail;
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
 use rstest::rstest;
-use tokio::runtime::Handle;
 use tokio::sync::mpsc;
-use tokio::task::JoinSet;
 
-use super::completion::{GuardCompletion, RouterJudge};
+use super::completion::{CompletionSlot, GuardCompletion, RouterJudge};
 use super::error::GuardCompletionError;
 use crate::guardrail_dispatch::classes::GuardrailClasses;
 use crate::guardrail_dispatch::collected::Collected;
@@ -43,18 +41,16 @@ use crate::guardrail_dispatch::stream::VendorStream;
 use crate::guardrail_dispatch::tests::test_ports::ports;
 use crate::guardrail_dispatch::tests::{install, row, runtime};
 use crate::guardrail_dispatch::vendor_hook::VendorHook;
-use crate::guardrails::callback_caps::traits::{
-    HeaderHooks, HookOverrides, PostCallHooks, RequestHooks, StreamingHooks,
-};
+use crate::guardrails::callback_caps::traits::{HookOverrides, StreamingHooks};
 
 const FILTER: &str = r#"{"guardrail":"litellm_content_filter","mode":"pre_call","image_model":"vision-model","blocked_words":[{"keyword":"forbidden","action":"BLOCK"}]}"#;
+const ANSWER: &str = r#"{"texts":["the answer"]}"#;
 const JUDGE: &str = r#"{"guardrail":"llm_as_a_judge","mode":"post_call","default_on":true,"judge_model":"judge-model","criteria":[{"name":"Accuracy","description":"Is it accurate?","weight":100}],"overall_threshold":80"#;
 
 type Outcome = Result<GuardrailApiInputs, GuardrailFailure>;
 
 struct FakeRouter {
     router: bool,
-    hands_off: bool,
     verdict: Result<JudgeCompletionResponse, GuardCompletionError>,
     description: ImageDescriptionResponse,
     judged: Mutex<Vec<JudgeCompletionRequest>>,
@@ -79,10 +75,6 @@ impl GuardCompletion for FakeRouter {
     }
 
     fn has_router(&self) -> bool {
-        if self.hands_off {
-            // tokio refuses a nested block_on unless block_in_place handed the worker off
-            Handle::current().block_on(ready(()));
-        }
         self.router
     }
 }
@@ -93,7 +85,6 @@ fn fake(
 ) -> Arc<FakeRouter> {
     Arc::new(FakeRouter {
         router,
-        hands_off: false,
         verdict,
         description: ImageDescriptionResponse {
             choices: vec![ImageDescriptionReply {
@@ -105,24 +96,20 @@ fn fake(
     })
 }
 
-fn verdict(score: u8) -> Result<JudgeCompletionResponse, GuardCompletionError> {
+fn verdict(score: u8) -> JudgeCompletionResponse {
     let content = format!(
         r#"{{"verdicts":[{{"criterion_name":"Accuracy","score":{score},"reasoning":"ok","passed":true,"weight":100}}],"overall_score":{score}}}"#
     );
-    Ok(JudgeCompletionResponse {
+    JudgeCompletionResponse {
         choices: vec![JudgeReply {
             content: Some(content),
         }],
-    })
+    }
 }
 
 fn filled(router: &Arc<FakeRouter>) -> ClassPorts {
     let settings = ports();
-    let shared: Arc<dyn GuardCompletion> = Arc::<FakeRouter>::clone(router);
-    settings
-        .completion
-        .set(shared)
-        .unwrap_or_else(|_occupied| panic!("a fresh completion slot was occupied"));
+    fill(&settings.completion, router);
     settings
 }
 
@@ -239,23 +226,11 @@ async fn router_content_filter_builds_as_its_litellm_class() {
         hook.overrides(),
         HookOverrides {
             apply_guardrail: true,
-            filter_listed_models: false,
-            request: RequestHooks {
-                pre_call: false,
-                moderation: false,
-            },
-            post_call: PostCallHooks {
-                success: false,
-                failure: false,
-            },
-            headers: HeaderHooks {
-                response_headers: false,
-                accepts_call_info: false,
-            },
             streaming: StreamingHooks {
                 chunk: false,
                 iterator: true,
             },
+            ..HookOverrides::default()
         }
     );
 }
@@ -277,10 +252,7 @@ async fn router_content_filter_applies_its_blocked_words(
     }
     let (status, detail) = http_block(outcome);
     assert_eq!(status, 400);
-    assert_eq!(
-        detail.get("keyword"),
-        Some(&GuardrailValue::Text("forbidden".to_owned()))
-    );
+    assert_eq!(detail.get("keyword"), Some(&text("forbidden")));
 }
 
 #[tokio::test]
@@ -292,10 +264,7 @@ async fn router_content_filter_blocks_a_word_in_a_stream() {
         panic!("expected the stream to be blocked");
     };
     assert_eq!(status, 400);
-    assert_eq!(
-        detail.get("keyword"),
-        Some(&GuardrailValue::Text("forbidden".to_owned()))
-    );
+    assert_eq!(detail.get("keyword"), Some(&text("forbidden")));
 }
 
 #[tokio::test]
@@ -310,8 +279,8 @@ async fn router_content_filter_streams_clean_chunks_and_bytes_in_order() {
     assert_eq!(outcome, Ok(true));
     assert_eq!(forwarded.len(), 3);
     assert_eq!(forwarded[1], StreamItem::Bytes(b"raw".to_vec()));
-    let text: String = forwarded.iter().map(delta_text).collect();
-    assert_eq!(text, "hello world");
+    let joined: String = forwarded.iter().map(delta_text).collect();
+    assert_eq!(joined, "hello world");
     assert!(matches!(
         metadata_field(&data, "standard_logging_guardrail_information"),
         GuardrailValue::Array(records) if records.len() == 1
@@ -320,9 +289,15 @@ async fn router_content_filter_streams_clean_chunks_and_bytes_in_order() {
 
 #[tokio::test]
 async fn router_content_filter_describes_images_through_the_router() {
-    let router = fake(true, verdict(100));
-    let (live, _base) = held(filled(&router), FILTER).await;
+    let (live, slot) = slotted_later(FILTER).await;
     let sent = r#"{"texts":["a calm request"],"images":["https://example.test/cat.png"]}"#;
+    let (empty, _data) = applied(vendor(&live), sent, GuardrailInputType::Request).await;
+    let Err(GuardrailFailure::Other(message)) = empty else {
+        panic!("expected the call to fail on the empty slot");
+    };
+    assert_eq!(message, GuardCompletionError::EmptySlot.to_string());
+    let router = fake(true, Ok(verdict(100)));
+    fill(&slot, &router);
     let (outcome, _data) = applied(vendor(&live), sent, GuardrailInputType::Request).await;
     let described = router.described.lock().unwrap().clone();
     assert_eq!(
@@ -342,27 +317,33 @@ async fn router_content_filter_describes_images_through_the_router() {
 }
 
 #[rstest]
-#[case::empty_slot(false)]
-#[case::no_router(true)]
+#[case::blocked("still forbidden", true)]
+#[case::clean("still fine", false)]
 #[tokio::test]
-async fn router_content_filter_skips_images_without_a_router(#[case] slotted: bool) {
-    let router = fake(false, verdict(100));
-    let settings = if slotted { filled(&router) } else { ports() };
-    let (live, _base) = held(settings, FILTER).await;
-    let sent = r#"{"texts":["still forbidden"],"images":["https://example.test/cat.png"]}"#;
-    let (outcome, _data) = applied(vendor(&live), sent, GuardrailInputType::Request).await;
+async fn router_content_filter_skips_images_without_a_router(
+    #[case] said: &str,
+    #[case] blocked: bool,
+) {
+    let router = fake(false, Ok(verdict(100)));
+    let (live, _base) = held(filled(&router), FILTER).await;
+    let sent = format!(r#"{{"texts":["{said}"],"images":["https://example.test/cat.png"]}}"#);
+    let (outcome, _data) = applied(vendor(&live), &sent, GuardrailInputType::Request).await;
     assert!(router.described.lock().unwrap().is_empty());
+    if !blocked {
+        assert_eq!(
+            outcome.unwrap().images,
+            Some(vec!["https://example.test/cat.png".to_owned()])
+        );
+        return;
+    }
     let (status, detail) = http_block(outcome);
     assert_eq!(status, 400);
-    assert_eq!(
-        detail.get("keyword"),
-        Some(&GuardrailValue::Text("forbidden".to_owned()))
-    );
+    assert_eq!(detail.get("keyword"), Some(&text("forbidden")));
 }
 
 #[tokio::test]
 async fn router_judge_builds_as_its_litellm_class() {
-    let router = fake(true, verdict(100));
+    let router = fake(true, Ok(verdict(100)));
     let (live, _base) = held(filled(&router), &format!("{JUDGE}}}")).await;
     let hook = vendor(&live);
     assert_eq!(hook.class_name(), "LLMAsAJudgeGuardrail");
@@ -370,11 +351,7 @@ async fn router_judge_builds_as_its_litellm_class() {
         hook.overrides(),
         HookOverrides {
             apply_guardrail: true,
-            filter_listed_models: false,
-            request: RequestHooks::default(),
-            post_call: PostCallHooks::default(),
-            headers: HeaderHooks::default(),
-            streaming: StreamingHooks::default(),
+            ..HookOverrides::default()
         }
     );
 }
@@ -382,12 +359,7 @@ async fn router_judge_builds_as_its_litellm_class() {
 async fn judged_answer(router: &Arc<FakeRouter>, on_failure: &str) -> (Outcome, Object) {
     let params = format!(r#"{JUDGE},"on_failure":"{on_failure}"}}"#);
     let (live, _base) = held(filled(router), &params).await;
-    applied(
-        vendor(&live),
-        r#"{"texts":["the answer"]}"#,
-        GuardrailInputType::Response,
-    )
-    .await
+    applied(vendor(&live), ANSWER, GuardrailInputType::Response).await
 }
 
 fn record_field(data: &Object, name: &str) -> GuardrailValue {
@@ -408,7 +380,7 @@ fn text(value: &str) -> GuardrailValue {
 
 #[tokio::test]
 async fn router_judge_sends_its_verdict_request_through_the_slot() {
-    let router = fake(true, verdict(90));
+    let router = fake(true, Ok(verdict(90)));
     let (outcome, data) = judged_answer(&router, "block").await;
     assert_eq!(outcome.unwrap().texts, Some(vec!["the answer".to_owned()]));
     let judged = router.judged.lock().unwrap().clone();
@@ -445,7 +417,7 @@ async fn router_judge_sends_its_verdict_request_through_the_slot() {
 #[case::above_threshold(81, false)]
 #[tokio::test]
 async fn router_judge_blocks_below_the_threshold(#[case] score: u8, #[case] blocked: bool) {
-    let router = fake(true, verdict(score));
+    let router = fake(true, Ok(verdict(score)));
     let (outcome, _data) = judged_answer(&router, "block").await;
     if !blocked {
         assert_eq!(outcome.unwrap().texts, Some(vec!["the answer".to_owned()]));
@@ -473,7 +445,7 @@ async fn router_judge_blocks_below_the_threshold(#[case] score: u8, #[case] bloc
 
 #[tokio::test]
 async fn router_judge_reads_structured_messages_over_the_request() {
-    let router = fake(true, verdict(100));
+    let router = fake(true, Ok(verdict(100)));
     let (live, _base) = held(filled(&router), &format!("{JUDGE}}}")).await;
     let sent = r#"{"texts":["the answer"],"structured_messages":[{"role":"user","content":"typed question"}]}"#;
     let (outcome, _data) = applied(vendor(&live), sent, GuardrailInputType::Response).await;
@@ -486,7 +458,7 @@ async fn router_judge_reads_structured_messages_over_the_request() {
 
 #[tokio::test]
 async fn router_judge_logs_a_low_score_when_on_failure_is_log() {
-    let router = fake(true, verdict(50));
+    let router = fake(true, Ok(verdict(50)));
     let (outcome, data) = judged_answer(&router, "log").await;
     assert_eq!(outcome.unwrap().texts, Some(vec!["the answer".to_owned()]));
     assert_eq!(
@@ -527,7 +499,7 @@ async fn router_judge_appends_to_an_earlier_evaluation(
     #[case] earlier: &str,
     #[case] count: usize,
 ) {
-    let router = fake(true, verdict(90));
+    let router = fake(true, Ok(verdict(90)));
     let (live, _base) = held(filled(&router), &format!("{JUDGE}}}")).await;
     let mut data: Object = serde_json::from_str(&format!(
         r#"{{"metadata":{{"eval_information":{earlier}}}}}"#
@@ -535,7 +507,7 @@ async fn router_judge_appends_to_an_earlier_evaluation(
     .unwrap();
     let outcome = vendor(&live)
         .apply_guardrail(
-            inputs(r#"{"texts":["the answer"]}"#),
+            inputs(ANSWER),
             &mut data,
             GuardrailInputType::Response,
             None,
@@ -549,10 +521,7 @@ async fn router_judge_appends_to_an_earlier_evaluation(
     let Some(GuardrailValue::Object(second)) = evaluations.last() else {
         panic!("the new evaluation is not an object");
     };
-    assert_eq!(
-        second.get("eval_name"),
-        Some(&GuardrailValue::Text("guard-router".to_owned()))
-    );
+    assert_eq!(second.get("eval_name"), Some(&text("guard-router")));
 }
 
 fn logged(origin: &str) -> Object {
@@ -572,7 +541,7 @@ async fn router_judge_never_scores_its_own_logged_call(
     #[case] origin: &str,
     #[case] runs: bool,
 ) {
-    let router = fake(true, verdict(100));
+    let router = fake(true, Ok(verdict(100)));
     let (live, base) = held(filled(&router), &format!("{JUDGE}}}")).await;
     // with no event hook a default_on base runs on every event, so only the judge's own check can refuse
     let mut open = (*base).clone();
@@ -585,33 +554,33 @@ async fn router_judge_never_scores_its_own_logged_call(
     );
 }
 
+async fn slotted_later(params: &str) -> (Arc<LiveGuardrail>, CompletionSlot) {
+    let settings = ports();
+    let slot = settings.completion.clone();
+    let (live, _base) = held(settings, params).await;
+    (live, slot)
+}
+
+fn fill(slot: &CompletionSlot, router: &Arc<FakeRouter>) {
+    let shared: Arc<dyn GuardCompletion> = Arc::<FakeRouter>::clone(router);
+    slot.set(shared)
+        .unwrap_or_else(|_occupied| panic!("a fresh completion slot was occupied"));
+}
+
 #[tokio::test]
-async fn router_judge_build_stops_on_an_empty_slot() {
-    let (registry, _store) = runtime(ports());
-    let error = registry
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(
-            row("router", &format!("{JUDGE}}}")),
-            GuardrailDefinitionLocation::Config,
-        )
-        .unwrap_err();
-    let RegistryError::Class(cause) = error else {
-        panic!("expected a class build error");
-    };
-    assert!(!cause.skips_startup());
-    let ClassBuildError::RouterKind(kind) = *cause else {
-        panic!("expected a router kind error");
-    };
-    assert!(!kind.skips_startup());
-    assert!(
-        kind.to_string()
-            .contains("guardrail guard-router needs the proxy router")
+async fn router_judge_builds_on_an_empty_slot_and_reads_it_per_call() {
+    let (live, slot) = slotted_later(&format!("{JUDGE}}}")).await;
+    let (outcome, data) = applied(vendor(&live), ANSWER, GuardrailInputType::Response).await;
+    assert_eq!(outcome.unwrap().texts, Some(vec!["the answer".to_owned()]));
+    assert_eq!(
+        record_field(&data, "guardrail_status"),
+        text("guardrail_failed_to_respond")
     );
-    assert!(
-        matches!(kind, RouterKindError::EmptySlot { guardrail } if guardrail == "guard-router")
-    );
+    let router = fake(true, Ok(verdict(50)));
+    fill(&slot, &router);
+    let (later, _data) = applied(vendor(&live), ANSWER, GuardrailInputType::Response).await;
+    assert_eq!(router.judged.lock().unwrap().len(), 1);
+    assert_eq!(http_block(later).0, 422);
 }
 
 #[rstest]
@@ -619,7 +588,7 @@ async fn router_judge_build_stops_on_an_empty_slot() {
 #[case::bad_weights(r#"{"guardrail":"llm_as_a_judge","mode":"post_call","judge_model":"judge-model","criteria":[{"name":"A","description":"a","weight":40}]}"#)]
 #[tokio::test]
 async fn router_judge_config_errors_skip_the_guardrail(#[case] params: &str) {
-    let router = fake(true, verdict(100));
+    let router = fake(true, Ok(verdict(100)));
     let (registry, _store) = runtime(filled(&router));
     let error = registry
         .handler()
@@ -661,10 +630,14 @@ async fn router_content_filter_build_errors_follow_litellm_startup(
     let RegistryError::Class(cause) = error else {
         panic!("expected a class build error");
     };
+    assert_eq!(cause.skips_startup(), skips);
     let ClassBuildError::RouterKind(kind) = *cause else {
         panic!("expected a router kind error");
     };
-    assert!(matches!(kind, RouterKindError::ContentFilter(_)));
+    assert_eq!(
+        matches!(kind, RouterKindError::ContentFilterSkips(_)),
+        skips
+    );
     assert_eq!(kind.skips_startup(), skips);
 }
 
@@ -674,7 +647,7 @@ async fn router_content_filter_build_errors_follow_litellm_startup(
 #[case::custom_code(r#"{"guardrail":"custom_code","mode":"pre_call"}"#, false)]
 #[tokio::test]
 async fn router_kinds_leave_the_not_built_list(#[case] params: &str, #[case] built: bool) {
-    let router = fake(true, verdict(100));
+    let router = fake(true, Ok(verdict(100)));
     let (registry, _store) = runtime(filled(&router));
     let outcome = registry
         .handler()
@@ -699,7 +672,7 @@ async fn router_kinds_leave_the_not_built_list(#[case] params: &str, #[case] bui
 
 #[tokio::test]
 async fn router_judge_records_the_mode_it_was_configured_with() {
-    let router = fake(true, verdict(100));
+    let router = fake(true, Ok(verdict(100)));
     let params = JUDGE.replace(r#""mode":"post_call""#, r#""mode":"pre_call""#);
     let (live, _base) = held(filled(&router), &format!("{params}}}")).await;
     let (outcome, data) = applied(
@@ -718,7 +691,6 @@ async fn router_judge_records_the_mode_it_was_configured_with() {
 
 #[test]
 fn router_judge_hands_its_guard_to_the_collector() {
-    let shared: Arc<dyn GuardCompletion> = fake(true, verdict(100));
     let mapping: Object = serde_json::from_str(
         r#"{"judge_model":"judge-model","criteria":[{"name":"A","description":"a","weight":100}]}"#,
     )
@@ -731,7 +703,7 @@ fn router_judge_hands_its_guard_to_the_collector() {
     let guard = initialize_guardrail(
         &JudgeParams::default(),
         &entry,
-        Arc::new(RouterJudge(shared)),
+        Arc::new(RouterJudge(CompletionSlot::new())),
         &mut collected,
     )
     .unwrap();
@@ -746,28 +718,12 @@ async fn router_completion_slot_starts_empty_and_fills_through_the_classes() {
     let (registry, store) = runtime(ports());
     let classes = GuardrailClasses::new(Arc::clone(&registry), store);
     assert!(classes.completion().get().is_none());
-    let shared: Arc<dyn GuardCompletion> = fake(true, verdict(100));
-    classes
-        .completion()
-        .set(shared)
-        .unwrap_or_else(|_occupied| panic!("a fresh completion slot was occupied"));
+    let router = fake(true, Ok(verdict(100)));
+    fill(classes.completion(), &router);
     install(&registry, "router", &format!("{JUDGE}}}")).await;
     let callback = classes.selected("guard-router").await.unwrap();
-    assert_eq!(vendor(&callback.live).class_name(), "LLMAsAJudgeGuardrail");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn router_content_filter_builds_off_the_worker_on_a_multi_thread_runtime() {
-    let mut router = fake(true, verdict(100));
-    Arc::get_mut(&mut router).unwrap().hands_off = true;
-    let (registry, store) = runtime(filled(&router));
-    let classes = GuardrailClasses::new(Arc::clone(&registry), store);
-    let mut tasks = JoinSet::new();
-    tasks.spawn(async move { install(&registry, "router", FILTER).await });
-    tasks.join_next().await.unwrap().unwrap();
-    let callback = classes.selected("guard-router").await.unwrap();
-    assert_eq!(
-        vendor(&callback.live).class_name(),
-        "ContentFilterGuardrail"
-    );
+    let (outcome, _data) =
+        applied(vendor(&callback.live), ANSWER, GuardrailInputType::Response).await;
+    assert_eq!(outcome.unwrap().texts, Some(vec!["the answer".to_owned()]));
+    assert_eq!(router.judged.lock().unwrap().len(), 1);
 }

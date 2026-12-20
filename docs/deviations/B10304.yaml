@@ -1,8 +1,8 @@
 task: B10304
 deviations:
-  - what: An llm_as_a_judge guardrail built while the completion slot is still empty fails its build with a RouterKindError that names the guardrail and stops startup, where LiteLLM builds it and looks the router up on every call, falling back to litellm.acompletion when there is none.
-    why: In betterlite the router reaches guardrails only through the slot B8790 fills at server start, so an empty slot at build time is a startup order bug, and a judge that can never call out would fail open on every request without a word.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/llm_as_a_judge/__init__.py#L223
+  - what: While the completion slot is still empty, a judge call fails with GuardCompletionError::EmptySlot and the judge fails open with guardrail_failed_to_respond, where LiteLLM falls back to litellm.acompletion with no router. A content filter call with images and an image_model fails with the same error as GuardrailFailure::Other, where LiteLLM skips the images when there is no router. Both guardrails build on an empty slot and read it on every call.
+    why: Guardrails build at boot before B8790 fills the slot (architect ruling 12-20), and betterlite has no SDK completion outside the router, so an empty slot means the router isn't ready yet, not that the proxy runs without one. A slot holding a completion with no router still skips the images as LiteLLM does.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_judge.py#L112-L140
   - what: A configured llm_as_a_judge or litellm_content_filter guardrail with mode logging_only fails startup in strict mode, where LiteLLM accepts logging_only for any class that overrides apply_guardrail.
     why: The held base comes from HookSpec::settings (crates/betterlite-guardrails/src/hook_registry/spec.rs), and that gives both kinds GuardrailSwitches::default() with uses_apply_guardrail_interface false. That file is outside this task's scope, so the switch has to be set by a follow-up task. The judge's own-logged-call skip is built and tested at the VendorHook level.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/integrations/custom_guardrail.py#L632-L639
