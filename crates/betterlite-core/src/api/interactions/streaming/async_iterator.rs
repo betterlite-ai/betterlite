@@ -100,7 +100,8 @@ where
     ) -> impl Stream<Item = Result<InteractionsStreamChunk, AsyncStreamError<Response, Config>>>
     {
         stream::unfold(self, |mut iterator| async move {
-            iterator.next_chunk().await.map(|item| (item, iterator))
+            let item = iterator.next_chunk().await;
+            item.map(|item| (item, iterator))
         })
     }
 

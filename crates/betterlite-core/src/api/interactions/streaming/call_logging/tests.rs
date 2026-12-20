@@ -556,6 +556,31 @@ fn sync_completion_runs_both_handlers() {
     assert_eq!(outputs[1].end_time, ticked(3));
 }
 
+#[tokio::test]
+async fn sync_completion_in_runtime_spawns_async_handler() {
+    let harness = call_harness(logging_state(IndexMap::new(), Some(true)));
+    let state = Arc::clone(&harness.handles.state);
+    let tasks = harness.handles.tasks.clone();
+    let logging = CallStreamLogging::for_call(harness.handles);
+    let response = InteractionBufferedResponse {
+        headers: IndexMap::new(),
+        body: format!("{COMPLETED}\n\n").into_bytes(),
+    };
+    let mut iterator =
+        SyncInteractionsStreamIterator::new(response, setup(logging, &ParamsApiBase))
+            .expect("the iterator builds");
+    let events = drain_sync(&mut iterator);
+    tasks.close();
+    tasks.wait().await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        handlers(&harness.recording),
+        vec!["log_stream_event", "async_log_stream_event"]
+    );
+    let held = state.lock().unwrap_or_else(PoisonError::into_inner);
+    assert!(held.is_some());
+}
+
 #[test]
 fn hidden_params_read_the_call_litellm_params() {
     let params = IndexMap::from([(

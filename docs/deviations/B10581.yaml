@@ -1,0 +1,27 @@
+task: B10581
+deviations:
+  - what: >-
+      The async iterator's terminal chunk is logged by spawning dispatch_success_handlers on the caller's
+      tokio TaskTracker instead of asyncio.create_task, and the call's logging state is taken from a shared
+      std Mutex for each handler run and put back after it; a state held elsewhere skips logging with a warning.
+    why: >-
+      betterlite has no asyncio, B3499's background poll shares the call's logging state, and a std Mutex
+      guard cannot be held across the await; the caller drains the tracker on shutdown.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/streaming_iterator.py#L169-L183
+  - what: >-
+      When the sync iterator runs inside a tokio runtime, its async success handler is spawned on the tracker
+      and the sync handler runs immediately, so the sync handler finishes first; from a plain thread the async
+      handler runs to completion on a fresh current-thread runtime before the sync handler.
+    why: >-
+      LiteLLM's run_async_function blocks a new event-loop thread until the handler completes when a loop is
+      already running; a tokio worker cannot block on a nested runtime, and the sync iterator's shipped path is
+      a blocking transport outside a runtime.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/asyncify.py#L104-L115
+  - what: >-
+      The sync handler runs in place on the iterator's thread instead of being submitted to LiteLLM's logging
+      executor, so the handler's callbacks finish before the iterator returns.
+    why: >-
+      betterlite's success_handler is synchronous and betterlite has no global executor; running it directly
+      keeps the call's held state and result together instead of detaching a thread-pool future.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/streaming_iterator.py#L250-L256
+kept_bugs: []
