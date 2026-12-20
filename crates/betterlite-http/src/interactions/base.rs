@@ -87,11 +87,7 @@ impl Logging {
         );
         self.model_call_details.insert(
             "additional_args".to_owned(),
-            JsonValue::Object(
-                additional_args
-                    .into_iter()
-                    .collect::<IndexMap<String, JsonValue>>(),
-            ),
+            JsonValue::Object(IndexMap::from_iter(additional_args)),
         );
     }
 }

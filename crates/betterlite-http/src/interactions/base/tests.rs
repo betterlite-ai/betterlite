@@ -712,11 +712,7 @@ fn record_post_call_writes_the_original_response_as_text_and_the_additional_args
     );
     assert_eq!(
         logging.model_call_details.get("additional_args"),
-        Some(&JsonValue::Object(
-            additional_args
-                .into_iter()
-                .collect::<IndexMap<String, JsonValue>>()
-        ))
+        Some(&JsonValue::Object(additional_args.into_iter().collect()))
     );
     assert_eq!(
         logging.model_call_details.get("kept"),
