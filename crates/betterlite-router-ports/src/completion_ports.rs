@@ -15,5 +15,6 @@ pub mod stamps;
 mod stream_codec;
 mod stream_wrapper;
 pub mod streams;
+pub mod sync_bridge;
 
 mod tests;

@@ -1,0 +1,9 @@
+task: B8630
+deviations:
+  - what: The prompt factory's direct leg turns the target's answer into a router answer through the same step a router attempt uses, so it also runs the router's content filter, counts a router success for the compiled model, and wraps a stream in the router's fallback stream.
+    why: The task asks for one outcome step shared by both paths. LiteLLM's direct leg is plain litellm.acompletion, which does none of the three; the filter only raises when content_policy_fallbacks names the compiled model, and the counter is internal.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4612-L4615
+  - what: The routing adapter's blocking selection awaits the same selection as the async one.
+    why: betterlite-router has no synchronous facade over B016's selection, and the sdk's select_sync port is itself async, so no blocking caller waits on the runtime.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2533-L2654
+kept_bugs: []

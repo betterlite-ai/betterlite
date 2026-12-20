@@ -12,10 +12,14 @@ use betterlite_router::fallback_categories::contracts::{
 use betterlite_router::fallback_plans::groups::fallback_lookup_groups;
 use betterlite_router::model_catalog_lookup::alias::AliasMap;
 use betterlite_router::static_eligibility::request::RequestFacts;
+use betterlite_router::static_eligibility::tokens::{
+    TokenLimits, TokenPayload, count_for_pre_call_checks,
+};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::Selection;
 
 use super::errors::{RETRY_SKIPPED, integer, list, text};
+use super::routing::RoutingConfig;
 use crate::proxy_router::router::ProxyRouter;
 
 pub(super) enum ChainState {
@@ -69,6 +73,28 @@ pub(super) fn group_deployments(snapshot: &DeploymentCatalog, model: &str) -> Ve
                 .collect()
         })
         .unwrap_or_default()
+}
+
+// count_for_pre_call_checks over the tool-call view of the caller the selection carries.
+pub(super) async fn pre_call_tokens(
+    config: &RoutingConfig,
+    snapshot: &DeploymentCatalog,
+    selection: &Selection<'_>,
+    facts: &RequestFacts,
+) -> Option<usize> {
+    let deployments = group_deployments(snapshot, selection.0);
+    let tool_calls = config.tool_calls.view(selection.4);
+    let payload = TokenPayload {
+        messages: facts.messages.as_deref(),
+        input: facts.input.as_ref(),
+        instructions: facts.instructions.as_deref(),
+        system: facts.system.as_ref(),
+        tools: &facts.tools,
+        tool_calls: tool_calls.as_ref(),
+    };
+    let limits: &(dyn TokenLimits + Sync) = config.limits.as_ref();
+    let tokens = config.tokens.as_ref();
+    count_for_pre_call_checks(selection.0, &deployments, &payload, limits, tokens).await
 }
 
 pub(super) fn resolved_aliases(aliases: &AliasMap) -> BTreeMap<String, String> {

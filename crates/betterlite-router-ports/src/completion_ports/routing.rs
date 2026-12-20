@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -22,9 +23,7 @@ use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::params::ParamSupport;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallChecks};
 use betterlite_router::static_eligibility::request::RequestFacts;
-use betterlite_router::static_eligibility::tokens::{
-    TokenCounter, TokenLimits, TokenPayload, count_for_pre_call_checks,
-};
+use betterlite_router::static_eligibility::tokens::{TokenCounter, TokenLimits};
 use betterlite_router::strategy_dispatch::groups::{RoutingGroups, RoutingScope};
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
@@ -53,39 +52,18 @@ pub struct RoutingConfig {
     pub cooldown_time: Seconds,
     pub content_policy_fallbacks: Json,
     pub fallback_groups: Vec<String>,
-    pub tool_calls: Arc<DualLocalCache>,
+    pub tool_calls: Arc<dyn ToolCallViews>,
     pub tokens: Arc<dyn TokenCounter + Send + Sync>,
+}
+
+// The tool-call cache a caller may read; B10570 scopes the server's cache per caller.
+pub trait ToolCallViews: Send + Sync {
+    fn view(&self, caller: Option<&UserAPIKeyAuth>) -> Arc<DualLocalCache>;
 }
 
 pub struct RoutingAdapter {
     pub source: Arc<dyn RouterSource>,
     pub config: Arc<RoutingConfig>,
-}
-
-async fn pre_call_tokens(
-    config: &RoutingConfig,
-    snapshot: &DeploymentCatalog,
-    model: &str,
-    facts: &RequestFacts,
-) -> Option<usize> {
-    let deployments = routing_helpers::group_deployments(snapshot, model);
-    let payload = TokenPayload {
-        messages: facts.messages.as_deref(),
-        input: facts.input.as_ref(),
-        instructions: facts.instructions.as_deref(),
-        system: facts.system.as_ref(),
-        tools: &facts.tools,
-        tool_calls: config.tool_calls.as_ref(),
-    };
-    let limits: &(dyn TokenLimits + Sync) = config.limits.as_ref();
-    count_for_pre_call_checks(
-        model,
-        &deployments,
-        &payload,
-        limits,
-        config.tokens.as_ref(),
-    )
-    .await
 }
 
 impl RoutingAdapter {
@@ -169,7 +147,7 @@ impl RoutingAdapter {
         let mut facts = routing_helpers::facts_for(selection, selection.3);
         if self.config.enable_pre_call_checks {
             facts.input_token_count =
-                pre_call_tokens(&self.config, snapshot, selection.0, &facts).await;
+                routing_helpers::pre_call_tokens(&self.config, snapshot, selection, &facts).await;
         }
         facts
     }
