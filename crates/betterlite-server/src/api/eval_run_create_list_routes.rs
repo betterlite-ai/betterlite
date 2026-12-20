@@ -109,7 +109,7 @@ async fn handle(
         key: &key,
         view,
     };
-    Box::pin(call.process(kind, data, model.as_deref())).await
+    Box::pin(process(&call, kind, data, model.as_deref())).await
 }
 
 fn caller(parts: &Parts) -> Result<UserAPIKeyAuth, Box<Response>> {
@@ -197,52 +197,50 @@ struct Call<'request> {
     view: MessagesKey,
 }
 
-impl Call<'_> {
-    async fn process(&self, kind: Operation, data: Object, model: Option<&str>) -> Response {
-        let input = PreCallInput {
-            data,
-            request: self.parts,
-            key: self.key,
-            route_type: EvalCallKind::from(kind).route_type(),
-            version: Some(VERSION),
-            model,
-            skip_guardrails: false,
-        };
-        let mut prepared = match self.state.pre_call.pre_call(input).await {
-            Ok(output) => output,
-            Err(error) => {
-                return self.failure(Failure::from(error.failure), error.data).await;
-            }
-        };
-        match self.invoke(kind, &mut prepared).await {
-            Ok(response) => self.success(&prepared, response),
-            Err(error) => self.failure(error, prepared.data).await,
+async fn process(call: &Call<'_>, kind: Operation, data: Object, model: Option<&str>) -> Response {
+    let input = PreCallInput {
+        data,
+        request: call.parts,
+        key: call.key,
+        route_type: EvalCallKind::from(kind).route_type(),
+        version: Some(VERSION),
+        model,
+        skip_guardrails: false,
+    };
+    let mut prepared = match call.state.pre_call.pre_call(input).await {
+        Ok(output) => output,
+        Err(error) => {
+            return call.failure(Failure::from(error.failure), error.data).await;
         }
+    };
+    match invoke(call, kind, &mut prepared).await {
+        Ok(response) => call.success(&prepared, response),
+        Err(error) => call.failure(error, prepared.data).await,
     }
+}
 
-    async fn invoke(
-        &self,
-        kind: Operation,
-        prepared: &mut PreCallOutput,
-    ) -> Result<Response, Failure> {
-        let service = self
-            .state
-            .service
-            .as_ref()
-            .map_err(|error| Failure::Redaction(error.clone()))?;
-        // Keep the pre-call data for proxy hooks, apart from the deployment's credentials.
-        let fields = self.state.calls.prepare(
-            EvalCallKind::from(kind),
-            prepared.data.clone(),
-            self.view.team_id(),
-        )?;
-        Box::pin(sdk::execute(
-            service,
-            kind,
-            fields,
-            &mut prepared.logging,
-            &self.state.server,
-        ))
-        .await
-    }
+async fn invoke(
+    call: &Call<'_>,
+    kind: Operation,
+    prepared: &mut PreCallOutput,
+) -> Result<Response, Failure> {
+    let service = call
+        .state
+        .service
+        .as_ref()
+        .map_err(|error| Failure::Redaction(error.clone()))?;
+    // Keep the pre-call data for proxy hooks, apart from the deployment's credentials.
+    let fields = call.state.calls.prepare(
+        EvalCallKind::from(kind),
+        prepared.data.clone(),
+        call.view.team_id(),
+    )?;
+    Box::pin(sdk::execute(
+        service,
+        kind,
+        fields,
+        &mut prepared.logging,
+        &call.state.server,
+    ))
+    .await
 }

@@ -173,8 +173,8 @@ impl Call<'_> {
         );
         input.version = Some(VERSION.to_owned());
         input.read_timing_from_logging = false;
-        let headers = custom_headers(&input, server.config.sections.detailed_timing);
-        exception.headers.extend(lowercased_headers(&headers));
+        let proxy_headers = custom_headers(&input, server.config.sections.detailed_timing);
+        exception.headers.extend(lowercased_headers(&proxy_headers));
         let request_headers = data
             .get("proxy_server_request")
             .and_then(|request| request.get("headers"))
