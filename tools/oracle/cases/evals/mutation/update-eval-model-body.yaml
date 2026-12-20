@@ -7,8 +7,7 @@ config: |-
       litellm_params: {model: openai/gpt-4o-mini, api_key: sk-query, api_base: "{{upstream}}/query"}
     - model_name: header
       litellm_params: {model: openai/gpt-4o-mini, api_key: sk-header, api_base: "{{upstream}}/header"}
-  general_settings:
-    master_key: sk-master
+  general_settings: {master_key: sk-master, disable_model_info_refresh: true}
 env: {}
 request:
   method: POST
