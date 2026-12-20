@@ -344,7 +344,7 @@ out_of_scope:
   - B004/B005 own chat routes and streaming, B8610 owns the composition root, and B8633 owns the production chat generator. None of those mounts or ports changes here.
   - B9200 (PR 4259) counts stream reasoning tokens in stream_frames.rs `frame`; this task leaves that fill alone and changes only `ending` and chat_chunk's usage.
   - B10413 moves RegionalRuntime onto the live catalog store; it rewrites the one reasoning_flags lookup this task leaves.
-  - The stream branch of sdk_headers_from_entries (text/event-stream, where the SDK sends application/json) and the experimental handler's headers; no case here sends them, and the stream branch has no owner yet (planner report, 12-20).
+  - "The stream Accept of sdk_headers_from_entries and the other chat header builders (text/event-stream, where the SDK sends application/json and the httpx handler none), and the experimental handler's headers: B10587."
   - Native Messages are already covered by B8580 with B8634's selector chain; GigaChat passthrough belongs to B3627, B10026 and B8690/B8694. B8312 retains its ordinary MiniMax/NLP Cloud cases.
   - B9232 supplies the generated-filename comparison and successful GigaChat upload, cache-hit and upload-rejection HTTP cases; this task's malformed image fails before that boundary.
 pitfalls:
