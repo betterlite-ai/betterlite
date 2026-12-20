@@ -25,7 +25,7 @@ struct CallSeed {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Input {
+pub(crate) struct Input {
     request: Json,
     items: Vec<Json>,
     tools: Vec<Json>,

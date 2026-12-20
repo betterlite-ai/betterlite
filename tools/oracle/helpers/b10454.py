@@ -11,6 +11,7 @@ from openai.types.responses.response_input_param import ResponseInputParam
 from pydantic import JsonValue, TypeAdapter
 
 WIRE = TypeAdapter(JsonValue)
+ITEMS: TypeAdapter[ResponseInputParam] = TypeAdapter(ResponseInputParam)
 
 
 class Request(TypedDict, total=False):
@@ -40,11 +41,16 @@ def run(input_value: Input) -> JsonValue:
         }
         TOOL_CALLS_CACHE.set_cache(call["id"], definition)  # type: ignore[no-untyped-call]  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L158
     request = input_value["request"]
-    params = cast("dict[str, JsonValue]", dict(request))  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L487-L532
+    params: dict[str, JsonValue] = {}
+    if "model" in request:
+        params["model"] = request["model"]
+    if "instructions" in request:
+        params["instructions"] = request["instructions"]
+    items = ITEMS.validate_python(input_value["items"])
     messages = cast(  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L487-L532
         JsonValue,
         ResponsesConfig.transform_responses_api_input_to_messages(  # pyright: ignore[reportUnknownMemberType]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L487-L532
-            input=input_value["items"],
+            input=items,
             responses_api_request=params,
             replay_reasoning=False,
         ),
