@@ -19,8 +19,8 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tokio::runtime::Builder;
 
-use super::Client;
 use super::targets::{SdkAsyncTarget, SdkBlockingTarget};
+use super::{Client, CompletionError};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
@@ -140,6 +140,16 @@ async fn async_retry_answers_sdk_error() {
     let error = target.retry(retry_request(), None).await.unwrap_err();
     assert_sdk_error(&error);
     assert_sent(&upstream.finish().unwrap());
+}
+
+#[test]
+fn completion_error_converts_to_sdk_error() {
+    let error = CallError::from(CompletionError::Unexpected);
+    assert_eq!(class_name(&error.class), "Exception");
+    assert_eq!(
+        error.to_string(),
+        "the model returned an unexpected completion"
+    );
 }
 
 #[tokio::test]
