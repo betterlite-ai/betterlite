@@ -34,6 +34,7 @@ use crate::state::ServerState;
 use crate::state::end_user_identity::{production_cache, user_lookup};
 
 pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
+    let mounted = finops::mount(router, state);
     let gateway = gateway_request_activity::router(GatewayActivityState {
         store: state
             .shared
@@ -65,9 +66,9 @@ pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
         });
     let Some(users) = lookup else {
         tracing::error!("the daily activity routes cannot be built without a user lookup");
-        return router.merge(cache_activity).merge(gateway);
+        return mounted.merge(cache_activity).merge(gateway);
     };
-    router
+    mounted
         .merge(daily_activity_router::routes(store, &users, cache_activity))
         .merge(gateway)
 }

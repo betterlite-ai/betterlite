@@ -5,13 +5,12 @@ use axum::extract::{MatchedPath, Request};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use betterlite_auth::auxiliary_routes;
-use betterlite_auth::management_routes;
 use betterlite_auth::organization_route_policy::role_check::ORGANIZATION_CREATE_ROUTE;
 use betterlite_auth::route_match::classifier;
 use betterlite_auth::route_match::templates::{
     RouteValue, check_route_access, route_matches_pattern,
 };
+use betterlite_auth::{auxiliary_routes, management_routes};
 use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
 use betterlite_server_spend::daily_activity_router::is_registered_path;
 use percent_encoding::percent_decode_str;
@@ -19,6 +18,7 @@ use serde::Serialize;
 
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
+use crate::app::spend::finops;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::auto_router_read_api::READ_PATHS;
@@ -60,7 +60,6 @@ const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
     "/v1/files/{file_id:path}",
     "/{provider}/v1/files/{file_id:path}",
 ];
-
 // LiteLLM serves both writes from its management endpoints but lists neither path in management_routes
 const MODEL_BLOCK_ROUTES: [&str; 2] = ["/model/block", "/model/unblock"];
 // model_deprecations serves both spellings, and no admitted table carries either
@@ -70,7 +69,6 @@ const CREDENTIAL_MIGRATION_ROUTES: [&str; 2] = [
     "/credentials/migrate-encryption",
     "/credentials/migrate-encryption/check",
 ];
-
 // B2342's organization settings form patches through the v2 route; no route table carries the template
 const ORGANIZATION_V2_PATCH_PATTERN: &str = "/v2/organization/{organization_id}";
 
@@ -83,10 +81,8 @@ const BUDGET_ROUTES: [&str; 6] = [
     "/budget/settings",
     "/budget/list",
 ];
-
 // tag_management_endpoints registers all four; LiteLLM's route tables carry only the list and daily reads
 const TAG_ROUTE_PATHS: [&str; 4] = ["/tag/new", "/tag/info", "/tag/update", "/tag/delete"];
-
 // The tool path converter keeps a slash, so an empty tool name reads /v1/tool//overrides.
 const TOOL_ROUTE_PATTERNS: [&str; 1] = ["/v1/tool/{tool_name:path}"];
 
@@ -118,7 +114,6 @@ pub const PUBLIC_HEALTH_PATHS: [&str; 4] = [
 
 // B813's UI team search is registered by its own router and absent from the shared route tables
 const TEAM_FILTER_UI_PATH: &str = "/team/filter/ui";
-
 // The diagnostics keep the master-key check and only need admitting past the route table
 const AUTHENTICATED_HEALTH_PATHS: [&str; 5] = [
     "/health/readiness/details",
@@ -155,6 +150,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = classifier::is_llm_api_route(&RouteValue::Text(route))
         || check_route_access(route, &management_routes::management_routes())
         || check_route_access(route, auxiliary_routes::SELF_MANAGED_ROUTES)
+        || finops::PATHS.contains(&route)
         || SPEND_FACET_PATHS.contains(&route)
         || CUSTOMER_WRITE_ROUTES.contains(&route)
         || route == TEAM_FILTER_UI_PATH
