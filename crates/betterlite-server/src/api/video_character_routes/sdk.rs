@@ -122,15 +122,13 @@ impl Calls {
         let upload = args.uploads.pop();
         let (filename, bytes) = upload.map(|file| (file.filename, file.bytes)).unzip();
         let provider = Provider::resolve(&self.server, &fields, deployment, filename.as_deref())?;
-        let log = self
-            .logging
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let log = {
+            let mut slot = self.logging.lock().unwrap_or_else(PoisonError::into_inner);
+            slot.take()
+        };
         let mut state = log.ok_or_else(|| invalid("character call already started"))?;
-        fields.timeout = fields
-            .timeout
-            .or_else(|| deployment.map(|row| row.timeout_seconds));
+        let configured = deployment.map(|row| row.timeout_seconds);
+        fields.timeout = fields.timeout.or(configured);
         let shared = &self.server.shared;
         let tls = TlsPolicy::resolve(&self.server.config, &shared.environment, None)
             .map_err(|_error| invalid("invalid TLS settings"))?;
@@ -162,34 +160,30 @@ impl Arguments {
         deps: CharacterCallDeps<'_>,
         bytes: Option<Vec<u8>>,
     ) -> Result<CharacterObject, CharacterCallFailure> {
-        if let Some(content) = bytes {
-            let call = CreateCharacterCall {
-                name: self.name.unwrap_or_default(),
-                video: SuppliedMedia::Bytes(content),
-                custom_llm_provider: self.custom_llm_provider,
-                litellm_call_id: self.litellm_call_id,
-                timeout: self.timeout,
-                extra: self.extra,
-                extra_body: None,
-                extra_query: None,
-                extra_headers: None,
-                mock_response: None,
-                is_async: true,
+        macro_rules! call {
+            ($kind:ident, $($field:ident),+) => {
+                $kind {
+                    $($field,)+
+                    custom_llm_provider: self.custom_llm_provider,
+                    litellm_call_id: self.litellm_call_id,
+                    timeout: self.timeout,
+                    extra: self.extra,
+                    extra_body: None,
+                    extra_query: None,
+                    extra_headers: None,
+                    mock_response: None,
+                    is_async: true,
+                }
             };
+        }
+        if let Some(content) = bytes {
+            let name = self.name.unwrap_or_default();
+            let video = SuppliedMedia::Bytes(content);
+            let call = call!(CreateCharacterCall, name, video);
             avideo_create_character(handler, deps, &call).await
         } else {
-            let call = GetCharacterCall {
-                character_id: self.character_id.unwrap_or_default(),
-                custom_llm_provider: self.custom_llm_provider,
-                litellm_call_id: self.litellm_call_id,
-                timeout: self.timeout,
-                extra: self.extra,
-                extra_body: None,
-                extra_query: None,
-                extra_headers: None,
-                mock_response: None,
-                is_async: true,
-            };
+            let character_id = self.character_id.unwrap_or_default();
+            let call = call!(GetCharacterCall, character_id);
             avideo_get_character(handler, deps, &call).await
         }
     }

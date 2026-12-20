@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod azure;
 use super::{Routes, sdk};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};

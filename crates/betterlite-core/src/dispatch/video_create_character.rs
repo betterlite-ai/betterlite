@@ -11,6 +11,7 @@ use crate::api::video_router_calls::types::VideoCallKind as Kind;
 use crate::operation::video_create_character::{
     VideoCreateCharacterRequest, VideoCreateCharacterResult,
 };
+use Kind::{Content, Edit, Extension, Generation, List, Remix, Status};
 
 pub fn execute<Metadata, Client>(
     request: VideoCreateCharacterRequest,
@@ -43,13 +44,7 @@ pub(super) async fn dispatch(
     match kind {
         Kind::CreateCharacter => calls.avideo_create_character(&model, args).await,
         Kind::GetCharacter => calls.avideo_get_character(&model, args).await,
-        Kind::Generation
-        | Kind::List
-        | Kind::Status
-        | Kind::Content
-        | Kind::Remix
-        | Kind::Edit
-        | Kind::Extension => Err(missing()),
+        Generation | List | Status | Content | Remix | Edit | Extension => Err(missing()),
     }
 }
 

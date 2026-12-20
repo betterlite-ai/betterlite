@@ -31,7 +31,7 @@ fn entra_sources(
         azure_password: password.map(SecretString::from),
     };
     let mut credentials = params.deployment_settings(&BTreeMap::new());
-    let environment = super::variables(&credentials);
+    let environment = super::variables(&credentials, &BTreeMap::new());
     assert_eq!(environment.get("AZURE_CLIENT_ID").unwrap(), "app");
     assert_eq!(environment.get("AZURE_SCOPE").unwrap(), "scope");
     assert_eq!(
@@ -47,9 +47,12 @@ fn entra_sources(
         environment.get("AZURE_PASSWORD").map(String::as_str),
         password
     );
-    assert_eq!(super::provider(&credentials).is_some(), enabled);
+    assert_eq!(
+        super::provider(&credentials, &environment).is_some(),
+        enabled
+    );
     credentials.client_id = None;
-    assert!(super::provider(&credentials).is_none());
+    assert!(super::provider(&credentials, &environment).is_none());
 }
 
 #[tokio::test]
@@ -91,4 +94,37 @@ async fn unavailable_exchange() {
     let error = super::headers(&server, None, None, &fields).unwrap_err();
     assert!(error.to_string().contains("credentials cannot be resolved"));
     assert!(!error.to_string().contains("oidc/source"));
+}
+
+#[test]
+fn sovereign_authority_and_proxy() {
+    let mut credentials = EntraParams::default().deployment_settings(&BTreeMap::new());
+    credentials.client_id = Some("deployment".to_owned());
+    credentials.client_secret = Some(SecretString::from("secret"));
+    credentials.tenant_id = Some("tenant".to_owned());
+    let original = BTreeMap::from([
+        (
+            "AZURE_AUTHORITY_HOST".to_owned(),
+            "https://login.microsoftonline.us".to_owned(),
+        ),
+        ("HTTPS_PROXY".to_owned(), "http://proxy.example".to_owned()),
+        ("AZURE_CLIENT_ID".to_owned(), "ambient".to_owned()),
+        (
+            "AZURE_CREDENTIAL".to_owned(),
+            "ManagedIdentityCredential".to_owned(),
+        ),
+    ]);
+    let provider = super::provider(&credentials, &original).unwrap();
+    let env = &provider.0.environment;
+    assert_eq!(
+        env.get("AZURE_AUTHORITY_HOST"),
+        original.get("AZURE_AUTHORITY_HOST")
+    );
+    assert_eq!(env.get("HTTPS_PROXY"), original.get("HTTPS_PROXY"));
+    assert_eq!(env.get("AZURE_CLIENT_ID").unwrap(), "deployment");
+    assert_eq!(
+        env.get("AZURE_CREDENTIAL").unwrap(),
+        "DefaultAzureCredential"
+    );
+    assert_eq!(original.get("AZURE_CLIENT_ID").unwrap(), "ambient");
 }

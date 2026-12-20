@@ -1,4 +1,4 @@
-use std::io::Cursor;
+use std::{error::Error, io::Cursor};
 
 use super::{azure, sdk::Arguments};
 use crate::state::ServerState;
@@ -6,10 +6,10 @@ use betterlite_azure::resource_urls::error::ResourceUrlError;
 use betterlite_azure::resource_urls::{self, AzureResource, UrlRequest};
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
 use betterlite_core::api::video_character_calls::error::{
-    CharacterCallError, CharacterProviderFailure, failure,
+    CharacterCallError, CharacterHandlerFailure, CharacterProviderFailure, failure,
 };
 use betterlite_core::api::video_character_transport::config::{
-    CharacterConfig, CharacterContext, CharacterEnvironment, LookupRequest,
+    CharacterConfig, CharacterContext as Context, CharacterEnvironment, LookupRequest,
 };
 use betterlite_core::api::video_records::CharacterObject;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
@@ -34,14 +34,17 @@ use betterlite_openai::video_edits::response::decode_character_reply;
 use betterlite_openai::videos::config::{self, VideoCredentials};
 use indexmap::IndexMap;
 
+enum Backend<'call> {
+    OpenAi(Option<&'call SecretString>),
+    Hosted(SecretString),
+    Azure(RequestHeaders, Option<&'call str>),
+}
+
 pub(super) struct Provider<'call> {
     server: &'call ServerState,
     filename: Option<&'call str>,
     base: Option<&'call str>,
-    key: Option<SecretString>,
-    tag: Tag,
-    azure_headers: RequestHeaders,
-    version: Option<&'call str>,
+    backend: Backend<'call>,
 }
 
 impl<'call> Provider<'call> {
@@ -52,44 +55,49 @@ impl<'call> Provider<'call> {
         filename: Option<&'call str>,
     ) -> Result<Self, VideoRouterError> {
         let name = args.custom_llm_provider.as_str();
-        let missing = || unsupported(name, server);
-        let id = name.parse().map_err(|_error| missing())?;
-        let tag = get_provider_video_config(None, id).map_err(|_error| missing())?;
-        let Some(tag @ (Tag::OpenAi | Tag::HostedVllm(_) | Tag::Azure)) = tag else {
-            return Err(missing());
+        let id = name.parse().map_err(|error| failed(server, name, error))?;
+        let key = deployment.and_then(|row| row.api_key.as_ref());
+        let backend = match get_provider_video_config(None, id) {
+            Ok(Some(Tag::OpenAi)) => Backend::OpenAi(key),
+            Ok(Some(Tag::HostedVllm(_))) => {
+                let key_text = resolved_api_key(key, &server.shared.environment);
+                Backend::Hosted(SecretString::from(key_text))
+            }
+            Ok(Some(Tag::Azure)) => {
+                let rows = &server.executor.deployments;
+                let index = deployment
+                    .and_then(|item| rows.iter().position(|row| row.model_id == item.model_id));
+                let version = index
+                    .and_then(|slot| server.config.model_list.get(slot))
+                    .and_then(|row| row.litellm_params.api_version.as_deref());
+                Backend::Azure(azure::headers(server, index, key, &args.extra)?, version)
+            }
+            Ok(Some(Tag::Gemini | Tag::VertexAi | Tag::RunwayMl | Tag::FalAi) | None) => {
+                let source = VideoSelectionError::Unavailable {
+                    provider: name.to_owned(),
+                };
+                return Err(failed(server, name, source));
+            }
+            Err(error) => return Err(failed(server, name, error)),
         };
-        let mut key = deployment.and_then(|item| item.api_key.clone());
-        let mut azure_headers = RequestHeaders::new();
-        let mut version = None;
-        if tag == Tag::Azure {
-            let rows = &server.executor.deployments;
-            let index = deployment
-                .and_then(|item| rows.iter().position(|row| row.model_id == item.model_id));
-            version = index
-                .and_then(|slot| server.config.model_list.get(slot))
-                .and_then(|row| row.litellm_params.api_version.as_deref());
-            azure_headers = azure::headers(server, index, key.as_ref(), &args.extra)?;
-        } else if matches!(tag, Tag::HostedVllm(_)) {
-            let env = &server.shared.environment;
-            key = Some(SecretString::from(resolved_api_key(key.as_ref(), env)));
-        }
         Ok(Self {
-            key,
+            server,
             filename,
             base: deployment.map(|item| item.api_base.as_str()),
-            tag,
-            azure_headers,
-            version,
-            server,
+            backend,
         })
     }
 }
 
-fn unsupported(name: &str, server: &ServerState) -> VideoRouterError {
-    let source = VideoSelectionError::Unavailable {
-        provider: name.to_owned(),
-    };
-    let error = CharacterCallError::Selection(source);
+pub(super) fn failed<E>(server: &ServerState, name: &str, source: E) -> VideoRouterError
+where
+    E: Error + Send + Sync + 'static,
+{
+    let error = CharacterCallError::Handler(CharacterHandlerFailure {
+        status_code: None,
+        message: source.to_string(),
+        source: Box::new(source),
+    });
     let mapped = failure(error, name, &server.executor.redactor);
     VideoRouterError::Mapped {
         class: mapped.class,
@@ -99,8 +107,8 @@ fn unsupported(name: &str, server: &ServerState) -> VideoRouterError {
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Failure {
-    #[error("{message}")]
-    Upstream { status: u16, message: String },
+    #[error("{1}")]
+    Upstream(u16, String),
     #[error(transparent)]
     Transform(#[from] VideoEditError),
     #[error("video must be an uploaded file")]
@@ -114,7 +122,7 @@ pub(super) enum Failure {
 impl CharacterProviderFailure for Failure {
     fn status_code(&self) -> Option<u16> {
         match self {
-            Self::Upstream { status, .. } => Some(*status),
+            Self::Upstream(status, _) => Some(*status),
             Self::Transform(_) | Self::Upload | Self::Azure(_) | Self::Hosted(_) => None,
         }
     }
@@ -128,10 +136,7 @@ impl ErrorClasses for Provider<'_> {
     type Error = Failure;
 
     fn get_error_class(&self, text: &str, status: u16, _headers: &ResponseHeaders) -> Failure {
-        Failure::Upstream {
-            status,
-            message: text.to_owned(),
-        }
+        Failure::Upstream(status, text.to_owned())
     }
 }
 
@@ -139,12 +144,16 @@ impl CharacterConfig for Provider<'_> {
     fn validate_environment(&self, environment: CharacterEnvironment<'_>) -> RequestHeaders {
         let settings = &self.server.config.sections.resource_sdk_settings;
         let mut headers = environment.headers;
-        if self.tag == Tag::Azure {
-            headers.extend(self.azure_headers.clone());
-            return headers;
-        }
+        let key = match &self.backend {
+            Backend::Azure(auth, _) => {
+                headers.extend(auth.clone());
+                return headers;
+            }
+            Backend::OpenAi(key) => *key,
+            Backend::Hosted(key) => Some(key),
+        };
         let credentials = VideoCredentials {
-            api_key: environment.api_key.or(self.key.as_ref()).cloned(),
+            api_key: environment.api_key.or(key).cloned(),
             params_api_key: None,
             global_api_key: settings.api_key.clone(),
             openai_key: settings.openai_key.clone(),
@@ -154,32 +163,31 @@ impl CharacterConfig for Provider<'_> {
     }
 
     fn complete_url(&self, _: &str, _: Option<&str>, params: &Params) -> Result<String, Failure> {
-        if self.tag == Tag::Azure {
-            let settings = &self.server.config.sections.resource_sdk_settings;
-            let api_version = match params.get("api_version") {
-                Some(JsonValue::Text(text)) => Some(text.as_str()),
-                Some(_) | None => self.version,
-            };
-            let fallback = settings.api_base.as_deref();
-            let request = UrlRequest {
-                api_base: self.base,
-                fallback_api_base: fallback.or(settings.azure_api_base.as_deref()),
-                api_version,
-            };
-            return Ok(resource_urls::complete_url(AzureResource::Video, &request)?);
-        }
-        if matches!(self.tag, Tag::HostedVllm(_)) {
-            let env = &self.server.shared.environment;
-            return Ok(videos::get_complete_url(self.base, env)?);
-        }
-        Ok(config::complete_url(self.base))
+        let env = &self.server.shared.environment;
+        let version = match &self.backend {
+            Backend::Azure(_, version) => *version,
+            Backend::OpenAi(_) => return Ok(config::complete_url(self.base)),
+            Backend::Hosted(_) => return Ok(videos::get_complete_url(self.base, env)?),
+        };
+        let settings = &self.server.config.sections.resource_sdk_settings;
+        let api_version = match params.get("api_version") {
+            Some(JsonValue::Text(text)) => Some(text.as_str()),
+            Some(_) | None => version,
+        };
+        let fallback = settings.api_base.as_deref();
+        let request = UrlRequest {
+            api_base: self.base,
+            fallback_api_base: fallback.or(settings.azure_api_base.as_deref()),
+            api_version,
+        };
+        Ok(resource_urls::complete_url(AzureResource::Video, &request)?)
     }
 
     fn transform_create_request(
         &self,
         name: &str,
         video: &SuppliedMedia,
-        ctx: CharacterContext<'_>,
+        ctx: Context<'_>,
     ) -> Result<(String, Vec<MultipartPart>), Failure> {
         let SuppliedMedia::Bytes(content) = video else {
             return Err(Failure::Upload);
@@ -211,11 +219,7 @@ impl CharacterConfig for Provider<'_> {
         Ok((request.url, parts))
     }
 
-    fn transform_get_request(
-        &self,
-        id: &str,
-        ctx: CharacterContext<'_>,
-    ) -> Result<LookupRequest, Failure> {
+    fn transform_get_request(&self, id: &str, ctx: Context<'_>) -> Result<LookupRequest, Failure> {
         let url = lookup(id, ctx.api_base)?;
         Ok((url, Vec::new()))
     }
