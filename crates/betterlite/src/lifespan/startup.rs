@@ -21,6 +21,7 @@ pub mod boot;
 mod database;
 pub mod filter;
 mod first;
+mod guardrails;
 mod handoff;
 mod limiter;
 mod loading;
@@ -153,7 +154,7 @@ impl Runner<'_> {
     }
 
     // proxy_startup_event's config source branch, initialize included
-    async fn configuration(&mut self) -> Result<Option<String>, LifespanError> {
+    async fn configuration(&mut self) -> Result<(Option<String>, bool), LifespanError> {
         if let Some(text) = config_source::redact_worker_config(
             self.inputs
                 .environment
@@ -167,13 +168,16 @@ impl Runner<'_> {
         match config_source::resolve(&self.inputs.environment)? {
             ConfigSource::ConfigFile(path) | ConfigSource::WorkerFile(path) => {
                 self.inputs.load_config_file(&path)?;
-                Ok(Some(path))
+                Ok((Some(path), false))
             }
             ConfigSource::Bucket => Err(LifespanError::NotBuilt {
                 feature: "LITELLM_CONFIG_BUCKET_NAME",
             }),
-            ConfigSource::WorkerObject(values) => initialize::run(self.inputs, &values).await,
-            ConfigSource::None => Ok(None),
+            ConfigSource::WorkerObject(values) => {
+                let (path, model) = initialize::run(self.inputs, &values).await?;
+                Ok((path, model.general.add_function_to_prompt))
+            }
+            ConfigSource::None => Ok((None, false)),
         }
     }
 

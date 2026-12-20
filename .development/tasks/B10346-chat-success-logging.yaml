@@ -14,7 +14,8 @@ description: >-
 
   Shared exit, in app/inference/success_logging.rs and success_logging/. Move the body of B8633's
   ChatRequestLogging::dispatch_success (app/inference/chat_stream) into one function here and call it from there, so
-  one piece of code spawns B250's dispatch_success_handlers. It runs on `SuccessExit { handler: Arc<OwnedSuccessHandler>,
+  one piece of code spawns B250's dispatch_success_handlers. The moved function takes a whole SuccessRequest, so
+  B10596's deferred stream dispatch can hand it the request B10334's logged_success builds. It runs on `SuccessExit { handler: Arc<OwnedSuccessHandler>,
   tracker: TaskTracker, proxy_logging: Arc<ProxyLogging> }`, built once per route from
   `logging_wiring::Slot::wiring(state).success` (B10313), `state.shared.http.tracker` and `state.shared.proxy_logging`
   (B8610), so a route whose pipeline holds no ServerState carries only this value. Next to it, the wrapper's exit for a full
@@ -27,7 +28,11 @@ description: >-
 
   Deferral. Before the call, set the state's existing `deferred.defer_async_logging` (the flag B5368's call wrapper
   reads and B8589 sets) from B10334's has_post_call_guardrails over the SuccessExit's ProxyLogging callbacks when the request does
-  not stream, as the proxy sets _defer_async_logging. The exit reads that flag and adds none of its own: when it is set,
+  not stream, as the proxy sets _defer_async_logging. Write that check once, as `pub async fn
+  post_call_guardrails_active(logging: &ProxyLogging) -> bool` in proxy_logging/deferred_stream.rs: it answers
+  has_post_call_guardrails over callbacks::callbacks(logging) with the installed stream parts' `pipelines.hooks.bases`
+  (stream_parts), and false when no parts are installed, since startup installs guardrails and their parts together
+  (B10341). B10596's chat stream arming, B10351, B10356, B10449 and B10480 call it. The exit reads that flag and adds none of its own: when it is set,
   the route fires the exit only after its post_call_success_hook returns Ok and skips it when the hook fails;
   otherwise the exit fires as soon as the call answers, before the hook, as wrapper_async does. The SDK's
   call_wrapper::logging::dispatch_success_logging is not reused here: it schedules through an `Arc<dyn CallLogging>`
@@ -44,7 +49,8 @@ description: >-
   Tests. In app/inference/success_logging/tests.rs (names start with `success_log_`), over a test ServerState whose
   logging wiring registry holds a recording CallbackLogger: a full reply reaches the logger once with the response and
   the state's litellm_call_id after the tracker drains; a second exit on the same state logs nothing; with a
-  post_call guardrail registered the log waits for the hook, and a raising hook drops it. In routes/chat/tests/
+  post_call guardrail registered (and stream parts installed whose bases answer it) the log waits for the hook, and a
+  raising hook drops it. In routes/chat/tests/
   (names start with `chat_success_log_`): a booted chat request reaches the recording logger once; a streamed one
   reaches it once through B8633's end-of-stream dispatch with the pre-call's litellm_call_id; an upstream 500 reaches
   it never.
@@ -57,6 +63,7 @@ scope:
     - crates/betterlite-server/src/app/inference/chat_stream/**
     - crates/betterlite-server/src/routes/chat.rs
     - crates/betterlite-server/src/routes/chat/**
+    - crates/betterlite-server/src/proxy_logging/deferred_stream.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1347-L1432

@@ -1,0 +1,170 @@
+id: B10616
+title: The router's counters, cooldown service, queue and cooldown reads build outside the server, for the server and the Python router
+description: >-
+  LiteLLM's Router.__init__ builds the same state for every router, the proxy's and an SDK user's: one DualCache over
+  the router's Redis, or memory only without one (router.py L977-L987), the Scheduler beside it, and the
+  CooldownCache over that cache with the router's cooldown_time (L1055-L1062). Every route then reads the cooling
+  deployments from it, and the no-deployment error reads the minimum cooldown (cooldown_handlers.py L492-L558,
+  cooldown_cache.py L206-L223). In betterlite only the server builds any of it. io_token_limits::Runtime::new
+  (crates/betterlite-server/src/routing/io_token_limits.rs) builds the local store, RouterCounters and the
+  CooldownPolicyService through routing/cooldown_decisions.rs cooldown_policy, routing/cooldown_state.rs
+  cooldown_settings and routing/routing_value_store.rs local_store. routing/request_scheduler.rs build opens the queue,
+  and RouterServices (routing/router_core.rs) holds the three cooldown reads. B6022's Python NativeRouter has to hand
+  B8630's routing adapter a SetCooldown, the metrics adapter a CounterSink and the scheduler adapter a queue, and
+  betterlite-python may not depend on betterlite-server, so today it could only copy all of that. This task moves the
+  builders and the reads below the server and leaves the server calling them. No behavior changes.
+
+
+  Config mappings, next to their types in betterlite-router. Move cooldown_policy, allowed_fails_policy and
+  CooldownDecisionError from crates/betterlite-server/src/routing/cooldown_decisions.rs, and cooldown_settings from
+  routing/cooldown_state.rs, unchanged, to crates/betterlite-router/src/cooldown_decisions/config.rs (declare `pub mod
+  config;` in cooldown_decisions.rs). Their five tests move to cooldown_decisions/tests/config.rs (declare `mod
+  config;` in cooldown_decisions/tests.rs). Move local_store from routing/routing_value_store.rs to
+  crates/betterlite-router/src/routing_value_store.rs, beside RoutingValueStore and StoreSettings, and its two tests to
+  routing_value_store/tests/local_store.rs (declared in routing_value_store/tests.rs). Then delete the server's
+  routing/cooldown_decisions.rs, its tests and its `pub mod cooldown_decisions;` line in routing.rs, delete
+  routing_value_store/tests.rs and its `mod tests;` line, and leave routing/cooldown_state.rs as an empty module, since
+  B10437 and B10456 declare their children there. Every caller imports from the new place: io_token_limits.rs,
+  least_busy.rs, proxy_logging/v3_limiter/hook_ports/tests/fixtures/support.rs and the oracle probe
+  tools/oracle/src/router_probes/io_token_limits.rs.
+
+
+  The router caches, in betterlite-router-ports. New module router_caches (crates/betterlite-router-ports/src/
+  router_caches.rs and router_caches/; the architect declares `pub mod router_caches;` in that crate's lib.rs), named
+  for LiteLLM's Router.cache, the dual cache "for tracking cooldowns, usage, etc.". router_caches.rs holds `pub struct
+  RouterCaches { pub local: Arc<RoutingValueStore>, pub counters: Arc<RouterCounters<RoutingStateStore>>, pub
+  cooldowns: Arc<CooldownPolicyService<RoutingStateStore>> }` and `RouterCaches::new(config: &Config, remote:
+  Option<Arc<RoutingStateStore>>, clock: Clock) -> Result<Self, RouterCachesError>`. It does in one step what Runtime::new
+  and its private cooldown_service do today: the local store over config.sections.local_ttl_cache, RouterCounters with
+  routing_state's default_sync_interval and should_batch_redis_writes set when remote is Some, the policy from
+  cooldown_decisions, and a CooldownCache over cooldown_settings(cooldown_state, the policy's cooldown_time),
+  `StoreCooldowns { store: remote.clone() }` and the clock. The service counts in the same counters Arc, its
+  AllowedFailsStore is over the same local and remote, and it has no observers. RouterCachesError has Store(StoreError)
+  and Policy(CooldownDecisionError), each keeping its source. Runtime::new calls it with its shared store and
+  wall_clock(), destructures it into its own counters, cooldowns and local fields, and builds io, pool and refunds as
+  today. RuntimeError's Policy variant becomes Caches(RouterCachesError). router_caches/scheduler.rs holds
+  `request_scheduler(config: &Config, shared: Option<RoutingStateStore>, clock: Clock) -> Result<Arc<RequestScheduler>,
+  StoreError>`, the body of the server's request_scheduler::build with its request id source, and the
+  request_ids_are_uuids test moves with it. The server's build keeps its shared_store call, its wall clock and its error
+  log, and calls it.
+
+
+  The reads. router_caches/reads.rs holds `pub struct CooldownReads { pub service:
+  Arc<CooldownPolicyService<RoutingStateStore>> }` with the bodies of RouterServices' three overrides:
+  `cooling(&self, model_ids)` answers a CoolingDeploymentsFuture over a fresh RoutingReadBatch and RequestReads, and
+  none with the warning on an error. `cooldown_list(&self, router: &ProxyRouter) -> Vec<String>` reads
+  get_model_ids(None, false) over the router's catalog queries, keeps the text ids, as LiteLLM's get_model_ids
+  (router.py L11444-L11470), and answers local_cooling_ids over them, none with the warning on an error.
+  `min_cooldown(&self, model_ids) -> f64` answers local_min_cooldown, DEFAULT_MIN_COOLDOWN with the warning on an
+  error. In the server, the private struct becomes `HandleCooldowns { reads: CooldownReads, router: Arc<RouterHandle>
+  }`, with_cooldowns keeps its signature, and the three RouteServices methods call these, with cooldown_list empty
+  while the handle holds no router. The same file holds `pub struct CacheServices { pub cooldowns: CooldownReads, pub
+  source: Arc<dyn RouterSource>, pub scheduler: Arc<RequestScheduler> }`. It implements RouteServices for a router
+  built with no optional pre-call checks: min_cooldown, cooldown_list over `source.current()` (none on NoRouter),
+  cooling_deployments and request_scheduler, and every other method keeps the trait default, as
+  add_optional_pre_call_checks returns at once for None (router.py L2323-L2325). B6022's NativeRouter uses it. The
+  server keeps its RouterServices, whose prompt caching, model rate limit and affinity checks need the server's state.
+
+
+  Tests. betterlite-router: the moved config and local store tests. router_caches/tests.rs and router_caches/tests/
+  over a Config from ConfigLoader with router_settings cooldown_time 30 and a ProxyRouter with two deployments of one
+  group, built from B10248's RouterParts. Tests named `caches_`: a 429 cooled through RouterCaches' service with
+  CooldownSource::Callback is named by CooldownReads' cooling and cooldown_list, and min_cooldown answers 30; the
+  minute failure the service counted reads back from RouterCaches' counters; a section with a non-finite
+  failure_ratio_threshold answers RouterCachesError::Policy; a cache over `remote: None` keeps the cooldown in memory.
+  Tests named `services_`: CacheServices over an `Arc<ProxyRouter>` source drops the cooled id in
+  cooling_deployments and names it in cooldown_list, and request_scheduler answers the queue it holds; over a source
+  that answers NoRouter, cooldown_list is empty. Tests named `scheduler_`: request_scheduler over router_settings
+  polling_interval 0.5 answers a queue whose polling_interval() is 500 ms, and a request added to it with add_request
+  reads back from queue() with no warning, with no shared store. The server's routing tests keep passing unchanged.
+scope:
+  paths:
+    - crates/betterlite-router-ports/src/router_caches.rs
+    - crates/betterlite-router-ports/src/router_caches/**
+    - crates/betterlite-router/src/cooldown_decisions.rs
+    - crates/betterlite-router/src/cooldown_decisions/config.rs
+    - crates/betterlite-router/src/cooldown_decisions/tests.rs
+    - crates/betterlite-router/src/cooldown_decisions/tests/**
+    - crates/betterlite-router/src/routing_value_store.rs
+    - crates/betterlite-router/src/routing_value_store/tests.rs
+    - crates/betterlite-router/src/routing_value_store/tests/**
+    - crates/betterlite-server/src/routing.rs
+    - crates/betterlite-server/src/routing/cooldown_decisions.rs
+    - crates/betterlite-server/src/routing/cooldown_decisions/**
+    - crates/betterlite-server/src/routing/cooldown_state.rs
+    - crates/betterlite-server/src/routing/cooldown_state/tests.rs
+    - crates/betterlite-server/src/routing/routing_value_store.rs
+    - crates/betterlite-server/src/routing/routing_value_store/**
+    - crates/betterlite-server/src/routing/io_token_limits.rs
+    - crates/betterlite-server/src/routing/io_token_limits/**
+    - crates/betterlite-server/src/routing/request_scheduler.rs
+    - crates/betterlite-server/src/routing/request_scheduler/**
+    - crates/betterlite-server/src/routing/router_core.rs
+    - crates/betterlite-server/src/routing/least_busy.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/tests/fixtures/support.rs
+    - tools/oracle/src/router_probes/io_token_limits.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L977-L987
+    why: Every Router builds its dual cache, in memory without Redis, and its Scheduler.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1055-L1062
+    why: The cooldown cache over that cache with the router's cooldown_time.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_handlers.py#L492-L558
+    why: The awaited and the synchronous cooling reads over every router model id.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_cache.py#L206-L223
+    why: get_min_cooldown and its router default.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11444-L11470
+    why: get_model_ids, the ids the cooldown list covers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2323-L2325
+    why: A router without optional_pre_call_checks registers none of the optional checks.
+dod:
+  - text: The cooldown policy, the cooldown cache settings and the local store are built from their config sections in betterlite-router, next to their types.
+    proof: [config-mappings]
+  - text: >-
+      RouterCaches builds the local store, the minute counters and the cooldown service from a Config, the service
+      counting in the counters it hands back, and request_scheduler builds the queue, with or without a shared store.
+    proof: [caches-tests]
+  - text: >-
+      CooldownReads answers the awaited cooling ids, the cooldown list over a router and the minimum cooldown with the
+      server's warnings and defaults, and CacheServices answers them over a RouterSource with its queue, and none while
+      the source has no router.
+    proof: [caches-tests]
+  - text: The server's routing Runtime, scheduler and RouterServices call the moved builders and reads, and no copy of them is left in the server.
+    proof: [one-home, server-regressions]
+checks:
+  optional: [mutants]
+  commands:
+    - id: config-mappings
+      why: a config mapping did not move next to its type, or lost a case on the way
+      run: grep -q 'pub fn local_store' crates/betterlite-router/src/routing_value_store.rs && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^cooldown_decisions::tests::config::/) | test(/^routing_value_store::tests::local_store::/)'
+    - id: caches-tests
+      why: the shared caches, the reads or the services answer something the server's would not, or ignore a missing router
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^router_caches::/)'
+    - id: one-home
+      why: a builder or a read was copied below the server instead of moved
+      run: >-
+        test ! -e crates/betterlite-server/src/routing/cooldown_decisions.rs
+        && grep -q 'RouterCaches::new' crates/betterlite-server/src/routing/io_token_limits.rs
+        && test -z "$(grep -nE 'fn (local_store|cooldown_settings|cooldown_service|request_ids)\b|struct CooldownReads' crates/betterlite-server/src/routing/routing_value_store.rs crates/betterlite-server/src/routing/cooldown_state.rs crates/betterlite-server/src/routing/io_token_limits.rs crates/betterlite-server/src/routing/request_scheduler.rs crates/betterlite-server/src/routing/router_core.rs)"
+    - id: server-regressions
+      why: the move broke the server's routing Runtime, its queue, its cooldown reads or a caller of the local store
+      run: >-
+        grep -q 'RouterCaches::new' crates/betterlite-server/src/routing/io_token_limits.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::io_token_limits::/) | test(/^routing::router_core::/) | test(/^routing::request_scheduler::/) | test(/^routing::least_busy::/) | test(/^proxy_logging::v3_limiter::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Handing RouterCaches, CacheServices and the queue to NativeRouter's adapters: B6022. A Python router attempt that writes the cooldown and the minute counters: B10617."
+  - "The prompt caching, model rate limit and affinity checks: B10544 builds the server's; the Python settings text refuses optional_pre_call_checks (B6022), so no Python router builds one."
+  - "The health cache beside the cooldown service: B10437. Runtime router settings over the built policy: B10438. The strategy services over the local store: B10424."
+  - "Calling with_cooldowns for the server's selection: B10405, which calls it as it is."
+pitfalls:
+  - "with_cooldowns keeps its Arc<RouterHandle>: RouterHandle implements RouterSource only once B10548 lands, so the server's reads keep the handle and only CacheServices reads a RouterSource."
+  - "Runtime::start starts the counters' sync task, and only with a shared store; RouterCaches::new starts nothing, so a caller without a remote store needs no runtime task."
+  - "The server's scheduler opens its own local store and its own shared store, apart from the Runtime's, as LiteLLM's Scheduler keeps its own cache; keep them apart."
+  - "cooldown_policy needs rust_decimal, which betterlite-router has and betterlite-router-ports does not; that is why it moves to cooldown_decisions/config.rs and the router-ports Cargo.toml stays as it is."
+  - "The oracle probe router_probes/io_token_limits.rs imports local_store from betterlite_server; point it at betterlite_router, or the oracle crate stops compiling."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

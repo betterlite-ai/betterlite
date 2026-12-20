@@ -94,6 +94,7 @@ out_of_scope:
   - "Wiring Cisco's, PANW's and Purview's iterators into ProxyLogging's stream wrapper: B10309."
   - "The streaming_end_of_stream_only and streaming_buffer_until_moderated attributes Straiker hands the unified stream hook (VendorHook::streaming_attributes on its hook): B10567."
   - "The Azure kinds and Agent 365: B10305. The IBM to Repello group: B10307."
+  - "Purview reading the caller's view of the one tool-call store in place of the DualLocalCache it owns here: B10605, after this task."
 pitfalls:
   - "Purview blocks only on a trusted user id; resolve it from the key's user_id and end_user_id as LiteLLM's resolve_user_id_for_blocking does, never from request metadata alone."
   - "The logging hook must never fail a request: map every audit error to a debug log, as LiteLLM's Logging object swallows them."

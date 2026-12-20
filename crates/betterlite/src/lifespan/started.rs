@@ -6,7 +6,7 @@
 pub mod model_sync;
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use betterlite_auth::{agent_registry::AgentRegistry, jwt_claims::handler::JwtHandler};
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
@@ -16,8 +16,14 @@ use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::tool_policy_store::registry::ToolPolicyRegistry;
+use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
+use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
+use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_policy::attachment::AttachmentRegistry;
+use betterlite_policy::registry::PolicyRegistry;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_redis::redis_cache::RedisCache;
@@ -31,6 +37,7 @@ use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::CacheRuntime;
 use betterlite_server::spend::{runtime::SpendRuntime, startup::SpendProducerHandle};
 use betterlite_server::state::auth_key_lookup::failure_hook::DbFailureAlerts;
+use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_management::audit::service::AuditService;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -38,6 +45,7 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::database_startup::native::Running;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
+use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -75,6 +83,13 @@ pub struct Started {
     pub router: Arc<RouterHandle>,
     pub callbacks: Arc<AsyncRwLock<CallbackRegistry>>,
     pub proxy_logging: Arc<ProxyLogging>,
+    pub guardrail_runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
+    pub router_guardrails: Arc<Vec<RouterGuardrail>>,
+    pub guardrail_classes: Arc<GuardrailClasses<DatabaseGuardrailRows>>,
+    pub policy_registry: Arc<Mutex<PolicyRegistry>>,
+    pub attachment_registry: Arc<Mutex<AttachmentRegistry>>,
+    pub policies: Arc<PolicyRuntime>,
+    pub tool_policies: Arc<Mutex<ToolPolicyRegistry>>,
     pub prompts: Arc<AsyncRwLock<InMemoryPromptRegistry>>,
     pub agents: Arc<AgentRegistry>,
     pub plugins: Arc<PluginRegistry>,

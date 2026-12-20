@@ -26,13 +26,18 @@ description: >-
 
   betterlite already has that rule once: crates/betterlite-provider/src/legacy_dispatch/proxy.rs
   apply_stream_options (L133-L146) serves litellm_proxy with is_openai_backed_api_base over deployment.api_base. Move
-  it, unchanged in behavior, to a new module crates/betterlite-provider/src/prepared/body/stream_options.rs, declared
-  in body.rs as `pub(crate) mod stream_options;` (body.rs is at 299 counted lines, so the logic cannot stay there),
-  and call the one function from legacy_dispatch/proxy.rs and the OpenAI chat paths; never keep a second copy.
-  Legacy's map is a serde_json Object and chat_fields' is an IndexMap<String, JsonValue>: write the function over
-  chat_fields' map and convert at the legacy call with body::convert, the converter body.rs already has, or the other
-  way round, whichever leaves fewer conversions. chat_fields keeps writing "stream": true and the caller's own
-  stream_options and stops adding the default, so append_stream_options shrinks to the stream flag. Apply the moved
+  it, unchanged in behavior, to a new module crates/betterlite-openai/src/credentials/stream_options.rs, declared in
+  credentials.rs beside is_openai_backed_api_base as `pub mod stream_options;`, since betterlite-openai's ChatExecutor
+  cannot reach betterlite-provider and B10586 calls the same function from it. Call
+  the one function from legacy_dispatch/proxy.rs and the OpenAI chat paths; never keep a second copy.
+  Write it as `pub fn apply_stream_options(optional: &mut IndexMap<String, JsonValue>, api_base: &str)` over
+  betterlite-models' JsonValue, the map chat_fields and the self-hosted params already hold. It writes only
+  stream_options, so each caller keeps its own stream flag, and api_base may be any URL, since is_openai_backed_api_base
+  reads only its host. legacy_dispatch/proxy.rs converts its serde_json Object with body::convert, the converter
+  body.rs already has; B10586 adds ChatExecutor::body (a serde_json Map, converted through serde_json as the body
+  already is) and the M to Z hosts (a betterlite_prompts Object, through body::convert) as callers. chat_fields
+  keeps writing "stream": true and the caller's own stream_options and stops adding the default, so
+  append_stream_options shrinks to the stream flag. Apply the moved
   rule in openai_dispatch.rs chat_request (L131-L167) unless deployment.regional's hosted.experimental_handler is on,
   read the way prepared/body/headers/wire.rs reads it, and in openai_dispatch/compose.rs chat_body (L106-L120) unless
   composition.provider.experimental_handler is on. provider/subscription/chat.rs prepare and
@@ -42,13 +47,15 @@ description: >-
 
   The completions route keeps strip_stream_usage (crates/betterlite-server/src/routes/completions/streaming.rs
   L115-L130): it still takes the usage options compatible_providers_m_z and regional_host_dispatch add in their own
-  layer out of a bridged text body. With always_include_stream_usage true the route's upstream body must still carry
+  layer out of a bridged text body, until B10586 removes those layers and the strip with them. With
+  always_include_stream_usage true the route's upstream body must still carry
   include_usage. It no longer comes from chat_fields, so it has to come from B8803's pre-call data; if that data does
   not reach the bridged chat request's stream_options, carry it there in routes/completions/bridge.rs.
 
 
   Tests. Move legacy's tests of the rule, if any, next to the new module, and add in
-  prepared/body/stream_options/tests.rs: openai_backed_base_gets_include_usage (https://api.openai.com/v1 and
+  crates/betterlite-openai/src/credentials/stream_options/tests.rs: openai_backed_base_gets_include_usage
+  (https://api.openai.com/v1 and
   https://eu.api.openai.com/v1), custom_base_gets_no_stream_options (http://127.0.0.1:9/v1),
   caller_stream_options_go_out_as_given ({"include_usage": false} and {} unchanged). Tests that pin the old default
   change to the new rule: aiohttp_openai_dispatch/tests.rs only_a_buffered_body_gets_the_router_stream_false,
@@ -76,8 +83,9 @@ description: >-
 scope:
   paths:
     - crates/betterlite-provider/src/prepared/body.rs
-    - crates/betterlite-provider/src/prepared/body/stream_options.rs
-    - crates/betterlite-provider/src/prepared/body/stream_options/**
+    - crates/betterlite-openai/src/credentials.rs
+    - crates/betterlite-openai/src/credentials/stream_options.rs
+    - crates/betterlite-openai/src/credentials/stream_options/**
     - crates/betterlite-provider/src/legacy_dispatch/proxy.rs
     - crates/betterlite-provider/src/legacy_dispatch/tests.rs
     - crates/betterlite-provider/src/openai_dispatch.rs
@@ -130,7 +138,7 @@ checks:
   commands:
     - id: stream-options-tests
       why: the shared stream_options rule or one of its tests is missing
-      run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^prepared::body::stream_options::tests::/)'
+      run: cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^credentials::stream_options::tests::/)'
     - id: provider-tests
       why: a provider path keeps its own copy of the rule or still adds the default, or a provider test that pinned it was not brought to the new rule
       run: >-
@@ -174,8 +182,8 @@ deviations: []
 out_of_scope:
   - "The proxy's stream usage rule and its strip marker on the chat, completions and embeddings routes: B8800 wrote it, B8803 runs it."
   - "B074's usage chat cases, which show the direct SDK stream; they run after this task."
-  - "Providers that ask for usage in their own layer (vertex_dispatch/convert.rs, compatible_providers_m_z/chat.rs, regional_host_dispatch/gateway/prepare.rs, self_hosted_dispatch/gateway/params/stream_usage.rs): each copies the proxy rule or its own transport's and needs its own read of the pinned handler; strip_stream_usage keeps serving the bridged text bodies of the first three."
-  - "betterlite-openai chat/execution.rs ChatExecutor::body keeps its own unconditional default: in the server it only answers mock_response calls, which send nothing upstream, and its one streaming caller is betterlite-python's responses bridge."
+  - "Providers that ask for usage in their own layer (vertex_dispatch/convert.rs, compatible_providers_m_z/chat.rs, regional_host_dispatch/gateway/prepare.rs, self_hosted_dispatch/gateway/params/stream_usage.rs) and the completions route's strip_stream_usage: B10586 deletes them and calls this task's function from the members LiteLLM sends through the OpenAI handler."
+  - "betterlite-openai chat/execution.rs ChatExecutor::body's unconditional default: B10586 replaces it with this task's function."
   - "Azure chat: azure_dispatch builds its body without chat_fields, and azure.py passes only the caller's stream_options (L572, L635)."
 pitfalls:
   - "chat/openai-stream.yaml keeps include_usage only through B8803's pre-call merge, which needs B8802's StreamOptionsCheck to answer true for openai/oracle-model; a lost include_usage there is a pre-call bug, not a reason to keep the provider default."

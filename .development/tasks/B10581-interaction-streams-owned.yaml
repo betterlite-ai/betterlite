@@ -1,0 +1,140 @@
+id: B10581
+title: The interaction stream iterators own their config and logging, and a call's stream logs its terminal chunk through the production success handlers
+description: >-
+  B3499's create answers a native stream as `CreateAnswer::Native(<Config as AsyncStreamingConfig>::AsyncStream)`, and
+  betterlite-http's SyncStreamingConfig and AsyncStreamingConfig (crates/betterlite-http/src/interactions/streaming.rs)
+  have the provider config build that value from `&self`, the response and betterlite-http's Logging. The associated
+  types carry no lifetime, and acreate drops the `Arc<Config>` its lookup gave before it returns. B3491's iterators
+  can't be that value: InteractionsStreamBase (crates/betterlite-core/src/api/interactions/streaming/base.rs) holds
+  `config: &'base Config` and `logging: &'base mut Logging`, both iterators bound Config on core's 13-method
+  BaseInteractionsAPIConfig (contract/config.rs) while a production config implements betterlite-http's split traits,
+  and InteractionsStreamLogging (logging.rs) is implemented only by core's streaming tests and the b3491 oracle helper.
+  So no production Gemini or Vertex config can answer a stream. LiteLLM's iterators (interactions/streaming_iterator.py)
+  hold the config and the call's logging object for the whole stream; on the terminal chunk the async one schedules
+  dispatch_success_handlers as a task with prefer_async_handlers=True (L169-L183), and the sync one runs
+  async_success_handler to completion through run_async_function and submits success_handler to the executor
+  (L236-L256). This task makes the iterators ownable and writes that logging over the production handlers, so B10583's
+  config can return them.
+
+
+  Ownership. InteractionsStreamSetup (records.rs) and InteractionsStreamBase take `config: Arc<Config>` and `logging:
+  Logging` by value, and the 'base lifetime leaves InteractionsStreamBase, InteractionsStreamIterator
+  (async_iterator.rs) and SyncInteractionsStreamIterator (sync_iterator.rs). model, litellm_metadata,
+  custom_llm_provider and api_base stay borrowed in the setup, since new() reads them once for the hidden params. With
+  an owned Logging, an iterator over StreamResponse or InteractionBufferedResponse is Send and 'static. Add
+  `into_stream(self)` on InteractionsStreamIterator, answering a futures_util Stream of next_chunk's items through
+  stream::unfold, so a route can hand the events to a response body.
+
+
+  The bound. Add `pub trait ChunkTransform` in base.rs with `type Error: StdError + Send + Sync + 'static` and
+  `transform_streaming_response(&self, model: Option<&str>, parsed_chunk: &JsonValue, logging: &mut
+  InteractionsLogging) -> Result<InteractionsStreamChunk, Self::Error>`, the one config method process_chunk calls. The
+  base, both iterators and the AsyncStreamError and SyncStreamError aliases (error.rs) bound on it instead of
+  BaseInteractionsAPIConfig. The core streaming tests' config and b3491's FixtureConfig
+  (tools/oracle/src/helpers/core_ops/b3491/config.rs) implement it with the body their BaseInteractionsAPIConfig impl
+  has today, and drop that impl if nothing else calls it. No blanket impl over BaseInteractionsAPIConfig, so a
+  downstream config never meets a coherence question.
+
+
+  Production logging. Module `api::interactions::streaming::call_logging` (call_logging.rs, declared with `pub mod
+  call_logging;` in streaming.rs, tests in call_logging/tests.rs). `StreamHandles { pub state: Arc<Mutex<Option<
+  InteractionLoggingState>>>, pub callbacks: Arc<OwnedSuccessHandler>, pub tasks: TaskTracker }` derives Clone and holds
+  the same state and callbacks B3499's AsyncInteractionCreateDeps carries (create/request.rs) and
+  InteractionLoggingObject shares with the background poll (betterlite-logging logging_interactions/completion.rs), plus
+  the tracker the caller drains on shutdown (rule async-hygiene). `CallStreamLogging::for_call(handles: StreamHandles)`
+  copies `litellm_params` from the held LoggingState's model_call_details into its own InteractionsLogging, since
+  hidden_params reads api_base, custom_llm_provider and the vertex fields there (records.rs L101-L144), and converts the
+  JSON through serde text (to_string, then from_str into JsonValue), since core already holds six private copies of a
+  Json-to-JsonValue match and a seventh is copied code. It implements
+  InteractionsStreamLogging: logging() answers that InteractionsLogging, clock() the callbacks' clock, and the three
+  dispatch methods turn the InteractionsSuccessCall into a SuccessRequest (the chunk dumped as JSON in
+  SuccessResult::Other, the variant for a result betterlite-logging does not model; B9840's LoggedStreamAssembler reads
+  result.response() for an interactions create, stream_log_assembly.rs L42-L47) and run betterlite-logging's own
+  functions over the held state:
+
+  - dispatch_success_handlers spawns logging_success::dispatch::dispatch_success_handlers on the tracker;
+
+  - run_async_success_handler runs logging_success::handler::async_success_handler to completion on a current-thread
+  runtime it builds, or spawns it on the tracker when `Handle::try_current()` is Ok, since the sync iterator only runs
+  under the blocking transports;
+
+  - submit_success_handler runs the sync success_handler in place.
+
+  Each run takes the state out of its Mutex and puts it back after, as log_background_completion does (completion.rs
+  L66-L98), so no lock is held across an await. A state another holder took is a warning and no handler runs, the
+  way LiteLLM's success logging never fails the stream.
+
+
+  Tests in call_logging::tests, with a recording OwnedSuccessHandler built in call_logging/tests: the one in
+  api/passthrough_call/tests/success/support.rs is pub(super) to its own tests, so build the registry with one
+  recording callback and the payload builder, stream assembler and clock ports the same way, never by importing that
+  file. owned_async_stream_moves_into_a_task: an InteractionsStreamIterator
+  over a StreamResponse from a betterlite_http_fixture SSE upstream, with a ChunkTransform test config and a
+  CallStreamLogging, moves into a spawned task and yields the events through into_stream. completed_chunk_dispatches_once:
+  an interaction.completed event reaches the recording callback once, with its start and end times and the call's
+  state put back. sync_completion_runs_both_handlers: the sync iterator over an InteractionBufferedResponse, driven
+  from a plain thread, runs the async and the sync handler once each. hidden_params_read_the_call_litellm_params: a
+  state whose litellm_params name api_base gives the iterator's hidden params that api_base. taken_state_skips_logging:
+  a state set to None runs no handler and the stream still ends. B3491's integration tests (the interactions_streaming
+  test target) and the b3491 helper cases keep passing on the owned setup.
+scope:
+  paths:
+    - crates/betterlite-core/src/api/interactions/streaming.rs
+    - crates/betterlite-core/src/api/interactions/streaming/**
+    - tools/oracle/src/helpers/core_ops/b3491.rs
+    - tools/oracle/src/helpers/core_ops/b3491/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/streaming_iterator.py#L29-L117
+    why: The base iterator holds the config and the logging object for the whole stream and decides the terminal chunk.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/streaming_iterator.py#L169-L183
+    why: The async iterator schedules dispatch_success_handlers with prefer_async_handlers=True on the terminal chunk.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/streaming_iterator.py#L236-L256
+    why: The sync iterator runs async_success_handler to completion and submits success_handler.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2151-L2181
+    why: dispatch_success_handlers, which betterlite-logging's dispatch.rs ports and the async form calls.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/http_handler.py#L299-L335
+    why: LiteLLM hands the iterator the config and the call's logging object; betterlite's provider config builds it instead.
+dod:
+  - text: >-
+      The interaction stream iterators own their config through an Arc and their logging by value, bound the config on
+      ChunkTransform alone, and the async one moves into a spawned task and answers a Stream.
+    proof: [owned-streams, regressions]
+  - text: >-
+      CallStreamLogging hands the terminal chunk to betterlite-logging's dispatch_success_handlers from the async
+      iterator and to async_success_handler and success_handler from the sync one, over the call's held logging state.
+    proof: [owned-streams]
+  - text: B3491's stream tests and its helper cases still pass on the owned setup.
+    proof: [regressions, stream-cases]
+checks:
+  optional: []
+  commands:
+    - id: owned-streams
+      why: an iterator still borrows its config or logging, or the terminal chunk misses the production success handlers
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::interactions::streaming::call_logging::tests::/)'
+    - id: regressions
+      why: the owned setup or the narrower bound broke B3491's stream tests
+      run: >-
+        grep -q 'pub trait ChunkTransform' crates/betterlite-core/src/api/interactions/streaming/base.rs
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'binary(interactions_streaming)'
+    - id: stream-cases
+      why: the b3491 helper answers a stream case differently from LiteLLM on the owned setup
+      run: >-
+        grep -q 'ChunkTransform' tools/oracle/src/helpers/core_ops/b3491/config.rs
+        && cargo run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-core-ops -- tools/oracle/cases/interactions/stream
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The provider configs whose SyncStreamingConfig and AsyncStreamingConfig build these iterators: B10583."
+  - "Building StreamHandles per request and handing into_stream's events to the client: B3507, then B10527's processor."
+  - "The stream decoding, the terminal-chunk rule and the hidden params themselves: B3491. The interaction branch of the stream assembler: B9840."
+  - "core's BaseInteractionsAPIConfig and its contract records stay as B3490 left them; only the stream bound moves off it."
+pitfalls:
+  - "LiteLLM deep-copies completed_response before it logs it, and the last completion event wins (B3491); clone the chunk into the SuccessRequest and leave completed_response as process_chunk set it."
+  - "TaskTracker::spawn needs a runtime, so only the async form and the in-runtime branch of the sync form spawn; the current-thread branch must not spawn, or the handler outlives the runtime it was built on."
+  - "InteractionLoggingState sits behind a std Mutex; take it out, release the guard, await, then put it back, never `lock()` across the await."
+  - "interactions_streaming is an integration test target (crates/betterlite-core/Cargo.toml [[test]] at streaming/target.rs), so its tests see only pub items; keep for_call, StreamHandles and the ChunkTransform method pub."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
