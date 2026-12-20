@@ -7,7 +7,7 @@ deviations:
     why: betterlite-router has no synchronous facade over B016's selection, and the sdk's select_sync port is itself async, so no blocking caller waits on the runtime.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2533-L2654
   - what: The router's RouterRateLimitError comes back as a 429 with the router error type, but without the retry-after header the proxy adds from its cooldown_time.
-    why: The header is written by the proxy's exception handler, not by the router ports; the error class keeps the model and type the proxy reads.
+    why: No error class can carry both. ApiDetails (crates/betterlite-error/src/error/details.rs:124) has no header field, and RateLimitDetails carries headers but always reports the type throttling_error (crates/betterlite-error/src/error/metadata.rs:75-91), which would lose the all_deployments_in_cooldown or rate_limit_error type the proxy answers with. Both live in betterlite-error, outside this task's scope.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3621-L3623
   - what: A routing group's selector runs on its strategy's default arguments; the group's routing_strategy_args are not decoded.
     why: No typed decoder for per-strategy args exists in betterlite-router yet, and every strategy has defaults that LiteLLM also uses when the args are empty.

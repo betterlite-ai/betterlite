@@ -200,5 +200,5 @@ fn slot_without_a_limit_or_router() {
     let unlimited = clients_over(Arc::new(router), None);
     assert!(matches!(unlimited.slot(&deployment, &request), Ok(None)));
     let absent = clients_over(Arc::new(Absent), Some(1));
-    assert!(absent.slot(&deployment, &request).is_err());
+    assert!(matches!(absent.slot(&deployment, &request), Err(_)));
 }

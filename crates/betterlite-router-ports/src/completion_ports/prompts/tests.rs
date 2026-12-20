@@ -9,6 +9,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::prompt_dispatch::ports::{
     CompilePromptCall, CompiledPrompt, PromptPorts as _,
 };
+use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::ports::{FallbackRuns, PromptManagement as _};
 use betterlite_sdk::router_completion::types::{AsyncAnswer, PromptCalls, RouterError};
 use indexmap::IndexMap;
@@ -119,14 +120,19 @@ async fn factory_reaches_prompt_calls(
 
 #[tokio::test]
 async fn plain_groups_are_unmanaged() {
-    let router = completion(
-        two_deployments(),
+    let router = unmanaged(two_deployments());
+    assert!(!router.parts.prompts.is_prompt_management_model("chat"));
+    assert!(!router.parts.prompts.is_prompt_management_model("missing"));
+}
+
+// a RouterCompletion whose prompt backend leaves every prompt as it came
+fn unmanaged(router: Arc<ProxyRouter>) -> RouterCompletion {
+    completion(
+        router,
         Arc::new(Target::default()),
         Arc::new(Walks::default()),
         Arc::new(UnmanagedPrompts),
-    );
-    assert!(!router.parts.prompts.is_prompt_management_model("chat"));
-    assert!(!router.parts.prompts.is_prompt_management_model("missing"));
+    )
 }
 
 fn prompts_over(router: Arc<ProxyRouter>) -> PromptsAdapter {
@@ -145,7 +151,7 @@ fn prompts_over(router: Arc<ProxyRouter>) -> PromptsAdapter {
 // a group named like a provider model, next to the chat deployment whose litellm model it is
 fn named_like_a_model() -> Arc<ProxyRouter> {
     let entries = vec![
-        entry("openai/gpt-4o", "dep-z", "azure/x"),
+        entry("openai/gpt-4o", "dep-z", "openai/gpt-4.1-mini"),
         entry("chat", "dep-a", "openai/gpt-4o"),
     ];
     Arc::new(ProxyRouter::build(parts(entries)).unwrap())
@@ -165,12 +171,7 @@ async fn specific_deployment_is_a_boolean(
 ) {
     let router = named_like_a_model();
     let adapter = prompts_over(Arc::clone(&router));
-    let routed = completion(
-        Arc::clone(&router),
-        Arc::new(Target::default()),
-        Arc::new(Walks::default()),
-        Arc::new(UnmanagedPrompts),
-    );
+    let routed = unmanaged(Arc::clone(&router));
     let ports = AdapterPorts {
         adapter: &adapter,
         router,
@@ -209,12 +210,7 @@ async fn aliases_reach_prompt_deployments() {
     assert!(adapter.is_prompt_management_model("pm"));
     assert!(adapter.is_prompt_management_model("prompts"));
     assert!(!adapter.is_prompt_management_model("missing"));
-    let routed = completion(
-        Arc::clone(&router),
-        Arc::new(Target::default()),
-        Arc::new(Walks::default()),
-        Arc::new(UnmanagedPrompts),
-    );
+    let routed = unmanaged(Arc::clone(&router));
     let ports = AdapterPorts {
         adapter: &adapter,
         router,
@@ -227,12 +223,7 @@ async fn aliases_reach_prompt_deployments() {
 // the factory's own deployment pick keeps the router's 400 for a model with no deployments
 #[tokio::test]
 async fn factory_keeps_the_routing_class() {
-    let router = completion(
-        two_deployments(),
-        Arc::new(Target::default()),
-        Arc::new(Walks::default()),
-        Arc::new(UnmanagedPrompts),
-    );
+    let router = unmanaged(two_deployments());
     let mut request = chat_request("missing");
     request.insert(String::from("prompt_id"), text("greeting"));
     let calls = PromptCalls(&router);

@@ -18,6 +18,7 @@ use betterlite_router::cooldown_policy::service::CooldownCall;
 use betterlite_router::deployment_clients::clients::CachedClients;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
+use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::retry_policy::backoff::BackoffSettings;
 use betterlite_router::retry_policy::policy::RetryPolicies;
 use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
@@ -368,6 +369,29 @@ impl FallbackRuns for Walks {
     }
 }
 
+// the ten-minute router timeout every adapter case runs under
+pub(crate) fn router_timeouts() -> RouterTimeouts {
+    RouterTimeouts {
+        timeout: Seconds(600.0_f64),
+        stream_timeout: None,
+        request_timeout: None,
+        default_stream_timeout: None,
+    }
+}
+
+pub(crate) fn scheduler_over(
+    source: Arc<dyn RouterSource>,
+    scheduler: Option<Arc<RequestScheduler>>,
+) -> SchedulerAdapter {
+    SchedulerAdapter {
+        source,
+        config: Arc::new(SchedulerConfig {
+            scheduler,
+            timeouts: router_timeouts(),
+        }),
+    }
+}
+
 // B310's walk with one retry and no backoff, so a failed pick moves straight to the next deployment.
 pub(crate) fn fallbacks_adapter(router: Arc<ProxyRouter>) -> FallbacksAdapter {
     cooled_walk(router, Arc::new(Services))
@@ -388,12 +412,7 @@ pub(crate) fn cooled_walk(
                 jitter: 0.0_f64,
                 min_timeout: 0.0_f64,
             },
-            timeouts: RouterTimeouts {
-                timeout: Seconds(600.0_f64),
-                stream_timeout: None,
-                request_timeout: None,
-                default_stream_timeout: None,
-            },
+            timeouts: router_timeouts(),
             max_fallbacks: 5,
             access: None,
             budget: None,
@@ -457,18 +476,7 @@ pub(crate) fn completion(
         compaction: Arc::new(CompactionAdapter {
             source: Arc::clone(&source),
         }),
-        scheduler: Arc::new(SchedulerAdapter {
-            source: Arc::clone(&source),
-            config: Arc::new(SchedulerConfig {
-                scheduler: None,
-                timeouts: RouterTimeouts {
-                    timeout: Seconds(600.0_f64),
-                    stream_timeout: None,
-                    request_timeout: None,
-                    default_stream_timeout: None,
-                },
-            }),
-        }),
+        scheduler: Arc::new(scheduler_over(Arc::clone(&source), None)),
         metrics: Arc::new(MetricsAdapter {
             source: Arc::clone(&source),
             counters: Arc::new(Counters::default()),

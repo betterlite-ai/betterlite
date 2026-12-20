@@ -14,12 +14,23 @@ use super::support::{
 };
 use crate::completion_ports::prompts::UnmanagedPrompts;
 use crate::completion_ports::routing::RoutingAdapter;
+use crate::proxy_router::router::ProxyRouter;
 
 fn json(source: &str) -> Json {
     serde_json::from_str(source).unwrap()
 }
 
 const BLOCKED: &str = r#"{"choices":[{"index":0,"finish_reason":"content_filter"}]}"#;
+
+// the routing adapter's content-filter gate over one router and the configured content_policy_fallbacks
+fn gate(router: Arc<ProxyRouter>, configured: &str) -> RoutingAdapter {
+    let mut config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
+    config.content_policy_fallbacks = json(configured);
+    RoutingAdapter {
+        source: Arc::new(router),
+        config: Arc::new(config),
+    }
+}
 
 #[rstest]
 #[case::listed_group(r#"[{"chat":["backup"]}]"#, BLOCKED, None, true)]
@@ -43,12 +54,7 @@ fn content_filter_needs_a_chain(
     #[case] requested: Option<&str>,
     #[case] blocked: bool,
 ) {
-    let mut config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
-    config.content_policy_fallbacks = json(configured);
-    let routing = RoutingAdapter {
-        source: Arc::new(two_deployments()),
-        config: Arc::new(config),
-    };
+    let routing = gate(two_deployments(), configured);
     let mut request = chat_request("chat");
     if let Some(chain) = requested {
         request.insert(String::from("content_policy_fallbacks"), json(chain));
@@ -63,12 +69,7 @@ fn content_filter_needs_a_chain(
 #[case::backup_tried(Some(vec!["backup"]), false)]
 #[case::other_tried(Some(vec!["other"]), true)]
 fn stamped_attempts_gate_the_chain(#[case] attempted: Option<Vec<&str>>, #[case] blocked: bool) {
-    let mut config = routing_config(Vec::new(), Arc::new(Cooldowns::default()));
-    config.content_policy_fallbacks = json(r#"[{"chat":["backup"]}]"#);
-    let routing = RoutingAdapter {
-        source: Arc::new(with_backup()),
-        config: Arc::new(config),
-    };
+    let routing = gate(with_backup(), r#"[{"chat":["backup"]}]"#);
     let mut request = chat_request("chat");
     if let Some(keys) = attempted {
         let stamp = keys.into_iter().map(text).collect();

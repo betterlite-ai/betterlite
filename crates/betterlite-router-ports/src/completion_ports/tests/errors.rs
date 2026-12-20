@@ -7,7 +7,6 @@ use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::request_scheduler::error::SchedulerError;
@@ -15,7 +14,6 @@ use betterlite_router::request_scheduler::service::RequestScheduler;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::no_deployment::NoDeployment;
 use betterlite_router::routing_timeouts::error::TimeoutError;
-use betterlite_router::routing_timeouts::plan::RouterTimeouts;
 use betterlite_router::routing_value_store::{RoutingValueStore, StoreSettings};
 use betterlite_router::static_eligibility::optional::PreCallError;
 use betterlite_sdk::call_setup::RequestMap;
@@ -25,10 +23,9 @@ use betterlite_sdk::router_completion::types::{
 };
 use rstest::rstest;
 
-use super::support::{chat_request, lock, server_error, text, two_deployments};
+use super::support::{chat_request, lock, scheduler_over, server_error, text, two_deployments};
 use crate::completion_ports::error_classes::{pre_call_error, scheduler_error};
 use crate::completion_ports::fallback_support::fallback_error;
-use crate::completion_ports::scheduler::{SchedulerAdapter, SchedulerConfig};
 
 fn plain(error: &RouterError) -> bool {
     matches!(error.class, ErrorClass::Unclassified(_))
@@ -187,18 +184,7 @@ fn scheduler() -> RequestScheduler {
 }
 
 async fn scheduled(answer: AsyncAnswer, priority: i64) -> Result<AsyncAnswer, RouterError> {
-    let adapter = SchedulerAdapter {
-        source: Arc::new(two_deployments()),
-        config: Arc::new(SchedulerConfig {
-            scheduler: Some(Arc::new(scheduler())),
-            timeouts: RouterTimeouts {
-                timeout: Seconds(600.0_f64),
-                stream_timeout: None,
-                request_timeout: None,
-                default_stream_timeout: None,
-            },
-        }),
-    };
+    let adapter = scheduler_over(Arc::new(two_deployments()), Some(Arc::new(scheduler())));
     let attempt: Arc<dyn AsyncAttempt> = Arc::new(Answers(Mutex::new(Some(answer))));
     adapter
         .schedule(chat_request("chat"), priority, attempt)
