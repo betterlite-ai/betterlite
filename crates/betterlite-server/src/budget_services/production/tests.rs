@@ -8,6 +8,8 @@ use betterlite_auth::budget_primitives::window_start::DurationParser;
 use betterlite_auth::model_budget_values::candidates::{
     BedrockCatalog as _, budget_model_candidates,
 };
+use betterlite_auth::reservation_settlement::error::SettlementError;
+use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_auth::spend_writes::error::{LayersError, SpendWriteError};
 use betterlite_cache::backend::BackendError;
 use betterlite_cache::backend::memory::MemoryCacheOps as _;
@@ -144,16 +146,45 @@ async fn production_budget_without_database_and_reservations_disabled_builds() {
     assert_eq!(spend, Decimal::from(2_i32));
 }
 
-#[test]
-fn production_budget_without_database_and_reservations_enabled_fails() {
-    let error = match build(production_budget(None, bundled_catalog(), true)) {
-        Ok(_budget) => panic!("the build needs a settlement backend"),
-        Err(error) => error,
-    };
+#[tokio::test]
+async fn production_budget_without_database_and_reservations_enabled_builds() {
+    let budget = build(production_budget(None, bundled_catalog(), true)).unwrap();
+    let counters = budget
+        .services
+        .spend_counters()
+        .expect("the spend counters");
+    let key = "spend:key:token-1";
+    let refused = counters
+        .writer
+        .add_spend(key, Decimal::ONE)
+        .await
+        .unwrap_err();
     assert!(matches!(
-        error,
-        BudgetServicesError::MissingSettlementBackend
+        refused,
+        SpendWriteError::Layers(LayersError::Unavailable)
     ));
+    let handle = ReservationHandle::new(Decimal::ONE, Vec::new(), Decimal::ZERO);
+    let settled = budget
+        .services
+        .settlement()
+        .release(&handle)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        settled,
+        SettlementError::Write(SpendWriteError::Layers(LayersError::Unavailable))
+    ));
+    let _counted = budget
+        .spend_counter_cache
+        .in_memory_cache
+        .increment_cache(key, 2.0_f64, None)
+        .unwrap();
+    let spend = counters
+        .reader
+        .read_spend(key, Decimal::ZERO, Decimal::MAX)
+        .await
+        .unwrap();
+    assert_eq!(spend, Decimal::from(2_i32));
 }
 
 #[test]

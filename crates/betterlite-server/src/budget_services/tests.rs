@@ -3,6 +3,7 @@
 pub(crate) mod support;
 
 use std::collections::BTreeMap;
+use std::fs::read_to_string;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,6 +27,7 @@ use betterlite_router::budget_increment::queue::QueuedIncrement;
 use betterlite_router::budget_increment::window::WindowCache as _;
 use rust_decimal::Decimal;
 use serde_json::Number;
+use tempfile::NamedTempFile;
 
 use self::support::{
     CAP_THREE, CAP_TWO, END_USER_ID, FALLBACK_CAPS, FALLBACK_MODEL, FakeRows, KEY_TOKEN, MODEL,
@@ -38,8 +40,23 @@ use super::cache::values::{spend_from_cached_value, spend_from_json};
 use super::cache::windows::SpendWindows;
 use super::error::BudgetServicesError;
 use super::model_budget::callback::CALLBACK_NAME;
+use super::production::counter_cache;
 
 const COUNTER: &str = "spend:user:u1";
+const NO_BACKEND_WARNING: &str =
+    "budget reservation is on but no database is configured, so no request reserves budget";
+
+fn captured_log<F: FnOnce()>(run: F) -> String {
+    let log = NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(Arc::new(log.reopen().unwrap()))
+        .finish();
+    tracing::subscriber::with_default(subscriber, run);
+    read_to_string(log.path()).unwrap()
+}
 
 fn reserved(counter_key: &str, amount: i32) -> ReservationHandle {
     let entry = ReservationEntry {
@@ -283,16 +300,71 @@ async fn the_spend_increment_keeps_the_decimal_exact() {
 }
 
 #[tokio::test]
-async fn reservations_enabled_need_a_settlement_backend() {
+async fn reservations_enabled_without_a_backend_builds_and_settles_nothing() {
     let cache = cache();
-    let error = match BudgetServices::new::<_, FakeRows>(cache, None, limiter_parts(), true) {
-        Ok(_services) => panic!("the services should not build without a settlement backend"),
-        Err(error) => error,
-    };
+    let seeded = "spend:user:seeded";
+    seed_spend(&cache, seeded, 5.0_f64);
+    let mut built: Option<BudgetServices> = None;
+    let log = captured_log(|| {
+        built = Some(
+            BudgetServices::new::<_, FakeRows>(Arc::clone(&cache), None, limiter_parts(), true)
+                .expect("the budget services should build without a settlement backend"),
+        );
+    });
+    let services = built.expect("the budget services");
+    assert_eq!(log.matches(NO_BACKEND_WARNING).count(), 1_usize);
+    let counters = services
+        .spend_counters()
+        .expect("the limiter cache reader is present without settlement");
+    let spend = counters
+        .reader
+        .read_spend(seeded, Decimal::ZERO, Decimal::MAX)
+        .await
+        .unwrap();
+    assert_eq!(spend, Decimal::from(5_i32));
+    let refused = counters
+        .writer
+        .add_spend(COUNTER, Decimal::ONE)
+        .await
+        .unwrap_err();
     assert!(matches!(
-        error,
-        BudgetServicesError::MissingSettlementBackend
+        refused,
+        SpendWriteError::Layers(LayersError::Unavailable)
     ));
+    let handle = reserved(COUNTER, 5);
+    let released = services.settlement().release(&handle).await.unwrap_err();
+    assert!(matches!(
+        released,
+        SettlementError::Write(SpendWriteError::Layers(LayersError::Unavailable))
+    ));
+    assert!(!handle.0.lock().unwrap().finalized);
+    assert_eq!(counter(&cache, COUNTER).await, None);
+}
+
+#[test]
+fn disabled_reservations_without_a_backend_logs_no_warning() {
+    let log = captured_log(|| {
+        let _services = BudgetServices::new::<_, FakeRows>(cache(), None, limiter_parts(), false)
+            .expect("the disabled budget services should build");
+    });
+    assert!(!log.contains("WARN"), "{log}");
+}
+
+#[test]
+fn reservations_enabled_with_a_backend_logs_no_warning() {
+    let log = captured_log(|| {
+        let _services = services(&cache(), true);
+    });
+    assert!(!log.contains("WARN"), "{log}");
+}
+
+#[test]
+fn a_broken_spend_cache_fails_the_build_with_the_cache_variant() {
+    let cache = counter_cache(Arc::new(|| f64::NAN)).expect("the broken spend cache");
+    let error = BudgetServices::new::<_, FakeRows>(cache, None, limiter_parts(), false)
+        .err()
+        .expect("the broken spend cache should fail the build");
+    assert!(matches!(error, BudgetServicesError::Cache(_)));
 }
 
 #[test]
