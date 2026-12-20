@@ -113,6 +113,7 @@ out_of_scope:
   - "Booted-proxy cases: B9465 for the judge, B105 and the unified-lifecycle mounts (B8640, B8774, B8804) for the content filter."
   - "The proxy's call into the content filter's streaming iterator: B10309."
 pitfalls:
+  - "Architect ruling (12-20): config guardrails are built at boot, before B8790 fills the completion slot, so a build that reads ports.completion and fails with EmptySlot stops every config llm_as_a_judge and leaves a config content filter without a router. Keep the slot (its Arc) in the built guardrail and read it on each call; an empty slot at call time answers the guardrail's error for that call, never a build failure."
   - "JudgeCompletion has an associated Error type, so the slot holds the object-safe GuardCompletion and the adapter fixes `type Error = GuardCompletionError`; never box `dyn JudgeCompletion` with an open Error."
   - "The content filter decides its router at build time as LiteLLM does at init, so read the slot inside the build, never when the module loads or the lifespan runs."
   - "Keep CustomCode in the NotBuilt list with its wire name; only the two kinds this task builds leave it."
