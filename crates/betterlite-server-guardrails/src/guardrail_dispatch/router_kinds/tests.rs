@@ -240,14 +240,14 @@ async fn router_content_filter_builds_as_its_litellm_class() {
 #[case::clean("this is fine", false)]
 #[tokio::test]
 async fn router_content_filter_applies_its_blocked_words(
-    #[case] text: &str,
+    #[case] said: &str,
     #[case] blocked: bool,
 ) {
     let (live, _base) = held(ports(), FILTER).await;
-    let sent = format!(r#"{{"texts":["{text}"]}}"#);
+    let sent = format!(r#"{{"texts":["{said}"]}}"#);
     let (outcome, _data) = applied(vendor(&live), &sent, GuardrailInputType::Request).await;
     if !blocked {
-        assert_eq!(outcome.unwrap().texts, Some(vec![text.to_owned()]));
+        assert_eq!(outcome.unwrap().texts, Some(vec![said.to_owned()]));
         return;
     }
     let (status, detail) = http_block(outcome);
