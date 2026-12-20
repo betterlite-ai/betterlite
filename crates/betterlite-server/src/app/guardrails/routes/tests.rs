@@ -9,7 +9,10 @@ use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use axum::{Extension, Router};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionLocation;
+use betterlite_config::sections::guardrail_params::routes::GuardrailInfoResponse;
 use betterlite_config::types::{Config, LoadedDocument};
 use betterlite_db::policy_persistence::attachment_list::get_all_attachments_from_db;
 use betterlite_db::policy_persistence::policy_list::get_all_policies_from_db;
@@ -32,6 +35,7 @@ use tower::ServiceExt as _;
 
 use super::GuardrailRouteState;
 use super::config::FileGuardrails;
+use super::live::{apply_defaults, provider_defaults};
 use super::validation::public_errors;
 use crate::app::guardrails;
 use crate::auth::route_match::admit;
@@ -193,20 +197,7 @@ async fn mount_one_runtime_and_read_through() {
     assert_eq!(Arc::strong_count(runtime), before);
 }
 
-#[tokio::test]
-async fn mount_reads_live_state_and_raw_config() {
-    let state = state_for(&config(ENTRY));
-    let app = router(Arc::clone(&state), Router::new(), Router::new());
-    let raw = authorized(&app, Method::GET, "/guardrails/list", "").await;
-    assert_eq!(raw.status(), StatusCode::OK);
-    let bytes = to_bytes(raw.into_body(), 0x0001_0000).await.unwrap();
-    let text = from_utf8(&bytes).unwrap();
-    assert!(text.contains(r#""api_key":"ab****gh""#));
-    assert!(text.contains(r#""labels":[false,17,-9,0.25,null]"#));
-    assert!(!text.contains("abcdefgh"));
-    let path = "/guardrails/fixed/info";
-    let before = authorized(&app, Method::GET, path, "").await;
-    assert_eq!(before.status(), StatusCode::NOT_FOUND);
+async fn register_configured(state: &ServerState) {
     let entry = state
         .config
         .sections
@@ -224,6 +215,24 @@ async fn mount_reads_live_state_and_raw_config() {
         .await
         .initialize_guardrail(entry, GuardrailDefinitionLocation::Config)
         .unwrap();
+}
+
+#[tokio::test]
+async fn mount_reads_live_state_and_raw_config() {
+    let state = state_for(&config(ENTRY));
+    let app = router(Arc::clone(&state), Router::new(), Router::new());
+    let raw = authorized(&app, Method::GET, "/guardrails/list", "").await;
+    assert_eq!(raw.status(), StatusCode::OK);
+    let bytes = to_bytes(raw.into_body(), 0x0001_0000).await.unwrap();
+    let text = from_utf8(&bytes).unwrap();
+    assert!(text.contains(r#""api_key":"ab****gh""#));
+    assert!(text.contains(r#""labels":[false,17,-9,0.25,null]"#));
+    assert!(!text.contains(r#""action":"block""#));
+    assert!(!text.contains("abcdefgh"));
+    let path = "/guardrails/fixed/info";
+    let before = authorized(&app, Method::GET, path, "").await;
+    assert_eq!(before.status(), StatusCode::NOT_FOUND);
+    register_configured(&state).await;
     let after = authorized(&app, Method::GET, path, "").await;
     assert_eq!(after.status(), StatusCode::OK);
     let info = to_bytes(after.into_body(), 0x0001_0000).await.unwrap();
@@ -415,7 +424,7 @@ guardrails:
       guardrail: tool_policy
       mode: pre_call
       api_key: os.environ/KEY
-      default_on: os.environ/ENABLED
+      only_scan_new_messages: os.environ/ENABLED
       additional_provider_specific_params: {region: os.environ/REGION}
     guardrail_info:
       labels: [os.environ/REGION, {region: os.environ/REGION}]
@@ -439,7 +448,7 @@ guardrails:
     assert!(text.contains(r#""guardrail_id":"fixed""#));
     assert!(text.contains(r#""api_key":"sa****al""#));
     assert!(!text.contains("sample-credential"));
-    assert!(text.contains(r#""default_on":true"#));
+    assert!(text.contains(r#""only_scan_new_messages":true"#));
     assert!(text.contains(r#""additional_provider_specific_params":{"region":"west"}"#));
     assert!(text.contains(r#""labels":["os.environ/REGION",{"region":"west"}]"#));
     assert!(text.contains(r#""absent":null"#));
@@ -487,4 +496,65 @@ fn mounted_with_environment(source: &str, environment: BTreeMap<String, String>)
         Arc::new(memory),
     ));
     guardrails::mount(Router::new(), &state).layer(Extension(master_caller()))
+}
+
+#[test]
+fn mount_resolves_default_on_in_document() {
+    let source = "
+guardrails:
+  - guardrail_name: tools
+    litellm_params: {default_on: os.environ/ENABLED}
+";
+    let document = LoadedDocument::from_source(source).unwrap();
+    let env = BTreeMap::from([("ENABLED".to_owned(), "true".to_owned())]);
+    let entries = FileGuardrails::load(&document, &env).guardrails();
+    let params = entries.first().unwrap().litellm_params.as_ref().unwrap();
+    assert!(params.get("default_on").unwrap().as_bool().unwrap());
+}
+
+#[rstest]
+#[case::list("/v2/guardrails/list")]
+#[case::info("/guardrails/fixed")]
+#[case::alias("/guardrails/fixed/info")]
+#[tokio::test]
+async fn mount_live_provider_defaults(#[case] path: &str) {
+    let state = state_for(&config(ENTRY));
+    register_configured(&state).await;
+    let app = router(state, Router::new(), Router::new());
+    let response = authorized(&app, Method::GET, path, "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let text = from_utf8(&bytes).unwrap();
+    assert!(text.contains(r#""action":"block""#));
+    assert!(text.contains(r#""api_key":"ab****gh""#));
+    assert!(!text.contains("abcdefgh"));
+    assert!(text.contains(r#""chunk_budget_chars":25000"#));
+    assert!(text.contains(r#""presidio_language":"en""#));
+    assert!(text.contains(r#""detect_execution_intent":true"#));
+}
+
+#[test]
+fn mount_defaults_keep_overrides_and_db_params() {
+    let defaults = provider_defaults().unwrap();
+    assert_eq!(defaults.0.len(), 29);
+    let mut entry: GuardrailInfoResponse = serde_json::from_str(
+        r#"{"guardrail_name":"tools","guardrail_definition_location":"db","litellm_params":{"action":"mask","version":0}}"#,
+    ).unwrap();
+    let original = entry.litellm_params.as_ref().unwrap().extra.clone();
+    apply_defaults(&mut entry, &defaults);
+    assert_eq!(entry.litellm_params.as_ref().unwrap().extra, original);
+    entry.guardrail_definition_location = GuardrailDefinitionLocation::Config;
+    apply_defaults(&mut entry, &defaults);
+    let OpaqueParams(fields) = entry.litellm_params.take().unwrap().extra;
+    assert_eq!(fields.len(), 29);
+    assert_eq!(
+        fields.get("action"),
+        Some(&GuardrailValue::Text("mask".to_owned()))
+    );
+    assert_eq!(
+        fields.get("version"),
+        Some(&GuardrailValue::SignedInteger(0))
+    );
+    apply_defaults(&mut entry, &defaults);
+    assert!(entry.litellm_params.is_none());
 }

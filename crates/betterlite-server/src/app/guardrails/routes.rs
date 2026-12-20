@@ -1,6 +1,7 @@
 mod admin;
 mod config;
 pub mod database;
+mod live;
 mod state;
 mod tests;
 mod validation;
