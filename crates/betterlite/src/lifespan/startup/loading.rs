@@ -20,8 +20,9 @@ use crate::lifespan::config_load::alerting::apply_alerting;
 use crate::lifespan::config_load::audit::AuditInputs;
 use crate::lifespan::config_load::prompts::load_prompts;
 use crate::lifespan::error::{LifespanError, StepError};
+use crate::lifespan::router_boot::plugins::resolve_plugins;
 use crate::lifespan::router_boot::{
-    CacheBoot, CacheBootInputs, RouterBootInputs, boot_cache, boot_router,
+    CacheBoot, CacheBootInputs, RouterBootError, RouterBootInputs, boot_cache, boot_router,
 };
 use crate::lifespan::sync_wiring::overlay::proxy_config;
 use crate::lifespan::sync_wiring::values::{SyncValues, sync_values};
@@ -60,6 +61,11 @@ pub(super) async fn load(
     apply_alerting(&runner.inputs.config, Arc::clone(&shared.proxy_logging))?;
     fill_alerts(runner, first, shared)?;
     let timezones = runner.inputs.startup.timezones();
+    let file = config_path.map(Path::new);
+    let hooks = shared.python_hooks.as_ref();
+    let plugins = resolve_plugins(&runner.inputs.config, hooks, file)
+        .await
+        .map_err(RouterBootError::from)?;
     boot_router(RouterBootInputs {
         config: &mut runner.inputs.config,
         secrets: shared.secrets.as_ref(),
@@ -67,8 +73,8 @@ pub(super) async fn load(
         timezones: &timezones,
         cache: &cache,
         handle: shared.router.as_ref(),
+        plugins,
     })?;
-    let file = config_path.map(Path::new);
     let callbacks = Arc::clone(&shared.callbacks);
     let prompts = load_prompts(&runner.inputs.config, file, callbacks).await?;
     let loaded = Loaded {
