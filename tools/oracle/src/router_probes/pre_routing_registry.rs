@@ -2,6 +2,7 @@ use super::{ProbeOutput, error::OperationError as Error, random::InjectedRandom 
 use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::{Json as Field, Object};
 use betterlite_router::cache_cost_routing::PreRoutingResponse;
+use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::pre_routing_registry::support::{LOCAL, load};
 use betterlite_router::pre_routing_registry::{Request, attempt::record, bindings::Bindings};
 use betterlite_router::router_predicates::JsonMap;
@@ -40,8 +41,7 @@ pub(crate) fn run(input: &Input, _: &mut Random<'_>) -> Result<ProbeOutput, Erro
     for call in &input.calls {
         if let Some(id) = &call.delete {
             let removed = Json::Text(id.clone());
-            let keep = |info: Option<&Json>| !matches!(info, Some(Json::Object(data)) if data.get("id") == Some(&removed));
-            rows.retain(|row| keep(row.get("model_info")));
+            rows.retain(|row| !matches!(row.get("model_info"), Some(Json::Object(data)) if data.get("id") == Some(&removed)));
         }
         let document = to_string(&BTreeMap::from([("model_list", &rows)])).map_err(invalid)?;
         let mut result = call.attempt(&document, &Bindings::Local(&store))?;
@@ -62,11 +62,11 @@ impl Call {
         let mut call = Request {
             tags: tags_from_request_kwargs(Some(parsed), None),
             filter: args.get("enable_tag_filtering") == Some(&Json::Bool(true)),
-            ..Request::default()
+            authority: Authority::default(),
+            compaction: false,
         };
         call.authority.team_id = team_id;
-        let future = view.resolve(&self.model, &mut args, store, &call);
-        let name = block_on(future).map_err(invalid)?;
+        let name = block_on(view.resolve(&self.model, &mut args, store, &call)).map_err(invalid)?;
         let pick = view.select(&name, &call).map_err(invalid)?;
         let response = pick.as_ref().map(|_| PreRoutingResponse {
             model: "tier".to_owned(),

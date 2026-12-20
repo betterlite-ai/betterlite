@@ -1,4 +1,3 @@
-# pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true, reportMissingTypeStubs=false
 import asyncio
 from typing import Protocol
 from unittest.mock import patch
@@ -10,6 +9,7 @@ from pydantic import JsonValue
 from typing_extensions import override
 
 from probes.protocol import Operation, Strict
+# pyright: strict, reportAny=true, reportExplicitAny=true, reportImplicitOverride=true, reportMissingTypeStubs=false
 
 
 class Call(Strict):

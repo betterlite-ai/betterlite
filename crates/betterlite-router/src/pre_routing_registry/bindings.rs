@@ -21,17 +21,17 @@ fn observe<T>(result: StoreResult<T>) -> Option<T> {
 }
 impl Bindings<'_> {
     async fn read(&self, key: &RouteKey) -> Option<String> {
-        match self {
-            Self::Redis(redis) => observe(redis.batch_get_json(from_ref(key)).await)?.pop()?,
-            Self::Local(local) => match local.get(key) {
-                Ok(StoreRead::Value(RouteValue::Pin(pin))) => Some(pin.model_id),
-                Ok(StoreRead::Missing | StoreRead::Value(_)) => None,
-                Err(_) => {
-                    tracing::warn!("session router read failed");
-                    None
-                }
-            },
-        }
+        let entry = match self {
+            Self::Redis(redis) => {
+                return observe(redis.batch_get_json(from_ref(key)).await)?.pop()?;
+            }
+            Self::Local(local) => local.get(key),
+        };
+        let read = entry.inspect_err(|_| tracing::warn!("session router read failed"));
+        let StoreRead::Value(RouteValue::Pin(pin)) = read.ok()? else {
+            return None;
+        };
+        Some(pin.model_id)
     }
     async fn save(&self, key: &RouteKey, name: Option<&str>) {
         match (self, name) {
