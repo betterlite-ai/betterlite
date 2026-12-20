@@ -490,10 +490,8 @@ fn typed_key_take_api_key_lifts_a_string_and_drops_a_null_or_absent_key(
 
     let lifted = take_api_key(&mut params).unwrap();
 
-    assert_eq!(
-        lifted.as_ref().map(|key| key.expose_secret().as_str()),
-        expected
-    );
+    let exposed = lifted.as_ref().map(|key| key.expose_secret().to_owned());
+    assert_eq!(exposed.as_deref(), expected);
     assert!(!params.contains_key("api_key"));
     assert_eq!(params.len(), 1_usize);
     assert!(params.contains_key("api_base"));
