@@ -1,0 +1,88 @@
+id: B10547
+title: One owned SDK completion target that usage chat and the router assembly share
+description: >-
+  RouterCompletionParts (B6020) takes its two call targets as `Arc<dyn CallTarget>`, values that live as long as the
+  router. B5656's targets borrow their ports: `CompletionTarget<'ports>` (crates/betterlite-sdk/src/completion_call/
+  target.rs) holds `CompletionPorts<'ports>`, an `&dyn McpLoopRunner` and an `&dyn Sleeper`, and
+  `AsyncCompletionTarget<'ports>` (target_async.rs) wraps it with borrowed callbacks and a fake-stream port. Two
+  copies of that construction exist already. The usage chat client, crates/betterlite-server/src/app/admin/usage_chat/
+  client.rs (`Client`: from_server, the per-model ChatDeployment resolution, invoke, target, direct_executor), builds
+  it over usage_chat/ports.rs (`Runtime`: clock, ids, sleeper, a no-op environment update and pricing registration,
+  the fake stream wrap and the pass-through prompt step; `Deadline`). The policy suggester,
+  crates/betterlite-server-ops/src/policy_catalog_routes/sdk.rs (SdkSuggestModel::target), builds the same target over
+  sdk/ports.rs's own `Runtime` with the same impls; only the clock's zone (Utc there, Local here) and the timeout (a
+  fixed 6000 s there, the deployment's here) differ. A router target written beside them would be the third. This task
+  keeps one of each and adds two owned targets over them.
+
+
+  One construction. In betterlite-server-ops, make policy_catalog_routes/sdk/ports.rs the one home of the ports:
+  `Runtime` public with its port impls and the local clock (LiteLLM's wrapper stamps datetime.now()), and `Deadline`
+  moved there from usage_chat as the CompletionTimeout, so the suggester answers Deadline of 6000 s. Move the target
+  assembly both copies write into one public function in policy_catalog_routes/sdk/target.rs (declare it in sdk.rs)
+  that takes the model metadata, the deployment, the bridge facts, the ChatCall, the deadline and the stream byte
+  limit and answers the CompletionTarget; SdkSuggestModel::target and the usage chat client both call it, and
+  usage_chat/ports.rs goes.
+
+
+  The client. Move Client and the setup and completion errors it returns (usage_chat/model.rs SetupError and
+  CompletionError) into crates/betterlite-server/src/app/inference/completion_target.rs and completion_target/
+  (declare `pub mod completion_target;` in app/inference.rs), public within the crate, and let usage_chat.rs,
+  usage_chat/model.rs, usage_chat/stream.rs and usage_chat/tests.rs take them from there. Keep their bodies and their
+  log lines; usage chat answers as it does today. Paths without a crate below are under crates/betterlite-server/src/.
+
+
+  The targets. `SdkAsyncTarget` and `SdkBlockingTarget` in completion_target/targets.rs each hold an `Arc<Client>`
+  and implement CallTarget: per call they read the request's `model`, resolve its ChatDeployment as Client::invoke
+  does, build B5656's AsyncCompletionTarget (CompletionTarget for the blocking one) over the client's ports, and
+  delegate `call` and `retry` to it, so the borrowed target never outlives the call. Their `name` is the wrapped
+  target's, acompletion and completion. These are the targets B10548 hands RouterCompletionParts until B9946's
+  ChatTarget replaces them; ChatTarget builds its own B5656 targets through the shared target function and ports, so the
+  ports stay in one place.
+
+
+  Tests. completion_target/tests.rs runs both targets against a betterlite_http_fixture mock upstream: a request for
+  an openai model returns the upstream's completion through call, a failing upstream answers the SDK error through
+  call and through retry, and the blocking target answers from a blocking thread. The usage_chat tests keep passing.
+scope:
+  paths:
+  - crates/betterlite-server/src/app/inference.rs
+  - crates/betterlite-server/src/app/inference/completion_target.rs
+  - crates/betterlite-server/src/app/inference/completion_target/**
+  - crates/betterlite-server/src/app/admin/usage_chat.rs
+  - crates/betterlite-server/src/app/admin/usage_chat/**
+  - crates/betterlite-server-ops/src/policy_catalog_routes/sdk.rs
+  - crates/betterlite-server-ops/src/policy_catalog_routes/sdk/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3672-L3835
+  why: Router._acompletion calls litellm.acompletion with the deployment's params, the call these targets stand for.
+dod:
+- text: The SDK completion ports and the target construction live once in the policy suggester's sdk module, the usage chat client lives once in app/inference/completion_target, and usage chat and the suggester use them from there.
+  proof: [one-target-home, regressions]
+- text: SdkAsyncTarget and SdkBlockingTarget are owned CallTargets that answer and fail as B5656's targets do for the request's model.
+  proof: [target-tests]
+checks:
+  optional: []
+  commands:
+  - id: one-target-home
+    why: usage chat kept its own client or ports beside the shared module
+    run: test ! -e crates/betterlite-server/src/app/admin/usage_chat/client.rs && test ! -e crates/betterlite-server/src/app/admin/usage_chat/ports.rs && test -z "$(grep -rln --exclude=tests.rs --exclude-dir=tests 'impl IdSource for' crates/betterlite-server/src)" && test -s crates/betterlite-server-ops/src/policy_catalog_routes/sdk/target.rs && grep -rq 'impl CallTarget for SdkAsyncTarget' crates/betterlite-server/src/app/inference/completion_target
+  - id: target-tests
+    why: an owned target loses the answer, the error or the retry of the target it wraps
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::completion_target::/)'
+  - id: regressions
+    why: moving the client or the target construction changed what usage chat or the suggester answers
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::admin::usage_chat::/) | test(/^usage_ai_chat/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^policy_catalog_routes::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The router's ChatTarget over the gateway's deployments and the request's logging handle: B9946."
+- "Handing these targets to RouterCompletionParts: B10548. The usage chat route and its HTTP cases: B10025 and B074."
+pitfalls:
+- "Client::deployment resolves the SDK model name, which can drop a provider prefix (the B5656 comment above it); keep that resolution as it is, since usage chat depends on it, and leave the router's own resolution to B9946."
+- "AsyncCompletionTarget takes `callbacks: &[]` today; an owned target that passes no callbacks keeps that, and nothing here adds agentic callbacks."
+- "The move counts twice in the diff budget, so move whole files and keep edits to the import lines."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
