@@ -8,6 +8,7 @@ use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_router::deployment_credentials::resolve::deployment_credentials;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_server_management::credential_store::CredentialStore;
+use tokio::sync::OnceCell;
 
 use crate::cache_settings_read::route::stored_cipher;
 use crate::credentials::lookup::{DeploymentCredentials, DeploymentLookup};
@@ -25,7 +26,8 @@ mod tests;
 pub struct Slot {
     registry: Arc<CredentialRegistry>,
     cipher: Arc<DbCipher>,
-    store: Option<Arc<dyn CredentialStore>>,
+    store: Option<Arc<Store>>,
+    initial_load: Option<OnceCell<()>>,
     router: Arc<RouterHandle>,
 }
 
@@ -47,7 +49,7 @@ impl Slot {
             .cloned()
             .collect();
         shared.credentials.upsert_credentials(missing);
-        let store = shared.db.as_ref().map(|db| -> Arc<dyn CredentialStore> {
+        let store = shared.db.as_ref().map(|db| {
             Arc::new(Store {
                 db: Arc::clone(db),
                 availability: Availability::default(),
@@ -58,6 +60,11 @@ impl Slot {
             registry: Arc::clone(&shared.credentials),
             cipher: stored_cipher(config.general_settings.cipher.clone()),
             store,
+            initial_load: config
+                .sections
+                .model_patch
+                .store_model_in_db
+                .then(OnceCell::new),
             router: Arc::clone(&shared.router),
         }
     }
@@ -70,9 +77,28 @@ impl Slot {
         CredentialState {
             registry: Arc::clone(&self.registry),
             cipher: Arc::clone(&self.cipher),
-            store: self.store.clone(),
+            store: self
+                .store
+                .clone()
+                .map(|store| -> Arc<dyn CredentialStore> { store }),
             lookup,
         }
+    }
+
+    // The slot is built synchronously. Finish its database load before the first credential read or write.
+    pub(crate) async fn initialize(&self) {
+        let (Some(load), Some(store)) = (&self.initial_load, &self.store) else {
+            return;
+        };
+        load.get_or_init(|| async {
+            match store.load(&self.cipher).await {
+                Ok(items) => self.registry.upsert_credentials(items),
+                Err(_error) => tracing::warn!(
+                    "could not load stored credentials, keeping configured credentials"
+                ),
+            }
+        })
+        .await;
     }
 }
 

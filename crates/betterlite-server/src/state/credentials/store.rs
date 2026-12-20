@@ -2,16 +2,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_config::credentials::CredentialItem as ConfigCredential;
 use betterlite_db::auxiliary_repository::repository::{PrismaClient, TableError};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::credential::{CredentialError, CredentialsRepository};
-use betterlite_db::resource_repository::table::RowWrite;
+use betterlite_db::resource_repository::table::{KeyFilter, RowWrite};
 use betterlite_db::resource_rows::credential::CredentialItem;
+use betterlite_db::stored_cipher::DbCipher;
 use betterlite_redis::config_sync::publish::PublishChange;
 use betterlite_server_management::credential_store::{CredentialStore, CredentialStoreError};
+use betterlite_server_management::db_row_decrypt::credentials::decrypt_credential;
 
 pub(super) struct Store {
     pub(super) db: Arc<PostgresStore>,
@@ -27,6 +30,18 @@ impl Store {
             availability: &self.availability,
         };
         CredentialsRepository::new(Some(client), Arc::clone(&self.publish))
+    }
+
+    pub(super) async fn load(
+        &self,
+        cipher: &DbCipher,
+    ) -> Result<Vec<ConfigCredential>, CredentialError> {
+        let table = self.repository().table()?;
+        let rows: Vec<ConfigCredential> = table.as_ref().find(KeyFilter::All).await?;
+        Ok(rows
+            .iter()
+            .map(|row| decrypt_credential(row, cipher))
+            .collect())
     }
 }
 

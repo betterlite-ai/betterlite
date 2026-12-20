@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::http::{Method, StatusCode};
-use axum::middleware::{Next, from_fn};
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, patch};
 
@@ -28,12 +28,13 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
         .route("/credentials/by_name/", empty)
         .method_not_allowed_fallback(writes.clone())
         .route("/credentials/", writes)
-        .route_layer(from_fn(validate_writes));
+        .route_layer(from_fn_with_state(Arc::clone(state), prepare));
     with_request_timeout(router)
 }
 
 // FastAPI reports request model errors as 422 before the endpoint's own error handling.
-async fn validate_writes(request: Request, next: Next) -> Response {
+async fn prepare(State(state): State<Arc<ServerState>>, request: Request, next: Next) -> Response {
+    state.credentials.initialize().await;
     if !matches!(*request.method(), Method::POST | Method::PATCH) {
         return next.run(request).await;
     }

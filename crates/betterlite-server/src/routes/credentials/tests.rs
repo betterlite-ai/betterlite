@@ -34,6 +34,12 @@ use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
+const CONFIG: &str = "general_settings: {master_key: fixture-master}";
+const SEEDED: &str = r#"{"credentials":{
+    "signing_key":"fixture-master",
+    "rows":[{"credential_name":"team/key","credential_info":{"owner":"demo"},
+             "credential_values":{"api_key":"sk-original","api_base":"base"}}]
+}}"#;
 const CREATE: &str = r#"{"credential_name":"team/key","credential_info":{"owner":"demo"},"credential_values":{"api_key":"sk-original","api_base":"base"}}"#;
 const PATCH: &str = r#"{"credential_name":"new","credential_info":{},"credential_values":{"api_key":"sk-updated"}}"#;
 const MODEL: &str = "
@@ -49,24 +55,21 @@ struct Environment {
     url: Option<String>,
 }
 
-async fn database_state() -> (PostgresFixture, Arc<ServerState>) {
+async fn database_state(seed: &FixtureSeed, yaml: &str) -> (PostgresFixture, Arc<ServerState>) {
     let url = Environment::parse_from(["credential-tests"])
         .url
         .map(SecretString::from);
-    let fixture = PostgresFixture::provision_with_name_generator(
-        url.as_ref(),
-        &FixtureSeed::default(),
-        &mut RandomDatabaseName,
-    )
-    .resolve()
-    .await
-    .unwrap();
+    let fixture =
+        PostgresFixture::provision_with_name_generator(url.as_ref(), seed, &mut RandomDatabaseName)
+            .resolve()
+            .await
+            .unwrap();
     let manager = Manager::new(fixture.options.config.clone(), NoTls);
     let pool = Pool::builder(manager).max_size(1).build().unwrap();
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load("general_settings: {master_key: fixture-master}")
+    .load(yaml)
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(2)).unwrap();
     let mut services = shared(
@@ -110,8 +113,81 @@ async fn call(
 }
 
 #[tokio::test]
+async fn loads_stored_credentials_once() {
+    let seed: FixtureSeed = serde_json::from_str(SEEDED).unwrap();
+    let config = "
+general_settings: {master_key: fixture-master, store_model_in_db: true}
+credential_list:
+  - credential_name: team/key
+    credential_info: {}
+    credential_values: {api_key: stale}
+  - credential_name: configured
+    credential_info: {}
+    credential_values: {api_key: unchanged}
+";
+    let (fixture, state) = database_state(&seed, config).await;
+    let app = routes(&state);
+    let path = "/credentials/by_name/team/key";
+    let (status, body) = call(&app, Method::GET, path, "").await;
+    assert_eq!(status, StatusCode::OK);
+    let expected: CredentialItem = serde_json::from_str(CREATE).unwrap();
+    let registry = &state.shared.credentials;
+    assert_eq!(registry.find_credential("team/key"), Some(expected));
+    assert!(body.contains("sk****al"));
+    assert!(registry.find_credential("configured").is_some());
+    registry.remove_credential("team/key");
+    let (removed, _) = call(&app, Method::GET, path, "").await;
+    assert_eq!(removed, StatusCode::NOT_FOUND);
+    drop(app);
+    drop(state);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
+async fn load_failure_keeps_config() {
+    let config = "
+general_settings: {master_key: fixture-master, store_model_in_db: true}
+credential_list:
+  - credential_name: configured
+    credential_info: {}
+    credential_values: {api_key: sk-configured}
+";
+    let (fixture, state) = database_state(&FixtureSeed::default(), config).await;
+    let db = state.shared.db.as_ref().unwrap();
+    db.pool.as_ref().unwrap().close();
+    let app = routes(&state);
+    let (status, body) = call(&app, Method::GET, "/credentials/by_name/configured", "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("sk****ed"));
+    drop(app);
+    drop(state);
+    fixture.close_async().await.unwrap();
+}
+
+#[rstest]
+#[case::cold(CONFIG, false)]
+#[case::resident(
+    "general_settings: {master_key: fixture-master, store_model_in_db: true}",
+    true
+)]
+#[tokio::test]
+async fn patch_first_request(#[case] config: &str, #[case] resident: bool) {
+    let seed: FixtureSeed = serde_json::from_str(SEEDED).unwrap();
+    let (fixture, state) = database_state(&seed, config).await;
+    let app = routes(&state);
+    let (status, _) = call(&app, Method::PATCH, "/credentials/team/key", PATCH).await;
+    assert_eq!(status, StatusCode::OK);
+    let registry = &state.shared.credentials;
+    assert!(registry.find_credential("team/key").is_none());
+    assert_eq!(registry.find_credential("new").is_some(), resident);
+    drop(app);
+    drop(state);
+    fixture.close_async().await.unwrap();
+}
+
+#[tokio::test]
 async fn writes_use_shared_storage() {
-    let (fixture, state) = database_state().await;
+    let (fixture, state) = database_state(&FixtureSeed::default(), CONFIG).await;
     let app = routes(&state);
     let (created, _) = call(&app, Method::POST, "/credentials", CREATE).await;
     assert_eq!(created, StatusCode::OK);
@@ -168,7 +244,7 @@ async fn assert_saved(state: &ServerState) {
 
 #[tokio::test]
 async fn empty_name_in_shared_store() {
-    let (fixture, state) = database_state().await;
+    let (fixture, state) = database_state(&FixtureSeed::default(), CONFIG).await;
     let app = routes(&state);
     let create = r#"{"credential_name":"","credential_info":{"owner":"demo"},"credential_values":{"api_key":"sk-original"}}"#;
     let (missing, _) = call(&app, Method::PATCH, "/credentials/", PATCH).await;
@@ -225,7 +301,7 @@ fn install_model(state: &ServerState) {
 
 #[tokio::test]
 async fn lookup_prefix_writes() {
-    let (fixture, state) = database_state().await;
+    let (fixture, state) = database_state(&FixtureSeed::default(), CONFIG).await;
     let app = routes(&state);
     let create = r#"{"credential_name":"by_name/demo","credential_info":{},"credential_values":{"api_key":"sk-original"}}"#;
     let (created, _) = call(&app, Method::POST, "/credentials", create).await;
@@ -256,7 +332,7 @@ async fn lookup_prefix_writes() {
 
 #[tokio::test]
 async fn rejects_lost_update() {
-    let (fixture, state) = database_state().await;
+    let (fixture, state) = database_state(&FixtureSeed::default(), CONFIG).await;
     let handlers = state.credentials.handlers();
     let store = handlers.store.unwrap();
     let item = serde_json::from_str(CREATE).unwrap();
