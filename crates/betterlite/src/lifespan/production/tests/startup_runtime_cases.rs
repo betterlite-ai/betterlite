@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::env::current_dir;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
@@ -12,12 +12,21 @@ use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_secret_managers::custom_interface::{
+    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
+};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::manager::ManagerState;
+use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
+use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
+use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server::health_shared::results::HealthResultsCache;
 use betterlite_server::health_status_routes::state::HealthResultsSource as _;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use rstest::rstest;
+use secrecy::SecretString;
 use tokio::fs::{create_dir_all, write};
+use tokio::runtime::Handle;
 use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
@@ -550,6 +559,53 @@ fn ptu_deployments_read_the_flag_through_shared_secrets_on_boot() {
     assert_eq!(booted_models(&disabled, "{}"), 1);
     let environment_only = BootEnv::new(environment(&[]));
     assert_eq!(booted_models(&environment_only, "{}"), 1);
+}
+
+// Answers only away from a Tokio thread, the way an HTTP manager refuses a blocking send inside the runtime.
+struct OffRuntimeManager;
+
+impl CustomSecretManager for OffRuntimeManager {
+    fn secret_manager_name(&self) -> &'static str {
+        "off-runtime"
+    }
+
+    fn async_read_secret<'borrowed>(
+        &'borrowed self,
+        secret_name: &'borrowed str,
+        optional_params: Option<&'borrowed CustomParams>,
+    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
+        let answer = self.sync_read_secret(secret_name, optional_params);
+        Box::pin(async move { answer })
+    }
+
+    fn sync_read_secret(
+        &self,
+        secret_name: &str,
+        _optional_params: Option<&CustomParams>,
+    ) -> Result<Option<SecretString>, CustomSecretError> {
+        if Handle::try_current().is_ok() {
+            return Err(CustomSecretError::NotImplemented {
+                manager: "off-runtime".to_owned(),
+                method: "sync_read_secret",
+            });
+        }
+        Ok((secret_name == PTU_COST_ATTRIBUTION_ENV_VAR).then(|| SecretString::from("True")))
+    }
+}
+
+#[tokio::test]
+async fn boot_reads_the_flag_away_from_the_tokio_runtime() {
+    let handle: Arc<dyn CustomSecretManager> = Arc::new(OffRuntimeManager);
+    let mut secrets = SecretLookup::environment_only();
+    secrets.manager = Arc::new(RwLock::new(Some(Arc::new(ManagerState {
+        client: SecretManagerClient::Custom(handle),
+        settings: Some(SecretManagerSettings::default()),
+        system: Some(KeyManagementSystem::Custom),
+        access_mode: SecretAccessMode::ReadOnly,
+        hosted_keys: None,
+    }))));
+    let env = BootEnv::new(environment(&[])).with_secrets(secrets);
+    assert_eq!(booted_models(&env, "{}"), 0);
 }
 
 #[rstest]

@@ -333,6 +333,10 @@ fn a_long_fractional_rate_keeps_every_digit(
 #[case::lower("true", true)]
 #[case::capitalized("True", true)]
 #[case::upper("FALSE", false)]
+#[case::yes("yes", true)]
+#[case::no("no", false)]
+#[case::on("on", true)]
+#[case::off("off", false)]
 fn a_yaml_boolean_reads_in_each_spelling(#[case] written: &str, #[case] expected: bool) {
     let source = format!(
         "model_list:\n  - model_name: reserved\n    model_info:\n      db_model: {written}\n"

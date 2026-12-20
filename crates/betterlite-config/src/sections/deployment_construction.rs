@@ -47,12 +47,34 @@ pub struct DeferredInfo {
     cost_per_ptu_per_hour: Option<Declared<Decimal>>,
     ptu_effective_from: Option<Declared<String>>,
     ptu_effective_to: Option<Declared<String>>,
-    db_model: Option<Declared<bool>>,
+    db_model: Option<Declared<YamlBool>>,
     team_id: Option<Declared<String>>,
     team_public_model_name: Option<Declared<String>>,
 }
 
-// One model_info value: an os.environ reference, or a literal of the field's type read from the scalar's YAML text, so a long fractional rate reaches Decimal without passing through f64 and YAML's True and TRUE read as booleans.
+// The spellings PyYAML's safe_load resolves as booleans.
+#[derive(Debug, Clone, Copy)]
+pub struct YamlBool(bool);
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0:?} is not a YAML boolean")]
+pub struct NotYamlBool(String);
+
+impl FromStr for YamlBool {
+    type Err = NotYamlBool;
+
+    fn from_str(text: &str) -> Result<Self, NotYamlBool> {
+        match text {
+            "true" | "True" | "TRUE" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" => Ok(Self(true)),
+            "false" | "False" | "FALSE" | "no" | "No" | "NO" | "off" | "Off" | "OFF" => {
+                Ok(Self(false))
+            }
+            _ => Err(NotYamlBool(text.to_owned())),
+        }
+    }
+}
+
+// One model_info value: an os.environ reference, or a literal of the field's type read from the scalar's YAML text, so a long fractional rate reaches Decimal without passing through f64.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(try_from = "String")]
 pub enum Declared<T: FromStr<Err: Display>> {
@@ -67,9 +89,7 @@ impl<T: FromStr<Err: Display>> TryFrom<String> for Declared<T> {
         if text.starts_with(REFERENCE_PREFIX) {
             return Ok(Self::Reference(text));
         }
-        text.parse()
-            .or_else(|_unparsed| text.to_ascii_lowercase().parse())
-            .map(Self::Literal)
+        text.parse().map(Self::Literal)
     }
 }
 
@@ -168,7 +188,7 @@ impl DeferredInfo {
         let database = self
             .db_model
             .as_ref()
-            .map(|field| field.resolve(secrets, &environment, Json::Bool));
+            .map(|field| field.resolve(secrets, &environment, |flag| Json::Bool(flag.0)));
         [
             ("ptu_count", count),
             ("cost_per_ptu_per_hour", rate),

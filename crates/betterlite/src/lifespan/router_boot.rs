@@ -8,7 +8,9 @@ pub(crate) mod tests;
 mod value;
 
 use std::collections::BTreeMap;
+use std::panic;
 use std::sync::Arc;
+use std::thread;
 
 use betterlite_cache::disk::Clock;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
@@ -31,7 +33,8 @@ use jiff::tz::TimeZoneDatabase;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use tracing::{debug, warn};
+use tracing::dispatcher::{get_default, set_default};
+use tracing::{Span, debug, warn};
 
 use self::plugins::BootPlugins;
 use crate::db_object_sync::search_tools::error::SearchToolsError;
@@ -139,11 +142,27 @@ pub fn boot_router(inputs: RouterBootInputs<'_>) -> Result<(), RouterBootError> 
         handle,
         plugins: resolved,
     } = inputs;
-    let mut entries = models::run(config, secrets, environment, timezones)?;
-    lay_deferred_info(config, secrets, &mut entries);
-    let search_tools = search::entries(config, secrets, environment)?;
+    // Vault and CyberArk refuse a blocking send on a Tokio thread, so the secret reads run on a scoped thread that re-enters the caller's subscriber.
+    let dispatch = get_default(Clone::clone);
+    let span = Span::current();
+    let reads = thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            let _dispatch = set_default(&dispatch);
+            span.in_scope(|| {
+                let mut entries = models::run(config, secrets, environment, timezones)?;
+                lay_deferred_info(config, secrets, &mut entries);
+                let search_tools = search::entries(config, secrets, environment)?;
+                let construction = RouterConstruction::read(secrets, environment);
+                Ok::<_, RouterBootError>((entries, search_tools, construction))
+            })
+        });
+        match worker.join() {
+            Ok(reads) => reads,
+            Err(payload) => panic::resume_unwind(payload),
+        }
+    });
+    let (entries, search_tools, construction) = reads?;
     let cache_enabled = cache.runtime.slot.get().is_some();
-    let construction = RouterConstruction::read(secrets, environment);
     let mut parts = RouterParts::with_entries(config, cache_enabled, entries, construction);
     parts.drop_generated_ptu_ids(config);
     parts.search_tools = search_tools;
