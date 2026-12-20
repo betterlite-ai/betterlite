@@ -166,9 +166,7 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
             self.semantic_filter.as_ref();
         let filter = installed.map_or(
             fallback,
-            |slot| -> &dyn SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> {
-                Arc::as_ref(slot)
-            },
+            |slot| -> &dyn SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> { slot.as_ref() },
         );
         let reloader = &mut *self.reloader.lock().await;
         reloader
