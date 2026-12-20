@@ -66,7 +66,10 @@ pub struct SelfHostedMetadata<'call> {
     pub known: &'call dyn KnownModelNames,
 }
 
-fn encode_record<T: Serialize>(info: &T) -> Result<Option<Box<RawValue>>, SelfHostedMetadataError> {
+fn encode_record<T>(info: &T) -> Result<Option<Box<RawValue>>, SelfHostedMetadataError>
+where
+    T: Serialize,
+{
     to_raw_value(info)
         .map(Some)
         .map_err(SelfHostedMetadataError::Encode)
