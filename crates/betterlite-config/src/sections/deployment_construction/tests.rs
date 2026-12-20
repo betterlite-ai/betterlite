@@ -2,21 +2,33 @@
 
 use std::collections::BTreeMap;
 
+use betterlite_models::decisions::Json;
+use chrono::{DateTime, Utc};
 use rstest::rstest;
+use rust_decimal::Decimal;
+use serde_json::Number;
 
 use super::Settings;
 use crate::loader::{ConfigError, ConfigLoader};
 
-fn load(environment: &[(&str, &str)]) -> Settings {
+fn load_source(source: &str, environment: &[(&str, &str)]) -> Result<Settings, ConfigError> {
     let lookup: BTreeMap<String, String> = environment
         .iter()
         .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
         .collect();
     ConfigLoader { lookup }
-        .load("{}")
-        .expect("an empty config should load")
-        .sections
-        .deployment_construction
+        .load(source)
+        .map(|config| config.sections.deployment_construction)
+}
+
+fn load(environment: &[(&str, &str)]) -> Settings {
+    load_source("{}", environment).expect("an empty config should load")
+}
+
+fn model_source(field: &str) -> String {
+    format!(
+        "model_list:\n  - model_name: ptu\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      {field}\n"
+    )
 }
 
 fn environment_map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -88,27 +100,210 @@ fn the_environment_name_is_kept_as_given() {
     );
 }
 
-#[rstest]
-#[case::ptu_count("ptu_count: 10", true)]
-#[case::cost_per_ptu_per_hour("cost_per_ptu_per_hour: 1.5", true)]
-#[case::ptu_effective_from(r#"ptu_effective_from: "2026-01-01T00:00:00Z""#, true)]
-#[case::ptu_effective_to(r#"ptu_effective_to: "2026-06-01T00:00:00Z""#, true)]
-#[case::malformed_ptu_count("ptu_count: many", true)]
-#[case::null_ptu_count("ptu_count: null", false)]
-#[case::unrelated_key("id: dep-1", false)]
-fn ptu_model_info_fields_load(#[case] field: &str, #[case] expected_declared: bool) {
-    let source = format!(
-        "model_list:\n  - model_name: ptu\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      {field}\n"
+#[test]
+fn ptu_model_info_fields_load_as_typed_values() {
+    let source = "model_list:\n  - model_name: ptu\n    litellm_params:\n      model: azure/gpt-4o\n    model_info:\n      ptu_count: 10\n      cost_per_ptu_per_hour: 2.5\n      ptu_effective_from: \"2026-01-01T00:00:00Z\"\n      ptu_effective_to: \"2026-06-01T00:00:00Z\"\n      db_model: true\n";
+    let settings = load_source(source, &[]).expect("typed PTU fields load");
+    let deployment = &settings.deployments[0];
+    assert_eq!(deployment.ptu_count, Some(10));
+    assert_eq!(
+        deployment.cost_per_ptu_per_hour,
+        Some(Decimal::from_str_exact("2.5").expect("literal decimal"))
     );
-    let settings = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&source)
-    .expect("the PTU model_info field is recognized")
-    .sections
-    .deployment_construction;
-    assert_eq!(settings.environment, None);
-    assert_eq!(settings.ptu_declared, expected_declared);
+    assert_eq!(
+        deployment.ptu_effective_from,
+        Some(
+            "2026-01-01T00:00:00Z"
+                .parse::<DateTime<Utc>>()
+                .expect("literal instant")
+        )
+    );
+    assert_eq!(
+        deployment.ptu_effective_to,
+        Some(
+            "2026-06-01T00:00:00Z"
+                .parse::<DateTime<Utc>>()
+                .expect("literal instant")
+        )
+    );
+    assert_eq!(deployment.db_model, Some(true));
+}
+
+#[test]
+fn ptu_model_info_fields_export_router_entries() {
+    let source = "model_list:\n  - model_name: ptu\n    litellm_params:\n      model: azure/gpt-4o\n    model_info:\n      ptu_count: 10\n      cost_per_ptu_per_hour: 2.5\n      ptu_effective_from: \"2026-01-01T00:00:00Z\"\n      ptu_effective_to: \"2026-06-01T00:00:00Z\"\n      db_model: true\n";
+    let settings = load_source(source, &[]).expect("typed PTU fields load");
+    let deployment = &settings.deployments[0];
+    assert_eq!(
+        deployment.entry_fields(),
+        vec![
+            ("ptu_count", Json::Number(Number::from(10_u32))),
+            (
+                "cost_per_ptu_per_hour",
+                Json::Number("2.5".parse().expect("literal number"))
+            ),
+            (
+                "ptu_effective_from",
+                Json::Text("2026-01-01T00:00:00Z".to_owned())
+            ),
+            (
+                "ptu_effective_to",
+                Json::Text("2026-06-01T00:00:00Z".to_owned())
+            ),
+            ("db_model", Json::Bool(true)),
+        ]
+    );
+}
+
+#[test]
+fn ptu_model_info_fields_resolve_environment_references() {
+    let source = "model_list:\n  - model_name: ptu\n    litellm_params:\n      model: azure/gpt-4o\n    model_info:\n      ptu_count: os.environ/PTU_COUNT\n      cost_per_ptu_per_hour: os.environ/PTU_RATE\n      ptu_effective_from: os.environ/PTU_FROM\n      ptu_effective_to: os.environ/PTU_TO\n      db_model: os.environ/DB_MODEL\n";
+    let environment = [
+        ("PTU_COUNT", "12"),
+        ("PTU_RATE", "3.25"),
+        ("PTU_FROM", "2026-01-01T00:00:00Z"),
+        ("PTU_TO", "2026-02-01T00:00:00Z"),
+        ("DB_MODEL", "yes"),
+    ];
+    let settings = load_source(source, &environment).expect("environment references load");
+    let deployment = &settings.deployments[0];
+    assert_eq!(deployment.ptu_count, Some(12));
+    assert_eq!(
+        deployment.cost_per_ptu_per_hour,
+        Some(Decimal::from_str_exact("3.25").expect("literal decimal"))
+    );
+    assert_eq!(
+        deployment.ptu_effective_from,
+        Some(
+            "2026-01-01T00:00:00Z"
+                .parse::<DateTime<Utc>>()
+                .expect("literal instant")
+        )
+    );
+    assert_eq!(deployment.db_model, Some(true));
+}
+
+#[rstest]
+#[case::ptu_count("ptu_count: os.environ/PTU_COUNT", "PTU_COUNT", &[])]
+#[case::cost_per_ptu_per_hour("cost_per_ptu_per_hour: os.environ/PTU_RATE", "PTU_RATE", &[])]
+#[case::ptu_effective_from(
+    "ptu_effective_from: os.environ/PTU_FROM",
+    "PTU_FROM",
+    &[]
+)]
+#[case::ptu_effective_to("ptu_effective_to: os.environ/PTU_TO", "PTU_TO", &[])]
+#[case::db_model("db_model: os.environ/DB_MODEL", "DB_MODEL", &[])]
+#[case::empty_count("ptu_count: os.environ/PTU_COUNT", "PTU_COUNT", &[("PTU_COUNT", " ")])]
+#[case::empty_from("ptu_effective_from: os.environ/PTU_FROM", "PTU_FROM", &[("PTU_FROM", " ")])]
+fn missing_or_empty_environment_reference_leaves_the_field_unset(
+    #[case] field: &str,
+    #[case] _variable: &str,
+    #[case] environment: &[(&str, &str)],
+) {
+    let settings = load_source(&model_source(field), environment).expect("unset reference loads");
+    assert_eq!(settings.deployments, vec![super::Deployment::default()]);
+    assert!(settings.deployments[0].entry_fields().is_empty());
+}
+
+#[rstest]
+#[case::null_count("ptu_count: null")]
+#[case::null_rate("cost_per_ptu_per_hour: null")]
+#[case::null_from("ptu_effective_from: null")]
+#[case::null_to("ptu_effective_to: null")]
+#[case::null_db_model("db_model: null")]
+#[case::unrelated_key("id: dep-1")]
+fn unset_ptu_model_info_fields_leave_the_deployment_empty(#[case] field: &str) {
+    let settings = load_source(&model_source(field), &[]).expect("unset field loads");
+    assert_eq!(settings.deployments, vec![super::Deployment::default()]);
+}
+
+#[rstest]
+#[case::count_text("ptu_count: many", "ptu_count")]
+#[case::count_float("ptu_count: 1.5", "ptu_count")]
+#[case::count_bool("ptu_count: true", "ptu_count")]
+#[case::count_negative("ptu_count: -1", "ptu_count")]
+#[case::count_list("ptu_count: [1]", "ptu_count")]
+#[case::rate_text("cost_per_ptu_per_hour: \"1.5\"", "cost_per_ptu_per_hour")]
+#[case::rate_bool("cost_per_ptu_per_hour: true", "cost_per_ptu_per_hour")]
+#[case::from_number("ptu_effective_from: 42", "ptu_effective_from")]
+#[case::from_invalid("ptu_effective_from: soon", "ptu_effective_from")]
+#[case::to_list("ptu_effective_to: []", "ptu_effective_to")]
+#[case::db_model_text("db_model: \"true\"", "db_model")]
+#[case::db_model_number("db_model: 1", "db_model")]
+fn invalid_ptu_model_info_types_are_rejected(#[case] field: &str, #[case] key: &str) {
+    let error = load_source(&model_source(field), &[])
+        .expect_err("a wrong model_info type must fail the config boundary");
+    let ConfigError::InvalidScalar { path, .. } = error else {
+        panic!("invalid types are reported as invalid scalars");
+    };
+    assert_eq!(path, format!("model_list.0.model_info.{key}"));
+}
+
+#[test]
+fn malformed_ptu_count_is_rejected() {
+    let error = load_source(&model_source("ptu_count: many"), &[])
+        .expect_err("a nonnumeric ptu_count must fail the config boundary");
+    assert!(matches!(
+        error,
+        ConfigError::InvalidScalar { ref path, .. } if path == "model_list.0.model_info.ptu_count"
+    ));
+}
+
+#[rstest]
+#[case::count_invalid(
+    "ptu_count: os.environ/PTU_COUNT",
+    &[("PTU_COUNT", "many")],
+    "PTU_COUNT"
+)]
+#[case::rate_invalid(
+    "cost_per_ptu_per_hour: os.environ/PTU_RATE",
+    &[("PTU_RATE", "many")],
+    "PTU_RATE"
+)]
+#[case::db_model_invalid(
+    "db_model: os.environ/DB_MODEL",
+    &[("DB_MODEL", "maybe")],
+    "DB_MODEL"
+)]
+fn invalid_environment_reference_values_are_rejected(
+    #[case] field: &str,
+    #[case] environment: &[(&str, &str)],
+    #[case] variable: &str,
+) {
+    let error = load_source(&model_source(field), environment)
+        .expect_err("an unchecked environment value must fail conversion");
+    assert!(
+        matches!(&error, ConfigError::Environment { .. }) && error.to_string().contains(variable),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn invalid_environment_reference_instant_is_rejected() {
+    let error = load_source(
+        &model_source("ptu_effective_from: os.environ/PTU_FROM"),
+        &[("PTU_FROM", "not-a-date")],
+    )
+    .expect_err("a bad instant in the environment fails conversion");
+    assert!(matches!(
+        error,
+        ConfigError::InvalidScalar { ref path, .. }
+            if path == "model_list.0.model_info.ptu_effective_from"
+    ));
+}
+
+#[test]
+fn deployments_stay_aligned_with_model_list() {
+    let source = "model_list:\n  - model_name: first\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: 4\n      cost_per_ptu_per_hour: 2\n      ptu_effective_from: \"2026-01-01\"\n  - model_name: second\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      db_model: true\n";
+    let settings = load_source(source, &[]).expect("both deployments load");
+    assert_eq!(settings.deployments.len(), 2);
+    assert_eq!(settings.deployments[0].ptu_count, Some(4));
+    assert_eq!(
+        settings.deployments[0].cost_per_ptu_per_hour,
+        Some(Decimal::from(2_i64))
+    );
+    assert_eq!(settings.deployments[1].ptu_count, None);
+    assert_eq!(settings.deployments[1].db_model, Some(true));
 }
 
 #[test]
