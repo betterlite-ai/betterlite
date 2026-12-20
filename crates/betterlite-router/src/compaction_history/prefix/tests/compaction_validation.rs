@@ -460,3 +460,67 @@ fn prefix_rejects_computer_actions_missing_required_fields() {
         "computer_call",
     );
 }
+
+#[test]
+fn prefix_normalizes_item_references_to_id_only() {
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"id":"ref_explicit","type":"item_reference","content":"ignored"},{"id":"ref_untyped","content":"ignored"}]"#,
+    )
+    .unwrap();
+    let validated = validate_input_items(&items).unwrap();
+    let expected: Vec<Json> =
+        serde_json::from_str(r#"[{"id":"ref_explicit"},{"id":"ref_untyped"}]"#).unwrap();
+    assert_eq!(validated, expected);
+}
+
+#[test]
+fn prefix_serializes_caller_type_without_extra_fields() {
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"function_call_output","call_id":"call_direct","output":"1","caller":{"type":"direct","extra":"x"}},{"type":"function_call_output","call_id":"call_program","output":"2","caller":{"type":"program","caller_id":"p","extra":"y"}}]"#,
+    )
+    .unwrap();
+    let validated = validate_input_items(&items).unwrap();
+    let Some(Json::Object(direct)) = validated.first() else {
+        panic!("missing direct item");
+    };
+    let Some(Json::Object(direct_caller)) = direct.get("caller") else {
+        panic!("missing direct caller");
+    };
+    assert!(matches!(
+        direct_caller.get("type"),
+        Some(Json::Text(kind)) if kind == "direct"
+    ));
+    assert_eq!(direct_caller.len(), 1);
+    let Some(Json::Object(program)) = validated.get(1) else {
+        panic!("missing program item");
+    };
+    let Some(Json::Object(program_caller)) = program.get("caller") else {
+        panic!("missing program caller");
+    };
+    assert!(matches!(
+        program_caller.get("type"),
+        Some(Json::Text(kind)) if kind == "program"
+    ));
+    assert_eq!(
+        program_caller.get("caller_id"),
+        Some(&Json::Text("p".to_owned()))
+    );
+    assert_eq!(program_caller.len(), 2);
+}
+
+#[test]
+fn prefix_preserves_function_call_namespace() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"function_call","call_id":"call_ns","name":"lookup","namespace":"crm","arguments":"{}"},{"type":"function_call_output","call_id":"call_ns","output":"42"}]"#,
+    )
+    .unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let messages = prefix.messages(&items, &request).unwrap();
+    let wire: Vec<Json> = serde_json::from_value(serde_json::to_value(&messages).unwrap()).unwrap();
+    let expected: Vec<Json> = serde_json::from_str(
+        r#"[{"role":"assistant","content":null,"tool_calls":[{"id":"call_ns","type":"function","function":{"name":"crm__lookup","arguments":"{}"},"index":0}]},{"role":"tool","content":"42","tool_call_id":"call_ns"}]"#,
+    )
+    .unwrap();
+    assert_eq!(wire, expected);
+}
