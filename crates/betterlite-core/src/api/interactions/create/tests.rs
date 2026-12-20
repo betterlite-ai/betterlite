@@ -43,6 +43,7 @@ use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use indexmap::IndexMap;
 
+mod credential;
 mod errors;
 mod forwarding;
 mod guards;

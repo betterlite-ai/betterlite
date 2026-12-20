@@ -4,7 +4,7 @@ use betterlite_http::error::HttpError;
 use betterlite_openai::aleph_alpha::error::AlephAlphaError;
 use thiserror::Error;
 
-use crate::api::interactions::contract::config::BaseInteractionsAPIConfig;
+use super::base::ChunkTransform;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error("the {field} field has the wrong type")]
@@ -45,10 +45,10 @@ where
 
 pub type AsyncStreamError<Response, Config> = InteractionStreamError<
     <Response as super::response::InteractionsAsyncResponse>::Error,
-    <Config as BaseInteractionsAPIConfig>::Error,
+    <Config as ChunkTransform>::Error,
 >;
 
 pub type SyncStreamError<Response, Config> = InteractionStreamError<
     <Response as super::response::InteractionsSyncResponse>::Error,
-    <Config as BaseInteractionsAPIConfig>::Error,
+    <Config as ChunkTransform>::Error,
 >;
