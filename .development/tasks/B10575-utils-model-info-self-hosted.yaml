@@ -72,7 +72,7 @@ deviations: []
 out_of_scope:
 - "The source, its transport and its credentials: B10573, before this task."
 - "Which cost map the utility routes read (the bundled asset today, the live snapshot after B10410): B10410. This task reads metadata.cost_map as it stands when it starts."
-- "Registered deployments are not in the utility routes' map, so /utils/model_info answers 404 for a registered Ollama or Lemonade model where LiteLLM's live map answers 200. That is the router registry against the catalog store, which no task joins yet; the architect decides its owner (planner report, 12-20)."
+- "The router's registered cost map and read cache under the utility routes, so a registered deployment answers 200: B10606, after this task."
 pitfalls:
 - "The route answers 404 for both models in LiteLLM; the request each lookup sends is the whole difference, so do not add a deployment to make a step answer 200."
 - "B10410 edits the same file (MetadataState::build's source); change only the dynamic source argument and its construction."

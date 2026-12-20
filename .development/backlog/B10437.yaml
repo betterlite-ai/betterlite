@@ -2,7 +2,7 @@ id: B10437
 milestone: M8 platform
 title: The server keeps one deployment health cache over the shared routing store, the health loop writes it, and routes and listings read it
 status: todo
-depends_on: [B10402, B10403, B10405]
+depends_on: [B10402, B10403, B10405, B10616]
 file: tasks/B10437-health-state-in-production.yaml
 covers: []
 parent: null

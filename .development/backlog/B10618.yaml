@@ -1,0 +1,13 @@
+id: B10618
+milestone: M8 platform
+title: A failed Python router messages or generic call attempt cools its deployment too
+status: todo
+depends_on: [B10617, B8355]
+file: tasks/B10618-python-router-generic-callbacks.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

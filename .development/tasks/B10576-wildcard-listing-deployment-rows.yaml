@@ -106,6 +106,7 @@ out_of_scope:
 - "The live router's Ollama and Lemonade metadata lookups at registration and on reads: B10574, before this task."
 - "The provider endpoint listings themselves (OllamaModels.get_models, LemonadeChatConfig.get_models) and their transport: B10234 and B10573, built."
 - "Wildcard expansion, credential hydration and the enumeration request: B759 and B2328, built."
+- "/model_group/info's wildcard expansion over the same CatalogModels and cache: B10610, after this task."
 pitfalls:
 - "The two ollama/* rows share one model_name, so the proxy model list holds the wildcard once and the rows make the two requests; do not deduplicate the rows."
 - "The first row's model_info id is \"*\" on purpose: it registers a key that makes the later ollama/* registration static, so no /api/show reaches the tags transcript; keep the case as written."

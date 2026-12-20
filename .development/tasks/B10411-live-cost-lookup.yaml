@@ -169,6 +169,7 @@ out_of_scope:
   - "The proxy router's own registry and lookup: B10428 reseeds it and moves its lookup onto the store; until then it keeps CatalogLookup::new over the bundled bytes."
   - "Holders of the catalog in route, auth and budget state and the provider model sets: B10412. Runtimes, the tokenizer and the remaining private bundled copies: B10413."
 pitfalls:
+  - "B10609 drops LookupSettings.registry and loads the JSON provider registry in CatalogLookup::new; whichever lands second keeps that load in the live constructor."
   - "prefetch_model_info awaits between reading and writing the caches; take the Arc of the cache value before the await and never hold the CatalogDerived lock across it."
   - "with_cache sets the configured cache size; the rebuild after a swap must keep that size, not ModelInfoCache::new(0)."
   - "raw_cost_map_entry reads self.map.entries; after the change it reads the loaded snapshot's cost_map, which B10410 fills from the same bytes as the catalog."

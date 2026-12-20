@@ -1,0 +1,111 @@
+id: B10618
+title: A failed Python router messages or generic call attempt cools its deployment too
+description: >-
+  LiteLLM's generic router calls (Router.aanthropic_messages, the single calls such as atext_completion and
+  aembedding, and the video and file calls) run each attempt through a litellm function under the same client wrapper
+  as acompletion, so the four router callbacks (router.py L1164-L1183) run for them too: the cooldown and the minute
+  failure on a failed attempt, the rpm count on an async one, and the success counts on a served one, which
+  deployment_callback_on_success skips only for websocket, realtime and batch-retrieve call types (router.py
+  L8068-L8072). B10617 puts those callbacks around the Python router's two RouterCompletion targets. Its generic
+  calls reach a deployment through two other seams that neither B6022 nor B10617 decorates. RouterGenericParts'
+  `messages` is the MessagesCall B10552's adapter builds over B6022's MessagesCore dispatch, and RouterGeneric::new
+  turns it into the anthropic_messages executor (crates/betterlite-sdk/src/router_generic.rs, `new` and
+  `anthropic_messages`). The GenericCallExecutor entries go to RouterGeneric from B6022's generic_executors
+  (crates/betterlite-python/src/router_call/executors.rs, where B6460 adds the video executors) and to
+  RouterSingleCalls from B8355's NativeRouterEndpoints (router_call/endpoints.rs). A deployment that fails for one of
+  those calls is never cooled, so the next call picks it again.
+
+
+  The decorators. In crates/betterlite-router-ports/src/router_caches/generic_attempts.rs (declare it in
+  router_caches.rs) write `MessagesCallbacks`, a MessagesCall over an inner `Arc<dyn MessagesCall>`, and
+  `ExecutorCallbacks`, a GenericCallExecutor over an inner `Arc<dyn GenericCallExecutor>`, each over the RouterCaches
+  and the router source B10617's DeploymentCallbacks holds. They run B10617's callback steps; if B10617 kept those
+  steps inside DeploymentCallbacks, move them into functions in router_caches/attempts.rs that all three call, never a
+  copy. A messages call reads the picked deployment's model_info and metadata from MessagesNativeCallInput.forwarded
+  (betterlite-core messages_native_call/records.rs, "the caller's **kwargs"), and a generic call from
+  GenericRequest.args, where GenericDeployments::update (B10552's adapter, B303's _update_kwargs_with_deployment)
+  wrote them. The error side goes through B10617's FailedCall::from_attempt: MessagesCall answers an ErrorClass, and a
+  GenericError::Failed carries one in FailureCause::Class and FailureCause::Messages
+  (betterlite-sdk router_call_contract/error.rs). A Passthrough cause reached the deployment, so read
+  PassthroughCallError (betterlite-core api/passthrough_call) for the status and class LiteLLM's exception carries and
+  cool on those. UnknownCallType and Argument failures never reached a deployment and cool nothing. The success side:
+  a Json answer counts its total tokens the way B10617 reads them, and a Bytes answer counts the success and the rpm
+  with no tokens. A stream, GenericOutcome::Stream or a MessagesEntryResult::Stream answer, is wrapped so its end
+  counts the success with the usage it carried, and an error part way through runs the failure callbacks, because
+  LiteLLM logs a stream's success and failure from its stream wrapper. Decide the leg from the path that calls the
+  executor: RouterGeneric's and RouterSingleCalls' async paths are the Async leg, and generic_call_blocking and the
+  blocking single calls are the Sync leg. Read router_generic.rs and router_single_calls/blocking.rs and give each path
+  the decorator for its leg. Never guess the leg from the call type's name.
+
+
+  Wiring. NativeRouter (crates/betterlite-python/src/router_call/native.rs) wraps the MessagesCall it hands
+  RouterGenericParts in MessagesCallbacks and every entry generic_executors returns in ExecutorCallbacks.
+  NativeRouterEndpoints (router_call/endpoints.rs) wraps every executor it hands RouterSingleCalls, RouterBatchCalls
+  and RouterCallTypes the same way.
+
+
+  Tests. router_caches/tests/generic_attempts.rs, names starting with `generic_attempts_`, over a ProxyRouter with
+  two deployments of one group: a messages call failing with a 429 RateLimit cools its deployment and counts its rpm;
+  an executor failing with FailureCause::Class cools it; an Argument failure cools nothing; a served Json answer counts
+  the success and its tokens; a Bytes answer counts the success and the rpm; a stream counts its success only after its
+  last part, and a stream that fails part way cools the deployment. In crates/betterlite-python/tests/
+  test_native_router_cooldown.py, add a case named with `messages`: with the same two ordered deployments as B10617's
+  cases, the first answering 429 on /v1/messages, the next ten anthropic_messages calls after the first never reach it.
+scope:
+  paths:
+    - crates/betterlite-router-ports/src/router_caches.rs
+    - crates/betterlite-router-ports/src/router_caches/generic_attempts.rs
+    - crates/betterlite-router-ports/src/router_caches/attempts.rs
+    - crates/betterlite-router-ports/src/router_caches/tests.rs
+    - crates/betterlite-router-ports/src/router_caches/tests/**
+    - crates/betterlite-python/src/router_call/native.rs
+    - crates/betterlite-python/src/router_call/endpoints.rs
+    - crates/betterlite-python/src/router_call/endpoints/**
+    - crates/betterlite-python/tests/test_native_router_cooldown.py
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1164-L1183
+    why: The router callbacks run for every litellm call the router makes, the generic ones included.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8057-L8100
+    why: The success callback and the call types it skips.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8242-L8373
+    why: The failure callbacks, the cooldown and the rpm count.
+dod:
+  - text: >-
+      A failed messages or generic call attempt that reached a deployment cools it through the router's cooldown
+      service before the error goes back, the Async leg counts its rpm, and a failure that reached no deployment cools
+      nothing.
+    proof: [generic-attempts-tests]
+  - text: A served messages or generic call counts its success, a stream only when it ends, and a stream that fails part way cools the deployment.
+    proof: [generic-attempts-tests]
+  - text: >-
+      NativeRouter and NativeRouterEndpoints hand every router part decorated seams, so a Python anthropic_messages
+      call stops picking a deployment its failure cooled.
+    proof: [wired, python-messages-cooldown]
+checks:
+  optional: [mutants]
+  commands:
+    - id: generic-attempts-tests
+      why: a messages or generic attempt cools nothing, cools on a failure that reached no deployment, or counts a stream too early
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^router_caches::tests::generic_attempts::/)'
+    - id: wired
+      why: a messages call or a generic executor reaches a router part without the callbacks
+      run: grep -q 'MessagesCallbacks' crates/betterlite-python/src/router_call/native.rs && grep -q 'ExecutorCallbacks' crates/betterlite-python/src/router_call/native.rs && grep -rq 'ExecutorCallbacks' crates/betterlite-python/src/router_call/endpoints.rs crates/betterlite-python/src/router_call/endpoints
+    - id: python-messages-cooldown
+      why: a Python anthropic_messages call keeps picking a deployment that failed
+      run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_native_router_cooldown.py -k messages
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The decorator over RouterCompletion's targets, FailedCall::from_attempt and the settings keys: B10617. The router caches: B10616."
+  - "The adapters the decorators wrap: B10552. The executors themselves: B6022, B6460 and B8355."
+  - "The server's generic attempts, which log on the request's state and reach the cooldown through request logging: B10434 and B10404."
+pitfalls:
+  - "RouterGeneric::new builds the anthropic_messages executor from parts.messages itself, so decorating parts.messages covers it; decorating that executor again would cool a failure twice."
+  - "GenericFallbacks.run keeps a bytes, stream or http answer whole, so the decorators hand every GenericOutcome back unchanged."
+  - "The messages stream's hidden params change after a mid-stream fallback; the wrapper must forward the live MessagesStreamSource, never a copy."
+  - "Take the catalog snapshot's Arc before any await and never hold its lock across one."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
