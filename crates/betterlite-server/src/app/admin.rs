@@ -11,9 +11,12 @@ pub mod usage_chat;
 use std::future::{Ready, ready};
 use std::sync::Arc;
 
-use axum::Router;
+use axum::{Extension, Router};
 
+use crate::routes::with_request_timeout;
 use crate::state::ServerState;
+
+use self::usage_chat::mount_usage_chat;
 
 #[cfg_attr(test, mutants::skip)]
 pub fn mount(router: Router, _state: &Arc<ServerState>) -> Router {
@@ -21,10 +24,11 @@ pub fn mount(router: Router, _state: &Arc<ServerState>) -> Router {
     router.merge(Router::new())
 }
 
-#[cfg_attr(test, mutants::skip)]
-pub fn mount_public(router: Router, _state: &Arc<ServerState>) -> Router {
-    // the area owner adds its public routes
-    router.merge(Router::new())
+pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
+    // The route table omits usage chat, so it installs the same key check directly, like spend analytics.
+    let guarded = with_request_timeout(mount_usage_chat(Router::new(), state))
+        .layer(Extension(Arc::clone(state)));
+    router.merge(guarded)
 }
 
 #[cfg_attr(test, mutants::skip)]

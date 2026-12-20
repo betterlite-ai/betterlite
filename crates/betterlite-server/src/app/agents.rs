@@ -20,9 +20,9 @@ pub fn mount(router: Router, _state: &Arc<ServerState>) -> Router {
 }
 
 #[cfg_attr(test, mutants::skip)]
-pub fn mount_public(router: Router, _state: &Arc<ServerState>) -> Router {
-    // the area owner adds its public routes
-    router.merge(Router::new())
+pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
+    // Discovery clients send no key even when the proxy has a master key.
+    skills::mount_public(router, state)
 }
 
 #[cfg_attr(test, mutants::skip)]

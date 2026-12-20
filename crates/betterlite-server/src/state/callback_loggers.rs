@@ -1,15 +1,94 @@
 pub mod prompts;
+mod tests;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
+use crate::app::callbacks::catalog::{CallbackLoggers, ResolvedLogger};
+use crate::app::callbacks::hooks::HOOK_NAMES;
 use crate::app::callbacks::telemetry::{self, ManagementTelemetry};
 use crate::state::shared::Shared;
+use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::types::Config;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::resolver::LoggerResolver;
+use betterlite_logging::generic_api_logger::compat_callbacks::{
+    CompatibleCallbacks, is_callback_compatible,
+};
+use betterlite_logging::registry::catalog::{CatalogInputs, LoggerCatalog};
+use betterlite_logging::registry::error::RegistryError;
+use tokio::runtime::Handle;
+use tokio::time::timeout;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
-// the callback logger owner fills this slot; B110 replaces the telemetry build with the catalog runtime
+const AGENT_NAME: &str = "litellm_agent";
+
+// These server and legacy hook names have no fallback in the logger catalog.
+const SERVER_ONLY: [&str; 9] = [
+    "prometheus",
+    "datadog",
+    AGENT_NAME,
+    "generic_api",
+    "websearch_interception",
+    "code_interpreter_interception",
+    "azure_content_safety",
+    "lakera_prompt_injection",
+    "aporia_prompt_injection",
+];
+
+// LiteLLMAgentModelResolver overrides no logging event, so every CustomLogger default stays
+struct HookLogger {
+    name: &'static str,
+}
+
+impl CallbackLogger for HookLogger {
+    fn callback_name(&self) -> &str {
+        self.name
+    }
+}
+
+struct ServerLoggers {
+    callbacks: CallbackLoggers,
+    agent: Arc<dyn CallbackLogger>,
+    compatible: CompatibleCallbacks,
+    generic_only: BTreeSet<String>,
+    _shutdown: DropGuard,
+}
+
 pub struct Slot {
     pub(crate) management: Option<Arc<ManagementTelemetry>>,
     pub(crate) otel_v2_enabled: bool,
+    pub(crate) catalog: Arc<LoggerCatalog>,
+    server: Arc<ServerLoggers>,
+}
+
+impl LoggerResolver for Slot {
+    fn resolve(
+        &self,
+        name: &str,
+        params: &BTreeMap<String, String>,
+    ) -> Result<Option<Arc<dyn CallbackLogger>>, RegistryError> {
+        if let Some(resolved) = self.server.callbacks.resolve(name, params) {
+            let logger: Arc<dyn CallbackLogger> = match resolved {
+                ResolvedLogger::Prometheus(hooks) => hooks,
+                ResolvedLogger::Datadog(datadog) => datadog,
+                ResolvedLogger::NewRelicMetrics(metrics) => metrics,
+                ResolvedLogger::LitellmAgent(_) => Arc::clone(&self.server.agent),
+                ResolvedLogger::GenericApi(generic) => generic,
+            };
+            return Ok(Some(logger));
+        }
+        // Only New Relic also has a global trace logger in the catalog.
+        if SERVER_ONLY.contains(&name)
+            || HOOK_NAMES.contains(&name)
+            || self.server.generic_only.contains(name)
+            || is_callback_compatible(&self.server.compatible, name)
+        {
+            return Ok(None);
+        }
+        self.catalog.resolve_logger(name)
+    }
 }
 
 impl Slot {
@@ -26,9 +105,84 @@ impl Slot {
             tracing::warn!(%error, "the management span transport is unavailable");
             None
         });
+        let shutdown = CancellationToken::new();
+        let catalog = Arc::new(LoggerCatalog::new(CatalogInputs {
+            config: Arc::new(config.clone()),
+            http: shared.http.clone(),
+            env: Arc::new(shared.environment.clone()),
+            callback_settings: config.sections.callback_settings.callback_settings.clone(),
+            tracker: shared.http.tracker.clone(),
+            shutdown: shutdown.clone(),
+            aws: Arc::new(shared.aws_credentials.clone()),
+        }));
         Self {
             management,
             otel_v2_enabled,
+            catalog,
+            server: Arc::new(ServerLoggers {
+                callbacks: CallbackLoggers::new(config, shared),
+                agent: Arc::new(HookLogger { name: AGENT_NAME }),
+                // CallbackLoggers already reports errors reading the embedded table.
+                compatible: CompatibleCallbacks::embedded().unwrap_or_default(),
+                generic_only: generic_names(config),
+                _shutdown: track_shutdown(shared, shutdown),
+            }),
         }
     }
+
+    #[must_use]
+    pub fn resolver(&self) -> Arc<dyn LoggerResolver> {
+        Arc::new(Self {
+            management: self.management.as_ref().map(Arc::clone),
+            otel_v2_enabled: self.otel_v2_enabled,
+            catalog: Arc::clone(&self.catalog),
+            server: Arc::clone(&self.server),
+        })
+    }
+
+    #[must_use]
+    pub fn existing(&self, name: &str) -> Option<Arc<dyn CallbackLogger>> {
+        // A generic override shadows even a logger built through the catalog directly.
+        if self.server.generic_only.contains(name) {
+            return None;
+        }
+        self.catalog.existing(name)
+    }
+}
+
+// LiteLLM leaves an incomplete entry as a string, so a known name still gets its normal lookup.
+fn generic_names(config: &Config) -> BTreeSet<String> {
+    config
+        .sections
+        .callback_settings
+        .generic_api_entries()
+        .into_iter()
+        .filter(|(name, entry)| {
+            CallbackName::from_name(name).is_none()
+                || (entry.endpoint.is_some() && entry.headers.is_some())
+        })
+        .map(|(name, _)| name)
+        .collect()
+}
+
+// ShutdownState exposes only a flag. One tracked waiter wakes every catalog timer on shutdown.
+fn track_shutdown(shared: &Shared, token: CancellationToken) -> DropGuard {
+    let Ok(handle) = Handle::try_current() else {
+        return token.drop_guard();
+    };
+    let shutdown = Arc::clone(&shared.shutdown);
+    let stop = token.clone();
+    let waiter = async move {
+        while !shutdown.is_shutting_down() {
+            if timeout(Duration::from_millis(100), stop.cancelled())
+                .await
+                .is_ok()
+            {
+                return;
+            }
+        }
+        stop.cancel();
+    };
+    let _task = shared.http.tracker.spawn_on(waiter, &handle);
+    token.drop_guard()
 }

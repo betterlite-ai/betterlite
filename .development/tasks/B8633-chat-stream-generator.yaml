@@ -23,6 +23,8 @@ description: >-
 
 scope:
   paths:
+  - "crates/betterlite-server/src/server/inputs/tests.rs"
+  - "crates/betterlite-server/src/server.rs"
   - crates/betterlite-server/src/app/inference/chat_stream.rs
   - crates/betterlite-server/src/app/inference/chat_stream/**
   - crates/betterlite-server/src/routes/chat.rs
@@ -33,6 +35,10 @@ scope:
   - tools/oracle/cases/guardrails/unified-stream-hook/end-of-stream-block.yaml
   - tools/oracle/cases/guardrails/unified-stream-hook/end-of-stream-pending-release.yaml
   - tools/oracle/cases/guardrails/proxy-stream-wrapper/**
+  - tools/oracle/cases/chat/openai-stream.yaml
+  - tools/oracle/cases/chat/openai-stream-usage.yaml
+  - tools/oracle/cases/chat/openai-stream-tools.yaml
+  - tools/oracle/cases/chat/stream-upstream-500.yaml
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11931-L12016

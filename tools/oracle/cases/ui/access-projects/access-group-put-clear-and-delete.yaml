@@ -1,0 +1,97 @@
+name: ui-access-group-put-clear-and-delete
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-access-group-update}
+upstream: []
+database:
+  seed:
+    users: [{user_id: creator}, {user_id: editor}]
+    keys:
+      - {token: sk-admin, user_id: creator, role: proxy_admin}
+      - {token: sk-editor, user_id: editor, role: proxy_admin}
+steps:
+  - request:
+      method: POST
+      path: /v1/access_group
+      headers: {authorization: Bearer sk-admin, content-type: application/json}
+      body:
+        access_group_name: Readers
+        access_model_names: [gpt-4o]
+        access_mcp_server_ids: [srv-1]
+        access_agent_ids: [agent-1]
+    captures: [{name: group, source: {body: {pointer: /access_group_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: &generated
+        - {pointer: /access_group_id, why: Each database generates a group ID}
+        - {pointer: /created_at, why: Each database timestamps creation}
+        - {pointer: /updated_at, why: Each database timestamps the write}
+  - request:
+      method: PUT
+      path: &detail "/v1/access_group/{{capture:group:query}}"
+      headers: &editor {authorization: Bearer sk-editor, content-type: application/json}
+      body: {access_group_name: Analysts, description: ""}
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: *generated
+      expected_difference:
+        - pointer: /access_model_names
+          reference: [gpt-4o]
+          rust: [gpt-4o]
+          why: A general edit leaves all resource tabs untouched
+          link: &update https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L628-L643
+  - request:
+      method: PUT
+      path: *detail
+      headers: *editor
+      body: {access_group_name: Analysts, description: Reports, access_model_names: []}
+    compare: &cleared
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: *generated
+      expected_difference:
+        - {pointer: /access_model_names, reference: [], rust: [], why: The visited tab clears its grants, link: *update}
+        - {pointer: /access_agent_ids, reference: [agent-1], rust: [agent-1], why: Agents remain selected, link: *update}
+        - {pointer: /access_mcp_server_ids, reference: [srv-1], rust: [srv-1], why: Servers remain selected, link: *update}
+        - {pointer: /updated_by, reference: editor, rust: editor, why: The editor is recorded, link: *update}
+  - request: {method: GET, path: *detail, headers: *editor, body: null}
+    compare: *cleared
+  - request:
+      method: PUT
+      path: *detail
+      headers: *editor
+      body: {access_group_name: Analysts, description: null, access_agent_ids: null, access_mcp_server_ids: []}
+    compare:
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: *generated
+      expected_difference:
+        - {pointer: /description, reference: null, rust: null, why: A null description clears the text, link: *update}
+        - {pointer: /access_agents, reference: [], rust: [], why: Null also clears a resource list, link: *update}
+        - {pointer: /access_mcp_servers, reference: [], rust: [], why: Clearing IDs removes labels, link: *update}
+  - request: {method: DELETE, path: *detail, headers: *editor, body: null}
+    compare: {headers: [], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /v1/access_group, headers: *editor, body: null}
+    compare: {headers: [content-type], headers_present: [content-type], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: &absent /v1/access_group/missing, headers: *editor, body: null}
+    compare: &missing
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - pointer: /detail
+          reference: "Access group 'missing' not found"
+          rust: "Access group 'missing' not found"
+          why: A fixed missing ID lets both proxies return the same diagnostic
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L611
+  - request: {method: PUT, path: *absent, headers: *editor, body: {access_group_name: Missing, description: ""}}
+    compare: *missing
+  - request: {method: DELETE, path: *absent, headers: *editor, body: null}
+    compare: *missing
