@@ -79,7 +79,7 @@ pub fn routes(
         configs: EvalsConfigs { openai },
         core,
     };
-    let read = get(handle).head(|| async { StatusCode::METHOD_NOT_ALLOWED });
+    let read = get(handle);
     Router::new()
         .route("/v1/evals", read.clone().post(handle))
         .route("/v1/evals/{eval_id}", read)

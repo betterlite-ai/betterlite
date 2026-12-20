@@ -7,6 +7,7 @@ use betterlite_openai::evals::types::{Eval, ListEvalsResponse};
 use betterlite_openai::openai_base_config::{Headers, Object};
 
 use crate::api::response_tail::{header_cost, header_input, logging_view};
+use crate::auth::auth_headers::lowercased_headers;
 use crate::custom_headers::custom_headers;
 use crate::error_handlers::handlers::proxy_exception_response;
 use crate::error_handlers::request::{ErrorRequest, ProxyFailure};
@@ -32,12 +33,13 @@ impl Call<'_> {
         let id = &prepared.logging.litellm_call_id;
         let (log, request) = logging_view(prepared)?;
         let hidden = Object::new();
-        let cost = header_cost(&hidden, &prepared.data).or_else(|| Some(JsonValue::from("0.0")));
+        let cost = header_cost(&hidden, &prepared.data);
         let mut input = header_input(self.view.headers.clone(), Some(id), &hidden, &request, cost);
         input.logging = Some(log);
         input.version = Some(VERSION.to_owned());
         let mut headers = custom_headers(&input, server.config.sections.detailed_timing);
-        self.callback_headers(&prepared.data, &body, &mut headers)
+        let inbound = lowercased_headers(&self.parts.headers);
+        self.callback_headers(&prepared.data, &body, &inbound, &mut headers)
             .await;
         // A post-call hook may have replaced the upstream object.
         let response = match self.operation {
@@ -54,17 +56,15 @@ impl Call<'_> {
         Ok(response)
     }
 
-    async fn callback_headers(&self, data: &Object, body: &JsonValue, headers: &mut HeaderMap) {
-        let request: Headers = data
-            .get("proxy_server_request")
-            .and_then(|request| request.get("headers"))
-            .and_then(JsonValue::as_object)
-            .into_iter()
-            .flatten()
-            .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
-            .collect();
+    async fn callback_headers(
+        &self,
+        data: &Object,
+        body: &JsonValue,
+        request: &Headers,
+        headers: &mut HeaderMap,
+    ) {
         let logging = &self.routes.server.shared.proxy_logging;
-        let extra = header_hook(logging, data, &self.key, body, Some(&request)).await;
+        let extra = header_hook(logging, data, &self.key, body, Some(request)).await;
         for (name, value) in extra {
             if !is_unsafe_header_name(&name)
                 && let Ok(parsed) = HeaderName::try_from(name)
@@ -122,7 +122,15 @@ impl Call<'_> {
         input.version = Some(VERSION.to_owned());
         let mut headers =
             custom_headers(&input, self.routes.server.config.sections.detailed_timing);
-        self.callback_headers(data, &JsonValue::Null, &mut headers)
+        let request: Headers = data
+            .get("proxy_server_request")
+            .and_then(|request| request.get("headers"))
+            .and_then(JsonValue::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+            .collect();
+        self.callback_headers(data, &JsonValue::Null, &request, &mut headers)
             .await;
         headers
     }

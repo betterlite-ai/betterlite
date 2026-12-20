@@ -139,9 +139,6 @@ fn provider(
     {
         let response = entries.iter().cloned().collect();
         headers = allowed_response_headers(&headers, &response);
-        if let Some(retry) = response.get("retry-after") {
-            headers.insert("retry-after".to_owned(), retry.clone());
-        }
     }
     let status = metadata.status_code;
     ProxyException::new(ProxyExceptionInit {
