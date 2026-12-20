@@ -87,6 +87,12 @@ scope:
     - crates/betterlite-server/src/app/callbacks/hooks.rs
     - crates/betterlite-server/src/app/callbacks/hooks/**
     - crates/betterlite-server/src/server.rs
+    - crates/betterlite-server/src/server/steps.rs
+    - crates/betterlite-server/src/server/startup_error.rs
+    - crates/betterlite-server/src/alerting/bindings/tests/support.rs
+    - crates/betterlite-server/src/alerting/bindings/tests/install.rs
+    - crates/betterlite-server/src/server/logging_start.rs
+    - crates/betterlite-server/src/server/logging_start/**
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/callback_utils.py#L176-L181
@@ -118,6 +124,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Building CatalogColdStorage and handing it to PayloadSources.cold_storage (the line 52 step): B10541. B1729's spend_storage is not a registered config section, so the loader refuses cold_storage_custom_logger, and the server loads no spend storage settings yet (architect, 12-19)."
   - "Building the builtin hook objects and their loggers: B10336 with B10337, B10338 and B10340. The model max budget limiter registration: B8610."
   - "The server arms and their caches: B8655. The catalog and its modules: B8741 and the logger tasks."
   - "The alerting::bindings::install line above init_callbacks in app::callbacks::start, and the alert loggers it installs: B8891."

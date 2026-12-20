@@ -1,0 +1,15 @@
+kind: helper
+name: auto-router-compression-routing-protected-turn
+call:
+  b3546:
+    function: route
+    params: {auto_router_routing_compression: route}
+    active: route
+    messages:
+      - {role: user, content: "Earlier [masked] project details for the routing decision"}
+      - {role: assistant, content: "Acknowledged"}
+      - {role: user, content: "[masked] final user instruction"}
+    compressed:
+      - {role: user, content: "Project summary"}
+env: {}
+compare: {ignore: []}
