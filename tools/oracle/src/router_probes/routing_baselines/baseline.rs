@@ -2,11 +2,9 @@ use std::collections::BTreeMap;
 
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::routing_baselines::baseline::{
-    Baseline, BaselineResolver, hardest_tier_models,
-};
+use betterlite_router::routing_baselines::baseline::{BaselineResolver, hardest_tier_models};
 use betterlite_router::tier_definitions::model::{TierModelEntry, TierPool, TierSet};
-use chrono::{DateTime, Utc};
+use chrono::DateTime;
 use indexmap::IndexMap;
 
 use super::fake::{Catalog, model_registry};
@@ -17,8 +15,8 @@ const REFERENCE_SECONDS: i64 = 1_700_000_000;
 fn tier_set(tiers: &BTreeMap<String, Vec<String>>) -> TierSet {
     let pools = tiers
         .iter()
-        .map(|(name, models)| {
-            let entries = models
+        .map(|(name, listed)| {
+            let entries = listed
                 .iter()
                 .map(|model| TierModelEntry {
                     model_name: model.clone(),
@@ -52,16 +50,16 @@ pub(super) async fn resolve_baseline(
         entries: input.catalog.clone(),
     };
     let database = jiff::tz::TimeZoneDatabase::none();
-    let moment: DateTime<Utc> = DateTime::from_timestamp(REFERENCE_SECONDS, 0_u32)
+    let moment = DateTime::from_timestamp(REFERENCE_SECONDS, 0_u32)
         .ok_or_else(|| "the reference moment is outside the calendar".to_owned())?;
-    let mut resolver = BaselineResolver {
+    let mut picker = BaselineResolver {
         deployments,
         registry: &mut registry,
         lookup: &catalog,
         prices: &catalog,
         database: &database,
     };
-    let baseline: Option<Baseline> = resolver.resolve(&names, resolution, moment).await;
+    let baseline = picker.resolve(&names, resolution, moment).await;
     Ok(baseline.map(|chosen| BaselineView {
         model: chosen.model,
         deployment_id: chosen.deployment_id,

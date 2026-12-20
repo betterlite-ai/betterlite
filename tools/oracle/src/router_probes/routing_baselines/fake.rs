@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_anthropic::cache_aware_routing::services::MinimumCacheTokens;
 use betterlite_anthropic::cache_prediction_targets::plan_counting::ThinkingCacheSupport;
@@ -23,9 +23,9 @@ const DEFAULT_MINIMUM: i64 = 1024;
 const COUNT_RESULTS: [i64; 6] = [5_000, 3_000, 3_000, 7_000, 6_000, 6_000];
 const COUNT_FALLBACK: i64 = 9_000;
 
-pub(super) fn model_registry(entries: &BTreeMap<String, JsonObject>) -> ModelRegistry {
+pub(super) fn model_registry(model_cost: &BTreeMap<String, JsonObject>) -> ModelRegistry {
     ModelRegistry {
-        model_cost: entries
+        model_cost: model_cost
             .iter()
             .map(|(name, entry)| (name.clone(), Json::Object(entry.clone())))
             .collect(),
@@ -47,19 +47,15 @@ pub(super) struct ProbeClock(pub(super) Arc<Mutex<f64>>);
 
 impl ProbeClock {
     pub(super) fn set(&self, now: f64) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = now;
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *slot = now;
+        drop(slot);
     }
 }
 
 impl Clock for ProbeClock {
     fn now(&self) -> f64 {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -157,7 +153,7 @@ impl BaselineRouter for ProbeRouter<'_, '_, '_> {
     fn deployment(&self, deployment_id: &str) -> Option<DeploymentSpec> {
         self.deployments
             .iter()
-            .find(|deployment| deployment.id() == Some(deployment_id))
+            .find(|spec| spec.id() == Some(deployment_id))
             .cloned()
     }
 
@@ -166,7 +162,7 @@ impl BaselineRouter for ProbeRouter<'_, '_, '_> {
         deployment_id: Option<&str>,
         model: &str,
     ) -> impl Future<Output = Option<JsonObject>> + Send {
-        let deployment = deployment_id.map(str::to_owned);
+        let requested = deployment_id.map(str::to_owned);
         let name = model.to_owned();
         let resolution = self.resolution;
         let catalog = Catalog {
@@ -175,7 +171,7 @@ impl BaselineRouter for ProbeRouter<'_, '_, '_> {
         let mut registry = model_registry(self.entries);
         async move {
             deployment_model_info(
-                deployment.as_deref(),
+                requested.as_deref(),
                 &name,
                 &mut registry,
                 &catalog,

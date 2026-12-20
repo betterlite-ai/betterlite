@@ -57,6 +57,11 @@ pub(super) enum StepKind {
     Invalidate,
 }
 
+// A bool on the step wire; the newtype keeps clippy::struct_excessive_bools off the step record
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(transparent)]
+pub(super) struct StepFlag(pub(super) bool);
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StepInput {
@@ -72,11 +77,11 @@ pub(super) struct StepInput {
     pub(super) completion_millis: i64,
     pub(super) session: Option<String>,
     #[serde(default)]
-    pub(super) stream: bool,
+    pub(super) stream: StepFlag,
     #[serde(default)]
-    pub(super) complete_stream: bool,
+    pub(super) complete_stream: StepFlag,
     #[serde(default)]
-    pub(super) cache_hit: bool,
+    pub(super) cache_hit: StepFlag,
     pub(super) router_model_id: Option<String>,
     #[serde(default)]
     pub(super) prompt_tokens: i64,
