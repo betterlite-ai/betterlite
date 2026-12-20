@@ -20,7 +20,7 @@ use crate::job_scheduler::{BoxFuture, JobFn};
 pub(super) mod fallback_stats;
 pub(super) mod key_rotation;
 pub(super) mod periodic_reload;
-pub(super) mod spend_cleanup;
+pub mod spend_cleanup;
 pub(super) mod ui_session_cleanup;
 
 pub(super) fn deps_job<D, F, Fut>(deps: Arc<D>, run: F) -> JobFn

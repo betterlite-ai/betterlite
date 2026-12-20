@@ -2,8 +2,9 @@ mod adapters;
 pub mod error;
 pub mod finops;
 pub mod inputs;
-mod jobs;
+pub mod jobs;
 mod locks;
+pub mod partitions;
 pub mod ports;
 mod tests;
 mod trigger;
@@ -13,7 +14,6 @@ use std::sync::Arc;
 use self::jobs::fallback_stats::fallback_stats_factory;
 use self::jobs::key_rotation::key_rotation_factory;
 use self::jobs::periodic_reload::periodic_reload_job;
-use self::jobs::spend_cleanup::cleanup_job;
 use self::jobs::ui_session_cleanup::ui_cleanup_factory;
 use self::jobs::{budget_reset_factory, spend_handles};
 use crate::background_jobs::inputs::BackgroundJobHandles;
@@ -26,7 +26,6 @@ pub type SpendFlushInputs = inputs::SpendFlushInputs;
 pub fn job_handles(inputs: inputs::JobBodyInputs) -> BackgroundJobHandles {
     let (update_spend, update_daily_tag_spend, spend_logs_monitor) = spend_handles(&inputs);
     let key_rotation = key_rotation_factory(&inputs);
-    let cleanup = cleanup_job(&inputs);
     BackgroundJobHandles {
         budget_reset: budget_reset_factory(
             inputs.budget_reset_settings,
@@ -52,6 +51,6 @@ pub fn job_handles(inputs: inputs::JobBodyInputs) -> BackgroundJobHandles {
             inputs.ui_cleanup_clock,
             inputs.ui_cleanup_batch_size,
         ),
-        cleanup,
+        cleanup: inputs.cleanup,
     }
 }
