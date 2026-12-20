@@ -73,6 +73,7 @@ description: >-
   routes::chat::prompt_execution:: and dotprompt_templates::preview::; retain the existing chat regression suite.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes.rs"
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/routes/prompt_tools.rs
     - crates/betterlite-server/src/routes/prompt_tools/**
