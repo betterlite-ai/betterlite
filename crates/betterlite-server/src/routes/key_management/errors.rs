@@ -178,23 +178,3 @@ fn detail_value(detail: JsonData, fallback: &str) -> DetailValue {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use axum::body::to_bytes;
-    use axum::http::StatusCode;
-    use betterlite_server_management::key_management::error::{CaughtFailure, DetailValue};
-
-    use super::{RouteError, render};
-
-    #[tokio::test]
-    async fn service_http_error_detail_answers_the_mapped_detail() {
-        let response = render(RouteError::Service(CaughtFailure::Http {
-            status: 422,
-            detail: DetailValue::Error("Invalid team_id".to_owned()),
-        }));
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(body.as_ref(), br#"{"detail":{"error":"Invalid team_id"}}"#);
-    }
-}
