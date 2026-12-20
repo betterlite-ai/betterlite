@@ -184,23 +184,29 @@ async fn native_no_guard() {
 async fn managed_events() {
     let resolver = Selected("anthropic/claude".to_owned());
     assert_eq!(resolver.resolve("group").unwrap(), "anthropic");
-    let router = Router::new().route(
-        PATH,
-        post(|body: Bytes| async move {
-            let data: JsonObject = serde_json::from_slice(&body).unwrap();
-            assert_eq!(data.get("model"), Some(&Json::Text("group".to_owned())));
-            assert_eq!(data.get("stream"), Some(&Json::Bool(true)));
-            assert!(!data.contains_key("api_key"));
-            "data: 1\n\ndata: 2\n\ndata: [DONE]\n\n"
-        }),
-    );
+    let router = mock_turns();
+    let state = state_for(&empty_config());
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(
+        serde_json::from_str(r#"{"token":"hash-1","models":["allowed"]}"#).unwrap(),
+    ))
+    .unwrap();
     let service = Turns {
         router: &router,
         context: None,
         authorized: "group",
+        key: &key,
+        source: ModelSource {
+            state: &state,
+            rule: None,
+            route: PATH,
+        },
     };
     let data = serde_json::from_str(r#"{"api_key":"private","stream":true}"#).unwrap();
-    let mut stream = service.stream("group", &data).await.unwrap();
+    let Err(denial) = service.stream("excluded", &data).await else {
+        panic!("an ungranted model reached the provider")
+    };
+    assert!(denial.to_string().contains("denies"));
+    let mut stream = service.stream("allowed", &data).await.unwrap();
     let Some(ProviderChunk::Json(first)) = stream.next_chunk().await.unwrap() else {
         panic!("missing first event")
     };
@@ -328,4 +334,17 @@ async fn turn_logging() {
             .iter()
             .any(|message| message.contains("Responses WebSocket turn complete"))
     );
+}
+
+fn mock_turns() -> Router {
+    Router::new().route(
+        PATH,
+        post(|body: Bytes| async move {
+            let data: JsonObject = serde_json::from_slice(&body).unwrap();
+            assert_eq!(data.get("model"), Some(&Json::Text("allowed".to_owned())));
+            assert_eq!(data.get("stream"), Some(&Json::Bool(true)));
+            assert!(!data.contains_key("api_key"));
+            "data: 1\n\ndata: 2\n\ndata: [DONE]\n\n"
+        }),
+    )
 }

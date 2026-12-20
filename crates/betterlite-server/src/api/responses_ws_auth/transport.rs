@@ -129,7 +129,7 @@ pub(super) async fn dispatch(
             if let Some(azure) = other.strip_prefix("azure/") {
                 ("azure", azure.to_owned())
             } else {
-                managed::serve(call, deployment, router).await;
+                managed::serve(call, deployment, router, state).await;
                 return Ok(None);
             }
         }

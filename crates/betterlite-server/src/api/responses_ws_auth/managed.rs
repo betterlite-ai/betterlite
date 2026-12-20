@@ -1,9 +1,15 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use super::live::ModelSource;
+use crate::state::ServerState;
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, BodyDataStream};
+use betterlite_auth::auth_request_models::RequestedModels;
+use betterlite_auth::entity_model_access::error::EntityModelAccessError;
+use betterlite_auth::key_context::model_access::KeyModelAuthorizer as _;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_ws_history::{
     Connection, FrameSink, ManagedResponsesWebSocket, WsDeps,
@@ -79,7 +85,12 @@ impl ProviderResolution for Selected {
     }
 }
 
-pub(super) async fn serve(call: &Call<'_>, deployment: &ChatDeployment, router: &Router) {
+pub(super) async fn serve(
+    call: &Call<'_>,
+    deployment: &ChatDeployment,
+    router: &Router,
+    state: &ServerState,
+) {
     let connection = Connection {
         websocket: Frames(call.socket),
         model: deployment.model_group.clone(),
@@ -109,11 +120,19 @@ pub(super) async fn serve(call: &Call<'_>, deployment: &ChatDeployment, router: 
         router,
         context: call.context.as_ref(),
         authorized: &deployment.model_group,
+        key: call.key,
+        source: ModelSource {
+            state,
+            rule: call.rule.as_deref(),
+            route: PATH,
+        },
     };
     run(&mut handler, &provider, Frames(call.socket)).await;
 }
 
 pub(super) struct Turns<'session> {
+    pub(super) key: &'session UserAPIKeyAuth,
+    pub(super) source: ModelSource<'session>,
     pub(super) router: &'session Router,
     pub(super) context: Option<&'session AuthContext>,
     pub(super) authorized: &'session str,
@@ -121,8 +140,8 @@ pub(super) struct Turns<'session> {
 
 #[derive(Debug, Error)]
 pub(super) enum TurnError {
-    #[error("Model does not match the authorized session")]
-    Model,
+    #[error(transparent)]
+    Model(#[from] EntityModelAccessError),
     #[error("Responses request failed with {0}")]
     Status(StatusCode),
     #[error(transparent)]
@@ -138,7 +157,8 @@ pub(super) enum TurnError {
 impl Turns<'_> {
     async fn post(&self, model: &str, kwargs: &JsonObject) -> Result<Events, TurnError> {
         if self.authorized != model {
-            return Err(TurnError::Model);
+            let requested = RequestedModels::One(model.to_owned());
+            self.source.authorize(&requested, self.key).await?;
         }
         let mut data = build_base_call_kwargs(kwargs);
         data.insert("model".to_owned(), Json::Text(model.to_owned()));

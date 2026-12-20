@@ -1,4 +1,5 @@
 use crate::auth::auth_identity::AuthContext;
+use crate::auth::entity_model_access::EntityModelRule;
 use betterlite_logging::logging_state::correlation::CorrelationContext;
 use betterlite_logging::passthrough_stream_logging::object::{
     StreamLoggingObject, StreamLoggingState,
@@ -65,6 +66,7 @@ struct Call<'session> {
     socket: &'session dyn Socket,
     key: &'session UserAPIKeyAuth,
     context: Option<AuthContext>,
+    rule: Option<Arc<EntityModelRule>>,
     logging: Arc<StreamLoggingObject>,
     data: Object,
     route_type: RouteType,
@@ -138,6 +140,7 @@ impl Gateway {
             return;
         };
         let context = parts.extensions.get::<AuthContext>().cloned();
+        let rule = parts.extensions.get::<Arc<EntityModelRule>>().cloned();
         let output = match admission::prepare(self, parts, &mut key, query, text).await {
             Ok(data) => data,
             Err(error) => {
@@ -150,6 +153,7 @@ impl Gateway {
             key: &key,
             data: output.data,
             context,
+            rule,
             logging: Arc::new(StreamLoggingObject {
                 slot: Mutex::new(Some(StreamLoggingState {
                     logging: output.logging,

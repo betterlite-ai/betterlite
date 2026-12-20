@@ -186,21 +186,12 @@ async fn managed_warmup() {
     warmup_event(&mut client, "response.completed").await;
     client
         .send(Message::text(
-            r#"{"type":"response.create","model":"different","input":"test"}"#,
+            r#"{"type":"response.create","generate":false}"#,
         ))
         .await
         .unwrap();
-    let error = timeout(Duration::from_secs(5), client.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(
-        error
-            .to_text()
-            .unwrap()
-            .contains("Model does not match the authorized session")
-    );
+    warmup_event(&mut client, "response.created").await;
+    warmup_event(&mut client, "response.completed").await;
     tasks.shutdown().await;
 }
 
