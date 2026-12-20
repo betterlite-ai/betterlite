@@ -1,6 +1,7 @@
 use std::borrow::Borrow;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_auth::resolved_key::auth::readers::{aliases, router_settings, team_id};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
@@ -16,9 +17,8 @@ pub(super) struct StepKey {
 impl From<&UserAPIKeyAuth> for StepKey {
     fn from(auth: &UserAPIKeyAuth) -> Self {
         Self {
-            aliases: auth.aliases().into_iter().collect(),
-            router_settings: auth
-                .router_settings()
+            aliases: aliases(auth).into_iter().collect(),
+            router_settings: router_settings(auth)
                 .map(|settings| JsonValue::Object(settings.into_iter().collect())),
             auth: auth.clone(),
         }
@@ -27,7 +27,7 @@ impl From<&UserAPIKeyAuth> for StepKey {
 
 impl PreCallKey for StepKey {
     fn team_id(&self) -> Option<&str> {
-        self.auth.team_id()
+        team_id(&self.auth)
     }
 
     fn key_aliases(&self) -> Option<&JsonMap> {

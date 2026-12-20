@@ -4,7 +4,6 @@ use async_trait::async_trait;
 use betterlite_auth::auth_errors::conversion::other_message_exception;
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
 use betterlite_auth::auth_model_patterns::pattern::UnresolvedProviderInference;
-use betterlite_auth::auth_model_patterns::view::{Deployment, DeploymentView, ModelGroupAlias};
 use betterlite_auth::auth_request_models::RequestedModels;
 use betterlite_auth::entity_model_access::error::EntityModelAccessError;
 use betterlite_auth::entity_model_access::resolved::{ResolvedDeps, can_key_call_resolved_model};
@@ -13,7 +12,6 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::resolution::CatalogTables;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_router::fallback_plans::chains::{ProviderNames, get_fallback_model_group};
-use serde::Deserialize;
 use tokio_util::task::TaskTracker;
 
 use super::key::StepKey;
@@ -24,19 +22,12 @@ use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
 use crate::state::entity_model_access::content::production_rule;
 
-#[derive(Deserialize)]
-struct AccessInfo {
-    #[serde(default)]
-    access_groups: Vec<String>,
-    team_id: Option<String>,
-    team_public_model_name: Option<String>,
-}
-
 // shared.router (B8611), else the router the loaded config builds, since LiteLLM's load_config always builds one
 pub(super) struct ProxyRouterView {
     pub(super) state: Arc<ServerState>,
     pub(super) standby: Option<Arc<ProxyRouter>>,
     pub(super) tables: Arc<CatalogTables>,
+    pub(super) catalog: Arc<ConfigCatalog>,
     pub(super) tasks: TaskTracker,
 }
 
@@ -107,13 +98,13 @@ impl RouterView<StepKey> for ProxyRouterView {
         Some(models.collect())
     }
 
-    // can_key_call_resolved_model over the router's deployments, before the alias target is written
+    // can_key_call_resolved_model over the config's deployments and group aliases, before the alias target is written
     async fn authorize_alias(&self, target: &str, key: &StepKey) -> Result<(), PreCallFailure> {
-        let rule = production_rule(&self.state, &key.auth, &self.tasks, None::<&ConfigCatalog>)
+        let catalog = Some(self.catalog.as_ref());
+        let rule = production_rule(&self.state, &key.auth, &self.tasks, catalog)
             .map_err(PreCallFailure::Proxy)?;
-        let view = self.deployments()?;
         let context = ModelAccessContext {
-            view: Some(&view),
+            view: rule.view.as_deref(),
             global_model_aliases: &rule.global_model_aliases,
             compaction: None,
             provider: rule
@@ -143,47 +134,5 @@ impl RouterView<StepKey> for ProxyRouterView {
                     }
                 }))
             })
-    }
-}
-
-impl ProxyRouterView {
-    // B747's DeploymentView over the router's model list and the configured group aliases
-    fn deployments(&self) -> Result<DeploymentView, PreCallFailure> {
-        let mut view = DeploymentView::default();
-        if let Some(router) = self
-            .state
-            .shared
-            .router
-            .get()
-            .or_else(|| self.standby.clone())
-        {
-            for spec in &router.catalog_snapshot().models {
-                let info: AccessInfo = serde_json::to_value(&spec.model_info)
-                    .and_then(serde_json::from_value)
-                    .map_err(|error| {
-                        PreCallFailure::Proxy(Box::new(other_message_exception(&error.to_string())))
-                    })?;
-                view.deployments.push(Deployment {
-                    model_name: spec.model_name.clone(),
-                    access_groups: info.access_groups,
-                    team_id: info.team_id,
-                    team_public_model_name: info.team_public_model_name,
-                });
-            }
-        }
-        let aliases = &self
-            .state
-            .config
-            .sections
-            .deployment_catalog
-            .model_group_alias;
-        for (name, alias) in aliases {
-            let entry = ModelGroupAlias {
-                model: alias.model.clone(),
-                hidden: alias.hidden,
-            };
-            view.model_group_alias.insert(name.clone(), entry);
-        }
-        Ok(view)
     }
 }

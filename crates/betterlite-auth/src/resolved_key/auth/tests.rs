@@ -2,10 +2,12 @@
 
 use std::collections::BTreeMap;
 
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use super::readers::{aliases, router_settings, team_id};
 use super::{
     ApiKeySecret, AuthError, AuthInput, ParentOtelSpan, UserAPIKeyAuth, is_team_service_account,
     user_api_key_has_admin_view,
@@ -457,12 +459,16 @@ fn admin_view_admin_and_viewer_only(#[case] role: &str, #[case] expected: bool) 
     assert_eq!(user_api_key_has_admin_view(&construct(&fields)), expected);
 }
 
+fn value(text: &str) -> JsonValue {
+    serde_json::from_str(text).unwrap_or_else(|error| panic!("invalid JSON fixture: {error}"))
+}
+
 #[test]
 fn readers_default_when_row_unset() {
     let auth = construct("{}");
-    assert!(auth.aliases().is_empty());
-    assert_eq!(auth.router_settings(), None);
-    assert_eq!(auth.team_id(), None);
+    assert!(aliases(&auth).is_empty());
+    assert_eq!(router_settings(&auth), None);
+    assert_eq!(team_id(&auth), None);
 }
 
 #[test]
@@ -470,27 +476,24 @@ fn readers_return_key_row_columns() {
     let auth = construct(
         r#"{"team_id": "t1", "aliases": {"short": "gpt-4o", "count": 2}, "router_settings": {"model_group_alias": {"a": "b"}, "fallbacks": [{"a": ["b"]}], "num_retries": null}}"#,
     );
-    let aliases = auth.aliases();
-    assert_eq!(aliases.len(), 2);
-    assert_eq!(aliases.get("short"), Some(&serde_json::json!("gpt-4o")));
-    assert_eq!(aliases.get("count"), Some(&serde_json::json!(2)));
-    let settings = auth.router_settings().unwrap();
+    let stored = aliases(&auth);
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored.get("short"), Some(&value(r#""gpt-4o""#)));
+    assert_eq!(stored.get("count"), Some(&value("2")));
+    let settings = router_settings(&auth).unwrap();
     assert_eq!(
         settings.get("model_group_alias"),
-        Some(&serde_json::json!({"a": "b"}))
+        Some(&value(r#"{"a": "b"}"#))
     );
-    assert_eq!(
-        settings.get("fallbacks"),
-        Some(&serde_json::json!([{"a": ["b"]}]))
-    );
-    assert_eq!(settings.get("num_retries"), Some(&serde_json::json!(null)));
-    assert_eq!(auth.team_id(), Some("t1"));
+    assert_eq!(settings.get("fallbacks"), Some(&value(r#"[{"a": ["b"]}]"#)));
+    assert_eq!(settings.get("num_retries"), Some(&JsonValue::Null));
+    assert_eq!(team_id(&auth), Some("t1"));
 }
 
 #[test]
 fn empty_router_settings_kept() {
     let auth = construct(r#"{"router_settings": {}}"#);
-    assert_eq!(auth.router_settings(), Some(BTreeMap::new()));
+    assert_eq!(router_settings(&auth), Some(BTreeMap::new()));
 }
 
 #[test]

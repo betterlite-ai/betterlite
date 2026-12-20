@@ -12,4 +12,7 @@ deviations:
   - what: A rate-limit fallback whose target is written as a parameter dict (a fallback entry like {model, ...} instead of a group name) retries the pre-call with that dict's model name. LiteLLM writes the whole dict into data["model"], and the retry then fails with 400 "'model' must be a string.".
     why: The step's fallback models are model group names, and the dict's model field names the group the caller meant. A setup that lists a dict target gets a 400 on every local rate limit in LiteLLM, so no working setup depends on that answer.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2350-L2359
+  - what: A request the production pre-call step prepares schedules no PROXY_PRE_CALL success service event, so a configured service logger sees no pre-call timing for it. The chat edge's own preparation (api::request_intake::run) still schedules one.
+    why: The only code that builds and schedules that event is the private schedule_service_success in api/request_intake.rs, outside this task's scope. Writing a second copy in the preparer would duplicate it, so the step skips the event until that function is shared.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L2568-L2571
 kept_bugs: []
