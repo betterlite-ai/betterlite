@@ -424,6 +424,7 @@ fn an_oidc_error_is_distinct_from_an_unset_variable() {
 #[case::count("ptu_count", "True")]
 #[case::text_count("ptu_count", "secret-value")]
 #[case::rate("cost_per_ptu_per_hour", "secret-value")]
+#[case::rate_with_separator("cost_per_ptu_per_hour", "1_000")]
 #[case::flag("db_model", "secret-value")]
 #[case::start("ptu_effective_from", "secret-value")]
 #[case::end("ptu_effective_to", "2026-02-31")]
@@ -492,4 +493,23 @@ fn manager_values_keep_negative_and_zero_terms_typed() {
             ("db_model", Json::Bool(true)),
         ]
     );
+}
+
+#[rstest]
+#[case::one(" 1 ", true)]
+#[case::zero("0", false)]
+#[case::mixed_case("oN", true)]
+fn manager_database_flags_use_the_shared_parser(
+    #[case] value: &'static str,
+    #[case] expected: bool,
+) {
+    let settings = load(
+        "model_list:\n  - model_name: reserved\n    model_info: {db_model: os.environ/DB}\n",
+        &[],
+    );
+    let lookup = lookup_with(&[("DB", value)]);
+    let fields = settings.deployments[0]
+        .resolve(&lookup, &settings.reference_environment)
+        .unwrap();
+    assert_eq!(fields, vec![("db_model", Json::Bool(expected))]);
 }
