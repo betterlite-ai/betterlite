@@ -87,12 +87,11 @@ fn prompt_affinity_inputs(
 
 fn model_rate_limits_check(state: &ServerState, counter: Arc<Counter>) -> Option<ModelRateLimits> {
     let runtime = state.token_limits.as_ref()?;
+    let pool = Arc::clone(&runtime.pool);
+    let io = Arc::clone(&runtime.io);
     let reservations = IoTokenReservations {
-        counter: Arc::clone(&runtime.io),
-        estimator: Arc::new(TokenizerInputCounter {
-            counter,
-            pool: Arc::clone(&runtime.pool),
-        }),
+        counter: io,
+        estimator: Arc::new(TokenizerInputCounter { counter, pool }),
         catalog: Arc::clone(&state.shared.bundled_catalog),
         clock: Arc::new(SystemTime::now),
     };
