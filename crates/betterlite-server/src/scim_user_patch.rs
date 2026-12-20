@@ -86,23 +86,26 @@ pub fn parse_member_entries(value: &JsonData) -> Result<Vec<Member>, serde_json:
                 display: None,
                 kind: MemberKind::default(),
             });
-        } else if let Some(fields) = json_object_fields(entry)
-            && let Some(id) = fields.get("value").filter(|item| is_set(item))
-        {
-            let display = fields
-                .get("display")
-                .filter(|item| !matches!(item, JsonData::Null));
-            let kind = if let Some(JsonData::String(text)) = fields.get("type") {
-                Some(text.clone())
-            } else {
-                None
-            };
-            members.push(Member {
-                value: attribute_text(id)?,
-                display: display.map(attribute_text).transpose()?,
-                kind: MemberKind(kind),
-            });
+            continue;
         }
+        let Some(fields) = json_object_fields(entry) else {
+            continue;
+        };
+        let Some(id) = fields.get("value").filter(|item| is_set(item)) else {
+            continue;
+        };
+        let display = fields
+            .get("display")
+            .filter(|item| !matches!(item, JsonData::Null));
+        let mut kind = None;
+        if let Some(JsonData::String(text)) = fields.get("type") {
+            kind = Some(text.clone());
+        }
+        members.push(Member {
+            value: attribute_text(id)?,
+            display: display.map(attribute_text).transpose()?,
+            kind: MemberKind(kind),
+        });
     }
     Ok(members)
 }

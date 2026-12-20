@@ -3,7 +3,6 @@
 use super::projection::{Changes, PatchError, apply_patch};
 use super::validation::decode;
 use super::{MemberPath, decode_scim_member_path, parse_member_entries, routes};
-use crate::app::spend::cli_writer_store;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
@@ -21,8 +20,8 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
 use betterlite_server_management::scim_projections::lookups::ScimLookups;
 use betterlite_server_management::scim_records::patch::Patch;
-use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use clap::Parser;
+use deadpool_postgres::{Manager, Pool};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -30,6 +29,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::{fs, path::PathBuf};
+use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
 
 #[rstest]
@@ -157,6 +157,22 @@ fn active_and_directory_defaults() {
     assert_eq!(changes.metadata, expected);
     assert!(changes.sso_user_id.is_none());
     assert!(changes.user_alias.is_none());
+}
+
+#[test]
+fn names_require_a_stored_object() {
+    for stored in ["null", "[]", "\"Ada\""] {
+        let metadata: Payload =
+            serde_json::from_str(&format!(r#"{{"scim_metadata":{stored}}}"#)).unwrap();
+        let patch: Patch = serde_json::from_str(
+            r#"{"Operations":[{"op":"add","path":"name.givenName","value":"Ada"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            apply_patch(metadata, &[], &patch).unwrap_err().to_string(),
+            "stored SCIM names must be an object"
+        );
+    }
 }
 
 #[test]
@@ -351,15 +367,18 @@ impl Database {
 
     async fn open(admin: Option<&str>) -> Self {
         let fixture = Self::provision().await;
+        let roles = match admin {
+            Some(group) => format!("litellm_settings:\n  scim_admin_group: {group}\n"),
+            None => String::new(),
+        };
         let config = ConfigLoader {
             lookup: BTreeMap::<String, String>::new(),
         }
         .load(&format!(
-            "general_settings:\n  database_url: {}\n",
+            "general_settings:\n  database_url: {}\n{roles}",
             fixture.options.url.expose_secret()
         ))
         .unwrap();
-        let store = cli_writer_store(&state_for(&config)).unwrap();
         let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
         let mut deps = shared(
             Arc::clone(&executor.bundled_catalog),
@@ -367,15 +386,11 @@ impl Database {
             BTreeMap::new(),
         )
         .unwrap();
+        let pool = Pool::builder(Manager::new(fixture.options.config.clone(), NoTls))
+            .build()
+            .unwrap();
+        let store = Arc::new(PostgresStore { pool: Some(pool) });
         deps.db = Some(Arc::clone(&store));
-        if let Some(group) = admin {
-            let mut proxy = ProxyConfigState::new(PathBuf::new(), false);
-            proxy.litellm_settings.load_yaml(BTreeMap::from([(
-                "scim_admin_group".to_owned(),
-                serde_json::to_value(group).unwrap(),
-            )]));
-            deps.proxy_config = Arc::new(proxy);
-        }
         let state = Arc::new(ServerState::new(
             &config,
             Arc::new(executor),
@@ -414,6 +429,8 @@ impl Database {
     }
 
     async fn close(self) {
+        self.state.auth_key_lookup.tasks.close();
+        self.state.auth_key_lookup.tasks.wait().await;
         drop(self.router);
         drop(self.state);
         drop(self.store);
@@ -480,8 +497,10 @@ async fn role_follows_final_roster() {
     .await;
     assert!(db.flag(r#"SELECT user_role='internal_user_viewer' AND teams='{}' AND user_alias='Alias' AND sso_user_id IS NULL FROM "LiteLLM_UserTable""#).await);
     assert!(
-        db.flag(r#"SELECT members_with_roles='[]' FROM "LiteLLM_TeamTable""#)
-            .await
+        db.flag(
+            r#"SELECT jsonb_typeof(members_with_roles)='string' AND (members_with_roles #>> '{}')::jsonb='[]' FROM "LiteLLM_TeamTable""#
+        )
+        .await
     );
     db.close().await;
 }

@@ -97,7 +97,7 @@ impl Working {
         let path = operation.path.as_deref().unwrap_or_default();
         let lower = path.to_lowercase();
         let raw = operation.value.as_deref().map_or("null", RawValue::get);
-        if path.is_empty() && raw.starts_with('{') {
+        if path.is_empty() && raw.trim_start().starts_with('{') {
             return self.pathless(operation.op, raw);
         }
         let value: JsonData = serde_json::from_str(raw)?;
@@ -119,7 +119,7 @@ impl Working {
                 "active" | "displayname" | "externalid" | "roles" | "entitlements" => {
                     self.field(&lower, op, serde_json::from_str(entry.get())?)?;
                 }
-                "name" if entry.get().starts_with('{') => {
+                "name" if entry.get().trim_start().starts_with('{') => {
                     self.nested_names(op, entry.get())?;
                 }
                 _ => {}
@@ -141,7 +141,6 @@ impl Working {
 
     fn field(&mut self, path: &str, op: PatchOp, value: JsonData) -> Result<(), PatchError> {
         let remove = op == PatchOp::Remove;
-        let fields = &mut self.metadata.0;
         match path {
             "displayname" | "externalid" => {
                 let text = if remove {
@@ -161,17 +160,19 @@ impl Working {
             }
             "entitlements" | "roles" => self.directory(path, op, value)?,
             "active" if remove => {
-                fields.remove(SCIM_ACTIVE_METADATA_KEY);
+                self.metadata.0.remove(SCIM_ACTIVE_METADATA_KEY);
             }
             "active" => {
                 let active = active_value(&value);
-                fields.insert(SCIM_ACTIVE_METADATA_KEY.to_owned(), JsonData::Bool(active));
+                self.metadata
+                    .0
+                    .insert(SCIM_ACTIVE_METADATA_KEY.to_owned(), JsonData::Bool(active));
             }
             _ if remove => {
-                fields.remove(path);
+                self.metadata.0.remove(path);
             }
             _ => {
-                fields.insert(path.to_owned(), value);
+                self.metadata.0.insert(path.to_owned(), value);
             }
         }
         Ok(())

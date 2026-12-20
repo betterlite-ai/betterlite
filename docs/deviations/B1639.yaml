@@ -6,6 +6,9 @@ deviations:
   - what: The handler omits the debug dump of the patch body.
     why: A patch can contain personal details and arbitrary metadata that do not belong in logs.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2338-L2342
+  - what: Patching a name when the stored scim_metadata value is not an object returns 400.
+    why: The stored name block cannot hold givenName or familyName without an object, so rejecting the operation is safer than crashing with an unhandled exception.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/scim/scim_v2.py#L2057-L2068
 kept_bugs:
   - what: The last groups replacement wins even when later operations add or remove groups.
     why: Changing the final set can change the user's administrator role on an existing directory push.

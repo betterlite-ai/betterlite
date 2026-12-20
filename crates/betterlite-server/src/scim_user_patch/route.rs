@@ -13,8 +13,6 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use betterlite_auth::auth_invalidation::AuthInvalidation;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::scim_role_settings::Settings;
-use betterlite_db::budget_permission_rows::Timestamp;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::postgres_store::errors::{DbError, backend};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -36,7 +34,7 @@ use betterlite_server_management::scim_access_reconciliation::membership::{
 use betterlite_server_management::scim_access_reconciliation::roster::handle_team_roster_changes;
 use betterlite_server_management::scim_projections::content_type::set_scim_content_type;
 use betterlite_server_management::scim_projections::error::ProjectionError;
-use betterlite_server_management::scim_projections::lookups::ScimLookups;
+use betterlite_server_management::scim_projections::lookups::{ScimLookups, as_utc};
 use betterlite_server_management::scim_projections::user::ScimUserSource;
 use betterlite_server_management::scim_records::patch::Patch;
 use betterlite_server_management::scim_role_settings::recompute::{
@@ -198,28 +196,12 @@ async fn role_for(
     store: &PostgresStore,
     teams: &[String],
 ) -> Result<Option<String>, RouteError> {
-    let settings = &state.shared.proxy_config.litellm_settings;
-    let Some(admin) = settings
-        .get("scim_admin_group")
-        .and_then(|value| value.as_str())
-        .filter(|group| !group.is_empty())
-    else {
+    let settings = &state.config.sections.scim_role_settings.roles;
+    let Some(admin) = settings.scim_admin_group.as_deref() else {
         return Ok(None);
     };
-    let configured = state
-        .config
-        .sections
-        .auth_user_lookup
-        .default_internal_user_params
-        .as_ref()
-        .and_then(|params| params.values.get("user_role"));
-    let defaults = Settings {
-        scim_admin_group: Some(admin.to_owned()),
-        scim_upsert_user: true,
-        default_user_role: serde_json::from_str(&serde_json::to_string(&configured)?)?,
-    };
     let groups = scim_groups_from_team_ids(store, teams).await?;
-    let fallback = default_scim_user_role(&defaults);
+    let fallback = default_scim_user_role(settings);
     Ok(resolve_scim_user_role(&groups, Some(admin), fallback).map(|role| role.to_string()))
 }
 
@@ -259,11 +241,6 @@ async fn persist(
         .map_err(backend::<Infallible>)?;
     let text: String = row.try_get(0).map_err(backend::<Infallible>)?;
     let mut user = decode_user_record(text.as_bytes())?.ok_or(DbError::CreateNull)?;
-    for timestamp in [&mut user.created_at, &mut user.updated_at]
-        .into_iter()
-        .flatten()
-    {
-        *timestamp = Timestamp::Aware(timestamp.utc().fixed_offset());
-    }
+    as_utc([&mut user.created_at, &mut user.updated_at]);
     Ok(user)
 }
