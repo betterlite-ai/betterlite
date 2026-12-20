@@ -9,6 +9,7 @@ use betterlite_config::sections::guardrail_params::records::GuardrailDefinitionL
 use betterlite_config::tls::{TlsPolicyError, Verification};
 use betterlite_config::types::Config;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_server::proxy_logging::state::callbacks::callbacks;
 use betterlite_server_guardrails::guardrail_dispatch::ports::ClassPortInputs;
 use rstest::rstest;
@@ -31,15 +32,10 @@ fn ports_for(
     handoff: &Handoff,
     config: &Config,
     env: &Env,
+    chat: &ChatExecutor,
+    aws: &AwsCredentialChain,
 ) -> Result<ClassPortInputs, ClassPortsError> {
     let started = handoff.started();
-    let chat = &handoff.startup.as_ref().unwrap().chat;
-    let aws = AwsCredentialChain::from_environment(
-        env.clone(),
-        &chat.client,
-        Arc::clone(&started.secrets),
-    )
-    .unwrap();
     build_classes(ClassInputs {
         config,
         environment: env,
@@ -50,6 +46,11 @@ fn ports_for(
         live_environment: &started.environment,
         worker_prompt: false,
     })
+}
+
+fn aws_for(started: &Started, chat: &ChatExecutor, env: &Env) -> AwsCredentialChain {
+    AwsCredentialChain::from_environment(env.clone(), &chat.client, Arc::clone(&started.secrets))
+        .unwrap()
 }
 
 fn check_services(ports: &ClassPortInputs) {
@@ -76,9 +77,10 @@ async fn handoff_vendor_ports_filled() {
     let config = config_with_lookup(LEGACY, &vars);
     let env = environment(&vars);
     let handoff = start_handoff(PLAIN).await;
-    let ports = ports_for(&handoff, &config, &env).unwrap();
     let started = handoff.started();
     let chat = &handoff.startup.as_ref().unwrap().chat;
+    let aws = aws_for(started, chat, &env);
+    let ports = ports_for(&handoff, &config, &env, chat, &aws).unwrap();
     check_services(&ports);
     assert!(!ports.strict_modes);
     assert!(!ports.add_function_to_prompt);
@@ -116,7 +118,9 @@ async fn handoff_live_secret_lookup() {
     let started = handoff.started();
     let env = environment(&[]);
     let config = config_from("{}");
-    let ports = ports_for(&handoff, &config, &env).unwrap();
+    let chat = &handoff.startup.as_ref().unwrap().chat;
+    let aws = aws_for(started, chat, &env);
+    let ports = ports_for(&handoff, &config, &env, chat, &aws).unwrap();
     assert!(ports.strict_modes);
     assert!(Arc::ptr_eq(&started.secrets, &ports.aws.secrets));
     let lookup = &ports.secrets;
@@ -170,7 +174,7 @@ async fn handoff_live_callbacks() {
         !callbacks(&started.proxy_logging)
             .await
             .iter()
-            .any(|entry| Arc::ptr_eq(entry, &direct[0]))
+            .any(|callback| Arc::ptr_eq(callback, &direct[0]))
     );
     handoff.stop().await;
 }
@@ -243,7 +247,10 @@ fn check_outputs(started: &Started) {
 async fn handoff_tls_failure() {
     let handoff = start_handoff(PLAIN).await;
     let env = environment(&[("SSL_SECURITY_LEVEL", "1")]);
-    let result = ports_for(&handoff, &config_from("{}"), &env);
+    let started = handoff.started();
+    let chat = &handoff.startup.as_ref().unwrap().chat;
+    let aws = aws_for(started, chat, &env);
+    let result = ports_for(&handoff, &config_from("{}"), &env, chat, &aws);
     assert!(matches!(
         result,
         Err(ClassPortsError::Tls(TlsPolicyError::SecurityLevel))
