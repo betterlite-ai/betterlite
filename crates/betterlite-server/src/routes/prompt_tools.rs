@@ -105,18 +105,18 @@ async fn preview(
 
 async fn convert(
     State(tools): State<Arc<Tools>>,
-    request: Request,
+    mut request: Request,
 ) -> Result<Json<Converted>, ToolError> {
-    let (parts, body) = request.into_parts();
-    let content_type = parts.headers.get(CONTENT_TYPE).cloned();
-    let result = tools
-        .process(body, move |bytes, limits| {
+    let content_type = request.headers_mut().remove(CONTENT_TYPE);
+    tools
+        .process(request.into_body(), move |bytes, limits| {
             let header = content_type
                 .as_ref()
                 .map(HeaderValue::as_bytes)
                 .unwrap_or_default();
-            Ok(decode_prompt_upload(header, &bytes, limits)?)
+            decode_prompt_upload(header, &bytes, limits)
+                .map(Json)
+                .map_err(ToolError::from)
         })
-        .await?;
-    Ok(Json(result))
+        .await
 }
