@@ -23,6 +23,7 @@ use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_prompts::orchestration::prompt_orchestration::ChatCompletionPrompt;
 use betterlite_rate_limit::pre_call_hook::RateLimitPreCallHook;
+use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use futures_util::future::BoxFuture;
 use rstest::rstest;
 
@@ -48,8 +49,27 @@ use crate::proxy_logging::ports::batch::{
     BatchHookError, GuardrailsOnlyPreCallAdapter, GuardrailsOnlyPreCallPort,
 };
 use crate::proxy_logging::ports::{LimiterReleasePort, LoggingPostCallFailure};
-use crate::proxy_logging::state::{CallbackEntry, FailureCall, callbacks, route_hooks};
+use crate::proxy_logging::state::{
+    CallbackEntry, FailureCall, ProxyLoggingError, callbacks, install_semantic_filter,
+    installed_semantic_filter, route_hooks,
+};
 use crate::proxy_logging::testing;
+
+#[tokio::test]
+async fn the_semantic_filter_slot_installs_once_and_keeps_the_first() {
+    let harness = testing::proxy_logging().expect("the test logging builds");
+    let logging = &harness.logging;
+    assert!(installed_semantic_filter(logging).is_none());
+    let slot = Arc::new(SemanticFilterSlot::default());
+    install_semantic_filter(logging, Arc::clone(&slot)).unwrap();
+    assert!(installed_semantic_filter(logging).is_some_and(|held| Arc::ptr_eq(held, &slot)));
+    let second = install_semantic_filter(logging, Arc::new(SemanticFilterSlot::default()));
+    assert!(matches!(
+        second,
+        Err(ProxyLoggingError::SemanticFilterAlreadyInstalled)
+    ));
+    assert!(installed_semantic_filter(logging).is_some_and(|held| Arc::ptr_eq(held, &slot)));
+}
 
 #[tokio::test]
 async fn pre_call_hook_forwards_to_the_installed_service() {

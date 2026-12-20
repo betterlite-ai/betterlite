@@ -52,7 +52,6 @@ pub trait SemanticFilterStartup: Send + Sync {
     ) -> BoxFuture<'filter, ()>;
 
     // the runner hands over the lifespan's secret lookup and gets the slot run fills for ProxyLogging; a port without one leaves Shared an empty slot
-    #[cfg_attr(test, mutants::skip)]
     fn handoff(&self, _secrets: &Arc<SecretLookup>) -> Option<Arc<SemanticFilterSlot>> {
         None
     }
@@ -82,8 +81,6 @@ impl SemanticFilterStartup for SemanticFilterBoot {
         })
     }
 
-    // the lifespan tests run a fake port, and the step itself is tested in betterlite-server-ops
-    #[cfg_attr(test, mutants::skip)]
     fn handoff(&self, secrets: &Arc<SecretLookup>) -> Option<Arc<SemanticFilterSlot>> {
         *self.secrets.write().unwrap_or_else(PoisonError::into_inner) = Arc::clone(secrets);
         Some(Arc::clone(&self.slot))

@@ -173,8 +173,7 @@ pub struct ProxyLogging {
     pub(crate) stream_parts: OnceCell<StreamParts>,
 }
 
-// the runner hands over the lifespan port's slot once; its only callers are the lifespan and Shared, which have no tests here
-#[cfg_attr(test, mutants::skip)]
+// the runner hands over the lifespan port's slot once, before Shared lists it
 pub fn install_semantic_filter(
     logging: &ProxyLogging,
     slot: Arc<SemanticFilterSlot>,
@@ -186,7 +185,6 @@ pub fn install_semantic_filter(
         .map_err(|_installed| ProxyLoggingError::SemanticFilterAlreadyInstalled)
 }
 
-#[cfg_attr(test, mutants::skip)]
 #[must_use]
 // ast-grep-ignore: no-one-line-functions - the database reload in the betterlite crate reads the slot through this getter
 pub fn installed_semantic_filter(logging: &ProxyLogging) -> Option<&Arc<SemanticFilterSlot>> {

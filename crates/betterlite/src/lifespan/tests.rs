@@ -1,19 +1,27 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as _;
 use std::fs;
 use std::io::{self, Write};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::auth_cache::Settings as AuthCacheSettings;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::proxy_logging::state::installed_semantic_filter;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
-use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
+use betterlite_server_ops::hooks::mcp_semantic_filter::{
+    SemanticFilterError, SemanticFilterRuntime, SemanticToolFilterSettings, SemanticToolIndex,
+};
+use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
 use tokio::time::Instant;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
@@ -27,9 +35,10 @@ use crate::lifespan::ports::{
     AgentGrantMigration, ProxyServe, ServeAddress, ServeApp, ServeError, ShutdownSteps,
     StartupSteps,
 };
-use crate::lifespan::startup::{filter, migrations};
+use crate::lifespan::startup::{self, filter, migrations};
 use crate::lifespan::{
-    LifespanInputs, SemanticFilterStartup, StartupHookError, StartupHooks, run_proxy,
+    LifespanInputs, SemanticFilterBoot, SemanticFilterStartup, StartupHookError, StartupHooks,
+    run_proxy,
 };
 
 mod config_source_cases;
@@ -537,6 +546,110 @@ async fn an_enabled_semantic_filter_without_a_port_is_not_built() {
         &error,
         LifespanError::NotBuilt { feature } if *feature == "mcp_semantic_tool_filter"
     ));
+}
+
+// records the embedding model of each index build and refuses it, so no embedder is needed
+#[derive(Default)]
+struct RecordingRuntime(Mutex<Vec<String>>);
+
+#[async_trait]
+impl SemanticFilterRuntime for RecordingRuntime {
+    async fn build_index(
+        &self,
+        settings: &SemanticToolFilterSettings,
+    ) -> Result<Arc<dyn SemanticToolIndex>, SemanticFilterError> {
+        let mut built = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        built.push(settings.embedding_model.clone());
+        Err(SemanticFilterError::Failed(
+            "no index in this test".to_owned(),
+        ))
+    }
+
+    async fn expand_mcp_tools(
+        &self,
+        tools: &[JsonValue],
+        _user_api_key_dict: &UserAPIKeyAuth,
+    ) -> Result<Vec<JsonValue>, SemanticFilterError> {
+        Ok(tools.to_vec())
+    }
+
+    async fn served_mcp_names(&self, names: BTreeSet<String>) -> BTreeSet<String> {
+        names
+    }
+}
+
+fn reference_config(enabled: &str) -> Config {
+    let mut block = ConfigObject::new();
+    block.insert("enabled".to_owned(), ConfigValue::Text(enabled.to_owned()));
+    let model = ConfigValue::Text("os.environ/EMBED_MODEL".to_owned());
+    block.insert("embedding_model".to_owned(), model);
+    filter_block(load_config(BASE_CONFIG), ConfigValue::Object(block))
+}
+
+#[tokio::test]
+async fn an_enabled_environment_reference_reaches_the_port_and_other_text_does_not() {
+    let mut referenced = base_harness();
+    referenced.config = reference_config("os.environ/FILTER_ON");
+    let referenced_log = referenced.log.clone();
+    referenced.filter = Some(FakeFilter {
+        log: referenced_log,
+    });
+    let reached = referenced.run().await;
+    assert!(called(&reached, "semantic_filter enabled=true"));
+    reached.result.unwrap();
+    let mut plain = base_harness();
+    plain.config = reference_config("yes");
+    let plain_log = plain.log.clone();
+    plain.filter = Some(FakeFilter { log: plain_log });
+    let skipped = plain.run().await;
+    let entries = &skipped.entries;
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| entry.starts_with("semantic_filter"))
+    );
+    skipped.result.unwrap();
+}
+
+#[tokio::test]
+async fn the_boot_port_hands_its_slot_to_proxy_logging_and_reads_the_environment() {
+    let mut harness = base_harness();
+    harness.config = reference_config("os.environ/FILTER_ON");
+    let mut prepared = harness.prepare();
+    let initial = Arc::new(SecretLookup::environment_only());
+    let boot = Arc::new(SemanticFilterBoot {
+        slot: Arc::new(SemanticFilterSlot::default()),
+        environment: BTreeMap::from([
+            ("FILTER_ON".to_owned(), "true".to_owned()),
+            ("EMBED_MODEL".to_owned(), "embed-env".to_owned()),
+        ]),
+        secrets: RwLock::new(Arc::clone(&initial)),
+    });
+    let port: Arc<dyn SemanticFilterStartup> = Arc::<SemanticFilterBoot>::clone(&boot);
+    prepared.inputs.semantic_filter = Some(port);
+    let runtime = Arc::new(RecordingRuntime::default());
+    let router: Arc<dyn SemanticFilterRuntime> = Arc::<RecordingRuntime>::clone(&runtime);
+    prepared.inputs.semantic_filter_router = Some(router);
+    let booted = startup::start(&mut prepared.inputs).await.unwrap();
+    let installed = installed_semantic_filter(&booted.started.proxy_logging);
+    assert!(installed.is_some_and(|slot| Arc::ptr_eq(slot, &boot.slot)));
+    let built = runtime.0.lock().unwrap().clone();
+    assert_eq!(built, ["embed-env"]);
+    let handed = Arc::clone(&boot.secrets.read().unwrap());
+    assert!(!Arc::ptr_eq(&handed, &initial));
+    finish_run(&prepared.recording, Ok(())).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_port_without_a_slot_leaves_proxy_logging_without_one() {
+    let mut harness = base_harness();
+    harness.config = filter_config(true);
+    let log = harness.log.clone();
+    harness.filter = Some(FakeFilter { log });
+    let mut prepared = harness.prepare();
+    let booted = startup::start(&mut prepared.inputs).await.unwrap();
+    assert!(installed_semantic_filter(&booted.started.proxy_logging).is_none());
+    finish_run(&prepared.recording, Ok(())).await.unwrap();
 }
 
 #[tokio::test]

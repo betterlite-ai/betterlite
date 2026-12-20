@@ -20,12 +20,12 @@ deviations:
       Status, error type and message match.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/mcp_semantic_filter/hook.py#L425-L426
   - what: >-
-      An `enabled: os.environ/NAME` reference in litellm_settings.mcp_semantic_tool_filter never starts the filter at
-      startup, even when NAME is true. embedding_model, top_k and similarity_threshold references are resolved through
-      the lifespan's secret lookup and the shared env parser as LiteLLM resolves them.
+      The proxy binary starts the step with no router, so an enabled filter logs "Cannot initialize semantic filter:
+      llm_router is None" and "Semantic tool filter hook was configured but failed to initialize" and serves without
+      the hook. LiteLLM passes its llm_router, which embeds the tools through the configured embedding model.
     why: >-
-      The lifespan gate in crates/betterlite/src/lifespan/startup/filter.rs (B8374's) runs before this step and only
-      accepts a literal true. LiteLLM resolves every os.environ/ value in the config before the gate reads enabled.
-      The block reader here resolves an enabled reference too, so the gate is the one place left to change.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5748-L5787
+      The production SemanticFilterRuntime (RouterEmbedders and EmbeddingCalls over the proxy router, and the
+      ToolListing from the MCP registry) is owned by B10621, which comes after B8620. Until it lands, the launch passes
+      semantic_filter_router: None; the step, the slot handoff and the database reload already run with any runtime.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10344-L10353
 kept_bugs: []
