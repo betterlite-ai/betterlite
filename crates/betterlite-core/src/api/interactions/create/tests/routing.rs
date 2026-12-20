@@ -42,10 +42,11 @@ fn assert_bridge_routing(
 
 #[rstest]
 #[case::prefixed_model("openai/gpt-4o", None, "gpt-4o", "openai", 0_usize)]
+// get_llm_provider prefixes a declared provider it doesn't list and returns the prefixed model
 #[case::explicit_responses(
     "custom-model",
     Some("litellm_responses"),
-    "custom-model",
+    "litellm_responses/custom-model",
     "litellm_responses",
     0_usize
 )]
