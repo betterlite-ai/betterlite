@@ -16,9 +16,10 @@ use betterlite_router::static_eligibility::tokens::{
 use betterlite_router::strategy_dispatch::groups::RoutingGroups;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
 
-use super::errors::{ATTEMPTED_TARGETS, RETRY_SKIPPED, integer, list, text};
+use super::errors::{RETRY_SKIPPED, integer, list, text};
 use super::routing::RoutingConfig;
 use crate::proxy_router::router::ProxyRouter;
 

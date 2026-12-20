@@ -41,6 +41,8 @@ use self::types::{
 pub(crate) const ORIGINAL_FUNCTION: &str = "original_function";
 pub(crate) const SILENT_MODEL: &str = "silent_model";
 pub(crate) const INCLUDE_FALLBACK_ERRORS: &str = "include_fallback_errors";
+// LiteLLM's attempted_targets kwarg: the fallback walk stamps it on each hop, and no provider call receives it
+pub const ATTEMPTED_TARGETS: &str = "__b8630_attempted_targets";
 pub(crate) const ASYNC_ATTEMPT: &str = "_acompletion";
 pub(crate) const SYNC_ATTEMPT: &str = "_completion";
 pub(crate) const CHAT_SURFACE: &str = "chat";

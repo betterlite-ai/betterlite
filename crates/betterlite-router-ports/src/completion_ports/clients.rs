@@ -13,7 +13,7 @@ use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 
 use super::error_classes::parallel_limit_error;
-use super::errors::{ATTEMPTED_TARGETS, RETRY_SKIPPED, integer, list, object, text};
+use super::errors::{RETRY_SKIPPED, integer, list, object, text};
 use crate::router_source::RouterSource;
 
 // B303's cached clients and deployment slot plus the kwargs update with the chosen deployment.
@@ -172,7 +172,6 @@ impl DeploymentClients for ClientsAdapter {
             request.insert(String::from("tool_choice"), choice);
         }
         request.shift_remove(RETRY_SKIPPED);
-        request.shift_remove(ATTEMPTED_TARGETS);
         Ok(())
     }
 

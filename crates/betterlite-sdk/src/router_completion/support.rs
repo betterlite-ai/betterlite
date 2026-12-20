@@ -7,7 +7,7 @@ use betterlite_models::model_registration::JsonObject;
 
 use super::ports::{ApiBaseLookup, DeploymentClients};
 use super::types::{Deployment, DeploymentSlot, RouterError};
-use super::{CONTENT_BLOCKED, SILENT_MODEL};
+use super::{ATTEMPTED_TARGETS, CONTENT_BLOCKED, SILENT_MODEL};
 use crate::call_setup::RequestMap;
 
 // One attempt's state: the request copy taken before selection, the pick and the group it serves.
@@ -59,6 +59,7 @@ pub(crate) fn finish_arguments(
     params.insert(String::from("caching"), Json::Bool(cache_responses));
     params.insert(String::from("client"), client);
     params.extend(context.request.clone());
+    params.shift_remove(ATTEMPTED_TARGETS);
     // the request's model is the group name; LiteLLM's kwargs never bind it, so the deployment's stays
     let model_name = context.model_name.clone().unwrap_or_default();
     params.insert(String::from("model"), Json::Text(model_name));

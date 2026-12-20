@@ -21,11 +21,12 @@ use betterlite_router::fallback_plans::groups::{
 use betterlite_router::router_core::headers::Response;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::weighted_failover::FailoverInputs;
+use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::RouterError;
 use rand::Rng;
 
 use super::chains::{ChainState, ParsedChains, resolve};
-use super::errors::{ATTEMPTED_TARGETS, integer, object, text};
+use super::errors::{integer, object, text};
 use crate::proxy_router::router::ProxyRouter;
 
 // Router.async_function_with_fallbacks_common_utils over B310's walk: the decision is B399's, the walk the engine's.
