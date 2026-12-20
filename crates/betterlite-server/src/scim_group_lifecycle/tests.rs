@@ -7,10 +7,12 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
+use betterlite_auth::auth_key_lookup::{KeyAuthenticator as _, key_identity};
 use betterlite_auth::sso_types::records::DefaultTeamSsoParams;
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::scim_role_settings::{ScimUserRole, Settings, load_scim_role_settings};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::member::MemberRole;
 use betterlite_postgres_fixture::{connection::PostgresFixture, pinned_schema};
@@ -371,6 +373,7 @@ async fn placeholder_outlives_failure() {
 }
 
 const CHANGE: &str = r#"{"schemas":["schema"],"id":"payload","externalId":"directory","displayName":"Staff","members":[{"value":"same"},{"value":"new"}]}"#;
+const TEAM_KEY: &str = "sk-existing-team-key";
 
 #[tokio::test]
 async fn rename_and_stale_roster() {
@@ -389,11 +392,41 @@ async fn rename_and_stale_roster() {
         .map(|member| member.value)
         .collect();
     assert_eq!(ids, ["old", "same"]);
-    db.verify(r#"SELECT jsonb_typeof(metadata)='string' AND (metadata #>> '{}')::jsonb @> '{"keep":1,"scim_managed":true,"scim_data":{"id":"payload","schemas":["schema"],"displayName":"Staff","externalId":"directory","meta":null,"members":[{"value":"same","type":null,"display":null},{"value":"new","type":null,"display":null}]}}'
+    db.verify(r#"SELECT jsonb_typeof(metadata)='object' AND metadata @> '{"keep":1,"scim_managed":true,"scim_data":{"id":"payload","schemas":["schema"],"displayName":"Staff","externalId":"directory","meta":null,"members":[{"value":"same","type":null,"display":null},{"value":"new","type":null,"display":null}]}}'
     AND jsonb_typeof(members_with_roles)='string' AND (members_with_roles #>> '{}')::jsonb @> '[{"user_id":"new"},{"user_id":"same"}]' AND jsonb_array_length((members_with_roles #>> '{}')::jsonb)=2 FROM "LiteLLM_TeamTable" WHERE team_id='staff'"#).await;
     db.verify(r#"SELECT count(*)=3 AND bool_and(user_role='internal_user') FROM "LiteLLM_UserTable" WHERE user_id IN ('old','same','new')"#).await;
     db.verify(r#"SELECT teams=ARRAY['staff'] FROM "LiteLLM_UserTable" WHERE user_id='new'"#)
         .await;
+    db.close().await;
+}
+
+#[tokio::test]
+async fn existing_team_key_reads_after_replacement() {
+    let seed = format!(
+        "{SEED}
+INSERT INTO \"LiteLLM_VerificationToken\" (token,user_id,team_id,blocked,models)
+VALUES ('{}','old','staff',false,ARRAY[]::TEXT[]);",
+        hash_token(TEAM_KEY)
+    );
+    let db = Groups::open(DEFAULTS, &seed).await;
+    group(
+        db.replace(
+            r#"{"schemas":[],"displayName":"Staff","members":[{"value":"old"},{"value":"same"}]}"#,
+            StatusCode::OK,
+        )
+        .await,
+    )
+    .await;
+    let authenticator = Slot::install(&db.server).await.unwrap();
+    let outcome = authenticator.authenticate(TEAM_KEY).await.unwrap();
+    let identity = key_identity(&outcome.auth);
+    assert_eq!(identity.team_id.as_deref(), Some("staff"));
+    let fields = to_object(&outcome.auth).unwrap();
+    let JsonData::Object(metadata) = &fields["team_metadata"] else {
+        panic!()
+    };
+    assert_eq!(metadata.get("scim_managed"), Some(&JsonData::Bool(true)));
+    assert!(metadata.contains_key("scim_data"));
     db.close().await;
 }
 
@@ -442,7 +475,7 @@ async fn alias_outlives_roster_failure() {
     let db = Groups::open(DEFAULTS, SEED).await;
     db.store.session().await.unwrap().batch_execute(r#"ALTER TABLE "LiteLLM_TeamTable" ADD CHECK (NOT (members_with_roles @> '[{"user_id":"new"}]'))"#).await.unwrap();
     db.replace(CHANGE, StatusCode::INTERNAL_SERVER_ERROR).await;
-    db.verify(r#"SELECT team_alias='Staff' AND jsonb_typeof(metadata)='string' AND (metadata #>> '{}')::jsonb @> '{"scim_managed":true,"scim_data":{"id":"payload"}}' FROM "LiteLLM_TeamTable" WHERE team_id='staff'"#).await;
+    db.verify(r#"SELECT team_alias='Staff' AND jsonb_typeof(metadata)='object' AND metadata @> '{"scim_managed":true,"scim_data":{"id":"payload"}}' FROM "LiteLLM_TeamTable" WHERE team_id='staff'"#).await;
     db.verify(r#"SELECT user_role='proxy_admin' FROM "LiteLLM_UserTable" WHERE user_id='same'"#)
         .await;
     db.close().await;
