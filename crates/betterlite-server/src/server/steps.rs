@@ -1,9 +1,14 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::types::Config;
 use betterlite_core::operation::embedding::EmbeddingCall;
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::logging_service_events::middleware::ServiceEventState;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_logging::registry::error::RegistryError;
 use betterlite_openai::chat::execution::ChatExecutor;
 use tokio_util::task::TaskTracker;
 
@@ -12,6 +17,11 @@ use super::chat_setup::vertex_embedding::{vertex_chat_runtime, vertex_embedding_
 use super::logging_start::start_logging;
 use crate::api::request_intake::IntakeServiceEventRecorder;
 use crate::pre_call::rewrites::resolve_call_id;
+use crate::proxy_logging::adapters::builtin::{BuiltinHookInputs, builtin_hooks};
+use crate::proxy_logging::adapters::prompt_cache::prompt_cache_hook;
+use crate::proxy_logging::adapters::skills::skills_hook;
+use crate::proxy_logging::session_hooks::{SessionHookInputs, session_hooks};
+use crate::proxy_logging::startup::register_callback_loggers;
 use crate::state::shared::Shared;
 use crate::state::{ServerState, audit_sink, logging_wiring};
 
@@ -42,16 +52,67 @@ pub(super) fn build_logging(
     state: &Arc<ServerState>,
     shared: &Shared,
 ) -> Result<(ServiceEventState, Arc<IntakeServiceEventRecorder>), ServerError> {
-    let mut registry = CallbackRegistry::new(config.sections.callback_settings.max_callbacks);
+    let logging = &state.shared.proxy_logging;
+    logging.install_builtin_hooks(builtin_hooks(builtin_inputs(config, state)))?;
+    let settings = &config.sections.callback_settings;
+    let resolver = state.callback_loggers.resolver();
+    let mut registry =
+        CallbackRegistry::new(settings.max_callbacks).with_resolver(Arc::clone(&resolver));
     let registration = shared.budget.register(&mut registry);
     tracing::debug!(?registration, "model max budget limiter registration");
+    register_callback_loggers(&mut registry, settings)?;
+    // _add_proxy_hooks appends after the configured callbacks, the limiter first, then PROXY_HOOKS order
+    logging.register_limiter_loggers(&mut registry);
+    logging.register_builtin_loggers(&mut registry);
+    // LoggingWiring registers only the service list, where an absent logger warrants a warning.
+    registry = registry.with_resolver(Arc::new(ServiceCallbacks(resolver)));
     let built_logging = start_logging(config, registry, Arc::clone(&shared.stream_assembler))?;
-    let logging = logging_wiring::Slot::install(state, built_logging);
+    let wiring = logging_wiring::Slot::install(state, built_logging);
     let events = ServiceEventState {
-        pipeline: Arc::clone(&logging.pipeline),
+        pipeline: Arc::clone(&wiring.pipeline),
         call_id: resolve_call_id,
     };
     let intake_recorder: Arc<IntakeServiceEventRecorder> =
-        Arc::new(move |event| logging.pipeline.record(event));
+        Arc::new(move |event| wiring.pipeline.record(event));
     Ok((events, intake_recorder))
+}
+
+// the PROXY_HOOKS objects LiteLLM builds at import, over the server's own caches, router and agents
+fn builtin_inputs(config: &Config, state: &Arc<ServerState>) -> BuiltinHookInputs {
+    let usage_cache = state.shared.proxy_logging.internal_usage_cache();
+    let router = Arc::clone(&state.shared.router);
+    let agents = Arc::clone(&state.shared.agents.registry);
+    let environment: Arc<dyn EnvironmentLookup> = Arc::new(state.shared.environment.clone());
+    let session = session_hooks(SessionHookInputs {
+        usage_cache: Arc::clone(&usage_cache),
+        router: Arc::clone(&router),
+        agents: Arc::clone(&agents),
+        environment: Arc::clone(&environment),
+        sensitive_data_routing: config.sections.sensitive_data_routing,
+    });
+    BuiltinHookInputs {
+        prompt_cache_hook: prompt_cache_hook(Arc::clone(&usage_cache)),
+        usage_cache,
+        router,
+        agents,
+        environment,
+        session_hooks: session,
+        skills_hook: skills_hook(state),
+    }
+}
+
+struct ServiceCallbacks(Arc<dyn LoggerResolver>);
+
+impl LoggerResolver for ServiceCallbacks {
+    fn resolve(
+        &self,
+        name: &str,
+        params: &BTreeMap<String, String>,
+    ) -> Result<Option<Arc<dyn CallbackLogger>>, RegistryError> {
+        let logger = self.0.resolve(name, params)?;
+        if logger.is_none() {
+            tracing::warn!(service_callback = %name, "service callback is not installed");
+        }
+        Ok(logger)
+    }
 }

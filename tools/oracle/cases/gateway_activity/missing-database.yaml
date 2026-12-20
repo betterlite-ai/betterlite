@@ -3,7 +3,6 @@ name: gateway-activity-missing-database
 config: |
   general_settings:
     master_key: oracle-master
-    disable_budget_reservation: true
 env: {ORACLE_CASE_GROUP: gateway-activity-no-database}
 request: {method: GET, path: "/gateway/daily/activity", headers: {Authorization: Bearer oracle-master}, body: null}
 upstream: []

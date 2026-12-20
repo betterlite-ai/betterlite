@@ -26,7 +26,7 @@ pub(in crate::background_jobs::bodies) fn periodic_reload_job(
                 sources: tick_sources,
             };
             let rows_adapter = RowsAdapter(tick_rows);
-            let general_settings = tick_settings();
+            let general_settings = tick_settings().await;
             checks
                 .check_periodic_reloads(&rows_adapter, &general_settings)
                 .await;
