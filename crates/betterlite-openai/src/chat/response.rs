@@ -45,8 +45,6 @@ pub struct AssistantMessage {
     pub role: String,
     #[serialize_always]
     pub content: Option<String>,
-    // native replies fill this; provider replies decoded through this type drop it, as B1409 records
-    #[serde(skip_deserializing)]
     pub reasoning_content: Option<String>,
     pub tool_calls: Option<Vec<ToolCall>>,
     pub annotations: Option<Vec<Value>>,
