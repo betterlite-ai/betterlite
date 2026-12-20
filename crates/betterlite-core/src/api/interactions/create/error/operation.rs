@@ -37,37 +37,40 @@ fn named_context(message: String, model: &str, provider: &str) -> ErrorContext {
         body_code: None,
     }
 }
+fn create_class(error: &CreateError, scope: &ClassScope<'_>) -> ErrorClass {
+    if let CreateError::Request(HttpCreateError::Provider(exception)) = error {
+        // the class builder cuts provider text at 16 KiB, so a key split by that cut must go before it
+        let scrubbed = CreateError::Request(HttpCreateError::Provider(BaseLlmException {
+            message: without_credential(&exception.message, scope.credential),
+            ..exception.clone()
+        }));
+        return scrubbed.error_class(scope.provider, scope.model, scope.redactor);
+    }
+    if let CreateError::Param(ResponsesParametersError::UnsupportedParams { .. }) = error {
+        let message = scope.redactor.redact_string(&error.to_string());
+        let details = named_context(message, scope.model, scope.provider);
+        return ErrorClass::UnsupportedParams(Box::new(details));
+    }
+    error.error_class(scope.provider, scope.model, scope.redactor)
+}
 impl OperationFailure for CreateError {
     fn operation_class(&self, scope: &ClassScope<'_>) -> ErrorClass {
-        if let Self::Request(HttpCreateError::Provider(exception)) = self {
-            // the class builder cuts provider text at 16 KiB, so a key split by that cut must go before it
-            let scrubbed = Self::Request(HttpCreateError::Provider(BaseLlmException {
-                message: without_credential(&exception.message, scope.credential),
-                ..exception.clone()
-            }));
-            return scrubbed.error_class(scope.provider, scope.model, scope.redactor);
-        }
-        if let Self::Param(ResponsesParametersError::UnsupportedParams { .. }) = self {
-            let message = scope.redactor.redact_string(&self.to_string());
-            let details = named_context(message, scope.model, scope.provider);
-            return ErrorClass::UnsupportedParams(Box::new(details));
-        }
-        self.error_class(scope.provider, scope.model, scope.redactor)
+        create_class(self, scope)
     }
 }
 impl OperationFailure for AsyncCreateError {
     fn operation_class(&self, scope: &ClassScope<'_>) -> ErrorClass {
+        let own = ClassScope {
+            provider: &self.provider,
+            model: &self.model,
+            ..*scope
+        };
         match self.cause.as_ref() {
-            AsyncCreateCause::Create(error) => error.operation_class(&ClassScope {
-                provider: &self.provider,
-                model: &self.model,
-                redactor: scope.redactor,
-                credential: scope.credential,
-            }),
+            AsyncCreateCause::Create(error) => create_class(error, &own),
             AsyncCreateCause::CredentialBoundary(error) => error.class(),
             AsyncCreateCause::ProviderResolution(error) => {
-                let message = scope.redactor.redact_string(&error.to_string());
-                let details = named_context(message, &self.model, "");
+                let message = own.redactor.redact_string(&error.to_string());
+                let details = named_context(message, own.model, "");
                 ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(details, None)))
             }
             AsyncCreateCause::NullResponse => {

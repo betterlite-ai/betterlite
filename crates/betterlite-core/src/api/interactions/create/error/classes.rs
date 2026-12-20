@@ -1,5 +1,5 @@
 use super::sanitize::without_credential;
-use super::{ClassScope, FailureContext, OperationFailure};
+use super::{FailureContext, OperationFailure};
 use crate::api::agents::item::error::ProviderFailure;
 use crate::api::image_generation_call::error::resolution_failure;
 use crate::api::interactions::utils::error::InteractionsUtilsError;
@@ -74,13 +74,7 @@ where
             value_class(&source.to_string(), context, redactor)
         }
         InteractionsHandlerError::Call(source) => {
-            let model = context.model.as_deref().unwrap_or_default();
-            source.operation_class(&ClassScope {
-                provider: &context.provider,
-                model,
-                redactor,
-                credential: context.credential.as_ref(),
-            })
+            source.operation_class(&context.class_scope(redactor))
         }
     }
 }

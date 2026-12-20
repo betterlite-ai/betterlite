@@ -68,6 +68,16 @@ pub(crate) struct FailureContext {
     pub(crate) extra_kwargs: Params,
     pub(crate) credential: Option<SecretString>,
 }
+impl FailureContext {
+    fn class_scope<'scope>(&'scope self, redactor: &'scope Redactor) -> ClassScope<'scope> {
+        ClassScope {
+            provider: &self.provider,
+            model: self.model.as_deref().unwrap_or_default(),
+            redactor,
+            credential: self.credential.as_ref(),
+        }
+    }
+}
 #[derive(Error)]
 #[error("{message}")]
 pub struct InteractionCreateFailure<Provider, Call = std::convert::Infallible>
