@@ -6,14 +6,16 @@ use super::request::{
     AsyncInteractionCreateDeps, CreateProviderError, InteractionConfigLookup,
     InteractionCreateDeps, InteractionCreateRequest,
 };
-use super::{AsyncFailure, AsyncOutcome, CreateAnswer, SyncAnswer, SyncFailure};
+use super::{AsyncFailure, CreateAnswer, SyncAnswer, SyncFailure};
 use crate::api::agents::item::error::ProviderFailure;
 use crate::api::interactions::utils::selection::InteractionsProvider;
+use crate::api::responses_handler::async_iterator::InteractionsAsyncIterator;
 use crate::api::responses_handler::dispatch::InteractionsAnswer;
 use crate::api::responses_handler::operation::{AsyncResponsesOperation, ResponsesOperation};
 use betterlite_context::call_context::CallState;
 use betterlite_http::interactions::create::CreateOutcome;
 use betterlite_http::interactions::streaming::AsyncStreamingConfig;
+use betterlite_interactions::types::response::InteractionsApiResponse;
 use betterlite_logging::logging_interactions::reservation::ReservationRelease;
 use std::fmt::Display;
 use std::marker::PhantomData;
@@ -128,7 +130,10 @@ where
         kind: InteractionsProvider,
         config: &Lookup::Config,
     ) -> Result<
-        AsyncOutcome<<Lookup::Config as AsyncStreamingConfig>::AsyncStream, Operation::Error>,
+        CreateOutcome<
+            InteractionsApiResponse,
+            <Lookup::Config as AsyncStreamingConfig>::AsyncStream,
+        >,
         AsyncFailure<Lookup, Operation>,
     > {
         let redactor = deps.redactor;
@@ -138,7 +143,7 @@ where
             logging: deps.logging,
             endpoint: deps.endpoint,
         };
-        let outcome = native::call_async::<Lookup::Config, Operation::Error>(
+        native::call_async::<Lookup::Config, Operation::Error>(
             config,
             native,
             self.request,
@@ -146,8 +151,7 @@ where
             kind,
         )
         .await
-        .map_err(|error| failure(error, self.prepared.failure.clone(), redactor))?;
-        Ok(AsyncOutcome::Native(outcome))
+        .map_err(|error| failure(error, self.prepared.failure.clone(), redactor))
     }
     pub(super) async fn bridge_async(
         &self,
@@ -155,7 +159,7 @@ where
         operation: &Operation,
         context: Operation::Context,
     ) -> Result<
-        AsyncOutcome<<Lookup::Config as AsyncStreamingConfig>::AsyncStream, Operation::Error>,
+        InteractionsAnswer<InteractionsAsyncIterator<Operation::Error>>,
         AsyncFailure<Lookup, Operation>,
     > {
         let redactor = deps.redactor;
@@ -167,7 +171,7 @@ where
             deps.limits,
         );
         match bridge::call_async(operation, context, &call).await {
-            Ok(result) => Ok(AsyncOutcome::Bridge(result)),
+            Ok(answer) => Ok(answer),
             Err(error) => Err(failure(
                 InteractionCreateError::Bridge(Box::new(error)),
                 self.prepared.failure.clone(),

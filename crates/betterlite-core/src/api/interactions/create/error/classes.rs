@@ -1,6 +1,5 @@
 use super::{FailureContext, OperationFailure};
 use crate::api::agents::item::error::ProviderFailure;
-use crate::api::api_boundaries::ApiLimitError;
 use crate::api::image_generation_call::error::resolution_failure;
 use crate::api::interactions::utils::error::InteractionsUtilsError;
 use crate::api::interactions::utils::error::InteractionsUtilsError::{
@@ -8,9 +7,7 @@ use crate::api::interactions::utils::error::InteractionsUtilsError::{
 };
 use crate::api::responses_handler::error::InteractionsHandlerError;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
-use betterlite_error::error::details::{
-    ApiDetails, ResponseDetails, TimeoutDetails, TimeoutStatus,
-};
+use betterlite_error::error::details::{ResponseDetails, TimeoutDetails, TimeoutStatus};
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_http::interactions::base::{ClientError, RequestFailure};
 use betterlite_http::interactions::create::CreateInteractionError;
@@ -54,22 +51,6 @@ pub(super) fn resolution_class(
         details,
         Some(400),
     )))
-}
-pub(super) fn limit_class(
-    error: ApiLimitError,
-    context: &FailureContext,
-    redactor: &Redactor,
-) -> ErrorClass {
-    let fields = error.fields();
-    ErrorClass::Api(Box::new(ApiDetails {
-        context: error_context(
-            &error.to_string(),
-            context,
-            redactor,
-            Some((fields.error_type, fields.param, fields.code)),
-        ),
-        status: fields.status,
-    }))
 }
 pub(super) fn optional_class(error: &InteractionsUtilsError, provider: &str) -> ErrorClass {
     let field = match error {

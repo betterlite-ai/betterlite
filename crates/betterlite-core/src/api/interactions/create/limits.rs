@@ -1,7 +1,11 @@
+use super::error::FailureContext;
 use super::request::{InteractionCreateRequest, InteractionEnvironment};
 use crate::api::api_boundaries::{
     ApiBoundariesInput, ApiLimitError, ApiLimits, EventBoundary, ItemsBoundary, JsonBoundary,
 };
+use betterlite_error::error::details::ApiDetails;
+use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_redact::secret::Redactor;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -126,4 +130,25 @@ fn add_flags(sink: &mut ByteSink, flags: [Option<bool>; 3]) -> Result<(), Reques
         }
     }
     Ok(())
+}
+pub(super) fn limit_class(
+    error: ApiLimitError,
+    context: &FailureContext,
+    redactor: &Redactor,
+) -> ErrorClass {
+    let fields = error.fields();
+    let details = ApiDetails {
+        context: ErrorContext {
+            message: redactor.redact_string(&error.to_string()),
+            model: context.model.clone(),
+            provider: Some(context.provider.clone()),
+            max_retries: None,
+            num_retries: None,
+            body_type: Some(fields.error_type.to_owned()),
+            body_param: Some(fields.param.to_owned()),
+            body_code: Some(fields.code.to_owned()),
+        },
+        status: fields.status,
+    };
+    ErrorClass::Api(Box::new(details))
 }

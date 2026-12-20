@@ -3,7 +3,6 @@ use crate::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateErro
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
-use betterlite_models::resolution::ResolutionError;
 use betterlite_redact::secret::Redactor;
 use std::convert::Infallible;
 use std::error::Error as StdError;
@@ -28,7 +27,17 @@ impl OperationFailure for AsyncCreateError {
             }
             AsyncCreateCause::CredentialBoundary(error) => error.class(),
             AsyncCreateCause::ProviderResolution(error) => {
-                resolution_class(error, &self.model, redactor)
+                let details = ErrorContext {
+                    message: redactor.redact_string(&error.to_string()),
+                    model: Some(self.model.clone()),
+                    provider: Some(String::new()),
+                    max_retries: None,
+                    num_retries: None,
+                    body_type: None,
+                    body_param: None,
+                    body_code: None,
+                };
+                ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(details, None)))
             }
             AsyncCreateCause::NullResponse => {
                 let raw = RawException {
@@ -45,17 +54,4 @@ impl OperationFailure for AsyncCreateError {
             }
         }
     }
-}
-fn resolution_class(error: &ResolutionError, model: &str, redactor: &Redactor) -> ErrorClass {
-    let context = ErrorContext {
-        message: redactor.redact_string(&error.to_string()),
-        model: Some(model.to_owned()),
-        provider: Some(String::new()),
-        max_retries: None,
-        num_retries: None,
-        body_type: None,
-        body_param: None,
-        body_code: None,
-    };
-    ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(context, None)))
 }

@@ -2,10 +2,11 @@ mod classes;
 mod operation;
 mod sanitize;
 use self::classes::{
-    bridge_class, client_class, field_class, limit_class, native_class, optional_class,
-    resolution_class, value_class,
+    bridge_class, client_class, field_class, native_class, optional_class, resolution_class,
+    value_class,
 };
 pub use self::operation::OperationFailure;
+use super::limits::limit_class;
 use crate::api::agents::item::error::ProviderFailure;
 use crate::api::api_boundaries::ApiLimitError;
 use crate::api::interactions::utils::error::InteractionsUtilsError;
