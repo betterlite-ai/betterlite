@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
@@ -10,10 +11,17 @@ use axum::response::Response;
 use axum::{Extension, Router};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_db::auxiliary_repository::bindings::PromptTable;
+use betterlite_db::auxiliary_repository::repository::TableBinding as _;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_models::prompt_spec::PromptSpec;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
+use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
+use betterlite_redis_fixture::server::RedisFixture;
+use betterlite_server_ops::redis_cache_wiring::build::RedisCacheRequest;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rand::SeedableRng as _;
@@ -34,6 +42,7 @@ use crate::routes::tests::state_for;
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
+use crate::state::shared::{CacheEvents, connect_redis};
 
 const MASTER: &str = "general_settings: {master_key: oracle-master}";
 const CREATE: &str = r#"{"prompt_id":"welcome","litellm_params":{"prompt_integration":"dotprompt","dotprompt_content":"Hello"}}"#;
@@ -143,7 +152,7 @@ struct Environment {
     url: Option<String>,
 }
 
-async fn database() -> (PostgresFixture, Arc<ServerState>) {
+async fn database(usage: Option<Arc<RedisCache>>) -> (PostgresFixture, Arc<ServerState>) {
     let url = Environment::parse_from(["prompts"])
         .url
         .map(SecretString::from);
@@ -163,6 +172,7 @@ async fn database() -> (PostgresFixture, Arc<ServerState>) {
     )
     .unwrap();
     memory.db = Some(Arc::new(PostgresStore { pool: Some(pool) }));
+    memory.redis.usage = usage;
     let state = ServerState::new(&loaded, Arc::new(executor), Arc::new(memory));
     (fixture, Arc::new(state))
 }
@@ -176,7 +186,7 @@ async fn success(app: &Router, method: Method, path: &str, body: &'static str) -
 
 #[tokio::test]
 async fn oneshot_shared_writes() {
-    let (fixture, state) = database().await;
+    let (fixture, state) = database(None).await;
     let app = mount_prompts(Router::new(), &state).layer(Extension(master_caller()));
     let log = tempfile::NamedTempFile::new().unwrap();
     let subscriber = tracing_subscriber::fmt()
@@ -202,6 +212,82 @@ async fn oneshot_shared_writes() {
     drop(app);
     drop(state);
     fixture.close_async().await.unwrap();
+}
+
+async fn usage_cache(redis: &RedisFixture) -> Arc<RedisCache> {
+    let environment = BTreeMap::from([("REDIS_URL".to_owned(), redis.as_ref().to_owned())]);
+    let request = RedisCacheRequest {
+        overrides: RedisOverrides::default(),
+        family: RedisCacheFamily::Standalone,
+        namespace: Some("prompts".to_owned()),
+        redis_flush_size: None,
+    };
+    connect_redis(
+        &state_for(&config()),
+        CacheEvents("prompt sync failed"),
+        request,
+        &environment,
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn oneshot_config_sync() {
+    let redis = RedisFixture::start().await.unwrap();
+    let cache = usage_cache(&redis).await;
+    let client = cache.transport.pubsub_client().await.unwrap();
+    let channel = "prompts:litellm_proxy.config_change";
+    let mut subscription = client.subscribe(&[channel.to_owned()]).await.unwrap();
+    let (fixture, state) = database(Some(cache)).await;
+    let app = mount_prompts(Router::new(), &state).layer(Extension(master_caller()));
+    for (method, path, body) in [
+        (Method::POST, "/prompts", CREATE),
+        (Method::PUT, PATH, CREATE),
+        (Method::PATCH, PATH, PATCH),
+        (Method::DELETE, PATH, ""),
+    ] {
+        let response = send(&app, method, path, body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let event = subscription
+            .next_message(Duration::from_secs(2))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.payload, br#"{"object_type":"litellm_prompttable"}"#);
+    }
+
+    assert_failed_write(&app, &state).await;
+    // A marker bounds the stream without sleeping to check for unexpected publications.
+    assert_eq!(client.publish(channel, "end").await.unwrap(), 1);
+    let marker = subscription
+        .next_message(Duration::from_secs(2))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(marker.payload, b"end");
+    drop(app);
+    drop(state);
+    fixture.close_async().await.unwrap();
+}
+
+async fn assert_failed_write(app: &Router, state: &ServerState) {
+    // Reject the insert in PostgreSQL after the route has read the next version.
+    let db = state.shared.db.as_ref().unwrap();
+    let sql = format!(
+        r#"ALTER TABLE "{}" ADD CHECK (version > 1)"#,
+        PromptTable::TABLE
+    );
+    db.session()
+        .await
+        .unwrap()
+        .batch_execute(&sql)
+        .await
+        .unwrap();
+    let failed = send(app, Method::POST, "/prompts", CREATE).await;
+    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let history = send(app, Method::GET, HISTORY, "").await;
+    assert_eq!(history.status(), StatusCode::NOT_FOUND);
 }
 
 async fn assert_versions(app: &Router, state: &ServerState) {
