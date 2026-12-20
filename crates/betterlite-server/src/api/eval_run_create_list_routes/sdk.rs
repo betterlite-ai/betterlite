@@ -4,6 +4,7 @@ use axum::Json;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::resource_config_selection::skills_evals::EvalsConfigTag;
+use betterlite_core::api::eval_http::error::EvalHttpError;
 use betterlite_core::api::eval_http::exchange::{EvalConfig, EvalConnection};
 use betterlite_core::api::eval_run_create_list::EvalRunCreateList;
 use betterlite_core::api::eval_run_create_list::args::{CreateRunArgs, ListRunsArgs};
@@ -21,7 +22,6 @@ use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Extra;
 use betterlite_openai::evals::openai::OpenAiEvalsConfig;
-use betterlite_openai::evals::types::{ListRunsResponse, Run};
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
@@ -59,23 +59,46 @@ impl EvalRunProviders for Configs {
     }
 }
 
+impl Transport {
+    async fn send<T, Handler>(
+        &self,
+        config: EvalConfig<'_>,
+        url: String,
+        headers: Headers,
+        handler: Handler,
+    ) -> Result<T, EvalRunCallError>
+    where
+        Handler: AsyncFnOnce(&EvalConnection<'_>) -> Result<T, EvalHttpError>,
+    {
+        let connection = EvalConnection {
+            config,
+            client: &self.0,
+            url: &url,
+            headers: &headers,
+        };
+        handler(&connection)
+            .await
+            .map_err(EvalRunCallError::Transport)
+    }
+}
+
 impl RunTransport for Transport {
     fn create_run<'call>(
         &'call self,
         mut log: LogContext<'call, '_>,
         call: CreateRunCall<'call>,
     ) -> PendingCreateRun<'call> {
-        Box::pin(async move {
-            let connection = EvalConnection {
-                config: call.config,
-                client: &self.0,
-                url: &call.url,
-                headers: &call.headers,
-            };
-            create_run_handler(&connection, &mut log, Some(call.timeout), &call.body)
-                .await
-                .map_err(EvalRunCallError::Transport)
-        })
+        let CreateRunCall {
+            config,
+            url,
+            headers,
+            body,
+            timeout,
+            ..
+        } = call;
+        Box::pin(self.send(config, url, headers, async move |connection| {
+            create_run_handler(connection, &mut log, Some(timeout), &body).await
+        }))
     }
 
     fn list_runs<'call>(
@@ -83,17 +106,12 @@ impl RunTransport for Transport {
         mut log: LogContext<'call, '_>,
         call: ListRunsCall<'call>,
     ) -> PendingListRuns<'call> {
-        Box::pin(async move {
-            let connection = EvalConnection {
-                config: call.config,
-                client: &self.0,
-                url: &call.url,
-                headers: &call.headers,
-            };
-            list_runs_handler(&connection, &mut log, &call.query)
-                .await
-                .map_err(EvalRunCallError::Transport)
-        })
+        Box::pin(self.send(
+            call.config,
+            call.url,
+            call.headers,
+            async move |connection| list_runs_handler(connection, &mut log, &call.query).await,
+        ))
     }
 }
 
@@ -127,43 +145,43 @@ struct Listing {
     kwargs: Extra,
 }
 
-impl Creation {
-    async fn create(&self, service: &Service, log: LogContext<'_, '_>) -> Result<Run, Failure> {
+async fn dispatch(
+    service: &Service,
+    kind: EvalCallKind,
+    fields: Object,
+    log: LogContext<'_, '_>,
+) -> Result<Response, Failure> {
+    let data = JsonValue::Object(fields);
+    if kind == EvalCallKind::CreateRun {
+        let run: Creation = serde_path_to_error::deserialize(data)?;
         let request = CreateRunArgs {
-            eval_id: &self.eval_id,
-            data_source: self.data_source.as_ref().ok_or(Failure::MissingSource)?,
-            name: self.name.as_deref(),
-            metadata: self.metadata.as_ref(),
-            extra_headers: self.extra_headers.as_ref(),
-            extra_query: self.extra_query.as_ref(),
-            extra_body: self.extra_body.as_ref(),
-            timeout: self.timeout.map(Duration::try_from_secs_f64).transpose()?,
-            custom_llm_provider: self.custom_llm_provider.as_deref(),
-            kwargs: &self.kwargs,
+            eval_id: &run.eval_id,
+            data_source: run.data_source.as_ref().ok_or(Failure::MissingSource)?,
+            name: run.name.as_deref(),
+            metadata: run.metadata.as_ref(),
+            extra_headers: run.extra_headers.as_ref(),
+            extra_query: run.extra_query.as_ref(),
+            extra_body: run.extra_body.as_ref(),
+            timeout: run.timeout.map(Duration::try_from_secs_f64).transpose()?,
+            custom_llm_provider: run.custom_llm_provider.as_deref(),
+            kwargs: &run.kwargs,
         };
-        Ok(service.acreate_run(request, log).await?)
-    }
-}
-
-impl Listing {
-    async fn list(
-        &self,
-        service: &Service,
-        log: LogContext<'_, '_>,
-    ) -> Result<ListRunsResponse, Failure> {
+        Ok(Json(service.acreate_run(request, log).await?).into_response())
+    } else {
+        let list: Listing = serde_path_to_error::deserialize(data)?;
         let request = ListRunsArgs {
-            eval_id: &self.eval_id,
-            limit: self.limit,
-            after: self.after.as_deref(),
-            before: self.before.as_deref(),
-            order: self.order.as_deref(),
-            extra_headers: self.extra_headers.as_ref(),
-            extra_query: self.extra_query.as_ref(),
-            timeout: self.timeout.map(Duration::try_from_secs_f64).transpose()?,
-            custom_llm_provider: self.custom_llm_provider.as_deref(),
-            kwargs: &self.kwargs,
+            eval_id: &list.eval_id,
+            limit: list.limit,
+            after: list.after.as_deref(),
+            before: list.before.as_deref(),
+            order: list.order.as_deref(),
+            extra_headers: list.extra_headers.as_ref(),
+            extra_query: list.extra_query.as_ref(),
+            timeout: list.timeout.map(Duration::try_from_secs_f64).transpose()?,
+            custom_llm_provider: list.custom_llm_provider.as_deref(),
+            kwargs: &list.kwargs,
         };
-        Ok(service.alist_runs(request, log).await?)
+        Ok(Json(service.alist_runs(request, log).await?).into_response())
     }
 }
 
@@ -192,11 +210,5 @@ pub(super) async fn execute(
         state: logging,
         env: &env,
     };
-    if kind == EvalCallKind::CreateRun {
-        let creation: Creation = serde_path_to_error::deserialize(JsonValue::Object(fields))?;
-        Ok(Json(creation.create(service, log).await?).into_response())
-    } else {
-        let listing: Listing = serde_path_to_error::deserialize(JsonValue::Object(fields))?;
-        Ok(Json(listing.list(service, log).await?).into_response())
-    }
+    dispatch(service, kind, fields, log).await
 }
