@@ -29,80 +29,53 @@ pub(super) fn wrap(
     runs: &Arc<dyn FallbackRuns>,
     takeover: StreamTakeover,
 ) -> Box<dyn RouterStream> {
-    let router = match source.current() {
-        Ok(router) => router,
-        Err(_) => {
-            return Box::new(MissingStream {
-                hidden: takeover.hidden,
-                slot: takeover.slot,
-            });
-        }
+    let Ok(router) = source.current() else {
+        return Box::new(MissingStream {
+            hidden: takeover.hidden,
+            slot: takeover.slot,
+        });
     };
-    let StreamTakeover {
-        stream,
-        messages,
-        model,
-        provider,
-        hidden,
-        slot,
-        run,
-        attempt,
-    } = takeover;
-    let FallbackRun {
-        request,
-        fallbacks,
-        context_window_fallbacks,
-        content_policy_fallbacks,
-        ..
-    } = run;
-    let model_group = request_model(&request).unwrap_or_default();
+    let plan = takeover.run;
     let arguments = Arguments {
-        model_group,
-        messages,
-        kwargs: request,
+        model_group: request_model(&plan.request).unwrap_or_default(),
+        messages: takeover.messages,
+        kwargs: plan.request,
         aliases: router.aliases.clone(),
-        fallbacks,
-        context_window_fallbacks,
-        content_policy_fallbacks,
+        fallbacks: plan.fallbacks,
+        context_window_fallbacks: plan.context_window_fallbacks,
+        content_policy_fallbacks: plan.content_policy_fallbacks,
     };
-    let primary = PrimarySource {
-        items: stream_items(stream.model_response).into_iter(),
-        model: model.clone(),
-        provider: provider.clone(),
+    let primary = Box::new(PrimarySource {
+        items: stream_items(takeover.stream.model_response).into_iter(),
+        model: takeover.model.clone(),
+        provider: takeover.provider.clone(),
         produced: String::new(),
         emitted: false,
-    };
-    let launcher = AdapterLauncher {
+    });
+    let launcher = Box::new(AdapterLauncher {
         fallbacks: Arc::clone(runs),
-        attempt,
-    };
-    let hold: Option<Box<dyn DeploymentHold>> = match slot {
-        Some(held) => Some(Box::new(SlotHold(held))),
-        None => None,
-    };
+        attempt: takeover.attempt,
+    });
+    let hold = takeover
+        .slot
+        .map(|slot| -> Box<dyn DeploymentHold> { Box::new(SlotHold(slot)) });
     let state = WrapperState {
-        model,
-        provider,
-        hidden_params: hidden,
+        model: takeover.model,
+        provider: takeover.provider,
+        hidden_params: takeover.hidden,
         response_headers: None,
     };
     Box::new(WrappedFallback {
-        inner: ChatStreamFallback::new(
-            Box::new(primary),
-            Box::new(launcher),
-            hold,
-            state,
-            arguments,
-        ),
+        inner: ChatStreamFallback::new(primary, launcher, hold, state, arguments),
     })
 }
 
-struct PrimarySource {
-    items: IntoIter<Json>,
-    model: String,
-    provider: Option<String>,
-    produced: String,
-    emitted: bool,
+pub(super) struct PrimarySource {
+    pub(super) items: IntoIter<Json>,
+    pub(super) model: String,
+    pub(super) provider: Option<String>,
+    pub(super) produced: String,
+    pub(super) emitted: bool,
 }
 
 #[async_trait]
@@ -183,8 +156,8 @@ impl FallbackLauncher for AdapterLauncher {
     }
 }
 
-struct RouterFallbackStream {
-    stream: Box<dyn RouterStream>,
+pub(super) struct RouterFallbackStream {
+    pub(super) stream: Box<dyn RouterStream>,
 }
 
 #[async_trait]

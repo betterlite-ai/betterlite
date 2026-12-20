@@ -82,7 +82,7 @@ pub(super) fn fallback_error(error: FallbackError) -> RouterError {
 
 pub(super) fn answer_from_response(
     response: Response,
-    kind: AttemptKind,
+    kind: &AttemptKind,
     stash: &Mutex<Option<Answer>>,
 ) -> Result<Answer, RouterError> {
     if let Response::Object(fields) = response {
@@ -98,8 +98,8 @@ pub(super) fn answer_from_response(
 }
 
 pub(super) fn into_async(answer: Answer) -> Result<AsyncAnswer, RouterError> {
-    if let Answer::Async(answer) = answer {
-        return Ok(answer);
+    if let Answer::Async(result) = answer {
+        return Ok(result);
     }
     Err(RouterError::from(
         "the asynchronous fallback walk returned a synchronous answer",
@@ -108,7 +108,7 @@ pub(super) fn into_async(answer: Answer) -> Result<AsyncAnswer, RouterError> {
 
 pub(super) fn into_sync(answer: Answer) -> Result<SyncAnswer, RouterError> {
     match answer {
-        Answer::Sync(answer) => Ok(answer),
+        Answer::Sync(result) => Ok(result),
         Answer::Async(_) => Err(RouterError::from(
             "the synchronous fallback walk returned an asynchronous answer",
         )),

@@ -109,7 +109,7 @@ impl FallbacksAdapter {
         let names = tables.names();
         let engine_run = self.engine_run(&settings, &names, &plan);
         let mut source = Source {
-            kind: kind.clone(),
+            kind,
             snapshot: Arc::clone(&snapshot),
             stash: Mutex::new(None),
             router: Arc::clone(&router),
@@ -123,7 +123,7 @@ impl FallbacksAdapter {
         };
         let response =
             walk_hops(&mut source, &mut successors, &mut run.request, &engine_run).await?;
-        answer_from_response(response, kind, &source.stash)
+        answer_from_response(response, &source.kind, &source.stash)
     }
 }
 

@@ -1,9 +1,9 @@
+use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::hops::{HopRequest, HopSource};
@@ -25,7 +25,6 @@ use super::errors::RETRY_SKIPPED;
 use super::fallback_support::provider_failure;
 use crate::proxy_router::router::ProxyRouter;
 
-#[derive(Clone)]
 pub(super) enum AttemptKind {
     Async(Arc<dyn AsyncAttempt>),
     Sync(Arc<dyn SyncAttempt>),
@@ -68,32 +67,27 @@ impl HopSource for Source {
 }
 
 impl Dispatch<'_> {
-    fn finish(&self, answer: Answer) -> Result<Response, AttemptFailure> {
-        let fields = match &answer {
-            Answer::Async(AsyncAnswer::Response(body)) => object_fields(body),
-            Answer::Async(AsyncAnswer::Stream(_)) => None,
-            Answer::Sync(SyncAnswer::Response(body)) => object_fields(body),
-            Answer::Sync(SyncAnswer::Stream(_)) => None,
+    fn finish(&self, mut answer: Answer) -> Response {
+        let marker = match &mut answer {
+            Answer::Async(AsyncAnswer::Response(body))
+            | Answer::Sync(SyncAnswer::Response(body)) => {
+                if let Json::Object(fields) = body.as_mut() {
+                    return Response::Object(mem::take(fields));
+                }
+                Response::Opaque
+            }
+            Answer::Async(AsyncAnswer::Stream(_)) | Answer::Sync(SyncAnswer::Stream(_)) => {
+                Response::Stream
+            }
         };
-        if let Some(fields) = fields {
-            return Ok(Response::Object(fields));
-        }
         // The engine carries only a marker for streams and opaque answers, so keep the original for the caller.
-        let streaming = matches!(
-            &answer,
-            Answer::Async(AsyncAnswer::Stream(_)) | Answer::Sync(SyncAnswer::Stream(_))
-        );
         let mut held = self
             .source
             .stash
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         *held = Some(answer);
-        if streaming {
-            Ok(Response::Stream)
-        } else {
-            Ok(Response::Opaque)
-        }
+        marker
     }
 }
 
@@ -121,16 +115,12 @@ impl AttemptDispatch for Dispatch<'_> {
                 .collect();
             attempts.insert(RETRY_SKIPPED.to_owned(), Json::List(skipped));
         }
-        match &self.source.kind {
-            AttemptKind::Async(attempt) => match attempt.call(attempts).await {
-                Ok(answer) => self.finish(Answer::Async(answer)),
-                Err(error) => Err(AttemptFailure::Provider(Box::new(provider_failure(error)))),
-            },
-            AttemptKind::Sync(attempt) => match attempt.call(attempts).await {
-                Ok(answer) => self.finish(Answer::Sync(answer)),
-                Err(error) => Err(AttemptFailure::Provider(Box::new(provider_failure(error)))),
-            },
+        let answer = match &self.source.kind {
+            AttemptKind::Async(attempt) => attempt.call(attempts).await.map(Answer::Async),
+            AttemptKind::Sync(attempt) => attempt.call(attempts).await.map(Answer::Sync),
         }
+        .map_err(|error| AttemptFailure::Provider(Box::new(provider_failure(error))))?;
+        Ok(self.finish(answer))
     }
 
     // _async_get_healthy_deployments, whose lookup failure leaves no deployments, then the three chains as given
@@ -163,13 +153,5 @@ impl AttemptDispatch for Dispatch<'_> {
 
     fn mock_rate_limit(&mut self, _model_group: &str) -> Result<(), ErrorClass> {
         Ok(())
-    }
-}
-
-fn object_fields(body: &Json) -> Option<JsonObject> {
-    if let Json::Object(fields) = body {
-        Some(fields.clone())
-    } else {
-        None
     }
 }

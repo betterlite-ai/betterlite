@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -7,6 +8,7 @@ use betterlite_error::envelope::WireField;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::chat_stream_fallback::ports::{FallbackStream as _, PrimaryStream as _};
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::request_scheduler::error::SchedulerError;
@@ -17,16 +19,24 @@ use betterlite_router::routing_timeouts::error::TimeoutError;
 use betterlite_router::routing_value_store::{RoutingValueStore, StoreSettings};
 use betterlite_router::static_eligibility::optional::PreCallError;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_completion::ports::Schedulers as _;
+use betterlite_sdk::call_setup::correlation::ChatStream;
+use betterlite_sdk::router_completion::ports::{Schedulers as _, StreamWrappers as _};
 use betterlite_sdk::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, RouterError, RouterStream,
+    AsyncAnswer, AsyncAttempt, DeploymentSlot, FallbackRun, RouterError, RouterStream,
+    StreamTakeover,
 };
 use rstest::rstest;
 
-use super::support::{chat_request, lock, router_timeouts, server_error, text, two_deployments};
+use super::NO_ROUTER;
+use super::support::{
+    Absent, chat_request, fallbacks_adapter, lock, router_timeouts, server_error, text,
+    two_deployments,
+};
 use crate::completion_ports::error_classes::{pre_call_error, scheduler_error};
 use crate::completion_ports::fallback_support::fallback_error;
 use crate::completion_ports::scheduler::{SchedulerAdapter, SchedulerConfig};
+use crate::completion_ports::stream_wrapper::{PrimarySource, RouterFallbackStream};
+use crate::completion_ports::streams::StreamsAdapter;
 
 fn plain(error: &RouterError) -> bool {
     matches!(error.class, ErrorClass::Unclassified(_))
@@ -278,4 +288,137 @@ async fn out_of_range_priorities_are_refused(#[case] priority: i64) {
     };
     let expected = format!("the request priority {priority} is out of range");
     assert!(error.to_string().starts_with(&expected));
+}
+
+fn stream_chunk() -> Json {
+    serde_json::from_str(
+        r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{"content":"hi"}}]}"#,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn primary_failure_keeps_output() {
+    let mut primary = PrimarySource {
+        items: vec![stream_chunk(), Json::Null, stream_chunk()].into_iter(),
+        model: String::from("gpt-4o"),
+        provider: Some(String::from("openai")),
+        produced: String::new(),
+        emitted: false,
+    };
+    let first = primary.next_item().await.unwrap().unwrap();
+    assert_eq!(first.chunk.id, "c");
+    let failure = primary.next_item().await.unwrap_err();
+    let ErrorClass::MidStreamFallback(details) = failure.class else {
+        panic!("a malformed chunk carries the output generated before it failed");
+    };
+    assert!(!details.is_pre_first_chunk);
+    assert_eq!(details.generated_content, "hi");
+    primary.close().await;
+    assert_eq!(primary.next_item().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn fallback_forwards_headers() {
+    let headers = object(&[("x-backup", text("yes"))]);
+    let hidden = object(&[("additional_headers", Json::Object(headers.clone()))]);
+    let closed = Arc::new(Mutex::new(false));
+    let mut fallback = RouterFallbackStream {
+        stream: Box::new(Chunks {
+            items: VecDeque::from([stream_chunk()]),
+            hidden: hidden.clone(),
+            closed: Arc::clone(&closed),
+        }),
+    };
+    assert_eq!(fallback.hidden_params(), hidden);
+    assert_eq!(fallback.response_headers(), Some(headers));
+    let item = fallback.next_item().await.unwrap().unwrap();
+    assert_eq!(item.chunk.id, "c");
+    fallback.close().await;
+    assert!(*lock(&closed));
+}
+
+struct Slot(Arc<AtomicUsize>);
+
+impl DeploymentSlot for Slot {
+    fn release(self: Box<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn takeover(releases: Arc<AtomicUsize>, stream: Chunks) -> Box<StreamTakeover> {
+    let answer = AsyncAnswer::Stream(Box::new(stream));
+    let request = chat_request("chat");
+    Box::new(StreamTakeover {
+        stream: ChatStream {
+            model_response: Json::List(vec![Json::Null]),
+            json_mode: false,
+            converted_from_mock: false,
+        },
+        messages: request.get("messages").unwrap().clone(),
+        model: String::from("gpt-4o"),
+        provider: Some(String::from("openai")),
+        hidden: object(&[("model_id", text("primary"))]),
+        slot: Some(Box::new(Slot(releases))),
+        run: FallbackRun {
+            request,
+            fallbacks: Json::Null,
+            context_window_fallbacks: Json::Null,
+            content_policy_fallbacks: Json::Null,
+            include_fallback_errors: false,
+        },
+        attempt: Arc::new(Answers(Mutex::new(Some(answer)))),
+    })
+}
+
+#[tokio::test]
+async fn failed_stream_hands_over_slot() {
+    let router = two_deployments();
+    let adapter = StreamsAdapter {
+        source: Arc::new(Arc::clone(&router)),
+        fallbacks: Arc::new(fallbacks_adapter(router)),
+    };
+    let releases = Arc::new(AtomicUsize::new(0));
+    let closed = Arc::new(Mutex::new(false));
+    let replacement = Chunks {
+        items: VecDeque::from([stream_chunk()]),
+        hidden: object(&[("model_id", text("backup"))]),
+        closed: Arc::clone(&closed),
+    };
+    let mut stream = adapter.wrap(takeover(Arc::clone(&releases), replacement));
+    assert_eq!(releases.load(Ordering::SeqCst), 0);
+    assert_eq!(stream.next_chunk().await.unwrap(), Some(stream_chunk()));
+    assert_eq!(releases.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        stream.hidden_params().get("model_id"),
+        Some(&text("backup"))
+    );
+    assert!(!*lock(&closed));
+    stream.close().await;
+    assert!(*lock(&closed));
+    assert_eq!(releases.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn missing_router_releases_slot() {
+    let adapter = StreamsAdapter {
+        source: Arc::new(Absent),
+        fallbacks: Arc::new(fallbacks_adapter(two_deployments())),
+    };
+    let releases = Arc::new(AtomicUsize::new(0));
+    let replacement = Chunks {
+        items: VecDeque::new(),
+        hidden: JsonObject::new(),
+        closed: Arc::new(Mutex::new(false)),
+    };
+    let mut stream = adapter.wrap(takeover(Arc::clone(&releases), replacement));
+    assert_eq!(
+        stream.hidden_params().get("model_id"),
+        Some(&text("primary"))
+    );
+    let error = stream.next_chunk().await.unwrap_err();
+    assert_eq!(error.to_string(), NO_ROUTER);
+    assert_eq!(releases.load(Ordering::SeqCst), 1);
+    stream.close().await;
+    assert_eq!(releases.load(Ordering::SeqCst), 1);
 }
