@@ -38,7 +38,7 @@ description: >-
 
 
   Completion routing. CompletionExecutor (betterlite-openai text_completion_execution.rs L70) keeps
-  `model_cost: Arc<CatalogStore>` and a `CatalogDerived<CompletionCatalog>` (B10411) in place of `bundled_catalog` and
+  `model_cost: Arc<CatalogStore>` and a `CatalogDerived<CompletionCatalog>` (B10410) in place of `bundled_catalog` and
   its OnceCell. The text and chat model sets are LiteLLM's open_ai_text_completion_models and
   open_ai_chat_completion_models, which add_known_models only grows on a reload (litellm/__init__.py L753-L760 and
   L1009-L1015): the rebuild unions the new snapshot's sets into the previous value, so a model the new map drops stays
@@ -174,7 +174,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "The store, its seeding and the per-call readers: B10410. CatalogDerived, CostService and its lookup: B10411."
+  - "The store, its seeding, CatalogDerived and the per-call readers: B10410. CostService and its lookup: B10411."
   - "The regional, self-hosted, Vertex and Anthropic runtimes and the Anthropic gateway: B10413. The token counter and the private bundled copies outside betterlite-server: unowned (planner notes)."
   - "completion_chat_bridge's static TEXT_COMPLETION_MODELS (betterlite-openai completion_chat_bridge.rs L27-L28), read by the free function chat_endpoint across core dispatch: making it live means passing the executor's set to every caller; no task owns it yet (planner notes)."
 pitfalls:

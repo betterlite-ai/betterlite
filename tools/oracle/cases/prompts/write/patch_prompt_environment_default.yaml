@@ -1,0 +1,43 @@
+name: prompts-patch-prompt-environment-default
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: prompts-store}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /prompts
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {prompt_id: defaulted, litellm_params: {prompt_integration: dotprompt, dotprompt_content: Public}, prompt_info: {prompt_type: db, environment: production}}
+    compare: &stored
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: Independent database clocks}
+        - {pointer: /updated_at, why: Independent database clocks}
+  - request:
+      method: POST
+      path: /prompts
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {prompt_id: defaulted, litellm_params: {prompt_integration: dotprompt, dotprompt_content: Dev}}
+    compare: *stored
+  - request:
+      method: PATCH
+      path: /prompts/defaulted
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {litellm_params: {prompt_integration: dotprompt, dotprompt_content: Edited}}
+    compare: *stored
+  - request:
+      method: GET
+      path: /prompts/defaulted?environment=production
+      headers: {authorization: Bearer oracle-master}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /prompt_spec/created_at, why: Independent database clocks}
+        - {pointer: /prompt_spec/updated_at, why: Independent database clocks}

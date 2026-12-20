@@ -88,7 +88,7 @@ description: >-
   at its line limit, so the whole fill is this one call. BudgetServices::register (budget_services.rs) calls
   register_first: LiteLLM adds model_max_budget_limiter when proxy_server imports (proxy_server.py L2616-L2617), before
   anything else, and start has already put the prompt entries in the list. logging_wiring::Slot::wiring's fallback
-  starts its wiring over state.shared.callbacks, and start_logging_empty goes. build::replayer
+  starts its wiring over state.shared.callbacks, and start_logging_empty goes. Keep the cold storage source B10541 adds to success_inputs (a CatalogColdStorage over the slot's catalog) in every start this touches. build::replayer
   (routes/callback_replay/build.rs) takes the registry Arc, and routes() passes `Arc::clone(&state.shared.callbacks)`.
 
 

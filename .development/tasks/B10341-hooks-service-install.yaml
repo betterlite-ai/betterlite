@@ -108,7 +108,7 @@ out_of_scope:
   - "The ports this assembly takes: B10342 (registry, stream translation), B10343 (unified hooks, clock), B10344 (failure hook), B10345 (held guardrail lookup, bases, deferral, deployments, pipeline callbacks, A2A text)."
   - "Registering PrometheusLogger as a proxy hook: B111. The service callbacks the pipeline delivers to: B3858 and B10313."
   - "Putting B9320's PolicyRuntime in Started and Shared: B8613."
-  - "The HTTP guardrail cases on the chat routes: B8803 and B8804."
+  - "The HTTP guardrail and limiter cases on the chat, completions and embeddings routes: B10579. On /v1/messages: B8804."
 pitfalls:
   - "Install after init_callbacks; the hooks service reads the registered callbacks per request, but the balancer's callbacks_by_id is taken at install."
   - "LiveGuardrailMetrics checks the listed callbacks on every record, not once at install, since a config update can add or drop prometheus."

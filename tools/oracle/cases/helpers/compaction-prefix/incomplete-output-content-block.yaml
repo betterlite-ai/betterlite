@@ -1,0 +1,14 @@
+kind: helper
+name: compaction-prefix-incomplete-output-content-block
+call:
+  b10454:
+    request:
+      model: parent-model
+    items:
+      - {type: function_call, call_id: call_b10454_output_block, name: lookup, arguments: "{}"}
+      - {type: function_call_output, call_id: call_b10454_output_block, output: [{type: input_text}]}
+    tools: []
+    calls: []
+env: {}
+compare:
+  ignore: []

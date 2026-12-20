@@ -1,16 +1,10 @@
 id: B10510
-title: Responses create attempts and the Responses configs read the OpenAI, hosted_vllm and JSON-provider names per call through LiveSecrets
+title: Responses create attempts read the OpenAI, hosted_vllm and JSON-provider default names per attempt through LiveSecrets
 description: >-
   LiteLLM's Responses create fills a missing key and base on every call. responses() runs get_llm_provider with the
-  deployment's litellm_params (responses/main.py L909-L931), and the provider config then reads the rest through
-  get_secret_str: OpenAIResponsesAPIConfig.validate_environment takes `litellm_params.api_key or litellm.api_key or
-  litellm.openai_key or get_secret_str("OPENAI_API_KEY")` and get_complete_url `api_base or litellm.api_base or
-  get_secret_str("OPENAI_BASE_URL") or get_secret_str("OPENAI_API_BASE") or "https://api.openai.com/v1"`
-  (openai/responses/transformation.py L589-L622), in that order (llm_http_handler.py async_response_api_handler
-  L2751-L2766); hosted_vllm's config reads `api_key or get_secret_str("HOSTED_VLLM_API_KEY") or "fake-api-key"` and
-  `api_base or get_secret_str("HOSTED_VLLM_API_BASE")` (hosted_vllm/responses/transformation.py L31-L60); a JSON
-  registry provider reads its api_key_env and, when the base is empty, its api_base_env (openai_like/dynamic_config.py
-  L194-L224). No Responses config reads OPENAI_ORGANIZATION. get_secret asks the configured manager first when it is
+  deployment's litellm_params (responses/main.py L909-L931), and the provider config then reads OPENAI_API_KEY, the
+  OpenAI bases, the hosted_vllm names or a JSON provider's names through get_secret_str (B10580 ports those config
+  reads). No Responses config reads OPENAI_ORGANIZATION. get_secret asks the configured manager first when it is
   consulted (access_mode read_only or read_and_write, hosted_keys unset or listing the name, secret_managers/main.py
   L316-L395) and the live os.environ otherwise, so an OPENAI_API_KEY held only in Vault, AWS Secrets Manager, CyberArk
   or a custom manager reaches POST /v1/responses, and a rotated one reaches the next call.
@@ -19,14 +13,10 @@ description: >-
   betterlite reads them from startup copies in two places. The aresponses executor (B10421's
   app/inference/router_calls/responses_executors.rs) finds the ChatDeployment with B9946's resolution over the startup
   map, so the deployment's api_key and api_base carry the OPENAI_API_KEY, OPENAI_BASE_URL and OPENAI_API_BASE values
-  read when the server started, and handler.rs copies them into the call. When those are unset, the configs in
-  betterlite-core api/responses_routes/configs.rs (environment_key, environment_base, openai_base,
-  openai_environment) and configs/subscription/create.rs (hosted_vllm_environment, hosted_vllm_complete_url) read the
-  names from ResponsesConfigs.environment, which the server fills with Shared.environment (betterlite-server
-  api/responses_routes/provider.rs route_configs). This task moves both onto B10470's LiveSecrets. Paths without a
-  crate are under crates/betterlite-server/src/. Add betterlite-secret-managers to betterlite-core's dependencies when
-  it lacks it (B10473 and B10479 add the same line; the crate depends only on betterlite-env and betterlite-sigv4, so no
-  cycle forms).
+  read when the server started, and handler.rs copies them into the call, so a startup value wins over the configs'
+  own reads. B10580 moves those config reads (betterlite-core api/responses_routes/configs.rs and
+  configs/subscription/create.rs) onto LiveSecrets before this task; this task moves the attempt onto B10470's
+  LiveSecrets. Paths without a crate are under crates/betterlite-server/src/.
 
 
   The attempt. B10471's app/inference/default_keys.rs answers an attempt's deployment through `attempt_deployment`,
@@ -41,37 +31,9 @@ description: >-
   branch keeps its startup deployment, as B10471 leaves it for the other call types.
 
 
-  The configs. ResponsesConfigs and ResponsesProviderConfig replace `environment: &'env dyn EnvironmentLookup` with
-  `secrets: &'env LiveSecrets` (betterlite_secret_managers::secret_lookup::live::LiveSecrets). In configs.rs the key
-  read is awaited inside the CreateConfig validate_environment that create.rs implements, and only when the call's
-  api_key is unset or empty: OPENAI_API_KEY for openai, the descriptor's api_key_env for a JSON provider, and
-  HOSTED_VLLM_API_KEY for hosted_vllm, each with `secret_str`. The base reads are awaited inside complete_url, only
-  when the call's api_base is unset or empty: `first_str` over OPENAI_BASE_URL and OPENAI_API_BASE for openai, the
-  descriptor's api_base_env for a JSON provider, HOSTED_VLLM_API_BASE for hosted_vllm. The sync policy functions keep
-  their shape (betterlite-openai json_provider_policy/responses.rs ResponsesPolicy::validate_environment and
-  complete_url, hosted_vllm_media/responses.rs validate_environment and get_complete_url): hand them a per-call
-  BTreeMap holding only the name this call read, under its own name (for the OpenAI pair, under OPENAI_BASE_URL),
-  which they read through EnvironmentLookup. environment_key and environment_base go. A SecretLookupError becomes a
-  ConfigFailure with status 500 and the error's text, which names the variable and never a value, never an unset
-  value. The xAI account (B10282's SubscriptionRuntime) and the Chatgpt and GitHub Copilot configs read no name here.
-
-
-  The callers. provider.rs's route_configs sets `secrets: &self.server.shared.live_secrets` (B10470). Every other
-  `ResponsesConfigs {` literal builds one environment-only LiveSecrets over the map it holds today: the Python
-  binding's responses dispatch (betterlite-python responses/dispatch.rs) over its session environment, which is what
-  LiteLLM's SDK reads with no manager, and the core tests in api/responses_routes/tests (configs.rs, subscription.rs),
-  compatible_providers_m_z/tests.rs and xai_mistral/tests.rs and tests/edges.rs.
-
-
   The recording reader in the tests below is B10470's RecordingReader with live_with_reader (betterlite-secret-managers
-  feature testing as a dev-dependency of betterlite-core and betterlite-server; add the line where no earlier task
-  did); write no fake of your own. Tests. betterlite-core api/responses_routes/tests/live_reads.rs (declared in
-  responses_routes/tests.rs), names starting `live_`, over the configs alone: an openai config with no call key and
-  hosted_keys [OPENAI_API_KEY] writes the reader's Bearer while the map holds another; a call key records no read; with
-  no call base the reader records OPENAI_BASE_URL then OPENAI_API_BASE and the URL takes the map's OPENAI_API_BASE; a
-  call base records no base read; a hosted_vllm config with no key and no answer writes `Bearer fake-api-key` after
-  recording HOSTED_VLLM_API_KEY; a prism JSON provider reads its api_key_env and api_base_env through the reader; a
-  changed answer reaches the next call; no config records OPENAI_ORGANIZATION. app/inference/default_keys/tests.rs,
+  feature testing as a dev-dependency of betterlite-server; add the line where no earlier task did); write no fake of
+  your own. Tests. app/inference/default_keys/tests.rs,
   names starting `default_key_responses_`: AttemptCall::Responses over a row with no key and hosted_keys
   [OPENAI_API_KEY, OPENAI_ORGANIZATION] answers the reader's key and records no OPENAI_ORGANIZATION.
   api/responses_routes/tests/live_keys.rs (declared in api/responses_routes/tests.rs), names starting `live_keys_`,
@@ -93,24 +55,13 @@ description: >-
 scope:
   paths:
     - Cargo.lock
-    - crates/betterlite-core/Cargo.toml
     - crates/betterlite-server/Cargo.toml
-    - crates/betterlite-core/src/api/responses_routes/configs.rs
-    - crates/betterlite-core/src/api/responses_routes/configs/**
-    - crates/betterlite-core/src/api/responses_routes/tests.rs
-    - crates/betterlite-core/src/api/responses_routes/tests/**
-    - crates/betterlite-core/src/compatible_providers_m_z/tests.rs
-    - crates/betterlite-core/src/xai_mistral/tests.rs
-    - crates/betterlite-core/src/xai_mistral/tests/**
     - crates/betterlite-server/src/app/inference/default_keys.rs
     - crates/betterlite-server/src/app/inference/default_keys/**
     - crates/betterlite-server/src/app/inference/router_calls/responses_executors.rs
     - crates/betterlite-server/src/app/inference/router_calls/responses_executors/**
-    - crates/betterlite-server/src/api/responses_routes/provider.rs
-    - crates/betterlite-server/src/api/responses_routes/provider/configs.rs
     - crates/betterlite-server/src/api/responses_routes/tests.rs
     - crates/betterlite-server/src/api/responses_routes/tests/live_keys.rs
-    - crates/betterlite-python/src/responses/dispatch.rs
     - tools/oracle/cases/secret-managers/responses/**
   lint_tables: false
 references:
@@ -133,26 +84,11 @@ dod:
       The aresponses executor answers each attempt's deployment through attempt_deployment with AttemptCall::Responses,
       so the OpenAI and provider default names are read per attempt on the live reader and OPENAI_ORGANIZATION never is.
     proof: [attempt-tests, server-live-tests, server-regression]
-  - text: >-
-      The Responses configs read OPENAI_API_KEY, the OpenAI bases, the hosted_vllm names and a JSON provider's names
-      through LiveSecrets, only when the call's own value is unset, and never from a startup map.
-    proof: [config-live-tests, core-regression]
   - text: A manager-held OPENAI_API_KEY reaches POST /v1/responses and a changed one reaches the next request.
     proof: [server-live-tests, oracle]
-  - text: The Python binding's Responses dispatch reads through an environment-only LiveSecrets over its session environment.
-    proof: [python-regression]
 checks:
   optional: [mutants]
   commands:
-    - id: config-live-tests
-      why: a Responses config still reads a startup map, reads past a set call value, or reads the organization
-      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_routes::tests::live_reads::/)'
-    - id: core-regression
-      why: the secrets field broke a Responses config, the subscription configs or another ResponsesConfigs builder
-      run: >-
-        ! grep -q 'environment: &.env dyn EnvironmentLookup' crates/betterlite-core/src/api/responses_routes/configs.rs
-        && grep -q 'LiveSecrets' crates/betterlite-core/src/api/responses_routes/configs.rs
-        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_routes::/) | test(/^compatible_providers_m_z::/) | test(/^xai_mistral::/) | test(/^api::responses_create/)'
     - id: attempt-tests
       why: the Responses attempt reads the organization or resolves over the startup map
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::default_keys::tests::default_key_responses_/)'
@@ -164,27 +100,20 @@ checks:
       run: >-
         grep -q 'AttemptCall::Responses' crates/betterlite-server/src/app/inference/router_calls/responses_executors.rs
         && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::/) | test(/^app::inference::default_keys::/) | test(/^app::inference::router_calls::/)'
-    - id: python-regression
-      why: the Python Responses dispatch has no live reader or broke
-      run: >-
-        grep -q 'LiveSecrets' crates/betterlite-python/src/responses/dispatch.rs
-        && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^responses::/)'
 oracle_cases:
   - tools/oracle/cases/secret-managers/responses/vault-held-openai-responses-key.yaml
   - tools/oracle/cases/providers/compatible-a-l/json-responses.yaml
 deviations: []
 out_of_scope:
-  - "LiveSecrets, RecordingReader, live_with_reader and Shared.live_secrets: B10470. attempt_deployment, AttemptCall and ManagedEnvironment: B10471. The aresponses executor and the create route on the router: B10421. The loaded xAI account the Responses configs read: B10282."
+  - "LiveSecrets, RecordingReader, live_with_reader and Shared.live_secrets: B10470. attempt_deployment, AttemptCall and ManagedEnvironment: B10471. The aresponses executor and the create route on the router: B10421. The Responses configs' own reads and their callers: B10580."
   - "The by-id Responses calls (GET, DELETE, cancel, input_items) on B10430's executors, whose OpenAiReadConfig and OpenAiResponsesConfig take the startup deployment's key and the openai_credentials section: unowned; they need the same AttemptCall::Responses at B10430's executors and a live read of OPENAI_API_KEY when the deployment has none. B10430, B10449 and B10480 rewrite api/responses_read_routes."
   - "XAI_API_KEY and XAI_API_BASE on the Responses path, which B10282 reads from the loaded xai_identity account at config load: unowned, with the xAI section family."
   - "The Databricks Responses provider (provider/databricks.rs): its names are os.getenv at the pin (databricks/responses/transformation.py L48-L71), so it stays an environment read."
   - "get_llm_provider's USE_LITELLM_PROXY read (get_secret_bool on every call, get_llm_provider_logic.py L179-L184), which no ProviderPolicies field models: unowned for every route."
-  - "B10257, B10349, B10354, B10356, B10410, B10421 and B140 touch api/responses_routes/provider.rs and B10508 adds its own AttemptCall variant to default_keys.rs; none moves these reads, so merge with whichever lands first."
+  - "B10508 adds its own AttemptCall variant to default_keys.rs; merge with whichever lands first."
 pitfalls:
   - "A Responses attempt must not read OPENAI_ORGANIZATION; AttemptCall::Responses withholds it the way B10471's TextCompletion does, and never re-reads it after the copy is built."
   - "handler.rs copies the deployment's key into the call, so without the attempt step a key present in the startup map wins over the manager; the server test with OPENAI_API_KEY in both places catches that."
-  - "A JSON provider stores its answer under its own api_key_env or api_base_env, and ResponsesPolicy reads those exact names, so take the name from the descriptor, not from a list of your own."
-  - "hosted_vllm's key has the fake-api-key default after the read, so an unset HOSTED_VLLM_API_KEY still writes Authorization."
   - "Both Vault managers cache a read body, so the case sees one KV read before the Responses call; check the child environment carries no OPENAI_API_KEY, or the comparison passes on the environment value."
 review_level: security
 budget:

@@ -1,0 +1,19 @@
+name: prompts-delete-prompt-config-protection
+config: |
+  general_settings: {master_key: oracle-master}
+  prompts:
+    - {prompt_id: locked, litellm_params: {prompt_integration: dotprompt, dotprompt_content: Config}}
+env: {ORACLE_CASE_GROUP: prompts-store}
+upstream: []
+database: {}
+request:
+  method: DELETE
+  path: /prompts/locked
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}
