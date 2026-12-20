@@ -127,7 +127,7 @@ impl GeneratedDelivery for KeyEventDispatch {
         caller: KeyEventCaller,
         changed_by: Option<String>,
     ) {
-        if let Some(Some(true)) = event.data.generate.send_invite_email {
+        if event.data.generate.send_invite_email == Some(Some(true)) {
             tracing::trace!("generated key event requested invitation email");
         }
         let lifecycle_event = KeyEvent::Generated(Box::new(event));

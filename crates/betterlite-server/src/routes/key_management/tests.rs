@@ -161,11 +161,11 @@ fn config_for(fixture: &PostgresFixture, general: &str, settings: &str) -> Confi
 }
 
 fn python_hooks(source: Option<&str>) -> (Arc<PythonHooks>, Option<TempDir>) {
-    let Some(source) = source else {
+    let Some(hook_source) = source else {
         return (Arc::new(PythonHooks::new(None)), None);
     };
     let directory = tempfile::tempdir().unwrap();
-    fs::write(directory.path().join("b10439_hooks.py"), source).unwrap();
+    fs::write(directory.path().join("b10439_hooks.py"), hook_source).unwrap();
     let config_path = directory.path().join("config.yaml");
     fs::write(&config_path, b"model_list: []\n").unwrap();
     (
@@ -228,12 +228,12 @@ async fn assert_generation_denial(
 ) {
     let (status, body) = db.post(path, request).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let path = if service {
+    let response_path = if service {
         &["detail"][..]
     } else {
         &["error", "message"][..]
     };
-    assert_eq!(response_text(&body, path), expected);
+    assert_eq!(response_text(&body, response_path), expected);
 }
 
 #[tokio::test]
