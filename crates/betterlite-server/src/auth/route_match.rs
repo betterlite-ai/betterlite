@@ -1,3 +1,4 @@
+use crate::api::responses_ws_auth::live::retain_headers;
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use axum::extract::{MatchedPath, Request};
 use axum::response::{IntoResponse, Response};
@@ -190,6 +191,7 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
         return RouteMatchError::Unrecognized.into_response();
     }
     let mut admitted = mark_admitted(request);
+    retain_headers(&mut admitted, &route);
     // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
     if matches!(
         Operation::resolve(&route, &method),

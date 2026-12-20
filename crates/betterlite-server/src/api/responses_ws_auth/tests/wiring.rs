@@ -1,0 +1,331 @@
+#![cfg(test)]
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::OriginalUri;
+use axum::routing::post;
+use betterlite_auth::auth_request_models::RequestedModels;
+use betterlite_auth::key_context::model_access::{
+    FallbackRouteProbe as _, KeyModelAuthorizer as _, RequestModelSource as _,
+};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::responses_ws_history::provider::ProviderResolution as _;
+use betterlite_core::api::responses_ws_managed::provider::{
+    ProviderChunk, ResponsesStream as _, ResponsesStreaming as _,
+};
+use betterlite_logging::logging_state::correlation::CorrelationContext;
+use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
+use betterlite_logging::passthrough_stream_logging::object::{
+    StreamSuccessCall, StreamSuccessDispatch as _,
+};
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::api::responses_shapes::websocket::PresidioGuardrailCallback as _;
+use betterlite_openai::openai_base_config::Object;
+use bytes::Bytes;
+use chrono::Utc;
+use futures_util::future::BoxFuture;
+use http::{Request, header};
+use std::collections::BTreeMap;
+use std::fmt::Debug;
+use std::sync::{Arc, Mutex};
+use tracing::field::Field;
+use tracing::{Event, Subscriber, subscriber};
+use tracing_subscriber::{
+    Layer, Registry,
+    layer::{Context, SubscriberExt as _},
+};
+
+use super::super::{
+    PATH,
+    admission::synthetic,
+    live::{Handshake, ModelSource, gateway, retain_headers},
+    managed::{Selected, TurnLogging, Turns},
+    relay::NoGuard,
+    transport::{request_defaults, target_url},
+};
+use super::{FLAT, Mode, network, trace};
+use crate::app::inference::pre_call::pre_call_step;
+use crate::failure_hook::hook::FailureHookInput;
+use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
+use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::PreCallInput;
+use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
+use crate::proxy_logging::state::callbacks::install_hooks_service;
+use crate::routes::tests::{empty_config, state_for};
+
+#[test]
+fn secure_url() {
+    let request = Request::get("https://proxy.example/responses?model=test")
+        .body(())
+        .unwrap();
+    let mock = synthetic(request.into_parts().0, &Json::Text("test".to_owned())).unwrap();
+    assert_eq!(
+        mock.extensions().get::<OriginalUri>().unwrap().0,
+        "wss://proxy.example/responses?model=test"
+    );
+    assert_eq!(mock.uri().path(), PATH);
+}
+
+#[test]
+fn scoped_headers() {
+    let mut request = Request::get(PATH)
+        .header(header::AUTHORIZATION, "Bearer sk-fixed")
+        .body(Body::empty())
+        .unwrap();
+    retain_headers(&mut request, "/v1/realtime");
+    assert!(request.extensions().get::<Handshake>().is_none());
+    retain_headers(&mut request, PATH);
+    let original = request.extensions().get::<Handshake>().unwrap();
+    assert!(
+        original
+            .0
+            .get(header::AUTHORIZATION)
+            .unwrap()
+            .is_sensitive()
+    );
+    let mut post_request = Request::post(PATH).body(Body::empty()).unwrap();
+    retain_headers(&mut post_request, PATH);
+    assert!(post_request.extensions().get::<Handshake>().is_none());
+}
+
+#[tokio::test]
+async fn model_denials() {
+    let server = state_for(&empty_config());
+    let source = ModelSource {
+        state: &server,
+        rule: None,
+        route: PATH,
+    };
+    let data = JsonObject::from([("model".to_owned(), Json::Text("excluded".to_owned()))]);
+    let requested = source.model(&data).unwrap();
+    assert_eq!(requested, RequestedModels::One("excluded".to_owned()));
+    let mut auth = UserAPIKeyAuth::construct(AuthInput::Dict(
+        serde_json::from_str(r#"{"token":"hash-1","models":["allowed"]}"#).unwrap(),
+    ))
+    .unwrap();
+    let denied = source.authorize(&requested, &auth).await.unwrap_err();
+    assert!(denied.to_string().contains("denies"));
+    source.probe("excluded").await.unwrap_err();
+    let live = gateway(&server, pre_call_step(&server), Router::new());
+    let request = Request::post(PATH).body(Bytes::new()).unwrap();
+    let missing = live
+        .services
+        .authorize(&request, &mut auth)
+        .await
+        .unwrap_err();
+    assert_eq!(missing.to_string(), "Model access checks unavailable");
+}
+
+#[test]
+fn native_defaults() {
+    let metadata: JsonObject =
+        serde_json::from_str(r#"{"metadata":{"identity":"private"}}"#).unwrap();
+    assert!(request_defaults(&metadata).unwrap().is_none());
+    let params: JsonObject = serde_json::from_str(r#"{"instructions":"speak"}"#).unwrap();
+    let defaults = request_defaults(&params).unwrap().unwrap();
+    assert_eq!(
+        defaults.fill_missing,
+        BTreeMap::from([("instructions".to_owned(), Json::Text("speak".to_owned()))])
+    );
+    let extra: JsonObject = serde_json::from_str(r#"{"extra_body":{"color":"red"}}"#).unwrap();
+    let overrides = request_defaults(&extra).unwrap().unwrap();
+    assert_eq!(
+        overrides.overrides.get("color"),
+        Some(&Json::Text("red".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn native_urls() {
+    let server = network::server("https://provider.test");
+    let deployment = server
+        .executor
+        .deployments
+        .iter()
+        .find(|item| item.model_group == "gpt-4o")
+        .unwrap();
+    let url = target_url(deployment, "test", "openai").unwrap();
+    assert_eq!(url.as_str(), "wss://provider.test/v1/responses?model=test");
+    let mut configured = deployment.clone();
+    configured
+        .override_base("http://provider.test/v1?model=fixed")
+        .unwrap();
+    assert_eq!(
+        target_url(&configured, "test", "openai").unwrap().query(),
+        Some("model=fixed")
+    );
+    configured
+        .override_base("http://provider.test/v1?foo=bar")
+        .unwrap();
+    assert_eq!(
+        target_url(&configured, "test", "openai").unwrap().query(),
+        Some("foo=bar&model=test")
+    );
+}
+
+#[tokio::test]
+async fn native_no_guard() {
+    let data = BTreeMap::new();
+    assert!(NoGuard.presidio_settings(&data).is_none());
+    assert_eq!(
+        NoGuard
+            .check_pii("verbatim", false, None, &data)
+            .await
+            .unwrap(),
+        "verbatim"
+    );
+}
+
+#[tokio::test]
+async fn managed_events() {
+    let resolver = Selected("anthropic/claude".to_owned());
+    assert_eq!(resolver.resolve("group").unwrap(), "anthropic");
+    let router = Router::new().route(
+        PATH,
+        post(|body: Bytes| async move {
+            let data: JsonObject = serde_json::from_slice(&body).unwrap();
+            assert_eq!(data.get("model"), Some(&Json::Text("group".to_owned())));
+            assert_eq!(data.get("stream"), Some(&Json::Bool(true)));
+            assert!(!data.contains_key("api_key"));
+            "data: 1\n\ndata: 2\n\ndata: [DONE]\n\n"
+        }),
+    );
+    let service = Turns {
+        router: &router,
+        context: None,
+        authorized: "group",
+    };
+    let data = serde_json::from_str(r#"{"api_key":"private","stream":true}"#).unwrap();
+    let mut stream = service.stream("group", &data).await.unwrap();
+    let Some(ProviderChunk::Json(first)) = stream.next_chunk().await.unwrap() else {
+        panic!("missing first event")
+    };
+    let Some(ProviderChunk::Json(second)) = stream.next_chunk().await.unwrap() else {
+        panic!("missing second event")
+    };
+    assert_eq!(serde_json::to_string(&first).unwrap(), "1");
+    assert_eq!(serde_json::to_string(&second).unwrap(), "2");
+    assert!(stream.next_chunk().await.unwrap().is_none());
+}
+
+#[derive(Clone, Default)]
+struct Records(Arc<Mutex<Vec<String>>>);
+impl<S: Subscriber> Layer<S> for Records {
+    fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {
+        event.record(&mut |field: &Field, value: &dyn Debug| {
+            if field.name() == "message" {
+                self.0.lock().unwrap().push(format!("{value:?}"));
+            }
+        });
+    }
+}
+impl ProxyHooks for Records {
+    fn pre_call_hook<'call>(
+        &'call self,
+        _call: PreCall<'call>,
+    ) -> BoxFuture<'call, Result<Option<Object>, ProxyHookError>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn during_call_hook<'call>(
+        &'call self,
+        _call: DuringCall<'call>,
+    ) -> BoxFuture<'call, Result<(), ProxyHookError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn post_call_success_hook<'call>(
+        &'call self,
+        _call: SuccessCall<'call>,
+    ) -> BoxFuture<'call, Result<JsonValue, ProxyHookError>> {
+        Box::pin(async { Ok(JsonValue::Null) })
+    }
+    fn post_call_failure_hook<'call>(
+        &'call self,
+        input: FailureHookInput<'call>,
+    ) -> BoxFuture<'call, Option<HttpException>> {
+        assert_eq!(input.route, Some(PATH));
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("hook: {}", input.error));
+        Box::pin(async { None })
+    }
+    fn post_call_response_headers_hook<'call>(
+        &'call self,
+        _call: HeadersCall<'call>,
+    ) -> BoxFuture<'call, BTreeMap<String, String>> {
+        Box::pin(async { BTreeMap::new() })
+    }
+    fn set_prompt_templates(&self, _templates: Arc<dyn PromptTemplates>) {}
+}
+
+#[tokio::test]
+async fn live_failure() {
+    let state = state_for(&empty_config());
+    let record = Records::default();
+    let _guard = subscriber::set_default(Registry::default().with(record.clone()));
+    install_hooks_service(&state.shared.proxy_logging, Arc::new(record.clone()));
+    let live = gateway(&state, pre_call_step(&state), Router::new());
+    let socket = trace(FLAT, Mode::Normal, false);
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let request = Request::get(PATH).body(()).unwrap();
+    live.session(
+        socket.as_ref(),
+        request.into_parts().0,
+        key,
+        Some("unlisted".to_owned()),
+    )
+    .await;
+    let logs = record.0.lock().unwrap();
+    assert!(
+        logs.iter()
+            .any(|message| message.contains("Responses WebSocket error"))
+    );
+    assert!(
+        logs.iter()
+            .any(|message| message.contains("hook: 400:") && message.contains("unlisted"))
+    );
+}
+
+#[tokio::test]
+async fn turn_logging() {
+    let server = state_for(&empty_config());
+    let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
+    let request = Request::post(PATH).body(()).unwrap();
+    let step = pre_call_step(&server);
+    let input = PreCallInput {
+        data: serde_json::from_str(r#"{"model":"test"}"#).unwrap(),
+        request: &request.into_parts().0,
+        key: &key,
+        route_type: RouteType::ResponsesWebsocket,
+        version: None,
+        model: Some("test"),
+        skip_guardrails: false,
+    };
+    let mut output = step.pre_call(input).await.unwrap();
+    let record = Records::default();
+    let _guard = subscriber::set_default(Registry::default().with(record.clone()));
+    let now = Utc::now().fixed_offset();
+    TurnLogging
+        .dispatch_success(StreamSuccessCall {
+            state: &mut output.logging,
+            correlation: &mut CorrelationContext::default(),
+            result: SuccessResult::Other(Json::Null),
+            start_time: now,
+            end_time: now,
+            cache_hit: false,
+            kwargs: &PassThroughLoggingKwargs::default(),
+        })
+        .await;
+    assert!(
+        record
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|message| message.contains("Responses WebSocket turn complete"))
+    );
+}

@@ -406,3 +406,10 @@ path = "fuzz_targets/scim_list_query.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "responses_ws_auth"
+path = "fuzz_targets/responses_ws_auth.rs"
+test = false
+doc = false
+bench = false
