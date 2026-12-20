@@ -28,11 +28,12 @@ impl ProxyHooks for HeaderProbe {
         &'call self,
         call: DuringCall<'call>,
     ) -> BoxFuture<'call, Result<(), ProxyHookError>> {
-        let snapshot = r#"{"headers":{"x-source":"snapshot"}}"#;
-        call.data.insert(
-            "proxy_server_request".to_owned(),
-            serde_json::from_str(snapshot).unwrap(),
-        );
+        let recorded = r#"{
+            "proxy_server_request": {"headers": {"x-source": "snapshot"}},
+            "litellm_metadata": {"standard_logging_guardrail_information": [{"guardrail_cost": 0.25}]}
+        }"#;
+        call.data
+            .extend(serde_json::from_str::<Object>(recorded).unwrap());
         Box::pin(async { Ok(()) })
     }
 
@@ -40,11 +41,6 @@ impl ProxyHooks for HeaderProbe {
         &'call self,
         call: SuccessCall<'call>,
     ) -> BoxFuture<'call, Result<JsonValue, ProxyHookError>> {
-        let cost = r#"{"standard_logging_guardrail_information":[{"guardrail_cost":0.25}]}"#;
-        call.data.insert(
-            "litellm_metadata".to_owned(),
-            serde_json::from_str(cost).unwrap(),
-        );
         Box::pin(async move { Ok(call.response) })
     }
 
