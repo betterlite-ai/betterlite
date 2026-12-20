@@ -122,6 +122,7 @@ dod:
     proof: [regressions, builders]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^resolution::/) | test(/^provider_defaults_a::/) | test(/^provider_defaults_b::/) | test(/^server::chat_setup::/) | test(/^app::inference::router_completion::/) | test(/^app::callbacks::alerting::/) | test(/^chat::/) | test(/^api::passthrough_call::/) | test(/^api::subscription_dispatch::/) | test(/^cost::completion::/) | test(/^fallback_plans::/) | test(/^genai::/) | test(/^model_visibility::/) | test(/^policy_catalog_routes::/) | test(/^vector_store_contracts::/) | test(/^completion::/) | test(/^moderation::/) | test(/^rag_calls::/) | test(/^setup_wizard::/)'
   commands:
     - id: lookup-tests
       why: the defaults still read a concrete map, keep a second trait, or ask for names out of order

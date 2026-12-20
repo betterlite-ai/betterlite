@@ -137,6 +137,7 @@ dod:
     proof: [regressions, oracle]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^context::cooldown_state::/) | test(/^router_core::/) | test(/^cooldown_state::/) | test(/^health_router_state::/) | test(/^routing::io_token_limits::/) | test(/^routing::router_core::/) | test(/^routing::cooldown_state::/) | test(/^app::inference::router_completion::/) | test(/^routes::model_info_v1::/)'
   commands:
     - id: health-store-tests
       why: the shared health tier is missing, reads a foreign value as a snapshot, or loses the local fallback

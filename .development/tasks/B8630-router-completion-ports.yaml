@@ -89,6 +89,7 @@ dod:
   proof: [tool-calls-cache]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^completion_ports::tests::/) | test(/^completion_ports::api_base::/) | test(/^router_completion::tests::prompt_calls::/) | test(/^completion_ports::prompts::/) | test(/^completion_ports::sync_bridge::/) | test(/^router_completion::tests::hidden_params::/) | test(/^static_eligibility::/)'
   commands:
   - id: completion-port-home
     why: an adapter was written in the server or the Python crate instead of the shared crate

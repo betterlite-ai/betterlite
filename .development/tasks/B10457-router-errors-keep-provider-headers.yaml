@@ -134,6 +134,7 @@ dod:
   proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^completion_call::/) | test(/^router_completion::/) | test(/^router_single_calls::/) | test(/^router_generic::/) | test(/^router_call_contract::/) | test(/^completion_ports::/) | test(/^call_ports::/) | test(/^messages_call::/) | test(/^app::inference::router_routing::/) | test(/^api::llm_api_exception::/) | test(/^routes::anthropic_messages::/) | test(/^app::inference::google_generation::/) | test(/^app::inference::router_completion::/) | test(/^app::inference::router_calls::/)'
   commands:
   - id: sdk-tests
     why: into_call_error still drops the provider's headers, or RouterError loses them
