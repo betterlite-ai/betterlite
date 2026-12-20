@@ -111,30 +111,24 @@ impl Working {
     }
 
     fn pathless(&mut self, op: PatchOp, raw: &str) -> Result<(), PatchError> {
-        // Preserve wire order when different spellings name the same attribute.
         let fields: IndexMap<String, Box<RawValue>> = serde_json::from_str(raw)?;
         for (key, entry) in fields {
             let lower = key.to_lowercase();
-            match lower.as_str() {
-                "active" | "displayname" | "externalid" | "roles" | "entitlements" => {
-                    self.field(&lower, op, serde_json::from_str(entry.get())?)?;
-                }
-                "name" if entry.get().trim_start().starts_with('{') => {
-                    self.nested_names(op, entry.get())?;
-                }
-                _ => {}
+            if matches!(
+                lower.as_str(),
+                "active" | "displayname" | "externalid" | "roles" | "entitlements"
+            ) {
+                self.field(&lower, op, serde_json::from_str(entry.get())?)?;
+            } else if lower == "name" && entry.get().trim_start().starts_with('{') {
+                self.nested_names(op, entry.get())?;
             }
         }
         Ok(())
     }
 
     fn nested_names(&mut self, op: PatchOp, raw: &str) -> Result<(), PatchError> {
-        let names: IndexMap<String, JsonData> = serde_json::from_str(raw)?;
-        for (name, value) in names {
-            let sub = name.to_lowercase();
-            if matches!(sub.as_str(), "givenname" | "familyname") {
-                self.field(&format!("name.{sub}"), op, value)?;
-            }
+        for (path, value) in name_fields(raw)? {
+            self.field(&path, op, value)?;
         }
         Ok(())
     }
@@ -179,80 +173,117 @@ impl Working {
     }
 
     fn name(&mut self, path: &str, remove: bool, value: &JsonData) -> Result<(), PatchError> {
-        let JsonData::Object(names) = &mut self.names else {
-            return Err(PatchError::Names);
-        };
-        let key = if path == "name.givenname" {
-            "givenName"
-        } else {
-            "familyName"
-        };
-        if remove {
-            names.remove(key);
-        } else {
-            names.insert(key.to_owned(), JsonData::String(attribute_text(value)?));
-        }
-        Ok(())
+        update_name(&mut self.names, path, remove, value)
     }
 
     fn directory(&mut self, path: &str, op: PatchOp, value: JsonData) -> Result<(), PatchError> {
-        let key = if path == "roles" {
-            ROLES_METADATA_KEY
-        } else {
-            ENTITLEMENTS_METADATA_KEY
-        };
-        if op == PatchOp::Remove {
-            self.metadata.0.remove(key);
-            return Ok(());
-        }
-        let entries = match value {
-            JsonData::Null => return Err(PatchError::Missing(path.to_owned())),
-            JsonData::Array(items) => items,
-            single @ (JsonData::String(_) | JsonData::Object(_)) => vec![single],
-            JsonData::Bool(_) | JsonData::Number(_) => return Err(PatchError::Shape),
-        };
-        let mut attributes = Vec::with_capacity(entries.len());
-        for entry in entries {
-            if !matches!(entry, JsonData::String(_)) && json_object_fields(&entry).is_none() {
-                return Err(PatchError::Shape);
-            }
-            let attribute: DirectoryAttribute =
-                serde_json::from_str(&serde_json::to_string(&entry)?)?;
-            let mut fields: Payload = serde_json::from_str(&serde_json::to_string(&attribute)?)?;
-            fields.0.retain(|_, item| !matches!(item, JsonData::Null));
-            attributes.push(JsonData::Object(fields.0));
-        }
-        if op == PatchOp::Add
-            && let Some(JsonData::Array(existing)) = self.metadata.0.get_mut(key)
-        {
-            existing.append(&mut attributes);
-        } else {
-            self.metadata
-                .0
-                .insert(key.to_owned(), JsonData::Array(attributes));
-        }
-        Ok(())
+        update_directory(&mut self.metadata, path, op, value)
     }
 
     fn groups(&mut self, op: PatchOp, path: &str, value: &JsonData) -> Result<(), PatchError> {
-        let ids = if matches!(value, JsonData::Null) {
-            decode_scim_member_path(path.as_bytes(), MemberPath::Groups)
-        } else {
-            parse_member_entries(value)?
-                .into_iter()
-                .map(|member| member.value)
-                .collect()
-        };
-        // User PATCH selects the last replacement after all edits to the original set.
-        match op {
-            PatchOp::Replace => self.replacement = Some(ids.into_iter().collect()),
-            PatchOp::Add => self.teams.extend(ids),
-            PatchOp::Remove => {
-                for id in ids {
-                    self.teams.remove(&id);
-                }
+        update_groups(&mut self.teams, &mut self.replacement, op, path, value)
+    }
+}
+
+fn update_name(
+    stored: &mut JsonData,
+    path: &str,
+    remove: bool,
+    value: &JsonData,
+) -> Result<(), PatchError> {
+    let JsonData::Object(names) = stored else {
+        return Err(PatchError::Names);
+    };
+    let key = match path {
+        "name.givenname" => "givenName",
+        "name.familyname" => "familyName",
+        _ => return Err(PatchError::Names),
+    };
+    if remove {
+        names.remove(key);
+    } else {
+        names.insert(key.to_owned(), JsonData::String(attribute_text(value)?));
+    }
+    Ok(())
+}
+
+fn update_directory(
+    metadata: &mut Payload,
+    path: &str,
+    op: PatchOp,
+    value: JsonData,
+) -> Result<(), PatchError> {
+    let key = match path {
+        "roles" => ROLES_METADATA_KEY,
+        _ => ENTITLEMENTS_METADATA_KEY,
+    };
+    if op == PatchOp::Remove {
+        metadata.0.remove(key);
+        return Ok(());
+    }
+    let entries = match value {
+        JsonData::Null => return Err(PatchError::Missing(path.to_owned())),
+        JsonData::Array(items) => items,
+        single @ (JsonData::String(_) | JsonData::Object(_)) => vec![single],
+        JsonData::Bool(_) | JsonData::Number(_) => return Err(PatchError::Shape),
+    };
+    let mut attributes = Vec::with_capacity(entries.len());
+    for entry in entries {
+        if !matches!(entry, JsonData::String(_)) && json_object_fields(&entry).is_none() {
+            return Err(PatchError::Shape);
+        }
+        let attribute: DirectoryAttribute = serde_json::from_str(&serde_json::to_string(&entry)?)?;
+        let mut fields: Payload = serde_json::from_str(&serde_json::to_string(&attribute)?)?;
+        fields.0.retain(|_, item| !matches!(item, JsonData::Null));
+        attributes.push(JsonData::Object(fields.0));
+    }
+    if op == PatchOp::Add
+        && let Some(JsonData::Array(existing)) = metadata.0.get_mut(key)
+    {
+        existing.append(&mut attributes);
+    } else {
+        metadata
+            .0
+            .insert(key.to_owned(), JsonData::Array(attributes));
+    }
+    Ok(())
+}
+
+fn update_groups(
+    teams: &mut BTreeSet<String>,
+    replacement: &mut Option<BTreeSet<String>>,
+    op: PatchOp,
+    path: &str,
+    value: &JsonData,
+) -> Result<(), PatchError> {
+    let ids = if matches!(value, JsonData::Null) {
+        decode_scim_member_path(path.as_bytes(), MemberPath::Groups)
+    } else {
+        parse_member_entries(value)?
+            .into_iter()
+            .map(|member| member.value)
+            .collect()
+    };
+    match op {
+        PatchOp::Replace => *replacement = Some(ids.into_iter().collect()),
+        PatchOp::Add => teams.extend(ids),
+        PatchOp::Remove => {
+            for id in ids {
+                teams.remove(&id);
             }
         }
-        Ok(())
     }
+    Ok(())
+}
+
+fn name_fields(raw: &str) -> Result<Vec<(String, JsonData)>, serde_json::Error> {
+    let names: IndexMap<String, JsonData> = serde_json::from_str(raw)?;
+    Ok(names
+        .into_iter()
+        .filter_map(|(name, value)| {
+            let sub = name.to_lowercase();
+            matches!(sub.as_str(), "givenname" | "familyname")
+                .then(|| (format!("name.{sub}"), value))
+        })
+        .collect())
 }

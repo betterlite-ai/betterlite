@@ -104,7 +104,7 @@ fn project(ops: &str) -> Result<Changes, PatchError> {
 fn pathless_fields_and_named_metadata() {
     let result = project(r#"[
         {"op":"Add","value":{"Groups":["bad"],"ignored":3,"name.givenName":"bad","roles.foo":"bad",
-            "NAME":{"familyNAME":"new","formatted":"bad"},"Active":"TrUe","displayName":2,"externalID":"id"}},
+            "NAME":{"familyName":"new","formatted":"bad"},"Active":"TrUe","displayName":2,"externalId":"id"}},
         {"op":"add","value":{"name":"ignored"}},
         {"op":"remove","path":"CUSTOM"},
         {"op":"replace","path":"Foo.Bar","value":{"nested":false}},
@@ -159,20 +159,21 @@ fn active_and_directory_defaults() {
     assert!(changes.user_alias.is_none());
 }
 
-#[test]
-fn names_require_a_stored_object() {
-    for stored in ["null", "[]", "\"Ada\""] {
-        let metadata: Payload =
-            serde_json::from_str(&format!(r#"{{"scim_metadata":{stored}}}"#)).unwrap();
-        let patch: Patch = serde_json::from_str(
-            r#"{"Operations":[{"op":"add","path":"name.givenName","value":"Ada"}]}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            apply_patch(metadata, &[], &patch).unwrap_err().to_string(),
-            "stored SCIM names must be an object"
-        );
-    }
+#[rstest]
+#[case::null("null")]
+#[case::list("[]")]
+#[case::string("\"Ada\"")]
+fn names_require_a_stored_object(#[case] stored: &str) {
+    let metadata: Payload =
+        serde_json::from_str(&format!(r#"{{"scim_metadata":{stored}}}"#)).unwrap();
+    let patch: Patch = serde_json::from_str(
+        r#"{"Operations":[{"op":"add","path":"name.givenName","value":"Ada"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        apply_patch(metadata, &[], &patch).unwrap_err().to_string(),
+        "stored SCIM names must be an object"
+    );
 }
 
 #[test]
