@@ -418,8 +418,9 @@ fn prefix_accepts_an_item_reference() {
 #[test]
 fn prefix_messages_limit_checks_before_validation_and_copy() {
     let prefix = prefix_with_limits(ApiLimits {
+        max_json_bytes: 16 * 1024 * 1024,
+        max_event_bytes: 1024 * 1024,
         max_items: 2,
-        ..ApiLimits::default()
     });
     let request: Json = serde_json::from_str("{}").unwrap();
     let at_limit: Vec<Json> =
@@ -454,8 +455,9 @@ fn prefix_messages_limit_checks_before_validation_and_copy() {
 #[test]
 fn prefix_tools_limit_counts_ordinary_tools() {
     let prefix = prefix_with_limits(ApiLimits {
+        max_json_bytes: 16 * 1024 * 1024,
+        max_event_bytes: 1024 * 1024,
         max_items: 2,
-        ..ApiLimits::default()
     });
     let at_limit: Vec<Json> =
         serde_json::from_str(r#"[{"type":"function","name":"a"},{"type":"function","name":"b"}]"#)
@@ -487,8 +489,9 @@ fn prefix_tools_limit_counts_ordinary_tools() {
 #[test]
 fn prefix_tools_limit_counts_namespace_members() {
     let prefix = prefix_with_limits(ApiLimits {
+        max_json_bytes: 16 * 1024 * 1024,
+        max_event_bytes: 1024 * 1024,
         max_items: 3,
-        ..ApiLimits::default()
     });
     let at_limit: Vec<Json> = serde_json::from_str(
         r#"[
