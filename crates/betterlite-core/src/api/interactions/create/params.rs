@@ -114,18 +114,21 @@ fn timeout_value(timeout: Option<Duration>) -> JsonValue {
         .and_then(|duration| Number::from_f64(duration.as_secs_f64()))
         .map_or(JsonValue::Null, JsonValue::Number)
 }
-fn optional_text(value: Option<&str>) -> JsonValue {
-    value.map_or(JsonValue::Null, |text| JsonValue::Text(String::from(text)))
-}
 fn request_params(request: &InteractionCreateRequest<'_>, encoded: &EncodedRequest) -> Params {
-    let mut params = Params::new();
-    params.insert(String::from("model"), optional_text(request.model));
-    params.insert(String::from("agent"), optional_text(request.agent));
-    params.extend(encoded_params(encoded));
-    params.insert(
-        String::from("system_instruction"),
-        optional_text(request.system_instruction),
-    );
+    let mut params = encoded_params(encoded);
+    let texts = [
+        ("model", request.model),
+        ("agent", request.agent),
+        ("system_instruction", request.system_instruction),
+        ("response_mime_type", request.response_mime_type),
+        ("previous_interaction_id", request.previous_interaction_id),
+    ];
+    for (name, value) in texts {
+        params.insert(
+            String::from(name),
+            value.map_or(JsonValue::Null, |text| JsonValue::Text(String::from(text))),
+        );
+    }
     params.insert(
         String::from("stream"),
         request.stream.map_or(JsonValue::Null, JsonValue::Bool),
@@ -137,14 +140,6 @@ fn request_params(request: &InteractionCreateRequest<'_>, encoded: &EncodedReque
     params.insert(
         String::from("background"),
         request.background.map_or(JsonValue::Null, JsonValue::Bool),
-    );
-    params.insert(
-        String::from("response_mime_type"),
-        optional_text(request.response_mime_type),
-    );
-    params.insert(
-        String::from("previous_interaction_id"),
-        optional_text(request.previous_interaction_id),
     );
     params
 }
@@ -180,7 +175,9 @@ fn transport_params(request: &InteractionCreateRequest<'_>) -> Params {
     params.insert(String::from("timeout"), timeout_value(request.timeout));
     params.insert(
         String::from("custom_llm_provider"),
-        optional_text(request.custom_llm_provider),
+        request
+            .custom_llm_provider
+            .map_or(JsonValue::Null, |text| JsonValue::Text(String::from(text))),
     );
     params
 }
