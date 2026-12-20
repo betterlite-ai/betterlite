@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
-use betterlite_core::api::api_boundaries::{ApiBoundariesInput, ApiLimits, ItemsBoundary};
+use betterlite_core::api::api_boundaries::{
+    ApiBoundariesInput, ApiLimitError, ApiLimits, ItemsBoundary,
+};
 use betterlite_core::api::responses_input_messages::error::InputMessagesError;
 use betterlite_core::api::responses_input_messages::{InputRequest, input_messages};
 use betterlite_core::api::responses_tool_namespaces::responses_tools::responses_tools_to_chat;
@@ -41,27 +43,54 @@ fn tool_count(tools: &[Json]) -> usize {
     count
 }
 
+fn check_nested_limits(value: &Json, limits: ApiLimits) -> Result<(), ApiLimitError> {
+    match value {
+        Json::List(items) => {
+            limits.check(ApiBoundariesInput::Items(ItemsBoundary {
+                known_count: items.len(),
+            }))?;
+            for item in items {
+                check_nested_limits(item, limits)?;
+            }
+            Ok(())
+        }
+        Json::Object(fields) => {
+            for item in fields.values() {
+                check_nested_limits(item, limits)?;
+            }
+            Ok(())
+        }
+        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) => Ok(()),
+    }
+}
+
+fn check_items_limits(items: &[Json], limits: ApiLimits) -> Result<(), ApiLimitError> {
+    limits.check(ApiBoundariesInput::Items(ItemsBoundary {
+        known_count: items.len(),
+    }))?;
+    for item in items {
+        check_nested_limits(item, limits)?;
+    }
+    Ok(())
+}
+
 impl ResponsesPrefix for CachedPrefix {
     fn messages(
         &self,
         items: &[Json],
         request: &Json,
     ) -> Result<Vec<ChatMessage>, CompactionError> {
-        self.limits
-            .check(ApiBoundariesInput::Items(ItemsBoundary {
-                known_count: items.len(),
-            }))
-            .map_err(|source| {
-                conversion_error(CompactionSource::Input(InputMessagesError::Limit(source)))
-            })?;
-        validate_input_items(items)
+        check_items_limits(items, self.limits).map_err(|source| {
+            conversion_error(CompactionSource::Input(InputMessagesError::Limit(source)))
+        })?;
+        let validated = validate_input_items(items)
             .map_err(|source| conversion_error(CompactionSource::Validation(source)))?;
         let instructions = match request {
             Json::Object(fields) => field_text(fields, "instructions").map(str::to_owned),
             Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_) => None,
         };
         let input_request = InputRequest {
-            input: Some(Json::List(items.to_vec())),
+            input: Some(Json::List(validated)),
             instructions,
         };
         let messages = input_messages(&input_request, false, self.limits, &self.cache)

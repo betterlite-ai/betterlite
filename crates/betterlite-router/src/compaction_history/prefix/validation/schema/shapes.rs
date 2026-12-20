@@ -1,9 +1,10 @@
+use betterlite_models::decisions::Json;
 use serde::Deserialize;
 use serde::de::Error as _;
 
 use crate::compaction_history::blocks::field_text;
 
-use super::{CallerProgram, Object};
+use super::{CallerProgram, ComputerAction, Object};
 
 macro_rules! detail_enums {
     (
@@ -83,6 +84,26 @@ detail_enums! {
     }
 }
 
+detail_enums! {
+    ClickButton {
+        Left => "left",
+        Right => "right",
+        Wheel => "wheel",
+        Back => "back",
+        Forward => "forward",
+    }
+}
+
+detail_enums! {
+    #[derive(Default)]
+    MessageStatus {
+        #[default]
+        InProgress => "in_progress",
+        Completed => "completed",
+        Incomplete => "incomplete",
+    }
+}
+
 #[derive(Default)]
 pub enum BreakpointMode {
     #[default]
@@ -158,5 +179,36 @@ fn parse_breakpoint_mode(object: &Object) -> Result<BreakpointMode, serde_json::
         _ => Err(serde_json::Error::custom(
             "prompt_cache_breakpoint mode must be explicit",
         )),
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(try_from = "Json")]
+pub struct ActionField(pub Option<ComputerAction>);
+
+impl TryFrom<Json> for ActionField {
+    type Error = serde_json::Error;
+
+    fn try_from(value: Json) -> Result<Self, Self::Error> {
+        if matches!(&value, Json::Null) {
+            return Err(serde_json::Error::custom(
+                "computer action must not be null",
+            ));
+        }
+        let action = serde_json::from_value::<ComputerAction>(serde_json::to_value(value)?)?;
+        Ok(Self(Some(action)))
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(try_from = "Vec<Json>")]
+pub struct ActionListField(pub Option<Vec<ComputerAction>>);
+
+impl TryFrom<Vec<Json>> for ActionListField {
+    type Error = serde_json::Error;
+
+    fn try_from(items: Vec<Json>) -> Result<Self, Self::Error> {
+        let actions = serde_json::from_value::<Vec<ComputerAction>>(serde_json::to_value(items)?)?;
+        Ok(Self(Some(actions)))
     }
 }

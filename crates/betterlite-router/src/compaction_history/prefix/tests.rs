@@ -26,6 +26,8 @@ use crate::compaction_history::error::{CompactionSource, ErrorKind, RequestValid
 use crate::compaction_history::prefix::CachedPrefix;
 use crate::compaction_history::prefix::validation::validate_input_items;
 
+mod compaction_validation;
+
 #[derive(Clone, Default)]
 struct Logs(Arc<Mutex<Vec<String>>>);
 

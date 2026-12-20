@@ -2,7 +2,10 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use serde::Deserialize;
 
-use self::shapes::{Caller, FileBlock, ImageBlock, ImageContent, OutputFileBlock};
+use self::shapes::{
+    ActionField, ActionListField, Breakpoint, Caller, ClickButton, FileBlock, ImageBlock,
+    ImageContent, MessageStatus, OutputFileBlock,
+};
 
 pub mod shapes;
 
@@ -11,11 +14,11 @@ pub mod shapes;
 pub struct Object(pub IndexMap<String, Json>);
 
 macro_rules! records {
-    ($( $name:ident { $( $field:ident: $ty:ty ),* $(,)? } )*) => {
+    ($( $name:ident { $( $(#[$field_meta:meta])* $field:ident: $ty:ty ),* $(,)? } )*) => {
         $(
             #[derive(Deserialize)]
             pub struct $name {
-                $( pub $field: $ty, )*
+                $( $(#[$field_meta])* pub $field: $ty, )*
             }
         )*
     };
@@ -60,11 +63,11 @@ macro_rules! input_item {
 records! {
     EasyMsg { content: MessageContent, role: EasyRole }
     OutputMsg { id: String, content: Vec<OutputBlock>, role: OutputRole, status: MessageStatus }
-    FnCall { arguments: String, call_id: String, name: String, caller: Option<Caller> }
+    FnCall { arguments: String, call_id: String, name: String, caller: Option<Caller>, #[serde(default)] status: MessageStatus }
     CustomCall { call_id: String, input: String, name: String, caller: Option<Caller> }
-    FnOutput { call_id: String, output: FunctionOutput, caller: Option<Caller> }
+    FnOutput { call_id: String, output: FunctionOutput, caller: Option<Caller>, status: Option<MessageStatus> }
     CustomOut { call_id: String, output: CustomOutput, caller: Option<Caller> }
-    ComputerCall { call_id: String, id: String, pending_safety_checks: Vec<SafetyCheck>, status: MessageStatus }
+    ComputerCall { call_id: String, id: String, pending_safety_checks: Vec<SafetyCheck>, status: MessageStatus, #[serde(default)] action: ActionField, #[serde(default)] actions: ActionListField }
     SafetyCheck { id: String }
     ComputerOutput { call_id: String, output: Screenshot }
     FileSearch { id: String, queries: Vec<String>, status: FileSearchStatus }
@@ -92,7 +95,17 @@ records! {
     ItemRef { id: String }
     ProgramItem { call_id: String, code: String, fingerprint: String, id: String }
     ProgramOutputItem { call_id: String, id: String, result: String, status: ProgramStatus }
-    TextBlock { text: String }
+    TextBlock { text: String, #[serde(default)] prompt_cache_breakpoint: Breakpoint }
+    ToolTextBlock { text: String, prompt_cache_breakpoint: Option<Breakpoint> }
+    SummaryTextBlock { text: String }
+    ClickAction { button: ClickButton, keys: Option<Vec<String>>, x: i64, y: i64 }
+    DoubleClickAction { keys: Nullable<Vec<String>>, x: i64, y: i64 }
+    DragAction { keys: Option<Vec<String>>, path: Vec<DragPath> }
+    DragPath { x: i64, y: i64 }
+    KeypressAction { keys: Vec<String> }
+    MoveAction { keys: Option<Vec<String>>, x: i64, y: i64 }
+    ScrollAction { keys: Option<Vec<String>>, scroll_x: i64, scroll_y: i64, x: i64, y: i64 }
+    TypeAction { text: String }
     CallerProgram { caller_id: String }
     OutputText { annotations: Vec<Annotation>, text: String }
     RefusalText { refusal: String }
@@ -120,7 +133,6 @@ unit_enums! {
     EasyRole { User, Assistant, System, Developer }
     OutputRole { Assistant }
     DeveloperRole { Developer }
-    MessageStatus { InProgress, Completed, Incomplete }
     FileSearchStatus { InProgress, Searching, Completed, Incomplete, Failed }
     WebStatus { InProgress, Searching, Completed, Failed }
     ImageStatus { InProgress, Completed, Generating, Failed }
@@ -134,13 +146,14 @@ unit_enums! {
 
 tags! {
     enum InputBlock { "input_text" => Text(TextBlock), "input_image" => Image(ImageBlock), "input_file" => File(FileBlock) }
-    enum ToolOutputBlock { "input_text" => Text(TextBlock), "input_image" => Image(ImageContent), "input_file" => File(OutputFileBlock) }
+    enum ToolOutputBlock { "input_text" => Text(ToolTextBlock), "input_image" => Image(ImageContent), "input_file" => File(OutputFileBlock) }
     enum CustomBlock { "input_text" => Text(TextBlock), "input_image" => Image(ImageBlock), "input_file" => File(FileBlock) }
     enum OutputBlock { "output_text" => Text(OutputText), "refusal" => Refusal(RefusalText) }
     enum Annotation { "file_citation" => FileCitation(FileCitation), "url_citation" => UrlCitation(UrlCitation), "container_file_citation" => ContainerCitation(ContainerCitation), "file_path" => FilePath(FilePath) }
     enum Screenshot { "computer_screenshot" => Computer(Object) }
     enum WebAction { "search" => Search(Object), "open_page" => OpenPage(Object), "find_in_page" => Find(FindPage) }
-    enum SummaryBlock { "summary_text" => SummaryText(TextBlock) }
+    enum SummaryBlock { "summary_text" => SummaryText(SummaryTextBlock) }
+    enum ComputerAction { "click" => Click(ClickAction), "double_click" => DoubleClick(DoubleClickAction), "drag" => Drag(DragAction), "keypress" => Keypress(KeypressAction), "move" => Move(MoveAction), "screenshot" => Screenshot(Object), "scroll" => Scroll(ScrollAction), "type" => Type(TypeAction), "wait" => Wait(Object) }
     enum CodeOutput { "logs" => Logs(LogsBlock), "image" => Image(ImageUrl) }
     enum PatchOp { "create_file" => Create(DiffPath), "delete_file" => Delete(PathOnly), "update_file" => Update(DiffPath) }
     enum ShellOutcome { "timeout" => Timeout(Object), "exit" => Exit(ExitCode) }

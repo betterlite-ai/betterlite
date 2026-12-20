@@ -1,12 +1,13 @@
 use betterlite_models::decisions::Json;
+use indexmap::IndexMap;
 use serde::de::DeserializeOwned;
 
-use self::schema::{InputItem, ItemRef, MessageItem};
+use self::schema::{EasyMsg, InputItem, ItemRef};
 use crate::compaction_history::error::RequestValidationError;
 
 pub mod schema;
 
-type Verdict = Result<(), RequestValidationError>;
+type Verdict<T> = Result<T, RequestValidationError>;
 
 fn invalid_error(position: usize, kind: &str, source: serde_json::Error) -> RequestValidationError {
     RequestValidationError::Invalid {
@@ -16,32 +17,34 @@ fn invalid_error(position: usize, kind: &str, source: serde_json::Error) -> Requ
     }
 }
 
-fn parse<T>(position: usize, kind: &str, item: &Json) -> Verdict
+fn parse<T>(position: usize, kind: &str, item: &Json) -> Verdict<T>
 where
     T: DeserializeOwned,
 {
-    let parsed = serde_json::to_value(item).and_then(serde_json::from_value::<T>);
-    match parsed {
-        Ok(_) => Ok(()),
-        Err(source) => Err(invalid_error(position, kind, source)),
-    }
+    serde_json::to_value(item)
+        .and_then(serde_json::from_value::<T>)
+        .map_err(|source| invalid_error(position, kind, source))
 }
 
-fn validate_untyped(position: usize, item: &Json) -> Verdict {
-    let message = parse::<MessageItem>(position, "message", item);
+fn reference_item(reference: ItemRef) -> Json {
+    let mut fields = IndexMap::new();
+    fields.insert("id".to_owned(), Json::Text(reference.id));
+    Json::Object(fields)
+}
+
+fn validate_untyped(position: usize, item: &Json) -> Verdict<Option<ItemRef>> {
+    let message = parse::<EasyMsg>(position, "message", item);
     if message.is_ok() {
-        return Ok(());
+        return Ok(None);
     }
-    let reference = parse::<ItemRef>(position, "item_reference", item);
-    if reference.is_ok() {
-        return Ok(());
+    if let Ok(reference) = parse::<ItemRef>(position, "item_reference", item) {
+        return Ok(Some(reference));
     }
-    message
+    message.map(|_| None)
 }
 
-fn validate_known(position: usize, kind: &str, item: &Json) -> Verdict {
-    let parsed = serde_json::to_value(item).and_then(serde_json::from_value::<InputItem>);
-    let known = parsed.map_err(|source| invalid_error(position, kind, source))?;
+fn validate_known(position: usize, kind: &str, item: &Json) -> Verdict<Option<ItemRef>> {
+    let known = parse::<InputItem>(position, kind, item)?;
     match known {
         InputItem::Message(_)
         | InputItem::FunctionCall(_)
@@ -70,9 +73,9 @@ fn validate_known(position: usize, kind: &str, item: &Json) -> Verdict {
         | InputItem::McpApprovalResponse(_)
         | InputItem::McpCall(_)
         | InputItem::CompactionTrigger(_)
-        | InputItem::ItemReference(_)
         | InputItem::Program(_)
-        | InputItem::ProgramOutput(_) => Ok(()),
+        | InputItem::ProgramOutput(_) => Ok(None),
+        InputItem::ItemReference(reference) => Ok(Some(*reference)),
         InputItem::Unknown => Err(RequestValidationError::UnknownType {
             position,
             kind: kind.to_owned(),
@@ -80,23 +83,31 @@ fn validate_known(position: usize, kind: &str, item: &Json) -> Verdict {
     }
 }
 
-fn validate_item(position: usize, item: &Json) -> Verdict {
+fn validate_item(position: usize, item: &Json) -> Verdict<Json> {
     let Json::Object(fields) = item else {
-        return Ok(());
+        return Ok(item.clone());
     };
-    match fields.get("type") {
-        None => validate_untyped(position, item),
-        Some(Json::Null) => parse::<ItemRef>(position, "item_reference", item),
-        Some(Json::Text(kind)) => validate_known(position, kind.as_str(), item),
-        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            Err(RequestValidationError::TypeNotText { position })
+    let reference = match fields.get("type") {
+        None => validate_untyped(position, item)?.map(reference_item),
+        Some(Json::Null) => Some(reference_item(parse::<ItemRef>(
+            position,
+            "item_reference",
+            item,
+        )?)),
+        Some(Json::Text(kind)) => {
+            validate_known(position, kind.as_str(), item)?.map(reference_item)
         }
-    }
+        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+            return Err(RequestValidationError::TypeNotText { position });
+        }
+    };
+    Ok(reference.unwrap_or_else(|| item.clone()))
 }
 
-pub(crate) fn validate_input_items(items: &[Json]) -> Verdict {
-    for (position, item) in items.iter().enumerate() {
-        validate_item(position, item)?;
-    }
-    Ok(())
+pub(crate) fn validate_input_items(items: &[Json]) -> Verdict<Vec<Json>> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(position, item)| validate_item(position, item))
+        .collect()
 }
