@@ -28,6 +28,8 @@ use betterlite_config::types::Config;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
+use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
+use betterlite_server_ops::hooks::semantic_filter_proxy::startup::initialize_from_block;
 
 use crate::job_scheduler::BoxFuture;
 
@@ -45,6 +47,33 @@ pub trait SemanticFilterStartup: Send + Sync {
         block: Option<&'filter ConfigValue>,
         router: Option<&'filter Arc<dyn SemanticFilterRuntime>>,
     ) -> BoxFuture<'filter, ()>;
+
+    // the slot run fills, which the runner gives ProxyLogging; a port without one leaves Shared an empty slot
+    #[cfg_attr(test, mutants::skip)]
+    fn slot(&self) -> Option<Arc<SemanticFilterSlot>> {
+        None
+    }
+}
+
+// _initialize_semantic_tool_filter over the slot Shared and the database reload hold
+pub struct SemanticFilterBoot {
+    pub slot: Arc<SemanticFilterSlot>,
+}
+
+impl SemanticFilterStartup for SemanticFilterBoot {
+    fn run<'filter>(
+        &'filter self,
+        block: Option<&'filter ConfigValue>,
+        router: Option<&'filter Arc<dyn SemanticFilterRuntime>>,
+    ) -> BoxFuture<'filter, ()> {
+        Box::pin(initialize_from_block(block, router, &self.slot))
+    }
+
+    // the lifespan tests run a fake port, and the step itself is tested in betterlite-server-ops
+    #[cfg_attr(test, mutants::skip)]
+    fn slot(&self) -> Option<Arc<SemanticFilterSlot>> {
+        Some(Arc::clone(&self.slot))
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
