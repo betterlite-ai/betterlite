@@ -2,6 +2,7 @@ use betterlite_core::api::api_boundaries::{ApiLimitError, ApiLimits};
 use betterlite_core::api::responses_input_messages::error::InputMessagesError;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::{ChatMessage, MessageContent, Role};
+use rstest::rstest;
 
 use super::{assert_conversion_invalid, prefix_with_limits};
 use crate::compaction_history::compactor::ResponsesPrefix as _;
@@ -579,32 +580,33 @@ fn prefix_limit_counts_mcp_annotations_when_the_tool_has_an_output_text_type() {
     );
 }
 
-#[test]
-fn prefix_tools_limit_counts_mcp_tool_annotation_maps() {
+#[rstest]
+#[case::object(r#"[{"type":"mcp","server_label":"srv","annotations":{"A":1}}]"#)]
+#[case::list(r#"[{"type":"mcp","server_label":"srv","annotations":[{"A":1}]}]"#)]
+fn prefix_tools_limit_accepts_mcp_tool_annotation_maps_at_the_limit(#[case] input: &str) {
     let prefix = prefix_with_max_items(1);
-    for at_limit in [
-        r#"[{"type":"mcp","server_label":"srv","annotations":{"A":1}}]"#,
-        r#"[{"type":"mcp","server_label":"srv","annotations":[{"A":1}]}]"#,
-    ] {
-        let tools: Vec<Json> = serde_json::from_str(at_limit).unwrap();
-        assert_eq!(prefix.tools(&tools).unwrap().len(), 1);
-    }
-    for above_limit in [
-        r#"[{"type":"mcp","server_label":"srv","annotations":{"A":1,"B":2}}]"#,
-        r#"[{"type":"mcp","server_label":"srv","annotations":[{"A":1,"B":2}]}]"#,
-        r#"[{"type":"output_text","server_label":"srv","annotations":[{"A":1,"B":2}]}]"#,
-    ] {
-        let tools: Vec<Json> = serde_json::from_str(above_limit).unwrap();
-        let error = prefix.tools(&tools).unwrap_err();
-        assert_eq!(error.kind, ErrorKind::Conversion);
-        assert!(matches!(
-            error.source,
-            Some(CompactionSource::Limit(ApiLimitError::TooManyItems {
-                observed: 2,
-                limit: 1,
-            }))
-        ));
-    }
+    let tools: Vec<Json> = serde_json::from_str(input).unwrap();
+    assert_eq!(prefix.tools(&tools).unwrap().len(), 1);
+}
+
+#[rstest]
+#[case::object(r#"[{"type":"mcp","server_label":"srv","annotations":{"A":1,"B":2}}]"#)]
+#[case::list(r#"[{"type":"mcp","server_label":"srv","annotations":[{"A":1,"B":2}]}]"#)]
+#[case::output_text_type(
+    r#"[{"type":"output_text","server_label":"srv","annotations":[{"A":1,"B":2}]}]"#
+)]
+fn prefix_tools_limit_counts_mcp_tool_annotation_maps(#[case] input: &str) {
+    let prefix = prefix_with_max_items(1);
+    let tools: Vec<Json> = serde_json::from_str(input).unwrap();
+    let error = prefix.tools(&tools).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Limit(ApiLimitError::TooManyItems {
+            observed: 2,
+            limit: 1,
+        }))
+    ));
 }
 
 #[test]

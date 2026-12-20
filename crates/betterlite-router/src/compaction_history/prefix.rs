@@ -55,14 +55,26 @@ const MAP_FIELDS: [&str; 9] = [
     "parameters",
 ];
 
-fn check_nested_limits(value: &Json, limits: ApiLimits, in_map: bool) -> Result<(), ApiLimitError> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Position {
+    Item,
+    Blocks,
+    Other,
+}
+
+fn check_nested_limits(
+    value: &Json,
+    limits: ApiLimits,
+    in_map: bool,
+    position: Position,
+) -> Result<(), ApiLimitError> {
     match value {
         Json::List(items) => {
             limits.check(ApiBoundariesInput::Items(ItemsBoundary {
                 known_count: items.len(),
             }))?;
             for item in items {
-                check_nested_limits(item, limits, in_map)?;
+                check_nested_limits(item, limits, in_map, position)?;
             }
             Ok(())
         }
@@ -73,8 +85,14 @@ fn check_nested_limits(value: &Json, limits: ApiLimits, in_map: bool) -> Result<
                 }))?;
             }
             for (name, item) in fields {
-                let mapped = in_map || MAP_FIELDS.contains(&name.as_str());
-                check_nested_limits(item, limits, mapped)?;
+                let exempt = position == Position::Blocks && name == "annotations";
+                let mapped = in_map || (!exempt && MAP_FIELDS.contains(&name.as_str()));
+                let child = if position == Position::Item && name == "content" {
+                    Position::Blocks
+                } else {
+                    Position::Other
+                };
+                check_nested_limits(item, limits, mapped, child)?;
             }
             Ok(())
         }
@@ -82,42 +100,12 @@ fn check_nested_limits(value: &Json, limits: ApiLimits, in_map: bool) -> Result<
     }
 }
 
-fn check_content_limits(content: &Json, limits: ApiLimits) -> Result<(), ApiLimitError> {
-    let Json::List(blocks) = content else {
-        return check_nested_limits(content, limits, false);
-    };
-    limits.check(ApiBoundariesInput::Items(ItemsBoundary {
-        known_count: blocks.len(),
-    }))?;
-    for block in blocks {
-        let Json::Object(fields) = block else {
-            check_nested_limits(block, limits, false)?;
-            continue;
-        };
-        for (name, value) in fields {
-            let mapped = name != "annotations" && MAP_FIELDS.contains(&name.as_str());
-            check_nested_limits(value, limits, mapped)?;
-        }
-    }
-    Ok(())
-}
-
 fn check_items_limits(items: &[Json], limits: ApiLimits) -> Result<(), ApiLimitError> {
     limits.check(ApiBoundariesInput::Items(ItemsBoundary {
         known_count: items.len(),
     }))?;
     for item in items {
-        let Json::Object(fields) = item else {
-            check_nested_limits(item, limits, false)?;
-            continue;
-        };
-        for (name, value) in fields {
-            if name == "content" {
-                check_content_limits(value, limits)?;
-            } else {
-                check_nested_limits(value, limits, MAP_FIELDS.contains(&name.as_str()))?;
-            }
-        }
+        check_nested_limits(item, limits, false, Position::Item)?;
     }
     Ok(())
 }
@@ -167,7 +155,7 @@ impl ResponsesPrefix for CachedPrefix {
             }))
             .map_err(|source| conversion_error(CompactionSource::Limit(source)))?;
         for tool in tools {
-            check_nested_limits(tool, self.limits, false)
+            check_nested_limits(tool, self.limits, false, Position::Other)
                 .map_err(|source| conversion_error(CompactionSource::Limit(source)))?;
         }
         let conversion = responses_tools_to_chat(tools)
