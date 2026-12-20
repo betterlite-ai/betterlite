@@ -187,18 +187,15 @@ async fn collect_frames(mut frames: BoxStream<'static, Result<Vec<u8>, HttpError
     collected
 }
 
-async fn collect_chunks(mut frames: BoxStream<'static, Result<Vec<u8>, HttpError>>) -> Vec<Chunk> {
-    let mut chunks = Vec::new();
-    while let Some(frame) = frames.next().await {
-        let bytes = frame.expect("the frame");
-        let text = String::from_utf8(bytes).expect("the frame text");
-        let payload = text
-            .strip_prefix("data: ")
-            .and_then(|rest| rest.strip_suffix("\n\n"))
-            .expect("a data frame");
-        chunks.push(serde_json::from_str(payload).expect("the client chunk"));
-    }
-    chunks
+async fn collect_chunks(frames: BoxStream<'static, Result<Vec<u8>, HttpError>>) -> Vec<Chunk> {
+    let collected = collect_frames(frames).await;
+    collected
+        .split_terminator("\n\n")
+        .map(|frame| {
+            let payload = frame.strip_prefix("data: ").expect("a data frame");
+            serde_json::from_str(payload).expect("the client chunk")
+        })
+        .collect()
 }
 
 fn usage_stream_request() -> ChatRequest {
