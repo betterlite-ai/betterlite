@@ -10,6 +10,7 @@ use self::model_armor_error::ModelArmorBuildError;
 use self::pillar_error::PillarBuildError;
 use self::router_kind_error::RouterKindError;
 use super::callback::GuardrailCallback;
+use crate::decision_model_guard::init::StartError;
 use crate::presidio_actions::error::PresidioActionsError;
 use crate::presidio_runtime::error::PresidioRuntimeError;
 use crate::prompt_security_conversation::SetupError;
@@ -75,6 +76,8 @@ pub enum ClassBuildError {
     Pillar(#[from] PillarBuildError),
     #[error(transparent)]
     RouterKind(#[from] RouterKindError),
+    #[error(transparent)]
+    DecisionModel(#[from] StartError),
 }
 
 impl ClassBuildError {
@@ -105,6 +108,7 @@ impl ClassBuildError {
             | Self::TypeSafe(_)
             | Self::Xec(_)
             | Self::Vigil(_)
+            | Self::DecisionModel(_)
             | Self::Builtin(_) => true,
             Self::ModelArmor(error) => error.skips_startup(),
             Self::ApplyVendor(error) => error.skips_startup(),
