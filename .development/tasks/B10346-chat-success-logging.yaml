@@ -6,11 +6,10 @@ description: >-
   callbacks for async calls. When the proxy has post-call guardrails and the request does not stream, the proxy
   defers that log (common_request_processing.py L2585-L2598) and _flush_deferred_async_logging (L3386-L3427) fires it
   after the post-call hook, or drops it when the hook raised. Spend, budget settlement, limiter releases, Prometheus
-  request counters and the OTel and Langfuse spans all come out of that log. betterlite's chat route runs none of it:
-  after B8803 and B10282 it holds the request's `Arc<Mutex<LoggingState>>` (PreCallOutput.logging), and no code
-  dispatches success on it. B8633's chat stream logs a finished stream through ChatRequestLogging, but the route never
-  hands that the request's state, so its end-of-stream dispatch finds no logging object. Paths without a crate are
-  under crates/betterlite-server/src/.
+  request counters and the OTel and Langfuse spans all come out of that log. betterlite's chat route runs none of it
+  for a full reply: after B8803 it holds the request's `Arc<Mutex<LoggingState>>` (PreCallOutput.logging) and hands
+  it to B8633's ChatRequestLogging on a stream, but no code dispatches success for a reply that does not stream.
+  Paths without a crate are under crates/betterlite-server/src/.
 
 
   Shared exit, in app/inference/success_logging.rs and success_logging/. Move the body of B8633's
@@ -37,9 +36,9 @@ description: >-
 
 
   Chat route (routes/chat.rs and routes/chat/). A full reply logs `SuccessResult::Chat` of the response the call
-  answered, before the post-call hook changes it. A streamed request hands the same Arc to B8633's ChatRequestLogging
-  in place of the missing logging object, so its end-of-stream dispatch, parking and disconnect billing read the
-  request's state. A failed call logs no success.
+  answered, before the post-call hook changes it. A streamed request already hands the same Arc to ChatRequestLogging
+  (B8803), so its end-of-stream dispatch reads the request's state; after the move above that dispatch runs the one
+  shared function. A failed call logs no success.
 
 
   Tests. In app/inference/success_logging/tests.rs (names start with `success_log_`), over a test ServerState whose
@@ -86,7 +85,7 @@ oracle_cases: []
 deviations: []
 out_of_scope:
   - "The /v1/messages exits: B10347 for full replies and B10348 for streams. The /v1/responses exits: B10349."
-  - "The end-of-stream assembly and parking of a chat stream: B8633 and B10334; this task only hands them the state."
+  - "The end-of-stream assembly and parking of a chat stream: B8633 and B10334. Handing the chat stream the request's state: B8803."
   - "Success and failure logging on the text completion and embeddings routes: B10350. Failure logging on the chat route: B10353."
   - "The HTTP cases that read what the log writes: B071, B072, B9250 and B110."
 pitfalls:

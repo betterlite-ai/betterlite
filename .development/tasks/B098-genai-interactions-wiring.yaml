@@ -129,7 +129,7 @@ out_of_scope:
   - "Background interaction creates (background=true) get no case here: the cost poll fetches the upstream again after the response, outside one scripted exchange. B3481 and B3496 test the poll and settlement."
 pitfalls:
   - "The interaction create route sets custom_llm_provider to gemini when the body has none, and only the deployment's own provider prefix (openai/oracle-model) replaces it, so a bridge case on a model without a prefix goes to native Gemini instead."
-  - "The bridge forwards every extra kwarg (api_base, api_key, litellm_metadata) into the Responses request, so the deployment's credentials reach the Responses call; dropping them sends the case to the real OpenAI host."
+  - "The bridge carries the deployment's api_base and the other extras in the Responses request's passthrough, but since B3499 its key only in ResponsesRequest.api_key, a SecretString kept out of the passthrough; hand that field to the Responses call's typed api_key (ResponsesCreateCall.api_key, the call both aresponses and responses_create take), or the case reaches the real OpenAI host without the deployment's key."
   - "A bridge stream ends with a synthesized step.stop and interaction.completed when the upstream never sends response.completed; the case without that event checks them."
   - "Gemini's interactions URL is {api_base}/v1beta/interactions, with ?alt=sse added on a stream, and it raises before any request when no api_key is set."
 review_level: security

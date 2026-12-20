@@ -38,8 +38,8 @@ description: >-
 
 
   Executors. `vector_file_executors(state)` in vector_files/executors.rs: six B10154 executors named after the six call
-  types, added to the executor list in app/inference/router_calls.rs inside B10467's split function, so the user router
-  gets them too. Each reads the GenericRequest arguments (the picked deployment's litellm_params merged in when there
+  types, added to the executor list in app/inference/router_calls.rs (inside B10467's split function if it has
+  landed; B10467 moves the whole list there, so the user router gets them either way). Each reads the GenericRequest arguments (the picked deployment's litellm_params merged in when there
   was a pick), runs VectorFileCalls::call with the GenericRequest's logging handle (B10434's field), answers
   GenericOutcome::Json with `_hidden_params`, and before it answers runs B10435's AttemptMetadata with its call type,
   the arguments, its own start and end and that handle, as B8636's vector store executors do.
@@ -168,7 +168,7 @@ pitfalls:
   - "The no-model check reads `data.get(\"model\") is None or == \"\"`: an absent key, null and the empty string all count; a model of another type does not."
   - "The direct path with a router is the SDK function, not the router's no-model branch: route_request returns getattr(litellm, route_type)(**data) there."
   - "_init_vector_store_api_endpoints puts custom_llm_provider into the arguments only when they lack it; B8354's branch does this, so the executor reads the merged arguments as they come."
-  - "Keep the executor list inside B10467's split function so the user router built for user_config gets the six executors."
+  - "Add the six executors to the one executor list in router_calls.rs, never a second list, so B10467's split function carries them to the user router built for user_config whichever task lands first."
   - "The production pre-call step writes data[\"model\"] as null when nothing resolves (pre_call_step/request_setup.rs L91-L100), so has_model is true and a model-less create reaches plan_unlisted; test the null key, which is what the routes hand the steps."
 review_level: standard
 budget:

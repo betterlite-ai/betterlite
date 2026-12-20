@@ -2718,6 +2718,7 @@ dependencies = [
 name = "betterlite-oracle"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "axum",
  "base64 0.23.1",
@@ -4148,6 +4149,7 @@ dependencies = [
 name = "betterlite-postgres-fixture"
 version = "0.1.0"
 dependencies = [
+ "betterlite-secrets",
  "chrono",
  "clap",
  "hex",
@@ -4704,6 +4706,7 @@ dependencies = [
  "betterlite-context",
  "betterlite-core",
  "betterlite-error",
+ "betterlite-guardrails",
  "betterlite-http",
  "betterlite-logging",
  "betterlite-models",
@@ -4916,6 +4919,7 @@ dependencies = [
 name = "betterlite-server"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "async-stream",
  "async-trait",
  "aws-lc-rs",
@@ -4985,6 +4989,7 @@ dependencies = [
  "clap",
  "cookie",
  "deadpool-postgres",
+ "fancy-regex 0.19.2",
  "form_urlencoded",
  "futures-util",
  "garde",

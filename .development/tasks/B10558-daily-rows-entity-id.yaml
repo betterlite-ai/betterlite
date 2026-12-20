@@ -1,0 +1,149 @@
+id: B10558
+title: Paginated daily activity rows carry their table's entity id
+description: >-
+  LiteLLM's paginated daily activity read keys breakdown.entities by the row's own entity column:
+  _aggregate_spend_records_sync reads getattr(record, entity_id_field, None) or "Unassigned"
+  (common_daily_activity.py L428-L436), and the record is the Prisma row find_many returns from the table
+  (repositories/daily_activity_repository.py L108-L124, L277-L300), so it has team_id, tag, user_id,
+  organization_id, end_user_id or agent_id. betterlite's row has no such field: DailyActivityRow
+  (crates/betterlite-db/src/daily_activity_contracts.rs L77-L82) mirrors LiteLLM's DailyActivityRow Protocol
+  (types/repositories/daily_activity.py L163-L186), which leaves the per-table column out, so
+  daily_activity_row (daily_activity_repository/rows/records.rs L68-L94) never reads it although find_daily_query
+  (database/find.rs) already selects every column, and DailySpendRecord::from
+  (crates/betterlite-server-spend/src/daily_activity/pages/record.rs L34-L63) sets entity_id: None. Every team,
+  tag, user, organization, customer and agent page therefore keys all rows under "Unassigned". Three tasks recorded
+  this as a deviation instead of fixing it (docs/deviations/B3091.yaml, B815.yaml, B798.yaml), ten oracle cases
+  ignore /results/N/breakdown/entities for it, and the usage chat's team and tag summaries (B074's admin-tools
+  case) show it in the model request.
+
+
+  Add `entity_id: Option<String>` to DailyActivityRow in the records! macro with
+  `#[serde(default, skip_serializing_if = "Option::is_none")]`: the daily_row and daily_page contract probes
+  (tools/oracle/src/helpers/db/daily_activity_contracts.rs, Python side tools/oracle/helpers/daily_activity_contracts.py
+  L11) build their input from the Protocol's fields only, so a missing value must deserialize to None and a None
+  must not appear in the serialized row. daily_activity_row takes the DailyActivityTable and reads
+  table.metadata().entity_field (identifiers.rs L20-L25) as an Option<String> column; find_daily_query passes the
+  table it already has. DailySpendRecord::from copies row.entity_id, and the comment above the field in record.rs
+  goes. The aggregation already keys by record.entity_id: pages/breakdown.rs L110 falls back to "Unassigned" for None
+  only, while LiteLLM's `or` also sends an empty column there, so map an empty id to "Unassigned" in that line too.
+
+
+  Tests: in betterlite-db, daily_activity_repository/tests/postgres/reports.rs gets
+  postgres_daily_rows_carry_the_entity_column, which seeds one row per daily table with its entity column set and
+  one with it null, and checks daily_rows returns the value and None. In betterlite-server-spend,
+  daily_activity/pages/tests/read_service.rs gets page_entities_key_by_the_row_entity_id (rows with team-a and
+  team-b, one with None and one with an empty id give entities team-a, team-b and Unassigned, each with its own
+  metrics); support.rs's
+  row() builder sets entity_id None. Remove the ignore entries for /results/N/breakdown/entities, and only those,
+  from the six cases in tools/oracle/cases/management/team-activity/ and the four in
+  tools/oracle/cases/management/tag-reads/, so they compare the entities map as LiteLLM answers it. Add
+  tools/oracle/cases/management/user-activity/entity-breakdown.yaml, copying daily-page.yaml with the user row's
+  entity_id set to alice and alice seeded with a user_email, so the entities map shows alice with the email and alias
+  metadata _resolve_user_email_metadata adds (internal_user_endpoints.py L2878-L2889, L2994). Delete the deviation
+  rows this fixes: B3091's "The paginated adapter reports no entity id for any row ...", B815's "The team
+  daily-activity page keys breakdown.entities by "Unassigned" ..." and B798's "A user daily activity report keys
+  every row under the Unassigned entity ...".
+
+
+  Comparing the entities map can show a second difference the ignores hid, in an entity's metadata or its
+  api_key_breakdown. Fix it where it lives: the team, tag and user routes pass the entity metadata
+  (crates/betterlite-server/src/routes/team_activity.rs, routes/tag_reads/daily.rs, routes/user_activity.rs), and
+  the per-entity metrics and key breakdown come from daily_activity/pages/breakdown.rs and aggregate.rs. Change a case
+  only to drop its entities ignore, never to fit betterlite's answer.
+scope:
+  paths:
+    - crates/betterlite-db/src/daily_activity_contracts.rs
+    - crates/betterlite-db/src/daily_activity_contracts/tests.rs
+    - crates/betterlite-db/src/daily_activity_contracts/fixtures/**
+    - crates/betterlite-db/src/daily_activity_repository/rows/records.rs
+    - crates/betterlite-db/src/daily_activity_repository/database/find.rs
+    - crates/betterlite-db/src/daily_activity_repository/tests/postgres/reports.rs
+    - crates/betterlite-db/src/daily_activity_repository/tests/postgres/support.rs
+    - crates/betterlite-db/src/daily_activity_repository/tests/support.rs
+    - crates/betterlite-server-spend/src/daily_activity/pages/**
+    - crates/betterlite-server/src/routes/team_activity.rs
+    - crates/betterlite-server/src/routes/team_activity/**
+    - crates/betterlite-server/src/routes/tag_reads/daily.rs
+    - crates/betterlite-server/src/routes/user_activity.rs
+    - crates/betterlite-server-spend/src/usage_ai_chat/tests/support.rs
+    - tools/oracle/cases/management/team-activity/**
+    - tools/oracle/cases/management/tag-reads/**
+    - tools/oracle/cases/management/user-activity/entity-breakdown.yaml
+    - docs/deviations/B3091.yaml
+    - docs/deviations/B815.yaml
+    - docs/deviations/B798.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/common_daily_activity.py#L428-L436
+    why: The entity breakdown keys each record by its own entity column, or Unassigned.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/repositories/daily_activity_repository.py#L277-L300
+    why: daily_rows returns the table's Prisma rows, which carry the entity column the Protocol leaves out.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/repositories/daily_activity.py#L163-L186
+    why: The Protocol the contract mirror follows, without the per-table column.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2878-L2889
+    why: The user page decorates each entity with the user's email and alias once the entity is the user id.
+dod:
+  - text: >-
+      A paginated daily row carries its table's entity column as entity_id, None when the column is null, and the
+      contract probes still read and write the Protocol's fields unchanged.
+    proof: [db-tests, oracle]
+  - text: >-
+      The page conversion keys breakdown.entities by each row's entity id and puts a missing or empty one under
+      Unassigned.
+    proof: [page-tests]
+  - text: >-
+      The team-activity and tag-reads cases compare breakdown.entities with no ignore, and the user page shows the
+      user's entity with its email metadata.
+    proof: [no-entity-ignores, oracle]
+  - text: The B3091, B815 and B798 deviation rows for the missing entity column are gone.
+    proof: [deviation-rows]
+checks:
+  optional: []
+  commands:
+    - id: db-tests
+      why: the repository does not read the entity column, or a daily activity repository or contract test broke
+      run: >-
+        cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^daily_activity_repository::tests::postgres::reports::postgres_daily_rows_carry_the_entity_column$/)'
+        && cargo nextest run --locked -p betterlite-db --no-tests=fail -E 'test(/^daily_activity_repository::/) | test(/^daily_activity_contracts::/)'
+    - id: page-tests
+      why: the page conversion still drops the entity id, or a daily activity page test broke
+      run: >-
+        cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity::pages::read_service::page_entities_key_by_the_row_entity_id$/)'
+        && cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^daily_activity::/) | test(/^usage_ai_chat::/)'
+    - id: no-entity-ignores
+      why: a team-activity or tag-reads case still ignores the entities map, or the user entity case is missing
+      run: >-
+        test -z "$(grep -rln 'breakdown/entities' tools/oracle/cases/management/team-activity tools/oracle/cases/management/tag-reads)"
+        && test -f tools/oracle/cases/management/user-activity/entity-breakdown.yaml
+    - id: deviation-rows
+      why: a deviation row still records the missing entity column
+      run: test -z "$(grep -ln 'Unassigned' docs/deviations/B3091.yaml docs/deviations/B815.yaml docs/deviations/B798.yaml)"
+oracle_cases:
+  - tools/oracle/cases/management/team-activity/admin-view-all.yaml
+  - tools/oracle/cases/management/team-activity/missing-user.yaml
+  - tools/oracle/cases/management/team-activity/daily-defaults-and-forwarded-scope.yaml
+  - tools/oracle/cases/management/team-activity/requested-key-intersection.yaml
+  - tools/oracle/cases/management/team-activity/own-keys-and-empty-keys.yaml
+  - tools/oracle/cases/management/team-activity/all-teams-must-allow-full-view.yaml
+  - tools/oracle/cases/management/tag-reads/multi-tag-attribution.yaml
+  - tools/oracle/cases/management/tag-reads/unrelated-requested-key.yaml
+  - tools/oracle/cases/management/tag-reads/auth-and-role-matrix.yaml
+  - tools/oracle/cases/management/tag-reads/internal-user-owned-keys.yaml
+  - tools/oracle/cases/management/user-activity/entity-breakdown.yaml
+  - tools/oracle/cases/management/user-activity/daily-page.yaml
+  - tools/oracle/cases/helpers/daily-activity-contracts/page-and-cursor-records.yaml
+deviations: []
+out_of_scope:
+  - "The aggregation, entity metadata merge and Unassigned fallback themselves: B3091 built them and they already key by DailySpendRecord.entity_id."
+  - "The routes that pass entity_id_field and entity metadata (team, tag, user, organization, customer, agent pages): B815, B1604, B798 and the daily activity route tasks wired them; this task only fills the value they read."
+  - "B074's usage chat cases, which show the team and tag summaries; they run after this task."
+  - "The aggregated (rollup) path: its EntityRollupRow already has entity_id."
+pitfalls:
+  - "The tag table's entity column is named tag, not tag_id; read the name from DailyActivityTable::metadata().entity_field, never a per-table match."
+  - "The contract probe compares the serialized row with LiteLLM's Protocol dataclass, so entity_id must be skipped when None or page-and-cursor-records.yaml fails."
+  - "Remove only the breakdown/entities ignore entries; the other ignores in those cases cover different fields."
+  - "Some team-activity cases seed rows for several teams, so their entities maps gain one entry per team; expect several keys, not one."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

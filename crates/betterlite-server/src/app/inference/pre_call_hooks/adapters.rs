@@ -17,11 +17,12 @@ use serde::Deserialize as _;
 use serde::de::IntoDeserializer as _;
 use serde::de::value::{Error as NameError, StrDeserializer};
 
+use super::compression::ArmingState;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pre_call_hook::walk::ports::{PreCallMode, PreCallRequest};
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey;
-use crate::pre_call::ports::{CompressionArming, PreCallHooks};
+use crate::pre_call::ports::PreCallHooks;
 use crate::pre_call::route_type::RouteType;
 use crate::proxy_logging::state::{ProxyLogging, callbacks};
 
@@ -32,6 +33,7 @@ pub(super) const RAISED_STATUS: u16 = 500;
 // proxy_logging_obj.pre_call_hook with LiteLLM's default endpoint type and the step's one flag
 pub(super) struct ProxyPreCallHooks {
     pub(super) logging: Arc<ProxyLogging>,
+    pub(super) context: ArmingState,
 }
 
 #[async_trait]
@@ -46,6 +48,11 @@ where
         route_type: RouteType,
         skip_guardrails: bool,
     ) -> Result<JsonMap, PreCallFailure> {
+        let context = self
+            .context
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
         let installed = self
             .logging
             .pre_call
@@ -55,7 +62,13 @@ where
         let Some(hook) = installed else {
             return Ok(data);
         };
-        let listed = callbacks::callbacks(&self.logging).await;
+        let mut listed = callbacks::callbacks(&self.logging).await;
+        listed.retain(|callback| {
+            callback
+                .guardrail()
+                .and_then(|guard| guard.guardrail_name())
+                .is_none_or(|name| !context.suppressed_guardrails.contains(name))
+        });
         let mode = if skip_guardrails {
             PreCallMode::SkipGuardrails
         } else {
@@ -143,12 +156,4 @@ pub(super) fn proxy_exception(message: String, error_type: &str, status: u16) ->
         openai_code: None,
         provider_specific_fields: BTreeMap::new(),
     })
-}
-
-// arm_pre_call when policy_for_model finds no auto router compression policy; B3546 replaces it
-pub(super) struct NoCompressionPolicy;
-
-#[async_trait]
-impl CompressionArming for NoCompressionPolicy {
-    async fn arm(&self, _data: &mut JsonMap) {}
 }
