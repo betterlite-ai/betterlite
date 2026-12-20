@@ -24,7 +24,7 @@ deviations:
   - what: The content-filter gate on a fallback hop counts the hop's model group as attempted, where LiteLLM records the exact fallback target key, so a hop started by a parameterized fallback entry is gated as if its bare group had been tried.
     why: The hop request carries the walk's attempted keys but not the key of the entry that started it; the bare group is the same key for every plain string or single-model entry.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/fallback_event_handlers.py#L600-L625
-  - what: A parameterized "*" default fallback (fallbacks [{"*": [{"model": "chat", "api_base": "..."}]}]) routes a model no group serves to the entry's model group, without the entry's other parameters.
+  - what: 'A parameterized "*" default fallback (fallbacks [{"*": [{"model": "chat", "api_base": "..."}]}]) routes a model no group serves to the entry''s model group, without the entry''s other parameters.'
     why: LiteLLM's _get_first_default_fallback returns the dict itself and _common_checks_available_deployment hands it to _get_all_deployments as the model name, so the request fails with a TypeError and a 500. No working setup relies on that crash; the model group is the one value the entry routes by.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7997-L8008
   - what: The same parameterized "*" entry reaches the selection as its model group, where LiteLLM passes the dict on as the model.
