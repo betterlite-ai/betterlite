@@ -26,6 +26,8 @@ description: >-
   Tests. completion_ports/tests.rs builds a ProxyRouter from B10248's RouterParts with two deployments of one model group and hands it to the adapters as an `Arc<ProxyRouter>` source. It checks that each selection adapter returns the same deployment id the router's own selection returns, that a source answering NoRouter makes selection fail with "No models configured on proxy", that the stamp adapter sets num_retries and the failed deployment id on the error, that the fallback adapter moves a failing attempt to the second deployment, that the pre-call adapter hands a rate-limited deployment to a recording SetCooldown once with the router's cooldown time, and that the compaction adapter hands the request back unchanged. On the branch completion_ports/tests.rs still holds only `#![cfg(test)]`, so these six cases are the work left besides keeping the moved api_base tests green; the inputs the adapters take beyond the router come from small fakes in completion_ports/tests/ (a recording SetCooldown, a ParamSupport and TokenLimits that answer nothing, a TokenCounter that counts nothing), since their production forms are B10543's. No route calls RouterCompletion in this task, so there are no HTTP oracle cases; the routes that use it prove it.
 scope:
   paths:
+  - "crates/betterlite-server/src/app/callbacks/alerting/tests/ports.rs"
+  - "crates/betterlite-server/src/api/responses_routes/stream/state/tests.rs"
   - "crates/betterlite-server/src/app/callbacks/alerting/outage/router.rs"
   - "crates/betterlite-server/src/api/responses_routes/stream/state.rs"
   - "crates/betterlite-router/src/static_eligibility/optional.rs"
