@@ -45,6 +45,7 @@ use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::response_chat_dispatch::input::StreamStamps;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::openai_base_config::Object as Hidden;
 use futures_util::{
     StreamExt as _,
     stream::{iter, pending},
@@ -477,6 +478,7 @@ async fn full_result() {
         String::from("chat"),
         ApiLimits::default(),
         StreamStamps::default(),
+        Hidden::new(),
     );
     assert_eq!(translated.next().await.unwrap().unwrap(), item);
     assert!(translated.next().await.is_none());

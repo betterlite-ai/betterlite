@@ -14,6 +14,7 @@ use betterlite_core::api::response_chat_dispatch::port::{
     ResponsesEventStream, TypedChunkStream as _,
 };
 use betterlite_core::api::response_chat_dispatch::stream::{StreamConfig, TranslatedStream};
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object;
@@ -93,11 +94,16 @@ impl AsyncDataGenerator<()> for CursorGenerator {
             Err(error) => return once(ready(Err(error))).boxed(),
         };
         let mut response = input.response;
+        let hidden = match transcode(&response.hidden) {
+            Ok(hidden) => hidden,
+            Err(error) => return once(ready(Err(io::Error::other(error)))).boxed(),
+        };
         response.items = translate(
             response.items,
             call.seed.model.clone(),
             self.limits,
             self.stamps,
+            hidden,
         );
         let outgoing = GeneratorInput {
             response,
@@ -152,32 +158,37 @@ pub(super) fn translate(
     model: String,
     limits: ApiLimits,
     stamps: StreamStamps,
+    stream_hidden: Object,
 ) -> ItemStream {
-    async_stream::stream!{
-        let Some(first)=items.next().await else{return;};
-        if matches!(&first,Ok(StreamItem::Chunk(chunk)) if chunk.kind==ChunkKind::ModelFull){
+    async_stream::stream! {
+        let Some(first) = items.next().await else { return; };
+        if matches!(&first, Ok(StreamItem::Chunk(chunk)) if chunk.kind == ChunkKind::ModelFull) {
             yield first;
-            while let Some(item)=items.next().await{yield item;}
+            while let Some(item) = items.next().await {
+                yield item;
+            }
             return;
         }
-        let source=Events{items:once(ready(first)).chain(items).boxed(),hidden:Object::new()};
-        let config=StreamConfig{model:&model,provider:"",json_mode:Some(false),limits,stamps};
-        let mut chat=TranslatedStream::new(Box::new(source),&config);
+        let source = Events { items: once(ready(first)).chain(items).boxed(), hidden: stream_hidden };
+        let config = StreamConfig { model: &model, provider: "", json_mode: Some(false), limits, stamps };
+        let mut chat = TranslatedStream::new(Box::new(source), &config);
         loop {
-            match chat.next_chunk().await{
-                Ok(Some(value))=>{
-                    let Json::Object(mut body)=value else{break;};
-                    let hidden=if let Some(Json::Object(fields))=body.shift_remove("_hidden_params"){
+            match chat.next_chunk().await {
+                Ok(Some(value)) => {
+                    let Json::Object(mut body) = value else { break; };
+                    let hidden = if let Some(Json::Object(fields)) = body.shift_remove("_hidden_params") {
                         fields
-                    }else{JsonObject::new()};
-                    yield Ok(StreamItem::Chunk(StreamChunk{body,hidden,kind:ChunkKind::ModelStream}));
+                    } else {
+                        JsonObject::new()
+                    };
+                    yield Ok(StreamItem::Chunk(StreamChunk { body, hidden, kind: ChunkKind::ModelStream }));
                 }
-                Ok(None)=>break,
-                Err(error)=>{
-                    let (status,message)=error_status_and_message(&EventFailure::from(error));
-                    yield Err(StreamFailure{
-                        message,error_type:FailureType::Missing,param:FailureParam::Null,
-                        status_code:Some(status),code:None,body:None,kind:FailureKind::Other,
+                Ok(None) => break,
+                Err(error) => {
+                    let (status, message) = error_status_and_message(&EventFailure::from(error));
+                    yield Err(StreamFailure {
+                        message, error_type: FailureType::Missing, param: FailureParam::Null,
+                        status_code: Some(status), code: None, body: None, kind: FailureKind::Other,
                     });
                     break;
                 }
@@ -185,3 +196,5 @@ pub(super) fn translate(
         }
     }.boxed()
 }
+
+mod tests;
