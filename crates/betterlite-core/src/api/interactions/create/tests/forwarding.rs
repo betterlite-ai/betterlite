@@ -150,6 +150,7 @@ fn assert_rich_environment(config: &Config, api_base: &str) {
         panic!("the native config validates one environment");
     };
     assert_eq!(seen.model, "gemini-2.5-flash");
+    assert_eq!(seen.api_key.as_deref(), Some("fixture-key"));
     assert_eq!(
         seen.headers.get("x-extra").map(String::as_str),
         Some("extra")
@@ -160,13 +161,20 @@ fn assert_rich_environment(config: &Config, api_base: &str) {
         .expect("the environment sees litellm params");
     assert_param_texts(
         params,
-        &[
-            ("api_base", api_base),
-            ("api_key", "fixture-key"),
-            ("litellm_call_id", "call-rich"),
-        ],
+        &[("api_base", api_base), ("litellm_call_id", "call-rich")],
     );
+    assert!(!params.contains_key("api_key"));
     assert_eq!(params.get("agent_config"), Some(&dynamic_agent_config()));
+    let urls = config.urls();
+    let [url] = urls.as_slice() else {
+        panic!("the native config builds one url");
+    };
+    assert_eq!(url.api_key.as_deref(), Some("fixture-key"));
+    assert_param_texts(
+        &url.litellm_params,
+        &[("api_base", api_base), ("litellm_call_id", "call-rich")],
+    );
+    assert!(!url.litellm_params.contains_key("api_key"));
 }
 
 fn assert_rich_generation_config(optional: &Params) {
@@ -250,12 +258,9 @@ fn assert_rich_transform(config: &Config, api_base: &str) {
     );
     assert_param_texts(
         &seen.litellm_params,
-        &[
-            ("api_base", api_base),
-            ("api_key", "fixture-key"),
-            ("litellm_call_id", "call-rich"),
-        ],
+        &[("api_base", api_base), ("litellm_call_id", "call-rich")],
     );
+    assert!(!seen.litellm_params.contains_key("api_key"));
     assert_rich_input(seen);
     assert_rich_optional_params(&seen.optional_params);
 }
@@ -864,22 +869,26 @@ fn assert_configured_destination(config: &Config, api_base: &str) {
     let [environment] = environments.as_slice() else {
         panic!("the native config validates one environment");
     };
+    assert_eq!(environment.api_key.as_deref(), Some("trusted-key"));
     let params = environment
         .litellm_params
         .as_ref()
         .expect("the environment sees litellm params");
-    assert_param_texts(
-        params,
-        &[("api_base", api_base), ("api_key", "trusted-key")],
-    );
+    assert_param_texts(params, &[("api_base", api_base)]);
+    assert!(!params.contains_key("api_key"));
+    let urls = config.urls();
+    let [url] = urls.as_slice() else {
+        panic!("the native config builds one url");
+    };
+    assert_eq!(url.api_key.as_deref(), Some("trusted-key"));
+    assert_param_texts(&url.litellm_params, &[("api_base", api_base)]);
+    assert!(!url.litellm_params.contains_key("api_key"));
     let transforms = config.transforms();
     let [transform] = transforms.as_slice() else {
         panic!("the native config transforms one request");
     };
-    assert_param_texts(
-        &transform.litellm_params,
-        &[("api_base", api_base), ("api_key", "trusted-key")],
-    );
+    assert_param_texts(&transform.litellm_params, &[("api_base", api_base)]);
+    assert!(!transform.litellm_params.contains_key("api_key"));
     let rendered = format!("{transform:?}");
     assert!(!rendered.contains("malicious.invalid"));
     assert!(!rendered.contains("malicious-key"));

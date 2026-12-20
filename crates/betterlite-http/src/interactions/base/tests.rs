@@ -10,7 +10,7 @@ use betterlite_models::identity::provider_id::ProviderId;
 use reqwest::blocking::ClientBuilder as BlockingClientBuilder;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use rstest::rstest;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
 
 use super::clients::{HttpClients, async_client, client_policy};
@@ -18,7 +18,7 @@ use super::transport::response::{read_body, response_headers};
 use super::transport::{query_pairs, refuse_unusable_proxy, request_headers, request_url};
 use super::{
     CallFailure, ClientError, DEFAULT_PROVIDER, ErrorClasses, Params, PreparedRequest,
-    RequestFailure, RequestHeaders, ResponseHeaders, api_base, handle_error,
+    RequestFailure, RequestHeaders, ResponseHeaders, api_base, handle_error, take_api_key,
 };
 use crate::proxy::base_builder;
 use crate::proxy::limits::ReadError;
@@ -473,6 +473,50 @@ fn api_base_refuses_a_value_that_is_not_a_string() {
             expected: "a string"
         }
     ));
+}
+
+#[rstest]
+#[case::text(
+    r#"{"api_key": "secret-1", "api_base": "http://host/v1"}"#,
+    Some("secret-1")
+)]
+#[case::null(r#"{"api_key": null, "api_base": "http://host/v1"}"#, None)]
+#[case::absent(r#"{"api_base": "http://host/v1"}"#, None)]
+fn typed_key_take_api_key_lifts_a_string_and_drops_a_null_or_absent_key(
+    #[case] text: &str,
+    #[case] expected: Option<&str>,
+) {
+    let mut params = support::params(text);
+
+    let lifted = take_api_key(&mut params).unwrap();
+
+    assert_eq!(
+        lifted.as_ref().map(|key| key.expose_secret().as_str()),
+        expected
+    );
+    assert!(!params.contains_key("api_key"));
+    assert_eq!(params.len(), 1_usize);
+    assert!(params.contains_key("api_base"));
+}
+
+#[rstest]
+#[case::number(r#"{"api_key": 7}"#)]
+#[case::boolean(r#"{"api_key": true}"#)]
+#[case::list(r#"{"api_key": ["a"]}"#)]
+#[case::object(r#"{"api_key": {"a": 1}}"#)]
+fn typed_key_take_api_key_refuses_a_value_that_is_not_a_string(#[case] text: &str) {
+    let mut params = support::params(text);
+
+    let failure = take_api_key(&mut params).unwrap_err();
+
+    assert!(matches!(
+        failure,
+        ClientError::FieldType {
+            field: "api_key",
+            expected: "a string"
+        }
+    ));
+    assert!(!params.contains_key("api_key"));
 }
 
 #[rstest]
