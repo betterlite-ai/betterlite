@@ -100,9 +100,12 @@ fn initial_observation(request: &PreCallRequest<'_>) -> BaselineObservation {
     }
 }
 
-enum CheckedTarget<'target> {
-    Native(&'target NativePredictionTarget),
-    Rejected(&'static str),
+enum Admission<'context> {
+    Native(&'context NativePredictionTarget),
+    Uncertain {
+        available_at: f64,
+        reason: &'context str,
+    },
 }
 
 fn prediction_target(
@@ -160,18 +163,25 @@ where
     })
 }
 
-fn checked_target<'target, C, R, T, S, M>(
+fn checked_target<'context, C, R, T, S, M>(
     collector: &Collector<C, R, T, S, M>,
-    context: &'target BaselineContext,
+    context: &'context BaselineContext,
     event: &CompletionEvent<'_>,
-) -> CheckedTarget<'target> {
+) -> Admission<'context> {
+    let available_at = event.completion_start_time;
     match &context.target {
-        PredictionTarget::Unsupported(reason) => CheckedTarget::Rejected(reason.reason()),
+        PredictionTarget::Unsupported(reason) => Admission::Uncertain {
+            available_at,
+            reason: reason.reason(),
+        },
         PredictionTarget::Native(target) => {
             if supported_baseline_recipient(target, &event.wire, &collector.anthropic) {
-                CheckedTarget::Native(target)
+                Admission::Native(target)
             } else {
-                CheckedTarget::Rejected("unsupported_baseline_recipient")
+                Admission::Uncertain {
+                    available_at,
+                    reason: "unsupported_baseline_recipient",
+                }
             }
         }
     }
@@ -222,25 +232,24 @@ fn admitted<'context, C: Clock, R, T, S, M>(
     collector: &Collector<C, R, T, S, M>,
     context: &'context BaselineContext,
     event: &CompletionEvent<'_>,
-) -> Result<&'context NativePredictionTarget, (f64, &'context str)> {
+) -> Admission<'context> {
     let started = context.capture.observation.started_at;
-    let available = event.completion_start_time;
     let now = collector.clock.now();
     let complete = event.provider == "anthropic"
         && event.status_code == 200
         && (!event.stream || event.prompt_cache_response_complete);
-    let within_window = (started..=now).contains(&available);
+    let within_window = (started..=now).contains(&event.completion_start_time);
     if context.invalidated.is_some() || !complete || !within_window {
         let reason = context
             .invalidated
             .as_deref()
             .unwrap_or("incomplete_response");
-        return Err((started.max(now), reason));
+        return Admission::Uncertain {
+            available_at: started.max(now),
+            reason,
+        };
     }
-    match checked_target(collector, context, event) {
-        CheckedTarget::Native(target) => Ok(target),
-        CheckedTarget::Rejected(reason) => Err((available, reason)),
-    }
+    checked_target(collector, context, event)
 }
 
 pub(super) async fn capture<C, R, T, S, M>(
@@ -259,7 +268,10 @@ where
         return Some(response_cache_capture(context));
     }
     match admitted(collector, context, event) {
-        Ok(target) => complete_capture(collector, context, event, target).await,
-        Err((available_at, reason)) => Some(uncertain(&context.capture, available_at, reason)),
+        Admission::Native(target) => complete_capture(collector, context, event, target).await,
+        Admission::Uncertain {
+            available_at,
+            reason,
+        } => Some(uncertain(&context.capture, available_at, reason)),
     }
 }
