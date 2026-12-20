@@ -62,10 +62,8 @@ fn quoted(text: &str) -> String {
             '\t' => out.push_str("\\t"),
             '\u{08}' => out.push_str("\\b"),
             '\u{0c}' => out.push_str("\\f"),
-            symbol if !(0x20..=0x7e).contains(&u32::from(symbol)) => {
-                push_escaped(symbol, &mut out);
-            }
-            symbol => out.push(symbol),
+            ' '..='~' => out.push(source),
+            other => push_escaped(other, &mut out),
         }
     }
     out.push('"');
