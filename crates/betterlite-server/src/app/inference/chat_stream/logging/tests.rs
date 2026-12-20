@@ -280,7 +280,7 @@ async fn baseline_invalidation_reads_the_injected_clock() {
     let observation = observation_of(&parking).expect("the published observation");
     let original = capture_object(100.5_f64);
     let available = assert_invalidation_fields(&observation, &original, "incomplete_response");
-    assert!((available - 200.0_f64).abs() < f64::EPSILON);
+    assert!(available.mul_add(1.0_f64, -200.0_f64).abs() < f64::EPSILON);
 }
 
 #[tokio::test]

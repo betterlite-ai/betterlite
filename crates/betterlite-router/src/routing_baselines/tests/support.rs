@@ -340,7 +340,8 @@ impl BlockingCounter {
 
 impl TokenCounter for BlockingCounter {
     async fn count(&self, _: &str, _: &SecretString, _: &Json, _: &str) -> Option<i64> {
-        self.entered.send_modify(|entered| *entered += 1);
+        self.entered
+            .send_modify(|entered| *entered = entered.saturating_add(1_usize));
         let _permit = self.release.acquire().await.ok()?;
         Some(1)
     }
