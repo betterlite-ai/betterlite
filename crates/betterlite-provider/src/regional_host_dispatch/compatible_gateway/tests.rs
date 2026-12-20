@@ -12,6 +12,7 @@ use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
+use betterlite_prompts::arguments::json::{Json, Object};
 use rstest::rstest;
 use secrecy::SecretString;
 use url::Url;
@@ -88,7 +89,10 @@ const PARTS: &[u8] = br#"{"model":"g","messages":[{"role":"user","content":[{"ty
 const CUSTOM: &[u8] = br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":7,"route_marker":"kept"}"#;
 const REASONING: &[u8] =
     br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"low"}"#;
-const REASONING_COSTS: &str = r#"{"tencent/deepseek-v3": {"litellm_provider": "tencent", "mode": "chat", "supports_reasoning": true}}"#;
+const REASONING_COSTS: &str = r#"{
+    "tencent/deepseek-v3": {"litellm_provider": "tencent", "mode": "chat", "supports_reasoning": true},
+    "tencent/minimax-m3": {"litellm_provider": "tencent", "mode": "chat", "supports_reasoning": true, "supports_adaptive_thinking": true}
+}"#;
 
 // Every compatible arm posts the provider's own chat body to get_llm_provider's base with the deployment's bearer.
 #[rstest]
@@ -233,6 +237,38 @@ fn a_reasoning_tencent_model_maps_the_effort_into_thinking() {
         sent.contains("\"thinking\":{\"type\":\"enabled\"}"),
         "{sent}"
     );
+}
+
+fn tencent_thinking_body(model: &str) -> Object {
+    let input = br#"{"model":"g","messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled","budget_tokens":128},"reasoning_effort":"none"}"#;
+    let deployment = with_runtime(
+        entry(model, "https://host"),
+        reasoning_runtime(REASONING_COSTS),
+    );
+    let prepared = Provider::Regional(Regional::Tencent)
+        .prepare(&request(input), &deployment, &catalog())
+        .unwrap();
+    serde_json::from_str(&sent_compatible(prepared)).unwrap()
+}
+
+#[test]
+fn tencent_adaptive_model_sends_enabled_thinking_as_adaptive() {
+    let body = tencent_thinking_body("minimax-m3");
+    let expected =
+        serde_json::from_str::<Json>(r#"{"type":"adaptive","budget_tokens":128}"#).unwrap();
+    assert_eq!(body["thinking"], expected);
+    assert!(!body.contains_key("reasoning_effort"));
+    assert!(!body.contains_key("extra_body"));
+}
+
+#[test]
+fn tencent_adaptive_flag_absent_keeps_enabled() {
+    let body = tencent_thinking_body("deepseek-v3");
+    let expected =
+        serde_json::from_str::<Json>(r#"{"type":"enabled","budget_tokens":128}"#).unwrap();
+    assert_eq!(body["thinking"], expected);
+    assert!(!body.contains_key("reasoning_effort"));
+    assert!(!body.contains_key("extra_body"));
 }
 
 // Without the cost map's flag the effort is not one of the model's names, and the mapping answers 400.
