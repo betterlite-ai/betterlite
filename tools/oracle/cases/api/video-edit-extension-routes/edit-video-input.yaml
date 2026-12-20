@@ -1,0 +1,49 @@
+kind: http_scenario
+name: video-edit-video-input
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: film}
+  general_settings: {master_key: sk-test}
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: named-video-file
+    request:
+      method: POST
+      path: /v1/videos/edits
+      headers: {authorization: Bearer sk-test}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: cinema}
+          - {name: prompt, text: paint}
+          - {name: video, filename: clip.mp4, content_type: video/mp4, text: abc}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: job, object: video, status: queued}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: object-reference
+    request:
+      method: POST
+      path: /videos/edits
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: cinema, prompt: paint, video: {id: video_1}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: job, object: video, status: queued}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []

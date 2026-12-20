@@ -1,0 +1,29 @@
+kind: http_scenario
+name: video-edit-provider-pick
+config: |-
+  model_list:
+    - model_name: cinema
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}"
+        api_key: sk-upstream
+      model_info: {id: film}
+  general_settings: {master_key: sk-test}
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: header-wins
+    request:
+      method: POST
+      path: /videos/edits?custom_llm_provider=azure
+      headers: {authorization: Bearer sk-test, content-type: application/json, custom-llm-provider: openai}
+      body: {model: cinema, prompt: paint, video: {id: video_1}, custom_llm_provider: gemini}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: job, object: video, status: queued}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []

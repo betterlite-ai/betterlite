@@ -1,0 +1,15 @@
+task: B6360
+deviations:
+  - what: GET on the four edit and extension paths returns 405. LiteLLM treats the final segment as a video ID.
+    why: Axum chooses the static route before matching methods. Neither reserved segment is a real video ID.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L209-L220
+  - what: An empty edit upload yields an empty video_id without a file. LiteLLM wraps even zero bytes in a named buffer.
+    why: B6360 explicitly asks for an empty upload to be omitted. The buffered B1101 file carries the original name and bytes for every nonempty upload.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/image_endpoints/endpoints.py#L45-L64
+  - what: An unreadable request or missing required SDK argument returns a 400 with a proxy error and call ID when it reaches the handler.
+    why: A malformed request is a client error. Passing missing arguments to Python can instead raise a TypeError that surfaces as a 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L1341-L1352
+  - what: Unsupported providers on direct calls return 400 instead of a generic 500.
+    why: Both routes preserve B3342's classification of an invalid provider as a caller error.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/videos/main.py#L1430-L1436
+kept_bugs: []
