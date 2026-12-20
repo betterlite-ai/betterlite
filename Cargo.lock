@@ -4757,10 +4757,12 @@ dependencies = [
 name = "betterlite-router-ports"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "betterlite-bedrock",
  "betterlite-config",
  "betterlite-context",
  "betterlite-core",
+ "betterlite-error",
  "betterlite-logging",
  "betterlite-models",
  "betterlite-openai",
@@ -4768,11 +4770,13 @@ dependencies = [
  "betterlite-router",
  "betterlite-sdk",
  "betterlite-vertex",
+ "chrono",
  "futures-util",
  "indexmap 2.14.2",
  "jiff",
  "jiff-tzdb",
  "mutants",
+ "rand 0.10.3",
  "rstest",
  "secrecy",
  "serde_json",
