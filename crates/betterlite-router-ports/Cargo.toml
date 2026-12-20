@@ -19,6 +19,7 @@ betterlite-openai = { path = "../betterlite-openai" }
 betterlite-redis = { path = "../betterlite-redis" }
 betterlite-router = { path = "../betterlite-router" }
 betterlite-sdk = { path = "../betterlite-sdk" }
+betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 betterlite-vertex = { path = "../betterlite-vertex" }
 chrono = { workspace = true, features = ["clock"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
@@ -33,6 +34,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+betterlite-http = { path = "../betterlite-http" }
 betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 jiff-tzdb = "0.1.9"
 mutants = "0.0.4"

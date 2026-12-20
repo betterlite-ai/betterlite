@@ -99,7 +99,7 @@ deviations: []
 out_of_scope:
   - "Running the four iterators here on real streams: B10309."
   - "The legacy aporia callback built from callbacks: [aporia]: B107."
-  - "CustomCode, the one kind left in the NotBuilt list after this task: B10330 and B10331."
+  - "CustomCode, which stays in the NotBuilt list: B10330 and B10331. DecisionModel: B10601."
 pitfalls:
   - "AIM's moderation hook calls the same endpoint as pre_call with hook \"moderation\"; keep the hook name LiteLLM sends."
   - "Cato's pre_call returns the data it rewrote, so write it back through PreCallOutcome as LiveCallback expects."

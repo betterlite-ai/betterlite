@@ -21,7 +21,8 @@ type NamedHook = (String, Arc<dyn ProxyCallback>);
 pub fn configured(state: &ServerState) -> Result<Vec<NamedHook>, RegistryError> {
     let mut hooks = Vec::new();
     for name in &state.config.sections.callback_settings.callbacks {
-        if HOOK_NAMES.contains(&name.as_str()) {
+        // The resolver still needs compression in HOOK_NAMES to bypass the logger catalog.
+        if HOOK_NAMES.contains(&name.as_str()) && name != "compression_interception" {
             hooks.push((name.clone(), hook_for(name, state)?));
         }
     }

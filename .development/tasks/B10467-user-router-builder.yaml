@@ -173,7 +173,7 @@ pitfalls:
   - "B9946's ChatTarget looks a request's model_info.id up in its ChatCalls' deployments first; give the user router's target the ChatCalls built from the user's Config, or a crafted id calls a config.yaml deployment with the proxy's key."
   - "Keep the user router out of B9946's slot and ServerState; the slot must still hand every proxy route the one shared RouterCalls."
   - "ConfigLoader::load runs on its own thread with a 64 MiB stack; call it once per build, not once per key."
-  - "The RouterGeneric executor list grows as B7430, B6460, B8636 and B10196 land; build it in the split function so the user router always gets the same list as the proxy's."
+  - "The RouterGeneric executor list grows as B7430, B6460, B8636, B10196 and B10602 (adecisions and asystemone) land; build it in the split function so the user router always gets the same list as the proxy's."
 review_level: security
 budget:
   max_changed_lines: 1500
