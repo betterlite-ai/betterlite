@@ -16,6 +16,7 @@ use serde::Serialize;
 
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
+use crate::api::video_character_routes::LOOKUPS;
 use crate::app::admin::{debugging, prompts};
 use crate::app::management::KEYED_PATHS;
 use crate::auth::auth_errors::raised_exception;
@@ -148,6 +149,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
             .iter()
             .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern))
         || classifier::is_mcp_discovery_route(route, Some(method))
+        || check_route_access(route, &LOOKUPS)
         || check_route_access(route, &RESOURCE_ROUTE_PATTERNS);
     recognized
         .then_some(())

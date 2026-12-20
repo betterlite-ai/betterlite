@@ -3,7 +3,12 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::api::video_router_calls::calls::VideoRouterCalls;
+use crate::api::video_router_calls::route::{VideoRoute, VideoRouteView};
+use crate::api::video_router_calls::types::VideoCallKind;
+use crate::operation::video_create_character::Routing;
 use async_trait::async_trait;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use betterlite_openai::videos::VideoOptions;
@@ -51,4 +56,109 @@ async fn no_router_or_user_model() {
     };
     assert_eq!(status, ProxyModelNotFoundError::STATUS.as_u16());
     assert!(message.contains("/videos/characters"));
+}
+
+struct Private;
+
+impl VideoRouteView for Private {
+    fn is_recognized_model(&self, _model: &str) -> bool {
+        false
+    }
+    fn map_team_model(&self, _model: &str, _team_id: &str) -> Option<String> {
+        None
+    }
+    fn team_public_model_names_has(&self, model: &str) -> bool {
+        model == "team-model"
+    }
+    fn model_names_has(&self, _model: &str) -> bool {
+        false
+    }
+    fn pass_through_all_models(&self) -> bool {
+        true
+    }
+    fn has_default_or_pattern(&self) -> bool {
+        false
+    }
+    fn deployment_names_has(&self, _model: &str) -> bool {
+        false
+    }
+}
+
+macro_rules! rejects {
+    ($($method:ident),+) => {
+        #[async_trait]
+        impl VideoRouterCalls for Private {
+            async fn avideo_create_character(&self,model:&str,args:VideoCallArgs)->Result<VideoReply,VideoRouterError>{
+                assert_eq!(model,"team-model");
+                assert!(!args.specific_deployment);
+                Err(VideoRouterError::not_found(VideoCallKind::CreateCharacter,model))
+            }
+            $(async fn $method(&self,_model:&str,_args:VideoCallArgs)->Result<VideoReply,VideoRouterError>{
+                panic!("unexpected router call")
+            })+
+        }
+    };
+}
+
+rejects!(
+    avideo_get_character,
+    avideo_generation,
+    avideo_list,
+    avideo_status,
+    avideo_content,
+    avideo_remix,
+    avideo_edit,
+    avideo_extension
+);
+
+fn private_request() -> VideoCreateCharacterRequest {
+    let mut fields = VideoOptions::new();
+    fields.insert("model".to_owned(), JsonValue::from("team-model"));
+    VideoCreateCharacterRequest {
+        args: VideoCallArgs {
+            fields,
+            uploads: Vec::new(),
+            specific_deployment: false,
+        },
+        team_id: None,
+        admin: false,
+        user_model: None,
+        direct: Arc::new(Unused),
+        routing: Some(Routing {
+            view: Arc::new(Private),
+            calls: Arc::new(Private),
+        }),
+    }
+}
+
+#[test]
+fn private_model_and_key_shortcuts() {
+    let mut request = private_request();
+    let kind = VideoCallKind::CreateCharacter;
+    assert_eq!(request.plan(kind), VideoRoute::Direct);
+    request.admin = true;
+    assert!(matches!(request.plan(kind), VideoRoute::Router { .. }));
+    request.team_id = Some("team".to_owned());
+    assert_eq!(request.plan(kind), VideoRoute::Direct);
+    request
+        .args
+        .fields
+        .insert("api_key".to_owned(), JsonValue::from("sk-custom"));
+    assert!(matches!(request.plan(kind), VideoRoute::Router { .. }));
+    request.routing = None;
+    assert_eq!(request.plan(kind), VideoRoute::Direct);
+}
+
+#[tokio::test]
+async fn router_failure_never_retries_sdk() {
+    let mut request = private_request();
+    request.admin = true;
+    let context = CallContext::start(CallInputs {
+        now: || SystemTime::UNIX_EPOCH,
+        id: Uuid::nil,
+        deadline: None,
+        privacy: false,
+    });
+    let error = super::execute(request, &context).await.unwrap_err();
+    assert!(matches!(error, DispatchError::Rejected{message,..} if message.contains("team-model")));
 }

@@ -1,0 +1,12 @@
+task: B3345
+deviations:
+  - what: GET on either character collection returns 405 instead of invoking video status.
+    why: Axum chooses the static POST path before checking the method.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L516
+  - what: GET on either character path ending in /content retrieves character "content".
+    why: Axum gives the static characters segment priority over the video id in the content route.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L619
+  - what: Creation rejects form overrides of api_base, base_url, extra_headers or mock_response.
+    why: Only configured destinations and headers may receive deployment credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L563
+kept_bugs: []
