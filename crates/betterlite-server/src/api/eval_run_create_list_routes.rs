@@ -4,7 +4,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
-use axum::http::{Method, StatusCode, request::Parts};
+use axum::http::{Method, request::Parts};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::get;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -37,6 +37,21 @@ mod tests;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROVIDER: &str = "custom_llm_provider";
 
+#[derive(Clone, Copy)]
+enum Operation {
+    Create,
+    List,
+}
+
+impl From<Operation> for EvalCallKind {
+    fn from(operation: Operation) -> Self {
+        match operation {
+            Operation::Create => Self::CreateRun,
+            Operation::List => Self::ListRuns,
+        }
+    }
+}
+
 struct Routes {
     server: Arc<ServerState>,
     pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
@@ -55,11 +70,8 @@ pub fn routes(
         calls,
         service: sdk::service(server),
     };
-    let methods = get(handle)
-        .post(handle)
-        .head(|| async { StatusCode::METHOD_NOT_ALLOWED });
     Router::new()
-        .route("/v1/evals/{eval_id}/runs", methods)
+        .route("/v1/evals/{eval_id}/runs", get(handle).post(handle))
         .with_state(Arc::new(state))
 }
 
@@ -77,12 +89,12 @@ async fn handle(
     let query = query_values(parts.uri.query());
     let (kind, mut data) = if parts.method == Method::POST {
         match create_data(body, limit).await {
-            Ok(data) => (EvalCallKind::CreateRun, data),
+            Ok(data) => (Operation::Create, data),
             Err(response) => return *response,
         }
     } else {
         match list_data(&query) {
-            Ok(data) => (EvalCallKind::ListRuns, data),
+            Ok(data) => (Operation::List, data),
             Err(error) => return error.into_response(),
         }
     };
@@ -186,12 +198,12 @@ struct Call<'request> {
 }
 
 impl Call<'_> {
-    async fn process(&self, kind: EvalCallKind, data: Object, model: Option<&str>) -> Response {
+    async fn process(&self, kind: Operation, data: Object, model: Option<&str>) -> Response {
         let input = PreCallInput {
             data,
             request: self.parts,
             key: self.key,
-            route_type: kind.route_type(),
+            route_type: EvalCallKind::from(kind).route_type(),
             version: Some(VERSION),
             model,
             skip_guardrails: false,
@@ -210,7 +222,7 @@ impl Call<'_> {
 
     async fn invoke(
         &self,
-        kind: EvalCallKind,
+        kind: Operation,
         prepared: &mut PreCallOutput,
     ) -> Result<Response, Failure> {
         let service = self
@@ -219,10 +231,11 @@ impl Call<'_> {
             .as_ref()
             .map_err(|error| Failure::Redaction(error.clone()))?;
         // Keep the pre-call data for proxy hooks, apart from the deployment's credentials.
-        let fields = self
-            .state
-            .calls
-            .prepare(kind, prepared.data.clone(), self.view.team_id())?;
+        let fields = self.state.calls.prepare(
+            EvalCallKind::from(kind),
+            prepared.data.clone(),
+            self.view.team_id(),
+        )?;
         Box::pin(sdk::execute(
             service,
             kind,

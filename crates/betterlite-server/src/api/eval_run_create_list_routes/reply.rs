@@ -29,6 +29,7 @@ use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call_step::PreCallOutput;
+use crate::proxy_logging::adapters::rate_limited_exception;
 use crate::proxy_logging::state::FailureCall;
 use crate::proxy_logging::state::route_hooks::post_call_failure_hook;
 // ast-grep-ignore: no-long-names - ProxyLogging's shared hook retains the Python name
@@ -58,7 +59,7 @@ impl Failure {
         match self {
             Self::Admission(PreCallFailure::Proxy(exception)) => *exception,
             Self::Admission(PreCallFailure::Http { status, detail }) => http(status, &detail),
-            Self::Admission(PreCallFailure::RateLimited(error)) => http(429, &error.detail),
+            Self::Admission(PreCallFailure::RateLimited(error)) => rate_limited_exception(&error),
             Self::Redaction(_) => http(500, &JsonValue::from("redaction is unavailable")),
             Self::Routing(error) => {
                 let detail = error

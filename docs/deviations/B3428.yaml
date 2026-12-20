@@ -9,4 +9,13 @@ deviations:
   - what: POST rejects api_base, base_url, extra_headers and mock_response supplied in the request body.
     why: The gateway reserves upstream destinations, headers and mock responses for configuration. A request must not redirect deployment credentials or substitute a provider response.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L629-L648
+  - what: A finite POST timeout outside the nonnegative range of Duration returns 400 invalid_request_error with param timeout.
+    why: LiteLLM forwards the float to the HTTP handler where it can fail. The SDK needs a representable duration, so the route reports the invalid field before dispatch.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/evals/main.py#L1103-L1261
+  - what: POST and GET /v1/evals/{eval_id}/runs/ return 404 instead of a 307 redirect to the path without the trailing slash.
+    why: Axum matches the registered collection path exactly. The gateway does not redirect requests to an alternate spelling.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L578-L682
+  - what: HEAD uses the authenticated list route and returns its status and headers without the body.
+    why: FastAPI 0.136.3 registers GET and HEAD separately. The gateway uses Axum's GET handling for HEAD so both methods enforce the same admission policy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L677-L693
 kept_bugs: []
