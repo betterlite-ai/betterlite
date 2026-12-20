@@ -1,10 +1,12 @@
 #![cfg(test)]
 
 use betterlite_logging::latency_alerts::api_base::ApiBaseResolver as _;
+use betterlite_models::api_base_lookup::{ApiBaseHooks as _, LoginFreeProvider};
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use rstest::rstest;
 
-use super::RuntimeApiBase;
+use super::{RuntimeApiBase, VertexHooks};
 use betterlite_sdk::router_completion::ports::ApiBaseLookup as _;
 
 #[test]
@@ -82,4 +84,22 @@ fn bad_location_has_no_base() {
     let model = "vertex_ai/claude-3-5-sonnet@20240620";
     resolver.resolve(model, &params).unwrap_err();
     assert_eq!(resolver.api_base(model, &params), None);
+}
+
+#[rstest]
+#[case::without_stream(false, "rawPredict")]
+#[case::with_stream(true, "streamRawPredict")]
+fn shared_hooks_build_vertex_urls(#[case] stream: bool, #[case] action: &str) {
+    assert_eq!(
+        VertexHooks.login_free_api_base(LoginFreeProvider::GithubCopilot),
+        None
+    );
+    assert_eq!(
+        VertexHooks
+            .vertex_claude_url("us-east5", "project-1", "claude-3", stream)
+            .unwrap(),
+        format!(
+            "https://us-east5-aiplatform.googleapis.com/v1/projects/project-1/locations/us-east5/publishers/anthropic/models/claude-3:{action}"
+        )
+    );
 }
