@@ -259,3 +259,69 @@ fn typed_reasoning_stream_counts_reasoning_tokens() {
     let details = r#""completion_tokens_details":{"reasoning_tokens":1,"text_tokens":4}"#;
     assert!(text.contains(details), "{text}");
 }
+
+// Reasoning tokens cap at completion_tokens, so a longer reasoning text with completion_tokens 1 reports one reasoning token.
+#[test]
+fn typed_reasoning_stream_caps_reasoning_tokens() {
+    let mut state = StreamUsageState::default();
+    let reasoning = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"reasoning_content":"hello world"}}]}"#;
+    let first = typed_frame(reasoning.as_bytes(), "m", true, &mut state)
+        .expect("chunk")
+        .expect("chunk frame");
+    let first_text = serde_json::to_string(&first).expect("json");
+    assert!(
+        first_text.contains(r#""reasoning_content":"hello world""#),
+        "{first_text}"
+    );
+    let usage = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":4,"completion_tokens":1,"total_tokens":5}}"#;
+    let chunk = typed_frame(usage.as_bytes(), "m", true, &mut state)
+        .expect("chunk")
+        .expect("chunk frame");
+    let text = serde_json::to_string(&chunk).expect("json");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":1,"text_tokens":0}"#;
+    assert!(text.contains(details), "{text}");
+}
+
+// Supplied completion details keep their text_tokens while a missing or null reasoning_tokens is filled from the stream.
+#[rstest]
+#[case::simple_only_text(
+    r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hello"}}]}"#,
+    r#"{"text_tokens":3}"#,
+    r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":3}"#
+)]
+#[case::simple_null_reasoning(
+    r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hello"}}]}"#,
+    r#"{"reasoning_tokens":null,"text_tokens":3}"#,
+    r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":3}"#
+)]
+#[case::reasoning_only_text(
+    r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"reasoning_content":"hello"}}]}"#,
+    r#"{"text_tokens":3}"#,
+    r#""completion_tokens_details":{"reasoning_tokens":1,"text_tokens":3}"#
+)]
+#[case::reasoning_null_reasoning(
+    r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"reasoning_content":"hello"}}]}"#,
+    r#"{"reasoning_tokens":null,"text_tokens":3}"#,
+    r#""completion_tokens_details":{"reasoning_tokens":1,"text_tokens":3}"#
+)]
+#[test]
+fn typed_stream_fills_partial_completion_details(
+    #[case] event: &str,
+    #[case] supplied: &str,
+    #[case] expected: &str,
+) {
+    let mut state = StreamUsageState::default();
+    typed_frame(event.as_bytes(), "m", true, &mut state)
+        .expect("chunk")
+        .expect("chunk frame");
+    let mut usage = String::from(
+        r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":4,"completion_tokens":5,"total_tokens":9,"completion_tokens_details":"#,
+    );
+    usage.push_str(supplied);
+    usage.push_str("}}");
+    let chunk = typed_frame(usage.as_bytes(), "m", true, &mut state)
+        .expect("chunk")
+        .expect("chunk frame");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(text.contains(expected), "{supplied}: {text}");
+}
