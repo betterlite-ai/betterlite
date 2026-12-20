@@ -109,6 +109,9 @@ scope:
     - crates/betterlite/src/lifespan.rs
     - crates/betterlite-server/src/state/shared.rs
     - tools/oracle/cases/server/semantic-filter-startup/plain-tools-enabled-no-servers.yaml
+    - crates/betterlite-server/src/proxy_logging/state.rs
+    - crates/betterlite/src/lifespan/startup/runner.rs
+    - crates/betterlite/src/proxy_cli/launch/lifespan.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L10323-L10355
