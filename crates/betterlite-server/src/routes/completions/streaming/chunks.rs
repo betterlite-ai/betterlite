@@ -192,6 +192,9 @@ impl FrameSource<TextCompletionFailure> for RedactedChunks {
     }
 }
 
+type FillOutcome = Result<bool, TextCompletionFailure>;
+type FrameOutcome = Result<Option<Json>, io::Error>;
+
 impl ChatChunks {
     pub(super) fn new(
         result: OperationResult,
@@ -219,7 +222,7 @@ impl ChatChunks {
         &mut self,
         pending: &mut VecDeque<Json>,
         fallback: Option<&ChatExecutor>,
-    ) -> Result<bool, TextCompletionFailure> {
+    ) -> FillOutcome {
         let (events, ended) = match self.bytes.next().await {
             Some(Ok(bytes)) => (self.parser.push(&bytes), false),
             Some(Err(error)) => return Err(TextCompletionFailure::internal(&error.to_string())),
@@ -248,7 +251,6 @@ impl ChatChunks {
         }
         Ok(ended)
     }
-
     fn append(
         &self,
         bytes: Vec<u8>,
@@ -283,14 +285,13 @@ fn chunk_frame(event: &[u8], model: &str) -> Result<Json, TextCompletionFailure>
     }
     Ok(frame)
 }
-
 // One relayed event as the chunk the client parses; the two origins differ only in how the usage object is read.
 pub(crate) fn client_frame(
     event: &[u8],
     model: &str,
     usage: bool,
     origin: &Origin,
-) -> Result<Option<Json>, io::Error> {
+) -> FrameOutcome {
     match origin {
         Origin::Bedrock => frame(event, model, usage, UsageMode::Grafted),
         Origin::Provider(provider) => provider.project_frame(event, model, usage),
