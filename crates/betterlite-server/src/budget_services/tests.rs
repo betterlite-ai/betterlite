@@ -3,7 +3,7 @@
 pub(crate) mod support;
 
 use std::collections::BTreeMap;
-use std::fs::read_to_string;
+use std::fmt::Debug;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,9 +27,10 @@ use betterlite_router::budget_increment::queue::QueuedIncrement;
 use betterlite_router::budget_increment::window::WindowCache as _;
 use rust_decimal::Decimal;
 use serde_json::Number;
-use tempfile::NamedTempFile;
-use tracing::Level;
+use tracing::field::{Field, Visit};
 use tracing::subscriber::with_default;
+use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
 use self::support::{
     CAP_THREE, CAP_TWO, END_USER_ID, FALLBACK_CAPS, FALLBACK_MODEL, FakeRows, KEY_TOKEN, MODEL,
@@ -48,16 +49,48 @@ const COUNTER: &str = "spend:user:u1";
 const NO_BACKEND_WARNING: &str =
     "budget reservation is on but no database is configured, so no request reserves budget";
 
-fn captured_log<F: FnOnce()>(run: F) -> String {
-    let log = NamedTempFile::new().unwrap();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(false)
-        .with_max_level(Level::WARN)
-        .with_writer(Arc::new(log.reopen().unwrap()))
-        .finish();
-    with_default(subscriber, run);
-    read_to_string(log.path()).unwrap()
+#[derive(Clone, Debug)]
+struct CapturedEvent {
+    level: Level,
+    message: String,
+}
+
+#[derive(Clone, Default)]
+struct Events(Arc<Mutex<Vec<CapturedEvent>>>);
+
+impl Events {
+    fn recorded(&self) -> Vec<CapturedEvent> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+#[derive(Default)]
+struct EventMessage(String);
+
+impl Visit for EventMessage {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
+}
+
+impl<Inner: Subscriber> Layer<Inner> for Events {
+    fn on_event(&self, event: &Event<'_>, _context: Context<'_, Inner>) {
+        let mut message = EventMessage::default();
+        event.record(&mut message);
+        self.0.lock().unwrap().push(CapturedEvent {
+            level: *event.metadata().level(),
+            message: message.0,
+        });
+    }
+}
+
+fn captured_log<T, F: FnOnce() -> T>(run: F) -> (T, Vec<CapturedEvent>) {
+    let events = Events::default();
+    let subscriber = tracing_subscriber::registry().with(events.clone());
+    let output = with_default(subscriber, run);
+    (output, events.recorded())
 }
 
 fn reserved(counter_key: &str, amount: i32) -> ReservationHandle {
@@ -306,15 +339,16 @@ async fn reservations_enabled_without_a_backend_builds_and_settles_nothing() {
     let cache = cache();
     let seeded = "spend:user:seeded";
     seed_spend(&cache, seeded, 5.0_f64);
-    let mut built: Option<BudgetServices> = None;
-    let log = captured_log(|| {
-        built = Some(
-            BudgetServices::new::<_, FakeRows>(Arc::clone(&cache), None, limiter_parts(), true)
-                .expect("the budget services should build without a settlement backend"),
-        );
+    let (services, events) = captured_log(|| {
+        BudgetServices::new::<_, FakeRows>(Arc::clone(&cache), None, limiter_parts(), true)
+            .expect("the budget services should build without a settlement backend")
     });
-    let services = built.expect("the budget services");
-    assert_eq!(log.matches(NO_BACKEND_WARNING).count(), 1_usize);
+    let warning_levels: Vec<Level> = events
+        .iter()
+        .filter(|event| event.message.contains(NO_BACKEND_WARNING))
+        .map(|event| event.level)
+        .collect();
+    assert_eq!(warning_levels, vec![Level::WARN]);
     let counters = services
         .spend_counters()
         .expect("the limiter cache reader is present without settlement");
@@ -345,19 +379,25 @@ async fn reservations_enabled_without_a_backend_builds_and_settles_nothing() {
 
 #[test]
 fn disabled_reservations_without_a_backend_logs_no_warning() {
-    let log = captured_log(|| {
-        let _services = BudgetServices::new::<_, FakeRows>(cache(), None, limiter_parts(), false)
-            .expect("the disabled budget services should build");
+    let (built, events) = captured_log(|| {
+        BudgetServices::new::<_, FakeRows>(cache(), None, limiter_parts(), false)
+            .expect("the disabled budget services should build")
     });
-    assert!(!log.contains("WARN"), "{log}");
+    assert!(
+        built.spend_counters().is_some(),
+        "the reader is present without settlement"
+    );
+    assert!(events.is_empty(), "{events:?}");
 }
 
 #[test]
 fn reservations_enabled_with_a_backend_logs_no_warning() {
-    let log = captured_log(|| {
-        let _services = services(&cache(), true);
-    });
-    assert!(!log.contains("WARN"), "{log}");
+    let (built, events) = captured_log(|| services(&cache(), true));
+    assert!(
+        built.spend_counters().is_some(),
+        "the settlement backend keeps the spend counters"
+    );
+    assert!(events.is_empty(), "{events:?}");
 }
 
 #[test]
