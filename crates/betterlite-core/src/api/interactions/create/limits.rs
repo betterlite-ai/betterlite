@@ -5,7 +5,6 @@ use crate::api::api_boundaries::{
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::time::Duration;
 pub(crate) enum RequestCheckError {
     Limit(ApiLimitError),
     Encode(serde_json::Error),
@@ -101,11 +100,14 @@ fn payload_bytes(request: &InteractionCreateRequest<'_>) -> Result<usize, Reques
     add_optional(&mut sink, request.response_format)?;
     add_optional(&mut sink, request.response_mime_type)?;
     add_optional(&mut sink, request.previous_interaction_id)?;
-    write_json(&mut sink, &request.extra_headers)?;
+    serde_json::to_writer(&mut sink, &request.extra_headers).map_err(RequestCheckError::Encode)?;
     add_optional(&mut sink, request.extra_body)?;
-    add_timeout(&mut sink, request.timeout)?;
+    if let Some(timeout) = request.timeout {
+        serde_json::to_writer(&mut sink, &timeout.as_secs_f64())
+            .map_err(RequestCheckError::Encode)?;
+    }
     add_optional(&mut sink, request.custom_llm_provider)?;
-    write_json(&mut sink, request.kwargs)?;
+    serde_json::to_writer(&mut sink, request.kwargs).map_err(RequestCheckError::Encode)?;
     Ok(sink.bytes)
 }
 fn add_optional<T>(sink: &mut ByteSink, value: Option<&T>) -> Result<(), RequestCheckError>
@@ -115,23 +117,13 @@ where
     let Some(value) = value else {
         return Ok(());
     };
-    write_json(sink, value)
+    serde_json::to_writer(&mut *sink, value).map_err(RequestCheckError::Encode)
 }
 fn add_flags(sink: &mut ByteSink, flags: [Option<bool>; 3]) -> Result<(), RequestCheckError> {
     for flag in flags {
         if let Some(value) = flag {
-            write_json(sink, &value)?;
+            serde_json::to_writer(&mut *sink, &value).map_err(RequestCheckError::Encode)?;
         }
     }
     Ok(())
-}
-fn add_timeout(sink: &mut ByteSink, timeout: Option<Duration>) -> Result<(), RequestCheckError> {
-    let seconds = timeout.map(|duration| duration.as_secs_f64());
-    add_optional(sink, seconds.as_ref())
-}
-fn write_json<T>(sink: &mut ByteSink, value: &T) -> Result<(), RequestCheckError>
-where
-    T: Serialize + ?Sized,
-{
-    serde_json::to_writer(&mut *sink, value).map_err(RequestCheckError::Encode)
 }

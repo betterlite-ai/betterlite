@@ -42,22 +42,17 @@ pub(crate) fn duplicate_field(
     None
 }
 pub(crate) fn validate_kwargs(kwargs: &IndexMap<String, Json>) -> Result<(), KwargsFault> {
-    validate_text(kwargs, "api_base")?;
-    validate_text(kwargs, "api_key")?;
-    validate_affinity(kwargs)
-}
-fn validate_text(kwargs: &IndexMap<String, Json>, field: &'static str) -> Result<(), KwargsFault> {
-    match kwargs.get(field) {
-        None | Some(Json::Null | Json::Text(_)) => Ok(()),
-        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            Err(KwargsFault::Client(ClientError::FieldType {
-                field,
-                expected: "a string",
-            }))
+    for field in ["api_base", "api_key"] {
+        match kwargs.get(field) {
+            None | Some(Json::Null | Json::Text(_)) => {}
+            Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+                return Err(KwargsFault::Client(ClientError::FieldType {
+                    field,
+                    expected: "a string",
+                }));
+            }
         }
     }
-}
-fn validate_affinity(kwargs: &IndexMap<String, Json>) -> Result<(), KwargsFault> {
     match kwargs.get("provider_affinity_header") {
         None | Some(Json::Null) => Ok(()),
         Some(Json::Text(header)) => validate_affinity_header(header)

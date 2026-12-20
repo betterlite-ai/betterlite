@@ -17,6 +17,31 @@ use betterlite_http::interactions::create::CreateInteractionError;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_redact::secret::Redactor;
 use std::error::Error as StdError;
+fn error_context<'fields>(
+    message: &str,
+    context: &FailureContext,
+    redactor: &Redactor,
+    body_fields: Option<(&'fields str, &'fields str, &'fields str)>,
+) -> ErrorContext {
+    let (body_type, body_param, body_code) = match body_fields {
+        Some((kind, param, code)) => (
+            Some(kind.to_owned()),
+            Some(param.to_owned()),
+            Some(code.to_owned()),
+        ),
+        None => (None, None, None),
+    };
+    ErrorContext {
+        message: redactor.redact_string(message),
+        model: context.model.clone(),
+        provider: Some(context.provider.clone()),
+        max_retries: None,
+        num_retries: None,
+        body_type,
+        body_param,
+        body_code,
+    }
+}
 pub(super) fn resolution_class(
     error: &ResolutionError,
     context: &FailureContext,
@@ -24,16 +49,7 @@ pub(super) fn resolution_class(
 ) -> ErrorClass {
     let raw = resolution_failure(&error.to_string(), context.model.as_deref());
     let message = raw.message.unwrap_or(raw.error_str);
-    let details = ErrorContext {
-        message: redactor.redact_string(&message),
-        model: context.model.clone(),
-        provider: Some(context.provider.clone()),
-        max_retries: None,
-        num_retries: None,
-        body_type: None,
-        body_param: None,
-        body_code: None,
-    };
+    let details = error_context(&message, context, redactor, None);
     ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(
         details,
         Some(400),
@@ -45,18 +61,13 @@ pub(super) fn limit_class(
     redactor: &Redactor,
 ) -> ErrorClass {
     let fields = error.fields();
-    let details = ErrorContext {
-        message: redactor.redact_string(&error.to_string()),
-        model: context.model.clone(),
-        provider: Some(context.provider.clone()),
-        max_retries: None,
-        num_retries: None,
-        body_type: Some(fields.error_type.to_owned()),
-        body_param: Some(fields.param.to_owned()),
-        body_code: Some(fields.code.to_owned()),
-    };
     ErrorClass::Api(Box::new(ApiDetails {
-        context: details,
+        context: error_context(
+            &error.to_string(),
+            context,
+            redactor,
+            Some((fields.error_type, fields.param, fields.code)),
+        ),
         status: fields.status,
     }))
 }
@@ -80,8 +91,7 @@ where
         }
         InteractionsHandlerError::Call(source) => {
             let model = context.model.as_deref().unwrap_or_default();
-            let class = source.operation_class(&context.provider, model, redactor);
-            dispatch(&DispatchInput::Mapped(class), redactor)
+            source.operation_class(&context.provider, model, redactor)
         }
     }
 }
@@ -91,23 +101,21 @@ pub(super) fn client_class(
     context: &FailureContext,
     redactor: &Redactor,
 ) -> ErrorClass {
-    match carried {
-        ClientError::FieldType { field, expected } => field_class(
+    if let ClientError::FieldType { field, expected } = carried {
+        return field_class(
             format!("litellm_params.{field} must be {expected}"),
             field,
             &context.provider,
-        ),
-        ClientError::UnknownProvider { provider } => {
-            ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::for_provider(
-                carried.to_string(),
-                Some(String::new()),
-                provider,
-            )))
-        }
-        ClientError::Tls(_) | ClientError::Build(_) => {
-            value_class(error_text.to_owned(), context, redactor)
-        }
+        );
     }
+    if let ClientError::UnknownProvider { provider } = carried {
+        return ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::for_provider(
+            carried.to_string(),
+            Some(String::new()),
+            provider,
+        )));
+    }
+    value_class(error_text.to_owned(), context, redactor)
 }
 pub(super) fn native_class<Provider, Call>(
     error: &super::InteractionCreateError<Provider, Call>,

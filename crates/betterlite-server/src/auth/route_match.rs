@@ -5,13 +5,12 @@ use axum::extract::{MatchedPath, Request};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use betterlite_auth::auxiliary_routes;
-use betterlite_auth::management_routes;
 use betterlite_auth::organization_route_policy::role_check::ORGANIZATION_CREATE_ROUTE;
 use betterlite_auth::route_match::classifier;
 use betterlite_auth::route_match::templates::{
     RouteValue, check_route_access, route_matches_pattern,
 };
+use betterlite_auth::{auxiliary_routes, management_routes};
 use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
 use betterlite_server_spend::daily_activity_router::is_registered_path;
 use percent_encoding::percent_decode_str;
@@ -33,11 +32,8 @@ use crate::shadow_eval_results::SHADOW_EVAL_ROUTES;
 use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
 use std::sync::Arc;
-
 mod tests;
-
 const MAX_ROUTE_PATH_BYTES: usize = 8_192;
-
 // Customer writes and their end_user aliases, served by routes/customer_create and customer_update.
 const CUSTOMER_WRITE_ROUTES: [&str; 10] = [
     "/customer/new",

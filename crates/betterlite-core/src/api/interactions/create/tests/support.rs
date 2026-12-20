@@ -676,6 +676,10 @@ impl SyncHarness {
     pub(super) fn new() -> Self {
         let parts = HarnessParts::new();
         let logging = parts.sync_logging();
+        Self::from_parts(parts, logging)
+    }
+
+    fn from_parts(parts: HarnessParts, logging: LoggingState) -> Self {
         Self {
             parts,
             logging,

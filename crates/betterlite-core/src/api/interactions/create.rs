@@ -10,9 +10,7 @@ pub mod request;
 mod route;
 mod tests;
 mod validate;
-use self::dispatch::{
-    async_prepare_options, dispatch_bridge_async, dispatch_native_async, dispatch_sync,
-};
+use self::dispatch::{DispatchOps, async_prepare_options};
 use self::error::{InteractionCreateFailure, OperationFailure};
 use self::polling::PollSchedule;
 use self::prepare::{PrepareOptions, Prepared, PreparedConfig, prepare};
@@ -21,7 +19,6 @@ use self::request::{
     InteractionConfigLookup, InteractionCreateDeps, InteractionCreateRequest,
 };
 use crate::api::agents::item::error::ProviderFailure;
-use crate::api::interactions::utils::selection::InteractionsProvider;
 use crate::api::responses_handler::async_iterator::InteractionsAsyncIterator;
 use crate::api::responses_handler::dispatch::InteractionsAnswer;
 use crate::api::responses_handler::operation::{AsyncResponsesOperation, ResponsesOperation};
@@ -32,7 +29,6 @@ use betterlite_interactions::types::response::InteractionsApiResponse;
 use betterlite_logging::logging_interactions::reservation::ReservationRelease;
 use std::error::Error as StdError;
 use std::fmt::Display;
-use std::sync::Arc;
 pub enum CreateAnswer<NativeStream, BridgeStream> {
     Complete(Box<InteractionsApiResponse>),
     Native(NativeStream),
@@ -52,16 +48,6 @@ pub type AsyncFailure<Lookup, Operation> = InteractionCreateFailure<
     CreateProviderError<Lookup>,
     <Operation as AsyncResponsesOperation>::Error,
 >;
-enum DispatchRoute<'route, Config, Operation, Context> {
-    Native {
-        kind: InteractionsProvider,
-        config: Arc<Config>,
-    },
-    Bridge {
-        operation: &'route Operation,
-        context: Context,
-    },
-}
 pub fn create<Lookup, Operation>(
     deps: InteractionCreateDeps<'_, '_>,
     lookup: &Lookup,
@@ -87,11 +73,11 @@ where
     };
     let PreparedConfig { prepared, selected } =
         prepare::<Lookup, Operation::Error>(request, lookup, options)?;
-    let route = match selected {
-        Some((kind, config)) => DispatchRoute::Native { kind, config },
-        None => DispatchRoute::Bridge { operation, context },
-    };
-    dispatch_sync(deps, route, request, &prepared)
+    let ops = DispatchOps::<Lookup, Operation, (), ()>::new(request, &prepared);
+    match selected {
+        Some((kind, config)) => ops.native(deps, kind, config),
+        None => ops.bridge(deps, operation, context),
+    }
 }
 enum AsyncOutcome<NativeStream, BridgeError>
 where
@@ -139,27 +125,15 @@ where
     Release: ReservationRelease + Clone + 'static,
     FetchError: Display + Send + 'static,
 {
-    let call_state = context.call_state();
-    let options = async_prepare_options(&deps, call_state, true);
+    let options = async_prepare_options(&deps, context.call_state(), true);
     let PreparedConfig { prepared, selected } =
         prepare::<Lookup, Operation::Error>(request, lookup, options)?;
+    let ops = DispatchOps::<Lookup, Operation, Release, FetchError>::new(request, &prepared);
     let outcome = match selected {
-        Some((kind, config)) => AsyncOutcome::Native(
-            dispatch_native_async::<Lookup, Operation, Release, FetchError>(
-                &mut deps,
-                kind,
-                config.as_ref(),
-                request,
-                &prepared,
-            )
-            .await?,
-        ),
-        None => AsyncOutcome::Bridge(
-            dispatch_bridge_async::<Lookup, Operation, Release, FetchError>(
-                &mut deps, operation, context, request, &prepared,
-            )
-            .await?,
-        ),
+        Some((kind, config)) => {
+            AsyncOutcome::Native(ops.native_async(&mut deps, kind, config.as_ref()).await?)
+        }
+        None => AsyncOutcome::Bridge(ops.bridge_async(&mut deps, operation, context).await?),
     };
     Ok(finish_async(&mut deps, &prepared, outcome))
 }

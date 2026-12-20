@@ -56,8 +56,10 @@ fn encode_json<T>(value: &T) -> Result<JsonValue, serde_json::Error>
 where
     T: Serialize + ?Sized,
 {
-    let encoded = serde_json::to_string(value)?;
-    serde_json::from_str::<JsonValue>(&encoded)
+    match serde_json::to_string(value) {
+        Ok(encoded) => serde_json::from_str(&encoded),
+        Err(source) => Err(source),
+    }
 }
 fn prune_nulls(value: &mut JsonValue) {
     match value {

@@ -79,13 +79,16 @@ pub enum InteractionInputItem {
 impl InteractionInputItem {
     fn turn(&self) -> Turn {
         match self {
-            Self::Content(content) => Turn {
-                role: Some(String::from("user")),
-                content: Some(TurnContent::Content(vec![content.clone()])),
-            },
+            Self::Content(content) => content_turn(content),
             Self::Step(step) => step.turn(),
             Self::Turn(turn) => turn.clone(),
         }
+    }
+}
+fn content_turn(content: &Content) -> Turn {
+    Turn {
+        role: Some(String::from("user")),
+        content: Some(TurnContent::Content(vec![content.clone()])),
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

@@ -126,13 +126,8 @@ fn assert_param_texts(params: &Params, expected: &[(&str, &str)]) {
 }
 
 fn assert_map_texts(fields: &IndexMap<String, JsonValue>, expected: &[(&str, &str)]) {
-    for (name, value) in expected {
-        assert_eq!(
-            fields.get(*name),
-            Some(&JsonValue::Text(String::from(*value))),
-            "field {name}"
-        );
-    }
+    let params: Params = fields.clone().into_iter().collect();
+    assert_param_texts(&params, expected);
 }
 
 fn assert_rich_input(seen: &TransformSeen) {

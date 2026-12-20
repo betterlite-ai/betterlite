@@ -314,6 +314,11 @@ impl PinnedOperation {
     fn record(&self) {
         *self.calls.lock().unwrap_or_else(PoisonError::into_inner) += 1;
     }
+
+    fn answer(&self) -> Result<SyncResponsesAnswer<OperationError>, OperationError> {
+        self.record();
+        Ok(ResponsesAnswer::Complete(complete_response(RESPONSES_BODY)))
+    }
 }
 
 impl ResponsesOperation for PinnedOperation {
@@ -325,8 +330,7 @@ impl ResponsesOperation for PinnedOperation {
         _request: &ResponsesRequest,
         _context: Self::Context,
     ) -> Result<SyncResponsesAnswer<Self::Error>, Self::Error> {
-        self.record();
-        Ok(ResponsesAnswer::Complete(complete_response(RESPONSES_BODY)))
+        self.answer()
     }
 }
 

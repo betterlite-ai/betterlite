@@ -31,7 +31,17 @@ impl OperationFailure for AsyncCreateError {
                 resolution_class(error, &self.model, redactor)
             }
             AsyncCreateCause::NullResponse => {
-                null_response_class(&self.provider, &self.model, redactor)
+                let raw = RawException {
+                    model: self.model.clone(),
+                    custom_llm_provider: self.provider.clone(),
+                    error_str: AsyncCreateCause::NullResponse.to_string(),
+                    status_code: None,
+                    status_code_is_synthesized: false,
+                    message: None,
+                    body: None,
+                    exception_type: String::from("ValueError"),
+                };
+                dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
             }
         }
     }
@@ -48,17 +58,4 @@ fn resolution_class(error: &ResolutionError, model: &str, redactor: &Redactor) -
         body_code: None,
     };
     ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(context, None)))
-}
-fn null_response_class(provider: &str, model: &str, redactor: &Redactor) -> ErrorClass {
-    let raw = RawException {
-        model: model.to_owned(),
-        custom_llm_provider: provider.to_owned(),
-        error_str: AsyncCreateCause::NullResponse.to_string(),
-        status_code: None,
-        status_code_is_synthesized: false,
-        message: None,
-        body: None,
-        exception_type: String::from("ValueError"),
-    };
-    dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
 }

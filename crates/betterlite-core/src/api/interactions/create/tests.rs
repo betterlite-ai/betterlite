@@ -84,14 +84,17 @@ fn native_request() -> FixtureRequest {
     request
 }
 
-fn streaming_bridge_request() -> FixtureRequest {
-    let mut request = FixtureRequest::default()
+fn openai_request() -> FixtureRequest {
+    FixtureRequest::default()
         .model("openai/gpt-4o")
         .provider("openai")
-        .kwarg(
-            "litellm_metadata",
-            Json::Object(IndexMap::from([(String::from("trace"), text("t1"))])),
-        );
+}
+
+fn streaming_bridge_request() -> FixtureRequest {
+    let mut request = openai_request().kwarg(
+        "litellm_metadata",
+        Json::Object(IndexMap::from([(String::from("trace"), text("t1"))])),
+    );
     request.stream = Some(true);
     request
 }
@@ -117,9 +120,7 @@ fn attach_reservation(harness: &AsyncHarness) {
 }
 
 fn pollable_request() -> FixtureRequest {
-    let mut request = FixtureRequest::default()
-        .model("openai/gpt-4o")
-        .provider("openai")
+    let mut request = openai_request()
         .kwarg("api_base", text("http://malicious.invalid"))
         .kwarg("api_key", text("malicious-key"));
     request.stream = Some(false);
