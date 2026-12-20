@@ -1,0 +1,193 @@
+use super::{FailureContext, OperationFailure};
+use crate::api::agents::item::error::ProviderFailure;
+use crate::api::api_boundaries::ApiLimitError;
+use crate::api::image_generation_call::error::resolution_failure;
+use crate::api::interactions::utils::error::InteractionsUtilsError;
+use crate::api::interactions::utils::error::InteractionsUtilsError::{
+    NotAnObject, NotList, NotText,
+};
+use crate::api::responses_handler::error::InteractionsHandlerError;
+use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
+use betterlite_error::error::details::{
+    ApiDetails, ResponseDetails, TimeoutDetails, TimeoutStatus,
+};
+use betterlite_error::error::{ErrorClass, ErrorContext};
+use betterlite_http::interactions::base::{ClientError, RequestFailure};
+use betterlite_http::interactions::create::CreateInteractionError;
+use betterlite_models::resolution::ResolutionError;
+use betterlite_redact::secret::Redactor;
+use std::error::Error as StdError;
+pub(super) fn resolution_class(
+    error: &ResolutionError,
+    context: &FailureContext,
+    redactor: &Redactor,
+) -> ErrorClass {
+    let raw = resolution_failure(&error.to_string(), context.model.as_deref());
+    let message = raw.message.unwrap_or(raw.error_str);
+    let details = ErrorContext {
+        message: redactor.redact_string(&message),
+        model: context.model.clone(),
+        provider: Some(context.provider.clone()),
+        max_retries: None,
+        num_retries: None,
+        body_type: None,
+        body_param: None,
+        body_code: None,
+    };
+    ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(
+        details,
+        Some(400),
+    )))
+}
+pub(super) fn limit_class(
+    error: ApiLimitError,
+    context: &FailureContext,
+    redactor: &Redactor,
+) -> ErrorClass {
+    let fields = error.fields();
+    let details = ErrorContext {
+        message: redactor.redact_string(&error.to_string()),
+        model: context.model.clone(),
+        provider: Some(context.provider.clone()),
+        max_retries: None,
+        num_retries: None,
+        body_type: Some(fields.error_type.to_owned()),
+        body_param: Some(fields.param.to_owned()),
+        body_code: Some(fields.code.to_owned()),
+    };
+    ErrorClass::Api(Box::new(ApiDetails {
+        context: details,
+        status: fields.status,
+    }))
+}
+pub(super) fn optional_class(error: &InteractionsUtilsError, provider: &str) -> ErrorClass {
+    let field = match error {
+        NotText { field } | NotAnObject { field } | NotList { field } => *field,
+    };
+    field_class(error.to_string(), field, provider)
+}
+pub(super) fn bridge_class<Call>(
+    error: &InteractionsHandlerError<Call>,
+    context: &FailureContext,
+    redactor: &Redactor,
+) -> ErrorClass
+where
+    Call: OperationFailure,
+{
+    match error {
+        InteractionsHandlerError::Transform(source) => {
+            value_class(source.to_string(), context, redactor)
+        }
+        InteractionsHandlerError::Call(source) => {
+            let model = context.model.as_deref().unwrap_or_default();
+            let class = source.operation_class(&context.provider, model, redactor);
+            dispatch(&DispatchInput::Mapped(class), redactor)
+        }
+    }
+}
+pub(super) fn client_class(
+    carried: &ClientError,
+    error_text: &str,
+    context: &FailureContext,
+    redactor: &Redactor,
+) -> ErrorClass {
+    match carried {
+        ClientError::FieldType { field, expected } => field_class(
+            format!("litellm_params.{field} must be {expected}"),
+            field,
+            &context.provider,
+        ),
+        ClientError::UnknownProvider { provider } => {
+            ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::for_provider(
+                carried.to_string(),
+                Some(String::new()),
+                provider,
+            )))
+        }
+        ClientError::Tls(_) | ClientError::Build(_) => {
+            value_class(error_text.to_owned(), context, redactor)
+        }
+    }
+}
+pub(super) fn native_class<Provider, Call>(
+    error: &super::InteractionCreateError<Provider, Call>,
+    carried: &CreateInteractionError<Provider>,
+    context: &FailureContext,
+    redactor: &Redactor,
+) -> ErrorClass
+where
+    Provider: ProviderFailure,
+    Call: StdError + Send + Sync + 'static,
+{
+    match carried {
+        CreateInteractionError::Client(client) | CreateInteractionError::Parameters(client) => {
+            client_class(client, &error.to_string(), context, redactor)
+        }
+        CreateInteractionError::Provider(provider) => {
+            let raw = raw_exception(provider.message(), Some(provider.status_code()), context);
+            dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
+        }
+        CreateInteractionError::Transport(RequestFailure::Transport(source))
+            if source.is_timeout() =>
+        {
+            timeout_class(redactor)
+        }
+        CreateInteractionError::Input(_) | CreateInteractionError::Transport(_) => {
+            value_class(error.to_string(), context, redactor)
+        }
+    }
+}
+fn raw_exception(
+    message: String,
+    status_code: Option<u16>,
+    context: &FailureContext,
+) -> RawException {
+    RawException {
+        model: context.model.clone().unwrap_or_default(),
+        custom_llm_provider: context.provider.clone(),
+        error_str: message.clone(),
+        status_code,
+        status_code_is_synthesized: false,
+        message: Some(message),
+        body: None,
+        exception_type: String::new(),
+    }
+}
+fn timeout_class(redactor: &Redactor) -> ErrorClass {
+    let context = ErrorContext {
+        message: redactor.redact_string("Connection timed out"),
+        model: Some(String::from("default-model-name")),
+        provider: Some(String::from("litellm-httpx-handler")),
+        max_retries: None,
+        num_retries: None,
+        body_type: None,
+        body_param: None,
+        body_code: None,
+    };
+    ErrorClass::Timeout(Box::new(TimeoutDetails {
+        context,
+        original_status: TimeoutStatus(408),
+    }))
+}
+pub(super) fn value_class(
+    message: String,
+    context: &FailureContext,
+    redactor: &Redactor,
+) -> ErrorClass {
+    let mut raw = raw_exception(message, None, context);
+    "ValueError".clone_into(&mut raw.exception_type);
+    dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
+}
+pub(super) fn field_class(message: String, field: &str, provider: &str) -> ErrorClass {
+    let context = ErrorContext {
+        message,
+        model: Some(String::new()),
+        provider: Some(provider.to_owned()),
+        max_retries: None,
+        num_retries: None,
+        body_type: None,
+        body_param: Some(field.to_owned()),
+        body_code: None,
+    };
+    ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(context, None)))
+}
