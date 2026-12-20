@@ -151,6 +151,7 @@ dod:
     proof: [oracle]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^hooks::semantic_filter_proxy::tests::/)'
   commands:
     - id: startup-step
       why: the enabled gate, the call to initialize_from_config or the slot add after it is wrong or untested
