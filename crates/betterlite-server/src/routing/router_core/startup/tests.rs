@@ -217,7 +217,7 @@ async fn the_prompt_caching_check_writes_its_pins_to_the_shared_cache(
 #[case::unset(None, false)]
 #[case::lowercase_true(Some("true"), true)]
 #[case::uppercase_true(Some("TRUE"), true)]
-#[case::mixed_case_true(Some("TrUe"), true)]
+#[case::title_case_true(Some("True"), true)]
 #[case::false_text(Some("false"), false)]
 #[case::numeric(Some("1"), false)]
 #[case::padded(Some(" true"), false)]
