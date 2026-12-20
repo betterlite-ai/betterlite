@@ -1,0 +1,14 @@
+kind: helper
+name: auto-router-compression-policy-normalization
+call:
+  b3546:
+    function: normalize
+    params:
+      - {}
+      - {auto_router_model_compression: null}
+      - {auto_router_routing_compression: "", auto_router_model_compression: "  NoNe  "}
+      - {auto_router_routing_compression: " route ", auto_router_model_compression: "route"}
+      - {auto_router_routing_compression: "  "}
+      - {auto_router_routing_compression: same, auto_router_model_compression: same}
+env: {}
+compare: {ignore: []}

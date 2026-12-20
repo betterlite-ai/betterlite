@@ -1,7 +1,7 @@
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use axum::Json;
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{MatchedPath, Request};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -12,12 +12,14 @@ use betterlite_auth::route_match::classifier;
 use betterlite_auth::route_match::templates::{
     RouteValue, check_route_access, route_matches_pattern,
 };
+use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
 use betterlite_server_spend::daily_activity_router::is_registered_path;
 use percent_encoding::percent_decode_str;
 use serde::Serialize;
 
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
+use crate::app::admin::debugging;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::auto_router_read_api::READ_PATHS;
@@ -33,56 +35,24 @@ use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
 use std::sync::Arc;
 
+#[path = "../routes/credentials/admission.rs"]
+mod credential_routes;
+mod tables;
 mod tests;
+
+use tables::{BUDGET_ROUTES, CUSTOMER_WRITE_ROUTES, RESOURCE_ROUTE_PATTERNS};
 
 const MAX_ROUTE_PATH_BYTES: usize = 8_192;
 
-// Customer writes and their end_user aliases, served by routes/customer_create and customer_update.
-const CUSTOMER_WRITE_ROUTES: [&str; 10] = [
-    "/customer/new",
-    "/end_user/new",
-    "/customer/block",
-    "/end_user/block",
-    "/customer/unblock",
-    "/end_user/unblock",
-    "/customer/update",
-    "/end_user/update",
-    "/customer/delete",
-    "/end_user/delete",
-];
 // B1709's callback-ingest path: the route and this gate must admit exactly the same string
 pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
-
-const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
-    "/models/{model_id}",
-    "/v1/models/{model_id}",
-    "/files/{file_id:path}",
-    "/v1/files/{file_id:path}",
-    "/{provider}/v1/files/{file_id:path}",
-];
 
 // LiteLLM serves both writes from its management endpoints but lists neither path in management_routes
 const MODEL_BLOCK_ROUTES: [&str; 2] = ["/model/block", "/model/unblock"];
 // model_deprecations serves both spellings, and no admitted table carries either
 const MODEL_DEPRECATION_ROUTES: [&str; 2] = ["/model/deprecations", "/v1/model/deprecations"];
-// key_management_endpoints registers these two routes without adding them to LiteLLM's route tables
-const CREDENTIAL_MIGRATION_ROUTES: [&str; 2] = [
-    "/credentials/migrate-encryption",
-    "/credentials/migrate-encryption/check",
-];
-
 // B2342's organization settings form patches through the v2 route; no route table carries the template
 const ORGANIZATION_V2_PATCH_PATTERN: &str = "/v2/organization/{organization_id}";
-
-// budget_management_endpoints registers all six; LiteLLM's route table names only the two GET paths
-const BUDGET_ROUTES: [&str; 6] = [
-    "/budget/new",
-    "/budget/update",
-    "/budget/info",
-    "/budget/delete",
-    "/budget/settings",
-    "/budget/list",
-];
 
 // tag_management_endpoints registers all four; LiteLLM's route tables carry only the list and daily reads
 const TAG_ROUTE_PATHS: [&str; 4] = ["/tag/new", "/tag/info", "/tag/update", "/tag/delete"];
@@ -90,8 +60,8 @@ const TAG_ROUTE_PATHS: [&str; 4] = ["/tag/new", "/tag/info", "/tag/update", "/ta
 // The tool path converter keeps a slash, so an empty tool name reads /v1/tool//overrides.
 const TOOL_ROUTE_PATTERNS: [&str; 1] = ["/v1/tool/{tool_name:path}"];
 
-// B1642's discovery routes answer before the SCIM resource routers carry a route of their own
-const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
+// B1642's discovery routes and B1641's directory reads; the other SCIM methods share the resource paths
+const SCIM_ROUTES: [&str; 11] = [
     "/scim/v2",
     "/scim/v2/",
     "/scim/v2/ResourceTypes",
@@ -99,10 +69,11 @@ const SCIM_DISCOVERY_ROUTES: [&str; 7] = [
     "/scim/v2/Schemas",
     "/scim/v2/Schemas/{schema_id:path}",
     "/scim/v2/ServiceProviderConfig",
+    "/scim/v2/Users",
+    "/scim/v2/Users/{user_id}",
+    "/scim/v2/Groups",
+    "/scim/v2/Groups/{group_id}",
 ];
-
-// B1208's members/me is self-managed in LiteLLM, so no admitted table carries it
-const MEMBER_SELF_ROUTE_PATTERNS: [&str; 1] = ["/team/{team_id}/members/me"];
 
 // Probes and the kubelet preStop hook reach these without a key, in LiteLLM and in betterlite
 pub const PUBLIC_HEALTH_PATHS: [&str; 4] = [
@@ -127,27 +98,18 @@ const AUTHENTICATED_HEALTH_PATHS: [&str; 5] = [
 // /debug/report authenticates like every route; its handler keeps LiteLLM's proxy admin check
 const DEBUG_REPORT_PATH: &str = "/debug/report";
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, Serialize)]
+#[serde(tag = "detail")]
 pub enum RouteMatchError {
     #[error("route not recognized")]
+    #[serde(rename = "Not Found")]
     Unrecognized,
 }
 
 impl IntoResponse for RouteMatchError {
     fn into_response(self) -> Response {
-        (
-            StatusCode::NOT_FOUND,
-            Json(NotFoundBody {
-                detail: "Not Found",
-            }),
-        )
-            .into_response()
+        (StatusCode::NOT_FOUND, Json(self)).into_response()
     }
-}
-
-#[derive(Serialize)]
-struct NotFoundBody {
-    detail: &'static str,
 }
 
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
@@ -158,11 +120,11 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || CUSTOMER_WRITE_ROUTES.contains(&route)
         || route == TEAM_FILTER_UI_PATH
         || check_route_access(route, &management_routes::admin_viewer_routes())
-        || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
+        || credential_routes::methods(route).is_some()
         || BUDGET_ROUTES.contains(&route)
         || TAG_ROUTE_PATHS.contains(&route)
         || check_route_access(route, &TOOL_ROUTE_PATTERNS)
-        || check_route_access(route, &SCIM_DISCOVERY_ROUTES)
+        || check_route_access(route, &SCIM_ROUTES)
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == DEBUG_REPORT_PATH
@@ -183,9 +145,6 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
             .iter()
             .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern))
         || classifier::is_mcp_discovery_route(route, Some(method))
-        || MEMBER_SELF_ROUTE_PATTERNS
-            .iter()
-            .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern))
         || check_route_access(route, &RESOURCE_ROUTE_PATTERNS);
     recognized
         .then_some(())
@@ -206,12 +165,26 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if PUBLIC_HEALTH_PATHS.contains(&route.as_str()) {
         return next.run(request).await;
     }
-    if let Some(response) = search_method_error(&route, request.method()) {
+    if let Some(response) = search_method_error(&route, request.method())
+        .or_else(|| credential_routes::method_error(&route, request.method()))
+    {
         return response;
     }
+    // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
+    let matched = request.extensions().get::<MatchedPath>();
+    if matched.is_none() && route.starts_with("/project/") {
+        return RouteMatchError::Unrecognized.into_response();
+    }
+    if matched.is_some_and(|path| {
+        let pattern = path.as_str();
+        matches!(pattern, LIST_PATH | GET_PATH)
+            && route_matches_pattern(&RouteValue::Text(&route), pattern)
+    }) {
+        return next.run(mark_admitted(request)).await;
+    }
     let method = request.method().as_str().to_owned();
-    if let Err(error) = admit(&route, &method) {
-        return error.into_response();
+    if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
+        return RouteMatchError::Unrecognized.into_response();
     }
     let mut admitted = mark_admitted(request);
     // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
@@ -248,10 +221,7 @@ pub fn decoded_route_path(path: &str) -> Option<String> {
     if path.len() > MAX_ROUTE_PATH_BYTES {
         return None;
     }
-    percent_decode_str(path)
-        .decode_utf8()
-        .ok()
-        .map(std::borrow::Cow::into_owned)
+    Some(percent_decode_str(path).decode_utf8().ok()?.into_owned())
 }
 
 // B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.
@@ -262,14 +232,8 @@ async fn vector_auth(request: Request, next: Next) -> Response {
     let Some(master) = server.config.general_settings.master_key.clone() else {
         return next.run(request).await;
     };
-    match Box::pin(authorize(
-        server,
-        Some(master),
-        request,
-        stage_failure_response,
-    ))
-    .await
-    {
+    let auth = authorize(server, Some(master), request, stage_failure_response);
+    match Box::pin(auth).await {
         Ok(authorized) => next.run(authorized).await,
         Err(denial) => {
             let failure = denial.failure.as_deref();
