@@ -69,6 +69,7 @@ use crate::proxy_logging::v3_limiter::scripts::script_registrar;
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::tests::router_from_config;
 use crate::routes::tests::{empty_config, state_for};
+use crate::routing::routing_baselines::AutoRouterBaselineCache;
 
 const CACHE_CONTROL_CLASS: &str = "_PROXY_CacheControlCheck";
 const RESPONSES_ID_CLASS: &str = "ResponsesIDSecurity";
@@ -77,6 +78,7 @@ const ITERATIONS_CLASS: &str = "_PROXY_MaxIterationsHandler";
 const BUDGET_CLASS: &str = "_PROXY_MaxBudgetPerSessionHandler";
 const ROUTING_CLASS: &str = "_PROXY_SensitiveDataRoutingHandler";
 const PROMPT_CACHE_CLASS: &str = "PromptCacheObserver";
+const AUTO_ROUTER_CLASS: &str = "AutoRouterBaselineCache";
 const EXPECTED_CLASSES: [&str; 8] = [
     LIMITER_CLASS,
     CACHE_CONTROL_CLASS,
@@ -211,6 +213,7 @@ fn inputs_with(
     let skills = skills_hook(&state);
     let prompt_cache = prompt_cache_hook(Arc::clone(&usage_cache));
     BuiltinHookInputs {
+        autorouter_baseline_cache: AutoRouterBaselineCache(Arc::clone(&usage_cache)),
         usage_cache,
         router,
         agents,
@@ -249,14 +252,21 @@ fn assert_pre_call_only(callback: &dyn ProxyCallback) {
     assert!(callback.guardrail().is_none());
 }
 
-async fn assert_every_proxy_hook_registered(logging: &ProxyLogging) {
-    for (name, _requires_database) in PROXY_HOOKS {
-        assert!(callbacks::get_proxy_hook(logging, name).is_some());
+async fn assert_every_proxy_hook_registered(logging: &ProxyLogging, database: bool) {
+    for (name, requires_database) in PROXY_HOOKS {
+        assert_eq!(
+            callbacks::get_proxy_hook(logging, name).is_some(),
+            !requires_database || database,
+            "{name}"
+        );
     }
-    assert!(callbacks::get_proxy_hook(logging, "autorouter_baseline_cache").is_none());
     let listed = callbacks::callbacks(logging).await;
     let classes: Vec<&str> = listed.iter().map(|hook| hook.class_name()).collect();
-    assert_eq!(classes, EXPECTED_CLASSES.to_vec());
+    let mut expected = EXPECTED_CLASSES.to_vec();
+    if database {
+        expected.push(AUTO_ROUTER_CLASS);
+    }
+    assert_eq!(classes, expected);
 }
 
 async fn redis_cache(fixture: &RedisFixture) -> Arc<RedisCache> {
@@ -314,7 +324,7 @@ async fn builtin_init_callbacks_registers_every_proxy_hook_in_order() {
         .install_builtin_hooks(hooks)
         .expect("the first install succeeds");
     startup::init_callbacks(&harness.logging, Vec::new()).expect("the callbacks register");
-    assert_every_proxy_hook_registered(&harness.logging).await;
+    assert_every_proxy_hook_registered(&harness.logging, false).await;
 }
 
 #[tokio::test]
@@ -328,7 +338,7 @@ async fn builtin_init_callbacks_registers_every_proxy_hook_with_a_database() {
         .install_builtin_hooks(hooks)
         .expect("the first install succeeds");
     startup::init_callbacks(&harness.logging, Vec::new()).expect("the callbacks register");
-    assert_every_proxy_hook_registered(&harness.logging).await;
+    assert_every_proxy_hook_registered(&harness.logging, true).await;
 }
 
 #[test]
@@ -385,6 +395,7 @@ fn assert_every_entry_answers_the_same_arc(
         "max_budget_per_session_limiter",
         "sensitive_data_routing",
         "prompt_cache_prediction",
+        "autorouter_baseline_cache",
     ] {
         let entry = hooks.entries.get(name).expect("the hook entry");
         let first = entry(cache);
@@ -399,7 +410,19 @@ fn builtin_entry_closures_answer_the_same_arc_twice() {
     let cache = memory_usage();
     assert_every_entry_answers_the_same_arc(&hooks, &cache);
     assert!(!hooks.entries.contains_key("parallel_request_limiter"));
-    assert!(!hooks.entries.contains_key("autorouter_baseline_cache"));
+    assert!(hooks.entries.contains_key("autorouter_baseline_cache"));
+}
+
+#[test]
+fn builtin_autorouter_baseline_cache_is_an_inert_proxy_callback() {
+    let hooks = builtin_hooks(builtin_inputs());
+    let callback = entry_callback(&hooks, "autorouter_baseline_cache");
+    assert_eq!(callback.class_name(), AUTO_ROUTER_CLASS);
+    assert_eq!(callback.overrides(), HookOverrides::default());
+    assert!(!callback.is_base_logger());
+    assert!(!callback.enforces_request_content());
+    assert!(!callback.use_native_lifecycle_hooks());
+    assert!(callback.guardrail().is_none());
 }
 
 #[tokio::test]
