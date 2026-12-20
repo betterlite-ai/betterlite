@@ -107,7 +107,7 @@ fn fake(via: JudgeVia, reply: Reply) -> Arc<FakeDecisions> {
 }
 
 fn fill(slot: &DecisionsSlot, decisions: &Arc<FakeDecisions>) {
-    let shared: Arc<dyn GuardDecisions> = Arc::clone(decisions);
+    let shared: Arc<dyn GuardDecisions> = Arc::<FakeDecisions>::clone(decisions);
     slot.set(shared)
         .unwrap_or_else(|_occupied| panic!("a fresh decisions slot was occupied"));
 }
