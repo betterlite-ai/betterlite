@@ -14,6 +14,7 @@ request:
     eval_id: ev_wrong
     name: revised
     metadata: {project: scoring, user_api_key_alias: internal}
+    extra_body: {metadata: {source: explicit}}
 upstream:
   - status: 200
     headers: {content-type: application/json}
@@ -27,6 +28,4 @@ compare:
   headers: [content-type]
   headers_present: [x-litellm-call-id, x-litellm-version]
   upstream_headers: [authorization]
-  ignore:
-    - pointer: /upstream/0/body/metadata/queue_time_seconds
-      why: Each gateway measures its own time in the request queue.
+  ignore: []
