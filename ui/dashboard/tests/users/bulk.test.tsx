@@ -3,7 +3,7 @@ import { teamBulkMemberAddCall, userBulkUpdateUserCall } from "@/components/netw
 import { toast } from "@/lib/toast";
 import userEvent, { PointerEventsCheckLevel } from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
-import { fireEvent, renderWithProviders, screen, waitFor } from "../test-utils";
+import { chooseSelectOption, fireEvent, renderWithProviders, screen, waitFor } from "../test-utils";
 import { member, post, recordRequests, roles, team, token } from "./transport";
 
 const update = "/user/bulk_update";
@@ -38,11 +38,11 @@ it.each([false, true])("submits only changed bulk fields and assigns teams with 
   expect(screen.queryByPlaceholderText("Max spend ($)")).not.toBeInTheDocument();
   if (all) await user.click(screen.getByRole("checkbox", { name: /Update ALL users/ }));
   await user.click(screen.getByRole("checkbox", { name: "Add selected users to teams" }));
-  await user.click(screen.getByPlaceholderText("Select teams to add users to"));
-  await user.click(await screen.findByRole("option", { name: "Core" }));
+  await chooseSelectOption(user, screen.getByPlaceholderText("Select teams to add users to"), "Core");
+  await user.keyboard("{Escape}");
   if (!all) fireEvent.change(screen.getByPlaceholderText("Max budget per user in team"), { target: { value: "2.5" } });
   fireEvent.change(screen.getByLabelText("Metadata"), { target: { value: '{"office":"Oslo"}' } });
-  await user.click(screen.getByRole("button", { name: "Save Changes" }));
+  await user.click(await screen.findByRole("button", { name: "Save Changes" }));
   await waitFor(() => expect(done).toHaveBeenCalledOnce());
   const members = [
     { user_id: "ann", user_email: "ann@example.org", role: "user" },
