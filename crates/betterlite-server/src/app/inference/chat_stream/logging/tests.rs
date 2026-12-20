@@ -268,6 +268,22 @@ async fn baseline_invalidation_uses_the_wall_clock_after_start() {
 }
 
 #[tokio::test]
+async fn baseline_invalidation_reads_the_injected_clock() {
+    let server = booted(&config("127.0.0.1:1", "")).await.1;
+    let (mut logging, parking) = parked_logging(&server, None, false);
+    seed_context(&parking, 100.5_f64);
+    logging.now = || UNIX_EPOCH.checked_add(Duration::from_secs(200)).unwrap();
+    logging
+        .invalidate_baseline(&JsonObject::new(), "incomplete_response", true)
+        .await
+        .unwrap();
+    let observation = observation_of(&parking).expect("the published observation");
+    let original = capture_object(100.5_f64);
+    let available = assert_invalidation_fields(&observation, &original, "incomplete_response");
+    assert!((available - 200.0_f64).abs() < f64::EPSILON);
+}
+
+#[tokio::test]
 async fn repeated_baseline_invalidation_restarts_from_the_original_capture() {
     let future_started = 4_000_000_000.5_f64;
     let (logging, parking) = seeded_logging(future_started).await;

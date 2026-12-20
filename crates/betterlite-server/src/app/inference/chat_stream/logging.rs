@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::correlation::CorrelationContext;
@@ -94,8 +94,10 @@ impl RequestLogging for ChatRequestLogging {
         completed: bool,
     ) -> CleanupFuture<'call, Result<(), CleanupError>> {
         if let Some(logged) = self.logged.as_ref() {
+            let elapsed = (self.now)().duration_since(UNIX_EPOCH).unwrap_or_default();
+            let now = elapsed.as_secs_f64();
             let mut state = logged.state.lock().unwrap_or_else(PoisonError::into_inner);
-            routing_baselines::invalidate_baseline_cache(&mut state, reason, completed);
+            routing_baselines::invalidate_baseline_cache(&mut state, reason, completed, now);
         }
         Box::pin(async { Ok(()) })
     }

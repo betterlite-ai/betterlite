@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -54,12 +53,17 @@ pub fn baseline_cache_active(logging: &LoggingState) -> bool {
     )
 }
 
-pub fn invalidate_baseline_cache(logging: &mut LoggingState, reason: &str, _completed: bool) {
+pub fn invalidate_baseline_cache(
+    logging: &mut LoggingState,
+    reason: &str,
+    _completed: bool,
+    now: f64,
+) {
     let details = &mut logging.model_call_details;
     let Some(Json::Object(context)) = details.get_mut(CONTEXT_KEY) else {
         return;
     };
-    if let Some(observation) = invalidated_capture(context, reason, now_seconds()) {
+    if let Some(observation) = invalidated_capture(context, reason, now) {
         details.insert(OBSERVATION_KEY.to_owned(), Json::Text(observation));
     }
 }
@@ -79,13 +83,6 @@ fn invalidated_capture(context: &mut JsonObject, reason: &str, now: f64) -> Opti
     observation.insert("available_at".to_owned(), Json::Number(available_at));
     observation.insert("reason".to_owned(), Json::Text(reason.to_owned()));
     serde_json::to_string(&capture).ok()
-}
-
-fn now_seconds() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs_f64()
 }
 
 mod tests;
