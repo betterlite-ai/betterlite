@@ -42,6 +42,7 @@ dod:
   proof: [oracle, helper-case-corpus, dispatch-family-tests, regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^api::chat_params::/)'
   commands:
   - id: dispatch-family-tests
     why: a dispatch family's tag still answers None or a list the family does not send
