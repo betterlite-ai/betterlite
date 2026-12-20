@@ -1,0 +1,62 @@
+import { DefaultUserSettingsForm } from "@/app/(dashboard)/users/_components/default-user-settings/DefaultUserSettingsForm";
+import { getPossibleUserRoles } from "@/components/networking";
+import userEvent from "@testing-library/user-event";
+import { expect, it, vi } from "vitest";
+import { renderWithProviders, screen, waitFor } from "../test-utils";
+import { get, headers, recordRequests, roles, token } from "./transport";
+
+vi.mock("@/components/ModelSelect/ModelSelect", () => ({ ModelSelect: () => null, MODEL_SENTINEL_OPTIONS: [] }));
+vi.mock("@/app/(dashboard)/hooks/teams/useTeams", () => ({ useInfiniteTeams: () => ({ data: { pages: [] } }) }));
+
+const empty = { user_role: null, max_budget: null, budget_duration: null, models: null, teams: null };
+const populated = {
+  user_role: "internal_user",
+  max_budget: 12.5,
+  budget_duration: "7d",
+  models: ["gpt-4o"],
+  teams: [
+    { team_id: "core", max_budget_in_team: 2.5, user_role: "user" },
+    { team_id: "ops", max_budget_in_team: null, user_role: "admin" },
+  ],
+};
+
+it.each([
+  { name: "blank fields", before: { ...empty, max_budget: 1 }, after: empty },
+  { name: "membership records", before: { ...populated, max_budget: 1 }, after: populated },
+])("saves $name directly and renders a fresh settings response", async ({ before, after }) => {
+  const user = userEvent.setup();
+  const read = "/get/internal_user_settings";
+  let saved = false;
+  const calls = recordRequests(({ path }) => {
+    if (path === "/user/available_roles") return Response.json(roles);
+    if (path === read) return Response.json({ values: saved ? after : before, field_schema: {} });
+    saved = true;
+    return Response.json({ status: "success", settings: after });
+  });
+  const options = await getPossibleUserRoles(token);
+  renderWithProviders(<DefaultUserSettingsForm possibleUIRoles={options} />);
+  await user.click(await screen.findByRole("button", { name: "Edit Settings" }));
+  const budget = screen.getByLabelText("Max Budget (USD)");
+  await user.clear(budget);
+  if (after.max_budget !== null) await user.type(budget, "12.5");
+  await user.click(screen.getByRole("button", { name: "Save Changes" }));
+  if (after.teams) {
+    expect(await screen.findByText("12.5")).toBeInTheDocument();
+    expect(screen.getByText("Developer")).toBeInTheDocument();
+    expect(screen.getByText("weekly")).toBeInTheDocument();
+    expect(screen.getByText("gpt-4o")).toBeInTheDocument();
+    expect(screen.getByText("core · $2.5 max budget · user")).toBeInTheDocument();
+    expect(screen.getByText("ops · admin")).toBeInTheDocument();
+  } else {
+    expect(await screen.findByText("None")).toBeInTheDocument();
+    expect(screen.getByText("No reset")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText("Not set")).toHaveLength(3));
+  }
+  const settings = { ...get(read), headers: { authorization: headers.authorization } };
+  expect(calls).toEqual([
+    get("/user/available_roles"),
+    settings,
+    { method: "PATCH", path: "/update/internal_user_settings", headers, body: after },
+    settings,
+  ]);
+});
