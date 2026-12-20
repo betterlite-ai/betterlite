@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant as WallInstant};
 
-use super::{Runtime, SdkSuggestModel, SuggestModelRequest, arguments};
+use super::ports::{Deadline, Runtime};
+use super::{SdkSuggestModel, SuggestModelRequest, arguments};
 use betterlite_config::{proxy::ProxyPolicy, types::ProxyTrust};
 use betterlite_core::api::chat_agentic_loop::{
     ChatLoopResult, LoggingHandle, fake_stream::FakeStreamPort as _,
@@ -24,7 +25,7 @@ use betterlite_sdk::completion_request::ports::{
     CompletionTimeout as _, ModelMetadata as _, ParameterMappingRequest, PromptManagement as _,
     PromptRequest, TimeoutRequest,
 };
-use chrono::Utc;
+use chrono::Local;
 use serde_json::value::RawValue;
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -75,20 +76,21 @@ fn sdk_model_drop_policy() {
 
 #[tokio::test(start_paused = true)]
 async fn sdk_runtime() {
-    let runtime = Runtime(
-        WallInstant::now()
+    let runtime = Runtime {
+        start: WallInstant::now()
             .checked_sub(Duration::from_secs(1))
             .unwrap(),
-    );
+    };
     assert_ne!(runtime.next_call_id(), runtime.next_call_id());
     Uuid::parse_str(&runtime.next_call_id()).unwrap();
     assert!(runtime.monotonic() >= Duration::from_secs(1));
-    let before = Utc::now();
+    let before = Local::now();
     assert!(runtime.now() >= before);
     let start = Instant::now();
     runtime.sleep(Duration::from_secs(1)).await;
     assert_eq!(start.elapsed(), Duration::from_secs(1));
-    let timeout = runtime
+    let deadline = Deadline(Duration::from_mins(100));
+    let timeout = deadline
         .resolve(&TimeoutRequest {
             model_timeout: None,
             timeout: None,

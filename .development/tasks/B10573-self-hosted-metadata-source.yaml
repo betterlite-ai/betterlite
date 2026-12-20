@@ -109,6 +109,7 @@ dod:
   proof: [deviation-row]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^proxy::self_hosted_metadata::tests::/) | test(/^ollama_model_metadata::/) | test(/^lemonade_model_metadata::/) | test(/^proxy::model_info::/) | test(/^state::auth_model_lists::/)'
   commands:
   - id: source-tests
     why: the source or its POST is missing, or a request differs from LiteLLM's
