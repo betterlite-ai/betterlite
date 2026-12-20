@@ -18,8 +18,7 @@ use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_models::headers::affinity::AffinityError;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_redact::secret::Redactor;
-use betterlite_redact::structured::REDACTED;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::SecretString;
 use std::error::Error as StdError;
 use std::fmt;
 use std::time::TryFromFloatSecsError;
@@ -69,13 +68,6 @@ pub(crate) struct FailureContext {
     pub(crate) extra_kwargs: Params,
     pub(crate) credential: Option<SecretString>,
 }
-// a configured key often has no known prefix, so the pattern redactor misses it when a provider echoes it back
-fn without_credential(text: &str, context: &FailureContext) -> String {
-    match context.credential.as_ref().map(ExposeSecret::expose_secret) {
-        Some(secret) if !secret.is_empty() => text.replace(secret, REDACTED),
-        Some(_) | None => text.to_owned(),
-    }
-}
 #[derive(Error)]
 #[error("{message}")]
 pub struct InteractionCreateFailure<Provider, Call = std::convert::Infallible>
@@ -122,8 +114,11 @@ where
     Provider: ProviderFailure,
     Call: OperationFailure,
 {
-    let class = failure_class(&error, &context, redactor);
-    let message = redactor.redact_string(&without_credential(&error.to_string(), &context));
+    let credential = context.credential.as_ref();
+    let mut class = failure_class(&error, &context, redactor);
+    sanitize::scrub_class(&mut class, credential);
+    let message =
+        sanitize::without_credential(&redactor.redact_string(&error.to_string()), credential);
     let completion_kwargs = sanitize::params(&context.completion_kwargs, redactor);
     let extra_kwargs = sanitize::params(&context.extra_kwargs, redactor);
     InteractionCreateFailure {
@@ -171,6 +166,6 @@ where
         InteractionCreateError::LoggingMissing
         | InteractionCreateError::Logging(_)
         | InteractionCreateError::Timeout { .. }
-        | InteractionCreateError::Input(_) => value_class(&error.to_string(), context, redactor),
+        | InteractionCreateError::Input(_) => value_class(error.to_string(), context, redactor),
     }
 }

@@ -1,4 +1,4 @@
-use super::{FailureContext, OperationFailure, without_credential};
+use super::{FailureContext, OperationFailure};
 use crate::api::agents::item::error::ProviderFailure;
 use crate::api::image_generation_call::error::resolution_failure;
 use crate::api::interactions::utils::error::InteractionsUtilsError;
@@ -31,7 +31,7 @@ fn error_context<'fields>(
         None => (None, None, None),
     };
     ErrorContext {
-        message: redactor.redact_string(&without_credential(message, context)),
+        message: redactor.redact_string(message),
         model: context.model.clone(),
         provider: Some(context.provider.clone()),
         max_retries: None,
@@ -70,7 +70,7 @@ where
 {
     match error {
         InteractionsHandlerError::Transform(source) => {
-            value_class(&source.to_string(), context, redactor)
+            value_class(source.to_string(), context, redactor)
         }
         InteractionsHandlerError::Call(source) => {
             let model = context.model.as_deref().unwrap_or_default();
@@ -98,7 +98,7 @@ pub(super) fn client_class(
             provider,
         )));
     }
-    value_class(error_text, context, redactor)
+    value_class(error_text.to_owned(), context, redactor)
 }
 pub(super) fn native_class<Provider, Call>(
     error: &super::InteractionCreateError<Provider, Call>,
@@ -115,7 +115,7 @@ where
             client_class(client, &error.to_string(), context, redactor)
         }
         CreateInteractionError::Provider(provider) => {
-            let raw = raw_exception(&provider.message(), Some(provider.status_code()), context);
+            let raw = raw_exception(provider.message(), Some(provider.status_code()), context);
             dispatch(&DispatchInput::Raw(Box::new(raw)), redactor)
         }
         CreateInteractionError::Transport(RequestFailure::Transport(source))
@@ -129,7 +129,7 @@ where
             timeout_class(redactor)
         }
         CreateInteractionError::Input(_) | CreateInteractionError::Transport(_) => {
-            value_class(&error.to_string(), context, redactor)
+            value_class(error.to_string(), context, redactor)
         }
     }
 }
@@ -150,18 +150,17 @@ fn body_timed_out(source: &IoError) -> bool {
     false
 }
 fn raw_exception(
-    message: &str,
+    message: String,
     status_code: Option<u16>,
     context: &FailureContext,
 ) -> RawException {
-    let scrubbed = without_credential(message, context);
     RawException {
         model: context.model.clone().unwrap_or_default(),
         custom_llm_provider: context.provider.clone(),
-        error_str: scrubbed.clone(),
+        error_str: message.clone(),
         status_code,
         status_code_is_synthesized: false,
-        message: Some(scrubbed),
+        message: Some(message),
         body: None,
         exception_type: String::new(),
     }
@@ -183,7 +182,7 @@ pub(super) fn timeout_class(redactor: &Redactor) -> ErrorClass {
     }))
 }
 pub(super) fn value_class(
-    message: &str,
+    message: String,
     context: &FailureContext,
     redactor: &Redactor,
 ) -> ErrorClass {

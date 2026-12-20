@@ -634,7 +634,8 @@ fn failure_text_hides_a_credential_echoed_by_the_operation() {
     assert!(rendered.contains("rejected"));
 }
 
-fn native_refusal(api_key: &str) -> TestFailure {
+#[test]
+fn native_failure_hides_the_configured_key_a_provider_echoes() {
     let resolution = ResolutionFixture::new();
     let context = resolution.context();
     let mut harness = SyncHarness::new();
@@ -644,8 +645,9 @@ fn native_refusal(api_key: &str) -> TestFailure {
     )
     .expect("the fixture serves");
     let api_base = format!("http://{}", serving.address);
-    harness.set_endpoint(&api_base, api_key);
+    harness.set_endpoint(&api_base, "plainkey42");
     let lookup = Lookup::new(Some(Arc::new(Config::default())));
+
     let Err(failure) = create(
         harness.deps(&context),
         &lookup,
@@ -655,14 +657,8 @@ fn native_refusal(api_key: &str) -> TestFailure {
     ) else {
         panic!("the refusing provider fails the call");
     };
+
     serving.finish().expect("the fixture exits");
-    failure
-}
-
-#[test]
-fn native_failure_hides_the_configured_key_a_provider_echoes() {
-    let failure = native_refusal("plainkey42");
-
     assert!(matches!(failure.error, InteractionCreateError::Native(_)));
     assert!(failure.to_string().contains("denied REDACTED"));
     assert!(!failure.to_string().contains("plainkey42"));
@@ -672,11 +668,45 @@ fn native_failure_hides_the_configured_key_a_provider_echoes() {
     assert!(!format!("{failure:?}").contains("plainkey42"));
 }
 
-#[test]
-fn native_failure_with_an_empty_configured_key_keeps_its_text() {
-    let failure = native_refusal("");
+fn bridge_refusal(api_key: &str) -> TestFailure {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = SyncHarness::new();
+    harness.set_endpoint("http://127.0.0.1:9/configured", api_key);
+    let lookup = Lookup::new(None);
+    let operation = Operation::new().with_sync(Plan::Fail("denied plainkey42"));
+    let request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .provider("openai");
+    let Err(failure) = create(
+        harness.deps(&context),
+        &lookup,
+        &operation,
+        String::from("echoed bridge key"),
+        &request.request(),
+    ) else {
+        panic!("the refusing operation fails the call");
+    };
+    failure
+}
 
-    assert!(failure.to_string().contains("denied plainkey42"));
-    assert!(!failure.to_string().contains("REDACTED"));
-    assert!(format!("{:?}", failure.class).contains("denied plainkey42"));
+#[test]
+fn bridge_failure_class_hides_the_configured_key_the_operation_echoes() {
+    let failure = bridge_refusal("plainkey42");
+
+    assert!(matches!(failure.error, InteractionCreateError::Bridge(_)));
+    let rendered = format!("{:?}", failure.class);
+    assert!(rendered.contains("denied REDACTED"));
+    assert!(!rendered.contains("plainkey42"));
+    assert!(!format!("{failure:?}").contains("plainkey42"));
+}
+
+#[test]
+fn bridge_failure_with_an_empty_configured_key_keeps_its_text() {
+    let failure = bridge_refusal("");
+
+    assert_eq!(failure.to_string(), "the responses call failed");
+    let rendered = format!("{:?}", failure.class);
+    assert!(rendered.contains("denied plainkey42"));
+    assert!(!rendered.contains("REDACTED"));
 }

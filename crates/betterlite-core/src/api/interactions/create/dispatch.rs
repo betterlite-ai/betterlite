@@ -30,29 +30,25 @@ pub(super) struct DispatchOps<'request, 'data, 'prepared, Lookup, Operation, Rel
     pub(super) prepared: &'prepared Prepared,
     pub(super) marker: PhantomData<fn() -> (Lookup, Operation, Release, FetchError)>,
 }
-impl<Lookup, Operation, Release, FetchError>
-    DispatchOps<'_, '_, '_, Lookup, Operation, Release, FetchError>
-{
-    fn bridge_call<'call>(
-        &'call self,
-        endpoint: &'call InteractionEndpoint,
-        ids: &'call dyn IdSource,
-        zone: &'call TimeZone,
-        limits: ApiLimits,
-    ) -> BridgeCall<'call> {
-        BridgeCall {
-            model: self.prepared.routed.model.as_deref().unwrap_or_default(),
-            input_json: self.prepared.input_json.as_ref(),
-            optional_params: &self.prepared.optional_params,
-            extras: endpoint_params(&self.prepared.extras, endpoint),
-            api_key: endpoint.api_key.as_ref(),
-            provider: &self.prepared.routed.provider,
-            stream: self.request.stream,
-            metadata: litellm_metadata(&self.prepared.extras),
-            ids,
-            zone,
-            limits,
-        }
+fn bridge_call<'call, Lookup, Operation, Release, FetchError>(
+    ops: &'call DispatchOps<'_, '_, '_, Lookup, Operation, Release, FetchError>,
+    endpoint: &'call InteractionEndpoint,
+    ids: &'call dyn IdSource,
+    zone: &'call TimeZone,
+    limits: ApiLimits,
+) -> BridgeCall<'call> {
+    BridgeCall {
+        model: ops.prepared.routed.model.as_deref().unwrap_or_default(),
+        input_json: ops.prepared.input_json.as_ref(),
+        optional_params: &ops.prepared.optional_params,
+        extras: endpoint_params(&ops.prepared.extras, endpoint),
+        api_key: endpoint.api_key.as_ref(),
+        provider: &ops.prepared.routed.provider,
+        stream: ops.request.stream,
+        metadata: litellm_metadata(&ops.prepared.extras),
+        ids,
+        zone,
+        limits,
     }
 }
 impl<Lookup, Operation> DispatchOps<'_, '_, '_, Lookup, Operation, (), ()>
@@ -96,7 +92,7 @@ where
         context: <Operation as ResponsesOperation>::Context,
     ) -> Result<SyncAnswer<Lookup, Operation>, SyncFailure<Lookup, Operation>> {
         let redactor = deps.redactor;
-        let call = self.bridge_call(deps.endpoint, deps.ids, deps.zone, deps.limits);
+        let call = bridge_call(self, deps.endpoint, deps.ids, deps.zone, deps.limits);
         match bridge::call_sync(operation, context, &call) {
             Ok(InteractionsAnswer::Complete(response)) => Ok(CreateAnswer::Complete(response)),
             Ok(InteractionsAnswer::Stream(iterator)) => Ok(CreateAnswer::Bridge(*iterator)),
@@ -172,7 +168,7 @@ where
         AsyncFailure<Lookup, Operation>,
     > {
         let redactor = deps.redactor;
-        let call = self.bridge_call(deps.endpoint, deps.ids, deps.zone, deps.limits);
+        let call = bridge_call(self, deps.endpoint, deps.ids, deps.zone, deps.limits);
         match bridge::call_async(operation, context, &call).await {
             Ok(answer) => Ok(answer),
             Err(error) => Err(failure(
