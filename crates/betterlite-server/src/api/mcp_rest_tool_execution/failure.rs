@@ -88,11 +88,7 @@ impl ToolCallFailure {
 
     #[must_use]
     pub fn bad_request(message: &str) -> Self {
-        Self::Http {
-            status: 400,
-            detail: JsonValue::String(message.to_owned()),
-            headers: BTreeMap::new(),
-        }
+        Self::http_failure(400, JsonValue::String(message.to_owned()))
     }
 
     #[must_use]
@@ -291,5 +287,12 @@ impl ToolCallFailure {
             Self::Internal { message, .. } => details::internal_reply(message),
             Self::Serialization(error) => details::internal_reply(&error.to_string()),
         }
+    }
+}
+
+// The serde error is behind an Arc because a test fake returns a stored failure, and serde_json::Error is not Clone
+impl From<serde_json::Error> for ToolCallFailure {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Serialization(Arc::new(error))
     }
 }
