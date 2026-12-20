@@ -28,6 +28,7 @@ use betterlite_server_guardrails::guardrail_dispatch::classes::{ClassStore, Guar
 use betterlite_server_guardrails::guardrail_dispatch::ports::{
     ClassPorts, StreamPartsError, VertexCredentials, load_stream_parts,
 };
+use betterlite_server_guardrails::guardrail_dispatch::router_kinds::completion::CompletionSlot;
 use betterlite_server_guardrails::guardrail_ports::error::GuardrailPortError;
 use betterlite_server_guardrails::guardrail_ports::tool_policy::{
     AuthToolNames, StoreToolPolicies,
@@ -111,6 +112,7 @@ pub(super) fn ports(
         xecguard: sections.xecguard_runtime,
         add_function_to_prompt: sections.legacy_guardrails.add_function_to_prompt,
         legacy_guardrails: sections.legacy_guardrails,
+        completion: CompletionSlot::new(),
     })
 }
 
