@@ -268,3 +268,38 @@ async fn dependency_denial(state: &Arc<ServerState>, request: &Request<Body>, ex
     assert_eq!(status, 403);
     assert_eq!(detail, expected);
 }
+
+#[tokio::test]
+async fn upstream_rate_limit() {
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", upstream.local_addr().unwrap());
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        let refusal = Router::new().fallback(|| async { StatusCode::TOO_MANY_REQUESTS });
+        axum::serve(upstream, refusal).await.unwrap();
+    });
+    let mut client = connect("/responses?model=gpt-4o", &base, &mut tasks, "beta").await;
+    client.send(Message::text(FLAT)).await.unwrap();
+    let error = timeout(Duration::from_secs(10), client.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        error,
+        Message::text(
+            r#"{"type": "error", "status": 429, "error": {"type": "rate_limit_exceeded", "message": "the websocket upgrade was answered with HTTP 429"}}"#
+        )
+    );
+    let end = timeout(Duration::from_secs(5), client.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let Message::Close(Some(close)) = end else {
+        panic!("expected close")
+    };
+    assert_eq!(u16::from(close.code), 1011);
+    assert_eq!(close.reason.as_str(), "Internal server error");
+    tasks.shutdown().await;
+}
