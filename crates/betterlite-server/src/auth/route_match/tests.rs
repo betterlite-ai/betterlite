@@ -586,7 +586,7 @@ impl Area {
 #[case::authenticated_health_paths(Area::Operations, "GET", "/health/backlog")]
 #[case::debug_report_path(Area::Operations, "GET", "/debug/report")]
 #[case::callback_logs_path(Area::Operations, "POST", "/v1/rust_control_plane/logs")]
-fn area_admission(#[case] area: Area, #[case] route: &str, #[case] method: &str) {
+fn area_admission(#[case] area: Area, #[case] method: &str, #[case] route: &str) {
     assert!(area.admits(route, method));
     admit(route, method).unwrap();
 }
