@@ -26,8 +26,7 @@ pub(super) struct DispatchOps<'request, 'data, 'prepared, Lookup, Operation, Rel
     pub(super) prepared: &'prepared Prepared,
     pub(super) marker: PhantomData<fn() -> (Lookup, Operation, Release, FetchError)>,
 }
-impl<'request, 'data, 'prepared, Lookup, Operation>
-    DispatchOps<'request, 'data, 'prepared, Lookup, Operation, (), ()>
+impl<Lookup, Operation> DispatchOps<'_, '_, '_, Lookup, Operation, (), ()>
 where
     Lookup: InteractionConfigLookup,
     CreateProviderError<Lookup>: ProviderFailure,
@@ -101,8 +100,8 @@ pub(super) const fn async_prepare_options<'deps, 'resolution, Release, FetchErro
         pre_resolve,
     }
 }
-impl<'request, 'data, 'prepared, Lookup, Operation, Release, FetchError>
-    DispatchOps<'request, 'data, 'prepared, Lookup, Operation, Release, FetchError>
+impl<Lookup, Operation, Release, FetchError>
+    DispatchOps<'_, '_, '_, Lookup, Operation, Release, FetchError>
 where
     Lookup: InteractionConfigLookup,
     CreateProviderError<Lookup>: ProviderFailure,

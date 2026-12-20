@@ -9,6 +9,7 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::api::responses_event_records::records::ResponsesAPIStreamingResponse as UpstreamEvent;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_redact::secret::Redactor;
+use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
 use crate::api::interactions::create::error::OperationFailure;
@@ -68,7 +69,7 @@ impl OperationFailure for OperationError {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct RecordedRequest {
     pub(super) model: String,
     pub(super) input: Option<JsonValue>,
@@ -81,6 +82,7 @@ pub(super) struct RecordedRequest {
     pub(super) store: Option<bool>,
     pub(super) metadata: Option<JsonValue>,
     pub(super) user: Option<String>,
+    pub(super) api_key: Option<String>,
     pub(super) passthrough: Params,
 }
 
@@ -98,12 +100,16 @@ impl From<&ResponsesRequest> for RecordedRequest {
             store: request.store,
             metadata: request.metadata.clone(),
             user: request.user.clone(),
+            api_key: request
+                .api_key
+                .as_ref()
+                .map(|key| key.expose_secret().to_owned()),
             passthrough: request.passthrough.clone(),
         }
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct OperationCall {
     pub(super) asynchronous: bool,
     pub(super) context: String,

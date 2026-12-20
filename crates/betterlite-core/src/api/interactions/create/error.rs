@@ -103,7 +103,7 @@ where
     }
 }
 #[must_use]
-pub fn failure<Provider, Call>(
+pub(crate) fn failure<Provider, Call>(
     error: InteractionCreateError<Provider, Call>,
     context: FailureContext,
     redactor: &Redactor,

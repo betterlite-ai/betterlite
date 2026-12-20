@@ -54,8 +54,7 @@ struct Preparer<'request, 'data, 'options, 'resolution, Lookup, Call>(
     PrepareOptions<'options, 'resolution>,
     PhantomData<fn() -> (Lookup, Call)>,
 );
-impl<'request, 'data, 'options, 'resolution, Lookup, Call>
-    Preparer<'request, 'data, 'options, 'resolution, Lookup, Call>
+impl<Lookup, Call> Preparer<'_, '_, '_, '_, Lookup, Call>
 where
     Lookup: InteractionConfigLookup,
     CreateProviderError<Lookup>: ProviderFailure,
