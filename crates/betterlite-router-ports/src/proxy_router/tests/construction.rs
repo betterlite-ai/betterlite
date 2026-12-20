@@ -2,16 +2,20 @@ use std::collections::BTreeMap;
 use std::fs::write;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
+use betterlite_config::sections::deployment_construction::{
+    LITELLM_ENVIRONMENT_ENV_VAR, RouterConstruction,
+};
 use betterlite_config::types::RouterSettings;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use serde_json::Number;
 
-use super::capture_logs;
+use super::{capture_logs, load_config, lookup_answering_flag};
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
 
@@ -362,4 +366,66 @@ fn the_skip_log_line() {
             .iter()
             .any(|input| input.model_name == "mystery")
     );
+}
+
+#[test]
+fn from_config_reads_the_environment_flag_and_prefers_the_manager() {
+    let environment =
+        BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "true".to_owned())]);
+    let config = load_config();
+    let environment_only = RouterParts::from_shared(
+        &config,
+        false,
+        &SecretLookup::environment_only(),
+        &environment,
+    );
+    assert!(environment_only.construction.ptu_cost_attribution);
+    let manager_false = RouterParts::from_shared(
+        &config,
+        false,
+        &lookup_answering_flag("false"),
+        &environment,
+    );
+    assert!(!manager_false.construction.ptu_cost_attribution);
+}
+
+#[test]
+fn from_config_carries_the_configured_environment() {
+    let environment = BTreeMap::from([(
+        LITELLM_ENVIRONMENT_ENV_VAR.to_owned(),
+        "production".to_owned(),
+    )]);
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("{}")
+    .expect("the config loads");
+    let parts = RouterParts::from_shared(
+        &config,
+        false,
+        &SecretLookup::environment_only(),
+        &environment,
+    );
+    assert_eq!(
+        parts.construction.environment.as_deref(),
+        Some("production")
+    );
+}
+
+#[test]
+fn from_config_without_a_lookup_reads_the_loaded_environment() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([
+            (PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "True".to_owned()),
+            (LITELLM_ENVIRONMENT_ENV_VAR.to_owned(), "staging".to_owned()),
+        ]),
+    }
+    .load("{}")
+    .expect("the config loads");
+    let parts = RouterParts::from_config(&config, false);
+    assert!(parts.construction.ptu_cost_attribution);
+    assert_eq!(parts.construction.environment.as_deref(), Some("staging"));
+    let unset = RouterParts::from_config(&load_config(), false);
+    assert!(!unset.construction.ptu_cost_attribution);
+    assert_eq!(unset.construction.environment, None);
 }

@@ -15,6 +15,7 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::health_shared::results::HealthResultsCache;
 use betterlite_server::health_status_routes::state::HealthResultsSource as _;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use rstest::rstest;
 use tokio::fs::{create_dir_all, write};
 use tokio::task::yield_now;
 use tokio::time::{sleep, timeout};
@@ -550,17 +551,20 @@ fn ptu_deployments_read_the_flag_through_shared_secrets_on_boot() {
     assert_eq!(booted_models(&environment_only, "{}"), 1);
 }
 
-#[test]
-fn ptu_flag_on_boot_reads_the_yaml_environment_over_the_process_value() {
-    for (yaml, process, expected) in [("true", "false", 0_usize), ("false", "true", 1_usize)] {
-        let source =
-            format!("environment_variables:\n  {PTU_COST_ATTRIBUTION_ENV_VAR}: \"{yaml}\"\n");
-        let effective = env_overlay(
-            &config_from_yaml(&source),
-            &environment(&[(PTU_COST_ATTRIBUTION_ENV_VAR, process)]),
-            &SecretLookup::environment_only(),
-        )
-        .expect("the overlay resolves");
-        assert_eq!(booted_models(&BootEnv::new(effective), &source), expected);
-    }
+#[rstest]
+#[case::yaml_enables("true", "false", 0_usize)]
+#[case::yaml_disables("false", "true", 1_usize)]
+fn ptu_flag_on_boot_reads_the_yaml_environment_over_the_process_value(
+    #[case] yaml: &str,
+    #[case] process: &str,
+    #[case] expected: usize,
+) {
+    let source = format!("environment_variables:\n  {PTU_COST_ATTRIBUTION_ENV_VAR}: \"{yaml}\"\n");
+    let effective = env_overlay(
+        &config_from_yaml(&source),
+        &environment(&[(PTU_COST_ATTRIBUTION_ENV_VAR, process)]),
+        &SecretLookup::environment_only(),
+    )
+    .expect("the overlay resolves");
+    assert_eq!(booted_models(&BootEnv::new(effective), &source), expected);
 }
