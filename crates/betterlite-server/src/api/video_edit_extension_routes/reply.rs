@@ -1,4 +1,5 @@
 use super::Call;
+use crate::api::anthropic_messages_routes::restamp::override_model;
 use crate::api::response_tail::{finish_body, header_cost, header_input};
 use crate::auth::auth_headers::lowercased_headers;
 use crate::custom_headers::{
@@ -184,7 +185,7 @@ pub(super) async fn success(
     data: &Object,
     mut body: JsonValue,
     id: &str,
-    (log, request): (LoggingHeaderView, Object),
+    (log, request, client_model): (LoggingHeaderView, Object, Option<&str>),
 ) -> Response {
     let server = &call.routes.server;
     let hidden = body
@@ -206,6 +207,7 @@ pub(super) async fn success(
         }
     }
     if let Some(fields) = body.as_object_mut() {
+        override_model(fields, &hidden, data, client_model);
         finish_body(fields, data);
     }
     update_request_status(&server.shared.proxy_logging, id, RequestStatus::Success).await;

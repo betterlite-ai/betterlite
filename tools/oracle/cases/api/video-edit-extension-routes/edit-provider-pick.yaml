@@ -23,6 +23,7 @@ steps:
         headers: {content-type: application/json}
         body: {id: job, object: video, status: queued}
     compare:
+      body: whole
       headers: [content-type]
       headers_present: [x-litellm-call-id]
       upstream_headers: [authorization]

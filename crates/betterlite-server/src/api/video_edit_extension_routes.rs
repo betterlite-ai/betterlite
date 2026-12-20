@@ -92,7 +92,10 @@ async fn handle(
         catalog,
         parts: &parts,
     };
-    Box::pin(call.process(&body)).await
+    match input::prepare(&parts, &body, job, Some(&|id| call.resolve(id))) {
+        Ok(args) => Box::pin(call.process(args)).await,
+        Err(error) => Box::pin(handle_exception(&call, error.exception(), Object::new())).await,
+    }
 }
 
 struct Call<'request> {
@@ -115,18 +118,16 @@ impl Call<'_> {
             .flatten()
     }
 
-    async fn process(&self, body: &[u8]) -> Response {
+    async fn process(&self, args: VideoCallArgs) -> Response {
         let (route_type, call_type) = match self.job {
             Job::Edit => (RouteType::VideoEdit, CallType::AvideoEdit),
             Job::Extension => (RouteType::VideoExtension, CallType::AvideoExtension),
         };
-        let args = match input::prepare(self.parts, body, self.job, Some(&|id| self.resolve(id))) {
-            Ok(args) => args,
-            Err(error) => {
-                return handle_exception(self, exception(400, error.to_string()), Object::new())
-                    .await;
-            }
-        };
+        let client_model = args
+            .fields
+            .get("model")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned);
         let input = PreCallInput {
             data: args.fields,
             request: self.parts,
@@ -154,10 +155,16 @@ impl Call<'_> {
         if let Err(error) = during_call_hook(logging, &mut prepared.data, self.key, hook).await {
             return reply::hook_failure(self, error, prepared.data).await;
         }
-        self.execute(prepared, args.uploads).await
+        self.execute(prepared, args.uploads, client_model.as_deref())
+            .await
     }
 
-    async fn execute(&self, prepared: PreCallOutput, uploads: Vec<VideoUpload>) -> Response {
+    async fn execute(
+        &self,
+        prepared: PreCallOutput,
+        uploads: Vec<VideoUpload>,
+        client_model: Option<&str>,
+    ) -> Response {
         let Ok((log, request)) = logging_view(&prepared) else {
             return handle_exception(
                 self,
@@ -190,7 +197,7 @@ impl Call<'_> {
         };
         let logging = &self.routes.server.shared.proxy_logging;
         match post_call_success_hook(logging, &mut data, self.key, body).await {
-            Ok(value) => success(self, &data, value, &id, (log, request)).await,
+            Ok(value) => success(self, &data, value, &id, (log, request, client_model)).await,
             Err(error) => reply::hook_failure(self, error, data).await,
         }
     }

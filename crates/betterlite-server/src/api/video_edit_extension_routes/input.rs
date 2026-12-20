@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use super::reply::exception;
 use crate::api::provider_hints::{provider_from_headers, provider_from_query};
 use crate::request_body::decode_request_body;
 use crate::request_form::{RequestFormError, decode_request_form};
@@ -17,6 +18,7 @@ use betterlite_core::api::video_records::{
 };
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoUpload};
 use betterlite_core::operation::video_edit::Job;
+use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::openai_video_identifiers::ids::decode_video_id_with_provider;
 
 #[derive(Debug, thiserror::Error)]
@@ -31,6 +33,27 @@ pub(super) enum InputError {
     Data(#[from] ResponseRewriteError),
     #[error("unexpected upload {0}")]
     Upload(String),
+}
+
+impl InputError {
+    pub(super) fn exception(&self) -> ProxyException {
+        let facts = match self {
+            Self::Body(error) | Self::Form(RequestFormError::RequestBody(error)) => error.facts(),
+            Self::Form(_) => RequestBodyError::UndecodedForm.facts(),
+            Self::Reference(_) | Self::Data(_) | Self::Upload(_) => {
+                return exception(400, self.to_string());
+            }
+        };
+        ProxyException::new(ProxyExceptionInit {
+            message: self.to_string(),
+            error_type: facts.error_type.to_owned(),
+            param: Some(facts.param.to_owned()),
+            code: ExceptionCode::Status(i64::from(facts.status)),
+            openai_code: Some(facts.code.to_owned()),
+            headers: BTreeMap::new(),
+            provider_specific_fields: BTreeMap::new(),
+        })
+    }
 }
 
 type Resolver<'request> = dyn Fn(&str) -> Option<String> + 'request;
@@ -89,9 +112,7 @@ fn read(mime: &str, body: &[u8], job: Job) -> Result<VideoCallArgs, InputError> 
     } else {
         match decode_request_body(body, &limits)? {
             DecodedJson::Parsed { body: fields, .. } => fields,
-            DecodedJson::Unreadable(_) => {
-                return Err(InputError::Body(RequestBodyError::InvalidJson));
-            }
+            DecodedJson::Unreadable(_) => BTreeMap::new(),
         }
     };
     Ok(VideoCallArgs {
