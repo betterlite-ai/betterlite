@@ -265,3 +265,23 @@ async fn root_redirect_yields_to_swagger_and_openapi_has_priority() {
         .collect();
     assert_eq!(docs, ["swagger_ui_html", "openapi"]);
 }
+
+#[tokio::test]
+async fn redoc_at_root_prevents_duplicate_redirect() {
+    let env = [
+        ("ROOT_REDIRECT_URL", Some("/ui")),
+        ("OPENAPI_URL", Some("/spec")),
+        ("REDOC_URL", Some("/")),
+        ("DOCS_URL", Some("/guide")),
+    ];
+    let app = temp_env::with_vars(env, || {
+        routes::router(state_for(&empty_config()), Router::new(), Router::new())
+    });
+    let directory = read(&app).await;
+    let roots: Vec<_> = directory
+        .iter()
+        .filter(|entry| entry.path == "/")
+        .map(|entry| entry.endpoint.as_str())
+        .collect();
+    assert_eq!(roots, ["redoc_html"]);
+}
