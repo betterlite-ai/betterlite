@@ -17,12 +17,12 @@ pub struct Slot {
 
 impl Slot {
     #[must_use]
-    pub fn new(config: &Config, _shared: &Shared) -> Self {
+    pub fn new(config: &Config, shared: &Shared) -> Self {
         Self {
             settings: Arc::new(config.sections.auth_model_budgets.clone()),
-            key_limiter: None,
-            user_limiter: None,
-            team_limiter: None,
+            key_limiter: Some(shared.budget.key_limiter()),
+            user_limiter: Some(shared.budget.user_limiter()),
+            team_limiter: Some(shared.budget.team_limiter()),
         }
     }
 }

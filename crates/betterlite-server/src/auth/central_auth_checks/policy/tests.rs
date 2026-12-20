@@ -12,6 +12,8 @@ use betterlite_auth::central_auth_checks::error::CentralChecksError;
 use betterlite_auth::central_auth_checks::input::{
     CentralPolicyChecks as _, SkipBudgetChecks as _, SkipRequest, TeamModelBudgetRequest,
 };
+use betterlite_auth::model_budget_values::budget_scope::BudgetScope;
+use betterlite_auth::model_budget_values::spend_keys::model_budget_spend_cache_key;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
@@ -22,6 +24,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::auth::auth_common_checks::stage_input;
 use crate::auth::auth_identity::{AuthBackend, AuthContext, StageInput, dispatch};
+use crate::budget_services::tests::support::seed_spend;
 use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
@@ -111,7 +114,6 @@ fn state_with_a_broken_catalog() -> Arc<ServerState> {
     state
 }
 
-// no limiter: LiteLLM reads the token's own team and budget, an empty budget skipping the check
 #[tokio::test]
 async fn team_model_budget_skips_a_token_without_a_team() {
     let state = state_for(&config());
@@ -148,35 +150,36 @@ async fn team_model_budget_skips_an_empty_team_budget() {
         .expect("an empty team budget skips the check");
 }
 
-// a budget the token carries but this gateway cannot read is the 503, not a silent pass
 #[tokio::test]
-async fn team_model_budget_refuses_a_budget_it_cannot_read() {
+async fn team_model_budget_reads_shared_spend_and_refuses_at_the_cap() {
     let state = state_for(&config());
     let production = production_policy(&state);
     let body: JsonObject = serde_json::from_str(r#"{"model":"gpt-4"}"#).expect("a request body");
+    let budget = serde_json::from_str(r#"{"gpt-4":{"max_budget":5,"budget_duration":"1d"}}"#)
+        .expect("the team model budget decodes");
     let budgeted = token(&[
         ("user_id", JsonData::String("user-1".to_owned())),
         ("team_id", JsonData::String("team-1".to_owned())),
-        (
-            "team_model_max_budget",
-            JsonData::Object(BTreeMap::from([("gpt-4".to_owned(), JsonData::Null)])),
-        ),
+        ("team_model_max_budget", budget),
     ]);
-    let Err(error) = production
-        .team_model_budget(TeamModelBudgetRequest {
-            route: "/v1/chat/completions",
-            body: &body,
-            token: &budgeted,
-        })
+    let request = || TeamModelBudgetRequest {
+        route: "/v1/chat/completions",
+        body: &body,
+        token: &budgeted,
+    };
+    production
+        .team_model_budget(request())
         .await
+        .expect("the team has spend remaining");
+    let key = model_budget_spend_cache_key(BudgetScope::Team, "team-1", "gpt-4", "1d");
+    seed_spend(&state.shared.spend_counter_cache, &key, 5.0_f64);
+    let Err(CentralChecksError::Proxy(exception)) = production.team_model_budget(request()).await
     else {
-        panic!("a team budget that cannot be read is refused");
+        panic!("the team has exhausted its model budget");
     };
-    let CentralChecksError::Proxy(exception) = error else {
-        panic!("the unverifiable budget keeps its exception");
-    };
-    assert_eq!(exception.code, "503");
-    assert_eq!(exception.error_type, "auth_error");
+    assert_eq!(exception.code, "422");
+    assert_eq!(exception.error_type, "budget_exceeded");
+    assert!(exception.param.is_none());
 }
 
 // with no pricing catalog a named model never skips, and a model the catalog cannot read is a 401

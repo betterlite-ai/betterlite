@@ -524,3 +524,47 @@ fn clear_drops_values_expiries_and_heap() {
     shared.set("b", CacheValue::Null, None).unwrap();
     assert_eq!(shared.ttl_entries(), vec![("b".to_owned(), 600.0_f64)]);
 }
+
+#[test]
+fn with_clock_expires_after_the_default_ttl() {
+    let now = Arc::new(Mutex::new(0.0_f64));
+    let clock = Arc::clone(&now);
+    let cache = DualLocalCache::with_clock(Arc::new(move || *clock.lock().unwrap())).unwrap();
+    cache.set("call_1", CacheValue::Integer(7), Ttl::Absent);
+    *now.lock().unwrap() = 599.0_f64;
+    assert_eq!(cache.get("call_1"), Some(CacheValue::Integer(7)));
+    *now.lock().unwrap() = 600.0_f64;
+    assert_eq!(cache.get("call_1"), Some(CacheValue::Integer(7)));
+    *now.lock().unwrap() = 601.0_f64;
+    assert_eq!(cache.get("call_1"), None);
+}
+
+fn fill_two_hundred_calls(cache: &DualLocalCache) {
+    for index in 0_i64..200_i64 {
+        cache.set(
+            &format!("call_{index}"),
+            CacheValue::Integer(index),
+            Ttl::Absent,
+        );
+    }
+}
+
+#[test]
+fn with_clock_holds_two_hundred_items() {
+    let cache = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    fill_two_hundred_calls(&cache);
+    assert_eq!(cache.memory.lock().unwrap().ttl_entries().len(), 200);
+    cache.set("call_200", CacheValue::Integer(200), Ttl::Absent);
+    assert_eq!(cache.get("call_0"), None);
+    assert_eq!(cache.get("call_199"), Some(CacheValue::Integer(199)));
+    assert_eq!(cache.get("call_200"), Some(CacheValue::Integer(200)));
+    assert_eq!(cache.memory.lock().unwrap().ttl_entries().len(), 200);
+}
+
+#[test]
+fn with_clock_debug_shows_the_cache_and_its_entries() {
+    let cache = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    let rendered = format!("{cache:?}");
+    assert!(rendered.contains("DualLocalCache"), "{rendered}");
+    assert!(rendered.contains("entries"), "{rendered}");
+}

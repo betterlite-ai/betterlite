@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use axum::Router;
 
+use crate::server::ServerError;
 use crate::state::ServerState;
 
 #[cfg_attr(test, mutants::skip)]
@@ -29,8 +30,8 @@ pub fn mount_public(router: Router, _state: &Arc<ServerState>) -> Router {
     router.merge(Router::new())
 }
 
-#[cfg_attr(test, mutants::skip)]
-pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
-    // the area owner fills this startup step
-    ready(())
+// install awaits nothing and an async fn without an await fails clippy::unused_async, so start returns a ready future
+pub fn start(state: &Arc<ServerState>) -> Ready<Result<(), ServerError>> {
+    // this module has an alerting of its own, so the server's alerting is named from the crate root
+    ready(super::super::alerting::bindings::install(state).map_err(ServerError::from))
 }

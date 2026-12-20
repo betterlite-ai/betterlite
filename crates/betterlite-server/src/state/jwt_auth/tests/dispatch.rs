@@ -1,9 +1,7 @@
 #![cfg(test)]
 
 use super::super::dispatch::complete;
-use crate::budget_services::tests::support::{
-    cache as budget_cache, disabled_services, seed_spend,
-};
+use crate::budget_services::tests::support::seed_spend;
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::jwt_provisioning::build::build;
 use betterlite_auth::auth_backend_dispatch::ports::{ModelRequest, Ports, RequestContext};
@@ -190,7 +188,13 @@ async fn production_jwt_budget_requires_services_only_for_a_cap(
     #[case] models: Vec<String>,
     #[case] rejected: bool,
 ) {
-    let state = state_for(&empty_config());
+    let mut state = state_for(&empty_config());
+    // both limiter sources emptied: the slot's shared limiter and the central budget cell
+    *state.virtual_key_auth.central_ports.budget.lock().unwrap() = None;
+    Arc::get_mut(&mut state)
+        .unwrap()
+        .auth_model_budgets
+        .user_limiter = None;
     let mut ports = Ports::default();
     complete(&state, &mut ports).unwrap();
     let token =
@@ -232,14 +236,11 @@ async fn production_jwt_budget_refuses_spend_at_the_installed_cap() {
     assert!(exception.param.is_none());
 }
 
-// production dispatch over the same B8481 services the composition root installs, never a fake limiter
+// production dispatch over the one shared spend counter cache the auth slot's limiter reads, never a fake limiter
 fn installed_budget_ports(spend: f64) -> Ports {
     let state = state_for(&empty_config());
-    let cache = budget_cache();
     let spend_key = model_budget_spend_cache_key(BudgetScope::User, "u1", "gpt-4o", "1d");
-    seed_spend(&cache, &spend_key, spend);
-    let cell = &state.virtual_key_auth.central_ports.budget;
-    *cell.lock().unwrap() = Some(Arc::new(disabled_services(&cache)));
+    seed_spend(&state.shared.spend_counter_cache, &spend_key, spend);
     let mut ports = Ports::default();
     complete(&state, &mut ports).unwrap();
     ports
