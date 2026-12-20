@@ -31,4 +31,24 @@ deviations:
       and the shared reply test sends_the_mapped_body_and_answers_with_the_requested_model pins the
       holder. This follows docs/deviations/B10233.yaml and docs/deviations/B10235.yaml.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L1384-L1387
+  - what: >-
+      A streamed reply counts its reasoning tokens with one bundled cl100k_base encode of the combined
+      reasoning_content. LiteLLM's count_reasoning_tokens calls token_counter(text=..., count_response_tokens=True),
+      which returns 0 when litellm_settings.disable_token_counter is true
+      (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/token_counter.py#L436-L437),
+      encodes the text in TIKTOKEN_ENCODE_CHUNK_SIZE_CHARS slices
+      (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/token_counter.py#L364-L371),
+      and extrapolates from 16 samples above TOKEN_COUNTER_MAX_EXACT_CHARS
+      (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/token_counter.py#L584-L595).
+      A deployment with disable_token_counter set, a configured chunk size, or reasoning content longer
+      than the default 1024-character slice therefore gets a different reasoning_tokens or text_tokens
+      count from betterlite.
+    why: >-
+      stream_frames::frames is the shared frame writer for the native, Anthropic, regional, subscription
+      and hosted provider streams and receives only chunks, provider, request and model. The configured
+      token counter lives on SelfHostedRuntime, and passing it into the frame writer changes callers
+      outside this task's scope. For default settings, reasoning content of at most 1024 characters counts
+      the same as LiteLLM, the oracle fixtures stream "Add", and
+      native_stream_reasoning_counts_multiple_tokens pins the combined-text count.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_chunk_builder_utils.py#L818-L832
 kept_bugs: []
