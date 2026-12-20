@@ -1,6 +1,6 @@
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use self::shapes::{
     ActionField, ActionListField, Breakpoint, Caller, ClickButton, FileBlock, ImageBlock,
@@ -12,14 +12,6 @@ pub mod shapes;
 #[derive(Deserialize, Serialize)]
 #[serde(transparent)]
 pub struct Object(pub IndexMap<String, Json>);
-
-fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
-}
 
 macro_rules! records {
     ($( $name:ident { $( $(#[$field_meta:meta])* $field:ident: $ty:ty ),* $(,)? } )*) => {
@@ -83,7 +75,7 @@ records! {
     ToolSearchCall { arguments: Json }
     ToolSearchOutput { tools: Vec<ToolParam> }
     AdditionalTools { role: DeveloperRole, tools: Vec<ToolParam> }
-    ReasoningItem { id: String, summary: Vec<SummaryBlock>, #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")] content: Option<Vec<ReasoningBlock>>, #[serde(default, skip_serializing_if = "Option::is_none")] encrypted_content: Option<String>, #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")] status: Option<MessageStatus> }
+    ReasoningItem { id: String, summary: Vec<SummaryBlock>, #[serde(skip_serializing_if = "Option::is_none")] content: Option<Vec<ReasoningBlock>>, #[serde(skip_serializing_if = "Option::is_none")] encrypted_content: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] status: Option<MessageStatus> }
     CompactionItem { encrypted_content: String }
     ImageCall { id: String, result: Nullable<String>, status: ImageStatus }
     CodeCall { code: Nullable<String>, container_id: String, id: String, outputs: Nullable<Vec<CodeOutput>>, status: CodeStatus }
@@ -115,7 +107,6 @@ records! {
     MoveAction { keys: Option<Vec<String>>, x: i64, y: i64 }
     ScrollAction { keys: Option<Vec<String>>, scroll_x: i64, scroll_y: i64, x: i64, y: i64 }
     TypeAction { text: String }
-    CallerProgram { caller_id: String }
     OutputText { annotations: Vec<Annotation>, text: String }
     RefusalText { refusal: String }
     FileCitation { file_id: String, filename: String, index: i64 }

@@ -18,12 +18,13 @@ fn invalid_error(position: usize, kind: &str, source: serde_json::Error) -> Requ
     }
 }
 
-fn parse<T>(position: usize, kind: &str, item: &Json) -> Verdict<T>
+fn convert<B, A>(position: usize, kind: &str, value: A) -> Verdict<B>
 where
-    T: DeserializeOwned,
+    A: Serialize,
+    B: DeserializeOwned,
 {
-    serde_json::to_value(item)
-        .and_then(serde_json::from_value::<T>)
+    serde_json::to_value(value)
+        .and_then(serde_json::from_value::<B>)
         .map_err(|source| invalid_error(position, kind, source))
 }
 
@@ -54,21 +55,16 @@ fn add_refusal_text(value: &mut Json) {
     }
 }
 
-fn encode<T>(position: usize, kind: &str, value: &T) -> Verdict<Json>
-where
-    T: Serialize,
-{
-    let mut encoded = serde_json::to_value(value)
-        .and_then(serde_json::from_value::<Json>)
-        .map_err(|source| invalid_error(position, kind, source))?;
+fn encode<T: Serialize>(position: usize, kind: &str, value: &T) -> Verdict<Json> {
+    let mut encoded = convert::<Json, _>(position, kind, value)?;
     add_refusal_text(&mut encoded);
     Ok(encoded)
 }
 
 fn validate_untyped(position: usize, item: &Json) -> Verdict<Json> {
-    match parse::<EasyMsg>(position, "message", item) {
+    match convert::<EasyMsg, _>(position, "message", item) {
         Ok(message) => encode(position, "message", &message),
-        Err(error) => match parse::<ItemRef>(position, "item_reference", item) {
+        Err(error) => match convert::<ItemRef, _>(position, "item_reference", item) {
             Ok(reference) => Ok(reference_item(reference)),
             Err(_) => Err(error),
         },
@@ -81,20 +77,16 @@ fn validate_item(position: usize, item: &Json) -> Verdict<Json> {
     };
     match fields.get("type") {
         None => validate_untyped(position, item),
-        Some(Json::Null) => Ok(reference_item(parse::<ItemRef>(
+        Some(Json::Null) => Ok(reference_item(convert::<ItemRef, _>(
             position,
             "item_reference",
             item,
         )?)),
-        Some(Json::Text(kind)) if kind.as_str() == "item_reference" => {
-            Ok(reference_item(parse::<ItemRef>(
-                position,
-                kind.as_str(),
-                item,
-            )?))
-        }
+        Some(Json::Text(kind)) if kind.as_str() == "item_reference" => Ok(reference_item(
+            convert::<ItemRef, _>(position, kind.as_str(), item)?,
+        )),
         Some(Json::Text(kind)) => {
-            let known = parse::<InputItem>(position, kind.as_str(), item)?;
+            let known = convert::<InputItem, _>(position, kind.as_str(), item)?;
             if matches!(&known, InputItem::Unknown) {
                 return Err(RequestValidationError::UnknownType {
                     position,

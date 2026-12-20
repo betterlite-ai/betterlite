@@ -1,10 +1,10 @@
 use betterlite_models::decisions::Json;
 use serde::de::Error as _;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use crate::compaction_history::blocks::field_text;
 
-use super::{CallerProgram, ComputerAction, Object};
+use super::{ComputerAction, Object};
 
 macro_rules! detail_enums {
     (
@@ -34,40 +34,20 @@ macro_rules! detail_enums {
     };
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CallerKind {
+    Direct,
+    Program,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(try_from = "Object")]
-pub enum Caller {
-    Direct(Box<Object>),
-    Program(Box<CallerProgram>),
-}
-
-#[derive(Serialize)]
-struct DirectCaller {
+pub struct Caller {
     #[serde(rename = "type")]
-    kind: &'static str,
-}
-
-#[derive(Serialize)]
-struct ProgramCaller<'caller> {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    caller_id: &'caller str,
-}
-
-impl Serialize for Caller {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        match self {
-            Self::Direct(_) => DirectCaller { kind: "direct" }.serialize(serializer),
-            Self::Program(program) => ProgramCaller {
-                kind: "program",
-                caller_id: program.caller_id.as_str(),
-            }
-            .serialize(serializer),
-        }
-    }
+    kind: CallerKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    caller_id: Option<String>,
 }
 
 impl TryFrom<Object> for Caller {
@@ -81,12 +61,16 @@ impl TryFrom<Object> for Caller {
                     "program caller requires a string caller_id",
                 ));
             };
-            return Ok(Self::Program(Box::new(CallerProgram {
-                caller_id: caller_id.to_owned(),
-            })));
+            return Ok(Self {
+                kind: CallerKind::Program,
+                caller_id: Some(caller_id.to_owned()),
+            });
         }
         if tag == Some("direct") {
-            return Ok(Self::Direct(Box::new(object)));
+            return Ok(Self {
+                kind: CallerKind::Direct,
+                caller_id: None,
+            });
         }
         Err(serde_json::Error::custom(
             "caller type must be direct or program",
