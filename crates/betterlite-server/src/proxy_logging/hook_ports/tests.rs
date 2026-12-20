@@ -12,7 +12,7 @@ use betterlite_core::guardrails::streaming_rewrite::traits::{
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
-use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
+use betterlite_guardrails::guardrail_base::inputs::{GuardrailApiInputs, GuardrailLogTarget};
 use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_message_scope::scoped_indices::GuardrailSkipFlags;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
@@ -361,14 +361,31 @@ async fn hook_ports_listed_guardrail_applies_the_content_filter(
         serde_json::from_str(r#"{"messages":[{"role":"user","content":"earlier"}]}"#).unwrap();
     let inputs: GuardrailApiInputs =
         serde_json::from_str(&format!(r#"{{"texts":["{said}"]}}"#)).unwrap();
+    let mut target = GuardrailLogTarget {
+        litellm_params: Some(BTreeMap::new()),
+        model_call_params: None,
+    };
     let outcome = found
-        .apply_guardrail(inputs, &mut request, GuardrailInputType::Request, None)
+        .apply_guardrail(
+            inputs,
+            &mut request,
+            GuardrailInputType::Request,
+            Some(&mut target),
+        )
         .await;
     if blocked {
         outcome.unwrap_err();
     } else {
         assert_eq!(outcome.unwrap().texts, Some(vec![said.to_owned()]));
     }
+    let recorded = request.get("metadata").unwrap().clone();
+    assert_eq!(
+        target,
+        GuardrailLogTarget {
+            litellm_params: Some(BTreeMap::from([("metadata".to_owned(), recorded)])),
+            model_call_params: None,
+        }
+    );
 }
 
 // hooks are apply_guardrail, use_native_lifecycle_hooks, the success hook and the iterator hook; support is unified, then streaming
