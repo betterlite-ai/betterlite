@@ -15,7 +15,7 @@ pub(crate) fn no_router() -> RouterError {
     RouterError::from(NoRouter.to_string())
 }
 
-pub(crate) fn err(error: impl ToString) -> RouterError {
+pub(crate) fn err<E: ToString>(error: E) -> RouterError {
     RouterError::from(error.to_string())
 }
 

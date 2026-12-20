@@ -149,6 +149,7 @@ fn finish_outcome(
                 stream,
                 model: model_name,
                 slot,
+                attempt: Arc::new(RouterAsyncAttempt(router.clone())),
             };
             Ok(AsyncAnswer::Stream(parts.streams.wrap(Box::new(takeover))))
         }

@@ -1,7 +1,5 @@
 use std::sync::Arc;
-use std::vec::IntoIter;
 
-use async_trait::async_trait;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -10,90 +8,33 @@ use betterlite_openai::stream::chunk::Chunk;
 use betterlite_router::chat_stream_fallback::adoption;
 use betterlite_router::chat_stream_fallback::adoption::PreparedHidden as RouterPrepared;
 use betterlite_router::chat_stream_fallback::usage::{combine, partial_usage};
-use betterlite_sdk::router_completion::ports::{FallbackStreamHelpers, StreamWrappers};
+use betterlite_sdk::router_completion::ports::{
+    FallbackRuns, FallbackStreamHelpers, StreamWrappers,
+};
 use betterlite_sdk::router_completion::types::{
-    DeploymentSlot, PreparedHidden, RouterError, RouterStream, StreamTakeover,
+    PreparedHidden, RouterError, RouterStream, StreamTakeover,
 };
 
-use super::errors::{current, no_router};
+use super::errors::current;
+use super::stream_wrapper;
 use crate::router_source::RouterSource;
 
-// B311's stream wrapper: the primary stream owns its deployment slot until the chunks run out.
+// B311's stream wrapper: the primary stream owns its deployment slot until the fallbacks hand it over.
 pub struct StreamsAdapter {
     source: Arc<dyn RouterSource>,
+    fallbacks: Arc<dyn FallbackRuns>,
 }
 
 impl StreamsAdapter {
     #[must_use]
-    pub fn new(source: Arc<dyn RouterSource>) -> Self {
-        Self { source }
-    }
-}
-
-struct HeldStream {
-    items: Option<IntoIter<Json>>,
-    hidden: JsonObject,
-    slot: Option<Box<dyn DeploymentSlot>>,
-}
-
-impl HeldStream {
-    fn release(&mut self) {
-        if let Some(held) = self.slot.take() {
-            held.release();
-        }
-    }
-}
-
-#[async_trait]
-impl RouterStream for HeldStream {
-    async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
-        if let Some(items) = &mut self.items {
-            let next = items.next();
-            if next.is_none() {
-                self.release();
-            }
-            return Ok(next);
-        }
-        self.release();
-        Err(no_router())
-    }
-
-    async fn close(&mut self) {
-        if let Some(items) = &mut self.items {
-            *items = Vec::new().into_iter();
-        }
-        self.release();
-    }
-
-    fn hidden_params(&self) -> JsonObject {
-        self.hidden.clone()
+    pub fn new(source: Arc<dyn RouterSource>, fallbacks: Arc<dyn FallbackRuns>) -> Self {
+        Self { source, fallbacks }
     }
 }
 
 impl StreamWrappers for StreamsAdapter {
     fn wrap(&self, takeover: Box<StreamTakeover>) -> Box<dyn RouterStream> {
-        let StreamTakeover {
-            stream,
-            hidden,
-            slot,
-            ..
-        } = *takeover;
-        let items = if current(self.source.as_ref()).is_ok() {
-            Some(
-                match stream.model_response {
-                    Json::List(chunks) => chunks,
-                    single => vec![single],
-                }
-                .into_iter(),
-            )
-        } else {
-            None
-        };
-        Box::new(HeldStream {
-            items,
-            hidden,
-            slot,
-        })
+        stream_wrapper::wrap(self.source.as_ref(), &self.fallbacks, *takeover)
     }
 }
 
@@ -128,7 +69,8 @@ impl StreamHelpersAdapter {
 
     fn parse_usage(value: &JsonObject) -> Result<ChatUsage, RouterError> {
         let text = serde_json::to_string(value)?;
-        Ok(serde_json::from_str(&text)?)
+        let parsed: ChatUsage = serde_json::from_str(&text)?;
+        Ok(parsed)
     }
 
     fn router_prepared(prepared: &PreparedHidden) -> RouterPrepared {

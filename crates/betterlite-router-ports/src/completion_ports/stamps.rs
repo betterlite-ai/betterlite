@@ -35,12 +35,13 @@ impl StampsAdapter {
         deployment: &'request Deployment,
         request: &'request RequestMap,
     ) -> Option<&'request str> {
-        let effective: &'request JsonObject =
-            if let Some(Json::Object(info)) = request.get("model_info") {
-                info
-            } else {
+        let effective: &'request JsonObject = match request.get("model_info") {
+            Some(Json::Object(info)) => info,
+            None
+            | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
                 &deployment.model_info
-            };
+            }
+        };
         text(effective, "id")
     }
 }

@@ -11,7 +11,7 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 
-use super::errors::{RETRY_SKIPPED, current, integer_field, metadata_key, object, text};
+use super::errors::{RETRY_SKIPPED, current, integer_field, list, metadata_key, object, text};
 use crate::router_source::RouterSource;
 
 // B303's cached clients and deployment slot plus the kwargs update with the chosen deployment.
@@ -28,8 +28,8 @@ pub struct ClientsAdapter {
 struct HeldSlot(Option<GuardSlot>);
 
 impl DeploymentSlot for HeldSlot {
-    fn release(mut self: Box<Self>) {
-        drop(self.0.take());
+    fn release(self: Box<Self>) {
+        drop(*self);
     }
 }
 
@@ -45,14 +45,6 @@ fn tags_from(value: Option<&Json>) -> Vec<String> {
                 }
             })
             .collect()
-    } else {
-        Vec::new()
-    }
-}
-
-fn list_from(fields: &JsonObject, key: &str) -> Vec<Json> {
-    if let Some(Json::List(items)) = fields.get(key) {
-        items.clone()
     } else {
         Vec::new()
     }
@@ -148,9 +140,9 @@ impl ClientsAdapter {
 impl DeploymentClients for ClientsAdapter {
     fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
         let _router = current(self.source.as_ref())?;
-        let metadata_key = metadata_key(request);
-        let metadata = object(request, metadata_key);
-        let tools = list_from(request, "tools");
+        let key = metadata_key(request);
+        let metadata = object(request, key);
+        let tools = list(request, "tools");
         let mut context = RequestContext {
             tags: tags_from(metadata.get("tags")),
             metadata,
@@ -160,7 +152,7 @@ impl DeploymentClients for ClientsAdapter {
         };
         let model = text(&deployment.litellm_params, "model").unwrap_or_default();
         let deployment_tags = tags_from(deployment.litellm_params.get("tags"));
-        let deployment_tools = list_from(&deployment.litellm_params, "tools");
+        let deployment_tools = list(&deployment.litellm_params, "tools");
         let view = DeploymentView {
             model_name: &deployment.model_name,
             model,
@@ -172,10 +164,7 @@ impl DeploymentClients for ClientsAdapter {
             tool_choice: deployment.litellm_params.get("tool_choice"),
         };
         context.update(&view);
-        request.insert(
-            String::from(metadata_key),
-            Json::Object(context.metadata.clone()),
-        );
+        request.insert(String::from(key), Json::Object(context.metadata.clone()));
         request.insert(String::from("model_info"), Json::Object(context.model_info));
         if let Some(tools) = context.tools {
             request.insert(String::from("tools"), Json::List(tools));

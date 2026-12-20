@@ -79,7 +79,15 @@ impl ScheduledCall for ScheduledAttempt {
 fn schedule_error(error: SchedulerError) -> RouterError {
     match error {
         SchedulerError::Provider { error, .. } => RouterError::from(*error),
-        other => RouterError::from(other.to_string()),
+        other @ (SchedulerError::QueueFull { .. }
+        | SchedulerError::InvalidRequestId { .. }
+        | SchedulerError::Key { .. }
+        | SchedulerError::NotAQueue { .. }
+        | SchedulerError::EmptyQueue { .. }
+        | SchedulerError::Contended { .. }
+        | SchedulerError::TimedOut { .. }
+        | SchedulerError::Cancelled { .. }
+        | SchedulerError::Local { .. }) => RouterError::from(other.to_string()),
     }
 }
 

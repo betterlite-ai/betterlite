@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_error::error::{ErrorClass, class_message};
@@ -157,6 +158,7 @@ pub struct StreamTakeover {
     pub hidden: JsonObject,
     pub slot: Option<Box<dyn DeploymentSlot>>,
     pub run: FallbackRun,
+    pub attempt: Arc<dyn AsyncAttempt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

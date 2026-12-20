@@ -1,0 +1,245 @@
+use std::sync::Arc;
+use std::vec::IntoIter;
+
+use async_trait::async_trait;
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_router::chat_stream_fallback::ChatStreamFallback;
+use betterlite_router::chat_stream_fallback::adoption::{StreamItem, Streamed};
+use betterlite_router::chat_stream_fallback::error::ChatStreamFallbackError;
+use betterlite_router::chat_stream_fallback::identity::StreamIdentity;
+use betterlite_router::chat_stream_fallback::ports::{
+    Arguments, DeploymentHold, FallbackLauncher, FallbackResponse, FallbackStream, Launch,
+    PrimaryStream, StreamFailure, WrapperState, mid_stream_failure,
+};
+use betterlite_sdk::router_completion::ports::FallbackRuns;
+use betterlite_sdk::router_completion::types::{
+    AsyncAnswer, AsyncAttempt, FallbackRun, RouterError, RouterStream, StreamTakeover,
+};
+
+use super::errors::request_model;
+use super::stream_codec::{
+    MissingStream, SlotHold, chunk_to_json, parse_item, router_failure, stream_items,
+};
+use crate::router_source::RouterSource;
+
+pub(super) fn wrap(
+    source: &dyn RouterSource,
+    runs: &Arc<dyn FallbackRuns>,
+    takeover: StreamTakeover,
+) -> Box<dyn RouterStream> {
+    let router = match source.current() {
+        Ok(router) => router,
+        Err(_) => {
+            return Box::new(MissingStream {
+                hidden: takeover.hidden,
+                slot: takeover.slot,
+            });
+        }
+    };
+    let StreamTakeover {
+        stream,
+        messages,
+        model,
+        provider,
+        hidden,
+        slot,
+        run,
+        attempt,
+    } = takeover;
+    let FallbackRun {
+        request,
+        fallbacks,
+        context_window_fallbacks,
+        content_policy_fallbacks,
+        ..
+    } = run;
+    let model_group = request_model(&request).unwrap_or_default();
+    let arguments = Arguments {
+        model_group,
+        messages,
+        kwargs: request,
+        aliases: router.aliases.clone(),
+        fallbacks,
+        context_window_fallbacks,
+        content_policy_fallbacks,
+    };
+    let primary = PrimarySource {
+        items: stream_items(stream.model_response).into_iter(),
+        model: model.clone(),
+        provider: provider.clone(),
+        produced: String::new(),
+        emitted: false,
+    };
+    let launcher = AdapterLauncher {
+        fallbacks: Arc::clone(runs),
+        attempt,
+    };
+    let hold: Option<Box<dyn DeploymentHold>> = match slot {
+        Some(held) => Some(Box::new(SlotHold(held))),
+        None => None,
+    };
+    let state = WrapperState {
+        model,
+        provider,
+        hidden_params: hidden,
+        response_headers: None,
+    };
+    Box::new(WrappedFallback {
+        inner: ChatStreamFallback::new(
+            Box::new(primary),
+            Box::new(launcher),
+            hold,
+            state,
+            arguments,
+        ),
+    })
+}
+
+struct PrimarySource {
+    items: IntoIter<Json>,
+    model: String,
+    provider: Option<String>,
+    produced: String,
+    emitted: bool,
+}
+
+#[async_trait]
+impl PrimaryStream for PrimarySource {
+    async fn next_item(&mut self) -> Result<Option<StreamItem>, StreamFailure> {
+        let Some(raw) = self.items.next() else {
+            return Ok(None);
+        };
+        match parse_item(raw) {
+            Ok(item) => {
+                self.emitted = true;
+                if let Some(choice) = item.chunk.choices.first()
+                    && let Some(content) = &choice.delta.content
+                {
+                    self.produced.push_str(content);
+                }
+                Ok(Some(item))
+            }
+            Err(error) => Err(mid_stream_failure(
+                error.class,
+                self.produced.clone(),
+                !self.emitted,
+                &self.model,
+                self.provider.as_deref(),
+            )),
+        }
+    }
+
+    async fn close(&mut self) {
+        self.items = Vec::new().into_iter();
+    }
+}
+
+struct AdapterLauncher {
+    fallbacks: Arc<dyn FallbackRuns>,
+    attempt: Arc<dyn AsyncAttempt>,
+}
+
+#[async_trait]
+impl FallbackLauncher for AdapterLauncher {
+    async fn launch(&mut self, launch: Launch) -> Result<FallbackResponse, StreamFailure> {
+        let Launch {
+            failure,
+            kwargs,
+            fallbacks,
+            context_window_fallbacks,
+            content_policy_fallbacks,
+            include_fallback_errors,
+            disable_fallbacks,
+            ..
+        } = launch;
+        if disable_fallbacks {
+            return Err(StreamFailure {
+                class: failure,
+                original: None,
+            });
+        }
+        let run = FallbackRun {
+            request: kwargs,
+            fallbacks,
+            context_window_fallbacks,
+            content_policy_fallbacks,
+            include_fallback_errors,
+        };
+        match self
+            .fallbacks
+            .run(Box::new(run), Arc::clone(&self.attempt))
+            .await
+        {
+            Ok(AsyncAnswer::Response(_)) => Ok(FallbackResponse::NonStreaming),
+            Ok(AsyncAnswer::Stream(stream)) => {
+                Ok(FallbackResponse::Stream(Box::new(RouterFallbackStream {
+                    stream,
+                })))
+            }
+            Err(error) => Err(router_failure(error)),
+        }
+    }
+}
+
+struct RouterFallbackStream {
+    stream: Box<dyn RouterStream>,
+}
+
+#[async_trait]
+impl FallbackStream for RouterFallbackStream {
+    fn hidden_params(&self) -> JsonObject {
+        self.stream.hidden_params()
+    }
+
+    fn response_headers(&self) -> Option<AdditionalHeaders> {
+        match self.stream.hidden_params().get("additional_headers") {
+            Some(Json::Object(headers)) => Some(headers.clone()),
+            None
+            | Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_)) => {
+                None
+            }
+        }
+    }
+
+    async fn next_item(&mut self) -> Result<Option<StreamItem>, StreamFailure> {
+        match self.stream.next_chunk().await {
+            Ok(Some(chunk)) => parse_item(chunk).map(Some).map_err(router_failure),
+            Ok(None) => Ok(None),
+            Err(error) => Err(router_failure(error)),
+        }
+    }
+
+    async fn close(&mut self) {
+        self.stream.close().await;
+    }
+}
+
+struct WrappedFallback {
+    inner: ChatStreamFallback,
+}
+
+#[async_trait]
+impl RouterStream for WrappedFallback {
+    async fn next_chunk(&mut self) -> Result<Option<Json>, RouterError> {
+        match self.inner.next().await {
+            Ok(Some(Streamed::Chunk(item))) => chunk_to_json(*item).map(Some),
+            Ok(Some(Streamed::Empty)) => Ok(Some(Json::Null)),
+            Ok(None) => Ok(None),
+            Err(ChatStreamFallbackError::Raised { class }) => Err(RouterError::from(class)),
+            Err(ChatStreamFallbackError::Preparation(error)) => {
+                Err(RouterError::from(error.to_string()))
+            }
+            Err(ChatStreamFallbackError::Usage(error)) => Err(RouterError::from(error.to_string())),
+        }
+    }
+
+    async fn close(&mut self) {
+        self.inner.close().await;
+    }
+
+    fn hidden_params(&self) -> JsonObject {
+        StreamIdentity::from(&self.inner).hidden_params.clone()
+    }
+}

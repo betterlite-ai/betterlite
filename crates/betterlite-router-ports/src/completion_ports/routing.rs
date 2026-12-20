@@ -4,27 +4,22 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::cooldown_decisions::failure::Seconds;
 use betterlite_router::cooldown_policy::direct::SetCooldown;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
-use betterlite_router::deployment_catalog::types::{Authority, CandidateView, CatalogLookupError};
+use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::fallback_attempts::metadata::request_metadata;
-use betterlite_router::fallback_categories::contracts::{
-    ContentPolicyResponse, FallbackChain, FallbackTarget as PolicyTarget,
-};
+use betterlite_router::fallback_categories::contracts::ContentPolicyResponse;
 use betterlite_router::fallback_categories::gates::raises_content_policy_error;
-use betterlite_router::fallback_plans::groups::fallback_lookup_groups;
-use betterlite_router::model_catalog_lookup::alias::AliasMap;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
-use betterlite_router::router_core::pipeline::{self, StrategyRoute};
+use betterlite_router::router_core::attempt::AttemptResult;
+use betterlite_router::router_core::pipeline::{self, Resolved, StrategyRoute};
 use betterlite_router::router_core::route::{
     PromptInputs, RouteContext, RoutePolicy, RouteRequest,
 };
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_predicates::params::ParamSupport;
-use betterlite_router::routing_timeouts::seconds::Seconds;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallChecks};
 use betterlite_router::static_eligibility::request::RequestFacts;
 use betterlite_router::static_eligibility::tokens::{
@@ -37,13 +32,11 @@ use betterlite_router::strategy_dispatch::types::StrategyOverride;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::Routing;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
-use futures_util::FutureExt as _;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
-use super::errors::{
-    RETRY_SKIPPED, current, deployment_spec, err, integer_field, list, sdk_deployment, text,
-};
+use super::errors::{current, deployment_spec, err, sdk_deployment};
+use super::routing_helpers::{self, RoutingView};
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 
@@ -69,10 +62,30 @@ pub struct RoutingAdapter {
     config: Arc<RoutingConfig>,
 }
 
-enum ChainState {
-    Absent,
-    Unresolved,
-    Resolved(Vec<PolicyTarget>),
+async fn pre_call_tokens(
+    config: &RoutingConfig,
+    snapshot: &DeploymentCatalog,
+    model: &str,
+    facts: &RequestFacts,
+) -> Option<usize> {
+    let deployments = routing_helpers::group_deployments(snapshot, model);
+    let payload = TokenPayload {
+        messages: facts.messages.as_deref(),
+        input: facts.input.as_ref(),
+        instructions: facts.instructions.as_deref(),
+        system: facts.system.as_ref(),
+        tools: &facts.tools,
+        tool_calls: config.tool_calls.as_ref(),
+    };
+    let limits: &(dyn TokenLimits + Sync) = config.limits.as_ref();
+    count_for_pre_call_checks(
+        model,
+        &deployments,
+        &payload,
+        limits,
+        config.tokens.as_ref(),
+    )
+    .await
 }
 
 impl RoutingAdapter {
@@ -81,268 +94,35 @@ impl RoutingAdapter {
         Self { source, config }
     }
 
-    fn group_deployments(snapshot: &DeploymentCatalog, model: &str) -> Vec<DeploymentSpec> {
-        snapshot
-            .name_index
-            .get(model)
-            .map(|rows| {
-                rows.iter()
-                    .filter_map(|row| snapshot.models.get(*row).cloned())
-                    .collect()
-            })
-            .unwrap_or_default()
+    fn policy(&self) -> RoutePolicy<'static> {
+        RoutePolicy {
+            enable_pre_call_checks: self.config.enable_pre_call_checks,
+            drop_params: self.config.drop_params,
+            prompt: PromptInputs::default(),
+        }
     }
 
-    fn checks(
+    fn prepare_route(
         &self,
-        deployment: &Deployment,
-    ) -> Result<(DeploymentSpec, Vec<&dyn DeploymentPreCallCheck>), RouterError> {
-        let spec = deployment_spec(deployment)?;
-        let checks = self.config.checks.iter().map(Arc::as_ref).collect();
-        Ok((spec, checks))
-    }
-
-    fn chain_state(&self, model: &str, request: &RequestMap) -> ChainState {
-        let configured = match request.get("content_policy_fallbacks") {
-            Some(value) => value.clone(),
-            None => self.config.content_policy_fallbacks.clone(),
-        };
-        if matches!(configured, Json::Null) {
-            return ChainState::Absent;
-        }
-        let metadata = request_metadata(request);
-        let groups = fallback_lookup_groups(&metadata, Some(model));
-        let mut found = Vec::new();
-        for group in groups {
-            found = chain_models(&configured, group);
-            if !found.is_empty() {
-                break;
-            }
-        }
-        if found.is_empty() {
-            return ChainState::Unresolved;
-        }
-        let targets = found
-            .into_iter()
-            .map(|model| PolicyTarget {
-                model,
-                target_order: None,
-                excluded_deployment_ids: Vec::new(),
-            })
-            .collect();
-        ChainState::Resolved(targets)
-    }
-}
-
-fn push_target(value: &Json, out: &mut Vec<String>) {
-    match value {
-        Json::Text(model) => out.push(model.clone()),
-        Json::Object(fields) => {
-            if let Some(Json::Text(model)) = fields.get("model") {
-                out.push(model.clone());
-            }
-        }
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => {}
-    }
-}
-
-fn push_targets(value: &Json, out: &mut Vec<String>) {
-    if let Json::List(items) = value {
-        for item in items {
-            push_target(item, out);
-        }
-    } else {
-        push_target(value, out);
-    }
-}
-
-fn push_group(entries: &JsonObject, group: &str, out: &mut Vec<String>) {
-    if let Some(value) = entries.get(group) {
-        push_targets(value, out);
-    }
-    if group != "*"
-        && let Some(value) = entries.get("*")
-    {
-        push_targets(value, out);
-    }
-}
-
-fn chain_models(chain: &Json, group: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    match chain {
-        Json::Null => {}
-        Json::Object(entries) => push_group(entries, group, &mut out),
-        Json::List(entries) => {
-            for entry in entries {
-                match entry {
-                    Json::Object(fields) if matches!(fields.get("model"), Some(Json::Text(_))) => {
-                        push_target(entry, &mut out);
-                    }
-                    Json::Object(fields) => push_group(fields, group, &mut out),
-                    other => push_target(other, &mut out),
-                }
-            }
-        }
-        other @ (Json::Bool(_) | Json::Number(_) | Json::Text(_)) => push_target(other, &mut out),
-    }
-    out
-}
-
-struct RoutingView<'router> {
-    router: &'router ProxyRouter,
-}
-
-impl CandidateView for RoutingView<'_> {
-    fn routing_group(&self, _model: &str, _team_id: Option<&str>) -> Option<Vec<DeploymentSpec>> {
-        None
-    }
-
-    fn filter_access_groups(
-        &self,
-        _model: &str,
-        deployments: Vec<DeploymentSpec>,
-        _team_id: Option<&str>,
-    ) -> Vec<DeploymentSpec> {
-        deployments
-    }
-
-    fn filter_reserved(
-        &self,
-        deployments: Vec<DeploymentSpec>,
-        _team_id: Option<&str>,
-    ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
-        Ok(deployments)
-    }
-
-    fn default_fallback(&self) -> Option<String> {
-        None
-    }
-
-    fn inferred_provider(&self, model: &str) -> Option<String> {
-        (self.router.inferred)(model)
-    }
-}
-
-fn resolved_aliases(aliases: &AliasMap) -> BTreeMap<String, String> {
-    aliases
-        .iter()
-        .filter_map(|(name, target)| {
-            target
-                .resolved()
-                .map(|resolved| (name.clone(), resolved.to_owned()))
-        })
-        .collect()
-}
-
-fn facts_for(selection: &Selection<'_>, request: &RequestMap) -> RequestFacts {
-    let messages = if let Json::List(items) = selection.1 {
-        Some(items.clone())
-    } else {
-        None
-    };
-    RequestFacts {
-        messages,
-        input: request.get("input").cloned(),
-        instructions: text(request, "instructions").map(str::to_owned),
-        system: request.get("system").cloned(),
-        tools: list(request, "tools"),
-        response_format: request.contains_key("response_format"),
-        target_order: integer_field(request, "_target_order"),
-        input_token_count: None,
-        compaction_pending: false,
-    }
-}
-
-fn skipped_ids(request: &RequestMap) -> Vec<String> {
-    if let Some(Json::List(items)) = request.get(RETRY_SKIPPED) {
-        items
-            .iter()
-            .filter_map(|item| {
-                if let Json::Text(id) = item {
-                    Some(id.clone())
-                } else {
-                    None
-                }
-            })
-            .collect()
-    } else {
-        Vec::new()
-    }
-}
-
-fn first_choice(response: &Json) -> (bool, Option<&str>) {
-    let choices = if let Json::Object(fields) = response {
-        if let Some(Json::List(items)) = fields.get("choices") {
-            Some(items)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let Some(choices) = choices else {
-        return (false, None);
-    };
-    let reason = choices.first().and_then(|choice| {
-        if let Json::Object(entry) = choice {
-            if let Some(Json::Text(reason)) = entry.get("finish_reason") {
-                Some(reason.as_str())
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    });
-    (!choices.is_empty(), reason)
-}
-
-#[async_trait]
-impl Routing for RoutingAdapter {
-    async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
-        let router = current(self.source.as_ref())?;
-        let snapshot = router.catalog_snapshot();
-        let request = selection.3;
-        let mut facts = facts_for(selection, request);
+        router: &ProxyRouter,
+        snapshot: &DeploymentCatalog,
+        request: &RouteRequest<'_>,
+    ) -> Result<(StrategyDispatch, Resolved), RouterError> {
         let limits: &(dyn TokenLimits + Sync) = self.config.limits.as_ref();
         let params: &(dyn ParamSupport + Sync) = self.config.params.as_ref();
-        if self.config.enable_pre_call_checks {
-            let deployments = Self::group_deployments(&snapshot, selection.0);
-            let payload = TokenPayload {
-                messages: facts.messages.as_deref(),
-                input: facts.input.as_ref(),
-                instructions: facts.instructions.as_deref(),
-                system: facts.system.as_ref(),
-                tools: &facts.tools,
-                tool_calls: self.config.tool_calls.as_ref(),
-            };
-            facts.input_token_count = count_for_pre_call_checks(
-                selection.0,
-                &deployments,
-                &payload,
-                limits,
-                self.config.tokens.as_ref(),
-            )
-            .await;
-        }
-        let skipped = skipped_ids(request);
-        let route_request = RouteRequest {
-            model: selection.0,
-            facts: &facts,
-            authority: Authority::default(),
-            environment: None,
-            specific_deployment: selection.2.is_some(),
-            affinity_pinned: false,
-            excluded_deployment_ids: &[],
-            retry_skipped_deployment_ids: &skipped,
+        let context = RouteContext {
+            request,
+            services: self.config.services.as_ref(),
+            limits,
+            params,
+            policy: self.policy(),
+            clients: None,
         };
-        let aliases = resolved_aliases(&router.aliases);
+        let aliases = routing_helpers::resolved_aliases(&router.aliases);
         let model_alias = BTreeMap::new();
-        let view = RoutingView {
-            router: router.as_ref(),
-        };
+        let view = RoutingView { router };
         let resolver = CatalogResolver {
-            catalog: &snapshot,
+            catalog: snapshot,
             model_group_alias: &aliases,
             model_alias_map: &model_alias,
             view: &view,
@@ -358,54 +138,57 @@ impl Routing for RoutingAdapter {
                 shadowing: &shadowing,
             },
         };
-        let policy = RoutePolicy {
-            enable_pre_call_checks: self.config.enable_pre_call_checks,
-            drop_params: self.config.drop_params,
-            prompt: PromptInputs::default(),
-        };
+        let resolved = pipeline::prepare(&resolver, &context, &mut strategy_route).map_err(err)?;
+        Ok((dispatch, resolved))
+    }
+
+    async fn route_with(
+        &self,
+        request: &RouteRequest<'_>,
+        mut dispatch: StrategyDispatch,
+        resolved: Resolved,
+    ) -> Result<AttemptResult, RouterError> {
+        let limits: &(dyn TokenLimits + Sync) = self.config.limits.as_ref();
+        let params: &(dyn ParamSupport + Sync) = self.config.params.as_ref();
         let context = RouteContext {
-            request: &route_request,
+            request,
             services: self.config.services.as_ref(),
             limits,
             params,
-            policy,
+            policy: self.policy(),
             clients: None,
         };
-        let resolved = pipeline::prepare(&resolver, &context, &mut strategy_route).map_err(err)?;
         let mut random = StdRng::from_os_rng();
-        let attempt = pipeline::route(&context, &mut dispatch, resolved, &mut random)
+        pipeline::route(&context, &mut dispatch, resolved, &mut random)
             .await
-            .map_err(err)?;
-        Ok(sdk_deployment(&attempt.deployment))
+            .map_err(err)
     }
 
-    async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
-        if let Some(result) = Box::pin(self.select(selection)).now_or_never() {
-            result
-        } else {
-            Err(RouterError::from(
-                "the router selection did not finish synchronously",
-            ))
+    async fn route_facts(
+        &self,
+        snapshot: &DeploymentCatalog,
+        selection: &Selection<'_>,
+    ) -> RequestFacts {
+        let mut facts = routing_helpers::facts_for(selection, selection.3);
+        if self.config.enable_pre_call_checks {
+            facts.input_token_count =
+                pre_call_tokens(&self.config, snapshot, selection.0, &facts).await;
         }
+        facts
     }
 
-    fn model_names_contains(&self, model: &str) -> bool {
-        current(self.source.as_ref())
-            .is_ok_and(|router| router.catalog_snapshot().model_names.contains(model))
-    }
-
-    fn has_model_id(&self, model: &str) -> bool {
-        current(self.source.as_ref())
-            .is_ok_and(|router| router.catalog_snapshot().id_index.contains_key(model))
-    }
-
-    async fn check(
+    fn pre_call_parts(
         &self,
         deployment: &Deployment,
-        _request: &RequestMap,
-    ) -> Result<(), RouterError> {
+    ) -> Result<(DeploymentSpec, Vec<&dyn DeploymentPreCallCheck>), RouterError> {
+        let checks: Vec<&dyn DeploymentPreCallCheck> =
+            self.config.checks.iter().map(Arc::as_ref).collect();
+        Ok((deployment_spec(deployment)?, checks))
+    }
+
+    async fn run_check(&self, deployment: &Deployment) -> Result<(), RouterError> {
         let router = current(self.source.as_ref())?;
-        let (spec, checks) = self.checks(deployment)?;
+        let (spec, checks) = self.pre_call_parts(deployment)?;
         let snapshot = router.catalog_snapshot();
         let lookup = CatalogLookup {
             catalog: &snapshot,
@@ -427,13 +210,9 @@ impl Routing for RoutingAdapter {
             .map_err(err)
     }
 
-    async fn check_sync(
-        &self,
-        deployment: &Deployment,
-        _request: &RequestMap,
-    ) -> Result<(), RouterError> {
+    fn run_sync_check(&self, deployment: &Deployment) -> Result<(), RouterError> {
         let _router = current(self.source.as_ref())?;
-        let (spec, checks) = self.checks(deployment)?;
+        let (spec, checks) = self.pre_call_parts(deployment)?;
         PreCallChecks {
             deployment: &spec,
             checks: &checks,
@@ -441,21 +220,68 @@ impl Routing for RoutingAdapter {
         .run()
         .map_err(err)
     }
+}
+
+#[async_trait]
+impl Routing for RoutingAdapter {
+    async fn select(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
+        let router = current(self.source.as_ref())?;
+        let snapshot = router.catalog_snapshot();
+        let facts = self.route_facts(&snapshot, selection).await;
+        let skipped = routing_helpers::skipped_ids(selection.3);
+        let route_request = RouteRequest {
+            model: selection.0,
+            facts: &facts,
+            authority: Authority::default(),
+            environment: None,
+            specific_deployment: selection.2.is_some(),
+            affinity_pinned: false,
+            excluded_deployment_ids: &[],
+            retry_skipped_deployment_ids: &skipped,
+        };
+        let (dispatch, resolved) = self.prepare_route(&router, &snapshot, &route_request)?;
+        let attempt = self.route_with(&route_request, dispatch, resolved).await?;
+        Ok(sdk_deployment(&attempt.deployment))
+    }
+
+    async fn select_sync(&self, selection: &Selection<'_>) -> Result<Deployment, RouterError> {
+        self.select(selection).await
+    }
+
+    fn model_names_contains(&self, model: &str) -> bool {
+        current(self.source.as_ref())
+            .is_ok_and(|router| router.catalog_snapshot().model_names.contains(model))
+    }
+
+    fn has_model_id(&self, model: &str) -> bool {
+        current(self.source.as_ref())
+            .is_ok_and(|router| router.catalog_snapshot().id_index.contains_key(model))
+    }
+
+    async fn check(
+        &self,
+        deployment: &Deployment,
+        _request: &RequestMap,
+    ) -> Result<(), RouterError> {
+        self.run_check(deployment).await
+    }
+
+    async fn check_sync(
+        &self,
+        deployment: &Deployment,
+        _request: &RequestMap,
+    ) -> Result<(), RouterError> {
+        self.run_sync_check(deployment)
+    }
 
     fn blocks(&self, model: &str, response: &Json, request: &RequestMap) -> bool {
         if current(self.source.as_ref()).is_err() {
             return false;
         }
-        let (has_choices, first_reason) = first_choice(response);
-        let state = self.chain_state(model, request);
-        let chain = match &state {
-            ChainState::Absent => FallbackChain::Absent,
-            ChainState::Unresolved => FallbackChain::Unresolved,
-            ChainState::Resolved(targets) => FallbackChain::Resolved {
-                targets: targets.as_slice(),
-                has_unattempted: true,
-            },
-        };
+        let (has_choices, first_finish_reason) = routing_helpers::first_choice(response);
+        let state =
+            routing_helpers::chain_state(model, request, &self.config.content_policy_fallbacks);
+        let chain = routing_helpers::fallback_chain(&state);
         let groups: Vec<&str> = self
             .config
             .fallback_groups
@@ -465,7 +291,7 @@ impl Routing for RoutingAdapter {
         raises_content_policy_error(
             &ContentPolicyResponse {
                 has_choices,
-                first_finish_reason: first_reason,
+                first_finish_reason,
             },
             &chain,
             &groups,

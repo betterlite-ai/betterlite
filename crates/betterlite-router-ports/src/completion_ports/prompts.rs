@@ -142,12 +142,17 @@ impl PromptManagement for PromptsAdapter {
     async fn factory(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError> {
         let _router = current(self.source.as_ref())?;
         let model = request_model(&request)?;
-        let Some(Json::List(items)) = request.get("messages") else {
-            return Err(RouterError::from(
-                "the messages value must be a list of messages",
-            ));
+        let messages = match request.get("messages") {
+            Some(Json::List(items)) => items.clone(),
+            None
+            | Some(
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::Object(_),
+            ) => {
+                return Err(RouterError::from(
+                    "the messages value must be a list of messages",
+                ));
+            }
         };
-        let messages = items.clone();
         let ports = AdapterPorts { adapter: self };
         prompt_factory(&model, &messages, request, &ports)
             .await
