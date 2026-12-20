@@ -177,10 +177,6 @@ where
             result.observation.reason = Some("response_cache_hit".to_owned());
             return Some(result);
         }
-        let body: Json = serde_json::from_str(event.body).ok()?;
-        let Json::Object(fields) = &body else {
-            return None;
-        };
         let complete = event.provider == "anthropic"
             && event.status_code == 200
             && (!event.stream || event.prompt_cache_response_complete);
@@ -206,6 +202,10 @@ where
                 }
                 target
             }
+        };
+        let body: Json = serde_json::from_str(event.body).ok()?;
+        let Json::Object(fields) = &body else {
+            return None;
         };
         let same = event.router_model_id == Some(context.baseline_deployment_id.as_str())
             && text_of(fields.get("model")).is_some_and(|model| model == target.model.as_str());

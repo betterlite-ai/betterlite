@@ -518,6 +518,29 @@ async fn routing_baselines_boundaries(#[case] boundary: Boundary) {
                 observed.observation.reason.as_deref(),
                 Some("observation_unavailable")
             );
+            let (collector, mut log) = attached(ScriptedCounter::fixed(5000)).await;
+            collector.invalidate(&mut log, "canceled_by_client");
+            finish(
+                &collector, &mut log, 200, false, false, "[1, 2]", "baseline",
+            )
+            .await;
+            let observed = log.observation.expect("the attempt publishes");
+            assert_eq!(observed.observation.outcome, Outcome::Uncertain);
+            assert_eq!(
+                observed.observation.reason.as_deref(),
+                Some("canceled_by_client")
+            );
+            let (collector, mut log) = attached(ScriptedCounter::fixed(5000)).await;
+            finish(
+                &collector, &mut log, 500, false, false, "[1, 2]", "baseline",
+            )
+            .await;
+            let observed = log.observation.expect("the attempt publishes");
+            assert_eq!(observed.observation.outcome, Outcome::Uncertain);
+            assert_eq!(
+                observed.observation.reason.as_deref(),
+                Some("incomplete_response")
+            );
         }
         Boundary::TwoBreakpoints => {
             let (collector, mut log) =
