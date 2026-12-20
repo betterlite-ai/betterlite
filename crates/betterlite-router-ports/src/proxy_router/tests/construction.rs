@@ -467,7 +467,10 @@ fn from_shared_lays_the_manager_resolved_ptu_and_team_fields() {
     );
     let info = &parts.entries[0].model_info;
     assert_eq!(info.get("id"), Some(&Json::Text("reserved-id".to_owned())));
-    assert_eq!(info.get("ptu_count"), Some(&Json::Text("2".to_owned())));
+    assert_eq!(
+        info.get("ptu_count"),
+        Some(&Json::Number(Number::from(2_i64)))
+    );
     assert_eq!(
         info.get("cost_per_ptu_per_hour"),
         Some(&Json::Number(Number::from(3_u32)))

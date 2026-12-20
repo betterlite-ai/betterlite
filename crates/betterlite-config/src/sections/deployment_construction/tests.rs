@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::sync::{Arc, RwLock};
 
 use betterlite_models::decisions::Json;
@@ -13,11 +14,11 @@ use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
 use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use rstest::rstest;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
 use super::{RouterConstruction, Settings};
-use crate::loader::ConfigLoader;
+use crate::loader::{ConfigError, ConfigLoader};
 
 fn load(source: &str, environment: &[(&str, &str)]) -> Settings {
     let lookup: BTreeMap<String, String> = environment
@@ -233,13 +234,12 @@ fn the_reference_environment_keeps_only_the_referenced_process_values() {
             ("OPENAI_API_KEY", "sk-test"),
         ],
     );
-    assert_eq!(
-        settings.reference_environment,
-        BTreeMap::from([
-            ("PTU_COUNT".to_owned(), "4".to_owned()),
-            ("TEAM".to_owned(), "team-a".to_owned()),
-        ])
-    );
+    let captured: Vec<(&str, &str)> = settings
+        .reference_environment
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.expose_secret()))
+        .collect();
+    assert_eq!(captured, vec![("PTU_COUNT", "4"), ("TEAM", "team-a")]);
 }
 
 #[test]
@@ -276,10 +276,10 @@ fn an_oidc_env_reference_reads_the_named_process_value(
 #[rstest]
 #[case::manager_over_invalid_process(
     Some(&[("PTU_COUNT", "7"), ("TEAM", "team-m")][..]),
-    Json::Text("7".to_owned()),
+    Json::Number(Number::from(7_i64)),
     Json::Text("team-m".to_owned())
 )]
-#[case::manager_boolean(Some(&[("PTU_COUNT", "True")][..]), Json::Bool(true), Json::Null)]
+#[case::manager_boolean(Some(&[("PTU_COUNT", "True")][..]), Json::Text("true".to_owned()), Json::Null)]
 #[case::process_without_a_manager(
     None,
     Json::Text("not-a-number".to_owned()),
@@ -299,5 +299,71 @@ fn a_manager_value_replaces_the_process_value_of_a_reference(
     assert_eq!(
         resolved,
         vec![("ptu_count", expected_count), ("team_id", expected_team)]
+    );
+}
+
+// An f64 keeps about 17 significant digits, so a rate read through one would lose the tail.
+#[rstest]
+#[case::literal("0.1234567890123456789012345", &[])]
+#[case::reference("os.environ/RATE", &[("RATE", "0.1234567890123456789012345")])]
+fn a_long_fractional_rate_keeps_every_digit(
+    #[case] written: &str,
+    #[case] environment: &[(&str, &str)],
+) {
+    let source = format!(
+        "model_list:\n  - model_name: reserved\n    model_info:\n      cost_per_ptu_per_hour: {written}\n"
+    );
+    let settings = load(&source, environment);
+    let resolved = settings.deployments[0].resolve(
+        &SecretLookup::environment_only(),
+        &settings.reference_environment,
+    );
+    let digits: Number = "0.1234567890123456789012345".parse().unwrap();
+    assert_eq!(
+        resolved,
+        vec![("cost_per_ptu_per_hour", Json::Number(digits))]
+    );
+}
+
+#[rstest]
+#[case::list_count("ptu_count: [1]")]
+#[case::object_rate("cost_per_ptu_per_hour: {hourly: 2}")]
+#[case::text_count("ptu_count: many")]
+#[case::text_flag("db_model: maybe")]
+fn a_value_of_the_wrong_type_fails_the_load(#[case] field: &str) {
+    let source = format!("model_list:\n  - model_name: reserved\n    model_info:\n      {field}\n");
+    let error = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&source)
+    .expect_err("a model_info field outside its type fails the load");
+    assert!(matches!(error, ConfigError::Yaml { .. }), "{error}");
+}
+
+// resolve_oidc_file_path reads LITELLM_OIDC_ALLOWED_CREDENTIAL_DIRS from the process, so the capture keeps it beside the referenced name.
+#[test]
+fn an_oidc_file_reference_reads_under_the_configured_credential_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let token = directory.path().join("ptu_to");
+    fs::write(&token, "2027-01-01T00:00:00Z").unwrap();
+    let allowed = directory.path().to_str().unwrap();
+    let source = format!(
+        "model_list:\n  - model_name: reserved\n    model_info:\n      ptu_effective_to: os.environ/oidc/file/{}\n",
+        token.to_str().unwrap()
+    );
+    let settings = load(
+        &source,
+        &[("LITELLM_OIDC_ALLOWED_CREDENTIAL_DIRS", allowed)],
+    );
+    let resolved = settings.deployments[0].resolve(
+        &SecretLookup::environment_only(),
+        &settings.reference_environment,
+    );
+    assert_eq!(
+        resolved,
+        vec![(
+            "ptu_effective_to",
+            Json::Text("2027-01-01T00:00:00Z".to_owned())
+        )]
     );
 }
