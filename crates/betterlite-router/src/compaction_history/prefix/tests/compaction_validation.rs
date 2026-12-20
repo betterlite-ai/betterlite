@@ -11,8 +11,9 @@ use crate::compaction_history::prefix::validation::validate_input_items;
 
 fn prefix_with_max_items(max_items: usize) -> CachedPrefix {
     prefix_with_limits(ApiLimits {
+        max_json_bytes: 16 * 1024 * 1024,
+        max_event_bytes: 1024 * 1024,
         max_items,
-        ..ApiLimits::default()
     })
 }
 

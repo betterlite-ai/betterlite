@@ -43,46 +43,6 @@ fn validate_untyped(position: usize, item: &Json) -> Verdict<Option<ItemRef>> {
     message.map(|_| None)
 }
 
-fn validate_known(position: usize, kind: &str, item: &Json) -> Verdict<Option<ItemRef>> {
-    let known = parse::<InputItem>(position, kind, item)?;
-    match known {
-        InputItem::Message(_)
-        | InputItem::FunctionCall(_)
-        | InputItem::CustomToolCall(_)
-        | InputItem::FunctionCallOutput(_)
-        | InputItem::CustomToolCallOutput(_)
-        | InputItem::ComputerCall(_)
-        | InputItem::ComputerCallOutput(_)
-        | InputItem::FileSearchCall(_)
-        | InputItem::WebSearchCall(_)
-        | InputItem::ToolSearchCall(_)
-        | InputItem::ToolSearchOutput(_)
-        | InputItem::AdditionalTools(_)
-        | InputItem::Reasoning(_)
-        | InputItem::Compaction(_)
-        | InputItem::ImageGenerationCall(_)
-        | InputItem::CodeInterpreterCall(_)
-        | InputItem::LocalShellCall(_)
-        | InputItem::LocalShellCallOutput(_)
-        | InputItem::ShellCall(_)
-        | InputItem::ShellCallOutput(_)
-        | InputItem::ApplyPatchCall(_)
-        | InputItem::ApplyPatchCallOutput(_)
-        | InputItem::McpListTools(_)
-        | InputItem::McpApprovalRequest(_)
-        | InputItem::McpApprovalResponse(_)
-        | InputItem::McpCall(_)
-        | InputItem::CompactionTrigger(_)
-        | InputItem::Program(_)
-        | InputItem::ProgramOutput(_) => Ok(None),
-        InputItem::ItemReference(reference) => Ok(Some(*reference)),
-        InputItem::Unknown => Err(RequestValidationError::UnknownType {
-            position,
-            kind: kind.to_owned(),
-        }),
-    }
-}
-
 fn validate_item(position: usize, item: &Json) -> Verdict<Json> {
     let Json::Object(fields) = item else {
         return Ok(item.clone());
@@ -94,14 +54,24 @@ fn validate_item(position: usize, item: &Json) -> Verdict<Json> {
             "item_reference",
             item,
         )?)),
+        Some(Json::Text(kind)) if kind.as_str() == "item_reference" => {
+            Some(parse::<ItemRef>(position, kind.as_str(), item)?)
+        }
         Some(Json::Text(kind)) => {
-            validate_known(position, kind.as_str(), item)?.map(reference_item)
+            let known = parse::<InputItem>(position, kind.as_str(), item)?;
+            if matches!(known, InputItem::Unknown) {
+                return Err(RequestValidationError::UnknownType {
+                    position,
+                    kind: kind.to_owned(),
+                });
+            }
+            None
         }
         Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
             return Err(RequestValidationError::TypeNotText { position });
         }
     };
-    Ok(reference.unwrap_or_else(|| item.clone()))
+    Ok(reference.map_or_else(|| item.clone(), reference_item))
 }
 
 pub(crate) fn validate_input_items(items: &[Json]) -> Verdict<Vec<Json>> {
