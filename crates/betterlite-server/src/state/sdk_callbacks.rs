@@ -10,9 +10,9 @@ use std::mem;
 use std::sync::{Arc, RwLock};
 
 use betterlite_config::types::Config;
-use betterlite_logging::registry::error::RegistryError;
 
 use super::shared::Shared;
+use crate::server::ServerError;
 use error::SdkCallbackError;
 use list::{SdkCallbackEntry, SdkCallbackList};
 use names::InterceptionName;
@@ -55,7 +55,7 @@ impl Slot {
         })
     }
 
-    pub fn install(&self, config: &Config, shared: &Shared) -> Result<(), RegistryError> {
+    pub fn install(&self, config: &Config, shared: &Shared) -> Result<(), ServerError> {
         let inputs = BuildInputs { config, shared };
         let mut entries = Vec::new();
         for name in &config.sections.callback_settings.callbacks {
@@ -69,10 +69,7 @@ impl Slot {
             }?;
             entries.push(entry);
         }
-        self.update(|_| entries)
-            .map_err(|error| RegistryError::UnavailableAdapter {
-                name: error.to_string(),
-            })
+        self.update(|_| entries).map_err(ServerError::from)
     }
 
     fn update<Edit>(&self, edit: Edit) -> Result<(), SdkCallbackError>

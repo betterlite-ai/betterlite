@@ -40,8 +40,7 @@ pub fn start(state: &Arc<ServerState>) -> Ready<Result<(), ServerError>> {
         .and_then(|()| {
             let configured = hooks::configured(state)?;
             init_callbacks(&state.shared.proxy_logging, configured)?;
-            state.sdk_callbacks.install(&state.config, &state.shared)?;
-            Ok(())
+            state.sdk_callbacks.install(&state.config, &state.shared)
         });
     ready(started)
 }

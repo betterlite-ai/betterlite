@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::panic::catch_unwind;
 use std::sync::{Arc, RwLock};
 
@@ -170,7 +171,8 @@ fn slot_disable_removes_all() {
 
 #[tokio::test]
 async fn slot_poison_is_an_error() {
-    let slot = Slot::default();
+    let state = started_state(&empty_config()).await;
+    let slot = &state.sdk_callbacks;
     catch_unwind(|| {
         let _guard = slot.current.write().unwrap();
         panic!("writer failed");
@@ -185,11 +187,26 @@ async fn slot_poison_is_an_error() {
         slot.replace("web", None),
         Err(SdkCallbackError::Poisoned)
     ));
-    let state = state_for(&empty_config());
     assert!(matches!(
         slot.install(&state.config, &state.shared),
-        Err(RegistryError::UnavailableAdapter { name }) if name.contains("poisoned")
+        Err(ServerError::SdkCallbacks {
+            source: SdkCallbackError::Poisoned,
+        })
     ));
+    let error = start(&state).await.unwrap_err();
+    assert!(matches!(
+        error.source().unwrap().downcast_ref::<SdkCallbackError>(),
+        Some(SdkCallbackError::Poisoned)
+    ));
+    assert_eq!(
+        error.to_string(),
+        "could not install SDK callbacks: the SDK callback list lock is poisoned"
+    );
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
 }
 
 #[tokio::test]
@@ -225,7 +242,10 @@ async fn install_fails_atomically(#[case] first: &str, #[case] second: &str) {
     slot.replace("old", Some(entry("old"))).unwrap();
     let before = slot.snapshot().unwrap();
     let error = slot.install(&config, &state.shared).unwrap_err();
-    assert!(matches!(error, RegistryError::UnavailableAdapter { name } if name == first));
+    assert!(matches!(
+        error,
+        ServerError::CallbackLoggers(RegistryError::UnavailableAdapter { name }) if name == first
+    ));
     assert!(Arc::ptr_eq(&before, &slot.snapshot().unwrap()));
 }
 
