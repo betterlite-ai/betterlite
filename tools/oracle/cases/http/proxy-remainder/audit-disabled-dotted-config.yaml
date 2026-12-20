@@ -1,0 +1,52 @@
+kind: http
+name: audit-disabled-dotted-config
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    store_audit_logs: false
+    audit_log_callbacks: [logging.Logger]
+  model_list:
+    - model_name: proxy-remainder
+      litellm_params:
+        model: openai/remainder-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    authorization: Bearer oracle-master
+    content-type: application/json
+    x-litellm-call-id: oracle-audit-disabled-dotted-config
+  body:
+    model: proxy-remainder
+    messages: [{role: user, content: Say hello.}]
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json, x-request-id: upstream-remainder}
+    body:
+      id: chatcmpl-remainder
+      object: chat.completion
+      created: 1700000000
+      model: gpt-remainder-2024
+      system_fingerprint: fp_oracle
+      service_tier: default
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage:
+        prompt_tokens: 5
+        completion_tokens: 2
+        total_tokens: 7
+        prompt_tokens_details: {cached_tokens: 0, audio_tokens: 0}
+        completion_tokens_details: {reasoning_tokens: 0, audio_tokens: 0, accepted_prediction_tokens: 0, rejected_prediction_tokens: 0}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type]
+  ignore: []

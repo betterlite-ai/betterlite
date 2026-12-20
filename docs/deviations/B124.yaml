@@ -1,0 +1,6 @@
+task: B124
+deviations:
+  - what: GET /routes reports mounted native routes in native registration order.
+    why: Advertising the full FastAPI inventory would list handlers that the native proxy does not serve.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19907-L19921
+kept_bugs: []

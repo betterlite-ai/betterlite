@@ -1,0 +1,20 @@
+kind: http
+name: routes-docs-disabled
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {NO_OPENAPI: "true"}
+request:
+  method: GET
+  path: /routes
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /routes
+      why: The native router lists the handlers it actually mounts in its own registration order.

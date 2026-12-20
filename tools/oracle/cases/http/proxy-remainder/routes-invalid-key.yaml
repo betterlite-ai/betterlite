@@ -1,0 +1,20 @@
+kind: http
+name: routes-invalid-key
+config: |
+  model_list: []
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /routes
+  headers: {authorization: Bearer sk-invalid}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /routes
+      why: The native router lists the handlers it actually mounts in its own registration order.
