@@ -171,7 +171,10 @@ impl<T> Default for Present<T> {
 impl<T> Present<T> {
     #[must_use]
     pub const fn is_absent(&self) -> bool {
-        matches!(self, Self::Absent)
+        let Self::Absent = self else {
+            return false;
+        };
+        true
     }
 }
 
