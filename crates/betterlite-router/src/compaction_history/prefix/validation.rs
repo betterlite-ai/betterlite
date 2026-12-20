@@ -55,7 +55,10 @@ fn add_refusal_text(value: &mut Json) {
     }
 }
 
-fn encode<T: Serialize>(position: usize, kind: &str, value: &T) -> Verdict<Json> {
+fn encode<T>(position: usize, kind: &str, value: &T) -> Verdict<Json>
+where
+    T: Serialize,
+{
     let mut encoded = convert::<Json, _>(position, kind, value)?;
     add_refusal_text(&mut encoded);
     Ok(encoded)

@@ -154,27 +154,22 @@ impl TryFrom<Object> for Breakpoint {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum Present<T> {
+    #[default]
     #[serde(skip_deserializing)]
     Absent,
     Value(Box<T>),
 }
 
-impl<T> Default for Present<T> {
-    fn default() -> Self {
-        Self::Absent
-    }
-}
-
 impl<T> Present<T> {
     #[must_use]
     pub const fn is_absent(&self) -> bool {
-        let Self::Absent = self else {
-            return false;
-        };
-        true
+        match self {
+            Self::Absent => true,
+            Self::Value(_) => false,
+        }
     }
 }
 
