@@ -1,3 +1,8 @@
+use std::collections::BTreeMap;
+
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::guardrail_params::environment::resolve_params;
+use betterlite_config::sections::guardrail_params::error::GuardrailParamsError;
 use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
 use betterlite_config::types::LoadedDocument;
 use betterlite_pyhost::json_values::{JsonObject, JsonValue};
@@ -23,15 +28,44 @@ struct Entry {
     guardrail_info: Option<OpaqueParams>,
 }
 
-impl From<&LoadedDocument> for FileGuardrails {
-    fn from(document: &LoadedDocument) -> Self {
-        // The live registry adds ids and omits rejected entries. The v1 list shows the file as written.
+#[derive(Debug, thiserror::Error)]
+enum EntryError {
+    #[error(transparent)]
+    Environment(#[from] GuardrailParamsError),
+    #[error(transparent)]
+    Document(#[from] serde_json::Error),
+}
+
+impl Entry {
+    fn resolve(
+        item: &ConfigValue,
+        environment: &BTreeMap<String, String>,
+    ) -> Result<Self, EntryError> {
+        let OpaqueParams(mut fields) = serde_json::from_value(parameter(item))?;
+        // Resolve parameters separately so typed variables use their field parsers and each reference is read once.
+        let params = fields.remove("litellm_params");
+        let mut resolved = resolve_params(fields, environment)?;
+        if let Some(value) = params {
+            let parameters = if let GuardrailValue::Object(map) = value {
+                GuardrailValue::Object(resolve_params(map, environment)?)
+            } else {
+                value
+            };
+            resolved.insert("litellm_params".to_owned(), parameters);
+        }
+        serde_json::from_value(serde_json::to_value(resolved)?).map_err(EntryError::from)
+    }
+}
+
+impl FileGuardrails {
+    pub(super) fn load(document: &LoadedDocument, environment: &BTreeMap<String, String>) -> Self {
+        // The live registry adds ids and omits rejected entries. The v1 list reads the resolved file instead.
         let Some(ConfigValue::List(items)) = document.values.get("guardrails") else {
             return Self(Vec::new());
         };
         let mut guardrails = Vec::with_capacity(items.len());
         for (index, item) in items.iter().enumerate() {
-            match serde_json::from_value::<Entry>(parameter(item)) {
+            match Entry::resolve(item, environment) {
                 Ok(entry) => guardrails.push(ConfigGuardrail {
                     guardrail_id: entry.guardrail_id,
                     guardrail_name: entry.guardrail_name,

@@ -221,9 +221,9 @@ async fn mount_reads_live_state_and_raw_config() {
         .unwrap();
     let after = authorized(&app, Method::GET, path, "").await;
     assert_eq!(after.status(), StatusCode::OK);
-    let bytes = to_bytes(after.into_body(), 65_536).await.unwrap();
+    let info = to_bytes(after.into_body(), 65_536).await.unwrap();
     assert!(
-        std::str::from_utf8(&bytes)
+        std::str::from_utf8(&info)
             .unwrap()
             .contains(r#""guardrail_id":"fixed""#)
     );
@@ -398,4 +398,66 @@ async fn mount_bounds_validation_errors(#[case] size: usize, #[case] status: Sta
         .unwrap();
     let result = public_errors(response).await;
     assert_eq!(result.status(), status);
+}
+
+#[tokio::test]
+async fn mount_resolves_guardrails_before_masking() {
+    let source = "
+guardrails:
+  - guardrail_name: os.environ/NAME
+    guardrail_id: os.environ/ID
+    litellm_params:
+      guardrail: tool_policy
+      mode: pre_call
+      api_key: os.environ/KEY
+      default_on: os.environ/ENABLED
+      additional_provider_specific_params: {region: os.environ/REGION}
+    guardrail_info:
+      labels: [os.environ/REGION, {region: os.environ/REGION}]
+      absent: os.environ/UNSET
+      empty: os.environ/EMPTY
+";
+    let env = BTreeMap::from([
+        ("NAME".to_owned(), "tools".to_owned()),
+        ("ID".to_owned(), "fixed".to_owned()),
+        ("KEY".to_owned(), "sample-credential".to_owned()),
+        ("ENABLED".to_owned(), "true".to_owned()),
+        ("REGION".to_owned(), "west".to_owned()),
+        ("EMPTY".to_owned(), String::new()),
+    ]);
+    let app = mounted_with_environment(source, env);
+    let response = authorized(&app, Method::GET, "/guardrails/list", "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    assert!(text.contains(r#""guardrail_name":"tools""#));
+    assert!(text.contains(r#""guardrail_id":"fixed""#));
+    assert!(text.contains(r#""api_key":"sa****al""#));
+    assert!(!text.contains("sample-credential"));
+    assert!(text.contains(r#""default_on":true"#));
+    assert!(text.contains(r#""additional_provider_specific_params":{"region":"west"}"#));
+    assert!(text.contains(r#""labels":["os.environ/REGION",{"region":"west"}]"#));
+    assert!(text.contains(r#""absent":null"#));
+    assert!(text.contains(r#""empty":null"#));
+}
+
+fn mounted_with_environment(source: &str, environment: BTreeMap<String, String>) -> Router {
+    let loaded = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load(&format!("{MASTER}{source}"))
+    .unwrap();
+    let executor = chat_executor(&loaded, &environment, StdRng::seed_from_u64(1)).unwrap();
+    let memory = shared(
+        Arc::clone(&executor.bundled_catalog),
+        executor.client.clone(),
+        environment,
+    )
+    .unwrap();
+    let state = Arc::new(ServerState::new(
+        &loaded,
+        Arc::new(executor),
+        Arc::new(memory),
+    ));
+    guardrails::mount(Router::new(), &state).layer(Extension(master_caller()))
 }

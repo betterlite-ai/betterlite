@@ -15,7 +15,7 @@ use super::validation::public_errors;
 use crate::state::ServerState;
 
 pub(super) fn reads(state: &ServerState, routes: &GuardrailRouteState) -> Router {
-    let config = FileGuardrails::from(state.config.document.as_ref());
+    let config = FileGuardrails::load(&state.config.document, &state.shared.environment);
     admin_reads::routes(ReadState {
         runtime: Arc::clone(&routes.runtime),
         database: routes.mutation.database.is_some(),
