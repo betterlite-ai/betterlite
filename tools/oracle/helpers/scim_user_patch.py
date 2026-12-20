@@ -1,4 +1,5 @@
 import json
+from typing import Final, NotRequired
 
 from litellm.proxy._types import LiteLLM_UserTable
 from litellm.proxy.management_endpoints.scim.scim_v2 import (
@@ -6,9 +7,10 @@ from litellm.proxy.management_endpoints.scim.scim_v2 import (
 )
 from litellm.types.proxy.management_endpoints.scim_v2 import SCIMPatchOp
 from pydantic import JsonValue, TypeAdapter
-from typing_extensions import Final, NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
+USER: Final[TypeAdapter[LiteLLM_UserTable]] = TypeAdapter(LiteLLM_UserTable)
 
 
 class Input(TypedDict):
@@ -39,7 +41,7 @@ def run(input_value: Input) -> JsonValue:
         teams=input_value["teams"],
         metadata=input_value["metadata"],
     )
-    user = LiteLLM_UserTable.model_validate_json(json.dumps(user_fields))
+    user = USER.validate_json(json.dumps(user_fields))
     patch = SCIMPatchOp.model_validate(input_value["patch"])
     updates, teams = _apply_patch_ops(user, patch)
     updates["teams"] = sorted(teams)
