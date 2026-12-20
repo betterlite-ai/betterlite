@@ -1,15 +1,16 @@
 #![cfg(test)]
 
 use super::{CHAT_PATH, before_auth, keepalive::Dispatch, prepare};
-use crate::auth_context::master_key_context;
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::tests::{
     TEAM_PUBLIC, install_team_deployments, load_config, router_from_config,
 };
 use crate::router_views::RouterViews;
+use crate::routes::key_auth::with_key_auth;
 use crate::routes::{router, tests::state_for};
 use crate::state::ServerState;
 use async_trait::async_trait;
+use axum::routing::post as post_route;
 use axum::{
     Router,
     body::{Body, Bytes, to_bytes},
@@ -338,35 +339,40 @@ async fn model_routes(#[case] path: &str) {
 enum Key {
     Unknown,
     Capped,
+    Fallback,
 }
 #[async_trait]
 impl MasterKeyResolver for Key {
     async fn resolve(&self, _hashed_token: &str) -> Result<UserAPIKeyAuth, AuthFailure> {
-        match self {
-            Self::Unknown => Err(AuthFailure::Http {
-                detail: "invalid virtual key".to_owned(),
-                param: None,
-                status_code: 401,
-                invalid_virtual_key: false,
-            }),
-            Self::Capped => {
-                let fields=serde_json::from_str(
-                    r#"{"token":"stored-hash","model_max_budget":{"claude-opus-5":{"max_budget":0,"budget_duration":"1d"}}}"#,
-                ).unwrap();
-                Ok(UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap())
+        let source = match self {
+            Self::Unknown => {
+                return Err(AuthFailure::Http {
+                    detail: "invalid virtual key".to_owned(),
+                    param: None,
+                    status_code: 401,
+                    invalid_virtual_key: false,
+                });
             }
-        }
+            Self::Capped => {
+                r#"{"token":"stored-hash","model_max_budget":{"claude-opus-5":{"max_budget":0,"budget_duration":"1d"}}}"#
+            }
+            Self::Fallback => {
+                r#"{"token":"stored-hash","models":["claude-opus-5","backup"],"model_max_budget":{"claude-opus-5":{"max_budget":0,"budget_duration":"1d"}},"budget_fallbacks":{"claude-opus-5":["backup"]}}"#
+            }
+        };
+        let fields = serde_json::from_str(source).unwrap();
+        Ok(UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap())
     }
 }
 
-fn database(key: Key) -> Router {
+fn database(key: Key) -> Arc<ServerState> {
     let mut state = server("claude-opus-5", "http://127.0.0.1:1", "");
     Arc::get_mut(&mut state)
         .unwrap()
         .auth_key_validation
         .has_database = true;
     *state.master_database_auth.resolver.lock().unwrap() = Some(Arc::new(key));
-    application(state)
+    state
 }
 
 #[rstest]
@@ -389,7 +395,10 @@ async fn auth(#[case] path: &str, #[case] invalid: bool) {
             .headers_mut()
             .insert("authorization", "Bearer sk-invalid".parse().unwrap());
     }
-    let response = database(Key::Unknown).oneshot(request).await.unwrap();
+    let response = application(database(Key::Unknown))
+        .oneshot(request)
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let body = json(response).await;
     let error = body.get("error").unwrap();
@@ -404,7 +413,10 @@ async fn budget() {
     request
         .headers_mut()
         .insert("authorization", "Bearer sk-capped".parse().unwrap());
-    let response = database(Key::Capped).oneshot(request).await.unwrap();
+    let response = application(database(Key::Capped))
+        .oneshot(request)
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let body = json(response).await;
     let error = body.get("error").unwrap();
@@ -693,11 +705,10 @@ async fn required_input() {
 #[case::chat(r#"{"messages":[],"stream_options":{"include_usage":true},"tool_choice":{"type":"function","name":"read"}}"#,Dialect::Chat)]
 #[tokio::test]
 async fn cache_visibility(#[case] source: &str, #[case] expected: Dialect) {
-    let state = server("gpt-4o", "http://127.0.0.1:1", "");
     let mut request = post(source);
     let cached = ParsedBody::from_client_body(serde_json::from_str(source).unwrap());
     request.extensions_mut().insert(cached.clone());
-    let (dialect, prepared) = prepare(request, &state).await.unwrap();
+    let (dialect, prepared) = prepare(request).await.unwrap();
     assert_eq!(dialect, expected);
     let visible = prepared.extensions().get::<ParsedBody>().unwrap().visible();
     assert!(visible.contains_key("stream_options"));
@@ -717,23 +728,20 @@ async fn cache_visibility(#[case] source: &str, #[case] expected: Dialect) {
 
 #[tokio::test]
 async fn budget_fallback() {
-    let state = server("claude-opus-5", "http://127.0.0.1:1", "");
+    let echo = post_route(|request: Request<Body>| async move { request.into_body() });
+    let app = with_key_auth(
+        Router::new().route(CHAT_PATH, echo),
+        &database(Key::Fallback),
+    );
     let mut request = post(VARIANT);
-    request.extensions_mut().insert(Arc::clone(&state));
-    let mut resolved = before_auth(request).await.unwrap();
-    let master = state.config.general_settings.master_key.as_ref().unwrap();
-    let context = master_key_context(Some(master), master).unwrap().unwrap();
-    resolved.extensions_mut().insert(context);
-    let fields=serde_json::from_str(
-        r#"{"token":"stored-hash","models":["claude-opus-5","backup"],"model_max_budget":{"claude-opus-5":{"max_budget":0,"budget_duration":"1d"}},"budget_fallbacks":{"claude-opus-5":["backup"]}}"#
-    ).unwrap();
-    let key = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
-    resolved.extensions_mut().insert(key);
-    let (dialect, prepared) = prepare(resolved, &state).await.unwrap();
-    assert_eq!(dialect, Dialect::Chat);
-    let data = prepared.extensions().get::<ParsedBody>().unwrap().visible();
-    assert_eq!(&data["model"], "backup");
-    assert_eq!(&data["reasoning_effort"], "high");
+    request
+        .headers_mut()
+        .insert("authorization", "Bearer sk-fallback".parse().unwrap());
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = json(response).await;
+    assert_eq!(data.get("model").unwrap(), "backup");
+    assert_eq!(data.get("reasoning_effort").unwrap(), "high");
 }
 
 #[tokio::test]

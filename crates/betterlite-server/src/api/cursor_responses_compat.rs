@@ -38,7 +38,8 @@ async fn buffer(request: Request) -> Result<(Parts, Bytes), Box<Response>> {
 }
 
 // The auth service and chat intake each read bytes, so both views must carry the resolved model.
-pub(crate) async fn before_auth(request: Request) -> Result<Request, Box<Response>> {
+pub(crate) async fn before_auth(mut request: Request) -> Result<Request, Box<Response>> {
+    budget::install(&mut request);
     let view = request
         .extensions()
         .get::<Arc<ServerState>>()
@@ -67,19 +68,15 @@ pub(crate) async fn before_auth(request: Request) -> Result<Request, Box<Respons
     Ok(Request::from_parts(parts, Body::from(payload)))
 }
 
-pub(crate) async fn prepare(
-    request: Request,
-    state: &ServerState,
-) -> Result<(Dialect, Request), Box<Response>> {
+pub(crate) async fn prepare(request: Request) -> Result<(Dialect, Request), Box<Response>> {
     let (mut parts, bytes) = buffer(request).await?;
     let decoded = decode_request_body(&bytes, &ApiLimits::default())
         .map_err(|error| Box::new(body_failure(&error)))?;
     let DecodedJson::Parsed { body, .. } = decoded else {
         return Err(Box::new(unreadable_body_response()));
     };
-    let mut input: CursorResponsesCompatInput =
+    let input: CursorResponsesCompatInput =
         transcode(&body).map_err(|error| Box::new(internal(&error.to_string())))?;
-    budget::admit(state, &parts, &bytes, &mut input).await?;
     let dialect = input.dialect();
     let result = input.normalize(dialect);
     if result.dialect == Dialect::Chat {

@@ -16,6 +16,7 @@ database:
 steps:
   - request:
       method: GET
+      body: null
       path: /cursor/models
       headers:
         content-type: application/json
@@ -27,6 +28,7 @@ steps:
         - {pointer: /error/message, why: Authentication diagnostics use gateway-specific wording.}
   - request:
       method: GET
+      body: null
       path: /cursor/models
       headers:
         content-type: application/json
@@ -39,6 +41,7 @@ steps:
         - {pointer: /error/message, why: Authentication diagnostics use gateway-specific wording.}
   - request:
       method: GET
+      body: null
       path: /cursor/v1/models
       headers:
         content-type: application/json
@@ -50,6 +53,7 @@ steps:
         - {pointer: /error/message, why: Authentication diagnostics use gateway-specific wording.}
   - request:
       method: GET
+      body: null
       path: /cursor/v1/models
       headers:
         content-type: application/json

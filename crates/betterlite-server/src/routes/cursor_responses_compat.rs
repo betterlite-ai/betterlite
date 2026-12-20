@@ -72,7 +72,7 @@ async fn models(State(services): State<Arc<Services>>, mut request: Request) -> 
 }
 
 async fn completions(State(services): State<Arc<Services>>, request: Request) -> Response {
-    let (dialect, mut normalized) = match Box::pin(prepare(request, &services.server)).await {
+    let (dialect, mut normalized) = match Box::pin(prepare(request)).await {
         Ok(result) => result,
         Err(response) => return *response,
     };
