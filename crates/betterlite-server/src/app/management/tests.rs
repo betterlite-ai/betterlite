@@ -6,8 +6,9 @@ use std::sync::Arc;
 use axum::body::{Body, to_bytes};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{Method, Request, StatusCode};
+use axum::middleware::from_fn_with_state;
 use axum::response::Response;
-use axum::routing::post;
+use axum::routing::{any, post};
 use axum::{Json, Router};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
@@ -28,6 +29,7 @@ use tower::ServiceExt as _;
 use super::discovery::discovery_inputs;
 use super::{invitations, mount, mount_public};
 use crate::auth::auth_key_lookup::tests::master_caller;
+use crate::auth::auth_route_patterns::{self, AuthSettings};
 use crate::auth::route_match::admit;
 use crate::invitation_routes::store::InvitationStoreError;
 use crate::routes::router;
@@ -296,6 +298,28 @@ async fn queued_stream_uses_configured_completion_model() {
 fn route_admission_is_exact_for_keyed_paths(#[case] path: &str) {
     admit(path, "POST").unwrap();
     assert!(admit(&format!("{path}/unrelated"), "POST").is_err());
+}
+
+#[rstest]
+#[case::queue(Method::POST, QUEUE)]
+#[case::create(Method::POST, "/invitation/new")]
+#[case::info(Method::GET, "/invitation/info")]
+#[case::update(Method::POST, "/invitation/update")]
+#[case::delete(Method::POST, "/invitation/delete")]
+#[tokio::test]
+async fn missing_key_returns_401_without_server_state(#[case] method: Method, #[case] path: &str) {
+    let config = config_with(MASTER, &[]);
+    let settings = AuthSettings {
+        master_key: config.general_settings.master_key,
+        routes: config.sections.auth_route_patterns,
+    };
+    // Without the virtual-key pipeline the route's failure mapper handles the missing credential.
+    let app = Router::new()
+        .route(path, any(|| async { StatusCode::NO_CONTENT }))
+        .layer(from_fn_with_state(settings, auth_route_patterns::stage));
+    let response = app.oneshot(request(method, path, "", false)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(text(response).await.contains(r#""type":"auth_error""#));
 }
 
 #[rstest]
