@@ -154,6 +154,10 @@ scope:
     - tools/oracle/fuzz/fuzz_targets/discovery_case.rs
     - tools/oracle/fuzz/corpus/discovery_case/**
     - tools/oracle/cases/http/discovery-parity/**
+    - crates/betterlite-server-mcp/src/agent_skills_routes.rs
+    - crates/betterlite-server-mcp/src/agent_skills_routes/error.rs
+    - crates/betterlite-server-mcp/src/agent_skills_routes/tests.rs
+    - crates/betterlite-server/src/app/agents/skills/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/discovery_endpoints/agent_skills_endpoints.py#L74-L129
@@ -251,6 +255,7 @@ out_of_scope:
   - "Shared module declarations, FixtureSeed's optional attachment and existing literals, FixtureError's source variant, seed_sql's call and http::parse_body's call are architect changes before dispatch, not worker scope."
   - "The disabled public-index cases remain with B10027; no second route mount, helper registry entry, enterprise worker registry or custom archive codec is added."
 pitfalls:
+  - "Architect ruling (12-20): bugs are fixed where they are found. The skill discovery routes' method-not-allowed Allow header and the plain-text 500 body that your cases caught are fixed here in agent_skills_routes.rs and error.rs, matching LiteLLM, with the existing route tests updated; the fixtures-only lines above do not apply to these two fixes."
   - "Publishing a skill index intentionally bypasses owner filtering when no principal is supplied, so catalog rows from two owners must both appear without Authorization."
   - "list_skills takes the newest 1000 before _installable reverses them, so truncating an already oldest-first list returns the wrong boundary row."
   - "updated_at is optional in the Python model but non-null in schema.prisma, so NULL-timestamp cache tests cannot be seeded as valid Postgres rows."
