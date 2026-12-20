@@ -8,9 +8,9 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_core::api::messages_token_route::DetailBody;
 use httpdate::fmt_http_date;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use serde::Serialize;
 use tower::ServiceExt as _;
 use tower_http::services::ServeDir;
 
@@ -23,15 +23,10 @@ pub(super) struct File {
     pub(super) missing: bool,
 }
 
-#[derive(Serialize)]
-struct Detail {
-    detail: &'static str,
-}
-
 pub(super) fn detail(status: StatusCode) -> Response {
     (
         status,
-        Json(Detail {
+        Json(DetailBody {
             detail: status.canonical_reason().unwrap_or_default(),
         }),
     )

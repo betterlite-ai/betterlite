@@ -60,6 +60,7 @@ async fn failure_stops_downstream_with_the_stage_error_body() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&*body, br#"{"detail":"Not Found"}"#);
     assert_eq!(calls.load(Ordering::Relaxed), 0);
