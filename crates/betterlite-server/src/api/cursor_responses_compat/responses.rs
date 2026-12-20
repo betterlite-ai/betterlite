@@ -1,5 +1,5 @@
 use std::future::ready;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::OnceCell;
 
@@ -23,6 +23,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::openai_base_config::Object;
 
+use super::stream::Selection;
 use crate::api::responses_read_routes::error::{failure_response, internal};
 use crate::api::responses_read_routes::processor::ProviderFailure;
 use crate::pre_call::failure::PreCallError;
@@ -35,6 +36,7 @@ pub(crate) struct Capture {
 }
 
 pub(crate) struct Call {
+    pub(super) selection: Arc<Mutex<Selection>>,
     pub(super) key: UserAPIKeyAuth,
     pub(super) request: Parts,
     pub(super) seed: LoggingInit,
@@ -52,6 +54,7 @@ impl PreCall<UserAPIKeyAuth> for Capture {
         let output = self.step.pre_call(input).await?;
         // Dispatch consumes the mutable log. Keep the request's correlation and recovery data for B919.
         let call = Call {
+            selection: Arc::default(),
             key: key.clone(),
             request: request.clone(),
             seed: seed(&output),
@@ -114,12 +117,18 @@ impl Call {
 }
 
 pub(crate) async fn convert(
-    answer: Response,
+    mut answer: Response,
     capture: &Capture,
     server: &ServerState,
     stamps: StreamStamps,
     limits: ApiLimits,
 ) -> Response {
+    if let Some(call) = capture.call.get() {
+        call.selection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .bind(&mut answer, server, &call.seed.model);
+    }
     if !answer.status().is_success()
         || answer
             .headers()

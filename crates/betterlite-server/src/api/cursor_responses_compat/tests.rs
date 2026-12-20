@@ -548,8 +548,8 @@ async fn full_result() {
         items,
         Translation {
             model: String::from("chat"),
-            provider: String::from("openai"),
-            executor: Arc::clone(&server("chat", "http://127.0.0.1:1", "").executor),
+            selection: Arc::default(),
+            server: server("chat", "http://127.0.0.1:1", ""),
         },
         ApiLimits::default(),
         StreamStamps::default(),
@@ -584,18 +584,18 @@ async fn captured(state: &Arc<ServerState>, body: &str) -> Arc<Capture> {
 pub(super) async fn generated_frames(
     state: Arc<ServerState>,
     items: ItemStream,
-) -> BoxStream<'static, Result<Bytes, io::Error>> {
+) -> (Arc<Capture>, BoxStream<'static, Result<Bytes, io::Error>>) {
     let body = r#"{"model":"gpt-4o","input":"hello","stream":true}"#;
     let capture = captured(&state, body).await;
     let generator = CursorGenerator {
         server: state,
         stamps: StreamStamps::default(),
         limits: ApiLimits::default(),
-        capture,
+        capture: Arc::clone(&capture),
         factory: |server, cleanup| Box::pin(stream_generator(server, cleanup, None)),
         now: SystemTime::now,
     };
-    generator.generate(GeneratorInput {
+    let frames = generator.generate(GeneratorInput {
         response: StreamSource {
             items,
             hidden: JsonObject::new(),
@@ -605,7 +605,8 @@ pub(super) async fn generated_frames(
         request_data: serde_json::from_str(body).unwrap(),
         request: None,
         responses_stream_errors: true,
-    })
+    });
+    (capture, frames)
 }
 
 #[tokio::test(start_paused = true)]
@@ -615,7 +616,7 @@ async fn keepalive() {
         "http://127.0.0.1:1",
         "litellm_settings:\n  sse_keepalive_ping_interval_seconds: 5\n",
     );
-    let mut frames = generated_frames(state, pending().boxed()).await;
+    let (_capture, mut frames) = generated_frames(state, pending().boxed()).await;
     let frame = timeout(Duration::from_secs(6), frames.next())
         .await
         .unwrap()

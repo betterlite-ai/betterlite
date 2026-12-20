@@ -1,16 +1,21 @@
 #![cfg(test)]
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes, to_bytes};
 use betterlite_core::api::response_chat_dispatch::port::ResponsesEventStream as _;
 use betterlite_openai::openai_base_config::Object;
 use futures_util::{StreamExt as _, stream::iter};
 use rstest::rstest;
 
-use super::{Events, Translation, translate};
+use super::{Events, Selection, Translation, translate};
+use crate::api::cursor_responses_compat::responses::convert;
 use crate::api::cursor_responses_compat::tests::{generated_frames, server};
+use crate::routes::tests::state_for;
 use crate::sse_data_generator::types::{FailureKind, FailureParam, FailureType, StreamFailure};
 use crate::state::ServerState;
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
+use axum::http::{HeaderValue, StatusCode};
+use axum::response::Response;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::messages_stream_split::errors::error_status_and_message;
@@ -18,6 +23,7 @@ use betterlite_core::api::response_chat_dispatch::input::StreamStamps;
 use betterlite_error::facts::ErrorCode;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 #[rstest]
@@ -51,11 +57,11 @@ async fn event_order(#[case] item: StreamItem) {
     assert!(source.next_event().await.is_none());
 }
 
-fn context(state: &ServerState) -> Translation {
+fn context(state: &Arc<ServerState>) -> Translation {
     Translation {
         model: "gpt-4o".to_owned(),
-        provider: "openai".to_owned(),
-        executor: Arc::clone(&state.executor),
+        selection: Arc::default(),
+        server: Arc::clone(state),
     }
 }
 
@@ -68,7 +74,7 @@ fn event(raw: &str) -> StreamItem {
 }
 
 async fn translated_failure(
-    state: &ServerState,
+    state: &Arc<ServerState>,
     item: Result<StreamItem, StreamFailure>,
 ) -> StreamFailure {
     let items = iter([
@@ -78,24 +84,122 @@ async fn translated_failure(
         )),
     ])
     .boxed();
+    let translation = context(state);
+    let selection = Arc::clone(&translation.selection);
     let mut translated = translate(
         items,
-        context(state),
+        translation,
         ApiLimits::default(),
         StreamStamps::default(),
         Object::new(),
     );
     let failure = translated.next().await.unwrap().unwrap_err();
     assert!(translated.next().await.is_none());
+    assert!(matches!(*selection.lock().unwrap(), Selection::Pending));
     failure
 }
 
 async fn frame(state: Arc<ServerState>, item: Result<StreamItem, StreamFailure>) -> JsonValue {
-    let mut frames = generated_frames(state, iter([item]).boxed()).await;
+    let (_capture, mut frames) = generated_frames(state, iter([item]).boxed()).await;
     let bytes = frames.next().await.unwrap().unwrap();
     assert!(frames.next().await.is_none());
     let payload = bytes.strip_prefix(b"data: ").unwrap();
     serde_json::from_slice(payload).unwrap()
+}
+
+const INVALID_PROMPT: &str = r#"{"type":"response.failed","response":{"error":{"type":"invalid_request_error","code":"invalid_prompt","message":"bad prompt"}}}"#;
+
+fn openrouter(with_openai: bool) -> Arc<ServerState> {
+    let mut source = String::from(
+        "general_settings:\n  master_key: sk-test-master\nmodel_list:\n  - model_name: gpt-4o\n    model_info: {id: routed}\n    litellm_params: {model: openrouter/openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\n",
+    );
+    if with_openai {
+        source.push_str("  - model_name: gpt-4o\n    model_info: {id: direct}\n    litellm_params: {model: openai/gpt-4o, api_base: 'http://127.0.0.1:1/v1', api_key: sk-provider}\n");
+    }
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    state_for(&loader.load(&source).unwrap())
+}
+
+#[tokio::test]
+async fn openrouter_failure() {
+    let data = frame(openrouter(false), Ok(event(INVALID_PROMPT))).await;
+    assert_eq!(data.pointer("/error/code").unwrap(), "400");
+    assert_eq!(data.pointer("/error/type").unwrap(), &JsonValue::Null);
+    assert_eq!(data.pointer("/error/param").unwrap(), &JsonValue::Null);
+    assert!(
+        data.pointer("/error/message")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains("OpenrouterException")
+    );
+}
+
+#[rstest]
+#[case::routed("routed", JsonValue::Null)]
+#[case::direct("direct", JsonValue::String("invalid_request_error".to_owned()))]
+#[tokio::test]
+async fn selected_deployment(#[case] id: &'static str, #[case] expected: JsonValue) {
+    let state = openrouter(true);
+    let items = iter([Ok(event(INVALID_PROMPT))]).boxed();
+    let (capture, mut frames) = generated_frames(Arc::clone(&state), items).await;
+    let mut answer = Response::new(Body::empty());
+    answer
+        .headers_mut()
+        .insert("x-litellm-model-id", HeaderValue::from_static(id));
+    let response = convert(
+        answer,
+        &capture,
+        &state,
+        StreamStamps::default(),
+        ApiLimits::default(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = frames.next().await.unwrap().unwrap();
+    let data: JsonValue = serde_json::from_slice(bytes.strip_prefix(b"data: ").unwrap()).unwrap();
+    assert_eq!(data.pointer("/error/code").unwrap(), "400");
+    assert_eq!(data.pointer("/error/type").unwrap(), &expected);
+    assert!(frames.next().await.is_none());
+}
+
+#[tokio::test]
+async fn first_error_in_mixed_group() {
+    let state = openrouter(true);
+    let items = iter([Ok(event(INVALID_PROMPT))]).boxed();
+    let (capture, mut frames) = generated_frames(Arc::clone(&state), items).await;
+    let bytes = frames.next().await.unwrap().unwrap();
+    let mut answer = Response::new(Body::from(bytes));
+    *answer.status_mut() = StatusCode::BAD_REQUEST;
+    answer
+        .headers_mut()
+        .insert("x-litellm-model-id", HeaderValue::from_static("routed"));
+    let response = convert(
+        answer,
+        &capture,
+        &state,
+        StreamStamps::default(),
+        ApiLimits::default(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        response.headers().get("x-litellm-model-id").unwrap(),
+        "routed"
+    );
+    let payload = to_bytes(response.into_body(), 4096).await.unwrap();
+    let data: JsonValue = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(data.pointer("/error/code").unwrap(), "400");
+    assert_eq!(data.pointer("/error/type").unwrap(), &JsonValue::Null);
+    assert!(
+        data.pointer("/error/message")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains("OpenrouterException")
+    );
 }
 
 #[rstest]
@@ -105,7 +209,7 @@ async fn frame(state: Arc<ServerState>, item: Result<StreamItem, StreamFailure>)
     None
 )]
 #[case::failed(r#"{"type":"response.failed","response":{"error":{"code":"insufficient_quota","message":"quota"}}}"#,429,None)]
-#[case::bad_request(r#"{"type":"response.failed","response":{"error":{"type":"invalid_request_error","code":"invalid_prompt","message":"bad prompt"}}}"#,400,Some("invalid_request_error"))]
+#[case::bad_request(INVALID_PROMPT, 400, Some("invalid_request_error"))]
 #[case::empty(r#"{"type":"response.failed","response":{}}"#, 500, None)]
 #[tokio::test]
 async fn error_event(#[case] source: &str, #[case] status: u16, #[case] kind: Option<&str>) {

@@ -15,7 +15,6 @@ use betterlite_core::api::response_chat_dispatch::stream::{StreamConfig, Transla
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::Object;
 use futures_util::{
     StreamExt as _,
@@ -51,17 +50,12 @@ pub(crate) struct CursorGenerator {
 }
 
 impl CursorGenerator {
-    fn translated(
-        &self,
-        mut source: StreamSource,
-        call: &Call,
-        provider: &str,
-    ) -> Result<StreamSource, io::Error> {
+    fn translated(&self, mut source: StreamSource, call: &Call) -> Result<StreamSource, io::Error> {
         let hidden = transcode(&source.hidden).map_err(io::Error::other)?;
         let context = Translation {
             model: call.seed.model.clone(),
-            provider: provider.to_owned(),
-            executor: Arc::clone(&self.server.executor),
+            selection: Arc::clone(&call.selection),
+            server: Arc::clone(&self.server),
         };
         source.items = translate(source.items, context, self.limits, self.stamps, hidden);
         Ok(source)
@@ -107,12 +101,7 @@ impl AsyncDataGenerator<()> for CursorGenerator {
             Ok(cleanup) => cleanup,
             Err(error) => return once(ready(Err(error))).boxed(),
         };
-        let provider = input
-            .request_data
-            .get("custom_llm_provider")
-            .and_then(|value| value.as_str())
-            .unwrap_or("openai");
-        let response = match self.translated(input.response, call, provider) {
+        let response = match self.translated(input.response, call) {
             Ok(source) => source,
             Err(error) => return once(ready(Err(error))).boxed(),
         };
@@ -136,8 +125,16 @@ impl AsyncDataGenerator<()> for CursorGenerator {
 
 pub(super) struct Translation {
     pub(super) model: String,
-    pub(super) provider: String,
-    pub(super) executor: Arc<ChatExecutor>,
+    pub(super) selection: Arc<Mutex<Selection>>,
+    pub(super) server: Arc<ServerState>,
+}
+
+#[derive(Default)]
+pub(super) enum Selection {
+    #[default]
+    Pending,
+    FirstError(JsonObject),
+    Deployment(String),
 }
 
 struct Events {
@@ -216,4 +213,5 @@ pub(super) fn translate(
 }
 
 mod failure;
+mod selection;
 mod tests;
