@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::routing::get;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_openai::openai_base_config::Object;
 use futures_util::{SinkExt as _, Stream, StreamExt as _};
@@ -103,12 +102,12 @@ async fn connect(
     client
 }
 
-// the production listener still ends a plain request's connection after its one response
+// a refused upgrade is an ordinary response, so the production listener ends its connection
 #[tokio::test]
 async fn ordinary_response_closes() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let app = Router::new().route("/", get(|| async { "ok" }));
+    let app = router(server("http://127.0.0.1:1"), Router::new(), Router::new());
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
         let (stream, remote) = listener.accept().await.unwrap();
@@ -116,7 +115,7 @@ async fn ordinary_response_closes() {
     });
     let mut client = TcpStream::connect(address).await.unwrap();
     client
-        .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n")
+        .write_all(b"GET /v1/responses HTTP/1.1\r\nhost: localhost\r\nconnection: upgrade\r\nupgrade: websocket\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\nsec-websocket-version: 13\r\n\r\n")
         .await
         .unwrap();
     let mut raw = String::new();
@@ -124,9 +123,10 @@ async fn ordinary_response_closes() {
         .await
         .unwrap()
         .unwrap();
-    assert!(raw.starts_with("HTTP/1.1 200 OK\r\n"), "{raw}");
+    assert!(raw.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{raw}");
     assert!(raw.contains("\r\nconnection: close\r\n"), "{raw}");
-    assert!(raw.ends_with("\r\n\r\nok"), "{raw}");
+    assert!(!raw.contains("upgrade"), "{raw}");
+    assert!(raw.ends_with("\r\n\r\n"), "{raw}");
     timeout(Duration::from_secs(5), tasks.join_next())
         .await
         .unwrap()
