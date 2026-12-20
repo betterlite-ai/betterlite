@@ -12,10 +12,10 @@ use betterlite_auth::route_match::classifier;
 use betterlite_auth::route_match::templates::{
     RouteValue, check_route_access, route_matches_pattern,
 };
-use betterlite_core::api::messages_token_route::DetailBody;
 use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
 use betterlite_server_spend::daily_activity_router::is_registered_path;
 use percent_encoding::percent_decode_str;
+use serde::Serialize;
 
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
@@ -139,11 +139,16 @@ pub enum RouteMatchError {
 
 impl IntoResponse for RouteMatchError {
     fn into_response(self) -> Response {
-        let body = DetailBody {
+        let body = NotFoundBody {
             detail: "Not Found",
         };
         (StatusCode::NOT_FOUND, Json(body)).into_response()
     }
+}
+
+#[derive(Serialize)]
+struct NotFoundBody {
+    detail: &'static str,
 }
 
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
