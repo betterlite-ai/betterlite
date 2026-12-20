@@ -3,7 +3,7 @@ pub mod compression;
 pub mod error;
 pub mod list;
 pub mod names;
-mod tests;
+pub(crate) mod tests;
 pub mod websearch;
 
 use std::mem;

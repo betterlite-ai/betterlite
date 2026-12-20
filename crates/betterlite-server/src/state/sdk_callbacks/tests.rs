@@ -79,7 +79,7 @@ impl SearchShortCircuit for Hook {
     }
 }
 
-fn entry(name: &'static str) -> SdkCallbackEntry {
+pub(crate) fn entry(name: &'static str) -> SdkCallbackEntry {
     let hook = Arc::new(Hook(name));
     SdkCallbackEntry {
         name: name.to_owned(),
