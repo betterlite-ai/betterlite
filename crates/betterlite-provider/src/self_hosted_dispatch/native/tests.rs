@@ -178,21 +178,23 @@ fn header_of(wire: &str, name: &str) -> Option<String> {
         .map(|value| value.trim_start_matches(':').trim().to_owned())
 }
 
-async fn collect_frames(mut frames: BoxStream<'static, Result<Vec<u8>, HttpError>>) -> String {
-    let mut collected = String::new();
+async fn collect_frames(mut frames: BoxStream<'static, Result<Vec<u8>, HttpError>>) -> Vec<String> {
+    let mut collected = Vec::new();
     while let Some(frame) = frames.next().await {
         let bytes = frame.expect("the frame");
-        collected.push_str(&String::from_utf8(bytes).expect("the frame text"));
+        collected.push(String::from_utf8(bytes).expect("the frame text"));
     }
     collected
 }
 
-async fn collect_chunks(frames: BoxStream<'static, Result<Vec<u8>, HttpError>>) -> Vec<Chunk> {
-    let collected = collect_frames(frames).await;
-    collected
-        .split_terminator("\n\n")
+fn parse_chunks(frames: &[String]) -> Vec<Chunk> {
+    frames
+        .iter()
         .map(|frame| {
-            let payload = frame.strip_prefix("data: ").expect("a data frame");
+            let payload = frame
+                .strip_prefix("data: ")
+                .and_then(|rest| rest.strip_suffix("\n\n"))
+                .expect("a data frame");
             serde_json::from_str(payload).expect("the client chunk")
         })
         .collect()
@@ -226,7 +228,7 @@ async fn native_usage_chunks(member: SelfHosted, path: &str, reply: &str) -> Vec
     let OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result else {
         panic!("the native stream answers frames");
     };
-    collect_chunks(frames).await
+    parse_chunks(&collect_frames(frames).await)
 }
 
 fn provider_json(source: &str) -> ProviderChunk {
@@ -238,7 +240,7 @@ async fn provider_usage_chunks(chunks: Vec<ProviderChunk>) -> Vec<Chunk> {
     let request = usage_stream_request();
     let source = stream::iter(chunks.into_iter().map(Ok::<ProviderChunk, String>));
     let frames = crate::stream_frames::frames(source, "openai", &request, "m");
-    collect_chunks(frames).await
+    parse_chunks(&collect_frames(frames).await)
 }
 
 #[rstest]
@@ -491,7 +493,7 @@ async fn native_streams(
     let OperationResult::SelfHosted(SelfHostedResult::Stream(frames)) = result else {
         panic!("the native stream answers frames");
     };
-    let collected = collect_frames(frames).await;
+    let collected = collect_frames(frames).await.join("");
     assert!(collected.contains(expected_content), "{collected}");
     assert!(collected.contains("data: "), "{collected}");
 }
