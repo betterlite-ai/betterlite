@@ -23,33 +23,32 @@ where
     C: InteractionLifecycleConfig,
 {
     pub async fn async_delete_interaction(&mut self, request: &Request<'_>) -> DeleteResult<C> {
-        let outbound = self.connect(request)?;
-        let access = self
-            .config
-            .access(request.litellm_params)
-            .await
-            .map_err(LifecycleError::Provider)?;
-        let response = self
-            .exchange(&outbound, request, Operation::Delete, access.as_ref())
-            .await?;
+        let response = self.perform(request, Operation::Delete).await?;
         self.config
             .transform_delete_response(&response, &mut self.logging, request.interaction_id)
             .map_err(LifecycleError::Provider)
     }
 
     pub async fn async_cancel_interaction(&mut self, request: &Request<'_>) -> CancelResult<C> {
+        let response = self.perform(request, Operation::Cancel).await?;
+        self.config
+            .transform_cancel_response(&response, &mut self.logging)
+            .map_err(LifecycleError::Provider)
+    }
+
+    async fn perform(
+        &mut self,
+        request: &Request<'_>,
+        operation: Operation,
+    ) -> Result<UpstreamResponse, Fault<C>> {
         let outbound = self.connect(request)?;
         let access = self
             .config
             .access(request.litellm_params)
             .await
             .map_err(LifecycleError::Provider)?;
-        let response = self
-            .exchange(&outbound, request, Operation::Cancel, access.as_ref())
-            .await?;
-        self.config
-            .transform_cancel_response(&response, &mut self.logging)
-            .map_err(LifecycleError::Provider)
+        self.exchange(&outbound, request, operation, access.as_ref())
+            .await
     }
 
     fn connect(&mut self, request: &Request<'_>) -> Result<Outbound<Client>, Fault<C>> {
