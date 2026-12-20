@@ -395,13 +395,20 @@ fn from_config_can_skip_the_ptu_flag_read() {
     }
     .load("{}")
     .expect("the empty config loads");
-    let parts = RouterParts::from_config_with_ptu_flag(
+    let skipped = RouterParts::from_config_with_ptu_flag(
         &config,
         false,
         &lookup_answering_flag("true"),
         PtuFlagRead::Skip,
     );
-    assert!(!parts.construction.ptu_cost_attribution);
+    assert!(!skipped.construction.ptu_cost_attribution);
+    let resolved = RouterParts::from_config_with_ptu_flag(
+        &config,
+        false,
+        &lookup_answering_flag("true"),
+        PtuFlagRead::Resolve,
+    );
+    assert!(resolved.construction.ptu_cost_attribution);
 }
 
 #[test]

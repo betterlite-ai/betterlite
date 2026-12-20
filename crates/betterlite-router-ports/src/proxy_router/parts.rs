@@ -38,7 +38,9 @@ impl RouterParts {
     // load_config's own values: cache_responses comes from whether a response cache exists, not from router_settings.
     #[must_use]
     pub fn from_config(config: &Config, cache_enabled: bool, secrets: &SecretLookup) -> Self {
-        Self::from_config_with_ptu_flag(config, cache_enabled, secrets, PtuFlagRead::Resolve)
+        let flag_environment = &config.sections.deployment_construction.flag_environment;
+        let ptu_cost_attribution = load_ptu_cost_flag(secrets, flag_environment);
+        Self::assemble(config, cache_enabled, ptu_cost_attribution)
     }
 
     // boot skips the read when no deployment declares PTU fields, since LiteLLM's PTU checks never ask for it then.
@@ -49,11 +51,16 @@ impl RouterParts {
         secrets: &SecretLookup,
         ptu_flag: PtuFlagRead,
     ) -> Self {
-        let section = &config.sections.deployment_construction;
+        let flag_environment = &config.sections.deployment_construction.flag_environment;
         let ptu_cost_attribution = match ptu_flag {
-            PtuFlagRead::Resolve => load_ptu_cost_flag(secrets, &section.flag_environment),
+            PtuFlagRead::Resolve => load_ptu_cost_flag(secrets, flag_environment),
             PtuFlagRead::Skip => false,
         };
+        Self::assemble(config, cache_enabled, ptu_cost_attribution)
+    }
+
+    fn assemble(config: &Config, cache_enabled: bool, ptu_cost_attribution: bool) -> Self {
+        let section = &config.sections.deployment_construction;
         Self {
             entries: config.model_list.iter().map(model_entry).collect(),
             settings: config.router_settings.as_ref().clone(),
