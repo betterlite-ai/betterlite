@@ -74,7 +74,12 @@ pub(super) async fn stage_skips(stage: RouteStage) {
     };
     let skipped = context::run(stage, set.clone(), &context).await.unwrap();
     assert_eq!(skipped, set);
-    let error = context::apply(stage, set, &context).await.unwrap_err();
+    let applied = context::apply(stage, set, &context).await;
+    if stage == RouteStage::RoutingPlugins {
+        assert_eq!(applied.unwrap(), skipped);
+        return;
+    }
+    let error = applied.unwrap_err();
     assert_eq!(error.unbuilt_entry(), Some(stage_name(stage)));
 }
 

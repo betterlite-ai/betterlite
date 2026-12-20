@@ -5,6 +5,7 @@ use betterlite_db::redis_spend::keys::SpendBufferQueue;
 use betterlite_db::spend_queues::events::{
     SpendQueueEvent, SpendQueueEventSink, SpendQueueService,
 };
+use indexmap::IndexMap;
 
 use crate::logging_service_events::pipeline::ServicePipeline;
 use crate::logging_service_events::pod_lock::{PipelineSlot, record_gauge};
@@ -74,6 +75,7 @@ fn record_queue_size(pipeline: &ServicePipeline, service: ServiceType, size: f64
         ServiceEventMetadata {
             gauge_labels: Some(wire_names::as_str(service).to_owned()),
             gauge_value: Some(size),
+            fields: IndexMap::new(),
         },
     );
 }

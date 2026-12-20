@@ -1,0 +1,13 @@
+id: B10579
+milestone: M8 platform
+title: The guardrail and rate-limit HTTP cases run against the chat, completions and embeddings routes once startup installs the hooks service
+status: todo
+depends_on: [B8803, B10341]
+file: tasks/B10579-guardrail-and-limiter-cases-on-chat-routes.yaml
+covers: []
+parent: null
+split_from: B8803
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

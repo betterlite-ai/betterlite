@@ -1,0 +1,5 @@
+router_settings:
+  model_group_alias:
+    chat: router
+    private: {model: router, hidden: true}
+    optional: os.environ/ROUTER_ALIAS

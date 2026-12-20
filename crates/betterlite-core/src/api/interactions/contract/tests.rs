@@ -36,6 +36,7 @@ enum FixtureError {
 #[derive(Default)]
 struct Fixture {
     routes: Mutex<Vec<String>>,
+    keys: Mutex<Vec<Option<String>>>,
 }
 
 impl Fixture {
@@ -49,6 +50,18 @@ impl Fixture {
         self.routes
             .lock()
             .map_or_else(|_| Vec::new(), |routes| routes.clone())
+    }
+
+    fn record_key(&self, api_key: Option<&SecretString>) {
+        if let Ok(mut keys) = self.keys.lock() {
+            keys.push(api_key.map(|key| key.expose_secret().to_owned()));
+        }
+    }
+
+    fn keys(&self) -> Vec<Option<String>> {
+        self.keys
+            .lock()
+            .map_or_else(|_| Vec::new(), |keys| keys.clone())
     }
 
     fn decode<T>(
@@ -122,11 +135,13 @@ impl BaseInteractionsAPIConfig for Fixture {
         request: &EnvironmentRequest<'_>,
     ) -> Result<RequestHeaders, FixtureError> {
         self.record(environment_route(request));
+        self.record_key(request.api_key);
         Ok(request.headers.clone())
     }
 
     fn get_complete_url(&self, request: &CompleteUrlRequest<'_>) -> Result<String, FixtureError> {
         self.record(url_route(request));
+        self.record_key(request.api_key);
         Ok(format!("{}/interactions", option_text(request.api_base)))
     }
 
@@ -253,6 +268,7 @@ fn lifecycle_request(
     request: &InteractionIdRequest<'_>,
     suffix: &str,
 ) -> PreparedRequest {
+    fixture.record_key(request.api_key);
     fixture.record(format!(
         "{action}_request|{}|{}|{}|{}",
         request.interaction_id,
@@ -314,6 +330,7 @@ fn environment_and_url_receive_every_parameter() {
         headers: &headers,
         model: "gemini-2.5-flash",
         litellm_params: Some(&litellm_params),
+        api_key: None,
     };
     let validated = fixture
         .validate_environment(&environment)
@@ -327,6 +344,7 @@ fn environment_and_url_receive_every_parameter() {
         agent: Some("a"),
         litellm_params: Some(&litellm_params),
         stream: Some(true),
+        api_key: None,
     };
     assert_eq!(
         fixture
@@ -409,6 +427,7 @@ fn get_requests_carry_the_interaction_id_and_response_context() {
         api_base: &api_base,
         litellm_params: &litellm_params,
         headers: &headers,
+        api_key: None,
     };
     let prepared = fixture
         .transform_get_request(&request)
@@ -437,6 +456,7 @@ fn delete_requests_and_responses_carry_the_interaction_id() {
         api_base: &api_base,
         litellm_params: &litellm_params,
         headers: &headers,
+        api_key: None,
     };
     let prepared = fixture
         .transform_delete_request(&request)
@@ -470,6 +490,7 @@ fn cancel_requests_and_responses_round_trip() {
         api_base: &api_base,
         litellm_params: &litellm_params,
         headers: &headers,
+        api_key: None,
     };
     let prepared = fixture
         .transform_cancel_request(&request)
@@ -490,6 +511,45 @@ fn cancel_requests_and_responses_round_trip() {
             String::from("cancel_response|200|1"),
         ]
     );
+}
+
+#[test]
+fn typed_key_environment_url_and_lifecycle_requests_carry_the_typed_key() {
+    let fixture = Fixture::default();
+    let headers = request_headers();
+    let litellm_params = params(r#"{"api_base": "https://example.test"}"#);
+    let key = SecretString::from(String::from("typed-secret"));
+    let environment = EnvironmentRequest {
+        headers: &headers,
+        model: "gemini-2.5-flash",
+        litellm_params: Some(&litellm_params),
+        api_key: Some(&key),
+    };
+    fixture
+        .validate_environment(&environment)
+        .expect("the fixture echoes its headers");
+    let complete_url = CompleteUrlRequest {
+        api_base: Some("https://example.test"),
+        model: Some("gemini-2.5-flash"),
+        agent: None,
+        litellm_params: Some(&litellm_params),
+        stream: None,
+        api_key: Some(&key),
+    };
+    fixture
+        .get_complete_url(&complete_url)
+        .expect("the fixture builds a collection url");
+    let request = InteractionIdRequest {
+        interaction_id: "int_1",
+        api_base: "https://example.test",
+        litellm_params: &litellm_params,
+        headers: &headers,
+        api_key: Some(&key),
+    };
+    fixture
+        .transform_get_request(&request)
+        .expect("the fixture builds a get url");
+    assert_eq!(fixture.keys(), vec![Some(String::from("typed-secret")); 3]);
 }
 
 #[test]

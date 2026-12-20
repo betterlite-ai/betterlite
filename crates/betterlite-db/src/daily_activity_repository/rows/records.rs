@@ -1,6 +1,7 @@
 use super::{RowError, column_error};
 use crate::budget_permission_rows::JsonData;
 use crate::daily_activity_contracts::DailyActivityRow;
+use crate::daily_activity_contracts::identifiers::DailyActivityTable;
 use chrono::NaiveDateTime;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive as _;
@@ -23,7 +24,7 @@ pub struct DeletedVerificationTokenRow {
 }
 
 macro_rules! column {
-    ($row:expr, $name:literal) => {
+    ($row:expr, $name:expr) => {
         $row.try_get($name)
             .map_err(|source| RowError::Decode { source })?
     };
@@ -65,7 +66,10 @@ pub fn deleted_verification_token_row(row: &Row) -> Result<DeletedVerificationTo
     })
 }
 
-pub fn daily_activity_row(row: &Row) -> Result<DailyActivityRow, RowError> {
+pub fn daily_activity_row(
+    row: &Row,
+    table: DailyActivityTable,
+) -> Result<DailyActivityRow, RowError> {
     Ok(DailyActivityRow {
         id: column!(row, "id"),
         date: column!(row, "date"),
@@ -75,6 +79,7 @@ pub fn daily_activity_row(row: &Row) -> Result<DailyActivityRow, RowError> {
         custom_llm_provider: column!(row, "custom_llm_provider"),
         mcp_namespaced_tool_name: column!(row, "mcp_namespaced_tool_name"),
         endpoint: column!(row, "endpoint"),
+        entity_id: column!(row, table.metadata().entity_field),
         prompt_tokens: column!(row, "prompt_tokens"),
         completion_tokens: column!(row, "completion_tokens"),
         cache_read_input_tokens: column!(row, "cache_read_input_tokens"),

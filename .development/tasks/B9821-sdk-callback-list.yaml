@@ -86,6 +86,8 @@ description: >-
   their order in Settings.callbacks, and fail as unsupported in success_callback and failure_callback.
 scope:
   paths:
+    - "crates/betterlite-server/src/server/startup_error.rs"
+    - "crates/betterlite-server/src/app.rs"
     - crates/betterlite-server/Cargo.toml
     - crates/betterlite-server/src/state.rs
     - crates/betterlite-server/src/state/sdk_callbacks.rs

@@ -6,6 +6,7 @@ use betterlite_config::ui_settings::HEALTH_DETAILS_SETTING;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_logging::registry::CallbackRegistry;
+use betterlite_models::source::CatalogProvenance;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_live_client::LiveClientFactory;
@@ -19,9 +20,11 @@ use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::redis_cloud_auth::production::production_cloud_redis_auth;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
+use chrono::Utc;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use tokio::sync::Mutex as AsyncMutex;
@@ -36,6 +39,7 @@ use crate::lifespan::ports::{Env, ServeError};
 
 // what startup makes once after the environment resolves, before load_config's steps read it
 pub(super) struct Shared {
+    pub(super) reloads: Arc<PeriodicReloads>,
     pub(super) secrets: Arc<SecretLookup>,
     pub(super) environment: Arc<AsyncMutex<Env>>,
     pub(super) redis_factory: Arc<LiveClientFactory>,
@@ -134,7 +138,9 @@ pub(super) fn shared(
     let in_flight = Arc::new(InFlightRequests::new(Arc::clone(&prometheus_registry)));
     let drain = sections.health_readiness.graceful_shutdown_timeout;
     let counter = Arc::clone(&in_flight);
+    let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
     Ok(Shared {
+        reloads: Arc::new(reloads),
         secrets: Arc::clone(&resolved.secrets),
         environment: Arc::clone(&resolved.environment),
         redis_factory: Arc::clone(&resolved.redis_factory),

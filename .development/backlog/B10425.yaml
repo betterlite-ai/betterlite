@@ -2,7 +2,7 @@ id: B10425
 milestone: M8 platform
 title: The router's simple shuffle weighs a request's scoped router weights before weight, rpm and tpm
 status: todo
-depends_on: [B023, B8630]
+depends_on: [B023, B10548]
 file: tasks/B10425-scoped-weights-in-router-shuffle.yaml
 covers: []
 parent: null

@@ -17,7 +17,7 @@ description: >-
   stream a second time. Every route remains inside user_api_key_auth, and static paths must keep working beside
   /policies/{policy_id}. No fallback router is installed here.
 
-  Supply B3252's CompetitorModelClient with RouterCompetitorClient in policy_api/model.rs. It holds B8630's
+  Supply B3252's CompetitorModelClient with RouterCompetitorClient in policy_api/model.rs. It holds B10548's
   router completion service and the current RouterHandle; complete and stream_text call that service with the
   requested model, one user message containing the supplied prompt, and the supplied temperature. Only stream_text
   sets stream true. The complete result is the first choice's message content, empty when absent; streaming
@@ -111,7 +111,7 @@ out_of_scope:
   - "management_endpoints/policy_endpoints/__init__.py has no function definitions; its endpoint functions and private re-exports are B3249, B3250, B3251, B3252 and B3253, whose covers include endpoints.py."
   - "B3250 owns inspection/resolve handlers and decoders; B3252 owns enrichment parsing, competitors, prompts, stream buffering and guardrail-definition builders."
   - "B8669 already mounts CRUD/version routes and B8790 already mounts pipeline, impact, preview, compliance and catalog/suggestion routes; do not merge any of their routers here."
-  - "B9320 supplies policy state/config; B8630 supplies router completion; B005 supplies SSE keep-alive."
+  - "B9320 supplies policy state/config; B10548 supplies router completion; B005 supplies SSE keep-alive."
   - "The shared app/guardrails.rs call is an architect edit to B8667; this worker only fills policy_api.rs and its children."
   - "B9324 owns the inherited unloaded inspection/enrichment HTTP matrix; B9322 owns loaded-policy inspection and B079 database interactions."
 pitfalls:

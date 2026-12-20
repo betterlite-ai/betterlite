@@ -1,0 +1,13 @@
+id: B10603
+milestone: M8 platform
+title: Server start fills the guardrail decisions slot with the router's and the SDK's decisions calls
+status: todo
+depends_on: [B10601, B10602, B8790, B8613, B8631]
+file: tasks/B10603-decisions-slot-start.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

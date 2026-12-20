@@ -6,14 +6,14 @@ use indexmap::IndexMap;
 use super::super::callback::{LATENCY_CALLBACK_NAME, METRICS_CALLBACK_NAME};
 use super::super::install;
 use super::support::{
-    alert_update, configure, event, handles, payload, registered, slot, state_with,
+    alert_update, configure, event, handles, payload, registered, slot, started_with, state_with,
 };
 use crate::app::callbacks;
 use crate::proxy_logging::state::values::update_values;
 
 #[tokio::test]
 async fn callbacks_start_installs_the_alert_loggers() {
-    let state = state_with("");
+    let state = started_with("").await;
     let logging = &state.shared.proxy_logging;
     configure(logging, vec![AlertType::DailyReports]);
     callbacks::start(&state).await.unwrap();

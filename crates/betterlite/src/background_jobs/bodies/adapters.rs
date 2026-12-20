@@ -14,6 +14,7 @@ use betterlite_db::spend_retention::batches::settings::DurationParser;
 use betterlite_db::spend_retention::runner::clock::CleanupClock as SpendCleanupClock;
 use betterlite_db::spend_retention::runner::partitions::PartitionMaintenance;
 use betterlite_db::table_ops::rows::ConfigParamRow;
+use betterlite_db::team_window_reset::window_cache_roll::WindowDurationSeconds;
 use betterlite_logging::alert_dispatch::Alert;
 use betterlite_server_management::model_alerts::ModelAlertSender;
 use betterlite_server_management::model_alerts::fallback_stats::FallbackMetricSource;
@@ -149,16 +150,14 @@ impl PartitionMaintenance for PartitionsAdapter {
     }
 }
 
-pub(super) struct DurationAdapter {
-    pub(super) timezone: Option<String>,
-    pub(super) database: TimeZoneDatabase,
-    pub(super) clock: Arc<dyn SpendCleanupClock>,
+pub(crate) struct DurationAdapter {
+    pub(crate) timezone: Option<String>,
+    pub(crate) database: TimeZoneDatabase,
+    pub(crate) clock: Arc<dyn SpendCleanupClock>,
 }
 
-impl DurationParser for DurationAdapter {
-    type Failure = JobBodyError;
-
-    fn duration_seconds(&self, spec: &str) -> Result<i64, JobBodyError> {
+impl DurationAdapter {
+    fn seconds(&self, spec: &str) -> Result<i64, JobBodyError> {
         duration_in_seconds(
             spec,
             self.clock.utc_now(),
@@ -167,5 +166,21 @@ impl DurationParser for DurationAdapter {
         )
         .map(|duration| duration.seconds)
         .map_err(JobBodyError::from)
+    }
+}
+
+impl DurationParser for DurationAdapter {
+    type Failure = JobBodyError;
+
+    fn duration_seconds(&self, spec: &str) -> Result<i64, JobBodyError> {
+        self.seconds(spec)
+    }
+}
+
+impl WindowDurationSeconds for DurationAdapter {
+    type Failure = JobBodyError;
+
+    fn duration_seconds(&self, budget_duration: &str) -> Result<i64, JobBodyError> {
+        self.seconds(budget_duration)
     }
 }

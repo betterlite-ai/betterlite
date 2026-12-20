@@ -92,6 +92,7 @@ dod:
     proof: [deviation-rows]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^app::inference::google_agents::/) | test(/^messages_call::/) | test(/^api::agents::collection_routes::/) | test(/^auth::request_body_safety::/)'
   commands:
     - id: agents-tests
       why: a route does not reach the upstream, a step is skipped, the template scan is missing, or a failure answers wrong

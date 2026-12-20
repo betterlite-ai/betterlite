@@ -27,6 +27,7 @@ use betterlite_server_ops::redis_cache_wiring::build::{RedisCacheRequest, RedisC
 use betterlite_test_ports::refused_port::RefusedPort;
 use jiff::tz::TimeZoneDatabase;
 
+use super::super::plugins::BootPlugins;
 use super::super::{
     CacheBoot, CacheBootInputs, RouterBootError, RouterBootInputs, boot_cache, boot_router,
 };
@@ -409,6 +410,7 @@ impl BootEnv {
         &self,
         config: &mut Config,
         cache: &CacheBoot,
+        plugins: BootPlugins,
     ) -> Result<(), RouterBootError> {
         boot_router(RouterBootInputs {
             config,
@@ -417,6 +419,7 @@ impl BootEnv {
             timezones: &self.timezones,
             cache,
             handle: self.router.as_ref(),
+            plugins,
         })
     }
 
@@ -428,5 +431,5 @@ impl BootEnv {
 pub(crate) fn run_without_cache(env: &BootEnv, config: &mut Config) -> Result<(), RouterBootError> {
     let disabled = config_from("{}");
     let cache = env.boot(&disabled)?;
-    env.run(config, &cache)
+    env.run(config, &cache, BootPlugins::default())
 }

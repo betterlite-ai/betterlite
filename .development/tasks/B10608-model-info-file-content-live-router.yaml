@@ -1,0 +1,171 @@
+id: B10608
+title: /model/info, /v2/model/info and the file content route read the live router, so database deployments and every configured key reach them
+description: >-
+  LiteLLM's model_info_v1 (GET /model/info and /v1/model/info, proxy_server.py L16051-L16275) answers from
+  llm_router: get_deployment for litellm_model_id, otherwise llm_router.model_list plus
+  get_model_list_from_model_alias. model_info_v2 (GET /v2/model/info, L15295-L15531) lists llm_router.model_list, and
+  get_file_content resolves a model's credentials with llm_router.get_deployment_credentials_with_provider (router.py
+  L10599-L10663). That one router holds every config deployment as load_config resolved it, with every litellm_params
+  and model_info key and the id Router.generate_model_id hashes over the full litellm_params (router.py L8768), and
+  every database deployment the sync added.
+
+
+  betterlite builds copies instead. The v1 World (crates/betterlite-server/src/routes/model_info_v1/world.rs L33-L36)
+  and the v2 World (routes/model_info_v2/world.rs L44-L46) each build a ProxyRouter when the routes mount through
+  routes/model_info_shared.rs build_router with lay_over, and api/file_content_route/catalog.rs
+  ConfigCatalog::from_config (L39-L58) builds a third. RouterParts::from_config keeps only the typed litellm_params keys
+  (model, ssl_verify, api_base, api_key, api_version, the timeouts, max_retries, rpm, tpm and weight;
+  betterlite-router-ports proxy_router/parts.rs L58-L100) and model_info's id and access_groups. So a row lacks every
+  other configured key, an id generated over the reduced params differs from the one the live router generates over
+  the full entry (crates/betterlite/src/lifespan/router_boot/deployment.rs), and no database deployment is ever listed.
+  B10574 reads model info through the live router but keeps the rows, the EnrichContext registry and the discovered
+  info on the copy because the ids may differ; once everything reads one router, that split goes too.
+
+
+  Model info. Both Worlds hold `routers: Arc<RouterHandle>`, a clone of state.shared.router, in place of `router`.
+  Each request reads routers.get() once and every effect uses that router: the rows and alias rows, get_deployment,
+  the enrichment with its registry and RouterPorts, the scope and BYOK filters, the health router and the discovered
+  info. v1's Loaded.model_list and Loaded.router both say whether the read found a router, so an empty handle answers
+  MODEL_LIST_MISSING, LiteLLM's first check (llm_model_list is None, proxy_server.py L16148), and v2's rows are empty.
+  A config without model_list still installs an empty router at startup (lifespan/startup/loading.rs boot_router),
+  so no-model-list-empty-data keeps its empty list. Remove B10574's fallback to the world's router. Delete build_router,
+  lay_over and lay_info from model_info_shared.rs with their tests; B10607 removes their last other caller, and
+  spec_of_row and SpecOfRowError stay. The live router's rows carry every raw key with secrets resolved, as LiteLLM's
+  do; redact_deployment (api/proxy_endpoint_support.rs L250, LiteLLM's remove_sensitive_info_from_deployment,
+  proxy/common_utils/openai_endpoint_utils.py L15-L49) must run on every listed and by-id row of both routes, so trace
+  each path before you change it.
+
+
+  File content. ConfigCatalog keeps its name, since auth/auth_admission/install/key_model.rs names it and running
+  B10545 edits that file, and becomes a view over one installed router, `ConfigCatalog { router: Arc<ProxyRouter> }`.
+  FileContentState's `catalog: Option<Arc<Catalog>>` is read per request through a new `CatalogSlot<Catalog>` trait in
+  api/file_content_route/ports.rs with `fn current(&self) -> Option<Arc<Catalog>>`. The production slot in
+  routes/file_content.rs holds the RouterHandle and answers Some(ConfigCatalog over the installed router) or None, so
+  the flow's existing no-router answers hold; the test support's slot answers the value a test sets. The flow reads
+  current() once at its start and passes that Option where it reads state.catalog.as_deref() today (flow.rs L100,
+  flow/routing.rs L37 and L92, flow/answer.rs L37). The key stays out of the request data, as
+  docs/deviations/B1033.yaml row 4 requires: credentials_with_provider drops the six credential keys redact_deployment
+  drops (api_key, client_secret, vertex_credentials, vertex_ai_credentials, aws_access_key_id, aws_secret_access_key)
+  from the fields it answers, which the copy never held, and provider_secret answers the selected deployment's
+  litellm_params api_key as a SecretString. No file content call reads the other five (B1033 row 2: those providers
+  answer not implemented). The ENTRY_KEY index and the secrets list go.
+
+
+  Tests. routes/model_info_v1/tests.rs and routes/model_info_v2/tests.rs, names starting `live_rows_`, over a state
+  whose state.shared.router holds a router built from hand-written RouterParts entries and installed with
+  RouterHandle::install, the way the database sync installs one (install_from_config would drop the extra keys these
+  tests read; shared_ports/tests/support.rs L533 builds parts this way): a deployment only that router holds is listed on /model/info and /v2/model/info
+  and found by litellm_model_id; a deployment without model_info.id lists the id the live router generated with its
+  organization param and its model_info description; no row carries the api_key value; v1 with an empty handle answers
+  MODEL_LIST_MISSING. api/file_content_route/tests, names starting `live_catalog_`: a router installed after the state was
+  built serves the next request; a deployment only the installed router holds answers credentials without api_key and
+  provider_secret with its key; an empty handle reads as no catalog. The existing tests of the three routes install
+  the config's router first, since nothing builds one for them now.
+
+
+  HTTP case tools/oracle/cases/management/model-info-v1/live-router-row-fields.yaml: general_settings master_key
+  oracle-master, database seed {} (the v2 route needs a database), one deployment chat with litellm_params
+  {model: gpt-4o-mini, custom_llm_provider: openai, api_key: oracle-key} and model_info {id: id-chat}. Steps GET
+  /model/info and GET /v2/model/info with Bearer oracle-master. LiteLLM's row carries litellm_params.custom_llm_provider
+  and no api_key; before this task the copy's row lacks custom_llm_provider, a key RouterParts::from_config drops. The
+  id is pinned so the case compares the kept keys only; the generated id is a unit test. Roughly 650 changed lines.
+scope:
+  paths:
+  - crates/betterlite-server/src/routes/model_info_v1.rs
+  - crates/betterlite-server/src/routes/model_info_v1/world.rs
+  - crates/betterlite-server/src/routes/model_info_v1/effects.rs
+  - crates/betterlite-server/src/routes/model_info_v1/ports.rs
+  - crates/betterlite-server/src/routes/model_info_v1/tests.rs
+  - crates/betterlite-server/src/routes/model_info_v1/tests/**
+  - crates/betterlite-server/src/routes/model_info_v2.rs
+  - crates/betterlite-server/src/routes/model_info_v2/world.rs
+  - crates/betterlite-server/src/routes/model_info_v2/effects.rs
+  - crates/betterlite-server/src/routes/model_info_v2/tests.rs
+  - crates/betterlite-server/src/routes/model_info_v2/tests/**
+  - crates/betterlite-server/src/routes/model_info_shared.rs
+  - crates/betterlite-server/src/routes/model_info_shared/tests.rs
+  - crates/betterlite-server/src/api/file_content_route/catalog.rs
+  - crates/betterlite-server/src/api/file_content_route/state.rs
+  - crates/betterlite-server/src/api/file_content_route/ports.rs
+  - crates/betterlite-server/src/api/file_content_route/flow.rs
+  - crates/betterlite-server/src/api/file_content_route/flow/**
+  - crates/betterlite-server/src/api/file_content_route/tests.rs
+  - crates/betterlite-server/src/api/file_content_route/tests/**
+  - crates/betterlite-server/src/routes/file_content.rs
+  - tools/oracle/cases/management/model-info-v1/live-router-row-fields.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16051-L16275
+  why: model_info_v1's paths, its llm_router reads and its rows.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L15295-L15531
+  why: model_info_v2 lists llm_router.model_list.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10599-L10663
+  why: The credential read the file content route makes over llm_router.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8768-L8800
+  why: The deployment id hashes every litellm_params key.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/openai_endpoint_utils.py#L15-L49
+  why: The credential keys every row drops and the masker over the rest.
+dod:
+- text: >-
+    /model/info and /v2/model/info list, find and enrich the installed router's deployments per request, database
+    deployments and every configured key included, and build no router of their own.
+  proof: [live-rows-tests, no-copy, oracle]
+- text: >-
+    The file content route reads the installed router per request through CatalogSlot, and the deployment key reaches
+    the call only as provider_secret's SecretString.
+  proof: [live-catalog-tests, no-copy]
+- text: No row of either model info route carries a credential value.
+  proof: [live-rows-tests, oracle]
+- text: The model info, shared model info and file content tests keep passing.
+  proof: [regressions]
+checks:
+  optional: []
+  commands:
+  - id: live-rows-tests
+    why: a model info route still reads its mount-time copy, or a row leaks a key
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::model_info_v1::tests::live_rows_/) | test(/^routes::model_info_v2::tests::live_rows_/)'
+  - id: live-catalog-tests
+    why: the file content catalog still reads the config copy, or the key travels in the credential fields
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::file_content_route::tests::.*live_catalog_/)'
+  - id: no-copy
+    why: a route still builds a router from the config file
+    run: >-
+      test -z "$(grep -n -E 'fn (build_router|lay_over)' crates/betterlite-server/src/routes/model_info_shared.rs)"
+      && test -z "$(grep -n -E 'RouterParts::from_config|ENTRY_KEY' crates/betterlite-server/src/api/file_content_route/catalog.rs)"
+  - id: regressions
+    why: the per-request router broke a model info, shared model info or file content test
+    run: >-
+      grep -q 'trait CatalogSlot' crates/betterlite-server/src/api/file_content_route/ports.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::model_info_v1::/) | test(/^routes::model_info_v2::/) | test(/^routes::model_info_shared::/) | test(/^api::file_content_route::/) | test(/^api::file_read_route::/) | test(/^routes::model_management::/)'
+oracle_cases:
+- tools/oracle/cases/management/model-info-v1/live-router-row-fields.yaml
+- tools/oracle/cases/management/model-info-v1/no-model-list-empty-data.yaml
+- tools/oracle/cases/management/model-info-v1/db-deployment.yaml
+- tools/oracle/cases/management/model-info-v1/secret-free-model-info.yaml
+- tools/oracle/cases/management/model-info-v1/credential-name-and-rate-limits-retained.yaml
+- tools/oracle/cases/management/model-info-v1/team-public-name.yaml
+- tools/oracle/cases/management/model-info-v1/aliases-and-wildcard-order.yaml
+- tools/oracle/cases/management/model-info-v1/unknown-provider-skipped.yaml
+- tools/oracle/cases/management/model-info-v1/wildcard-expansion.yaml
+- tools/oracle/cases/management/model-info-v2/empty-router-before-db-and-filters.yaml
+- tools/oracle/cases/management/model-info-v2/nonempty-router-no-db-500.yaml
+- tools/oracle/cases/management/model-info-v2/query-defaults.yaml
+- tools/oracle/cases/api/file-content-route/content-provider-and-model-selection.yaml
+- tools/oracle/cases/api/file-content-route/content-route-aliases.yaml
+- tools/oracle/cases/self-hosted-native/metadata/ollama-metadata.yaml
+deviations: []
+out_of_scope:
+- "The live router's model info lookups and read caches on these routes: B10574, before this task."
+- "/model_group/info and /model/deprecations on the live router: B10607, before this task."
+- "The file read route's own config catalog (api/file_read_route/production/catalog.rs) is not changed here."
+- "The credential_list a named litellm_credential_name reads stays the empty snapshot the catalog passes today."
+pitfalls:
+- "B10366 (running) changes build_router, lay_info, the v2 World's secrets and ConfigCatalog::from_config; this task lands after it, keeps the World's shared secrets and deletes the rest."
+- "RouterHandle never replaces a router it holds, so one request sees at most the empty-to-installed step; still read the handle once per request so a row and its enrichment come from one router."
+- "redact_deployment keeps default_api_key_tpm_limit and default_api_key_rpm_limit, which the masker would otherwise hide; credential-name-and-rate-limits-retained checks it."
+- "The file content flow's no-router answers come from catalog None; an empty handle must reach them as None, never as an empty catalog."
+- "B10360, B10377, B10427, B10437 and B10456 edit other World fields, and B10412 and B10447 edit catalog.rs; change only the router field, the catalog's router source and their readers."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

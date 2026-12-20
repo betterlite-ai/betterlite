@@ -8,7 +8,7 @@ pub mod memory;
 mod tests;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::auth_cache::AuthCache;
@@ -18,16 +18,23 @@ use betterlite_cache::write_completion::tracker::CacheWriteTracker;
 use betterlite_config::types::Config;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
+use betterlite_guardrails::guardrail_startup::router_list::RouterGuardrail;
+use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_policy::attachment::AttachmentRegistry;
+use betterlite_policy::registry::PolicyRegistry;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_guardrails::guardrail_dispatch::classes::GuardrailClasses;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
+use betterlite_server_ops::policy_runtime::PolicyRuntime;
 use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 
@@ -55,6 +62,12 @@ pub struct StartupOutputs {
     pub plugins: Arc<PluginRegistry>,
     pub jwt_signer: Arc<JwtSignerSlot>,
     pub proxy_logging: Arc<ProxyLogging>,
+    pub guardrail_runtime: Arc<GuardrailRuntime<DatabaseGuardrailRows>>,
+    pub router_guardrails: Arc<Vec<RouterGuardrail>>,
+    pub guardrail_classes: Arc<GuardrailClasses<DatabaseGuardrailRows>>,
+    pub policy_registry: Arc<Mutex<PolicyRegistry>>,
+    pub attachment_registry: Arc<Mutex<AttachmentRegistry>>,
+    pub policies: Arc<PolicyRuntime>,
     pub router: Arc<RouterHandle>,
     pub credentials: Arc<CredentialRegistry>,
     pub periodic_reloads: Arc<PeriodicReloads>,

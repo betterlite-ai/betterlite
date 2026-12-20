@@ -1,0 +1,12 @@
+{
+  "router_settings": {"model_group_alias":{"alias":{"model":"shared","hidden":true}}},
+  "model_list": [
+    {"model_name":"shared","litellm_params":{"model":"openai/plain","api_base":"https://plain.example","timeout":8},"model_info":{"id":"plain"}},
+    {"model_name":"shared","litellm_params":{"model":"auto_router/quality_router","tags":["blue"],"quality_router_config":{"available_models":[],"default_model":"premium"}},"model_info":{"id":"quality"}},
+    {"model_name":"shared","litellm_params":{"model":"auto_router/adaptive_router","tags":["bandit","blue"],"adaptive_router_config":{"available_models":["small","middle"]}},"model_info":{"id":"adaptive"}},
+    {"model_name":"shared","litellm_params":{"model":"auto_router/complexity_router","tags":["tier","bandit"],"complexity_router_config":{"tiers":{"SIMPLE":"small","MEDIUM":"middle"}}},"model_info":{"id":"complexity"}},
+    {"model_name":"shared","litellm_params":{"model":"auto_router/semantic","tags":["first","tier"],"auto_router_config":"{\"routes\":[{\"name\":\"code\",\"utterances\":[\"write a function\"]}]}","auto_router_default_model":"fallback","auto_router_embedding_model":"embedder"},"model_info":{"id":"semantic"}},
+    {"model_name":"other","litellm_params":{"model":"auto_router/quality_router","tags":["red"],"quality_router_config":{"available_models":[],"default_model":"old"}},"model_info":{"id":"red"}},
+    {"model_name":"other","litellm_params":{"model":"auto_router/quality_router","tags":["default"],"quality_router_config":{"available_models":[],"default_model":"backup"}},"model_info":{"id":"default"}}
+  ]
+}

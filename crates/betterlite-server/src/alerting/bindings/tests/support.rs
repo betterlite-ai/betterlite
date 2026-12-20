@@ -18,6 +18,7 @@ use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
 use tracing_subscriber::fmt::MakeWriter;
 
+use crate::app::tests::started_state;
 use crate::failure_hook::alerts::ProxyAlerts;
 use crate::proxy_logging::state::alerts::AlertLoggers;
 use crate::proxy_logging::state::values::update_values;
@@ -62,6 +63,19 @@ pub(super) fn state_from(extra_yaml: &str, environment: &[(&str, &str)]) -> Arc<
 
 pub(super) fn state_with(extra_yaml: &str) -> Arc<ServerState> {
     state_from(extra_yaml, &[])
+}
+
+// built through application(), so callbacks::start finds the limiter and the builtin hooks it registers
+pub(super) async fn started_with(extra_yaml: &str) -> Arc<ServerState> {
+    let loaded = config(&format!("{MODEL_LIST}{extra_yaml}"), &[]);
+    let state = started_state(&loaded).await;
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_from_config(&loaded, false))
+    );
+    state
 }
 
 pub(super) fn alert_update(

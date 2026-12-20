@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::ResponseOutputItem;
 use indexmap::IndexMap;
@@ -150,6 +153,9 @@ fn stream_state_defaults_accept_missing_tools(#[case] text: &str) {
         custom_llm_provider: None,
         litellm_metadata: None,
         limits: ApiLimits::default(),
+        cache: Arc::new(
+            DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).expect("the cache builds"),
+        ),
     })
     .expect("the state builds");
     assert!(state.custom_tool_names.is_empty());
@@ -172,6 +178,9 @@ fn stream_state_defaults_reject_tools_that_are_not_a_list() {
         custom_llm_provider: None,
         litellm_metadata: None,
         limits: ApiLimits::default(),
+        cache: Arc::new(
+            DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).expect("the cache builds"),
+        ),
     });
     assert!(matches!(result, Err(StreamToolsError::ToolsNotList)));
 }

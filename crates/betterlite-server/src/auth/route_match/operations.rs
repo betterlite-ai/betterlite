@@ -1,0 +1,20 @@
+use betterlite_auth::auxiliary_routes;
+
+// The diagnostics keep the master-key check and only need admitting past the route table
+const AUTHENTICATED_HEALTH_PATHS: [&str; 5] = [
+    "/health/readiness/details",
+    "/health/backlog",
+    "/health/license",
+    "/settings",
+    "/active/callbacks",
+];
+
+// /debug/report authenticates like every route; its handler keeps LiteLLM's proxy admin check
+const DEBUG_REPORT_PATH: &str = "/debug/report";
+
+pub(super) fn admits(route: &str) -> bool {
+    auxiliary_routes::INFO_ROUTES.contains(&route)
+        || AUTHENTICATED_HEALTH_PATHS.contains(&route)
+        || route == DEBUG_REPORT_PATH
+        || route == super::CALLBACK_LOGS_PATH
+}

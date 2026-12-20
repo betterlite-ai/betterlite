@@ -1,0 +1,16 @@
+name: prompts-create-prompt-no-database
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: prompts-memory}
+upstream: []
+request:
+  method: POST
+  path: /prompts
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {prompt_id: welcome, litellm_params: {prompt_integration: dotprompt, dotprompt_content: Hello}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

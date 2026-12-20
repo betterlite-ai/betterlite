@@ -5,13 +5,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use pyo3::prelude::*;
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::local_ttl_cache::Settings;
-use betterlite_context::local_ttl_cache::dual::{Diagnostics, DualLocalCache};
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_guardrails::guardrail_records::messages::messages_for_call_type as messages_for_type;
 use betterlite_guardrails::guardrail_records::sanitize::sanitize_guardrail_response as sanitize_response;
 use betterlite_guardrails::guardrail_records::summary::summarize_guardrail_response as summarize_response;
 use betterlite_guardrails::guardrail_records::sync::sync_log_target as sync_target;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 
 use super::RecordUpdate;
 use super::context::{RecordStep, log_target_from_text, log_target_to_text, record_call};
@@ -21,25 +19,13 @@ use super::error::CallError;
 mod tests;
 
 fn tool_cache() -> Result<DualLocalCache, CallError> {
-    let redactor =
-        Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(|source| CallError::Cache { source })?;
-    let diagnostics = Diagnostics {
-        redactor: Arc::new(redactor),
-        emit: Arc::new(|_event| {}),
-    };
     let clock: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(|| {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|elapsed| elapsed.as_secs_f64())
             .unwrap_or_default()
     });
-    Ok(DualLocalCache::new(
-        None,
-        None,
-        &Settings::default(),
-        clock,
-        diagnostics,
-    ))
+    DualLocalCache::with_clock(clock).map_err(|source| CallError::Cache { source })
 }
 
 #[pyfunction]

@@ -1,0 +1,13 @@
+id: B10555
+milestone: M8 platform
+title: The router's fallback access and budget checks take the authenticated caller, never a key read from the request
+status: todo
+depends_on: [B10545, B10548, B10463, B10552]
+file: tasks/B10555-fallback-checks-take-caller.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

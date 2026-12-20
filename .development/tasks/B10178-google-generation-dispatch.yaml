@@ -69,6 +69,7 @@ dod:
     proof: [deviation-rows]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^app::inference::google_generation::/) | test(/^api::llm_api_exception::/) | test(/^api::genai_routes::/)'
   commands:
     - id: generation-tests
       why: the pipeline skips a step, the router or the direct branch is not taken, or a failure answers wrong

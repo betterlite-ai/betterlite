@@ -1,0 +1,143 @@
+id: B10607
+title: /model_group/info and /model/deprecations read the live router, so database deployments and self-hosted metadata reach them
+description: >-
+  LiteLLM's model_group_info (GET /model_group/info, proxy_server.py L16354-L16581) and model_deprecations (GET
+  /model/deprecations and /v1/model/deprecations, L16278-L16316) read the module's llm_router, the router the proxy
+  serves from. model_group_info answers {"data": []} when llm_model_list is None or empty or llm_router is None
+  (L16516-L16517), and every database sync sets llm_model_list to llm_router.get_model_list() (L7509-L7510), so a
+  stored model is listed. Each row comes from llm_router.get_model_group_info (_get_model_group_info, L16320-L16351),
+  whose get_deployment_model_info reads litellm.model_cost under the deployment id and litellm.get_model_info of
+  litellm_params.model (router.py L10830-L10907), so an Ollama row carries the /api/show limits the live router
+  registered. collect_model_deprecations walks llm_router.get_model_list() (proxy/common_utils/model_deprecation.py
+  L145-L176).
+
+
+  betterlite's routes (crates/betterlite-server/src/routes/model_management.rs and its state.rs, ports.rs) build their
+  own ProxyRouter from the config file when they mount: RouteState::from_state calls routes/model_info_shared.rs
+  build_router with prepare_management, takes model_list_empty from config.model_list and computes internal_to_public
+  once. A database deployment never shows up there, which docs/deviations/B060.yaml row 1 records with a reason that
+  no longer holds ("no shared router feeds them yet"; state.shared.router is that router now). And after B10574 only the
+  live router asks Ollama and Lemonade servers, so the copy's rows keep null limits.
+
+
+  The change. RouteState drops router, model_list_empty and internal_to_public and keeps `routers: Arc<RouterHandle>`,
+  a clone of state.shared.router. Each handler reads `routers.get()` once per request and hands that router to
+  RoutePorts in a new `router: Option<Arc<ProxyRouter>>` field; every port that read state.router reads it. The group
+  handler answers the empty body when no router is installed or the router's catalog snapshot holds no deployment,
+  LiteLLM's llm_model_list check, before the agent rows. RoutePorts::internal_to_public (ports.rs) calls state.rs's
+  internal_to_public_names over the request's router, so the map is built per request. DeprecationSource::collect
+  lists the request's router's deployments. Deprecation dates keep coming from RouteState.catalog: LiteLLM looks
+  them up in litellm.model_cost, but a registration writes only ModelInfoBase fields under a shared backend key
+  (shared_backend_model_info, types/utils.py L3858-L3875) and deprecation_date is not one of them, so the registered map
+  answers the bundled dates. Delete prepare_management and its test (model_info_shared.rs and
+  model_info_shared/tests.rs), whose only caller goes, and delete B060's row 1.
+
+
+  Credentials. The live router's deployments carry resolved api_key values where the copy removed them; no group or
+  deprecation field reads litellm_params.api_key, and a test pins that.
+
+
+  Tests in routes/model_management/tests.rs, names starting `live_router_`: a router installed in state.shared.router
+  that holds a deployment the config file lacks (hand-written RouterParts entries installed with RouterHandle::install,
+  the way the database sync installs one, as shared_ports/tests/support.rs L533 builds parts; install_from_config
+  would drop the model_info.deprecation_date the test reads) lists that group on /model_group/info and its model_info.deprecation_date on
+  /model/deprecations; with an empty handle the group route answers {"data": []} although config.model_list has
+  entries; a router installed after the routes were built is read on the next request; a deployment with api_key
+  sk-live-secret never shows that value in either body. The file's existing tests install the config's router first,
+  since the routes no longer build one.
+
+
+  HTTP case tools/oracle/cases/management/model-management/self-hosted-group-info.yaml: general_settings master_key
+  sk-test and background_health_checks false, router_settings num_retries 0, one deployment runtime (ollama/test-runtime,
+  api_base {{upstream}}, model_info id runtime-ollama), env OLLAMA_API_BASE={{upstream}}, and one upstream 200 reply for
+  startup's /api/show with model_info llama.context_length 8192 and a template that mentions Tools. Two steps with
+  Authorization Bearer sk-test: GET /model_group/info and GET /model_group/info?model_group=runtime. LiteLLM's runtime
+  row lists providers [ollama] with max_input_tokens and max_output_tokens 8192 and supports_function_calling true, and
+  no request follows startup's. Compare the whole body and the upstream request count; before this task the row's
+  limits are null. Roughly 350 changed lines.
+scope:
+  paths:
+  - crates/betterlite-server/src/routes/model_management.rs
+  - crates/betterlite-server/src/routes/model_management/state.rs
+  - crates/betterlite-server/src/routes/model_management/ports.rs
+  - crates/betterlite-server/src/routes/model_management/tests.rs
+  - crates/betterlite-server/src/routes/model_management/tests/**
+  - crates/betterlite-server/src/routes/model_info_shared.rs
+  - crates/betterlite-server/src/routes/model_info_shared/tests.rs
+  - docs/deviations/B060.yaml
+  - tools/oracle/cases/management/model-management/self-hosted-group-info.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16354-L16581
+  why: The group route, its empty answer and its listing over llm_router.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16320-L16351
+  why: Each listed group's row comes from llm_router.get_model_group_info.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L16278-L16316
+  why: Both deprecation paths and their call over llm_router.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7509-L7510
+  why: The database sync makes llm_model_list the router's list.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10830-L10907
+  why: get_deployment_model_info merges the id's entry over litellm.get_model_info of the backend model.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/model_deprecation.py#L45-L59
+  why: The deprecation lookup reads litellm.model_cost by exact key.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/model_deprecation.py#L145-L176
+  why: collect_model_deprecations walks the router's deployments and answers empty buckets without a router.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/utils.py#L3858-L3875
+  why: A shared backend registration keeps ModelInfoBase fields only, so no deprecation_date reaches it.
+dod:
+- text: >-
+    The model management routes read the installed router per request: a deployment only that router holds reaches
+    /model_group/info and /model/deprecations, and an empty handle answers the empty group body.
+  proof: [live-router-tests, oracle]
+- text: The routes build no router of their own, prepare_management is gone and B060's row 1 is deleted.
+  proof: [no-copy]
+- text: >-
+    An Ollama group row carries the live router's /api/show limits, no api_key value reaches either body, and the
+    model management and VS Code group cases keep matching LiteLLM.
+  proof: [live-router-tests, oracle]
+- text: The model management, model info shared and model info route tests keep passing.
+  proof: [regressions]
+checks:
+  optional: []
+  commands:
+  - id: live-router-tests
+    why: the routes still read their mount-time copy, or a key reaches a body
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::model_management::tests::live_router_/)'
+  - id: no-copy
+    why: the routes still build a config router, or B060 still excuses the missing database models
+    run: >-
+      test -z "$(grep -n 'build_router' crates/betterlite-server/src/routes/model_management/state.rs)"
+      && test -z "$(grep -n 'prepare_management' crates/betterlite-server/src/routes/model_info_shared.rs)"
+      && test -z "$(grep -n 'from the config file alone' docs/deviations/B060.yaml)"
+  - id: regressions
+    why: the per-request router broke a model management, shared model info or model info route test
+    run: >-
+      grep -q 'RouterHandle' crates/betterlite-server/src/routes/model_management/state.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::model_management::/) | test(/^routes::model_info_shared::/) | test(/^routes::model_info_v1::/) | test(/^routes::model_info_v2::/)'
+oracle_cases:
+- tools/oracle/cases/management/model-management/self-hosted-group-info.yaml
+- tools/oracle/cases/management/model-management/admin-and-scoped-group-visibility.yaml
+- tools/oracle/cases/management/model-management/deprecation-aliases-and-window.yaml
+- tools/oracle/cases/management/model-management/empty-installation.yaml
+- tools/oracle/cases/management/model-management/exact-group-filter.yaml
+- tools/oracle/cases/management/model-management/public-marking-and-callback-filter.yaml
+- tools/oracle/cases/vscode/model-group-info.yaml
+- tools/oracle/cases/vscode/model-group-info-efforts.yaml
+- tools/oracle/cases/vscode/model-group-info-bad-key.yaml
+deviations: []
+out_of_scope:
+- "The live router's self-hosted lookups at registration and its read caches: B10574, before this task."
+- "The router's cost map following database upserts: B10606."
+- "The CLI user_model on the group route (B060 row 3): B10320."
+- "Wildcard expansion on the group route (B060 row 2): B10610, after this task. The model_info_v1 and v2 rows and the file content catalog on the live router: B10608, after this task, which deletes build_router once this task removes its call."
+pitfalls:
+- "B10366 (running) passes &state.shared into the build_router call in state.rs; whichever lands second drops that call."
+- "B10491 deletes internal_to_public_names from state.rs and checks it is gone there; keep the function in state.rs and only call it per request."
+- "B10576 moves RouterListing's DeploymentLookup impl out of ports.rs and checks that it is gone; leave the impl in ports.rs and change only where its router comes from."
+- "B10412 makes RouteState.catalog live and greps state.rs for CatalogStore, B10324 and B10447 edit public_model_groups and the catalog_queries arguments, and B10320 passes Shared's user_model in model_management.rs; keep the catalog field and their lines."
+- "Read the handle once per request: two reads could see a router the database sync installed between them and split one answer over two routers."
+- "The existing tests build state_for without a router; install the config's router through state.shared.router.install_from_config (it takes the RouterConstruction B10366 adds), or every list comes back empty."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

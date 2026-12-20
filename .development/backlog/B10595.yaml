@@ -1,0 +1,13 @@
+id: B10595
+milestone: M8 platform
+title: The Python package's aresponses bridge runs the session merge, as LiteLLM's async handler does in an SDK process
+status: todo
+depends_on: [B10592, B10594, B10445]
+file: tasks/B10595-python-async-bridge-session.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

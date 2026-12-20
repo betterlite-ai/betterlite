@@ -1,5 +1,6 @@
 mod adapters;
 mod budgets;
+pub mod compression;
 mod merge;
 mod retrieval;
 mod tests;
@@ -10,8 +11,9 @@ use std::sync::Arc;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use tokio_util::task::TaskTracker;
 
-use self::adapters::{NoCompressionPolicy, ProxyPreCallHooks};
+use self::adapters::ProxyPreCallHooks;
 use self::budgets::{TagBudgetChecks, TagReads};
+use self::compression::{ArmingState, RequestGuardrails};
 use self::merge::ModelGuardrailMerge;
 use self::retrieval::RetrievalAttach;
 use crate::app::spend::cli_writer_store;
@@ -24,14 +26,19 @@ use crate::state::ServerState;
 pub struct PreCallHookPorts<K: PreCallKey> {
     pub guardrail_merge: Arc<dyn GuardrailMerge>,
     pub compression: Arc<dyn CompressionArming>,
+    pub context: ArmingState,
     pub hooks: Arc<dyn PreCallHooks<K>>,
     pub tag_budgets: Arc<dyn TagBudgets<K>>,
     pub retrieval: Arc<dyn RetrievalPipelines<K>>,
 }
 
-// tasks is the server's tracker that shutdown drains, as the request's Extension<TaskTracker> carries it
+// Bind once per request so concurrent requests cannot inherit one another's suppression decisions.
 #[must_use]
-pub fn pre_call_hook_ports<K>(state: &Arc<ServerState>, tasks: &TaskTracker) -> PreCallHookPorts<K>
+pub fn pre_call_hook_ports<K>(
+    state: &Arc<ServerState>,
+    tasks: &TaskTracker,
+    request: RequestGuardrails<'_>,
+) -> PreCallHookPorts<K>
 where
     K: PreCallKey + Borrow<UserAPIKeyAuth> + 'static,
 {
@@ -51,12 +58,16 @@ where
             alerts: Arc::clone(&collaborators.tenant_alerts),
         }
     });
+    let compression = request.bind(Arc::clone(&shared.router));
+    let context = Arc::clone(&compression.context);
     PreCallHookPorts {
         guardrail_merge: Arc::new(ModelGuardrailMerge {
             router: Arc::clone(&shared.router),
         }),
-        compression: Arc::new(NoCompressionPolicy),
+        compression: Arc::new(compression),
+        context: Arc::clone(&context),
         hooks: Arc::new(ProxyPreCallHooks {
+            context,
             logging: Arc::clone(&shared.proxy_logging),
         }),
         tag_budgets: Arc::new(TagBudgetChecks {

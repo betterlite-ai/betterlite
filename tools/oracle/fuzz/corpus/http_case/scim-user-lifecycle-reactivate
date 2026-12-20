@@ -1,0 +1,17 @@
+name: scim-user-lifecycle-reactivate-unknown-field
+native_feature_eligibility: true
+config: |
+  general_settings: {master_key: oracle-master-scim-user-lifecycle-reactivate}
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: original}]
+steps:
+  - request:
+      method: PUT
+      path: /scim/v2/Users/original
+      headers: {Authorization: Bearer oracle-master-scim-user-lifecycle-reactivate, Content-Type: application/scim+json}
+      body: {schemas: [], active: true}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+user_lifecycle: reactivate

@@ -52,6 +52,9 @@ use super::handoff_support::{address, address_of};
 use super::support;
 use super::{Answer, GrantAnswer, Langfuse, Log};
 
+// every start hands stop its deployment sync, so the subscriber steps log this only when one went missing
+const WITHOUT_DEPLOYMENT_SYNC: &str = "subscriber stop without a deployment sync";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StartupStep {
     Migrations,
@@ -543,6 +546,18 @@ impl RecordingShutdown {
             recorded_step(failed, "shutdown step")
         })
     }
+
+    // the subscriber stops log a marker only when start handed them no sync
+    fn subscriber_step(
+        &self,
+        step: ShutdownStep,
+        deployment_sync: Option<&Arc<DeploymentSync>>,
+    ) -> BoxFuture<'_, Result<(), StepError>> {
+        if deployment_sync.is_none() {
+            self.log.push(WITHOUT_DEPLOYMENT_SYNC);
+        }
+        self.trace_step(step, async {})
+    }
 }
 
 impl ShutdownSteps for RecordingShutdown {
@@ -633,16 +648,16 @@ impl ShutdownSteps for RecordingShutdown {
 
     fn stop_config_sync<'run>(
         &'run self,
-        _deployment_sync: Option<&'run Arc<DeploymentSync>>,
+        sync: Option<&'run Arc<DeploymentSync>>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
-        self.trace_step(ShutdownStep::StopConfigSync, async {})
+        self.subscriber_step(ShutdownStep::StopConfigSync, sync)
     }
 
     fn stop_auth_invalidation<'run>(
         &'run self,
-        _deployment_sync: Option<&'run Arc<DeploymentSync>>,
+        sync: Option<&'run Arc<DeploymentSync>>,
     ) -> BoxFuture<'run, Result<(), StepError>> {
-        self.trace_step(ShutdownStep::StopAuthInvalidation, async {})
+        self.subscriber_step(ShutdownStep::StopAuthInvalidation, sync)
     }
 
     fn deregister_heartbeat<'run>(&'run self, running: &'run mut Running) -> StepUnit<'run> {

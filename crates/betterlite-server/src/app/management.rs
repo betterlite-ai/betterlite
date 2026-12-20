@@ -1,24 +1,49 @@
+pub(crate) mod discovery;
+pub(crate) mod invitations;
 pub mod memory_sso;
 pub mod onboarding;
+mod tests;
 pub mod workflows;
 
 use std::future::{Ready, ready};
 use std::sync::Arc;
 
 use axum::Router;
+use betterlite_server_management::ui_discovery::{self, UiDiscovery};
 
+use self::discovery::discovery_inputs;
+use crate::invitation_routes::state::InvitationRouteState;
+use crate::invitation_routes::{self, LoginPageState};
+use crate::login_form::LoginForm;
 use crate::state::ServerState;
 
-#[cfg_attr(test, mutants::skip)]
-pub fn mount(router: Router, _state: &Arc<ServerState>) -> Router {
-    // the area owner adds its keyed routes
-    router.merge(Router::new())
+pub(crate) const QUEUE_CHAT: &str = "/queue/chat/completions";
+pub(crate) const KEYED_PATHS: [&str; 5] = [
+    "/invitation/new",
+    "/invitation/info",
+    "/invitation/update",
+    "/invitation/delete",
+    QUEUE_CHAT,
+];
+
+pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
+    let protected = invitation_routes::routes(InvitationRouteState {
+        invitations: invitations::database(state),
+        queue: invitations::queue(state),
+    });
+    router.merge(protected)
 }
 
-#[cfg_attr(test, mutants::skip)]
-pub fn mount_public(router: Router, _state: &Arc<ServerState>) -> Router {
-    // the area owner adds its public routes
-    router.merge(Router::new())
+pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
+    let inputs = discovery_inputs(&state.config);
+    let login = LoginPageState {
+        form: LoginForm::from_settings(&state.config.sections.login_form),
+        hide_default_credentials_hint: inputs.hide_default_credentials_hint,
+    };
+    let discovery = Arc::new(UiDiscovery::new(inputs));
+    router
+        .merge(ui_discovery::routes(discovery))
+        .merge(invitation_routes::public_routes(login))
 }
 
 #[cfg_attr(test, mutants::skip)]

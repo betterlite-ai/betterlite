@@ -1,0 +1,13 @@
+id: B10551
+milestone: M8 platform
+title: The chat parameter source answers the configs no crate lists yet and LiteLLM's per-provider fallback branches
+status: todo
+depends_on: [B10550]
+file: tasks/B10551-chat-params-remaining-configs.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

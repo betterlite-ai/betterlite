@@ -2,7 +2,8 @@ pub(crate) mod headers;
 pub(crate) mod prompt_execution;
 pub(crate) mod streaming;
 
-use streaming::{ChatCalls, render_stream};
+use streaming::ChatCalls;
+use streaming::render::render_stream;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -15,8 +16,9 @@ use betterlite_context::call_context::{CallContext as DispatchContext, CallInput
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
-use betterlite_core::operation::chat::first_message::first_message_has_content;
-use betterlite_core::operation::chat::{ChatCall, ChatRequest as DispatchChatRequest, ChatResult};
+use betterlite_core::operation::chat::{
+    ChatCall, ChatCompletionAnswer, ChatRequest as DispatchChatRequest, ChatResult,
+};
 use betterlite_core::operation::{CallResult, Operation};
 use betterlite_error::envelope::EnvelopeError;
 use betterlite_error::normalize::{ErrorFacts, Normalizer, class::Class, provider::provider_facts};
@@ -29,6 +31,7 @@ use std::time::{Instant, SystemTime};
 use uuid::Uuid;
 
 use crate::api::request_intake::{IntakeCaller, apply_edge_overrides};
+use crate::app::inference::chat_stream::{StreamCaller, guardrail_headers};
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::server::failure;
 use crate::server::render::{FailureShape, plain_failure};
@@ -162,13 +165,13 @@ async fn chat_completion(
             return failure(&error, &call, None);
         }
     };
-    let (intaked_request, intake) = match intake_for(&caller, request, &body) {
+    let (prepared, intake) = match intake_for(&caller, request, &body) {
         Ok(applied) => applied,
         Err(error) => return intake_failure(&error, &call),
     };
     let model = path_model
         .map(|Path(model)| model)
-        .or_else(|| intaked_request.model.clone());
+        .or_else(|| prepared.request.model.clone());
     let mut deployment = match routed_deployment(&state, model.as_deref(), &caller).await {
         Ok(deployment) => deployment,
         Err(error) => return not_found_failure(&call, &error),
@@ -176,14 +179,19 @@ async fn chat_completion(
     if let Some(result) = &intake {
         deployment = apply_edge_overrides(deployment, result);
     }
-    let has_content = first_message_has_content(&body);
-    execute_chat(&state, &intaked_request, has_content, &deployment, &call).await
+    Box::pin(execute_chat(&state, prepared, &deployment, &call)).await
+}
+
+// the request as intake left it, and what its stream hands the SSE data generator
+pub(crate) struct PreparedChat {
+    pub(crate) request: ChatRequest,
+    pub(crate) has_content: bool,
+    pub(crate) stream: Option<StreamCaller>,
 }
 
 async fn execute_chat(
     state: &ChatRouteState,
-    request: &ChatRequest,
-    has_content: bool,
+    prepared: PreparedChat,
     deployment: &ChatDeployment,
     call: &CallContext<'_>,
 ) -> Response {
@@ -193,8 +201,8 @@ async fn execute_chat(
     let operation = Operation::Chat(DispatchChatRequest {
         call_id: call.id.to_owned(),
         model_id: deployment.model_id.clone(),
-        request: Box::new(request.clone()),
-        first_message_has_content: has_content,
+        request: Box::new(prepared.request.clone()),
+        first_message_has_content: prepared.has_content,
         calls: Arc::clone(&state.calls),
     });
     let context = DispatchContext::start(CallInputs {
@@ -205,18 +213,11 @@ async fn execute_chat(
     });
     match dispatch.execute(operation, &context).await {
         Ok(CallResult::Chat(ChatResult::Completion(answer))) => {
-            let response_headers = success_headers(
-                &answer.upstream_headers,
-                deployment,
-                call.id,
-                answer.upstream_time,
-                call.started.elapsed(),
-            );
-            let json = [(CONTENT_TYPE, HeaderValue::from_static("application/json"))];
-            (response_headers, json, answer.body).into_response()
+            completion_response(answer, deployment, call, prepared.stream.as_ref())
         }
         Ok(CallResult::Chat(ChatResult::Stream(answer))) => {
-            render_stream(answer, deployment, request, call, &state.executor).await
+            let rendered = render_stream(answer, deployment, call, &state.executor, prepared);
+            Box::pin(rendered).await
         }
         Ok(_) => dispatch_failure(
             DispatchError::NotBuilt { entry: "chat" },
@@ -225,6 +226,25 @@ async fn execute_chat(
         ),
         Err(error) => dispatch_failure(error, call, Some(deployment)),
     }
+}
+
+// the JSON answer with the deployment's success headers and the guardrail headers from the request data
+fn completion_response(
+    answer: ChatCompletionAnswer,
+    deployment: &ChatDeployment,
+    call: &CallContext<'_>,
+    stream: Option<&StreamCaller>,
+) -> Response {
+    let mut response_headers = success_headers(
+        &answer.upstream_headers,
+        deployment,
+        call.id,
+        answer.upstream_time,
+        call.started.elapsed(),
+    );
+    guardrail_headers(&mut response_headers, stream);
+    let json = [(CONTENT_TYPE, HeaderValue::from_static("application/json"))];
+    (response_headers, json, answer.body).into_response()
 }
 
 fn dispatch_failure(

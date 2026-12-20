@@ -24,7 +24,7 @@ description: >-
   immutably, so RouteRequest gains `affinity: Option<&'request std::sync::Mutex<AffinityRequest>>`, where
   AffinityRequest (responses_affinity/history.rs) owns those four parts; the filter step locks it only for the
   synchronous AffinityCheck::filter call, with the router's CatalogLookup and the credential snapshot the route already
-  has. B8630's and B8631's selection adapters (betterlite-router-ports completion_ports and call_ports) build the
+  has. B8630's and B10552's selection adapters (betterlite-router-ports completion_ports and call_ports) build the
   AffinityRequest from the request map before they route and write its four parts back into the map after, so the
   call and the router's fallback copy see the stripped history.
 
@@ -84,6 +84,7 @@ dod:
     proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^router_core::/) | test(/^completion_ports::/) | test(/^responses_affinity::/) | test(/^call_ports::/) | test(/^routing::router_core::/) | test(/^app::inference::router_completion::/)'
   commands:
     - id: route-tests
       why: the filter is not in the route, runs after another callback filter, or loses its request edits

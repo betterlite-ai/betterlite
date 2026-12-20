@@ -76,7 +76,7 @@ records! {
     }
     DailyActivityRow {
         String => id, date, api_key;
-        Option<String> => model, model_group, custom_llm_provider, mcp_namespaced_tool_name, endpoint;
+        Option<String> => model, model_group, custom_llm_provider, mcp_namespaced_tool_name, endpoint, #[serde(default, skip_serializing_if = "Option::is_none")] entity_id;
         i64 => prompt_tokens, completion_tokens, cache_read_input_tokens, cache_creation_input_tokens, compression_saved_tokens, api_requests, successful_requests, failed_requests, total_response_time_ms, timed_requests;
         Decimal => compression_savings_spend, prompt_caching_savings_spend, #[serde(rename = "gateway_injected_caching_savings_spend")] gateway_cache_savings_spend, autorouter_savings_spend, spend;
     }

@@ -1,0 +1,17 @@
+name: prompts-update-prompt-not-found
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: prompts-store}
+upstream: []
+database: {}
+request:
+  method: PUT
+  path: /prompts/missing
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {prompt_id: missing, litellm_params: {prompt_integration: dotprompt, dotprompt_content: Next}}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}

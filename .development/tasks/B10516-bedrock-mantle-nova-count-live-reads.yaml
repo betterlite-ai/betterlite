@@ -224,6 +224,7 @@ dod:
     proof: [chat-tests, provider-regression, count-regression]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^bedrock_dispatch::/) | test(/^bedrock_dispatch_contract::/) | test(/^bedrock_agent_dispatch::/) | test(/^bedrock_other_dispatch::/) | test(/^aws_endpoints::/) | test(/^mantle_inputs::/) | test(/^nova_chat::/) | test(/^count_call::/) | test(/^utility_routes::/)'
   commands:
     - id: reader-tests
       why: the Mantle chains are missing, read a name past the first set one, keep an empty or Bool answer, or lose a field in MantleGlobals

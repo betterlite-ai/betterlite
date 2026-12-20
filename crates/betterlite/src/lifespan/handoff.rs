@@ -13,10 +13,7 @@ impl Started {
     #[must_use]
     pub fn outputs(&self) -> StartupOutputs {
         StartupOutputs {
-            db: self
-                .database
-                .as_ref()
-                .map(|handle| Arc::clone(&handle.store)),
+            db: self.database.as_ref().map(|db| Arc::clone(&db.store)),
             redis: SharedRedis {
                 factory: Arc::clone(&self.redis_factory),
                 usage: self.usage_redis.clone(),
@@ -31,6 +28,12 @@ impl Started {
             plugins: Arc::clone(&self.plugins),
             jwt_signer: Arc::clone(&self.jwt_signer),
             proxy_logging: Arc::clone(&self.proxy_logging),
+            guardrail_runtime: Arc::clone(&self.guardrail_runtime),
+            router_guardrails: Arc::clone(&self.router_guardrails),
+            guardrail_classes: Arc::clone(&self.guardrail_classes),
+            policies: Arc::clone(&self.policies),
+            policy_registry: Arc::clone(&self.policy_registry),
+            attachment_registry: Arc::clone(&self.attachment_registry),
             router: Arc::clone(&self.router),
             credentials: Arc::clone(&self.credentials),
             periodic_reloads: Arc::clone(&self.periodic_reloads),

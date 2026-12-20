@@ -14,7 +14,6 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::database_failures::Settings as DatabaseFailuresSettings;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
-use betterlite_core::shadow_requests::surfaces::environment::empty_cache;
 use betterlite_db::managed_resource_rows::tag::TagTable;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -297,7 +296,7 @@ pub(super) fn tokenizer() -> Arc<Counter> {
 }
 
 pub(super) fn responses_cache() -> Arc<DualLocalCache> {
-    Arc::new(empty_cache().expect("the responses cache builds"))
+    Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).expect("the responses cache builds"))
 }
 
 pub(super) fn base_inputs(

@@ -3,7 +3,6 @@ use std::sync::Arc;
 use axum::Router;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::model::ModelDefaults;
-use betterlite_core::shadow_requests::surfaces::environment::empty_cache;
 
 use self::unbuilt::UnbuiltCompact;
 use crate::api::anthropic_messages_routes::key::MessagesKey;
@@ -31,7 +30,7 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             Authentication::Optional
         },
         version: env!("CARGO_PKG_VERSION").to_owned(),
-        cache: empty_cache().ok().map(Arc::new),
+        cache: Some(Arc::clone(&state.shared.tool_calls)),
         pre_call: Arc::new(PreCallStep::<MessagesKey>::standalone(PreCallSettings {
             fallback_errors: config.sections.fallback_errors.clone(),
             pre_call: config.sections.pre_call.clone(),

@@ -1,10 +1,11 @@
 #![cfg(test)]
 
 mod database_ui;
+mod live_settings;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::future::Future;
+use std::future::{Future, ready};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
@@ -569,7 +570,9 @@ fn job_handles() -> BackgroundJobHandles {
 
 fn job_parts(base: &Base, slack_alerting: Option<SlackAlertingArgs>) -> JobParts {
     let settings = SettingsStore::from(Section::GeneralSettings);
-    let current: CurrentGeneralSettings = Arc::new(move || settings.clone());
+    let current: CurrentGeneralSettings = Arc::new(move || -> BoxFuture<'static, SettingsStore> {
+        Box::pin(ready(settings.clone()))
+    });
     let flush: GatewayFlush = Arc::new(
         |_requests: Arc<GatewayRequestAccumulator>| -> BoxFuture<'static, ()> {
             Box::pin(async {})

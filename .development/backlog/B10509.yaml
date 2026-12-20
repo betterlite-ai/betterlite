@@ -2,7 +2,7 @@ id: B10509
 milestone: M8 platform
 title: ElevenLabs, Deepgram, Soniox, hosted_vllm and Riva audio calls and Polly's region read their names per call through LiveSecrets
 status: todo
-depends_on: [B10470, B10429]
+depends_on: [B10470]
 file: tasks/B10509-audio-provider-keys-read-live.yaml
 covers: []
 parent: null

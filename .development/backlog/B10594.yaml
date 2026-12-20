@@ -1,0 +1,13 @@
+id: B10594
+milestone: M8 platform
+title: The Responses session history gets its production readers for spend logs, lookup settings, cached tool calls and cold storage
+status: todo
+depends_on: []
+file: tasks/B10594-session-history-readers.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

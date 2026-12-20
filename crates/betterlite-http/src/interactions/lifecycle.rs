@@ -24,6 +24,7 @@ pub(crate) mod tests;
 pub struct LifecycleRequest<'request> {
     pub interaction_id: &'request str,
     pub litellm_params: &'request Params,
+    pub api_key: Option<&'request SecretString>,
     pub provider: ProviderId,
     pub extra_headers: RequestHeaders,
     pub timeout: Option<Duration>,
@@ -120,6 +121,7 @@ where
             headers: &request.extra_headers,
             model: "",
             litellm_params: Some(request.litellm_params),
+            api_key: request.api_key,
         })
         .map_err(LifecycleError::Provider)?;
     let id_request = InteractionIdRequest {
@@ -127,6 +129,7 @@ where
         api_base: base,
         litellm_params: request.litellm_params,
         headers: &headers,
+        api_key: request.api_key,
     };
     let prepared = match operation {
         Operation::Delete => config.transform_delete_request(&id_request),

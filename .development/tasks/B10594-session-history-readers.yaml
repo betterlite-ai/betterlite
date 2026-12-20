@@ -1,0 +1,146 @@
+id: B10594
+title: The Responses session history gets its production readers for spend logs, lookup settings, cached tool calls and cold storage
+description: >-
+  B915 built betterlite-core's api/responses_session_history (LiteLLM's ResponsesSessionHandler) around ports.
+  SpendLogQuery runs the session statement, ColdStorageReader reads a stored request back, SessionLookupSettings carries
+  RESPONSES_SESSION_LOOKUP_MAX_ATTEMPTS and RESPONSES_SESSION_LOOKUP_RETRY_INTERVAL, and the tool result repair reads a
+  ToolCallCache. Only tests and oracle helpers implement them, so no production code can build a SessionHistory. This
+  task writes the four production pieces. B10592 builds the SessionHistory in the Responses bridge over them.
+
+
+  The spend log reader. A new module crates/betterlite-server-spend/src/responses_session_store.rs (the architect
+  declares `pub mod responses_session_store;` in that crate's lib.rs) holds `pub struct PostgresSessionLogs { pub store:
+  PostgresStore }`, which implements SpendLogQuery. It takes one session from the store and runs the statement it is
+  handed, SESSION_SQL, with request_id as $1, the parameterized query LiteLLM runs through prisma's query_raw
+  (session_handler.py L292-L312), and it answers one SessionLog per row in the order Postgres returns them. Each row
+  gives session_id as text and the JSONB columns proxy_server_request, metadata and response as
+  `Option<serde_json::Value>`, turned into betterlite_models Json with serde_json::from_value; `columns` holds
+  request_id as Json::Text. query_raw hands those columns over decoded, and B915's replay takes either an object or its
+  text (session_handler.py L163-L218), so a JSONB string stays Json::Text. The other columns only reach LiteLLM's debug
+  record, so this reader leaves them out. A session failure converts through TableError's From<DbError>, a query or
+  column failure is `TableError::Database(backend(source))`, and a JSON conversion failure is TableError::Row.
+
+
+  The lookup settings. LiteLLM reads both variables once at import (constants.py L1807-L1808), from the process
+  environment and before load_config applies environment_variables; a value int() or float() can't read stops the
+  import. B915 wrote `loads_session_lookup_settings(environment)` (betterlite-config api/responses_session_history.rs),
+  but nothing calls it at startup. A new config section crates/betterlite-config/src/sections/responses_session_lookup.rs
+  reads them: the architect writes its stub, `pub mod responses_session_lookup;` and its name in the sections! list in
+  sections.rs before this task starts. Raw reads no key, in the `#[serde(skip)] _unused: ()` shape auth_cached_sessions.rs
+  has, `pub type Settings = SessionLookupSettings`, and convert is loads_session_lookup_settings over the loader's
+  lookup, its EnvError reaching ConfigError::Environment through `?`. Sections derives Default, so SessionLookupSettings
+  gets `impl Default` with 3 attempts and 0.2 seconds, read from two constants the loader's fallbacks use too, so
+  neither value is written twice. A bad number now fails the config load, as it stops LiteLLM's import.
+
+
+  The cached tool calls. LiteLLM's tool result repair, _ensure_tool_results_have_corresponding_tool_calls, reads the
+  same TOOL_CALLS_CACHE the input conversion reads (transformation.py L1300 and L1642). responses_tool_repair's
+  ToolCallCache has one implementation, for IndexMap. Write `impl ToolCallCache for DualLocalCache` in
+  responses_tool_repair.rs: cached_definition reads `self.get(tool_call_id)` and turns the CacheValue into the repair
+  Value with serde_json::to_value and from_value, as tool_output.rs's reader turns it into Json. A value that doesn't
+  convert is logged at warn and answers None, since the trait answers an Option. B10570 scopes every view of the
+  server's cache to its caller, so B10592 hands this impl the caller's view and never the root.
+
+
+  The cold storage handler. B1729's ColdStorageHandler (betterlite-server spend/log_payload/cold_storage.rs) is LiteLLM's
+  one ColdStorageHandler (cold_storage_handler.py L27-L61), and ResponsesSessionHandler reads through the same class
+  (session_handler.py L29 and L221-L241). Move the body of its inherent proxy_server_request into `impl
+  ColdStorageReader for ColdStorageHandler` (B915's core trait, Error = LoggerError) and delete the inherent method, so
+  the detail route and the session read through one method; clippy's same_name_method refuses an inherent method and a
+  trait method of one name. content.rs and tests/resolve.rs call it through the trait.
+
+
+  Tests. betterlite-server-spend, in responses_session_store/tests.rs (declare `mod tests;`), over a Postgres
+  fixture provisioned the way crates/betterlite-server/src/spend/visibility/tests/support.rs provisions one, with a
+  LiteLLM_SpendLogs table that has the columns SESSION_SQL and the reader use:
+  `session_logs_return_the_session_in_end_time_order` (two rows of session s1 inserted out of end time order and one row
+  of s2; s1's first request id gives the two s1 rows by "endTime" with their JSON columns as objects, and one row has a
+  fractional spend and a float inside metadata), `session_logs_keep_a_json_string_as_text` and
+  `session_logs_answer_empty_for_an_unknown_id`. betterlite-config, in sections/responses_session_lookup/tests.rs,
+  through ConfigLoader: `lookup_defaults`, `lookup_reads_the_process_environment` (5 and 0.5),
+  `lookup_ignores_environment_variables_in_the_file` (environment_variables RESPONSES_SESSION_LOOKUP_MAX_ATTEMPTS "9"
+  in the YAML leaves 3) and the rstest `lookup_refuses_a_bad_number` (each variable set to "bad" fails the load naming
+  it). betterlite-core, in responses_tool_repair/tests.rs: `dual_cache_restores_a_cached_call` (a call stored with
+  B10395's store_tool_calls is put into the assistant message repair_tool_results finds without it) and
+  `dual_cache_miss_answers_none`.
+scope:
+  paths:
+    - crates/betterlite-server-spend/src/responses_session_store.rs
+    - crates/betterlite-server-spend/src/responses_session_store/**
+    - crates/betterlite-config/src/sections/responses_session_lookup.rs
+    - crates/betterlite-config/src/sections/responses_session_lookup/**
+    - crates/betterlite-config/src/api/responses_session_history.rs
+    - crates/betterlite-core/src/api/responses_tool_repair.rs
+    - crates/betterlite-core/src/api/responses_tool_repair/tests.rs
+    - crates/betterlite-server/src/spend/log_payload/cold_storage.rs
+    - crates/betterlite-server/src/spend/log_payload/content.rs
+    - crates/betterlite-server/src/spend/log_payload/tests/resolve.rs
+    - crates/betterlite-config/src/sections.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/session_handler.py#L265-L320
+    why: The session statement, its one parameter and the retry the lookup settings drive.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/session_handler.py#L163-L241
+    why: A stored request and its metadata arrive as an object or as text, and the cold read goes through the module's one ColdStorageHandler.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L1807-L1808
+    why: Both lookup settings are read from the process environment at import.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L1290-L1310
+    why: The tool result repair reads TOOL_CALLS_CACHE by the tool call id.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/cold_storage_handler.py#L27-L61
+    why: One handler serves the detail route and the session handler.
+dod:
+  - text: >-
+      PostgresSessionLogs runs the session statement it is handed and answers the session's rows in end time order with
+      their session id and JSON columns, a JSON string kept as text.
+    proof: [store-tests]
+  - text: >-
+      config.sections.responses_session_lookup holds LiteLLM's defaults, reads the process environment and not the
+      file's environment_variables, and a bad number fails the load.
+    proof: [section-tests]
+  - text: DualLocalCache is a ToolCallCache that answers the call stored under an id and None for a miss.
+    proof: [repair-cache]
+  - text: >-
+      ColdStorageHandler is the session's ColdStorageReader through the one method the detail route also calls, and the
+      spend log payload, session history and chat call tests still pass.
+    proof: [handler-trait, regressions]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^responses_session_store::/) | test(/^sections::responses_session_lookup::tests::/) | test(/^spend::log_payload::/) | test(/^api::responses_session_history::/) | test(/^api::responses_chat_call::/) | test(/^api::responses_tool_repair::/)'
+  commands:
+    - id: store-tests
+      why: the spend log reader is missing, loses the session order or decodes a JSON column wrong
+      run: cargo nextest run --locked -p betterlite-server-spend --no-tests=fail -E 'test(/^responses_session_store::/)'
+    - id: section-tests
+      why: the lookup settings are not a loaded section, read the file's overlay or accept a bad number
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::responses_session_lookup::tests::/)'
+    - id: repair-cache
+      why: the server's tool-call cache cannot feed the tool result repair
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_tool_repair::tests::dual_cache_/)'
+    - id: handler-trait
+      why: ColdStorageHandler is not the session's cold storage reader, or keeps a second read method
+      run: >-
+        grep -q 'ColdStorageReader for ColdStorageHandler' crates/betterlite-server/src/spend/log_payload/cold_storage.rs &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^spend::log_payload::/)'
+    - id: regressions
+      why: the Default, the moved method or the cache impl broke a session history, chat call or tool repair test
+      run: >-
+        grep -q 'impl Default for SessionLookupSettings' crates/betterlite-config/src/api/responses_session_history.rs &&
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^api::responses_session_history::/)' &&
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_session_history::/) | test(/^api::responses_chat_call::/) | test(/^api::responses_tool_repair::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Building the SessionHistory per bridged call and its booted HTTP cases: B10592. The SDK package's async bridge: B10595."
+  - "The session merge, replay, cold read selection and decoder themselves: B915, done."
+  - "The active loggers ColdStorageHandler reads through: B10591."
+  - "The other LiteLLM_SpendLogs columns in SessionLog.columns: they only reach LiteLLM's debug record."
+pitfalls:
+  - "Architect ruling (12-20): sections.rs is a shared registry, but this task both defines responses_session_lookup's Settings and reads config.sections.responses_session_lookup, so it adds that one entry to the sections! list in crates/betterlite-config/src/sections.rs itself (the pub mod line is already there). No other edit to sections.rs."
+  - "SESSION_SQL is SELECT * ending in a semicolon; run it as handed and read the four columns by name, never wrap it in row_to_json, since a subquery's ORDER BY is not kept by the outer select."
+  - "betterlite-server-spend builds serde_json with arbitrary_precision: turn each serde_json::Value into Json with from_value, never through from_str into an untagged type, or every float fails."
+  - "cold_storage.rs already imports the server port named ColdStorageReader; import B915's trait under another name there."
+  - "LiteLLM's attempts value is clamped to at least 1 but the interval is not; keep loads_session_lookup_settings as the one place that clamps."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

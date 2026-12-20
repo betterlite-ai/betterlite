@@ -13,7 +13,7 @@ description: >-
   litellm_params, without one it calls aupdate directly. betterlite's update (B1068, api/vector_store_routes.rs
   `Call::run` and vector_store_routes/sdk.rs) always calls the SDK: a body model never picks a deployment, and
   user_config stays in the SDK's kwargs (sdk.rs only skips the override merge for it). B8636 gave search and create a
-  router port and B10458 gave them the user_config branch; this task does both for update. Retrieve, list and delete
+  router port and B10458 gives them the user_config branch, before or after this task; this task does both for update. Retrieve, list and delete
   carry no body, and LiteLLM's router sends them without a model straight to the SDK, so they keep the direct branch.
   Paths without a crate are under crates/betterlite-server/src/.
 
@@ -22,20 +22,22 @@ description: >-
   app::inference::route_ports answers it with a `calls.call_types` call for avector_store_update, B8354's VectorStore
   branch, which picks a deployment when the data has a model and calls the executor directly when it has none. The
   server registers no executor for that call type, so add `update_executor(state)`, one B10154 executor named
-  avector_store_update, in vector_store_routes/executor.rs (declare it in vector_store_routes.rs), and put it in B8636's
+  avector_store_update, in vector_store_routes/executor.rs (declare it in vector_store_routes.rs, unless B10523 already
+  created the file for the reads; then add the update beside them), and put it in B8636's
   `vector_store_executors` list. It reads the GenericRequest arguments (the picked deployment's litellm_params merged in
   when there was a pick) and runs the same binding and write the direct branch runs: move the part of sdk.rs that fills
   missing credentials, binds the Arguments and runs Provider::write_store for an update into one function both call,
-  never a copy. Before it answers, it runs B10435's AttemptMetadata on the reply's `_hidden_params` with the arguments,
+  never a copy, reusing B10523's moved write_store function for delete when it is on main. Before it answers, it runs B10435's AttemptMetadata on the reply's `_hidden_params` with the arguments,
   avector_store_update, its own start and end and the GenericRequest's logging handle (B10434's field), as B8636's
   vector executors do.
 
 
   The route. In Call::run, for Operation::Update after the pre-call: (1) when the prepared data has `user_config` and
-  neither `api_key` nor `api_base`, remove user_config and run the update through the user router with the helper
-  B10458 wrote for search and create (UserRouterSource::build, then B8636's VectorStoreRouter impl over the user
-  RouterCalls); if that helper is private to vector_search_routes/processing.rs, make it pub(crate) and call it from
-  both. This runs whether the startup router has deployments or not. (2) Otherwise run the mock-param check and the
+  neither `api_key` nor `api_base`, remove user_config and run the update through the user router: B10467's
+  UserRouterSource::build, then B8636's VectorStoreRouter impl over the user RouterCalls. If B10458 has landed, call
+  the helper it wrote for search and create (make it pub(crate) if it is private to vector_search_routes/processing.rs);
+  if it has not, write that helper once as a pub(crate) function in vector_search_routes/processing.rs, with the
+  VectorStoreRouter constructor taking the RouterCalls it runs on, and B10458 calls it for search and create. This runs whether the startup router has deployments or not. (2) Otherwise run the mock-param check and the
   override merge as Arguments::parse does today, then hand the data to the route state's VectorStoreRouter when B8636
   built one, the same condition search and create use. (3) Otherwise keep the direct branch. A refusal answers the
   route's detail response with the refusal's status (400 for Invalid, 500 for Build) and message; a router failure

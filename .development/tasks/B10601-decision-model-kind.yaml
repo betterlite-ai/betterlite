@@ -1,0 +1,149 @@
+id: B10601
+title: The decision model guardrail runs as a held guardrail and asks a decisions slot on every call
+description: >-
+  vendors.rs still lists DecisionModel in the vendor_dispatch! NotBuilt group, so a config naming a decision_model
+  guardrail stops startup with "guardrail decision_model has no runtime". B8210 ported the class
+  (betterlite-guardrails decision_model_guard) and its hook registry arm, and left the kind NotBuilt because ClassPorts
+  has no port for the class's decisions calls. The class sends them through its `Decisions` trait
+  (decision_model_guard/call.rs): `judge_target(model)` says whether the router serves the decision model, and
+  `decide(call)` sends one call through the router or the SDK. The router exists only once the server state does, so
+  this task adds the port as a slot the class reads on each call, builds the kind over it, and leaves filling the slot
+  to B10603. Short paths start at crates/betterlite-server-guardrails/src/guardrail_dispatch/.
+
+
+  Read per call, never at build. LiteLLM's DecisionModelGuardrail keeps a router provider and calls it inside
+  _call_decisions on every decisions call (decision_model.py L144-L161, default_router_provider in llm_judge.py
+  L21-L27), so a guardrail built before llm_router exists still reaches it later. betterlite builds config guardrails
+  inside the lifespan's boot_guardrails (ClassStore::build in classes.rs), before the server state exists, so the slot
+  is always empty at build time. The kind holds an Arc of the slot and reads it when a call is made, as LazyRouter
+  reads the EmbedderSlot in semantic.rs. A build never fails on an empty slot.
+
+
+  The port, in decisions.rs (declare `pub mod decisions;` in guardrail_dispatch.rs):
+
+  - `pub trait GuardDecisions: Send + Sync` with `fn judge_target(&self, model: &str) -> JudgeVia` and
+    `fn decide<'call>(&'call self, call: DecisionCall<'call>) -> BoxFuture<'call, Result<DecisionsOutput,
+    GuardDecisionsError>>`. It is the object-safe form of betterlite-guardrails' Decisions, whose `impl Future` return
+    and associated Error type keep it out of a trait object.
+
+  - `pub type DecisionsSlot = tokio::sync::OnceCell<Arc<dyn GuardDecisions>>`, the same cell type EmbedderSlot uses.
+
+  - `GuardDecisionsError` in decisions/error.rs with two variants: `Unfilled` ("no decisions client is installed; the
+    server fills it at start") and `Upstream { source: Box<dyn std::error::Error + Send + Sync> }` for a failed router
+    or SDK call, so the cause reaches the class's error log.
+
+  - `SlotDecisions(Arc<DecisionsSlot>)` implementing `Decisions` with `type Error = GuardDecisionsError`.
+    judge_target answers the filled slot's answer, and JudgeVia::Nothing on an empty slot: LiteLLM's judge_target
+    with no router answers sdk or nothing, and the class takes its SDK branch for both. decide forwards to the
+    filled slot and answers Unfilled on an empty one, which the class handles through unreachable_fallback like any
+    failed call.
+
+
+  ClassPorts (ports.rs) gains `pub decisions: Arc<DecisionsSlot>`. `ClassPortInputs::with_stream_parts`, where every
+  production build turns its inputs into ClassPorts, sets it to `Arc::new(DecisionsSlot::new())`, so no lifespan file
+  changes. GuardrailClasses (classes.rs) gets `pub fn decisions(&self) -> &DecisionsSlot` beside `embedder()`, so
+  B10603's start can set it. Add the field to the ClassPorts literal in betterlite-server-ops
+  template_preview/tests/classes.rs.
+
+
+  The kind. In vendors.rs take DecisionModel out of the NotBuilt group and give it the arm
+  `HookKind::DecisionModel(args) => decisions::build(self, args)`. build calls
+  `DecisionModelGuardrail::new((**args).clone(), SlotDecisions(Arc::clone(&self.decisions)), SystemTime::now,
+  Arc::new(Arc::clone(&self.sink)))` and wraps the guard with apply_vendors.rs's
+  `contract_live(guard, "DecisionModelGuardrail")`. The class defines apply_guardrail and no other hook
+  (decision_model.py L97-L329), so APPLY_ONLY is its override set. A StartError from new reaches startup as
+  `#[error(transparent)] DecisionModel(#[from] StartError)` on ClassBuildError (betterlite-guardrails
+  guardrail_registry/classes.rs), and its skips_startup arm answers true, as hook_registry/error.rs's Init arm does for
+  the same errors: initialize_decision_model already ran these checks, so this arm only repeats them.
+
+
+  docs/deviations/B8210.yaml: its first row's why says the server answers NotBuilt until the port exists. Replace that
+  sentence with "B3682 registers the callback once, and B10601 builds the class from the retained args over ClassPorts'
+  decisions slot." Keep the other rows.
+
+
+  Tests in decisions/tests.rs, names starting with `decision_`, with test_ports.rs and a fake GuardDecisions that
+  records each DecisionCall and answers a fixed OpenAI decision response or an error:
+
+  - a decision_model callback builds through LiveGuardrail::build with class name DecisionModelGuardrail and only
+    apply_guardrail overridden;
+
+  - a build over an empty slot succeeds, and a fake set into the same slot afterwards answers the next apply_guardrail;
+
+  - a flagged block check fails with 400 and the detail {"error": "Violated decision model guardrail policy",
+    "guardrail_name", "flagged_checks"}, and an unflagged one hands the inputs back;
+
+  - with the fake's judge_target answering Router the recorded call has Route::Router with empty fallbacks, num_retries
+    0, the configured decision_model and timeout; with Sdk it has Route::Sdk;
+
+  - with nothing in the slot at call time, fail_closed answers 502 with {"error": "Decision model guardrail failed to
+    respond"} and fail_open hands the inputs back;
+
+  - GuardrailClasses::decisions() is the slot a built guardrail reads, and a ClassBuildError::DecisionModel skips
+    startup.
+
+  B108 holds the booted-proxy cases, so this task adds none.
+scope:
+  paths:
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/decisions.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/decisions/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/vendors.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/classes.rs
+    - crates/betterlite-server-ops/src/template_preview/tests/classes.rs
+    - crates/betterlite-guardrails/src/guardrail_registry/classes.rs
+    - docs/deviations/B8210.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/decision_model/decision_model.py#L97-L161
+    why: The class keeps a router provider and reads the router on every decisions call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/decision_model/decision_model.py#L278-L329
+    why: apply_guardrail, the only hook the class defines, with its 400 and fail paths.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_judge.py#L21-L27
+    why: default_router_provider reads llm_router at call time and answers None without a proxy.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_judge.py#L93-L109
+    why: judge_target without a router answers sdk or nothing, never router.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/decision_model/__init__.py#L63-L92
+    why: The initializer whose errors the class build repeats.
+dod:
+  - text: A held decision_model guardrail builds over ContractHook with its LiteLLM class name and apply_guardrail only, and blocks, passes and fails open or closed as the class does.
+    proof: [decision-tests]
+  - text: The kind reads the decisions slot on each call, so a slot filled after the build serves the next call, and an empty slot answers through unreachable_fallback.
+    proof: [decision-tests]
+  - text: ClassPorts carries the slot, with_stream_parts creates it empty, and GuardrailClasses exposes it.
+    proof: [decision-tests, slot-fields]
+  - text: docs/deviations/B8210.yaml no longer says the server answers NotBuilt, and the dispatch and template preview tests still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: decision-tests
+      why: decision_model still answers NotBuilt, reads the slot at build time, or answers differently from its LiteLLM class
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::decisions::/)'
+    - id: slot-fields
+      why: the slot is missing from ClassPorts, GuardrailClasses or the production ClassPorts build
+      run: >-
+        grep -q 'pub decisions: Arc<DecisionsSlot>' crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs && grep -q 'DecisionsSlot::new()' crates/betterlite-server-guardrails/src/guardrail_dispatch/ports.rs && grep -q 'fn decisions' crates/betterlite-server-guardrails/src/guardrail_dispatch/classes.rs
+    - id: regressions
+      why: the new ClassPorts field broke a dispatch or template preview test, or the B8210 row still names NotBuilt
+      run: >-
+        test -z "$(grep -n 'NotBuilt' docs/deviations/B8210.yaml)"
+        && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::/)'
+        && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^template_preview::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Filling the slot at server start with the router's and the SDK's decisions calls: B10603. The router's adecisions executor and the server's SDK decisions client: B10602."
+  - "The class, its initializer and the registry arm: B8210. The decision model's streaming attributes, which reach the stream hook through ContractHook: B10566."
+  - "Booted-proxy cases for the decision model: B108."
+  - "The content filter and judge completion slot: B10304."
+pitfalls:
+  - "Never read the slot inside build: config guardrails build in the lifespan before the server fills anything, so a build-time read would stop every config decision_model guardrail at startup."
+  - "DecisionModelGuardrail::new takes `clock: fn() -> SystemTime` and a sized `Arc<S>` sink; pass SystemTime::now and wrap ClassPorts' `Arc<dyn GuardrailSpanSink + Send + Sync>` in a second Arc, since guardrail_records/record.rs implements the sink for any Arc<S>."
+  - "DecisionCall borrows the guardrail's questions, so decide's BoxFuture carries the 'call lifetime; do not clone the questions to dodge it."
+  - "contract_live is pub(super) in apply_vendors.rs and reachable from its sibling decisions.rs; call it rather than writing another ContractHook literal."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

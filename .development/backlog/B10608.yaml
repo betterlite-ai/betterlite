@@ -1,0 +1,13 @@
+id: B10608
+milestone: M8 platform
+title: /model/info, /v2/model/info and the file content route read the live router, so database deployments and every configured key reach them
+status: todo
+depends_on: [B10574, B10607, B10366]
+file: tasks/B10608-model-info-file-content-live-router.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

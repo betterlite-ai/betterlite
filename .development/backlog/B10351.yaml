@@ -2,7 +2,7 @@ id: B10351
 milestone: M8 platform
 title: /v1/messages and /v1/responses streams park their success log while post-call guardrails run, and log it after them
 status: todo
-depends_on: [B10348, B10349, B10334, B7980, B8636]
+depends_on: [B10348, B10349, B10334, B7980, B8636, B10596]
 file: tasks/B10351-native-stream-deferred-logging.yaml
 covers: []
 parent: B8666

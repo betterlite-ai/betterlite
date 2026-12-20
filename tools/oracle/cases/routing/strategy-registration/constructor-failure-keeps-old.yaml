@@ -1,0 +1,62 @@
+kind: probe
+name: strategy-registration-constructor-failure-keeps-old
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      strategy_registration:
+        model_list:
+          - model_name: qr
+            litellm_params:
+              model: auto_router/quality_router
+              quality_router_config:
+                available_models: []
+                default_model: fb
+            model_info: {id: q1}
+          - model_name: tiered
+            litellm_params:
+              model: auto_router/complexity_router
+              complexity_router_config:
+                tiers: {SIMPLE: small, MEDIUM: middle}
+            model_info: {id: c1}
+          - model_name: small
+            litellm_params: {model: openai/gpt-4o-mini, api_key: sk-probe}
+            model_info: {id: s1}
+          - model_name: middle
+            litellm_params: {model: openai/gpt-4o, api_key: sk-probe}
+            model_info: {id: m1}
+        steps:
+          # a quality router with no default model fails to build, and the old one keeps serving
+          - upsert:
+              model_name: qr
+              litellm_params:
+                model: auto_router/quality_router
+                quality_router_config:
+                  available_models: []
+              model_info: {id: q1}
+          # an llm classifier with no classifier_llm_config fails validation, and the old router keeps serving
+          - upsert:
+              model_name: tiered
+              litellm_params:
+                model: auto_router/complexity_router
+                complexity_router_config:
+                  tiers: {SIMPLE: small, MEDIUM: other}
+                  classifier_type: llm
+              model_info: {id: c1}
+          # a second router on a taken (model_name, tags) slot is dropped
+          - upsert:
+              model_name: qr
+              litellm_params:
+                model: auto_router/quality_router
+                quality_router_config:
+                  available_models: []
+                  default_model: second
+              model_info: {id: q2}
+          # the kept router still takes a valid edit afterwards
+          - upsert:
+              model_name: tiered
+              litellm_params:
+                model: auto_router/complexity_router
+                complexity_router_config:
+                  tiers: {SIMPLE: small, MEDIUM: other}
+              model_info: {id: c1}

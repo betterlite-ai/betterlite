@@ -1,0 +1,15 @@
+kind: probe
+name: pre-routing-registry-alias-price-never-forwarded
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      pre_routing_registry:
+        model_list:
+          - model_name: smart
+            litellm_params: {"model": "auto_router/quality_router", "quality_router_config": {"available_models": [], "default_model": "tier"}, "input_cost_per_token": 0, "output_cost_per_token": 1, "max_retries": 2}
+            model_info: {"id": "tier"}
+        keys: ["metadata", "litellm_metadata", "quality_router_config", "max_retries", "input_cost_per_token", "output_cost_per_token"]
+        calls:
+          - model: smart
+            kwargs: {}

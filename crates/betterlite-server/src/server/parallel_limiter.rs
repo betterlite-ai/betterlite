@@ -3,7 +3,6 @@ mod tests;
 
 use std::sync::Arc;
 
-use betterlite_core::shadow_requests::surfaces::environment::empty_cache;
 use betterlite_tokenizer::count::Counter;
 use tokio_util::task::TaskTracker;
 
@@ -73,7 +72,7 @@ pub(crate) fn port_inputs(
         agents: Arc::clone(&shared.agents.registry),
         tokenizer: Arc::clone(tokenizer),
         failure_counters: Arc::clone(&routing.counters),
-        responses_cache: Arc::new(empty_cache()?),
+        responses_cache: Arc::clone(&shared.tool_calls),
         deadline_seconds: state.config.sections.database_failures.deadline_seconds,
     })
 }

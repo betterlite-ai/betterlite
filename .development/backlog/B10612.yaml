@@ -1,0 +1,13 @@
+id: B10612
+milestone: M8 platform
+title: betterlite-error owns the one FastAPI detail body, and the low crates and every public copy use it
+status: done
+depends_on: []
+file: tasks/B10612-shared-detail-body.yaml
+covers: []
+parent: null
+split_from: null
+resolution: merged
+superseded_by: null
+blocked_reason: null
+pr: 4308

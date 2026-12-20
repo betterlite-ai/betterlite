@@ -102,6 +102,7 @@ dod:
     proof: [config-tests, config-corpus]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^app::mcp::/) | test(/^sections::mcp_gateway_env::/)'
   commands:
     - id: core-tests
       why: McpState, McpCore, an adapter or the start hook is missing or wrong

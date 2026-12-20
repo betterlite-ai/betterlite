@@ -1,0 +1,161 @@
+id: B10614
+title: The MCP, spend, guardrail and passthrough crates and the server's api and spend modules use the shared DetailBody
+description: >-
+  With betterlite_error::envelope::DetailBody<T> in place (B10612), this task removes 87 more local copies of
+  FastAPI's `{"detail": ...}` body: 27 in betterlite-server-mcp, 11 in betterlite-server-spend (all but the activity
+  routes B4787 holds; B10615 takes those), 10 in betterlite-server-guardrails, 5 in betterlite-server-passthrough,
+  and in betterlite-server 21 under src/api and 13 under src/spend. Those two server folders share no detail body
+  with the rest of the server, so this task runs beside B10615 without touching its files. The shapes here are
+  mixed: passthrough_azure_milvus.rs and passthrough_common_routes/helpers.rs borrow a `&'body str` detail,
+  mcp/server_admin/error.rs and mcp/submission_review/error.rs carry a BTreeMap detail beside an IssuesBody,
+  guardrails' admin_mutations and catalog_apply wrap a one-item issue array, and langfuse_passthrough nests an
+  ErrorDetail. Each becomes DetailBody of that same detail type (DetailBody<&str>, DetailBody<BTreeMap<String,
+  JsonValue>>, DetailBody<[BodyError; 1]>), so the JSON on the wire does not move.
+
+
+  Six bodies are shared across files. In betterlite-server-mcp, mcp/oauth_routes.rs Detail<T> is pub(crate) and
+  mcp/oauth_browser.rs (in a multi-line use), oauth_browser/callback.rs (through `use super::{BrowserState, Detail}`),
+  oauth_root/discovery.rs and oauth_root/token_routes/reply.rs build it; agent_endpoints/agent_lookup/error.rs
+  DetailBody<Detail> is pub(super) for agent_lookup.rs; and agent_endpoints/search/rank.rs AgentSearchErrorBody is
+  public, built through `impl From<&AgentSearchHttpError>` by agent_listing/error.rs and search/tests.rs. In
+  betterlite-server, api/mcp_rest_tools/reply.rs has a public `DetailBody<'body, T: ?Sized> { detail: &'body T }`
+  that mcp_rest_tools/flow.rs, mcp_rest_tool_execution/failure.rs and failure/details.rs import; it becomes
+  DetailBody<&T>. api/mcp_preview_routes/reply.rs Refusal<Text> is pub(super) for mcp_preview_routes.rs. Under
+  spend, spend/reports/error.rs TextDetail<'message> reaches reports/handlers.rs and scope.rs, and
+  spend/sessions/query.rs SessionQueryIssues is public: decode_session_query returns
+  Result<SessionExpansionQuery, DetailBody<Vec<SessionQueryIssue>>>, and sessions/error.rs and sessions/tests/query.rs
+  follow. In betterlite-server-spend, user_agent_analytics/error.rs TextDetailBody is pub(super).
+scope:
+  paths:
+    - crates/betterlite-server-guardrails/src/guardrails/admin_mutations/body.rs
+    - crates/betterlite-server-guardrails/src/guardrails/admin_mutations/error.rs
+    - crates/betterlite-server-guardrails/src/guardrails/admin_reads/error.rs
+    - crates/betterlite-server-guardrails/src/guardrails/catalog_apply/body.rs
+    - crates/betterlite-server-guardrails/src/guardrails/catalog_apply/error.rs
+    - crates/betterlite-server-guardrails/src/guardrails/custom_code_test/error.rs
+    - crates/betterlite-server-guardrails/src/guardrails/custom_code_test/route.rs
+    - crates/betterlite-server-guardrails/src/guardrails/submissions/error.rs
+    - crates/betterlite-server-guardrails/src/pipeline_test_route/error.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/admin_actions/kill_switch.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_listing/error.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_lookup.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_lookup/error.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_writes/error.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/identity_admin/error.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/search/rank.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/search/tests.rs
+    - crates/betterlite-server-mcp/src/agent_skills_routes/error.rs
+    - crates/betterlite-server-mcp/src/mcp/catalog_views/refusal.rs
+    - crates/betterlite-server-mcp/src/mcp/oauth_browser.rs
+    - crates/betterlite-server-mcp/src/mcp/oauth_browser/callback.rs
+    - crates/betterlite-server-mcp/src/mcp/oauth_protected/routes.rs
+    - crates/betterlite-server-mcp/src/mcp/oauth_root/discovery.rs
+    - crates/betterlite-server-mcp/src/mcp/oauth_root/token_routes/reply.rs
+    - crates/betterlite-server-mcp/src/mcp/oauth_routes.rs
+    - crates/betterlite-server-mcp/src/mcp/oauth_sessions.rs
+    - crates/betterlite-server-mcp/src/mcp/server_admin/error.rs
+    - crates/betterlite-server-mcp/src/mcp/submission_review/error.rs
+    - crates/betterlite-server-mcp/src/mcp/transport_handler/errors.rs
+    - crates/betterlite-server-mcp/src/mcp_path_routes/tests/relay.rs
+    - crates/betterlite-server-mcp/src/mcp_toolsets_and_sessions/error.rs
+    - crates/betterlite-server-mcp/src/mcp_user_credential_routes/body.rs
+    - crates/betterlite-server-mcp/src/mcp_user_credential_routes/error.rs
+    - crates/betterlite-server-mcp/src/mcp_user_env_routes/body.rs
+    - crates/betterlite-server-mcp/src/mcp_user_env_routes/error.rs
+    - crates/betterlite-server-mcp/src/search_tool_routes/error.rs
+    - crates/betterlite-server-passthrough/src/langfuse_passthrough/error.rs
+    - crates/betterlite-server-passthrough/src/passthrough_azure_milvus.rs
+    - crates/betterlite-server-passthrough/src/passthrough_azure_milvus/azure.rs
+    - crates/betterlite-server-passthrough/src/passthrough_azure_milvus/milvus.rs
+    - crates/betterlite-server-passthrough/src/passthrough_common_routes/helpers.rs
+    - crates/betterlite-server-passthrough/src/passthrough_nvidia_relay.rs
+    - crates/betterlite-server-spend/src/budget_api/error.rs
+    - crates/betterlite-server-spend/src/cost_settings_routes/routes.rs
+    - crates/betterlite-server-spend/src/cost_settings_routes/routes/errors.rs
+    - crates/betterlite-server-spend/src/finops/cloudzero_routes/error.rs
+    - crates/betterlite-server-spend/src/finops/vantage_routes/error.rs
+    - crates/betterlite-server-spend/src/model_metrics_routes/error.rs
+    - crates/betterlite-server-spend/src/user_agent_analytics/error.rs
+    - crates/betterlite-server/src/api/a2a_discover.rs
+    - crates/betterlite-server/src/api/agents/collection_routes/guards.rs
+    - crates/betterlite-server/src/api/audio_routes/render.rs
+    - crates/betterlite-server/src/api/batch_list_route/response.rs
+    - crates/betterlite-server/src/api/claude_gateway_settings/flow.rs
+    - crates/betterlite-server/src/api/claude_plugin_access/error.rs
+    - crates/betterlite-server/src/api/claude_plugin_read/error.rs
+    - crates/betterlite-server/src/api/claude_plugin_write/error.rs
+    - crates/betterlite-server/src/api/file_content_route/flow/intake.rs
+    - crates/betterlite-server/src/api/file_content_route/flow/routing.rs
+    - crates/betterlite-server/src/api/file_read_route/request.rs
+    - crates/betterlite-server/src/api/fine_tuning_cancel/reply.rs
+    - crates/betterlite-server/src/api/fine_tuning_routes/body.rs
+    - crates/betterlite-server/src/api/genai_routes/response.rs
+    - crates/betterlite-server/src/api/mcp_preview_routes.rs
+    - crates/betterlite-server/src/api/mcp_preview_routes/reply.rs
+    - crates/betterlite-server/src/api/mcp_rest_tool_execution/failure.rs
+    - crates/betterlite-server/src/api/mcp_rest_tool_execution/failure/details.rs
+    - crates/betterlite-server/src/api/mcp_rest_tools/flow.rs
+    - crates/betterlite-server/src/api/mcp_rest_tools/reply.rs
+    - crates/betterlite-server/src/api/vector_file_routes/failure.rs
+    - crates/betterlite-server/src/api/vector_management_read/error.rs
+    - crates/betterlite-server/src/api/vector_management_read/query.rs
+    - crates/betterlite-server/src/api/vector_management_write/error.rs
+    - crates/betterlite-server/src/api/vector_search_routes.rs
+    - crates/betterlite-server/src/spend/capture_route/error.rs
+    - crates/betterlite-server/src/spend/diagnostics/charts.rs
+    - crates/betterlite-server/src/spend/diagnostics/query.rs
+    - crates/betterlite-server/src/spend/estimates/error.rs
+    - crates/betterlite-server/src/spend/global_report/error.rs
+    - crates/betterlite-server/src/spend/log_query/validate.rs
+    - crates/betterlite-server/src/spend/log_results/query.rs
+    - crates/betterlite-server/src/spend/reports/error.rs
+    - crates/betterlite-server/src/spend/reports/handlers.rs
+    - crates/betterlite-server/src/spend/reports/scope.rs
+    - crates/betterlite-server/src/spend/sessions/error.rs
+    - crates/betterlite-server/src/spend/sessions/query.rs
+    - crates/betterlite-server/src/spend/sessions/tests/query.rs
+    - crates/betterlite-server/src/spend/totals/responses.rs
+    - crates/betterlite-server/src/spend/visibility/error.rs
+  lint_tables: false
+references:
+  - url: https://github.com/fastapi/fastapi/blob/0.162.0/fastapi/exception_handlers.py#L11-L26
+    why: The handler whose body the MCP, guardrail, passthrough and spend routes answer with.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L271-L274
+    why: An MCP management route raising an object detail with an error key, a shape the MCP error modules carry.
+dod:
+  - text: >-
+      No Serialize struct whose only field is detail remains in betterlite-server-mcp, betterlite-server-guardrails,
+      betterlite-server-passthrough, betterlite-server-spend outside the three activity route modules, or
+      betterlite-server's src/api and src/spend; every such body is betterlite_error::envelope::DetailBody.
+    proof: [shared-body]
+  - text: The tests of every MCP, spend, guardrail, passthrough, api and server spend module whose body changed pass unchanged.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: shared-body
+      why: a local detail body is left in an MCP, spend, guardrail or passthrough file, or under the server's api or spend folder
+      run: >-
+        git ls-files -z -- 'crates/betterlite-server-mcp/src/*.rs' 'crates/betterlite-server-spend/src/*.rs' 'crates/betterlite-server-guardrails/src/*.rs' 'crates/betterlite-server-passthrough/src/*.rs' 'crates/betterlite-server/src/api/*.rs' 'crates/betterlite-server/src/spend/*.rs' ':(exclude)crates/betterlite-server-spend/src/aggregate_activity_routes' ':(exclude)crates/betterlite-server-spend/src/daily_activity_export' ':(exclude)crates/betterlite-server-spend/src/daily_activity_routes' | xargs -0 perl -0777 -ne 'exit 1 if m%derive\([^)]*Serialize[^)]*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?struct\s+\w+(?:<[^>{]*>)?\s*\{\s*(?://[^\n]*\n\s*)*(?:pub(?:\([^)]*\))?\s+)?detail\s*:[^\n]*\n\s*\}%'
+    - id: regressions
+      why: an MCP, guardrail, passthrough or spend answer changed its JSON, or a crate-shared body's user broke
+      run: >-
+        git ls-files -z -- 'crates/betterlite-server-mcp/src/*.rs' 'crates/betterlite-server-spend/src/*.rs' 'crates/betterlite-server-guardrails/src/*.rs' 'crates/betterlite-server-passthrough/src/*.rs' 'crates/betterlite-server/src/api/*.rs' 'crates/betterlite-server/src/spend/*.rs' ':(exclude)crates/betterlite-server-spend/src/aggregate_activity_routes' ':(exclude)crates/betterlite-server-spend/src/daily_activity_export' ':(exclude)crates/betterlite-server-spend/src/daily_activity_routes' | xargs -0 perl -0777 -ne 'exit 1 if m%derive\([^)]*Serialize[^)]*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?struct\s+\w+(?:<[^>{]*>)?\s*\{\s*(?://[^\n]*\n\s*)*(?:pub(?:\([^)]*\))?\s+)?detail\s*:[^\n]*\n\s*\}%'
+        && cargo nextest run --locked -p betterlite-server-mcp -p betterlite-server-spend -p betterlite-server-guardrails -p betterlite-server-passthrough -p betterlite-server --no-tests=fail
+        -E 'test(/^agent_endpoints::/) | test(/^agent_skills_routes::/) | test(/^api::a2a_discover::/) | test(/^api::agents::/) | test(/^api::audio_routes::/) | test(/^api::batch_list_route::/) | test(/^api::claude_gateway_settings::/) | test(/^api::claude_plugin_access::/) | test(/^api::claude_plugin_read::/) | test(/^api::claude_plugin_write::/) | test(/^api::file_read_route::/) | test(/^api::fine_tuning_cancel::/) | test(/^api::fine_tuning_routes::/) | test(/^api::genai_routes::/) | test(/^api::mcp_preview_routes::/) | test(/^api::mcp_rest_tools::/) | test(/^api::vector_file_routes::/) | test(/^api::vector_management_read::/) | test(/^api::vector_management_write::/) | test(/^api::vector_search_routes::/) | test(/^budget_api::/) | test(/^cost_settings_routes::/) | test(/^finops::/) | test(/^guardrails::/) | test(/^langfuse_passthrough::/) | test(/^mcp::/) | test(/^mcp_toolsets_and_sessions::/) | test(/^mcp_user_credential_routes::/) | test(/^mcp_user_env_routes::/) | test(/^model_metrics_routes::/) | test(/^passthrough_azure_milvus::/) | test(/^passthrough_common_routes::/) | test(/^passthrough_nvidia_relay::/) | test(/^pipeline_test_route::/) | test(/^search_tool_routes::/) | test(/^spend::capture_route::/) | test(/^spend::diagnostics::/) | test(/^spend::estimates::/) | test(/^spend::global_report::/) | test(/^spend::log_query::/) | test(/^spend::log_results::/) | test(/^spend::reports::/) | test(/^spend::sessions::/) | test(/^spend::totals::/) | test(/^spend::visibility::/) | test(/^user_agent_analytics::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The shared type and the copies other crates import, the request_form import lines in mcp/oauth_routes.rs and oauth_browser.rs included: B10612."
+  - "betterlite-server-spend aggregate_activity_routes, daily_activity_export and daily_activity_routes, held by B4787: B10615."
+  - "The management and ops crates: B10613. The rest of betterlite-server: B10615."
+  - "Test decoders such as mcp oauth_routes/tests/testing.rs, mcp_path_routes/tests.rs, spend budget_api/tests/support.rs and the server's spend/reports/tests/support.rs: they deserialize answers and stay."
+pitfalls:
+  - "`impl From<&AgentSearchHttpError> for AgentSearchErrorBody` goes with the struct; implement From for DetailBody<AgentSearchErrorDetail> (the orphan rule allows it, since &AgentSearchHttpError is local) or build the body at its two call sites."
+  - "mcp_rest_tools' DetailBody<'body, T: ?Sized> holds a reference; DetailBody<&'body T> keeps the borrow, and a caller that passed a str slice now writes DetailBody<&str>."
+  - "oauth_browser/callback.rs gets Detail through `use super::{BrowserState, Detail}`, a name oauth_browser.rs only imports from oauth_routes; once that import goes, callback.rs imports DetailBody itself."
+  - "Running tasks still add MCP and spend routes; shared-body reads whole crates, so any copy outside scope.paths when you start is a blocker for the architect to widen, not one to leave."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

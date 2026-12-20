@@ -1,0 +1,110 @@
+id: B10588
+title: The A to L hosts LiteLLM sends through the OpenAI SDK send Accept application/json
+description: >-
+  crates/betterlite-provider/src/compatible_providers/wire.rs headers (L88-L123) writes Authorization and Content-Type
+  for the A to L hosts and no Accept, so reqwest's */* goes out on every chat call. LiteLLM sends most of these hosts
+  through _complete_custom_openai and the OpenAI SDK, whose default headers carry Accept application/json on every
+  call, streams included (openai-python 2.54.0, _base_client.py default_headers); the OpenAI handler never asks the
+  host's config for headers, it only passes the caller's as extra_headers (openai.py L676-L696). B10587 writes the same
+  Accept for the M to Z hosts through `sdk_accept` in prepared/body/headers/wire.rs, which skips the header when
+  deployment.regional's hosted.experimental_handler is on (EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER sends these hosts
+  through base_llm_http_handler, main.py L2648-L2686, and httpx's */* goes out). This task calls that function from
+  the A to L headers; never write a second Accept rule here.
+
+
+  Which hosts, read in main.py's completion dispatch at the pin. Through the OpenAI SDK, so they call sdk_accept: aiml,
+  empower, friendliai, galadriel, github, hyperbolic, inception, lambda_ai and featherless_ai, which have no branch of
+  their own and are openai_compatible_providers (constants.py L972-L1045), baseten, cerebras, clarifai and deepinfra,
+  which the custom OpenAI branch names (L5930-L5956), every JSON-registry slug (JSONProviderRegistry.exists in the
+  same branch), and text-completion-inception, whose _complete_text_completion_inception (L4045-L4108) posts through
+  openai_text_completions, the SDK's text client. Through base_llm_http_handler, so they get nothing: deepseek
+  (_complete_deepseek L1566-L1616), heroku (L1960-L2009), cometapi (L2451-L2499), compactifai (L3259-L3300),
+  datarobot (L3407-L3443), gradient_ai (L4708-L4742), gdc (L4743-L4781) and bytez (L4782-L4821). Their configs'
+  validate_environment write no Accept either. The early returns in headers keep their order: gdc and bytez stay as
+  they are, and featherless_ai calls sdk_accept on its validated map before the caller's headers extend it, so a
+  caller's own Accept still wins. The common branch calls it after the caller's map is taken, so it writes Accept
+  only when no caller entry spells accept. openai_like chat stays refused, and the M to Z members never reach this
+  file.
+
+
+  Tests in a new compatible_providers/tests/accept.rs, declared in compatible_providers/tests.rs as `mod accept;`:
+  sdk_hosts_accept_json (an rstest over deepinfra buffered and streamed, featherless_ai, text-completion-inception and
+  one JSON-registry slug from json-registry-chat-slugs.yaml, each answering accept application/json),
+  base_handler_hosts_send_no_accept (deepseek, cometapi, heroku), experimental_handler_sends_no_accept (deepinfra with
+  the regional runtime's hosted.experimental_handler on) and a_caller_accept_wins (deepinfra with a caller accept
+  text/plain).
+
+
+  HTTP oracle cases in tools/oracle/cases/providers/compatible-a-l/, in the http_scenario shape and deployments of
+  native-chat-policies-and-aliases.yaml, with upstream_headers authorization, content-type and accept compared:
+  sdk-hosts-accept.yaml (a streamed and a buffered deepinfra chat, a cerebras chat and a JSON-registry slug's chat,
+  application/json on both sides, where main sends */*, and a deepseek chat, */* on both sides) and
+  sdk-hosts-accept-experimental.yaml (the deepinfra chat with EXPERIMENTAL_OPENAI_BASE_LLM_HTTP_HANDLER "true" in env,
+  */* on both sides).
+scope:
+  paths:
+    - crates/betterlite-provider/src/compatible_providers/wire.rs
+    - crates/betterlite-provider/src/compatible_providers/tests.rs
+    - crates/betterlite-provider/src/compatible_providers/tests/accept.rs
+    - tools/oracle/cases/providers/compatible-a-l/sdk-hosts-accept.yaml
+    - tools/oracle/cases/providers/compatible-a-l/sdk-hosts-accept-experimental.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/_base_client.py#L714-L722
+    why: The SDK's default headers send Accept application/json on every call, streams included.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5930-L5956
+    why: The custom OpenAI branch that takes baseten, cerebras, clarifai, deepinfra, the openai_compatible_providers and the JSON-registry slugs.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L972-L1045
+    why: openai_compatible_providers, which holds the A to L hosts with no branch of their own.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L2590-L2700
+    why: _complete_custom_openai picks the SDK or, under the experimental flag, base_llm_http_handler.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L676-L696
+    why: The OpenAI handler passes only the caller's headers as extra_headers and asks no config for its own.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L1566-L1616
+    why: _complete_deepseek posts through base_llm_http_handler, as heroku, cometapi, compactifai, datarobot, gradient_ai, gdc and bytez do.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L4045-L4108
+    why: _complete_text_completion_inception posts through the SDK's text client.
+dod:
+  - text: >-
+      The A to L hosts LiteLLM sends through the OpenAI SDK send Accept application/json on every chat call through
+      B10587's sdk_accept, the base_llm_http_handler hosts and the experimental handler send none of their own, and a
+      caller's Accept still wins.
+    proof: [one-rule, accept-tests, new-cases, oracle]
+checks:
+  optional: []
+  commands:
+    - id: one-rule
+      why: the A to L headers keep their own Accept rule instead of calling B10587's
+      run: grep -q 'sdk_accept' crates/betterlite-provider/src/compatible_providers/wire.rs && test -z "$(grep -n 'application/json' crates/betterlite-provider/src/compatible_providers/wire.rs | grep -i 'accept')"
+    - id: accept-tests
+      why: an A to L Accept test is missing or fails, or another compatible host test broke
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^compatible_providers::tests::accept::sdk_hosts_accept_json/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^compatible_providers::tests::accept::base_handler_hosts_send_no_accept$/)'
+        && cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^compatible_providers::/)'
+    - id: new-cases
+      why: an A to L Accept case is missing
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/providers/compatible-a-l/sdk-hosts-accept.yaml tools/oracle/cases/providers/compatible-a-l/sdk-hosts-accept-experimental.yaml)"
+        && test -f tools/oracle/cases/providers/compatible-a-l/sdk-hosts-accept.yaml
+        && test -f tools/oracle/cases/providers/compatible-a-l/sdk-hosts-accept-experimental.yaml
+oracle_cases:
+  - tools/oracle/cases/providers/compatible-a-l/sdk-hosts-accept.yaml
+  - tools/oracle/cases/providers/compatible-a-l/sdk-hosts-accept-experimental.yaml
+  - tools/oracle/cases/providers/compatible-a-l/native-chat-policies-and-aliases.yaml
+  - tools/oracle/cases/providers/compatible-a-l/json-registry-chat-slugs.yaml
+  - tools/oracle/cases/providers/compatible-a-l/deepseek-thinking-and-tools.yaml
+  - tools/oracle/cases/providers/compatible-a-l/gdc-project-auth-and-model-prefix.yaml
+  - tools/oracle/cases/providers/compatible-a-l/bytez-preflight-errors.yaml
+deviations: []
+out_of_scope:
+  - "sdk_accept itself, the wire.rs builders and the M to Z hosts: B10587."
+  - "The A to L embeddings, which go through OpenAi.prepare and its own headers, and the bridged /v1/completions route of the text-capable hosts."
+pitfalls:
+  - "The Headers map keeps a caller's spelling, so an entry spelled accept or ACCEPT counts as the caller's Accept; check case-insensitively before writing, as sdk_accept does."
+  - "A slug another adapter claims first in Provider::from_slug (Regional, EmbeddingRerank) never reaches this file; test only slugs that resolve to Compatible."
+  - "featherless_ai and text-completion-inception reach /v1/completions through the SDK's text client too, but only their chat headers are this file's."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

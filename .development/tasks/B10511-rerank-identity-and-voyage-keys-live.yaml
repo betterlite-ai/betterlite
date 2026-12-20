@@ -145,6 +145,7 @@ dod:
     proof: [voyage-tests, provider-regression, oracle]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^api::rerank_routes::/) | test(/^app::inference::default_keys::/) | test(/^api::rerank_provider_plan::/) | test(/^api::rerank_call::/) | test(/^rerank::/) | test(/^embedding_rerank_providers::/) | test(/^regional_host_dispatch::/)'
   commands:
     - id: identity-tests
       why: the rerank identity still resolves over the startup map or skips the keyless first pass

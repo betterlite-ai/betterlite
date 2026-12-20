@@ -1,4 +1,5 @@
 pub mod chat_stream;
+pub mod completion_target;
 pub mod containers;
 pub mod default_keys;
 pub mod eval_deployments;

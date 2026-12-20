@@ -1,0 +1,85 @@
+kind: http_scenario
+name: responses-tool-calls-cache-stream-completion-writes-the-cache
+# response.completed runs the same writer, so a streamed bridged call is in the cache for the later tool result.
+config: |-
+  model_list:
+    - model_name: claude-bridge
+      litellm_params:
+        model: anthropic/claude-3-haiku-20240307
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  general_settings:
+    master_key: oracle-master
+env: {}
+steps:
+  - name: streamed-tool-call-answer-stores-the-call
+    request:
+      method: POST
+      path: /v1/responses
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        model: claude-bridge
+        input: What is the weather in Paris?
+        max_output_tokens: 64
+        stream: true
+        tools:
+          - type: function
+            name: lookup
+            description: Look up the weather in a city
+            parameters:
+              type: object
+              properties:
+                city:
+                  type: string
+              required:
+                - city
+    upstream:
+      - status: 200
+        headers:
+          content-type: text/event-stream
+        events:
+          - '{"type":"message_start","message":{"id":"msg_tool_stream","type":"message","role":"assistant","content":[],"model":"claude-3-haiku-20240307","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":12,"output_tokens":0}}}'
+          - '{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}}'
+          - '{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"city\":\"Paris\"}"}}'
+          - '{"type":"content_block_stop","index":0}'
+          - '{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":8}}'
+          - '{"type":"message_stop"}'
+    compare:
+      headers:
+        - content-type
+  - name: tool-output-replays-the-call-before-the-result
+    request:
+      method: POST
+      path: /v1/responses
+      headers:
+        authorization: Bearer oracle-master
+        content-type: application/json
+      body:
+        model: claude-bridge
+        input:
+          - type: function_call_output
+            call_id: toolu_1
+            output: sunny
+        max_output_tokens: 64
+    upstream:
+      - status: 200
+        headers:
+          content-type: application/json
+        body:
+          id: msg_tool_2
+          type: message
+          role: assistant
+          model: claude-3-haiku-20240307
+          content:
+            - type: text
+              text: It is sunny in Paris.
+          stop_reason: end_turn
+          stop_sequence: null
+          usage:
+            input_tokens: 20
+            output_tokens: 6
+    compare:
+      headers:
+        - content-type

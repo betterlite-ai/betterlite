@@ -1,0 +1,13 @@
+id: B10550
+milestone: M8 platform
+title: The chat parameter source answers the configs whose lists sit in betterlite-provider's dispatch modules
+status: todo
+depends_on: [B10542]
+file: tasks/B10550-chat-params-dispatch-families.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

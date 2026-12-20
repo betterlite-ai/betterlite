@@ -69,8 +69,8 @@ description: >-
   idempotence, safe headers and route-attribute conditions. Route its phase and identity hooks
   through B8910's optional runtime and its pre-call failure hook through B3853. B052 retains
   the order: destinations inside auth, identity baggage after auth closes, then deferred body
-  failure. B8870, under B124, supplies the TenantDestinations adapter, and B124 owns its HTTP cases;
-  it calls B8910's fan_out_provider and is not rebuilt here. B3847 already implements
+  failure. B8870 built the TenantDestinations adapter over B8910's fan_out_provider. This
+  task installs it over the shared runtime (below) and does not rebuild it. B3847 already implements
   _get_parent_otel_span_from_kwargs for provider/cache callers. For management, implement
   B1228's OTel transport using B3858's success/failure hooks; B1228 keeps its early skip when
   V2 is enabled, request-body reading and sanitization. No span transport performs a second
@@ -99,13 +99,59 @@ description: >-
   The shared runtime. Build it once in telemetry with B10007's build_proxy_runtime, passing
   `Arc::new(LangfuseStreamAssembler)`, B8746's CallbackSettingsView over callback_settings.otel.attributes, B8746's
   config.sections.otel_settings.configured_excluded_services as the configured exclusions, the exporter HttpClients from
-  B8746's otlp_http_clients, the loaded config with its environment lookup, and the process's local UTC offset. The
-  architect's call site where B8742's Slot::new
-  builds the catalog calls it and hands the runtime to B8746's LoggerCatalog::with_runtime before the catalog resolves
-  any name, so V2 configs stop failing startup once this lands; the slot keeps the same Arc for start, the auth adapters
-  and B8870's adapter. A build error stops startup with its message. Boot test tracing::messages_stream_root_output streams POST /v1/messages to an anthropic/ deployment (the native path
+  B8746's otlp_http_clients, the loaded config with its environment lookup, and the process's local UTC offset.
+  B8742's callback_loggers::Slot::new (state/callback_loggers.rs) calls it, keeps its signature and hands the runtime
+  to B8746's LoggerCatalog::with_runtime before the catalog resolves any name, so V2 configs stop failing startup once
+  this lands; the slot keeps the same Arc for start, the auth adapters and B8870's adapter. ServerState::new has 48
+  callers and stays infallible, so the slot keeps the build result, with the error in an Arc since ProxyRuntimeError
+  is not Clone: build_state in server/steps.rs returns its error
+  as a new ServerError variant (server/startup_error.rs) right after ServerState::new, before any callback resolves a
+  name, and a build error stops startup with its message. Update state/callback_loggers/tests.rs where a test relied
+  on the missing runtime (newrelic_with_otel_v2_and_no_runtime_names_newrelic). Boot test tracing::messages_stream_root_output streams POST /v1/messages to an anthropic/ deployment (the native path
   B10348 logs) through langfuse_otel with content capture on and asserts that the root observation output is the assembled assistant message
   as LiteLLM's stream_output renders it; a raw stream without message_start stamps no output.
+
+  Installing B8870's adapter. B855's auth admission slot (state/auth_admission.rs) still sets `destinations: None`,
+  so B855's seeding step never runs. In state.rs, build the callback_loggers slot into a local before the ServerState
+  literal and pass its runtime Arc to `auth_admission::Slot::new(config, &shared, runtime)` (state.rs is its only
+  caller). The slot sets destinations to `TenantDestinationAdapter { setup, runtime }` over that same Arc, never a
+  second build_proxy_runtime, and leaves None only when the build failed (startup then stops above). The slot is
+  filled inside ServerState::new, so the adapter is in place before B732 validates the configured ports. setup is a
+  RequestSetupOptions with RandomSessionIds, shared.environment and a CallbackVarsDecryption over the stored cipher, in
+  a child module of state/auth_admission. LiteLLM's resolver reads key and team logging through decrypt_callback_vars
+  (litellm_pre_call_utils.py L955-L970), and key generation stores callback_vars encrypted, so the core
+  request_intake::settings::PlaintextDecryption would hand ciphertext to the tenant exporter. Build the cipher with
+  betterlite-server-ops cache_settings_read::route::stored_cipher over config.general_settings.cipher and decrypt
+  through betterlite-server-management team_callbacks::cipher's CallbackVarsCipher::decrypt for DbCipher, not a
+  second transform; a metadata that does not convert is returned unchanged, as LiteLLM's passthrough does. Its settings take the three
+  fields B1109's tenant_destinations reads from their real sources: otel_v2_enabled from telemetry::otel_v2_enabled
+  (B3842's LITELLM_OTEL_V2, default false), callback_disabling from config.sections.request_setup_options
+  (litellm_settings.allow_dynamic_callback_disabling, default true) and allowed_hosts from
+  config.sections.provider_url_destination, the list build_proxy_runtime's constructor already reads.
+  missing_session_id comes from config.sections.request_metadata_safety as in state/request_intake.rs, and
+  default_team_settings stays empty since tenant_destinations never reads it. Do not reuse request_intake's
+  settings, whose otel_v2_enabled false and empty allowed_hosts make the adapter return no destinations (B10323 owns
+  those hosts there).
+
+  Tests in telemetry/tests/tenant.rs (app::callbacks::telemetry::tests::tenant) build the state through ServerState::new
+  with LITELLM_OTEL_V2=true, the tenant host in litellm_settings.provider_url_destination_allowed_hosts and a cipher in
+  general_settings, then run B8870's sequence against the production-built slots: attach B8870's RecordingSinks to the
+  runtime Arc the callback_loggers slot holds, build a provider over that fan-out, and inside request_slot_scope call
+  seed on `state.auth_admission.destinations` with a key whose logging entry carries callback_vars encrypted by that
+  cipher, end an auth span and flush. The tenant sink must hold the auth span and the decrypted credentials in its
+  headers. The test fails when destinations stay None, when the adapter holds a second runtime (the sinks are attached
+  to the catalog's) and when the vars stay encrypted. A second case with LITELLM_OTEL_V2=false records no tenant span.
+  Reach B8870's support from here by widening its two private mod lines (`mod tests;` in tenant_destinations.rs and
+  `mod support;` in tenant_destinations/tests.rs) to pub(crate), the way lifespan::tests::handoff_support is shared;
+  do not copy the recorder.
+
+  Two HTTP cases under tools/oracle/cases/http/proxy-remainder/ prove that real auth reaches the adapter without
+  turning telemetry into an auth failure. tenant-telemetry-disabled and tenant-telemetry-incomplete use
+  /v1/chat/completions, a mock OpenAI deployment and B860's Postgres fixtures with a virtual key carrying logging
+  metadata. The first has LITELLM_OTEL_V2=false; the second enables it and gives langfuse_otel only
+  langfuse_public_key, without its required secret. Both still return the same 200 completion and provider request.
+  Set allow_dynamic_callback_disabling=false in both; B8870's native tests prove the intentional no-license behavior
+  and the actual tenant span destinations.
 
   Native boot tests in telemetry/tests/ assert the exported spans, since the existing HTTP
   oracle compares client/upstream traffic and does not collect OTLP exports. Drive the real
@@ -150,6 +196,15 @@ scope:
     - crates/betterlite-server/src/server/inputs.rs
     - crates/betterlite-server/src/server/inputs/**
     - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/server/steps.rs
+    - crates/betterlite-server/src/server/startup_error.rs
+    - crates/betterlite-server/src/state.rs
+    - crates/betterlite-server/src/state/auth_admission.rs
+    - crates/betterlite-server/src/state/auth_admission/**
+    - crates/betterlite-server/src/app/callbacks/tenant_destinations.rs
+    - crates/betterlite-server/src/app/callbacks/tenant_destinations/tests.rs
+    - crates/betterlite-server/src/state/callback_loggers.rs
+    - crates/betterlite-server/src/state/callback_loggers/tests.rs
     - crates/betterlite-server/src/state/shared.rs
     - crates/betterlite-server/src/state/shared/**
     - crates/betterlite-server/src/state/custom_auth/tests.rs
@@ -177,6 +232,8 @@ scope:
     - crates/betterlite/src/proxy_cli/tests/doubles.rs
     - tools/oracle/cases/http/otel-composition/**
     - tools/oracle/cases/http/trace-runtime/**
+    - tools/oracle/cases/http/proxy-remainder/tenant-telemetry-disabled.yaml
+    - tools/oracle/cases/http/proxy-remainder/tenant-telemetry-incomplete.yaml
     - crates/betterlite-server-ops/src/trace_lifecycle.rs
     - crates/betterlite-server-ops/src/trace_lifecycle/session.rs
     - crates/betterlite-server-ops/src/trace_lifecycle/tests.rs
@@ -191,6 +248,10 @@ references:
     why: B757's parent creation call site consumes this adapter; the function itself stays B757's.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3480-L3516
     why: B052's ordering around destination seeding, phase closure, identity and deferred parse failure, exercised through HTTP.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3395-L3429
+    why: The destination seeding B8870's adapter implements, installed here into the auth admission slot and covered by the tenant HTTP cases.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L955-L970
+    why: The key and team logging entries the tenant resolver reads pass through decrypt_callback_vars first.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_helpers/utils.py#L669-L752
     why: B1228's sanitized event-to-transport boundary; B3858 implements the called legacy transport.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/tracing_endpoints.py#L97-L140
@@ -228,6 +289,12 @@ dod:
     proof: [trace-lifecycle-lock]
   - text: The lifespan and proxy CLI tests still pass with the reshaped start_tracing.
     proof: [tracing-lifespan-regression]
+  - text: >-
+      Production startup installs B8870's TenantDestinationAdapter in the auth admission slot over the same LoggerRuntime the
+      callback catalog uses, with the loaded V2 flag, callback-disabling switch, destination hosts and decrypted callback_vars,
+      so an authenticated request's tenant destination receives its auth span and incomplete tenant telemetry never fails
+      the request.
+    proof: [tenant-destination-install, callback-loggers-runtime, oracle]
 checks:
   optional: []
   commands:
@@ -252,6 +319,12 @@ checks:
     - id: tracing-lifespan-regression
       why: the reshaped start_tracing broke B8374's order or the proxy CLI's lifespan tests
       run: grep -q 'TraceStart' crates/betterlite/src/lifespan/ports.rs && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::/) | test(/^proxy_cli::/)'
+    - id: tenant-destination-install
+      why: the production auth admission slot still holds no TenantDestinations adapter, builds a second runtime, reads V2 as off or passes encrypted callback_vars, so tenant spans never reach their destination with the tenant's credentials
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::callbacks::telemetry::tests::tenant::/)'
+    - id: callback-loggers-runtime
+      why: the callback catalog never gets the runtime through with_runtime, or its slot tests still expect the missing runtime
+      run: grep -q 'with_runtime' crates/betterlite-server/src/state/callback_loggers.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^state::callback_loggers::tests::/)'
 oracle_cases:
   - tools/oracle/cases/http/otel-composition/legacy-chat.yaml
   - tools/oracle/cases/http/otel-composition/v2-chat.yaml
@@ -272,6 +345,8 @@ oracle_cases:
   - tools/oracle/cases/http/trace-runtime/enabled-missing-clickhouse-url.yaml
   - tools/oracle/cases/http/trace-runtime/query-without-master-key.yaml
   - tools/oracle/cases/http/trace-runtime/no-unversioned-alias.yaml
+  - tools/oracle/cases/http/proxy-remainder/tenant-telemetry-disabled.yaml
+  - tools/oracle/cases/http/proxy-remainder/tenant-telemetry-incomplete.yaml
 deviations:
   - what: Until a native ClickHouse trace backend and OTLP codec are assigned, a configured ClickHouse receiver without an injected backend warns and remains unavailable even when CLICKHOUSE_URL names a working store. Otherwise authorized receiver-dependent requests return HTTP 501, with B3867's detail JSON or OTLP message body and no OpenAI type/param/code fields; auth and missing-query-secret errors retain precedence.
     why: The existing tasks leave the excluded native bridge unimplemented. Returning success with a fake store would lose trace data; the architect must assign the missing backend and remove this limitation before advertising enabled ingestion.
@@ -284,9 +359,11 @@ out_of_scope:
   - tracing/AGENTS.md's tenant stamping, confirmed ingest and query behavior stay B3865/B3866/B3867; native codec/storage G2 has no assigned owner and is the recorded limitation, not a new implementation hidden in this mount.
   - docker-compose.tracing.yml and tracing-config.yaml are B5075. No deployment file is changed here.
   - B8374/B8613 own the rest of proxy_server.py startup/shutdown, B8380-B8385/B8590 config operations, B8399 proxy logging, and B124's named route/config parts the remaining functions; this task owns only the two application handoffs referenced above.
-  - B052/B757 own auth ordering, B1228 management payload construction, B3858 legacy service/management methods, and B8870 under B124 tenant destination resolution/delivery integration. Existing B8626/B8701/B8728 MCP mounts and B8720's missing MCP carrier integration are not rebuilt here.
+  - B052/B757 own auth ordering, B1228 management payload construction, B3858 legacy service/management methods, B8870 the tenant destination adapter and B1109 the resolution it calls; this task only installs the adapter. Existing B8626/B8701/B8728 MCP mounts and B8720's missing MCP carrier integration are not rebuilt here.
   - "Started.callbacks behind the std RwLock, its StartupOutputs member and Shared field, and the success handler reading it in application(): B10376."
 pitfalls:
+  - The tenant-telemetry HTTP cases return the same 200 with or without the adapter, so only the tenant boot test proves the installation.
+  - state.rs is at 273 of 300 lines, so the runtime build stays in telemetry and the adapter construction in auth_admission.rs; state.rs gains only the slot local and one argument.
   - Publishing before init_callbacks creates a second generic provider and separates HTTP roots from preset LLM spans.
   - Attaching identity inside the auth phase loses it when that phase restores its context; destinations intentionally attach earlier.
   - Trace query dependencies check the master key even when no receiver exists, so query-without-master-key must not be flattened to the ordinary unavailable response.

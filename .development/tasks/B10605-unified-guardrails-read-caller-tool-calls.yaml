@@ -1,0 +1,207 @@
+id: B10605
+title: Unified guardrails on a Responses request read the caller's view of the one tool-call store
+description: >-
+  Every apply_guardrail guardrail on /v1/responses (the decision model, the generic guardrail API, the content filter
+  and the rest) gets its texts, tool calls and structured messages from LiteLLM's OpenAIResponsesHandler, and the
+  handler turns the Responses input into chat messages through transform_responses_api_input_to_messages
+  (llms/openai/responses/guardrail_translation/handler.py L322-L348, L482-L520). That transform reads the process-wide
+  TOOL_CALLS_CACHE (responses/litellm_completion_transformation/transformation.py L1642-L1687), so a request that
+  sends only a function_call_output hands the guardrail the assistant tool call the bridge stored. Purview reads the same
+  transform for its DLP text (purview_dlp.py L292-L335). betterlite's ResponsesTranslation
+  (crates/betterlite-server-guardrails/src/guardrails/unified_chat/responses.rs) reads `self.cache`, a DualLocalCache
+  that RegistryConfig hands every registry: proxy_logging/translations/registry.rs builds a private one for the
+  proxy's registry, and bedrock_stream.rs hands Bedrock's own registry the runtime's. B10306 builds Purview over a
+  DualLocalCache the guardrail owns. None of them is the store the bridge writes, so these guardrails never see a stored
+  call. B10570 scopes that store per caller, so the reader must take the caller's view per request from the
+  authenticated key; B10604 makes the one store and the `CallerToolCalls` port (guardrail_dispatch/ports.rs) and moves
+  the semantic guard and the Bedrock guardrail onto it. This task does the same for the unified translation and
+  Purview.
+
+
+  The view travels with the caller. A guardrail call that carries the caller's Principal now carries the caller's
+  view beside it, `tool_calls: Arc<DualLocalCache>`, resolved once from the authenticated key through B10604's
+  CallerToolCalls and never from request data:
+
+  - GuardrailToApply (betterlite-guardrails guardrail_translation.rs) gains the field, so a translation reads the
+    caller's view from the guardrail object as it reads `principal`. UnifiedGuardrailHooks::admitted
+    (unified_guardrail/hooks.rs) copies it from HookRequest, which gains it too.
+
+  - B10343's ProductionUnifiedHooks (crates/betterlite-server/src/proxy_logging/unified_hooks/) fills HookRequest's
+    view from the call's `context.user_api_key_dict` with B10604's CallerToolCallStore over `state.shared.tool_calls`.
+
+  - The pipeline path carries it from ExecuteSteps (pipeline_executor/executor.rs) through StepSetup (step.rs) into
+    HookRequest (step/unified.rs) and StreamingStep (step/stream.rs, for streaming_rewrite/step.rs). PipelineExecution
+    (guardrails/pipeline_execution.rs) gains `tool_calls: Arc<dyn CallerToolCalls>` and resolves `for_key(Some(call.key))`,
+    and B10341's hooks_service.rs hands it the port when it builds PipelineExecution. The pipeline test route
+    (pipeline_test_route/router.rs) resolves the view of its AuthContext's key. The stream gate
+    (proxy_stream_wrapper/pipeline_gate.rs) takes it from GateParams, filled from a new ProxyStreamWrapper field
+    (chain.rs) that app/inference/stream_generator/wrap.rs fills next to the principal it already builds there.
+
+  - The other builders fill it where they fill the principal: proxy_logging/translations/stream.rs from its key
+    through CallerToolCallStore, bedrock_stream.rs from the runtime's view (B10604), streaming_rewrite/legacy.rs from a
+    LegacyHookStreamAdapter field, and B10332's held loggers (guardrail_dispatch/held_loggers) for the logging hook.
+    The logging path carries no authenticated key, and B10570 forbids a scope read from logging metadata, so the held
+    loggers ask `for_key(None)`, the identity-less view B10570 defines. For a logging_only scan that changes nothing:
+    its scratch request reads the logged messages, which already hold the bridge's assistant tool call, and LiteLLM's
+    transform reads the cache only when the assistant message lacks the call (transformation.py L1294-L1300).
+
+
+  The readers.
+
+  - ResponsesTranslation (unified_chat/responses.rs) drops its `cache` field, and process_input_messages builds
+    RequestContext from `guardrail.tool_calls`. BaseTranslation::get_structured_messages gains a `tool_calls:
+    &DualLocalCache` argument, since LiteLLM's handler reads the cache there too; the default, ChatTranslation's
+    override (unified_chat/chat.rs), UnifiedTranslation's forwarder (unified_guardrail/translation.rs) and Gray Swan's
+    StructuredMessageSource blanket impl (betterlite-guardrails grayswan/grayswan_monitoring/context.rs, through a
+    `tool_calls` field on PostCallContextRequest) follow it.
+
+  - RegistryConfig (unified_guardrail/entries.rs) drops `cache`, so proxy_logging/translations/registry.rs builds no
+    cache and bedrock_stream.rs's runtime_registry passes none.
+
+  - Purview reads the transform in async_pre_call_hook (purview_dlp.py L387-L405) and async_logging_hook (L644-L668),
+    and not in its streaming iterator. The HookContext B10306 builds in guardrail_dispatch/inspect_vendors/purview.rs
+    takes `ports.tool_calls.for_key(Some(key))` in pre_call, in place of the DualLocalCache it owns. Its audit engine
+    runs on the logging path and takes the held logger's identity-less view. LiteLLM's audit reads the logged Responses
+    input through the one cache, so on a proxy with a master key the audit text of a request that sends only a
+    function_call_output lacks the replayed call here; write that row in docs/deviations/B10605.yaml.
+
+
+  Tests. betterlite-server-guardrails unified_guardrail tests, names starting with `caller_view_`, with a recording
+  GuardrailContract and a test CallerToolCalls over a fresh ToolCallStore that keeps two keys apart, as B10604's test port does: a tool call
+  stored in key A's view reaches the guardrail's inputs (tool_calls and the assistant structured message before the
+  tool message) for a pre_call by key A, and a pre_call by key B gets only the tool message; the pipeline path gives
+  the same answers; get_structured_messages with key A's view answers the replayed call. Purview's tests in
+  inspect_vendors/tests.rs, names starting with `inspect_purview_caller_view_`: its DLP text for key A carries the
+  replayed call. HTTP oracle case tools/oracle/cases/guardrails/caller-tool-calls/responses-guardrail-sees-replayed-call.yaml
+  through the booted proxy, with B10395's bridged anthropic model `claude-bridge` on `{{upstream}}`, master key
+  oracle-master and a generic_guardrail_api guardrail in pre_call mode on the same mock: step one is B10395's tool-call
+  answer, step two sends only the function_call_output for toolu_1, and the captured guardrail request must carry the
+  assistant tool call LiteLLM's carries. Compare the guardrail request body and the upstream request body, and add the
+  http_case fuzz corpus entry the other HTTP case folders have.
+scope:
+  paths:
+    - crates/betterlite-guardrails/src/guardrail_translation.rs
+    - crates/betterlite-guardrails/src/guardrail_translation/tests.rs
+    - crates/betterlite-guardrails/src/streaming_rewrite/legacy.rs
+    - crates/betterlite-guardrails/src/streaming_rewrite/step.rs
+    - crates/betterlite-guardrails/src/streaming_rewrite/tests.rs
+    - crates/betterlite-guardrails/src/grayswan/grayswan_monitoring/context.rs
+    - crates/betterlite-guardrails/src/grayswan/grayswan_monitoring/tests.rs
+    - crates/betterlite-guardrails/src/grayswan/grayswan_monitoring/tests/**
+    - crates/betterlite-guardrails/src/guardrail_deployment/tests/fixtures.rs
+    - crates/betterlite-guardrails/src/llm_passthrough_dispatch/tests.rs
+    - crates/betterlite-guardrails/src/mistral_ocr_guardrail/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/**
+    - crates/betterlite-server-guardrails/src/guardrails/unified_chat/**
+    - crates/betterlite-server-guardrails/src/guardrails/unified_passthrough/**
+    - crates/betterlite-server-guardrails/src/guardrails/unified_simple/**
+    - crates/betterlite-server-guardrails/src/guardrails/post_call_hooks/tests/harness.rs
+    - crates/betterlite-server-guardrails/src/guardrails/unified_stream_hook/tests/support.rs
+    - crates/betterlite-server-guardrails/src/guardrails/unified_stream/tests/support.rs
+    - crates/betterlite-server-guardrails/src/guardrails/a2a_translation/adapter/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/executor.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/step.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/step/unified.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/step/stream.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_executor/tests/**
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_execution.rs
+    - crates/betterlite-server-guardrails/src/guardrails/pipeline_execution/**
+    - crates/betterlite-server-guardrails/src/guardrails/proxy_stream_wrapper/chain.rs
+    - crates/betterlite-server-guardrails/src/guardrails/proxy_stream_wrapper/pipeline_gate.rs
+    - crates/betterlite-server-guardrails/src/guardrails/proxy_stream_wrapper/tests/**
+    - crates/betterlite-server-guardrails/src/pipeline_test_route/router.rs
+    - crates/betterlite-server-guardrails/src/pipeline_test_route/tests.rs
+    - crates/betterlite-server-guardrails/src/pipeline_test_route/tests/**
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/builtin_kinds/bedrock_stream.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/inspect_vendors/purview.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/inspect_vendors/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/held_loggers/**
+    - crates/betterlite-server/src/proxy_logging/translations/registry.rs
+    - crates/betterlite-server/src/proxy_logging/translations/stream.rs
+    - crates/betterlite-server/src/proxy_logging/translations/tests.rs
+    - crates/betterlite-server/src/proxy_logging/tests/unmapped_call_types.rs
+    - crates/betterlite-server/src/proxy_logging/unified_hooks/**
+    - crates/betterlite-server/src/proxy_logging/hooks_service.rs
+    - crates/betterlite-server/src/proxy_logging/hooks_service/**
+    - crates/betterlite-server/src/app/inference/stream_generator/wrap.rs
+    - crates/betterlite-server/src/app/inference/stream_generator/tests/live.rs
+    - crates/betterlite-server/src/proxy_logging/deferred_stream/tests/support.rs
+    - crates/betterlite-server/src/proxy_logging/stream_guardrails/tests.rs
+    - crates/betterlite-server/src/proxy_logging/stream_guardrails/tests/support.rs
+    - docs/deviations/B10605.yaml
+    - tools/oracle/src/helpers/core_ops/b3246.rs
+    - tools/oracle/src/helpers/openai/b8178/input.rs
+    - tools/oracle/src/helpers/core_ops/mistral_ocr_translation.rs
+    - tools/oracle/src/helpers/server/b3247.rs
+    - tools/oracle/src/helpers/server/b3247/wire.rs
+    - tools/oracle/cases/guardrails/caller-tool-calls/**
+    - tools/oracle/fuzz/corpus/http_case/caller-tool-calls-responses-guardrail-sees-replayed-call.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/responses/guardrail_translation/handler.py#L482-L520
+    why: The Responses handler's structured messages come from the transform that reads the tool-call cache.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/responses/guardrail_translation/handler.py#L322-L348
+    why: The input provenance runs the same transform per item.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L1642-L1687
+    why: The transform puts the stored call in front of the tool message.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/microsoft_purview/purview_dlp.py#L292-L335
+    why: Purview's DLP text runs the same transform.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/grayswan/grayswan.py#L613-L655
+    why: Gray Swan's post-call context reads the handler's structured messages.
+dod:
+  - text: A unified guardrail's pre_call on a Responses request gets the caller's replayed tool call from the one store, through both the hooks and the pipeline path, and never another caller's.
+    proof: [caller-view-tests]
+  - text: Purview's pre_call DLP text reads the caller's view instead of a cache of its own, and docs/deviations/B10605.yaml has the audit row below.
+    proof: [purview-tests]
+  - text: No translation registry holds a cache of its own, and the guardrail translation, streaming rewrite, pipeline, Gray Swan and proxy logging tests still pass.
+    proof: [regressions]
+  - text: Through the booted proxy, a pre_call guardrail on a function_call_output request receives the replayed assistant tool call as LiteLLM's does.
+    proof: [cases, oracle]
+checks:
+  optional: []
+  commands:
+    - id: caller-view-tests
+      why: the translation still reads a registry cache, or a guardrail sees another key's stored call
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrails::unified_guardrail::.*caller_view_/)'
+    - id: purview-tests
+      why: Purview still reads its own cache
+      run: grep -q 'Security fix' docs/deviations/B10605.yaml && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::inspect_vendors::.*inspect_purview_caller_view_/)'
+    - id: regressions
+      why: the new field or the dropped cache broke a translation, streaming rewrite, pipeline, Gray Swan or proxy logging test
+      run: >-
+        test -z "$(grep -n 'cache: Arc<DualLocalCache>' crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/entries.rs crates/betterlite-server-guardrails/src/guardrails/unified_chat/responses.rs)"
+        && cargo nextest run --locked -p betterlite-guardrails --no-tests=fail -E 'test(/^guardrail_translation::/) | test(/^streaming_rewrite::/) | test(/^grayswan::/)'
+        && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrails::/) | test(/^guardrail_dispatch::/) | test(/^pipeline_test_route::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::/) | test(/^app::inference::stream_generator::/)'
+    - id: cases
+      why: without the new case file the oracle compares nothing for the replayed call
+      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/guardrails/caller-tool-calls)"
+oracle_cases:
+  - tools/oracle/cases/guardrails/caller-tool-calls/responses-guardrail-sees-replayed-call.yaml
+deviations:
+  - what: >-
+      A logging_only guardrail's scan and Purview's audit hook run on the logging path, which carries no authenticated
+      key, so they read the identity-less view of the tool-call store: on a proxy with general_settings.master_key a
+      Purview audit of a request that sends only a function_call_output does not see the replayed tool call, where
+      LiteLLM's async_logging_hook reads it from the one process cache.
+    why: >-
+      Security fix, part of B10570's per-caller scoping: a view may only come from the authenticated key, never from
+      logging metadata a caller can shape.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/guardrails/guardrail_hooks/microsoft_purview/purview_dlp.py#L644-L668
+out_of_scope:
+  - "The one store, the CallerToolCalls port, CallerToolCallStore and the semantic guard and Bedrock readers: B10604. The store's scopes: B10570."
+  - "The unified hooks and the hooks service themselves: B10343 and B10341. /v1/responses running the call hooks: B10356."
+  - "The held loggers and the logging pipeline that runs a logging_only guardrail's hook: B10332; this task only gives the hook its view."
+  - "Wiring Gray Swan's post-call context into its held guardrail: this task only adds the view to PostCallContextRequest; B3772's post_call_context has no production caller at main."
+  - "A cross-key case: LiteLLM replays any caller's call, so only the same-key replay is an oracle case; B10570 owns the deviation row."
+pitfalls:
+  - "Never resolve the view from request data: the key comes from the hook's auth, never from metadata.user_api_key_hash or a header, as B10570 rules."
+  - "Every master key caller shares one scope, so the oracle case runs both steps as oracle-master; a second key would not replay and LiteLLM would."
+  - "The generic guardrail API appends /beta/litellm_basic_guardrail_api to api_base unless it already ends with it, so keep api_base as {{upstream}} and let the mock's ordered queue hold the guardrail call before the model call."
+  - "The guardrail runs on both steps of the case, so each step's upstream queue starts with a guardrail API answer before the model answer."
+  - "A response-side GuardrailToApply still needs the field; take it from where that builder takes its principal rather than building an empty cache."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

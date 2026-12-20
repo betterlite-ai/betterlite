@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use rstest::rstest;
@@ -10,10 +12,9 @@ use super::{InputTokensCall, project};
 use crate::api::api_boundaries::ApiLimits;
 use crate::api::request_body::JsonObject;
 use crate::api::responses_input_messages::error::InputMessagesError;
-use crate::shadow_requests::surfaces::environment::empty_cache;
 
 fn cache() -> DualLocalCache {
-    empty_cache().unwrap()
+    DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap()
 }
 
 fn body(text: &str) -> JsonObject {

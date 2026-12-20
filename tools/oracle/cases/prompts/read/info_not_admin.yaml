@@ -1,0 +1,26 @@
+name: prompts-info-not-admin
+config: |
+  general_settings: {master_key: oracle-master}
+  prompts:
+    - {prompt_id: hello.v2, litellm_params: {prompt_integration: dotprompt, dotprompt_content: Hello}}
+    - {prompt_id: private, litellm_params: {prompt_integration: dotprompt, dotprompt_content: Private}}
+env: {ORACLE_CASE_GROUP: prompts-grants}
+upstream: []
+database:
+  seed:
+    users: [{user_id: reader}]
+    keys:
+      - {token: sk-scoped, user_id: reader, role: internal_user, allowed_routes: [/prompts], metadata: {prompts: [hello]}}
+      - {token: sk-basic, user_id: reader, role: internal_user, allowed_routes: [/prompts]}
+request:
+  method: GET
+  path: /prompts/hello/info
+  headers: {authorization: Bearer sk-basic}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own error message}
+    - {pointer: /detail, why: The prompt denial omits the role and key grants in its wording}

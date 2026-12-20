@@ -2,10 +2,12 @@
 
 use std::collections::BTreeMap;
 
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::budget_permission_rows::JsonData;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use super::readers::{aliases, router_settings, team_id};
 use super::{
     ApiKeySecret, AuthError, AuthInput, ParentOtelSpan, UserAPIKeyAuth, is_team_service_account,
     user_api_key_has_admin_view,
@@ -455,4 +457,50 @@ fn admin_view_admin_and_viewer_only(#[case] role: &str, #[case] expected: bool) 
         format!("{{\"user_role\": \"{role}\"}}")
     };
     assert_eq!(user_api_key_has_admin_view(&construct(&fields)), expected);
+}
+
+fn value(text: &str) -> JsonValue {
+    serde_json::from_str(text).unwrap_or_else(|error| panic!("invalid JSON fixture: {error}"))
+}
+
+#[test]
+fn readers_default_when_row_unset() {
+    let auth = construct("{}");
+    assert!(aliases(&auth).is_empty());
+    assert_eq!(router_settings(&auth), None);
+    assert_eq!(team_id(&auth), None);
+}
+
+#[test]
+fn readers_return_key_row_columns() {
+    let auth = construct(
+        r#"{"team_id": "t1", "aliases": {"short": "gpt-4o", "count": 2}, "router_settings": {"model_group_alias": {"a": "b"}, "fallbacks": [{"a": ["b"]}], "num_retries": null}}"#,
+    );
+    let stored = aliases(&auth);
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored.get("short"), Some(&value(r#""gpt-4o""#)));
+    assert_eq!(stored.get("count"), Some(&value("2")));
+    let settings = router_settings(&auth).unwrap();
+    assert_eq!(
+        settings.get("model_group_alias"),
+        Some(&value(r#"{"a": "b"}"#))
+    );
+    assert_eq!(settings.get("fallbacks"), Some(&value(r#"[{"a": ["b"]}]"#)));
+    assert_eq!(settings.get("num_retries"), Some(&JsonValue::Null));
+    assert_eq!(team_id(&auth), Some("t1"));
+}
+
+#[test]
+fn empty_router_settings_kept() {
+    let auth = construct(r#"{"router_settings": {}}"#);
+    assert_eq!(router_settings(&auth), Some(BTreeMap::new()));
+}
+
+#[test]
+fn readers_keep_serialized_key() {
+    let auth = construct(r#"{"aliases": {"short": "gpt-4o"}, "router_settings": {"a": 1}}"#);
+    let fields = serialized(&auth);
+    assert_eq!(field(&fields, "aliases"), parse(r#"{"short": "gpt-4o"}"#));
+    assert_eq!(field(&fields, "router_settings"), parse(r#"{"a": 1}"#));
+    assert!(!fields.contains_key("key_aliases"));
 }

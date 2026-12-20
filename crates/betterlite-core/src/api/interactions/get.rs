@@ -61,6 +61,7 @@ macro_rules! retrieval_entries {
             let sent = GetInteractionRequest {
                 interaction_id: request.interaction_id,
                 litellm_params: &prepared.params,
+                api_key: prepared.api_key.as_ref(),
                 provider: prepared.client,
                 extra_headers: request
                     .extra_headers
@@ -98,6 +99,7 @@ macro_rules! retrieval_entries {
             let sent = GetInteractionRequest {
                 interaction_id: request.interaction_id,
                 litellm_params: &prepared.params,
+                api_key: prepared.api_key.as_ref(),
                 provider: prepared.client,
                 extra_headers: request
                     .extra_headers

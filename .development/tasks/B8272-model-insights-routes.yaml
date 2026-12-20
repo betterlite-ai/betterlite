@@ -61,6 +61,7 @@ dod:
     proof: [oracle]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^model_insights_routes::tests::/) | test(/^model_usage_reads::/)'
   commands:
     - id: route-tests
       why: a route path, method, role check or response shape is missing or wrong

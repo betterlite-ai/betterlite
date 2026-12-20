@@ -14,6 +14,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use betterlite_config::sections::login_form::Settings;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Serialize;
 use thiserror::Error;
@@ -165,18 +166,8 @@ impl IntoResponse for InvitationRouteError {
 }
 
 #[derive(Serialize)]
-struct DetailBody {
-    detail: ErrorDetail,
-}
-
-#[derive(Serialize)]
 struct ErrorDetail {
     error: String,
-}
-
-#[derive(Serialize)]
-struct QueryBody {
-    detail: [QueryIssue; 1],
 }
 
 #[derive(Serialize)]
@@ -203,7 +194,7 @@ fn missing_query_parameter() -> Response {
     };
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(QueryBody { detail: [issue] }),
+        Json(DetailBody { detail: [issue] }),
     )
         .into_response()
 }

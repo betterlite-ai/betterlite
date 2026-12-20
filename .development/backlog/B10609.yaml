@@ -1,0 +1,13 @@
+id: B10609
+milestone: M8 platform
+title: Every model cost lookup resolves providers over LiteLLM's JSON provider registry, and the router's lookup reads the proxy environment
+status: todo
+depends_on: [B10366]
+file: tasks/B10609-router-resolution-registry-environment.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

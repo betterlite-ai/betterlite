@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_event_records::records::KnownResponseEvent;
 use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue};
@@ -273,6 +274,9 @@ pub(super) fn build<C>(
             custom_llm_provider: Some("openai"),
             litellm_metadata,
             limits: ApiLimits::default(),
+            cache: Arc::new(
+                DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).expect("the cache builds"),
+            ),
         },
         sources(ids),
         source,

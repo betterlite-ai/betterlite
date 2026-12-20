@@ -22,7 +22,7 @@ pub trait InteractionsLineStream {
 
 pub trait InteractionsAsyncResponse {
     type Error: Error + Send + Sync + 'static;
-    type Lines: InteractionsLineStream<Error = Self::Error>;
+    type Lines: InteractionsLineStream<Error = Self::Error> + Send;
 
     fn headers(&self) -> IndexMap<String, String>;
 

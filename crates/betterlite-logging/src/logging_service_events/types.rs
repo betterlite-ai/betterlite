@@ -1,4 +1,6 @@
+use betterlite_models::decisions::Json;
 use chrono::{DateTime, FixedOffset};
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod wire_names;
@@ -95,12 +97,14 @@ pub enum ServiceMetric {
 }
 
 // LiteLLM's ServiceEventMetadata TypedDict, whose fields a caller sets only when it has them
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ServiceEventMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gauge_labels: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gauge_value: Option<f64>,
+    #[serde(flatten)]
+    pub fields: IndexMap<String, Json>,
 }
 
 // LiteLLM's ServiceLoggerPayload, in the field order model_dump writes

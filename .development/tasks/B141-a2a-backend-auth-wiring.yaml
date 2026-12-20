@@ -70,6 +70,7 @@ dod:
     proof: [a2a-state-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^app::agents::a2a_backend_auth::/) | test(/^app::agents::a2a::/)'
   commands:
     - id: backend-auth-tests
       why: an adapter is missing or answers the wrong header or error

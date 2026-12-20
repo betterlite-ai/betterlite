@@ -199,6 +199,7 @@ dod:
     proof: [reinit-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^redis_connection_settings::/) | test(/^redis_cache::/) | test(/^coord_redis_boot::/) | test(/^coordination_redis_settings::/) | test(/^coordination_redis_routes::/) | test(/^shared_ports::/) | test(/^routing::routing_budgets::/) | test(/^lifespan::router_boot::/) | test(/^lifespan::production::/)'
   commands:
     - id: secret-reads-tests
       why: the reader is missing, asks for a lazy name the resolve does not reach, or keeps an environment value the consulted manager lacks

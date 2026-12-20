@@ -3,7 +3,6 @@ name: analytics-user-agent-distinct-prisma-unavailable
 config: |
   general_settings:
     master_key: oracle-master
-    disable_budget_reservation: true
 env: {ORACLE_CASE_GROUP: user-agent-analytics-no-database}
 request: {method: GET, path: "/tag/distinct", headers: {Authorization: Bearer oracle-master}, body: null}
 upstream: []

@@ -1,0 +1,13 @@
+id: B10576
+milestone: M8 platform
+title: The /models wildcard expansion reads the live router's deployment rows and keeps provider listings for the cache's lifetime
+status: todo
+depends_on: [B10491, B10574, B9200]
+file: tasks/B10576-wildcard-listing-deployment-rows.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

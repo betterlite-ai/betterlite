@@ -2,7 +2,7 @@ id: B8803
 milestone: M8 platform
 title: Chat, completions and embeddings routes run the shared pre-call step and the ProxyLogging call hooks
 status: todo
-depends_on: [B8800, B8801, B8802, B1103, B8633, B014, B3055, B8399, B8742, B10341, B10304, B10374]
+depends_on: [B8800, B8801, B8802, B1103, B8633, B014, B3055, B8399, B8742, B10304, B10374]
 file: tasks/B8803-chat-runs-pre-call.yaml
 covers:
   - "litellm/proxy/common_request_processing.py"

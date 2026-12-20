@@ -1,0 +1,54 @@
+name: ui-access-group-viewer-denied-write
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-access-group-denied}
+upstream: []
+database:
+  seed:
+    users: [{user_id: creator}, {user_id: viewer}]
+    keys:
+      - {token: sk-admin, user_id: creator, role: proxy_admin}
+      - {token: sk-viewer, user_id: viewer, role: proxy_admin_viewer}
+steps:
+  - request:
+      method: POST
+      path: /v1/access_group
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body: {access_group_name: Readers, description: Reports, access_model_names: [gpt-4o]}
+    captures: [{name: group, source: {body: {pointer: /access_group_id}}}]
+    compare: &record
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore:
+        - {pointer: /access_group_id, why: Each database generates a group ID}
+        - {pointer: /created_at, why: Each database timestamps creation}
+        - {pointer: /updated_at, why: Each database timestamps the write}
+      expected_difference:
+        - pointer: /access_model_names
+          reference: [gpt-4o]
+          rust: [gpt-4o]
+          why: The viewer cannot remove the original grant
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/access_group_endpoints.py#L625
+  - request:
+      method: GET
+      path: &detail "/v1/access_group/{{capture:group:query}}"
+      headers: &viewer {authorization: Bearer sk-viewer, content-type: application/json}
+      body: null
+    compare: *record
+  - request:
+      method: PUT
+      path: *detail
+      headers: *viewer
+      body: {access_group_name: Changed, description: "", access_model_names: []}
+    compare: &denied
+      headers: [content-type]
+      headers_present: [content-type]
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own authorization message}]
+  - request: {method: DELETE, path: *detail, headers: *viewer, body: null}
+    compare: *denied
+  - request: {method: POST, path: /v1/access_group, headers: *viewer, body: {access_group_name: Writers}}
+    compare: *denied
+  - request: {method: GET, path: *detail, headers: *admin, body: null}
+    compare: *record

@@ -4,7 +4,7 @@ use super::live::LiveGuardrail;
 use super::ports::ClassPorts;
 use super::semantic::LazyRouter;
 use super::vigil::VigilPost;
-use super::{apply_vendors, model_armor, pillar, prompt_security};
+use super::{apply_vendors, model_armor, pillar, prompt_security, router_kinds};
 use betterlite_config::sections::vigil_runtime::{API_KEY_VARIABLE, Settings, URL_VARIABLE};
 use betterlite_guardrails::guardrail_base::GuardrailBase;
 use betterlite_guardrails::guardrail_initializers::presidio::PresidioArgs;
@@ -63,6 +63,8 @@ macro_rules! vendor_dispatch {
                 HookKind::Singulr(args) => apply_vendors::singulr(self, args, base),
                 HookKind::ZscalerAiGuard(args) => apply_vendors::zscaler_ai_guard(self, args, base),
                 HookKind::Pillar(args) => pillar::build(self, args, base),
+                HookKind::LitellmContentFilter(args) => router_kinds::content_filter::build(self, args),
+                HookKind::LlmAsAJudge(params) => router_kinds::judge::build(self, params, base),
                 $(HookKind::$variant(_) => Err(ClassBuildError::NotBuilt { kind: wire::$wire }),)+
             }
         }
@@ -101,8 +103,6 @@ impl ClassPorts {
         AzureTextModerations => AZURE_TEXT_MODERATIONS,
         Agent365 => AGENT_365,
 
-        LitellmContentFilter => LITELLM_CONTENT_FILTER,
-        LlmAsAJudge => LLM_AS_A_JUDGE,
         CustomCode => CUSTOM_CODE,
 
         McpEndUserPermission => MCP_END_USER_PERMISSION,

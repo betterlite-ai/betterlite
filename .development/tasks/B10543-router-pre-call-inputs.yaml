@@ -1,0 +1,114 @@
+id: B10543
+title: The router's param support, context-window limits and token counter read the live router
+description: >-
+  B8630's routing adapter (crates/betterlite-router-ports/src/completion_ports/routing.rs, RoutingConfig) takes three
+  betterlite-router traits that only test fakes implement today: `ParamSupport` (router_predicates/params.rs), read by
+  the pre-call params filter and B323's reasoning step, `TokenLimits` and `TokenCounter`
+  (static_eligibility/tokens.rs), read by the context-window filter. The server assembly (B10548) and the Python
+  NativeRouter (B6022) both need production ones, and betterlite-python may not depend on betterlite-server, so they go
+  in betterlite-router-ports next to ProxyRouter: module `proxy_router::pre_call_inputs`
+  (crates/betterlite-router-ports/src/proxy_router/pre_call_inputs.rs, declared in proxy_router.rs, and
+  pre_call_inputs/), tests in pre_call_inputs/tests.rs. Each type that reads the router holds an
+  `Arc<dyn RouterSource>` and calls `current()` once per call; a NoRouter answers what an unmapped model answers.
+
+
+  `RouterParams` implements ParamSupport as LiteLLM's two callers read it. is_authenticating_provider is
+  declared_authenticating_provider (get_llm_provider_logic.py L134-L144), betterlite-models
+  identity::declared::authenticating_provider. resolve_provider is get_llm_provider over the router's resolver
+  (`router.lookup.resolution()` with betterlite-models resolution::resolve), None on any resolution error, since both
+  callers catch it and keep the deployment (router.py L12565-L12580, L11966-L11980). supported_openai_params is
+  get_supported_openai_params (get_supported_openai_params.py L9-L60) through the parameter source ProxyRouter's model
+  info already reads, proxy_router/parameters.rs `OpenAiParameters` over the router's cost map. LiteLLM picks one
+  provider config (with base_model as its hint) and asks that config for both names, joining them in order
+  (L39-L60); betterlite-models' supported_parameters already joins them through CapabilityQuery.base_model. Give
+  OpenAiParameters a method that takes the base model and fills that field with the base's projection and capability
+  flags, keep the SupportedParameterSource method as its no-base call, and have RouterParams call it, so the config
+  is chosen once and no second join exists. OpenAiParameters lists OpenAI models only and answers None for every other provider, which both
+  callers treat as unmapped and keep; B10542 widens it to every provider's chat config, and this type then needs no
+  change.
+
+
+  `RouterTokenLimits` implements TokenLimits as _deployment_max_input_tokens (router.py L12387-L12400):
+  get_router_model_info over the deployment and the requested model, the `max_input_tokens` it answers when that is an
+  integer, and None when the deployment declares none or the read fails. Call betterlite-router's
+  deployment_model_info::router_info::get_router_model_info with RouterModelMetadata as its source; it never awaits a
+  network read here, so `now_or_never` settles it in the sync trait method, as RouterModelInfoLookup does. The
+  RouterMetadata it needs (catalog snapshot, discovery cache, locked registry, resolver, source) is what the server's
+  private `InstalledRouter` in crates/betterlite-server/src/proxy_router/source.rs builds: move InstalledRouter to
+  proxy_router/model_info.rs as a public type and let source.rs use it from there, so one builder of that metadata
+  exists.
+
+
+  `RouterTokenCounter` implements TokenCounter over an `Arc` of betterlite-tokenizer's `Counter`: count_messages is
+  litellm.token_counter(messages=..., tools=...) with no model (router.py L12366-L12385, token_counter.py L400-L410),
+  so the default tokenizer counts the messages and the tool definitions; a counter error maps to
+  TokenCountError::Counter. Add betterlite-tokenizer to crates/betterlite-router-ports/Cargo.toml.
+
+
+  Tests (pre_call_inputs/tests.rs) build a ProxyRouter from B10248's RouterParts over the bundled catalog: `gpt-4o`
+  lists response_format and `gpt-3.5-turbo-16k` does not (LiteLLM's own example in the INVALID PARAMS comment); a
+  base_model adds its names after the model's; `openai/gpt-4o` resolves to gpt-4o on openai and a model no provider claims
+  (`not-a-model`) resolves to None; `github_copilot/gpt-4o` is an authenticating provider; a deployment whose
+  model_info sets
+  max_input_tokens answers it, `gpt-4o` without one answers the catalog's window, an unmapped model answers None, and a
+  NoRouter source answers None for every method; the token counter's count for two messages with and without a tool
+  equals runtime_counter's count of the same TokenRequest.
+scope:
+  paths:
+  - crates/betterlite-router-ports/src/proxy_router.rs
+  - crates/betterlite-router-ports/src/proxy_router/pre_call_inputs.rs
+  - crates/betterlite-router-ports/src/proxy_router/pre_call_inputs/**
+  - crates/betterlite-router-ports/src/proxy_router/model_info.rs
+  - crates/betterlite-router-ports/src/proxy_router/parameters.rs
+  - crates/betterlite-router-ports/src/proxy_router/parameters/**
+  - crates/betterlite-router-ports/Cargo.toml
+  - Cargo.lock
+  - crates/betterlite-server/src/proxy_router/source.rs
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12562-L12601
+  why: The INVALID PARAMS step of _pre_call_checks, the first caller of the provider resolution and the supported list.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11953-L11982
+  why: _deployment_accepts_param, the second caller, with the authenticating-provider shortcut and the base_model hint.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_supported_openai_params.py#L9-L60
+  why: The provider guess and the base_model union.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12333-L12400
+  why: The pre-call token count and the per-deployment context window.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/token_counter.py#L400-L410
+  why: token_counter's default model, which picks the default tokenizer.
+dod:
+- text: RouterParams answers the authenticating provider, the resolved provider and the supported list as LiteLLM's two router callers read them, including the base_model union, and a NoRouter or an unresolvable model answers as unmapped.
+  proof: [pre-call-input-tests]
+- text: RouterTokenLimits answers a deployment's declared or catalog max_input_tokens through get_router_model_info, None otherwise, and the metadata it reads has one builder shared with the server.
+  proof: [pre-call-input-tests, one-metadata-builder]
+- text: RouterTokenCounter counts messages and tools as the default-model token counter does.
+  proof: [pre-call-input-tests]
+- text: The server's model info and group info reads still pass after InstalledRouter moved.
+  proof: [regressions]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^proxy_router::/)'
+  commands:
+  - id: pre-call-input-tests
+    why: a pre-call input answers a list, a window or a count LiteLLM would not, or ignores a missing router
+    run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::pre_call_inputs::/)'
+  - id: one-metadata-builder
+    why: the router metadata builder was copied instead of moved
+    run: test -z "$(grep -n 'struct InstalledRouter' crates/betterlite-server/src/proxy_router/source.rs)" && grep -q 'pub struct InstalledRouter' crates/betterlite-router-ports/src/proxy_router/model_info.rs
+  - id: regressions
+    why: moving the metadata builder broke the proxy router's model info or the server's router views
+    run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_router::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The supported list of every provider other than OpenAI: B10542, which changes the source these types call."
+- "Handing these types to the routing adapter: B10548 for the server, B6022 for the Python crate."
+- "The filters that read them: B364's static eligibility and B323's reasoning step."
+pitfalls:
+- "TokenLimits takes a DeploymentSpec, while get_router_model_info takes a SuppliedDeployment of model_info and litellm_params; build it from the spec's two maps and pass the spec's id."
+- "A max_input_tokens that is not an integer answers None (isinstance(max_input_tokens, int)); a float like 128000.0 in model_info is not one."
+- "InstalledRouter holds the registry MutexGuard; keep it inside one call and never across an await."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

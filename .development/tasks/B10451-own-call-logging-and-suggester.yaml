@@ -52,7 +52,8 @@ description: >-
 
   The mount. policy_catalog_routes::production_routes takes the suggest model as a third argument, any
   PolicySuggestModel, instead of building SdkSuggestModel itself; update its two calls in policy_catalog_routes tests.
-  B8790 mounts these routes after this task and passes a ChatSuggestModel built from the server state.
+  B8790 mounted these routes before this task with production_routes' own SdkSuggestModel; change its call in
+  app/guardrails/policy_tools.rs to pass a ChatSuggestModel built once from the server state.
 
 
   Tests. own_call_logging tests, over a test ServerState whose callback registry holds a recording CallbackLogger as
@@ -64,8 +65,8 @@ description: >-
   suggestion answers the tool's arguments and reaches the success logger once with call_type acompletion, a uuid call
   id and no user_api_key_hash in its metadata; a second suggestion logs under another call id; an upstream 401 answers
   an error and reaches the failure logger once and the success logger never. B10444's shadow_eval tests keep passing
-  over the moved module. No HTTP case: the route is unmounted until B8790, whose templates-suggest cases go through
-  the booted proxy, and the log is not in the answer.
+  over the moved module. No new HTTP case: B8790's templates-suggest cases already go through the booted proxy and
+  keep passing, and the log is not in the answer.
 scope:
   paths:
   - crates/betterlite-server/src/app/inference.rs
@@ -78,6 +79,7 @@ scope:
   - crates/betterlite-server-ops/src/policy_catalog_routes.rs
   - crates/betterlite-server-ops/src/policy_catalog_routes/sdk.rs
   - crates/betterlite-server-ops/src/policy_catalog_routes/tests.rs
+  - crates/betterlite-server/src/app/guardrails/policy_tools.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/policy_endpoints/ai_policy_suggester.py#L54-L110
@@ -102,8 +104,8 @@ dod:
     and one failure when the upstream fails.
   proof: [suggest-tests]
 - text: >-
-    production_routes takes the suggest model instead of building SdkSuggestModel, and the policy catalog tests still
-    pass.
+    production_routes takes the suggest model instead of building SdkSuggestModel, B8790's policy tools mount passes
+    ChatSuggestModel, and the policy catalog and policy tools tests still pass.
   proof: [suggest-mount]
 checks:
   optional: []
@@ -122,17 +124,19 @@ checks:
     why: The suggester still calls without a state, logs twice, shares a call id, or carries an identity.
     run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::suggest_model::/)'
   - id: suggest-mount
-    why: production_routes still builds SdkSuggestModel, or the visibility change broke server-ops.
+    why: production_routes still builds SdkSuggestModel, the policy tools mount does not pass ChatSuggestModel, or the visibility change broke server-ops.
     run: >-
       test -s crates/betterlite-server/src/app/inference/suggest_model.rs
       && test -z "$(grep -n 'SdkSuggestModel::new' crates/betterlite-server-ops/src/policy_catalog_routes.rs)"
+      && grep -q 'ChatSuggestModel' crates/betterlite-server/src/app/guardrails/policy_tools.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::guardrails::policy_tools::/)'
       && grep -q 'pub fn first_tool' crates/betterlite-server-ops/src/policy_catalog_routes/sdk.rs
       && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^policy_catalog_routes::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
 - "The leg adapters and what their tests check: B10406 and B10444. The full-reply exit: B10346. The failure call step: B10353. ChatTarget: B9946."
-- "Mounting the policy routes and the templates-suggest HTTP cases: B8790, after this task, with ChatSuggestModel. SdkSuggestModel's live cost map constructor: B10426."
+- "Mounting the policy routes and the templates-suggest HTTP cases: B8790, before this task. SdkSuggestModel's live cost map constructor: B10426."
 - "The image, audio, moderation and rerank calls' own states: B10450."
 - "The classifier's calls: B10455 writes the production ClassifierCompletion and B10450 logs each call on OwnCallLogging. The JEV classifier's router client and its JevResponseObserver: B10489, which logs the direct reply through the pass-through runtime."
 pitfalls:

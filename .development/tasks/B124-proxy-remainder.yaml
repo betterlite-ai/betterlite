@@ -4,9 +4,10 @@ description: >-
   Finish the remainder of the proxy-server umbrella. The existing parts already own
   request preparation, shared types, lifecycle, config endpoints, hooks and their area
   mounts. The missing route is GET /routes, with no /v1 alias. B4262 built its projections
-  but explicitly left this caller unassigned. B8870 and B8872 now provide the remaining
-  tenant-destination and audit-callback startup adapters; this task adds their booted HTTP
-  comparisons as well as the route directory. B8871's Python MCP-tool adapter and the /mcp and
+  but explicitly left this caller unassigned. B8872 now provides the remaining
+  audit-callback startup adapter; this task adds its booted HTTP comparison as well as the
+  route directory. B110 installs B8870's tenant-destination adapter, since that needs the
+  shared LoggerRuntime B110 builds. B8871's Python MCP-tool adapter and the /mcp and
   /mcp-rest mounts (B8728, B8626) are later work, and B8626 and B8728 add these comparisons. B8873
   supplies the early secret-manager bootstrap wrongly assigned to a KMS implementation.
 
@@ -58,17 +59,9 @@ description: >-
   The local MCP tool cases (local-tool-call, local-tool-failure, local-tool-no-key and
   local-tool-orphan) need B8871's loader and the /mcp-rest and /mcp mounts, so B8626 adds the three /mcp-rest ones and B8728 local-tool-orphan.
 
-  tenant-telemetry-disabled and tenant-telemetry-incomplete use /v1/chat/completions,
-  a mock OpenAI deployment and B860's separate equivalent Postgres fixtures with a
-  virtual key carrying logging metadata. The first has LITELLM_OTEL_V2=false; the second
-  enables it and gives langfuse_otel only langfuse_public_key, without its required
-  secret. Both still return the same 200 completion and provider request. Set
-  allow_dynamic_callback_disabling=false in the parity cases; B8870's native tests
-  prove the intentional no-license behavior and actual tenant span destinations.
-  These HTTP cases prove that real auth reaches the adapter without turning telemetry
-  into an auth failure. Native lifespan::proxy_remainder::tests integration tests assert that
-  the production B855 slot contains B8870, using its recording fan-out so omission of
-  the adapter fails even when the completion itself would succeed.
+  The tenant-telemetry-disabled and tenant-telemetry-incomplete cases and the installed-port
+  test for B8870 moved to B110. This branch already committed both case files; delete them
+  here, since B110 owns and adds them.
 
   audit-disabled-dotted-config sets store_audit_logs=false and audit_log_callbacks to
   [logging.Logger], then requests /v1/chat/completions. It must boot and return the
@@ -87,6 +80,7 @@ description: >-
   allow roughly 180 implementation lines, 300 native tests and 250 HTTP fixture lines.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/edge.rs"
     - crates/betterlite-server/src/app/edge/route_directory.rs
     - crates/betterlite-server/src/app/edge/route_directory/**
     - crates/betterlite-server/Cargo.toml
@@ -104,8 +98,6 @@ references:
     why: Custom auth precedes the built-in public-route shortcut.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L823-L844
     why: /routes is in the built-in public set despite its dependency.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L3395-L3429
-    why: HTTP coverage for the concrete destination adapter installed into auth.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6518-L6547
     why: Boot integration for the audit callback branch now owned by B8872.
 dod:
@@ -113,7 +105,7 @@ dod:
     proof: [projection-tests, boot-tests]
   - text: The single route registration preserves built-in public access and custom auth, and the installed docs/MCP routes appear only when actually mounted.
     proof: [boot-tests, oracle, http-cases]
-  - text: Production startup installs B8870 and B8872 into the same services used by requests, and invokes B8873 before credential resolution without duplicating audit registration.
+  - text: Production startup installs B8872 into the same audit service used by requests, and invokes B8873 before credential resolution without duplicating audit registration.
     proof: [integration-tests, oracle, http-cases]
 checks:
   optional: []
@@ -134,15 +126,14 @@ oracle_cases:
   - tools/oracle/cases/http/proxy-remainder/routes-no-key.yaml
   - tools/oracle/cases/http/proxy-remainder/routes-invalid-key.yaml
   - tools/oracle/cases/http/proxy-remainder/routes-docs-disabled.yaml
-  - tools/oracle/cases/http/proxy-remainder/tenant-telemetry-disabled.yaml
-  - tools/oracle/cases/http/proxy-remainder/tenant-telemetry-incomplete.yaml
   - tools/oracle/cases/http/proxy-remainder/audit-disabled-dotted-config.yaml
 deviations:
   - what: GET /routes returns 200 with every actually mounted native route in native registration order; its routes array is not the full FastAPI inventory or FastAPI registration order.
     why: The proxy has its own router and currently installed features. Advertising unmounted Python routes would be false; the shared registration catalog must enumerate native mounts instead. Native boot tests verify the complete array, while HTTP parity compares status, content type and the envelope.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L19907-L19921
 out_of_scope:
-  - B8870 owns tenant destination adaptation, B8871 Python local MCP handlers, B8872 the audit startup branch and B8873 raw secret-manager bootstrap. Their lower-level functions remain with B855/B1109, B165/B4680, B065 and B8590 respectively; this task adds integration evidence, not second implementations.
+  - B8871 owns Python local MCP handlers, B8872 the audit startup branch and B8873 raw secret-manager bootstrap. Their lower-level functions remain with B165/B4680, B065 and B8590 respectively; this task adds integration evidence, not second implementations.
+  - "B110 installs B8870's TenantDestinations adapter in the production auth admission slot over the shared LoggerRuntime it builds, and owns the tenant-telemetry-disabled and tenant-telemetry-incomplete HTTP cases and the installed-port recording fan-out test. B8870 built the adapter, over B855/B1109's seeding and resolver. Nothing this task keeps builds or reads that runtime."
   - "Non-runtime exclusive paths: proxy/.gitignore, proxy/README.md and proxy/__init__.py contain no callable logic to port. proxy/post_call_rules.py::post_response_rule and proxy/_experimental/post_call_rules.py::my_custom_rule have no caller at the pin. proxy/lambda.py only exports Mangum(app, lifespan=on); no caller or deployment reference to that module exists at the pin, so no Lambda adapter is built."
   - "proxy/hooks/__init__.py::get_proxy_hook, PROXY_HOOKS and LEGACY_MULTI_INSTANCE_RATE_LIMITING belong to B8399, whose description already builds them; the architect must add this path to B8399 covers. The litellm_enterprise extension has no open-source implementation."
   - "proxy_server.py lifecycle: generate_feedback_box, _redact_worker_config_for_logging, both shutdown flushes, proxy_shutdown_event, _connect_to_count_stored_values, proxy_startup_event, initialize_from_worker_config, initialize and _setup_prisma_client are B8374/B8613; save_worker_config is B8375. B8373 owns ProxyStartupEvent startup checks, prompt detector attach, startup logging, JWT, budget initialization/warming, UI settings and heuristic baselines; semantic tool filtering is B8201. B8370/B8371/B8372 own all scheduler and cleanup helpers and scheduled job setup."
@@ -162,7 +153,6 @@ pitfalls:
   - Public-table membership does not eliminate the get_routes auth dependency; a custom auth hook runs before the public shortcut.
   - An endpoint-bearing route wins over a mounted-app attribute, so expanding both duplicates its records.
   - Permission tables and the OpenAPI subset contain paths that are not an inventory of installed routers.
-  - The HTTP oracle cannot prove tenant exporter selection from an unchanged completion alone, so the installed-port and recording-fan-out tests are required too.
 budget:
   max_changed_lines: 1500
   max_new_expects: 0

@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::responses_objects::ResponseOutputItem;
 use indexmap::IndexMap;
@@ -32,6 +35,9 @@ pub(super) fn state_with_metadata(
         custom_llm_provider: Some("openai"),
         litellm_metadata,
         limits: ApiLimits::default(),
+        cache: Arc::new(
+            DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).expect("the cache builds"),
+        ),
     })
     .expect("the state builds")
 }

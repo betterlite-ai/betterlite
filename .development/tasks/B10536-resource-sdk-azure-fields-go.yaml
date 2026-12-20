@@ -116,6 +116,7 @@ dod:
     proof: [core-regression, server-regression, python-regression, oracle-regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^sections::/) | test(/^api::/) | test(/^proxy_logging::v3_limiter::batch::/) | test(/^tuning_calls::/) | test(/^file_calls::/) | test(/^file_content::/)'
   commands:
     - id: cancel-tests
       why: the batch cancel still sends the environment's AD token

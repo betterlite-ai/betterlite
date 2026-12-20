@@ -27,7 +27,6 @@ pub struct DailySpendRecord {
     pub failed_requests: i64,
     pub total_response_time_ms: i64,
     pub timed_requests: i64,
-    // the paginated row declares no entity column, so every row this path converts keys under Unassigned
     pub entity_id: Option<String>,
 }
 
@@ -57,7 +56,7 @@ impl From<DailyActivityRow> for DailySpendRecord {
             failed_requests: row.failed_requests,
             total_response_time_ms: row.total_response_time_ms,
             timed_requests: row.timed_requests,
-            entity_id: None,
+            entity_id: row.entity_id,
         }
     }
 }

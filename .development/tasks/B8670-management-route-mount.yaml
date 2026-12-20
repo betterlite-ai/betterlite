@@ -21,6 +21,8 @@ scope:
     - crates/betterlite-config/src/sections/sso_presence.rs
     - crates/betterlite-config/src/sections/sso_presence/**
     - tools/oracle/cases/management/wiring/**
+    - crates/betterlite-server/src/auth/route_match.rs
+    - crates/betterlite-server/src/auth/auth_route_patterns.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/discovery_endpoints/ui_discovery_endpoints.py#L12-L46

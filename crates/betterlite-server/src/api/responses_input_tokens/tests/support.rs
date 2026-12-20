@@ -20,7 +20,6 @@ use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::JsonObject as RequestBodyJson;
 use betterlite_core::api::request_body::{ParsedBody, RequestBodyInput};
-use betterlite_core::shadow_requests::surfaces::environment::empty_cache;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
@@ -102,7 +101,7 @@ pub(super) fn harness_with(
 }
 
 fn cache() -> Arc<DualLocalCache> {
-    Arc::new(empty_cache().unwrap())
+    Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap())
 }
 
 fn build(

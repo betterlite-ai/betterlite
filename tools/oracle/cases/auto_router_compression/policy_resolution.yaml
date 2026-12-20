@@ -1,0 +1,20 @@
+kind: helper
+name: auto-router-compression-policy-resolution
+call:
+  b3546:
+    function: resolve
+    model: group
+    tags: [blue, green]
+    model_list:
+      - model_name: group
+        litellm_params: {model: auto_router/base, auto_router_model_compression: base}
+      - model_name: group
+        litellm_params: {model: auto_router/unmatched, tags: [blue, red], auto_router_model_compression: private}
+      - model_name: group
+        litellm_params: {model: auto_router/unset, tags: [blue]}
+      - model_name: group
+        litellm_params: {model: auto_router/first, tags: [green], auto_router_routing_compression: first}
+      - model_name: group
+        litellm_params: {model: auto_router/last, tags: [green], auto_router_routing_compression: last}
+env: {}
+compare: {ignore: []}

@@ -2,7 +2,7 @@ id: B10435
 milestone: M8 platform
 title: Router answers carry the call id, model name, response cost and timings that update_response_metadata writes
 status: todo
-depends_on: [B8630, B8631, B10468]
+depends_on: [B10548, B8631, B10468]
 file: tasks/B10435-router-answer-metadata.yaml
 covers: []
 parent: null

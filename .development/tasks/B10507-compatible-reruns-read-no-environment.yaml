@@ -58,7 +58,8 @@ description: >-
   The m_z rerun and the transcriptions. In compatible_providers_m_z/identity.rs standard_resolution resolves over an
   empty map, and the Environment struct goes; fallback_key keeps litellm_settings api_key and openai_key and its third tier, resource_sdk_settings' startup
   OPENAI_API_KEY, which belongs to the OpenAI chain question this task leaves open (out_of_scope). The m_z audio
-  transcription (compatible_providers_m_z/audio.rs) is the section map's last reader: LiteLLM's OVHCloud and Scaleway
+  transcription (compatible_providers_m_z/audio.rs) is the section map's last reader once B10494 has moved the custom
+  branch off it (identity::effective_deployment, B10494's credentials stage): LiteLLM's OVHCloud and Scaleway
   configs read `if api_key is None: api_key = get_secret_str("OVHCLOUD_API_KEY")` and the same for SCW_SECRET_KEY
   (ovhcloud/audio_transcription/transformation.py L83-L84, scaleway/audio_transcription/transformation.py L80-L82).
   transcribe, which is async, awaits that read before it calls form: only when the deployment's api_key is None, through
@@ -180,6 +181,7 @@ dod:
     proof: [audio-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^compatible_providers::/) | test(/^compatible_providers_m_z::/) | test(/^compatible_embedding_call::/) | test(/^provider::/) | test(/^hosted_chat_options::/) | test(/^host_model_identity::/) | test(/^deepseek_chat::/)'
   commands:
     - id: no-environment-tests
       why: a rerun still reads a startup environment value, or lost a default the attempt does not supply

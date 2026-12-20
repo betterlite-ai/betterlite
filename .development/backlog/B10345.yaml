@@ -2,7 +2,7 @@ id: B10345
 milestone: M8 platform
 title: The hooks service's guardrail lookup, policy, deployment and A2A ports get production impls over the live callbacks and the router
 status: todo
-depends_on: [B8613, B8666, B8610, B10309, B9320]
+depends_on: [B8613, B8666, B8610, B10309, B9320, B10304]
 file: tasks/B10345-hook-slot-ports.yaml
 covers: []
 parent: B8666

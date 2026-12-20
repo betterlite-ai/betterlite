@@ -10,6 +10,8 @@ use betterlite_server_ops::redis_cloud_auth::production::CloudRedisAuthSetupErro
 use super::StartupHookError;
 use super::config_load::error::ConfigLoadError;
 use super::config_source::ConfigSourceError;
+use super::guardrail_boot::GuardrailBootError;
+use super::guardrail_classes::error::ClassPortsError;
 use super::ports::ServeError;
 use super::router_boot::RouterBootError;
 use super::sync_wiring::error::SyncWiringError;
@@ -62,6 +64,10 @@ pub enum LifespanError {
     SyncWiring(#[from] SyncWiringError),
     #[error(transparent)]
     RouterBoot(#[from] RouterBootError),
+    #[error(transparent)]
+    GuardrailClasses(#[from] ClassPortsError),
+    #[error(transparent)]
+    GuardrailBoot(#[from] GuardrailBootError),
     #[error(transparent)]
     CloudRedisAuth(#[from] CloudRedisAuthSetupError),
     #[error("the Prometheus multiprocess writer could not be built: {source}")]

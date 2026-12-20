@@ -5,7 +5,7 @@ use betterlite_openai::chat::ChatMessage;
 
 use super::blocks::{counts_as_present, field_text};
 use super::contracts::{Conversation, History};
-use super::error::{CompactionError, ErrorKind};
+use super::error::{CompactionError, CompactionSource, ErrorKind};
 use super::items::{json_item, tool_ids_of};
 
 pub fn tool_ids(
@@ -27,7 +27,7 @@ fn message_json(message: &ChatMessage, model: &str) -> Result<Json, CompactionEr
             kind: ErrorKind::Rejected,
             model: model.to_owned(),
             reason: "the chat message cannot be read as history".to_owned(),
-            source: Some(source),
+            source: Some(CompactionSource::Json(source)),
         })
 }
 

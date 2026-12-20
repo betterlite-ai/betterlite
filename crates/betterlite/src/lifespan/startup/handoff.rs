@@ -9,13 +9,13 @@ use std::sync::{Arc, OnceLock};
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::jwt_claims::handler::JwtHandler;
 use betterlite_server_management::audit::service::AuditService;
-use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 
 use super::first::First;
 use super::loading::Loaded;
 use super::redis::RedisSelection;
 use super::shared::Shared;
 use crate::background_jobs::ModelInfoRefresh;
+use crate::deployment_sync::DeploymentSync;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::job_scheduler::ProxyScheduler;
 use crate::lifespan::ports::{Env, TracingSession};
@@ -36,6 +36,7 @@ pub(super) struct Ending {
     pub(super) scheduler: Option<ProxyScheduler>,
     pub(super) tracing: Option<Box<dyn TracingSession>>,
     pub(super) jwt_handler: JwtHandler,
+    pub(super) deployment_sync: Arc<DeploymentSync>,
 }
 
 pub(super) struct Booted {
@@ -43,7 +44,6 @@ pub(super) struct Booted {
     pub(super) redis: RedisSelection,
     pub(super) database: Option<DatabaseHandle>,
     pub(super) stop: StopParts,
-    pub(super) reloads: Arc<PeriodicReloads>,
     pub(super) agents: Arc<AgentRegistry>,
     pub(super) config_sync: ConfigSync,
     pub(super) model_sync: ModelSync,
@@ -77,7 +77,7 @@ pub(super) fn stop_parts(
         tracing: ending.tracing,
         jwt_handler: ending.jwt_handler,
         health_cancel: first.health_cancel.clone(),
-        deployment_sync: None,
+        deployment_sync: Some(ending.deployment_sync),
         billing_registry: None,
         prometheus_directory,
         environment: kept,
@@ -85,6 +85,7 @@ pub(super) fn stop_parts(
     (database, stop)
 }
 
+#[expect(clippy::too_many_lines, reason = "one line per Started field")]
 pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started {
     Started {
         tasks: first.tasks.clone(),
@@ -106,6 +107,13 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         router: shared.router,
         callbacks: shared.callbacks,
         proxy_logging: shared.proxy_logging,
+        guardrail_runtime: booted.loaded.guardrails.runtime,
+        router_guardrails: Arc::new(booted.loaded.guardrails.router_list),
+        guardrail_classes: booted.loaded.guardrails.classes,
+        policy_registry: Arc::clone(&booted.loaded.guardrails.policies.policies),
+        attachment_registry: Arc::clone(&booted.loaded.guardrails.policies.attachments),
+        policies: booted.loaded.guardrails.policies,
+        tool_policies: booted.loaded.guardrails.tool_policies,
         prompts: booted.loaded.prompts.registry,
         agents: booted.agents,
         plugins: shared.plugins,
@@ -115,7 +123,7 @@ pub(super) fn started(first: &First, shared: Shared, booted: Booted) -> Started 
         gateway_requests: shared.gateway_requests,
         proxy_config: booted.loaded.proxy_config,
         config_sync: booted.config_sync,
-        periodic_reloads: booted.reloads,
+        periodic_reloads: shared.reloads,
         model_sync: booted.model_sync,
         model_reconcile_lock: shared.model_reconcile_lock,
         vantage_loggers: shared.vantage_loggers,

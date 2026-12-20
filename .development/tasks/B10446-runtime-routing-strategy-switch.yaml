@@ -110,6 +110,7 @@ dod:
     proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^strategy_dispatch::/) | test(/^completion_ports::/) | test(/^routing::router_core::/) | test(/^router_runtime_settings::/) | test(/^deployment_sync::/) | test(/^call_ports::/) | test(/^server::chat_setup::/) | test(/^app::inference::router_completion::/)'
   commands:
     - id: accept-tests
       why: startup and the runtime path do not share one accept rule

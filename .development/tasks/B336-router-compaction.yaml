@@ -32,13 +32,17 @@ description: 'Integrate B3545 native compaction with B385 typed summary inputs a
   the executor, since no gateway chat, messages or responses request reaches RouterCompletion''s attempt (the chat
   route dispatches through B014''s ChatExecutor) and B9810 passes the loopback executor on the route path instead.
   Like B8630''s adapters it reads the router through `Arc<dyn RouterSource>` and takes what else it needs through its
-  constructor, never a betterlite-server type; B8630''s assembly in crates/betterlite-server/src/app/inference/router_completion
-  passes those inputs.
+  constructor, never a betterlite-server type; B10553 passes those inputs in B10548''s assembly
+  (crates/betterlite-server/src/app/inference/router_completion), so this task touches no server file.
 
   The Responses surface. For a Responses parent, build ParentInput::Responses with a ResponsesInput whose converter is
-  B10454''s CachedPrefix (compaction_history/prefix.rs) over the tool-call cache the service takes in its
-  constructor, as LiteLLM''s _native_prefix reads the one TOOL_CALLS_CACHE. B8630''s assembly passes
-  `Arc::clone(&state.shared.tool_calls)` (B10395), B9810 the same, and B6022 its NativeRouter''s own cache until B10445 swaps in the shared NativeToolCalls one. A
+  B10454''s CachedPrefix (compaction_history/prefix.rs) over the caller''s view of the tool-call cache, as LiteLLM''s
+  _native_prefix reads the one TOOL_CALLS_CACHE. After B10570 the gateway cache answers each caller only its own
+  view, so the view comes with each compaction call, the same `Arc<DualLocalCache>` the router''s pre-call count gets,
+  never from the service''s constructor: the router adapter asks B8630''s ToolCallViews for the view of the authenticated
+  caller the router call carries (B10463, B10434), whose gateway implementation is B10548''s over B10570''s
+  `caller_tool_calls`, B9810 builds it the same way from the route''s caller, and the Python NativeRouter passes its
+  one process cache (B6022, then B10445''s NativeToolCalls), so one key never compacts another key''s tool calls. A
   CompactionError of kind Conversion is the transform''s own exception, and LiteLLM lets it out of _native_prefix
   unchanged, so answer it as that plain exception, never as _reject''s BadRequestError or _unavailable''s
   ContextWindowExceededError.'
@@ -59,8 +63,6 @@ scope:
   - tools/oracle/src/helpers/router/b336/**
   - crates/betterlite-router-ports/src/completion_ports.rs
   - crates/betterlite-router-ports/src/completion_ports/**
-  - crates/betterlite-server/src/app/inference/router_completion.rs
-  - crates/betterlite-server/src/app/inference/router_completion/**
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/complexity_router/context_compaction.py#L68-L170
@@ -161,6 +163,7 @@ pitfalls:
 - "compact_to_fit takes the executor as `Option<&dyn CompactionExecutor>` on every call, standing in for LiteLLM's compaction_executor context variable: None is the direct router dispatch of L317-L336. B9810 passes the loopback executor on the gateway routes, and B8630's adapter for B6020's and B6021's compaction port passes None."
 - "B10084's CompactionExecutor::execute takes four arguments, `protocol`, `payload`, `parent_model` and `logging_disabled: bool`. Decide the flag right before the summary starts, as L486-L499 does: betterlite_logging::spend_bodies::redaction::should_redact_message_logging with the parent payload as litellm_params, the dynamic callback params B188's logging_privacy::request builds from that payload, and litellm_settings.turn_off_message_logging (default false) taken in the service's constructor, then OR it with the PrivacyContext the call already carries (B188). Pass that one value to the executor, and run the direct dispatch under the same PrivacyContext. Add betterlite-logging to crates/betterlite-router/Cargo.toml if it is not there yet."
 - "The summary request's metadata keeps user_api_key_auth only when no executor is given (L465-L475): the loopback child authenticates again from the parent's headers."
+- "The gateway view comes from the authenticated key through caller_tool_calls, never from request metadata a caller can write; a view held from startup would be one caller's or the unscoped cache of a proxy without a master key."
 review_level: standard
 budget:
   max_changed_lines: 1500

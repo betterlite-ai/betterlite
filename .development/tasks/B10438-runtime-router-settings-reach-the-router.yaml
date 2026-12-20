@@ -40,7 +40,7 @@ description: >-
 
   Readers. Every reader takes the Arc under the read guard and drops the guard before it awaits.
   Cooldown: CooldownPolicyService (cooldown_policy/service.rs, B10403's production one in io_token_limits::Runtime)
-  gains an `Option<Arc<dyn AppliedSource>>` and reads the effective allowed_fails and cooldown_time on every decision
+  gains an applied source and reads the effective allowed_fails and cooldown_time on every decision
   (write that read in cooldown_policy/applied.rs and declare it in cooldown_policy.rs),
   the override over its CooldownPolicy value, as should_cooldown_based_on_allowed_fails_policy and
   _is_allowed_fails_set_on_router read the router's attributes (cooldown_handlers.py L561-L640) and the failure
@@ -49,7 +49,11 @@ description: >-
   (crates/betterlite-server/src/routing/cooldown_state/health_writer.rs) and B10402's direct callers take it from
   there. In the server, `RouterApplied { router: Arc<RouterHandle> }` implements AppliedSource over the installed
   router's applied value, an empty one while the handle holds none; io_token_limits::Runtime::new takes the handle and
-  hands it to the service, and ServerState::new passes `Arc::clone(&shared.router)`.
+  hands it to the service, and ServerState::new passes `Arc::clone(&shared.router)`. B10616 builds the service in
+  betterlite-router-ports router_caches::RouterCaches::new, which B6022's Python NativeRouter calls too and which has
+  no handle, so leave that constructor as it is: the service starts with no applied source and gains
+  `attach_applied(&self, source: Arc<dyn AppliedSource>)`, held behind a std RwLock the way B10403's attach_observer
+  holds the observers, and Runtime::new attaches RouterApplied to the service RouterCaches::new answered.
   Retries, timeout and fallbacks: B8630's adapters in crates/betterlite-router-ports/src/completion_ports and B8631's
   in call_ports already read the router through RouterSource::current() on every call; the retry adapters use
   applied num_retries, retry_after, retry_policy and model_group_retry_policy over their constructor values
@@ -150,6 +154,7 @@ dod:
     proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^router_runtime_settings::/) | test(/^cooldown_policy::/) | test(/^completion_ports::/) | test(/^call_ports::/) | test(/^router_completion::/) | test(/^routing::io_token_limits::/) | test(/^app::inference::router_completion::/) | test(/^sections::retry_policy::/) | test(/^sections::fallback_plans::/) | test(/^deployment_sync::/) | test(/^proxy_router::/) | test(/^routing::cooldown_state::/) | test(/^router_single_calls::/) | test(/^router_generic::/)'
   commands:
     - id: applied-parse-tests
       why: the live keys are not parsed, use a second parser, or a failing pair hides the keys applied before it

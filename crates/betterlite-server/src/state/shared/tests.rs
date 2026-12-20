@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Body;
@@ -10,18 +10,26 @@ use axum::http::{Request, StatusCode};
 use axum::routing::get;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::Config;
+use betterlite_context::local_ttl_cache::CacheValue;
+use betterlite_context::local_ttl_cache::dual::Ttl;
+use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout};
+use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
-use super::Shared;
+use super::{Shared, offline};
+use crate::proxy_logging::state::callbacks::callbacks;
+use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::guarded;
 use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared_from_process;
+use crate::server::inputs::StartupOutputs;
+use crate::server::parallel_limiter::port_inputs;
+use crate::server::shared_state::{shared_from_process, shared_from_startup};
 use crate::state::ServerState;
 use crate::state::logging_wiring;
 
@@ -195,4 +203,132 @@ async fn shared_logging_slot_builds_wiring_over_the_shared_assembler() {
     let stored = logging_wiring::Slot::wiring(&state).unwrap();
     assert!(Arc::ptr_eq(&wiring, &stored));
     wiring.pipeline.stop().await;
+}
+
+#[tokio::test]
+async fn parallel_limiter_inputs_share_the_tool_calls_cache() {
+    let config = config_for("");
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let shared = shared_from_process(&config, &chat, Arc::new(PythonHooks::new(None))).unwrap();
+    let executor = Arc::new(chat);
+    let state = Arc::new(ServerState::new(&config, Arc::clone(&executor), shared));
+    let calls = ChatCalls::new(&config, executor, &state).unwrap();
+    let inputs = port_inputs(&state, &calls.counter).unwrap();
+    assert!(Arc::ptr_eq(
+        &inputs.responses_cache,
+        &state.shared.tool_calls
+    ));
+}
+
+#[tokio::test]
+async fn tool_calls_cache_reads_wall_time() {
+    let shared = shared_for(&config_for(""));
+    let before = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    shared
+        .tool_calls
+        .set("probe", CacheValue::Integer(1_i64), Ttl::Absent);
+    let entries = shared.tool_calls.memory.lock().unwrap().ttl_entries();
+    let after = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    assert_eq!(entries.len(), 1);
+    let (key, expiry) = &entries[0];
+    assert_eq!(key.as_str(), "probe");
+    assert!(
+        (before + 600.0_f64..=after + 600.0_f64).contains(expiry),
+        "expiry {expiry} is outside [{before}, {after}] plus 600s"
+    );
+}
+
+async fn from_outputs(outputs: StartupOutputs) -> Arc<Shared> {
+    let chat = chat_executor(
+        &config_for("{}"),
+        &BTreeMap::new(),
+        StdRng::seed_from_u64(2),
+    )
+    .unwrap();
+    shared_from_startup(&chat, outputs, &TaskTracker::new(), false)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn shared_classes_keep_outputs() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let runtime = Arc::clone(&outputs.guardrail_runtime);
+    let list = Arc::clone(&outputs.router_guardrails);
+    let classes = Arc::clone(&outputs.guardrail_classes);
+    let policies = Arc::clone(&outputs.policy_registry);
+    let attachments = Arc::clone(&outputs.attachment_registry);
+    let shared = from_outputs(outputs).await;
+    assert!(Arc::ptr_eq(&runtime, &shared.guardrails.runtime));
+    assert!(Arc::ptr_eq(&list, &shared.guardrails.router_list));
+    assert!(Arc::ptr_eq(&classes, &shared.guardrails.classes));
+    assert!(Arc::ptr_eq(&policies, &shared.policy_registry));
+    assert!(Arc::ptr_eq(&attachments, &shared.attachment_registry));
+    assert!(list.is_empty());
+    assert!(classes.callbacks().callbacks().await.is_empty());
+    let config = config_for(
+        "guardrails:\n  - guardrail_name: tools\n    litellm_params: {guardrail: tool_policy, mode: pre_call}\n",
+    );
+    let entries = start_from_config(&runtime, &config.sections.guardrail_params)
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    let held = classes.callbacks().callbacks().await;
+    assert_eq!(held.len(), 1);
+    let logged = callbacks(&shared.proxy_logging).await;
+    assert!(logged.iter().any(|entry| Arc::ptr_eq(entry, &held[0])));
+}
+
+#[tokio::test]
+async fn shared_policies_live_updates() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    let started = Arc::clone(&outputs.policies);
+    let shared = from_outputs(outputs).await;
+    assert!(Arc::ptr_eq(&started, &shared.policies));
+    assert!(Arc::ptr_eq(&started.policies, &shared.policy_registry));
+    assert!(Arc::ptr_eq(
+        &started.attachments,
+        &shared.attachment_registry
+    ));
+    assert!(started.persistence.is_none());
+    assert!(started.policies.lock().unwrap().policies.is_empty());
+    let config = config_for("policies:\n  after_start: {description: live}\n");
+    shared
+        .policies
+        .init_policies(&config.sections.policy_engine)
+        .await
+        .unwrap();
+    let registry = started.policies.lock().unwrap();
+    assert!(registry.policies.contains_key("after_start"));
+    drop(registry);
+}
+
+#[tokio::test]
+async fn shared_classes_offline_ports() {
+    let outputs = StartupOutputs::in_memory().unwrap();
+    assert!(outputs.environment.lock().await.is_empty());
+    let config = config_for("{}");
+    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(3)).unwrap();
+    let logging = &outputs.proxy_logging;
+    let ports = offline::ports(chat.client, &outputs.secrets, logging).unwrap();
+    assert!(Arc::ptr_eq(
+        &ports.usage_cache,
+        &logging.internal_usage_cache()
+    ));
+    assert!(Arc::ptr_eq(&ports.aws.secrets, &outputs.secrets));
+    assert!(ports.secrets.get_secret_str("UNSET").is_none());
+    assert!(ports.environment.lookup("UNSET").is_none());
+    assert!(ports.strict_modes);
+    assert!(!ports.add_function_to_prompt);
+    assert!(ports.embedder.get().is_none());
+    assert!(!ports.routes.routes.is_empty());
+    let before = SystemTime::now();
+    let at = ports.clock.now();
+    assert!((before..=SystemTime::now()).contains(&at));
 }

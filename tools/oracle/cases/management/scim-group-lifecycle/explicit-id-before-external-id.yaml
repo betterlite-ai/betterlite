@@ -1,0 +1,16 @@
+name: scim-group-lifecycle-explicit-id-before-external-id
+native_feature_eligibility: true
+config: |
+  general_settings: {master_key: oracle-master-scim-group-lifecycle-explicit-id}
+env: {}
+upstream: []
+database: {seed: {}}
+steps:
+  - request:
+      method: POST
+      path: /scim/v2/Groups
+      headers: {Authorization: Bearer oracle-master-scim-group-lifecycle-explicit-id, Content-Type: application/scim+json}
+      body: {schemas: [urn:ietf:params:scim:schemas:core:2.0:Group], displayName: Staff, id: staff, externalId: external, members: []}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /meta/created, why: The two databases assign creation times independently.},
+      {pointer: /meta/lastModified, why: Each server timestamps its own write.}]}

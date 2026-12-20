@@ -46,12 +46,16 @@ description: >-
   user_has_admin_privileges; the retrieve's provider is betterlite-models resolution::resolve over the deployment's
   litellm_params.model, the port of get_llm_provider. Delete the Unsupported answers
   these replace and the now unused ModelGroup state.
+  The rows' ModelInfoSource is the live router's model info (RouterModelInfoLookup::model_info on the router the
+  listing reads), the litellm.get_model_info LiteLLM's rows call, so a row for an Ollama or Lemonade model asks its
+  server once B10574 gives the live router its self-hosted source.
 
 
   The private map. routes/model_management/state.rs builds its own internal-to-public map
   (internal_to_public_names) without use_team_public_model_name; build it with B10490's team_names::internal_to_public
   and the flag from config.sections.model_visibility, and delete the private copy, as LiteLLM's model_group_info reads
-  the same translator (proxy_server.py L16567).
+  the same translator (proxy_server.py L16567). If B10607 lands first, the map is built per request over the live
+  router in routes/model_management/ports.rs (RoutePorts::internal_to_public); change that call there.
 
 
   Tests in model_list/tests.rs, names starting `full_listing_`, over a ServerState whose router holds config and
@@ -77,6 +81,7 @@ scope:
   - crates/betterlite-server-management/src/model_listing/listing_view.rs
   - crates/betterlite-server-management/src/model_listing/listing_view/**
   - crates/betterlite-server/src/routes/model_management/state.rs
+  - crates/betterlite-server/src/routes/model_management/ports.rs
   - crates/betterlite-server/src/routes/model_management/tests.rs
   - crates/betterlite-server/src/routes/model_management/tests/**
   - tools/oracle/cases/models/blocked-hidden-from-list.yaml
@@ -143,6 +148,7 @@ oracle_cases:
 - tools/oracle/cases/models/retrieve-provider-inferred.yaml
 deviations: []
 out_of_scope:
+- "The router's deployment rows in the /models wildcard expansion, the kept provider listing cache and the ollama-listing and lemonade-listing cases: B10576, after this task."
 - "The key and team models, wildcard expansion and the listing callback filter on /v1/models: B8635, before this task."
 - "healthy_only and model_list_healthy_only: B10456, before this task; this task unites its names with the paused ones."
 - "The listing helpers (team names, caller aliases, display names, Claude Code view ids): B10490."

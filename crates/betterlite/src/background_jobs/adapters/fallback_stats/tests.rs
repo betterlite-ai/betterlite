@@ -137,7 +137,8 @@ async fn fallback_metric_without_a_url_is_an_error() {
         }
         other @ (JobBodyError::Duration(_)
         | JobBodyError::Cancelled
-        | JobBodyError::SpendFlush(_)) => {
+        | JobBodyError::SpendFlush(_)
+        | JobBodyError::SpendLogs(_)) => {
             panic!("expected a message error, got {other:?}");
         }
     }

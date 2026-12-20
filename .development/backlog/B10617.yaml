@@ -1,0 +1,13 @@
+id: B10617
+milestone: M8 platform
+title: A failed Python router attempt cools its deployment, and every attempt counts in the router's minute counters
+status: todo
+depends_on: [B6022, B10616, B10404]
+file: tasks/B10617-python-router-attempt-callbacks.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

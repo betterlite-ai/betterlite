@@ -1,0 +1,13 @@
+id: B10552
+milestone: M8 platform
+title: Router generic and single-call ports over the gateway router
+status: todo
+depends_on: [B8630, B10248, B6021, B8352, B312, B398, B309, B401, B399, B306, B364, B844, B303, B016, B310, B370, B10154]
+file: tasks/B10552-router-call-ports.yaml
+covers: []
+parent: null
+split_from: B8631
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

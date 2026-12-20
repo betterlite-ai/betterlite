@@ -36,7 +36,8 @@ pub(super) fn register(
         let tick_live = Arc::clone(&live);
         let tick_lock = Arc::clone(&lock);
         Box::pin(async move {
-            match capture_rate_settings(&tick_live()) {
+            let current = tick_live().await;
+            match capture_rate_settings(&current) {
                 Ok(settings) => tick_port.run(settings, tick_lock).await,
                 Err(error) => tracing::error!("spend capture rate check failed: {error}"),
             }

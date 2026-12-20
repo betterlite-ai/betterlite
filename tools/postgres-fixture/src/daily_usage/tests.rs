@@ -337,6 +337,7 @@ fn usage_seed_with(rows: Vec<DailyUsageRow>) -> FixtureSeed {
         scim: None,
         discovery_skills: None,
         search_tools: None,
+        credentials: None,
         dashboard: None,
         dashboard_governance: None,
     }

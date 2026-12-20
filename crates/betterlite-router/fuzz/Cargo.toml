@@ -103,3 +103,10 @@ path = "fuzz_targets/jev_verdict.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "plugin_json"
+path = "fuzz_targets/plugin_json.rs"
+test = false
+doc = false
+bench = false

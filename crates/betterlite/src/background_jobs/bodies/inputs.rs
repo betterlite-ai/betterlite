@@ -4,6 +4,7 @@ use std::sync::Arc;
 use betterlite_config::sections::budget_reset::BudgetResetSettings as RotationResetSettings;
 use betterlite_config::sections::key_rotation::Settings as KeyRotationSettings;
 use betterlite_db::budget_sweep::settings::BudgetResetSettings;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::spend_retention::runner::clock::CleanupClock as SpendCleanupClock;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_server::spend::runtime::SpendRuntime;
@@ -21,6 +22,7 @@ use super::ports::{
     ResetPhasePort, SpendFlushPassPort, SpendLogsPort,
 };
 use crate::deployment_sync::ports::DatabaseHandle;
+use crate::job_scheduler::JobFn;
 
 use super::super::inputs::CurrentGeneralSettings;
 use super::super::ports::SpendLockManager;
@@ -33,15 +35,26 @@ pub struct SpendFlushInputs {
     pub logs: Arc<dyn SpendLogsPort>,
 }
 
+// What SpendLogCleanup().cleanup_old_spend_logs reads on each run, so start builds the one body both schedulers add
+pub struct CleanupJobInputs {
+    pub store: Arc<PostgresStore>,
+    pub lock: Arc<dyn SpendLockManager>,
+    pub current_settings: CurrentGeneralSettings,
+    pub environment: BTreeMap<String, String>,
+    pub partitions: Arc<dyn PartitionPort>,
+    pub clock: Arc<dyn SpendCleanupClock>,
+    pub registry: Arc<CollectorRegistry>,
+    pub timezone: Option<String>,
+    pub timezones: TimeZoneDatabase,
+}
+
 pub struct JobBodyInputs {
     pub budget_reset_settings: BudgetResetSettings,
     pub budget_phases: Arc<dyn ResetPhasePort>,
     pub database: DatabaseHandle,
-    pub spend_lock: Arc<dyn SpendLockManager>,
     pub spend_runtime: Option<Arc<SpendRuntime>>,
     pub spend_flush: SpendFlushInputs,
     pub current_general_settings: CurrentGeneralSettings,
-    pub environment: BTreeMap<String, String>,
     pub timezones: TimeZoneDatabase,
     pub tasks: TaskTracker,
     pub periodic_reloads: Arc<PeriodicReloads>,
@@ -57,8 +70,6 @@ pub struct JobBodyInputs {
     pub deleted_key_hook: Arc<dyn DeletedKeyHook>,
     pub ui_cleanup_clock: Arc<dyn CleanupClock>,
     pub ui_cleanup_batch_size: i64,
-    pub cleanup_partitions: Arc<dyn PartitionPort>,
-    pub cleanup_clock: Arc<dyn SpendCleanupClock>,
-    pub prometheus_registry: Arc<CollectorRegistry>,
-    pub cleanup_timezone: Option<String>,
+    // the cleanup_job body start built, moved into BackgroundJobHandles.cleanup unchanged
+    pub cleanup: JobFn,
 }

@@ -1,0 +1,11 @@
+task: B9821
+deviations:
+  - what: >-
+      Startup stops at the first configured SDK interception and reports its name
+      with UnavailableAdapter. LiteLLM builds the callback and appends it to the list.
+    why: >-
+      B9822 supplies compression_interception, B9823 supplies websearch_interception,
+      and B9824 supplies code_interpreter_interception. Until each builder is available,
+      starting would silently skip the requested interception.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/callback_utils.py#L153-L398
+kept_bugs: []

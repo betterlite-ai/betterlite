@@ -1,0 +1,13 @@
+id: B10578
+milestone: M8 platform
+title: SuccessResult gets a Typed form for LiteLLM's recognized non-chat answers, read for hidden params and priced by the log's call type
+status: todo
+depends_on: [B10469]
+file: tasks/B10578-success-result-typed.yaml
+covers: []
+parent: null
+split_from: B10449
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

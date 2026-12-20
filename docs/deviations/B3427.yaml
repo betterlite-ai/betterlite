@@ -1,0 +1,26 @@
+task: B3427
+deviations:
+  - what: An invalid JSON body or a non-object returns HTTP 400 invalid_request_error with param request_body on update, delete and cancel.
+    why: LiteLLM decodes and writes the path ID before its exception handler, so these input errors otherwise escape as a plain 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L352-L357
+  - what: An eval mutation body cannot set api_base. The handler rejects it with HTTP 400.
+    why: A request must never redirect the server's credentials to a caller-selected URL. Deployment configuration can supply api_base after admission.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L354-L370
+  - what: Deployment api_key and api_base are added only to the SDK call. They stay out of the request data seen by success and failure hooks and the exception handler.
+    why: LiteLLM merges deployment credentials into the request data in place. Preparing a separate copy keeps server credentials private when hooks inspect or log the request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L578-L580
+  - what: A trailing slash on the update, delete or cancel path returns HTTP 404. LiteLLM's Starlette router redirects to the slashless path with HTTP 307.
+    why: The Axum router registers only the exact paths declared for these three operations and does not redirect trailing slashes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L307-L312
+  - what: >-
+      The eval mutation router returns an empty body for unmatched paths (404) and unsupported methods (405).
+      FastAPI returns {"detail":"Not Found"} and {"detail":"Method Not Allowed"} respectively.
+    why: The router uses Axum's default path and method rejection responses so these routes can be merged with other eval operations.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L307-L312
+  - what: An unreadable request stream returns HTTP 400 with the plain-text body "Failed to buffer the request body".
+    why: LiteLLM reads the body before its try block, so a failed read escapes as a server error. The shared body reader rejects incomplete uploads before processing.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L352-L354
+  - what: A request body exceeding the configured or default size limit returns HTTP 413 before JSON parsing.
+    why: LiteLLM reads the entire body at this step. The shared body reader limits how much memory a single upload can consume.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L352-L354
+kept_bugs: []

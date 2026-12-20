@@ -19,8 +19,9 @@ use super::call::prepare;
 use super::error::{InteractionGetError, failure};
 use super::{aget, get};
 use support::{
-    Call, FixtureError, GET_BODY, Harness, base, environment_headers, environment_params, fixture,
-    number, request_of, response_of, text,
+    Call, Config, FixtureError, GET_BODY, Harness, base, environment_headers, environment_key,
+    environment_params, fixture, number, request_key, request_of, request_params, response_of,
+    text,
 };
 
 #[test]
@@ -521,4 +522,85 @@ async fn aget_reports_a_provider_status_to_its_error_class() {
         Some(&text("gemini"))
     );
     drop(serving.finish().unwrap().head);
+}
+
+fn assert_typed_key_get(config: &Config, harness: &Harness) {
+    assert_eq!(environment_key(config).as_deref(), Some("kwarg-secret"));
+    assert_eq!(request_key(config).as_deref(), Some("kwarg-secret"));
+    for params in [environment_params(config), request_params(config)] {
+        assert!(params.contains_key("api_base"));
+        assert!(!params.contains_key("api_key"));
+        assert!(
+            !serde_json::to_string(&params)
+                .unwrap()
+                .contains("kwarg-secret")
+        );
+    }
+    let pre_call = harness
+        .record
+        .pre_call
+        .as_ref()
+        .expect("the pre call is recorded");
+    assert_eq!(pre_call.api_key.expose_secret(), "");
+}
+
+#[test]
+fn typed_key_get_hands_the_kwargs_key_over_in_the_typed_field() {
+    let serving = serve(reply("200 fixture", &[], GET_BODY), Duration::ZERO).unwrap();
+    let config = fixture();
+    let mut harness = Harness::new();
+    let call = Call::new("int_1")
+        .kwarg("api_base", text(&base(serving.address)))
+        .kwarg("api_key", text("kwarg-secret"));
+
+    let answer = get(&config, harness.deps(), &call.request()).expect("the fixture answers");
+
+    assert_eq!(answer.id.as_deref(), Some("int_1"));
+    assert_typed_key_get(&config, &harness);
+    assert_eq!(
+        serving.finish().unwrap().line,
+        "GET /v1beta/interactions/int_1 HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn typed_key_aget_hands_the_kwargs_key_over_in_the_typed_field() {
+    let serving = serve(reply("200 fixture", &[], GET_BODY), Duration::ZERO).unwrap();
+    let config = fixture();
+    let mut harness = Harness::new();
+    let call = Call::new("int_1")
+        .kwarg("api_base", text(&base(serving.address)))
+        .kwarg("api_key", text("kwarg-secret"));
+
+    let answer = aget(&config, harness.deps(), &call.request())
+        .await
+        .expect("the fixture answers");
+
+    assert_eq!(answer.id.as_deref(), Some("int_1"));
+    assert_typed_key_get(&config, &harness);
+    assert_eq!(
+        serving.finish().unwrap().line,
+        "GET /v1beta/interactions/int_1 HTTP/1.1"
+    );
+}
+
+#[test]
+fn typed_key_get_refuses_a_non_string_kwargs_api_key() {
+    let config = fixture();
+    let mut harness = Harness::new();
+    let call = Call::new("int_1").kwarg("api_key", number(7));
+
+    let error = get(&config, harness.deps(), &call.request()).expect_err("a number is no API key");
+
+    let ErrorClass::BadRequest(details) = &error.class else {
+        panic!("expected a bad request, got {:?}", error.class);
+    };
+    assert_eq!(details.status.0, 400);
+    assert_eq!(details.model.as_deref(), Some(""));
+    assert_eq!(details.provider.as_deref(), Some("gemini"));
+    assert_eq!(details.message, "litellm_params.api_key must be a string");
+    assert_eq!(details.body_param.as_deref(), Some("api_key"));
+    assert!(config.calls().is_empty());
+    assert!(harness.record.pre_call.is_none());
+    assert!(harness.state.optional_params.is_empty());
 }

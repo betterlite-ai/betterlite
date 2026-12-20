@@ -2,31 +2,48 @@ use std::sync::Arc;
 
 use axum::response::Response;
 use betterlite_core::api::request_intake::input::RequestIntakeResult;
+use betterlite_core::operation::chat::first_message::first_message_has_content;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::ChatDeployment;
 
 use crate::api::request_intake::{IntakeCaller, IntakeFailure};
 use crate::api::request_setup;
+use crate::app::inference::chat_stream::stream_caller;
 use crate::route_read_through::route_with_read_through;
 use crate::routing::router_weights::{self, strip_untrusted_root_controls};
 use crate::server::render::{FailureShape, plain_failure};
 
-use super::{CallContext, ChatRouteState};
+use super::{CallContext, ChatRouteState, PreparedChat};
 
 // intake runs only where the auth stage put a caller on the request; a route test without one stays bare
 pub(super) fn intake_for(
     caller: &IntakeCaller,
     mut request: ChatRequest,
     body: &[u8],
-) -> Result<(ChatRequest, Option<RequestIntakeResult>), IntakeFailure> {
+) -> Result<(PreparedChat, Option<RequestIntakeResult>), IntakeFailure> {
+    let client_model = request.model.clone();
+    let has_content = first_message_has_content(body);
     let (Some(server), Some(_auth)) = (caller.server.as_deref(), caller.auth.as_ref()) else {
         // core intake and replay strip controls when authenticated; the bare route strips them here
         strip_untrusted_root_controls(&mut request.passthrough);
-        return Ok((request, None));
+        let stream = stream_caller(caller, None, body, client_model, &mut request);
+        let prepared = PreparedChat {
+            request,
+            has_content,
+            stream,
+        };
+        return Ok((prepared, None));
     };
-    let outcome = request_setup::prepare(server, caller, &request, body)?;
-    Ok((outcome.request, Some(outcome.result)))
+    let mut outcome = request_setup::prepare(server, caller, &request, body)?;
+    let result = Some(&outcome.result);
+    let stream = stream_caller(caller, result, body, client_model, &mut outcome.request);
+    let prepared = PreparedChat {
+        request: outcome.request,
+        has_content,
+        stream,
+    };
+    Ok((prepared, Some(outcome.result)))
 }
 
 pub(super) fn intake_failure(failure: &IntakeFailure, call: &CallContext<'_>) -> Response {

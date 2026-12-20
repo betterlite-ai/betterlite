@@ -158,6 +158,7 @@ dod:
     proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^xai_mistral::/) | test(/^app::inference::default_keys::/) | test(/^app::inference::router_calls::/) | test(/^api::audio_routes::/)'
   commands:
     - id: mistral-live-tests
       why: the mistral fallback still converts the section over the startup map, or reads a name the chain does not reach

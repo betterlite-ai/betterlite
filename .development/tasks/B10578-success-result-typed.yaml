@@ -1,0 +1,92 @@
+id: B10578
+title: SuccessResult gets a Typed form for LiteLLM's recognized non-chat answers, read for hidden params and priced by the log's call type
+description: >-
+  LiteLLM's success helper recognizes, among others, ImageResponse, TranscriptionResponse, RerankResponse, OpenAIModerationResponse,
+  ResponsesAPIResponse, TextCompletionResponse and the speech HttpxBinaryResponseContent as typed results and reads
+  their `_hidden_params` for the logged response_cost, the provider headers and the payload's hidden_params
+  (_response_cost_calculator, litellm_logging.py L1798-L1868; the recognized list, L2579-L2620).
+  betterlite-logging's SuccessResult (logging_success/types.rs) has typed forms only for Chat, Embeddings and Chunk;
+  everything else is Other, a dict whose hidden params B10453's step never reads and which B10469's record_success
+  prices as a dict. Three tasks log such answers and wait on this one variant: B10449 (image edits, Responses reads
+  by id), B10450 (image generation, speech, transcription, moderation, rerank) and B10482 (a full /v1/responses
+  create and a full text completion). This task adds it and nothing that logs through it.
+
+
+  The variant. Add `SuccessResult::Typed(Json)`: a recognized typed result other than chat, embeddings and chunks,
+  as the answer's JSON with `_hidden_params` inside, priced by the log's call type. `response()` answers its JSON.
+  is_recognized_call_type (logging_success/recognized.rs) answers true for it, so the payload is built as for Chat.
+  B10453's step (logging_success/response_cost.rs) reads its `_hidden_params` the way it reads Chat's: the
+  response_cost there becomes the log's, and the model_id, api_base and headers reach the standard payload's
+  hidden_params. B10469's record_success (betterlite-core cost/recording/success.rs, which ProxySuccessCost calls)
+  records it as RecordResponse::Body with B10452's answer_kind of the log's call type, so a Typed image answer logged
+  with aimage_generation is priced by the image branch, never as a dict. Update every exhaustive match over
+  SuccessResult. In logging_success/assembled.rs a Typed result is a complete answer, so it takes Chat's arm. In
+  betterlite-logging logging_streams/assembler.rs and betterlite-core stream_log_assembly.rs and
+  stream_log_assembly/anthropic.rs it takes the arm a non-null Other takes, so a full text completion that B10482 later
+  logs as Typed assembles as it does today. In the oracle's logging success helper
+  (tools/oracle/src/helpers/logging/success/support.rs) it joins the non-Chunk arm. Constructors that never build it
+  (the SDK call wrapper, the pass-through loggers) need no change.
+
+
+  Tests. betterlite-logging logging_success tests named `typed_` (tests/typed.rs, declared in tests.rs): a Typed
+  result is recognized and builds a payload, the response_cost in its `_hidden_params` becomes the log's
+  response_cost, and its model_id reaches the payload's hidden_params; the same JSON as Other builds no hidden params.
+  cost_service::success_cost tests named `typed_`: a Typed dall-e-3 image answer logged with call type
+  aimage_generation prices above zero through B10452's image branch, and as Other it prices as a dict.
+scope:
+  paths:
+  - crates/betterlite-logging/src/logging_success/types.rs
+  - crates/betterlite-logging/src/logging_success/recognized.rs
+  - crates/betterlite-logging/src/logging_success/assembled.rs
+  - crates/betterlite-logging/src/logging_success/response_cost.rs
+  - crates/betterlite-logging/src/logging_success/response_cost/**
+  - crates/betterlite-logging/src/logging_success/tests.rs
+  - crates/betterlite-logging/src/logging_success/tests/**
+  - crates/betterlite-logging/src/logging_streams/assembler.rs
+  - crates/betterlite-core/src/stream_log_assembly.rs
+  - crates/betterlite-core/src/stream_log_assembly/anthropic.rs
+  - crates/betterlite-core/src/cost/recording/success.rs
+  - crates/betterlite-core/src/cost/recording/success/**
+  - crates/betterlite-server/src/cost_service/success_cost.rs
+  - crates/betterlite-server/src/cost_service/success_cost/**
+  - tools/oracle/src/helpers/logging/success/support.rs
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L1798-L1868
+  why: _response_cost_calculator reads a typed result's _hidden_params for the cost.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L2579-L2620
+  why: The answer types the success helper recognizes, beyond chat and embeddings.
+dod:
+- text: >-
+    A typed result other than chat, embeddings and chunks logs as SuccessResult::Typed, recognized, with its hidden
+    params read and priced by the log's call type.
+  proof: [typed-result]
+- text: The success logging, stream assembly and success cost tests still pass with the new arm in every match.
+  proof: [regressions]
+checks:
+  optional: []
+  commands:
+  - id: typed-result
+    why: The typed variant is missing, unrecognized, loses its hidden params or is priced as a dict.
+    run: >-
+      grep -q 'Typed(Json)' crates/betterlite-logging/src/logging_success/types.rs
+      && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_success::tests::.*typed_/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^cost_service::success_cost::tests::.*typed_/)'
+  - id: regressions
+    why: A new match arm changed what an existing result logs, assembles or costs.
+    run: >-
+      cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_success::/) | test(/^logging_streams::/)'
+      && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^stream_log_assembly::/) | test(/^cost::recording::/)'
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^cost_service::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "Logging answers as Typed: B10449 (image edit, Responses reads), B10450 (media calls) and B10482 (Responses create, text completion). No route reaches the variant before them, so their HTTP-facing tests prove it end to end."
+- "The cost calculator, the success log's cost step and the production port: B10452, B10453 and B10469."
+pitfalls:
+- "Price a Typed result by the log's call type, not by guessing from the JSON's object field; an image and a moderation answer can carry the same keys."
+- "Keep Other as it is: LoggedStreamAssembler assembles a Responses stream event only from an Other object, so a streamed create must not turn Typed."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,168 @@
+id: B10617
+title: A failed Python router attempt cools its deployment, and every attempt counts in the router's minute counters
+description: >-
+  LiteLLM's Router registers four callbacks when it is built (router.py L1164-L1183). An SDK Router passes no logging
+  object to its attempts, so the client wrapper of each litellm.acompletion or completion attempt builds its own
+  (utils.py L1975-L2018) and runs them. On a failure failure_handler calls deployment_callback_on_failure (router.py
+  L8242-L8341), which counts the minute failure and cools the deployment through _set_cooldown_deployments; the async
+  wrapper then awaits async_failure_handler, whose async_deployment_callback_on_failure counts the deployment's rpm
+  (L8343-L8373), both before the router retries (utils.py L2208-L2224), while the sync wrapper runs failure_handler only
+  (L1966-L1973). On a success the async wrapper's handler runs deployment_callback_on_success (L8057-L8100: the minute
+  success, then tpm and rpm), and the sync wrapper's runs sync_deployment_callback_on_success (L8205-L8240: the minute
+  success only). So every failed attempt of an SDK router, retries and fallback targets included, feeds the cooldown,
+  and the fallback trigger finds no logging object in the router's kwargs and does nothing. B6022's NativeRouter hands
+  RouterCompletion B5659's RagCompletion as both targets, and RagCompletion runs no logging, so the cooldown service
+  B6022 builds from B10616's RouterCaches is never written and a failing deployment keeps being picked. B10404 feeds
+  the server's service from request logging, which the Python router does not have. This task gives the Python router
+  the four callbacks around its targets.
+
+
+  The decorator. In crates/betterlite-router-ports/src/router_caches/attempts.rs (declare it in router_caches.rs)
+  write `DeploymentCallbacks`, a betterlite-sdk CallTarget over an inner `Arc<dyn CallTarget>`, the RouterCaches'
+  cooldowns and counters, the router source and `leg: AttemptLeg` (`Async` or `Sync`). Its name is the inner
+  target's. Its call keeps what the reads below need from the request before handing the request on, notes the start
+  and end times around the inner call, and then, while the source holds a router, takes one catalog snapshot and its
+  lookup. On an error it builds the attempt's FailedCall, awaits cool_deployment with CooldownSource::Callback (a
+  CooldownPolicyError is logged at error level, as LiteLLM's callback loop logs it), on the Async leg runs
+  router_observations::failure::on_async_failure over the counters, and returns the error unchanged, so the cooldown
+  is in place before the retry walk sees the failure. On an answer the Async leg runs B397's on_success with the
+  attempt's success facts and the picked deployment's DeploymentUsage from the live catalog, the Sync leg counts only
+  the minute success, and the answer goes back unchanged. A source answering NoRouter, or a request without a picked
+  deployment, skips the callbacks, as LiteLLM's return early when model_info has no id.
+
+
+  The facts. A router attempt's request already holds the model_info and metadata the clients adapter wrote (B303's
+  _update_kwargs_with_deployment, which B8630's ClientsAdapter::update in completion_ports/clients.rs runs: it inserts
+  `model_info` and the metadata under the key router_metadata_key picks), the keys LiteLLM's wrapper copies into
+  litellm_params, so the attempt reads them
+  where B10404 reads model_call_details' litellm_params. In crates/betterlite-router/src/cooldown_policy/failed_call.rs
+  add `FailedCall::from_attempt` over the request map, the error's ErrorClass and the two times. It calls B10404's
+  reads over the litellm_params map for the deployment id, the model group, the background cost-poll guard and the
+  caller-timeout facts, and reads the error side from the ErrorClass: FailureClass::from(&ErrorClass)
+  (cooldown_decisions/failure.rs), the status code as ErrorStatus::Code, and the wrapped APIConnectionError and the
+  exception text from its message through B10404's message read. The success facts come from B10404's
+  router_observations/logged.rs reads over the same map, with the answer's total tokens read the way betterlite-logging's
+  standard payload reads total_tokens from the same answer (find that read and call it). RagCompletion reads a whole
+  stream before it answers, so a ChatStream or ResponsesStream outcome is complete when the decorator sees it and counts
+  once, with the usage its collected answer carries. If a B10404 read
+  takes model_call_details whole instead of the params map, split it there so both callers pass the map; never write a
+  second copy. The target's CallError carries no response headers (betterlite-error's ResponseDetails has none), so
+  header_retry_after is None and the cooldown time comes from the deployment's cooldown_time or the router's. LiteLLM
+  reads a provider 429's retry-after here; carrying upstream error headers on CallError touches its 205 struct literals
+  and is not this task's, so name the difference in the PR body and leave the read for the header field when it lands.
+
+
+  Wiring and settings. NativeRouter (crates/betterlite-python/src/router_call/native.rs) wraps RagCompletion in
+  DeploymentCallbacks for both legs, Async for async_target and Sync for sync_target, over the RouterCaches and router
+  source it already holds. The settings text accepts two more Router keys, `disable_cooldowns` (a boolean) and
+  `allowed_fails_policy` (an object with LiteLLM's AllowedFailsPolicy keys, BadRequestErrorAllowedFails and the rest,
+  as B8356 sends model_dump(exclude_none=True)), and puts both under the router_settings of B6022's Config view, where
+  the cooldown_decisions section reads them. It also accepts `litellm_allowed_fails`, which B8356 sends when
+  betterlite.allowed_fails differs from 3, and puts it under the Config view's litellm_settings as `allowed_fails`,
+  the global the section falls back to and compares the router's value with, as LiteLLM compares Router.allowed_fails
+  with litellm.allowed_fails (cooldown_handlers.py L625-L639). router_call convert tests named `settings_` check that the three keys load and
+  that a disable_cooldowns that is not a boolean is refused by name.
+
+
+  Tests. router_caches/tests/attempts.rs, names starting with `attempts_`, over a ProxyRouter with two deployments of
+  one group and a stand-in inner target that fails with a 429 RateLimit for one deployment id: an Async failure cools
+  that deployment (CooldownReads::cooling names it) and counts its rpm; a Sync failure cools it without the rpm; a
+  served Async attempt counts one minute success and its tokens; a served Sync attempt counts the success only; a
+  request without model_info cools nothing; the error and the answer come back unchanged. cooldown_policy tests in
+  tests/failed_call.rs named `from_attempt_` cover each read from a request map and an ErrorClass. In
+  crates/betterlite-python/tests/test_native_router_cooldown.py, against a local HTTP server that counts the requests
+  each deployment gets, a router with num_retries 1, cooldown_time 60 and two deployments of one group, the first with
+  litellm_params `order: 1` answering 429 and the second with `order: 2` answering 200, so the pick is fixed (LiteLLM
+  filters cooling deployments before order, router.py L13049-L13128): the first call reaches the first deployment
+  once and is answered by the second, and the next ten calls never reach the first; with `disable_cooldowns: true`
+  every call reaches the first deployment; with both answering 429, a call after the first one raises NativeError
+  whose message starts with LiteLLM's "No deployments available for selected model".
+scope:
+  paths:
+    - crates/betterlite-router-ports/src/router_caches.rs
+    - crates/betterlite-router-ports/src/router_caches/attempts.rs
+    - crates/betterlite-router-ports/src/router_caches/tests.rs
+    - crates/betterlite-router-ports/src/router_caches/tests/**
+    - crates/betterlite-router/src/cooldown_policy/failed_call.rs
+    - crates/betterlite-router/src/cooldown_policy/tests/**
+    - crates/betterlite-router/src/router_observations/logged.rs
+    - crates/betterlite-router/src/router_observations/tests/**
+    - crates/betterlite-python/src/router_call/native.rs
+    - crates/betterlite-python/src/router_call/settings.rs
+    - crates/betterlite-python/src/router_call/convert.rs
+    - crates/betterlite-python/src/router_call/convert/**
+    - crates/betterlite-python/tests/test_native_router_cooldown.py
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1164-L1183
+    why: The four router callbacks and the lists they join.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8057-L8100
+    why: deployment_callback_on_success, the minute success and the tpm and rpm counts of an async attempt.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8205-L8240
+    why: sync_deployment_callback_on_success, the minute success only.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8242-L8373
+    why: deployment_callback_on_failure's cooldown and async_deployment_callback_on_failure's rpm count.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1975-L2018
+    why: The async wrapper builds a logging object per call when the kwargs carry none.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L2208-L2224
+    why: The async wrapper runs failure_handler, then awaits async_failure_handler, before the router retries.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1966-L1973
+    why: The sync wrapper runs failure_handler only.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_handlers.py#L625-L639
+    why: The cooldown decision compares Router.allowed_fails with the litellm.allowed_fails global.
+dod:
+  - text: >-
+      A failed router attempt cools its deployment through the router's cooldown service before the error reaches the
+      retry walk, the Async leg counts its rpm, and a request without a picked deployment cools nothing.
+    proof: [attempts-tests, from-attempt-tests]
+  - text: A served attempt counts the minute success, the Async leg also its tokens and rpm, and the answer and the error pass through unchanged.
+    proof: [attempts-tests]
+  - text: The attempt's facts come from B10404's reads over the params map, which the logging caller shares.
+    proof: [from-attempt-tests]
+  - text: >-
+      A Python router stops picking a deployment its failure cooled, keeps calling it with disable_cooldowns, and
+      raises the no-deployment error once every deployment cools.
+    proof: [wired, python-cooldown]
+  - text: The settings text accepts disable_cooldowns, allowed_fails_policy and litellm_allowed_fails, and a bad value is refused by name.
+    proof: [settings-keys]
+  - text: The test file passes ruff and strict basedpyright.
+    proof: [python-lint]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^router_caches::tests::attempts::/) | test(/^cooldown_policy::tests::failed_call::/) | test(/^router_observations::tests::logged::/) | test(/^router_call::convert::tests::/)'
+  commands:
+    - id: attempts-tests
+      why: a failed attempt cools nothing, cools after the retry, counts on the wrong leg, or changes what it passes on
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^router_caches::tests::attempts::/)'
+    - id: from-attempt-tests
+      why: an attempt's facts are read from the wrong key, or the logging reads were copied instead of shared
+      run: >-
+        grep -q 'fn from_attempt' crates/betterlite-router/src/cooldown_policy/failed_call.rs
+        && cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^cooldown_policy::tests::failed_call::/) | test(/^router_observations::tests::logged::/)'
+    - id: wired
+      why: NativeRouter hands RouterCompletion its targets without the callbacks
+      run: grep -q 'DeploymentCallbacks' crates/betterlite-python/src/router_call/native.rs
+    - id: settings-keys
+      why: disable_cooldowns or allowed_fails_policy is refused, ignored or not checked
+      run: grep -q 'disable_cooldowns' crates/betterlite-python/src/router_call/settings.rs && cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::convert::tests::settings_/)'
+    - id: python-cooldown
+      why: a Python router keeps picking a deployment that failed, or ignores disable_cooldowns
+      run: uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_native_router_cooldown.py
+    - id: python-lint
+      why: the new test file breaks the package's Python checks
+      run: test -f crates/betterlite-python/tests/test_native_router_cooldown.py && uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/tests && uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/tests/pyrightconfig.json
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The router caches, CooldownReads and CacheServices: B10616. NativeRouter's assembly, its Config view and RagCompletion: B6022 and B5659."
+  - "The server's callbacks through request logging and the FailedCall reads over model_call_details: B10404. The fallback trigger over a request's logging object: B10436, which finds none in the Python router, as LiteLLM's SDK path finds none."
+  - "The no-deployment error's type and cooldown time on RouterError: B10405."
+pitfalls:
+  - "The cooldown must be awaited before the error goes back: LiteLLM's failure_handler call is marked DO NOT MAKE THREADED because the router's retry reads it."
+  - "A sync attempt has no async_failure_handler and only the sync success callback, so the Sync leg counts no rpm on a failure and no tpm or rpm on a success."
+  - "Read the deployment id only from the model_info the clients adapter wrote into the request, never from a key the caller set in metadata."
+  - "Take the catalog snapshot's Arc before awaiting cool_deployment, and never hold its lock across the await."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

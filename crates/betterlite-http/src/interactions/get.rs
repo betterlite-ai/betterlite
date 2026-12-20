@@ -20,6 +20,7 @@ pub struct EnvironmentRequest<'request> {
     pub headers: &'request RequestHeaders,
     pub model: &'request str,
     pub litellm_params: Option<&'request Params>,
+    pub api_key: Option<&'request SecretString>,
 }
 
 pub struct InteractionIdRequest<'request> {
@@ -27,11 +28,13 @@ pub struct InteractionIdRequest<'request> {
     pub api_base: &'request str,
     pub litellm_params: &'request Params,
     pub headers: &'request RequestHeaders,
+    pub api_key: Option<&'request SecretString>,
 }
 
 pub struct GetInteractionRequest<'request> {
     pub interaction_id: &'request str,
     pub litellm_params: &'request Params,
+    pub api_key: Option<&'request SecretString>,
     pub provider: ProviderId,
     pub extra_headers: RequestHeaders,
     // LiteLLM's GET sends no deadline of its own, so this never reaches the request
@@ -88,6 +91,7 @@ where
             headers: &request.extra_headers,
             model: "",
             litellm_params: Some(request.litellm_params),
+            api_key: request.api_key,
         })
         .map_err(GetInteractionError::Provider)?;
     let prepared = config
@@ -96,6 +100,7 @@ where
             api_base: base,
             litellm_params: request.litellm_params,
             headers: &headers,
+            api_key: request.api_key,
         })
         .map_err(GetInteractionError::Provider)?;
     // LiteLLM logs an empty api key here, since the provider key travels in the headers

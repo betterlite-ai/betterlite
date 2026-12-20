@@ -32,9 +32,14 @@ description: >-
 
 scope:
   paths:
+    - "crates/betterlite-core/src/api/responses_transform/request.rs"
+    - "crates/betterlite-server/src/app/spend/budget/tests.rs"
     - crates/betterlite-core/src/api/interactions/create.rs
     - crates/betterlite-core/src/api/interactions/create/**
     - crates/betterlite-server/src/app/spend/budget.rs
+    - crates/betterlite-interactions/src/types/interaction.rs
+    - crates/betterlite-interactions/src/types/tests.rs
+    - crates/betterlite-http/src/interactions/create.rs
   lint_tables: false
 
 references:
@@ -110,6 +115,7 @@ out_of_scope:
   - "Logging metadata update via B247; this task calls it."
 
 pitfalls:
+  - "Architect ruling (12-20): the Responses bridge carries the configured key in ResponsesRequest.api_key, a SecretString kept out of the passthrough (commit 9a1fa2aaa08 on this branch); keep that field and the routing test that checks the passthrough holds no api_key. The native transport's key inside Params (native.rs native_params, and CreateInteractionRequest, EnvironmentRequest and CompleteUrlRequest in betterlite-http) predates this task and is owned by B10559, which gives those requests a SecretString field; this task keeps passing it as main does today, and reviewers do not ask it to change those structs."
   - "The model/agent correction must clear model when both are set and model equals agent (string comparison); this preserves the routing logic where a caller mistakenly duplicates the agent name as the model."
   - "Provider selection returns None for empty string, None input, or unsupported provider names; None triggers the Responses bridge, not a fallback to 'gemini'. The Gemini default is applied only when the input provider is not set or when agent is provided without model."
   - "Optional-parameter extraction preserves explicit false and empty values; a caller passing background=false wants immediate polling, while omitting background uses the provider default. The extraction does not insert defaults."
@@ -120,5 +126,5 @@ pitfalls:
 
 review_level: standard
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2900
   max_new_expects: 0

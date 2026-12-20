@@ -1,0 +1,201 @@
+id: B10583
+title: The production Gemini and Vertex interactions config implements the create, get, delete, cancel and stream traits over the studio and vertex interaction ports
+description: >-
+  B3499's create, B3495's get and B3500's delete and cancel take a provider config that implements betterlite-http's
+  CreateInteractionConfig, GetInteractionConfig and InteractionLifecycleConfig (crates/betterlite-http/src/interactions:
+  create.rs, get.rs, lifecycle.rs) with their ErrorClasses, SyncStreamingConfig, AsyncStreamingConfig and, after
+  B10582, InteractionAccess supertraits. Only test fixtures implement them. B1370 ported LiteLLM's
+  GoogleAIStudioInteractionsConfig as functions in crates/betterlite-vertex/src/studio_interactions (credentials.rs
+  validate_environment, urls.rs create_url and lifecycle_request, request.rs transform_request, decode.rs
+  transform_response, transform_get_response, transform_delete_response and transform_streaming_response, records.rs),
+  and B1369 ported VertexAIInteractionsConfig in vertex_interactions (config.rs target, headers, lifecycle_request
+  over an injected MintAccessToken). Nothing binds them to the traits, so B10527's create through gemini-group, B098's
+  native stream cases and B7845's Python session have no config to call. This task writes that config once, the way
+  B10209 bound the studio_agents functions to the agents traits (studio_agents/config.rs).
+
+
+  Module `studio_interactions::config` (crates/betterlite-vertex/src/studio_interactions/config.rs and config/, files
+  under 300 lines; declare it with `pub mod config;` in studio_interactions.rs). LiteLLM's Vertex class inherits the
+  Studio one and overrides five methods, so one config type serves both arms, as genai/session/provider.rs
+  NativeContentConfig does for GenAI:
+
+  - `GoogleInteractionsShared { pub studio: Settings, pub vertex: VertexSettings, pub mint: Arc<dyn MintAccessToken>,
+  pub tables: CatalogTables, pub model_alias_map: BTreeMap<String, String> }`, built once by the server:
+  config.sections.studio_identity, config.sections.vertex_credential_sources, a CredentialCache, CatalogTables over
+  the bundled catalog and litellm_settings.model_alias_map.
+
+  - `GoogleInteractionsConfig { pub provider: InteractionsProvider, pub shared: Arc<GoogleInteractionsShared>, pub
+  stream: StreamHandles }`, one per provider and call, since B10581's StreamHandles hold the call's logging state.
+
+  - `pub fn interaction_configs(shared: &Arc<GoogleInteractionsShared>, stream: &StreamHandles) ->
+  InteractionConfigs<GoogleInteractionsConfig>` builds B10584's pair, studio arm GoogleAiStudio and vertex arm
+  VertexAi. It is what B3507's handlers, B10527's InteractionCalls and B7845's session call per request.
+
+
+  The impls. Each method matches `self.provider` with no wildcard.
+
+  - ErrorClasses: `Error = GoogleInteractionError`; get_error_class answers its Status variant with the status,
+  message and headers, LiteLLM's BaseLLMException (base_llm/interactions/transformation.py L272-L282).
+
+  - InteractionAccess: Studio answers Ok(None) from both forms. Vertex reads VertexParams from litellm_params
+  (vertex_project and vertex_ai_project, vertex_location and vertex_ai_location, vertex_credentials and
+  vertex_ai_credentials through token_cache::access_token_source::configured_credentials) and mints through
+  `shared.mint` with safe_get_vertex_ai_credentials and safe_get_vertex_ai_project, answering ProviderAccess from the
+  AccessToken. access_blocking answers a BlockingInRuntime error when `Handle::try_current()` is Ok, and otherwise
+  drives the same mint on a current-thread runtime it builds for the call (tokio's rt feature in betterlite-vertex's
+  Cargo.toml).
+
+  - validate_environment (all three traits): Studio calls credentials::validate_environment with
+  `StudioParams { api_key }` from B10559's typed request.api_key, or None when litellm_params is None (L122-L138);
+  Vertex builds Content-Type, `Authorization: Bearer <token>` and then the caller's headers over both (L87-L98).
+
+  - get_complete_url: Studio calls urls::create_url with the api_base (empty means unset) and the typed key, which
+  raises MissingApiKey before any request (L140-L159); Vertex builds the target from the access and answers its
+  collection_url, with ?alt=sse on a stream (L100-L112).
+
+  - transform_request: one body for both arms, request::transform_request over the model, agent, input and an
+  InteractionOptions read from optional_params, answered as Params (L161-L252).
+
+  - transform_response: Logging::record_post_call (B10582) with the reply text and {"complete_input_dict": {}}, then
+  decode::transform_response with process_response_headers (betterlite-models call_helpers::headers) as the header
+  projection, answered as betterlite-interactions' InteractionsApiResponse whose hidden_params carry headers and
+  additional_headers (L254-L280).
+
+  - transform_get_request, transform_delete_request and transform_cancel_request: Studio calls
+  urls::lifecycle_request with Get, Delete or Cancel (L294-L374); Vertex the target's interaction_url plus :cancel for
+  cancel (L114-L149). Each answers PreparedRequest with empty params, LiteLLM's `(url, {})`.
+
+  - The responses: transform_get_response keeps only the headers in hidden_params (L311-L326);
+  transform_delete_response answers DeleteInteractionResult { success: true, id } on any 2xx and the Gemini error
+  otherwise (L345-L357); transform_cancel_response decodes the cancel record (L376-L389).
+
+  - ChunkTransform (B10581) calls decode::transform_streaming_response and answers InteractionsStreamChunk.
+
+  - SyncStreamingConfig and AsyncStreamingConfig build B10581's iterators with `Arc::new(self.clone())` as the
+  config, `CallStreamLogging::for_call(self.stream.clone())` as the logging, None for litellm_metadata and
+  custom_llm_provider as LiteLLM's handler passes (http_handler.py L299-L335), and a SharedApiBase over an
+  ApiBaseContext of shared.model_alias_map, shared.tables.context() and the Vertex hooks below. The sync form wraps the
+  buffered UpstreamResponse in InteractionBufferedResponse.
+
+
+  Shared pieces this needs. VertexInteractionsConfig's target, headers and lifecycle_request mint inside themselves.
+  Split each into a sync builder over an already-minted AccessToken that the async method calls after its mint, so
+  B1369's methods and vertex_lyria's interactions_url keep working and the new config calls the builders with
+  nothing copied. The api-base hooks the stream needs exist only as the private VertexHooks in
+  crates/betterlite-server/src/alerting/runtime/api_base.rs; move them to `pub struct VertexApiBaseHooks` in
+  betterlite-vertex model_urls/base_url.rs beside get_vertex_base_url and point the alerting resolver at it.
+
+
+  Records. The trait outputs are betterlite-interactions' types (types/response.rs), and studio_interactions decodes
+  into its own records (records.rs). Convert each record through serde text (to_string, then from_str), never by a
+  hand-written field copy, and add betterlite-interactions to betterlite-vertex's Cargo.toml (Cargo.lock follows). Read
+  optional_params into InteractionOptions by taking only the names InteractionOptions declares: B3490's list also holds
+  agent_config (utils/optional_params.rs), which LiteLLM's transform_request ignores and InteractionOptions'
+  deny_unknown_fields would refuse.
+
+
+  Errors (config/error.rs). GoogleInteractionError wraps StudioInteractionError and VertexInteractionsError, and adds
+  Status { status, message, headers }, `Params { field: &'static str }` for a litellm_params or optional param outside
+  its declared type, BlockingInRuntime, Record for a JSON conversion that fails, and Stream for the FieldTypeError a
+  stream iterator's setup answers (B10581's AsyncStreamError and SyncStreamError). It implements B3505's
+  ProviderFailure as GeminiAgentError does (studio_agents/config/error.rs): the Gemini or Status status, 400 for
+  Params, and 0 for the errors LiteLLM raises as a plain ValueError (missing key, missing model and agent, missing
+  Vertex project), the value that sends exception_type to APIConnectionError; message is the provider body for
+  Gemini and Status and the Display text for the rest.
+
+
+  Tests in studio_interactions::config::tests, through betterlite-http's own transports (async_create_interaction,
+  async_get_interaction, InteractionsHttpHandler's async_delete_interaction and async_cancel_interaction, and the
+  blocking create from a plain thread) against a betterlite_http_fixture mock. studio_create_: POST
+  {mock}/v1beta/interactions with x-goog-api-key from the typed key, Content-Type and Api-Revision 2026-05-20, the
+  model without gemini/ and response_mime_type folded into response_format; the answer carries the reply's fields, a
+  numeric usage and an unknown numeric field unchanged, and hidden headers; no key here and none in Settings answers
+  MissingApiKey with no request; a stream POSTs to ?alt=sse and its events arrive through into_stream, with one
+  success dispatch on interaction.completed. studio_reads_: get, delete (204 gives success true and the id, 404 gives
+  Status 404 with the body) and cancel (…:cancel) with an id that needs encoding. vertex_: with a fake
+  MintAccessToken, create POSTs to {base}/v1beta1/projects/<minted project>/locations/global/interactions with the
+  bearer token, a caller Authorization header wins, vertex_location us-central1 picks the regional host, an empty
+  minted project answers MissingProject and a mint error answers before any request, get, delete and cancel build the
+  interaction URL, and access_blocking works from a plain thread and answers BlockingInRuntime inside a runtime.
+  pair_: interaction_configs gives a Studio and a Vertex config over one shared value. failure_: each ValueError kind
+  reports status 0 and a Gemini 429 reports 429 through ProviderFailure. vertex_interactions::tests still pass, and the
+  alerting api-base tests pass on the moved hooks.
+scope:
+  paths:
+    - Cargo.lock
+    - crates/betterlite-vertex/Cargo.toml
+    - crates/betterlite-vertex/src/studio_interactions.rs
+    - crates/betterlite-vertex/src/studio_interactions/config.rs
+    - crates/betterlite-vertex/src/studio_interactions/config/**
+    - crates/betterlite-vertex/src/vertex_interactions/config.rs
+    - crates/betterlite-vertex/src/vertex_interactions/tests.rs
+    - crates/betterlite-vertex/src/model_urls/base_url.rs
+    - crates/betterlite-vertex/src/model_urls/tests.rs
+    - crates/betterlite-server/src/alerting/runtime/api_base.rs
+    - crates/betterlite-server/src/alerting/runtime/tests/api_base.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/interactions/transformation.py#L88-L389
+    why: GoogleAIStudioInteractionsConfig, every method the Studio arm binds; B1370 ported the steps, this task binds them to the traits.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/interactions/transformation.py#L35-L149
+    why: VertexAIInteractionsConfig's five overrides, the Vertex arm; B1369 ported the target and headers.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/base_llm/interactions/transformation.py#L272-L282
+    why: get_error_class raises BaseLLMException with the status, message and headers, which neither subclass overrides.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/common_utils.py#L375-L384
+    why: GEMINI_API_BASE, GOOGLE_API_KEY then GEMINI_API_KEY and the gemini/ strip, which studio_identity's Settings already resolved.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/http_handler.py#L299-L335
+    why: The stream iterators get the config and the logging object and no metadata or provider.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/streaming_iterator.py#L58-L67
+    why: The iterator's hidden params call get_api_base over the call's litellm_params, the reason the config carries the catalog and hooks.
+dod:
+  - text: >-
+      GoogleInteractionsConfig implements ErrorClasses, InteractionAccess, ChunkTransform, SyncStreamingConfig,
+      AsyncStreamingConfig, CreateInteractionConfig, GetInteractionConfig and InteractionLifecycleConfig for the Studio
+      and the Vertex arm over B1370's and B1369's functions, and each operation sends LiteLLM's request and answers its
+      record or its error.
+    proof: [config-tests]
+  - text: interaction_configs builds the pair B3499's create and B3495's and B3500's reads take, over one shared value.
+    proof: [config-tests]
+  - text: >-
+      Vertex's target, headers and lifecycle URL come from sync builders its async methods share, and the api-base hooks
+      live once in betterlite-vertex.
+    proof: [shared-pieces]
+  - text: The Vertex interaction, Lyria and alerting api-base tests still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: config-tests
+      why: an arm sends the wrong URL, headers or body, decodes a reply wrong, skips the access step, or reports the wrong failure status
+      run: cargo nextest run --locked -p betterlite-vertex --no-tests=fail -E 'test(/^studio_interactions::config::/)'
+    - id: shared-pieces
+      why: the Vertex builders or the api-base hooks were copied instead of shared
+      run: >-
+        if grep -q 'impl ApiBaseHooks for VertexHooks' crates/betterlite-server/src/alerting/runtime/api_base.rs; then exit 1; fi
+        && grep -q 'VertexApiBaseHooks' crates/betterlite-vertex/src/model_urls/base_url.rs
+        && cargo nextest run --locked -p betterlite-vertex --no-tests=fail -E 'test(/^vertex_interactions::/) | test(/^vertex_lyria::/) | test(/^model_urls::/)'
+    - id: regressions
+      why: the moved hooks broke the alerting api-base resolver
+      run: >-
+        grep -q 'VertexApiBaseHooks' crates/betterlite-server/src/alerting/runtime/api_base.rs
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^alerting::runtime::tests::api_base/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "Building GoogleInteractionsShared from ServerState and the pair per request: B3507, whose handlers B10527 moves into InteractionCalls, and B7845 for the Python session."
+  - "The booted-proxy cases: B10527 (tools/oracle/cases/interactions/create-basic.yaml and the other seven, routing/router-interaction-calls/) and B098 (interactions-native-stream/). B10527 also writes interactions/vertex-create.yaml for the Vertex arm, minting against a mock token_uri; get, delete and cancel always send gemini over HTTP."
+  - "The studio and vertex interaction functions themselves and their helper cases: B1370 and B1369."
+  - "The access step, the typed key and the pair: B10582, B10559 and B10584."
+  - "vertex_credentials, vertex_project and vertex_location stay in litellm_params, as GenAI's NativeContentConfig reads them; the access step turns them into a typed token at once (decision in the planner's report)."
+pitfalls:
+  - "LiteLLM adds x-goog-api-key only when litellm_params is truthy, and validate_environment always gets Some from create; a None EnvironmentRequest.litellm_params gives no key header even when GEMINI_API_KEY is set."
+  - "Vertex's caller headers go on last, so a caller Authorization replaces the minted bearer (L94-L98), while Studio's Content-Type and Api-Revision go on after the caller's (L129-L136)."
+  - "Vertex's validate_environment does not add Api-Revision: 2026-05-20; only the Studio arm does."
+  - "decode_studio_interaction reads a body that is not JSON as a Gemini error and JSON of the wrong shape as a record error; keep that split, the record error is not a ValueError."
+  - "The Vertex location falls back to global, never to vertex_location's ordinary region default (VERTEX_INTERACTIONS_DEFAULT_LOCATION, L14)."
+  - "GoogleInteractionsConfig must be Send + Sync for B3499's lookup bound; hold the mint as Arc<dyn MintAccessToken> and never a Mutex across the access await."
+  - "Under serde_json's arbitrary_precision a flattened map loses numbers that a typed field keeps; the usage and unknown-field test is what proves the record conversion."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

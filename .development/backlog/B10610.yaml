@@ -1,0 +1,13 @@
+id: B10610
+milestone: M8 platform
+title: /model_group/info expands wildcard deployments into their provider's models over the shared provider listing
+status: todo
+depends_on: [B10576, B10607]
+file: tasks/B10610-group-info-wildcard-expansion.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

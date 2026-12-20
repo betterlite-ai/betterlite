@@ -1,3 +1,7 @@
+use std::mem::take;
+use std::sync::Arc;
+
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_models::decisions::Json;
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::StreamOptions as WrapperStreamOptions;
@@ -11,6 +15,7 @@ use crate::api::chat_response_stream_tools::state::StreamSetup;
 use crate::api::responses_chat_output::assemble_response;
 use crate::api::responses_chat_output::records::{ChatCompletionResponse, RequestFields};
 use crate::api::responses_session_history::{ColdStorageReader, SessionHistory, SpendLogQuery};
+use crate::api::responses_tool_results::tool_output::store_tool_calls;
 
 use super::completions::{CompletionBody, CompletionClient, CompletionOutput};
 use super::error::{AsyncCallError, CallError, ConversionError};
@@ -90,6 +95,7 @@ where
         .await
         .map_err(CallError::Completion)?;
     finish(
+        &deps.cache,
         Delivery {
             input: prepared.input,
             request: prepared.request,
@@ -106,6 +112,7 @@ where
 }
 
 fn finish<Context>(
+    cache: &Arc<DualLocalCache>,
     delivery: Delivery<Context>,
     output: CompletionOutput,
 ) -> Result<CallOutcome<Context>, ConversionError>
@@ -113,8 +120,10 @@ where
     Context: StreamAssembly,
 {
     match output {
-        CompletionOutput::Response(chat) => response_outcome(&delivery, &chat),
-        CompletionOutput::Stream(body) => stream_outcome(delivery, body),
+        CompletionOutput::Response(chat) => response_outcome(&delivery, &chat, cache),
+        CompletionOutput::Stream(body) => delivery
+            .into_stream(cache, body)
+            .map(|stream| CallOutcome::Stream(Box::new(stream))),
         CompletionOutput::Unexpected { python_type } => {
             Err(ConversionError::UnexpectedResponse { python_type })
         }
@@ -125,55 +134,62 @@ where
 fn response_outcome<Context>(
     delivery: &Delivery<Context>,
     chat: &ChatCompletionResponse,
+    cache: &DualLocalCache,
 ) -> Result<CallOutcome<Context>, ConversionError> {
     let encoded = serde_json::to_value(&delivery.request)
         .map_err(|source| ConversionError::Request { source })?;
     let request: RequestFields =
         serde_json::from_value(encoded).map_err(|source| ConversionError::Request { source })?;
-    let assembled = assemble_response(&delivery.input, &request, chat, delivery.limits, || {
-        (delivery.sources.ids)()
-    })?;
+    let mut assembled =
+        assemble_response(&delivery.input, &request, chat, delivery.limits, || {
+            (delivery.sources.ids)()
+        })?;
+    store_tool_calls(cache, take(&mut assembled.cache_writes));
     Ok(CallOutcome::Response(Box::new(assembled)))
 }
 
 // The provider's SSE bytes go through B004's wrapper into B924's iterator, which owns every Responses event
-fn stream_outcome<Context>(
-    delivery: Delivery<Context>,
-    body: CompletionBody,
-) -> Result<CallOutcome<Context>, ConversionError>
+impl<Context> Delivery<Context>
 where
     Context: StreamAssembly,
 {
-    let source = ResponsesChunkSource::new(
-        ChunkSourceConfig {
-            provider: delivery
-                .identity
-                .custom_llm_provider
-                .clone()
-                .unwrap_or_else(|| DEFAULT_PROVIDER.to_owned()),
-            model: delivery.identity.model.clone(),
-            stream_options: delivery.stream_options.map(|options| WrapperStreamOptions {
-                include_usage: options.include_usage,
-            }),
-            now: system_instant,
-            next_id: Uuid::new_v4,
-        },
-        body,
-    );
-    let stream = ChatResponseStream::new(
-        StreamSetup {
-            model: &delivery.identity.model,
-            logging_context: delivery.context,
-            request_input: &delivery.input,
-            responses_api_request: &delivery.request,
-            custom_llm_provider: delivery.identity.custom_llm_provider.as_deref(),
-            litellm_metadata: delivery.litellm_metadata,
-            limits: delivery.limits,
-        },
-        delivery.sources,
-        source,
-    )?;
-    Ok(CallOutcome::Stream(Box::new(stream)))
+    fn into_stream(
+        self,
+        cache: &Arc<DualLocalCache>,
+        body: CompletionBody,
+    ) -> Result<ChatResponseStream<ResponsesChunkSource, Context>, ConversionError> {
+        let source = ResponsesChunkSource::new(
+            ChunkSourceConfig {
+                provider: self
+                    .identity
+                    .custom_llm_provider
+                    .clone()
+                    .unwrap_or_else(|| DEFAULT_PROVIDER.to_owned()),
+                model: self.identity.model.clone(),
+                stream_options: self.stream_options.map(|options| WrapperStreamOptions {
+                    include_usage: options.include_usage,
+                }),
+                now: system_instant,
+                next_id: Uuid::new_v4,
+            },
+            body,
+        );
+        let stream = ChatResponseStream::new(
+            StreamSetup {
+                model: &self.identity.model,
+                logging_context: self.context,
+                request_input: &self.input,
+                responses_api_request: &self.request,
+                custom_llm_provider: self.identity.custom_llm_provider.as_deref(),
+                litellm_metadata: self.litellm_metadata,
+                limits: self.limits,
+                cache: Arc::clone(cache),
+            },
+            self.sources,
+            source,
+        )?;
+        Ok(stream)
+    }
 }
 
 fn previous_response_id(request: &Json) -> Option<&str> {

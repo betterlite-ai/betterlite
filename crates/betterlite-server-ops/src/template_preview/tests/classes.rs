@@ -35,6 +35,7 @@ use betterlite_server_guardrails::{
     guardrail_dispatch::{
         classes::{ClassStore, GuardrailClasses},
         ports::{ClassPorts, VertexCredentials, load_stream_parts},
+        router_kinds::completion::CompletionSlot,
     },
     guardrail_ports::tool_policy::{AuthToolNames, StoreToolPolicies},
     guardrails::{catalog_apply::ports::NoSpans, unified_guardrail::apply_record::InvocationClock},
@@ -151,6 +152,7 @@ fn ports() -> ClassPorts {
         }),
         legacy_guardrails: legacy_guardrails::Settings::default(),
         add_function_to_prompt: false,
+        completion: CompletionSlot::new(),
     }
 }
 

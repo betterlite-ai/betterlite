@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::ready;
 use std::io::{Error as IoError, Result as IoResult, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -837,9 +838,9 @@ impl Harness {
 
     fn live_general_settings(&self) -> CurrentGeneralSettings {
         let live = Arc::clone(&self.live_settings);
-        Arc::new(move || {
-            let settings = live.lock().unwrap_or_else(PoisonError::into_inner);
-            settings.clone()
+        Arc::new(move || -> BoxFuture<'static, SettingsStore> {
+            let settings = live.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            Box::pin(ready(settings))
         })
     }
 

@@ -1,12 +1,13 @@
 use std::str::FromStr as _;
 
+use betterlite_error::envelope::DetailBody;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde_json::Number;
 
 use crate::model_group_budget::budget::BudgetFields;
-use crate::model_group_budget::errors::{BudgetRouteError, ValidationBody, ValidationIssue};
+use crate::model_group_budget::errors::{BudgetRouteError, ValidationIssue};
 
 const FIELDS: [&str; 4] = ["budget_id", "max_budget", "soft_budget", "budget_duration"];
 const BODY_LOC: &str = "body";
@@ -54,7 +55,7 @@ pub fn decode_access_group_budget(
     bytes: &[u8],
 ) -> Result<AccessGroupBudgetRequest, BudgetRouteError> {
     if bytes.is_empty() {
-        return Err(BudgetRouteError::Validation(ValidationBody {
+        return Err(BudgetRouteError::Validation(DetailBody {
             detail: vec![ValidationIssue {
                 kind: "missing",
                 loc: vec![BODY_LOC.to_owned()],
@@ -65,7 +66,7 @@ pub fn decode_access_group_budget(
     let value: Json = match serde_json::from_slice(bytes) {
         Ok(value) => value,
         Err(_error) => {
-            return Err(BudgetRouteError::Validation(ValidationBody {
+            return Err(BudgetRouteError::Validation(DetailBody {
                 detail: vec![ValidationIssue {
                     kind: "json_invalid",
                     loc: vec![BODY_LOC.to_owned()],
@@ -75,7 +76,7 @@ pub fn decode_access_group_budget(
         }
     };
     let Json::Object(object) = value else {
-        return Err(BudgetRouteError::Validation(ValidationBody {
+        return Err(BudgetRouteError::Validation(DetailBody {
             detail: vec![ValidationIssue {
                 kind: "model_attributes_type",
                 loc: vec![BODY_LOC.to_owned()],
@@ -112,9 +113,7 @@ fn decode_object(
         }
     }
     if !issues.is_empty() {
-        return Err(BudgetRouteError::Validation(ValidationBody {
-            detail: issues,
-        }));
+        return Err(BudgetRouteError::Validation(DetailBody { detail: issues }));
     }
     Ok(AccessGroupBudgetRequest {
         budget_id,

@@ -103,6 +103,11 @@ impl BudgetServices {
         Memory: MemoryCacheOps + 'static,
         Rows: SpendCounterRows + DbSpendCounterRows + 'static,
     {
+        // a broken spend cache must stop the boot, not fail the first limiter read
+        let _probe = spend_counter_cache
+            .in_memory_cache
+            .get_cache("")
+            .map_err(BudgetServicesError::Cache)?;
         let limiter = Arc::new(ModelBudgetLimiter {
             cache: BudgetCache::new(
                 Arc::clone(&spend_counter_cache),
@@ -124,7 +129,7 @@ impl BudgetServices {
         let end_user_limiter: Arc<dyn EndUserModelBudgetLimiter> =
             Arc::<ModelBudgetPorts<BudgetCache<Memory>>>::clone(&shared);
         let callback: Arc<dyn CallbackLogger> = shared;
-        let settled = settlement_ports(spend_counter_cache, settlement, reservations_enabled)?;
+        let settled = settlement_ports(spend_counter_cache, settlement, reservations_enabled);
         Ok(Self {
             key_limiter,
             user_limiter,
@@ -204,17 +209,19 @@ fn settlement_ports<Memory, Rows>(
     spend_counter_cache: Arc<DualCache<Memory>>,
     settlement: Option<SettlementParts<Rows>>,
     reservations_enabled: bool,
-) -> Result<SettlementPorts, BudgetServicesError>
+) -> SettlementPorts
 where
     Memory: MemoryCacheOps + 'static,
     Rows: SpendCounterRows + DbSpendCounterRows + 'static,
 {
     let Some(settlement_parts) = settlement else {
         if reservations_enabled {
-            return Err(BudgetServicesError::MissingSettlementBackend);
+            tracing::warn!(
+                "budget reservation is on but no database is configured, so no request reserves budget"
+            );
         }
         let no_settlement = Arc::new(NoSettlement);
-        return Ok(SettlementPorts {
+        return SettlementPorts {
             settlement: Arc::<NoSettlement>::clone(&no_settlement),
             releaser: Arc::<NoSettlement>::clone(&no_settlement),
             spend: Some(SpendCounters {
@@ -223,7 +230,7 @@ where
                 }),
                 writer: Arc::<NoSettlement>::clone(&no_settlement),
             }),
-        });
+        };
     };
     let engine = Arc::new(SpendCounterEngine {
         writes: Arc::new(SpendCounterWrites {
@@ -237,9 +244,9 @@ where
         reader: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         writer: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
     };
-    Ok(SettlementPorts {
+    SettlementPorts {
         settlement: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         releaser: Arc::<SpendCounterEngine<Memory, Rows>>::clone(&engine),
         spend: Some(spend),
-    })
+    }
 }

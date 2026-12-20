@@ -27,6 +27,7 @@ pub struct CreateInteractionRequest<'request> {
     pub input: Option<&'request InteractionInput>,
     pub optional_params: &'request Params,
     pub litellm_params: &'request Params,
+    pub api_key: Option<&'request SecretString>,
     pub provider: ProviderId,
     pub stream: bool,
     pub extra_headers: RequestHeaders,
@@ -41,6 +42,7 @@ pub struct CompleteUrlRequest<'request> {
     pub model: Option<&'request str>,
     pub agent: Option<&'request str>,
     pub litellm_params: &'request Params,
+    pub api_key: Option<&'request SecretString>,
     pub stream: bool,
 }
 
@@ -153,6 +155,7 @@ where
             headers: &request.extra_headers,
             model: request.model.unwrap_or_default(),
             litellm_params: Some(request.litellm_params),
+            api_key: request.api_key,
         })
         .map_err(CreateInteractionError::Provider)?;
     let base = api_base(request.litellm_params).map_err(CreateInteractionError::Parameters)?;
@@ -162,6 +165,7 @@ where
             model: request.model,
             agent: request.agent,
             litellm_params: request.litellm_params,
+            api_key: request.api_key,
             stream: request.stream,
         })
         .map_err(CreateInteractionError::Provider)?;

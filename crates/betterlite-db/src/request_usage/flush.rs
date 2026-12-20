@@ -119,7 +119,7 @@ pub struct SpendLogsJob<
     'run,
     LogWriter,
     LogClient,
-    LogFailures,
+    LogFailures: ?Sized,
     Guardrails,
     Tools,
     Models,
@@ -157,7 +157,7 @@ impl<LogWriter, LogClient, LogFailures, Guardrails, Tools, Models, Turns, Accoun
 where
     LogWriter: SpendLogsWriter,
     LogClient: SpendUpdateClient,
-    LogFailures: SpendLogFailureSink,
+    LogFailures: SpendLogFailureSink + ?Sized,
     Guardrails: GuardrailRollupSink,
     Tools: ToolSpendWriter,
     Models: ModelUsageWriter,

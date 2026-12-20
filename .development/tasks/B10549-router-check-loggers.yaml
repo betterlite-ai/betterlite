@@ -1,0 +1,82 @@
+id: B10549
+title: The startup router's prompt caching and model rate limit checks log their successes and failures
+description: >-
+  add_optional_pre_call_checks (router.py L2323-L2414) puts each optional check it builds into litellm.callbacks, so
+  request logging feeds it. PromptCachingDeploymentCheck.async_log_success_event pins the deployment that served a
+  long enough prompt for the call types completion, acompletion and anthropic_messages
+  (prompt_caching_deployment_check.py L112-L161), which is what its pre-call filter reads back. ModelRateLimitingCheck
+  counts the tokens a success used against the deployment's tpm and refunds an io token reservation on a failure,
+  with blocking twins for each (model_rate_limit_check.py L326-L447). In betterlite, B10544 builds both checks in
+  RouterServices (crates/betterlite-server/src/routing/router_core.rs), and B10548 keeps the one RouterCompletion
+  built over them in Shared, but no logger reaches either: RouterServices already implements betterlite-logging's
+  CallbackLogger for the prompt caching success and nobody registers it, and ModelRateLimits has
+  async_log_success_event, log_success_event, async_log_failure_event and log_failure_event (betterlite-router
+  model_rate_limits/service.rs) with no CallbackLogger over them. So pins are never written and tpm usage never counted.
+  Paths without a crate are under crates/betterlite-server/src/.
+
+
+  The model rate limit logger. In routing/model_rate_limits/logger.rs (declare it in routing/model_rate_limits.rs)
+  write `ModelRateLimitLogger`, a CallbackLogger whose callback_name is LiteLLM's class name ModelRateLimitingCheck.
+  Its success hooks read the deployment id, the model and the total tokens from the standard logging payload into
+  SuccessUsage and call the matching ModelRateLimits method; its failure hooks hand the request's io reservation
+  fields to the failure methods. RouterServices holds its ModelRateLimits behind an Arc and answers it through
+  `model_rate_limit_check()`, so the route's model_rate_limits stage and the logger share one counter.
+
+
+  Registration. When B10548's router_completion builds the RouterCompletion it keeps in Shared, register on
+  `state.shared.callbacks` (B10376's registry, which takes loggers after application()) the RouterServices value as
+  PromptCachingDeploymentCheck when its prompt_affinity() is Some and a ModelRateLimitLogger when its
+  model_rate_limit_check() is Some, both in CallbackList::Callbacks and once per process, since later calls answer the
+  kept RouterCompletion and register nothing.
+
+
+  Tests. routing/model_rate_limits/logger/tests.rs: a success event for a deployment with tpm 100 and 60 total tokens
+  makes the next pre-call check over 50 more tokens refuse it, and a failure event refunds a reservation the pre-call
+  made. app::inference::router_completion tests named `check_loggers_`: with both checks configured the registry lists
+  PromptCachingDeploymentCheck and ModelRateLimitingCheck once each after two router_completion calls; with neither
+  configured it lists none; a success event for a long prompt makes the next selection over the same group pick the
+  deployment that served it.
+scope:
+  paths:
+  - crates/betterlite-server/src/routing/model_rate_limits.rs
+  - crates/betterlite-server/src/routing/model_rate_limits/logger.rs
+  - crates/betterlite-server/src/routing/model_rate_limits/logger/**
+  - crates/betterlite-server/src/routing/router_core.rs
+  - crates/betterlite-server/src/app/inference/router_completion.rs
+  - crates/betterlite-server/src/app/inference/router_completion/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2323-L2414
+  why: Each optional check goes into litellm.callbacks when the router builds it.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pre_call_checks/prompt_caching_deployment_check.py#L112-L161
+  why: The success event that pins a prompt to its deployment.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pre_call_checks/model_rate_limit_check.py#L326-L447
+  why: The model rate limit check's success and failure hooks and their blocking twins.
+dod:
+- text: A ModelRateLimitLogger named ModelRateLimitingCheck counts a success's tokens and refunds a failure's reservation on the same ModelRateLimits the route stage reads.
+  proof: [logger-tests]
+- text: The kept RouterCompletion's RouterServices is registered once as PromptCachingDeploymentCheck, and the model rate limit logger once, each only when its check exists, so a served prompt pins its deployment for the next selection.
+  proof: [registration-tests]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^routing::model_rate_limits::logger::/) | test(/^app::inference::router_completion::tests::/)'
+  commands:
+  - id: logger-tests
+    why: the model rate limit logger misses a success or a failure, or counts on a second ModelRateLimits
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::model_rate_limits::logger::/)'
+  - id: registration-tests
+    why: a check's logger is missing, registered twice or registered for a check the config does not name
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::tests::check_loggers_/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "Building the checks: B10544. Keeping one RouterCompletion in Shared: B10548. The registry and its late registration: B10376."
+- "Turning the checks on and off from a database settings update: B10464, which keeps these loggers and lets them record nothing while their check is off."
+- "The deployment affinity callback's success hook: B10464 with the affinity flags."
+pitfalls:
+- "LiteLLM pins only for the three call types completion, acompletion and anthropic_messages; RouterServices' CallbackLogger already filters them, so register it as it is."
+- "The registry's write guard must not be held while router_completion builds its parts, or a logger that reads the registry deadlocks; register after the parts exist."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

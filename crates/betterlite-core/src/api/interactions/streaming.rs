@@ -1,5 +1,6 @@
 pub mod async_iterator;
 pub mod base;
+pub mod call_logging;
 pub mod error;
 pub mod logging;
 pub mod records;
