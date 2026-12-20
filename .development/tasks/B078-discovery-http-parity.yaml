@@ -145,6 +145,7 @@ description: >-
   the fixture, capture adapter and cases fit one task's line budget.
 scope:
   paths:
+    - "tools/oracle/src/http.rs"
     - tools/postgres-fixture/src/discovery_skills.rs
     - tools/postgres-fixture/src/discovery_skills/**
     - tools/postgres-fixture/fixtures/discovery-skills/**
