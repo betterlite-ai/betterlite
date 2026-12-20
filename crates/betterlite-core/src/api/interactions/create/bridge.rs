@@ -40,10 +40,10 @@ impl<'call> BridgeCall<'call> {
             model: prepared.routed.model.as_deref().unwrap_or_default(),
             input_json: prepared.input_json.as_ref(),
             optional_params: &prepared.optional_params,
-            extras: &prepared.failure.extra_kwargs,
+            extras: &prepared.extras,
             provider: &prepared.routed.provider,
             stream: request.stream,
-            metadata: litellm_metadata(&prepared.stripped_kwargs),
+            metadata: litellm_metadata(&prepared.extras),
             ids,
             zone,
             limits,
@@ -73,7 +73,7 @@ where
     };
     async_interactions_api_handler(operation, &request, context).await
 }
-fn iterator_setup<'call>(
+const fn iterator_setup<'call>(
     call: &'call BridgeCall<'call>,
     custom_llm_provider: Option<&'call str>,
 ) -> IteratorSetup<'call> {

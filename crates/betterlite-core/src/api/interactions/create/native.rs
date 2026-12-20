@@ -1,10 +1,10 @@
 use super::error::InteractionCreateError;
-use super::params::kwargs_pairs;
 use super::prepare::Prepared;
-use super::request::InteractionCreateRequest;
+use super::request::{InteractionCreateRequest, InteractionEndpoint};
 use crate::api::agents::item::error::ProviderFailure;
 use crate::api::interactions::utils::selection::InteractionsProvider;
 use crate::api::transcription_call::decisions_json;
+use betterlite_context::call_context::CallState;
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_http::interactions::base::{Logging, Params, RequestHeaders};
 use betterlite_http::interactions::create::asynchronous::async_create_interaction;
@@ -14,10 +14,11 @@ use betterlite_http::interactions::create::{
 use betterlite_logging::logging_interactions::completion::InteractionLoggingState;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_from_kwargs};
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use indexmap::IndexMap;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::error::Error as StdError;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -27,11 +28,13 @@ pub(crate) struct NativeSyncDeps<'deps> {
     pub(crate) clients: &'deps mut HttpClients,
     pub(crate) http: &'deps mut Logging,
     pub(crate) logging: &'deps mut LoggingState,
+    pub(crate) endpoint: &'deps InteractionEndpoint,
 }
 pub(crate) struct NativeAsyncDeps<'deps> {
     pub(crate) clients: &'deps mut HttpClients,
     pub(crate) http: &'deps mut Logging,
     pub(crate) logging: &'deps Arc<Mutex<Option<InteractionLoggingState>>>,
+    pub(crate) endpoint: &'deps InteractionEndpoint,
 }
 pub(crate) async fn call_async<Config, Call>(
     config: &Config,
@@ -48,29 +51,34 @@ where
     Config::Error: ProviderFailure,
     Call: StdError + Send + Sync + 'static,
 {
-    let NativeAsyncDeps {
-        clients,
-        http,
-        logging,
-    } = deps;
-    {
-        let mut held = logging.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(state) = held.as_mut() else {
-            return Err(InteractionCreateError::LoggingMissing);
-        };
-        record_call(&mut state.logging, prepared)?;
-    }
+    record_async_logging::<Config::Error, Call>(deps.logging, prepared)?;
     send_async::<Config, Call>(
         config,
         NativeSend {
-            clients,
-            http,
+            clients: deps.clients,
+            http: deps.http,
             request,
             prepared,
             kind,
+            endpoint: deps.endpoint,
         },
     )
     .await
+}
+fn record_async_logging<Provider, Call>(
+    logging: &Arc<Mutex<Option<InteractionLoggingState>>>,
+    prepared: &Prepared,
+) -> Result<(), InteractionCreateError<Provider, Call>>
+where
+    Provider: ProviderFailure,
+    Call: StdError + Send + Sync + 'static,
+{
+    let mut held = logging.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(state) = held.as_mut() else {
+        return Err(InteractionCreateError::LoggingMissing);
+    };
+    record_call(&mut state.logging, prepared)?;
+    Ok(())
 }
 struct NativeSend<'call, 'request> {
     clients: &'call mut HttpClients,
@@ -78,6 +86,7 @@ struct NativeSend<'call, 'request> {
     request: &'call InteractionCreateRequest<'request>,
     prepared: &'call Prepared,
     kind: InteractionsProvider,
+    endpoint: &'call InteractionEndpoint,
 }
 async fn send_async<Config, Call>(
     config: &Config,
@@ -97,8 +106,9 @@ where
         request,
         prepared,
         kind,
+        endpoint,
     } = send;
-    let native = PreparedNative::new::<Config, Call>(request, prepared)?;
+    let native = PreparedNative::new::<Config, Call>(request, prepared, endpoint)?;
     let sent = native.sent(request, prepared, kind);
     async_create_interaction(config, clients, http, None, &sent)
         .await
@@ -106,28 +116,36 @@ where
 }
 struct PreparedNative {
     request_timeout: Duration,
+    timeout: Option<Duration>,
     litellm_params: Params,
 }
 impl PreparedNative {
     fn new<Config, Call>(
         request: &InteractionCreateRequest<'_>,
         prepared: &Prepared,
+        endpoint: &InteractionEndpoint,
     ) -> Result<Self, InteractionCreateError<Config::Error, Call>>
     where
         Config: CreateInteractionConfig,
         Config::Error: ProviderFailure,
         Call: StdError + Send + Sync + 'static,
     {
-        let request_timeout = if request.timeout.is_some() {
+        let remaining = deadline_remaining(prepared.call_state);
+        let base = if request.timeout.is_some() {
             Duration::ZERO
         } else {
             let seconds = request.request_timeout.seconds;
             Duration::try_from_secs_f64(seconds)
                 .map_err(|source| InteractionCreateError::Timeout { seconds, source })?
         };
-        let litellm_params: Params = kwargs_pairs(&prepared.stripped_kwargs).collect();
+        let request_timeout = bounded_timeout(base, remaining);
+        let timeout = request
+            .timeout
+            .map(|explicit| bounded_timeout(explicit, remaining));
+        let litellm_params = native_params(&prepared.extras, endpoint);
         Ok(Self {
             request_timeout,
+            timeout,
             litellm_params,
         })
     }
@@ -145,16 +163,53 @@ impl PreparedNative {
         HttpCreateRequest {
             model: prepared.routed.model.as_deref(),
             agent: request.agent,
-            input: request.input,
+            input: prepared.native_input.as_ref(),
             optional_params: &prepared.optional_params,
             litellm_params: &self.litellm_params,
             provider: provider_id(kind, &prepared.routed.provider),
             stream: request.stream.unwrap_or(false),
             extra_headers,
             extra_body: request.extra_body.cloned(),
-            timeout: request.timeout,
+            timeout: self.timeout,
             request_timeout: self.request_timeout,
         }
+    }
+}
+fn native_params(extras: &Params, endpoint: &InteractionEndpoint) -> Params {
+    let mut params = extras.clone();
+    if let Some(api_base) = &endpoint.api_base {
+        params.insert(String::from("api_base"), JsonValue::Text(api_base.clone()));
+    }
+    if let Some(api_key) = &endpoint.api_key {
+        params.insert(
+            String::from("api_key"),
+            JsonValue::Text(api_key.expose_secret().to_owned()),
+        );
+    }
+    params
+}
+fn deadline_remaining(state: Option<CallState>) -> Option<Duration> {
+    let state = state?;
+    let deadline = state.deadline?;
+    Some(
+        deadline
+            .duration_since(state.billing_time)
+            .unwrap_or(Duration::ZERO),
+    )
+}
+fn bounded_timeout(timeout: Duration, remaining: Option<Duration>) -> Duration {
+    let Some(remaining) = remaining else {
+        return timeout;
+    };
+    let floor = if remaining.is_zero() {
+        Duration::from_nanos(1)
+    } else {
+        remaining
+    };
+    if timeout.is_zero() {
+        floor
+    } else {
+        timeout.min(floor)
     }
 }
 pub(crate) fn provider_id(kind: InteractionsProvider, provider: &str) -> ProviderId {
@@ -165,8 +220,12 @@ pub(crate) fn provider_id(kind: InteractionsProvider, provider: &str) -> Provide
     }
 }
 fn record_call(state: &mut LoggingState, prepared: &Prepared) -> Result<(), LoggingStateError> {
-    let call_id = prepared
-        .stripped_kwargs
+    let converted: IndexMap<String, Json> = prepared
+        .extras
+        .iter()
+        .map(|(name, value)| (name.clone(), decisions_json(value)))
+        .collect();
+    let call_id = converted
         .get("litellm_call_id")
         .cloned()
         .unwrap_or(Json::Null);
@@ -183,7 +242,7 @@ fn record_call(state: &mut LoggingState, prepared: &Prepared) -> Result<(), Logg
     )]);
     update_from_kwargs(
         state,
-        &prepared.stripped_kwargs,
+        &converted,
         Some(&litellm_params),
         CallUpdate {
             model: prepared.routed.model.clone(),

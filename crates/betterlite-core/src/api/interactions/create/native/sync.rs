@@ -7,7 +7,6 @@ use crate::api::interactions::utils::selection::InteractionsProvider;
 use betterlite_http::interactions::create::synchronous::create_interaction;
 use betterlite_http::interactions::create::{CreateInteractionConfig, CreateOutcome};
 use std::error::Error as StdError;
-
 pub(crate) fn call_sync<Config, Call>(
     config: &Config,
     deps: NativeSyncDeps<'_>,
@@ -27,9 +26,10 @@ where
         clients,
         http,
         logging,
+        endpoint,
     } = deps;
     record_call(logging, prepared)?;
-    let native = PreparedNative::new::<Config, Call>(request, prepared)?;
+    let native = PreparedNative::new::<Config, Call>(request, prepared, endpoint)?;
     let sent = native.sent(request, prepared, kind);
     create_interaction(config, clients, http, None, &sent)
         .map_err(|error| InteractionCreateError::Native(Box::new(error)))
