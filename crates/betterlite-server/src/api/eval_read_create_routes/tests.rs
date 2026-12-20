@@ -413,6 +413,7 @@ async fn finish(server: Serving) -> Captured {
     r#","extra_body":{"metadata":{"value":"explicit"},"flag":true}"#,
     Some("explicit")
 )]
+#[case::null_extras(r#","extra_body":null,"extra_query":null"#, None)]
 #[tokio::test]
 async fn create_metadata(#[case] extra: &str, #[case] expected: Option<&str>) {
     let (app, server) = provider("200 OK", RESULT);
@@ -484,6 +485,20 @@ async fn path_id_override() {
     r#"{"limit":4,"extra_query":{"limit":5},"custom_llm_provider":null}"#,
     PAGE,
     "GET /account/v1/evals?limit=5 HTTP/1.1"
+)]
+#[case::null_query(
+    Method::GET,
+    COLLECTION,
+    r#"{"extra_query":null}"#,
+    PAGE,
+    "GET /account/v1/evals?limit=20 HTTP/1.1"
+)]
+#[case::get_null_query(
+    Method::GET,
+    ITEM,
+    r#"{"extra_query":null}"#,
+    RESULT,
+    "GET /account/v1/evals/ev-1 HTTP/1.1"
 )]
 #[case::head_item(Method::HEAD, ITEM, "", RESULT, "GET /account/v1/evals/ev-1 HTTP/1.1")]
 #[case::head_list(

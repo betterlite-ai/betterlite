@@ -32,9 +32,11 @@ pub(super) enum CallError {
     Routing(#[from] EvalRouteError),
     #[error(transparent)]
     Hook(#[from] ProxyHookError),
-    #[error("the {name} field is missing or has the wrong type")]
+    #[error("the {0} field is missing")]
+    Missing(&'static str),
+    #[error("the {name} field has the wrong type")]
     Field {
-        name: &'static str,
+        name: String,
         #[source]
         source: serde_json::Error,
     },
@@ -78,7 +80,8 @@ impl CallError {
                 };
                 provider(&error.class, cause, redactor)
             }
-            Self::Field { name, .. } => field(name),
+            Self::Missing(name) => field(name),
+            Self::Field { name, .. } => field(&name),
             Self::Timeout(_) => field("timeout"),
             Self::Payload(_) | Self::Headers(_) => {
                 http(500, &JsonValue::from("Eval processing failed"))
