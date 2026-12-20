@@ -17,7 +17,11 @@ use crate::operation::video_create_character::{
 pub async fn execute<Metadata, Client>(
     request: VideoCreateCharacterRequest,
     _context: &CallContext<'_, Metadata, Client>,
-) -> Result<VideoCreateCharacterResult, DispatchError> {
+) -> Result<VideoCreateCharacterResult, DispatchError>
+where
+    Metadata: Sync,
+    Client: Sync,
+{
     let target = select(request, VideoCallKind::CreateCharacter)?;
     match target {
         Target::Sdk(direct, args) => direct.call(args).await,

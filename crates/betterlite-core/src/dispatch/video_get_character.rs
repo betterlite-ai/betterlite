@@ -8,7 +8,11 @@ use crate::operation::video_get_character::{VideoGetCharacterRequest, VideoGetCh
 pub async fn execute<Metadata, Client>(
     request: VideoGetCharacterRequest,
     _context: &CallContext<'_, Metadata, Client>,
-) -> Result<VideoGetCharacterResult, DispatchError> {
+) -> Result<VideoGetCharacterResult, DispatchError>
+where
+    Metadata: Sync,
+    Client: Sync,
+{
     let target = select(request, VideoCallKind::GetCharacter)?;
     match target {
         Target::Sdk(direct, args) => direct.call(args).await,
