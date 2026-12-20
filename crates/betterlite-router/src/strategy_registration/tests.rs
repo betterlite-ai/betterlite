@@ -91,6 +91,7 @@ pub(super) fn registration(completions: bool) -> StrategyRegistration<Embedder> 
             capability: completions.then_some(capability),
             clock: Arc::new(|| 0.0_f64),
             sampler,
+            plugins: BTreeMap::new(),
         },
         published: ArcSwap::from_pointee(Registries::default()),
         writes: Mutex::new(()),
@@ -166,4 +167,61 @@ pub(super) fn quality_default(
         .unwrap()
         .unwrap()
         .model
+}
+
+const EVERY_MARKER: &str = r#"
+model_list:
+  - model_name: semantic
+    litellm_params:
+      model: auto_router/semantic
+      auto_router_config: '{"routes": [{"name": "code", "utterances": ["write a function"]}]}'
+      auto_router_default_model: fallback
+      auto_router_embedding_model: embedder
+  - model_name: tiered
+    litellm_params:
+      model: auto_router/complexity_router
+      complexity_router_config:
+        tiers:
+          SIMPLE: small
+          MEDIUM: [middle, middle-b]
+  - model_name: quality
+    litellm_params:
+      model: auto_router/quality_router
+      quality_router_config:
+        available_models: []
+        default_model: fallback
+  - model_name: bandit
+    litellm_params:
+      model: auto_router/adaptive_router
+      adaptive_router_config:
+        available_models: [small, middle]
+  - model_name: small
+    litellm_params:
+      model: openai/gpt-4o-mini
+      input_cost_per_token: 0.000002
+    model_info:
+      input_cost_per_token: 0.000009
+      adaptive_router_preferences:
+        quality_tier: 1
+  - model_name: middle
+    litellm_params:
+      model: openai/gpt-4o
+    model_info:
+      input_cost_per_token: 0.000005
+  - model_name: small
+    litellm_params:
+      model: openai/gpt-4o-mini
+      input_cost_per_token: 0.5
+"#;
+
+pub(super) fn registered_markers() -> (StrategyRegistration<Embedder>, Declarations) {
+    let declared = load(EVERY_MARKER);
+    let registration = registration(false);
+    for deployment in &declared.markers {
+        register(&registration, deployment, &declared.facts).unwrap();
+    }
+    registration
+        .finalize_adaptive(&declared.markers, &declared.facts)
+        .unwrap();
+    (registration, declared)
 }

@@ -1,8 +1,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::strategy_registration::registry::Retired;
 use betterlite_config::sections::semantic_router as semantic_section;
+use futures_util::FutureExt as _;
 use rstest::rstest;
+use tokio_util::task::TaskTracker;
 
 use super::{complexity, declared, key, load, quality_default, register, registration, slots};
 use crate::strategy_registration::Release;
@@ -44,7 +47,9 @@ fn error_name(error: &RegistrationError) -> String {
         RegistrationError::RouteIndex(_) => "route index".to_owned(),
         RegistrationError::ComplexityConfig(_) => "complexity config".to_owned(),
         RegistrationError::CapabilityConfig(_) => "capability config".to_owned(),
-        RegistrationError::Scoring(_)
+        RegistrationError::Predictor(_)
+        | RegistrationError::Placement(_)
+        | RegistrationError::Scoring(_)
         | RegistrationError::Classifier(_)
         | RegistrationError::Capability(_)
         | RegistrationError::Forecast(_)
@@ -102,12 +107,6 @@ fn auto_router_required_keys(
     Some(""),
     "fallback default"
 )]
-#[case::hybrid_without_model(
-    "        classifier_type: hybrid\n        hybrid_boundary_margin: 0.1\n",
-    true,
-    None,
-    "model hybrid"
-)]
 #[case::llm_without_completion(
     "        classifier_type: llm\n        classifier_llm_config: {model: judge}\n",
     true,
@@ -128,6 +127,12 @@ fn auto_router_required_keys(
 )]
 #[case::capability_config_on_heuristic(
     "        capability_classifier_config: {efficient_tier: SIMPLE, capable_tier: COMPLEX, base_threshold: 0.5}\n",
+    true,
+    None,
+    "capability config"
+)]
+#[case::capability_rejects_prompt(
+    "        classifier_type: capability\n        classifier_llm_config: {model: judge, system_prompt: override}\n        capability_classifier_config: {efficient_tier: SIMPLE, capable_tier: COMPLEX, base_threshold: 0.5}\n",
     true,
     None,
     "capability config"
@@ -165,32 +170,30 @@ fn complexity_construction_accepts(#[case] config: &str, #[case] explicit: Optio
 }
 
 #[test]
+fn hybrid_without_model() {
+    let (mut deployment, facts) = complexity(
+        "        classifier_type: hybrid\n        hybrid_boundary_margin: 0.1\n        classifier_llm_config: {model: judge}\n",
+    );
+    declared(&mut deployment).classifier.classifier_llm_config = None;
+    let error = register(&registration(true), &deployment, &facts).unwrap_err();
+    assert_eq!(error_name(&error), "model hybrid");
+}
+
+#[test]
 fn slots_are_model_name_and_ordered_tags() {
     let facts = load("model_list: []\n").facts;
     let registration = registration(false);
-    register(
-        &registration,
-        &quality("q", &["a", "b"], Some("one")),
-        &facts,
-    )
-    .unwrap();
-    let error = register(
-        &registration,
-        &quality("q", &["a", "b"], Some("two")),
-        &facts,
-    )
-    .unwrap_err();
+    let insert = |tags: &[&str], model: &str| {
+        register(&registration, &quality("q", tags, Some(model)), &facts)
+    };
+    insert(&["a", "b"], "one").unwrap();
+    let error = insert(&["a", "b"], "two").unwrap_err();
     assert_eq!(
         error_name(&error),
         r#"duplicate Quality-router q ["a", "b"]"#
     );
-    register(
-        &registration,
-        &quality("q", &["b", "a"], Some("two")),
-        &facts,
-    )
-    .unwrap();
-    register(&registration, &quality("q", &[], Some("three")), &facts).unwrap();
+    insert(&["b", "a"], "two").unwrap();
+    insert(&[], "three").unwrap();
     let release = |tags: &[&str]| {
         let slot = key("q", tags);
         drop(registration.release(&Release {
@@ -202,14 +205,8 @@ fn slots_are_model_name_and_ordered_tags() {
     assert_eq!(release(&["a", "b"]), [key("q", &["b", "a"]), key("q", &[])]);
     assert_eq!(release(&["b", "a"]), [key("q", &[])]);
     assert_eq!(release(&[]), []);
-    assert!(
-        registration
-            .published
-            .load_full()
-            .quality
-            .entries
-            .is_empty()
-    );
+    let published = registration.published.load_full();
+    assert!(published.quality.entries.is_empty());
 }
 
 #[test]
@@ -223,12 +220,9 @@ fn a_failed_upsert_keeps_the_published_router() {
         model: &deployment.model,
         key: &deployment.key,
     };
+    let edited = quality("quality", &[], None);
     let error = registration
-        .upsert(
-            Some(&previous),
-            &quality("quality", &[], None),
-            &declared_set.facts,
-        )
+        .upsert(Some(&previous), &edited, &declared_set.facts)
         .unwrap_err();
     assert_eq!(error_name(&error), "quality default");
     assert!(Arc::ptr_eq(&before, &registration.published.load_full()));
@@ -246,10 +240,8 @@ fn a_regular_deployment_never_releases_a_router() {
         key: &deployment.key,
     });
     assert!(retired.tasks.is_empty());
-    assert_eq!(
-        slots(&registration.published.load_full().quality),
-        [key("quality", &[])]
-    );
+    let after = registration.published.load_full();
+    assert_eq!(slots(&after.quality), [key("quality", &[])]);
 }
 
 #[test]
@@ -260,22 +252,45 @@ fn adaptive_finalize_is_idempotent_and_needs_a_config() {
     registration
         .finalize_adaptive(&declared_set.markers, &declared_set.facts)
         .unwrap();
-    let first =
-        Arc::clone(&registration.published.load_full().adaptive.entries["bandit"][0].strategy);
+    let current =
+        || Arc::clone(&registration.published.load_full().adaptive.entries["bandit"][0].strategy);
+    let first = current();
     registration
         .finalize_adaptive(&declared_set.markers, &declared_set.facts)
         .unwrap();
-    let second =
-        Arc::clone(&registration.published.load_full().adaptive.entries["bandit"][0].strategy);
-    assert!(Arc::ptr_eq(&first, &second));
+    assert!(Arc::ptr_eq(&first, &current()));
     let bare = MarkerDeployment {
         key: key("bare", &[]),
         model: "auto_router/adaptive_router".to_owned(),
         marker: Marker::Adaptive(None),
     };
-    register(&registration, &bare, &declared_set.facts).unwrap();
+    let previous = &declared_set.markers[0];
+    let release = Release {
+        model: &previous.model,
+        key: &previous.key,
+    };
     let error = registration
-        .finalize_adaptive(&[bare], &declared_set.facts)
+        .upsert(Some(&release), &bare, &declared_set.facts)
         .unwrap_err();
     assert_eq!(error_name(&error), "adaptive config");
+    assert!(Arc::ptr_eq(&first, &current()));
+    register(&registration, &bare, &declared_set.facts).unwrap();
+    let missing = registration
+        .finalize_adaptive(&[bare], &declared_set.facts)
+        .unwrap_err();
+    assert_eq!(error_name(&missing), "adaptive config");
+}
+
+#[tokio::test]
+async fn retirement_waits_for_tasks() {
+    let tracker = TaskTracker::new();
+    let pending = tracker.token();
+    let retired = Retired {
+        tasks: vec![tracker.clone()],
+    };
+    let mut drain = Box::pin(retired.drained());
+    assert!(drain.as_mut().now_or_never().is_none());
+    assert!(tracker.is_closed());
+    drop(pending);
+    drain.await;
 }

@@ -1,81 +1,29 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::{
-    Embedder, complexity, declared, key, load, quality_default, register, registration, slots,
+    complexity, declared, key, quality_default, register, registered_markers, registration, slots,
 };
 use crate::adaptive_classification::request_type::RequestType;
+use crate::complexity_scoring::classify::PromptInput;
+use crate::routing_plugins::TierPlugins;
+use crate::strategy_registration::Release;
 use crate::strategy_registration::complexity::classifier::Classifier;
 use crate::strategy_registration::declarations::{
     Declarations, Marker, MarkerDeployment, QualityDeclaration,
 };
 use crate::strategy_registration::registry::AdaptiveEntry;
-use crate::strategy_registration::{Release, StrategyRegistration};
-
-const EVERY_MARKER: &str = r#"
-model_list:
-  - model_name: semantic
-    litellm_params:
-      model: auto_router/semantic
-      auto_router_config: '{"routes": [{"name": "code", "utterances": ["write a function"]}]}'
-      auto_router_default_model: fallback
-      auto_router_embedding_model: embedder
-  - model_name: tiered
-    litellm_params:
-      model: auto_router/complexity_router
-      complexity_router_config:
-        tiers:
-          SIMPLE: small
-          MEDIUM: [middle, middle-b]
-  - model_name: quality
-    litellm_params:
-      model: auto_router/quality_router
-      quality_router_config:
-        available_models: []
-        default_model: fallback
-  - model_name: bandit
-    litellm_params:
-      model: auto_router/adaptive_router
-      adaptive_router_config:
-        available_models: [small, middle]
-  - model_name: small
-    litellm_params:
-      model: openai/gpt-4o-mini
-      input_cost_per_token: 0.000002
-    model_info:
-      input_cost_per_token: 0.000009
-      adaptive_router_preferences:
-        quality_tier: 1
-  - model_name: middle
-    litellm_params:
-      model: openai/gpt-4o
-    model_info:
-      input_cost_per_token: 0.000005
-  - model_name: small
-    litellm_params:
-      model: openai/gpt-4o-mini
-      input_cost_per_token: 0.5
-"#;
-
-fn registered_markers() -> (StrategyRegistration<Embedder>, Declarations) {
-    let declared = load(EVERY_MARKER);
-    let registration = registration(false);
-    for deployment in &declared.markers {
-        register(&registration, deployment, &declared.facts).unwrap();
-    }
-    registration
-        .finalize_adaptive(&declared.markers, &declared.facts)
-        .unwrap();
-    (registration, declared)
-}
 
 #[test]
 fn builds_every_marker() {
     let (registration, _) = registered_markers();
     let published = registration.published.load_full();
     assert_eq!(slots(&published.semantic), [key("semantic", &[])]);
+    let semantic = &published.semantic.entries["semantic"][0].strategy.router;
+    assert_eq!(semantic.default_decision().model, "fallback");
     assert_eq!(slots(&published.quality), [key("quality", &[])]);
     assert_eq!(slots(&published.adaptive), [key("bandit", &[])]);
     let tiered = &published.complexity.entries["tiered"][0].strategy;
@@ -160,6 +108,16 @@ fn complexity_default_model(
 
 #[rstest]
 #[case::heuristic("        classifier_type: heuristic\n", true, "scorer")]
+#[case::heuristic_v2(
+    "        classifier_type: heuristic_v2\n        heuristic_v2_success_threshold: 0.875\n",
+    false,
+    "predictor"
+)]
+#[case::heuristic_first(
+    "        classifier_type: heuristic_first\n        heuristic_first_max_tier: SIMPLE\n        classifier_llm_config: {model: judge}\n",
+    true,
+    "llm"
+)]
 #[case::llm_with_model(
     "        classifier_type: llm\n        classifier_llm_config: {model: judge}\n",
     true,
@@ -180,15 +138,59 @@ fn classifier_choice(#[case] config: &str, #[case] completions: bool, #[case] ex
     let registration = registration(completions);
     register(&registration, &deployment, &facts).unwrap();
     let published = registration.published.load_full();
-    let built = match published.complexity.entries["tiered"][0]
+    let built = match &published.complexity.entries["tiered"][0]
         .strategy
         .classifier
     {
+        Classifier::Predictor(predictor) => {
+            assert_eq!(predictor.threshold.to_bits(), 0.875_f64.to_bits());
+            "predictor"
+        }
         Classifier::Scorer(_) => "scorer",
         Classifier::Llm(_) => "llm",
         Classifier::Capability(_) => "capability",
     };
     assert_eq!(built, expected);
+}
+
+#[test]
+fn scorer_uses_configured_signals() {
+    let (deployment, facts) = complexity(
+        "        custom_dimensions: [{name: biology, weight: 0.5, keywords: [enzyme]}]\n        reminder_markers: [{open: '<note>', close: '</note>'}]\n        return_raw_model_name: true\n        session_affinity_ttl_seconds: 12\n",
+    );
+    let mut registration = registration(false);
+    let timeout = Duration::from_millis(150);
+    let plugins = TierPlugins {
+        plugins: Vec::new(),
+        classifier: None,
+        classifier_timeout: timeout,
+    };
+    registration
+        .ports
+        .plugins
+        .insert(deployment.key.clone(), plugins);
+    register(&registration, &deployment, &facts).unwrap();
+    let published = registration.published.load_full();
+    let strategy = &published.complexity.entries["tiered"][0].strategy;
+    let Classifier::Scorer(scorer) = &strategy.classifier else {
+        panic!("expected the local scorer");
+    };
+    let input = PromptInput {
+        prompt: "Enzyme",
+        system_prompt: None,
+    };
+    let output = scorer.score_and_classify(&input).unwrap();
+    let signals = output.signals;
+    assert!(signals.iter().any(|signal| signal == "custom (biology)"));
+    assert_eq!(
+        strategy.plugins.as_ref().unwrap().classifier_timeout,
+        timeout
+    );
+    assert!(strategy.placement.return_raw_model_name);
+    assert_eq!(strategy.sessions.session_affinity_ttl_seconds, 12);
+    let markers = strategy.turns.reminder_markers.as_ref().unwrap();
+    assert_eq!(markers[0].open, "<note>");
+    assert_eq!(markers[0].close, "</note>");
 }
 
 #[test]
@@ -208,7 +210,11 @@ fn adaptive_complexity_and_pins() {
     registration.finalize_adaptive(&[], &facts).unwrap();
     let published = registration.published.load_full();
     assert!(published.deployment_affinity);
-    assert_eq!(slots(&published.adaptive), [adaptive.key.clone()]);
+    assert_eq!(slots(&published.adaptive), [key("adaptive", &["blue"])]);
+    let shared = &published.complexity.entries["adaptive"][0].strategy;
+    let placement = shared.adaptive.as_ref().unwrap();
+    let state = placement.lock().unwrap().snapshot().unwrap();
+    assert_eq!(state.available_models, ["small", "middle"]);
     assert!(matches!(
         &*published.adaptive.entries["adaptive"][0].strategy,
         AdaptiveEntry::Complexity(strategy) if strategy.model_name == "adaptive"

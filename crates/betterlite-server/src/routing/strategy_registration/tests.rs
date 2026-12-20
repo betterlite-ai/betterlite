@@ -94,8 +94,10 @@ fn pending_kinds(
     #[case] judged: bool,
     #[case] expected: Option<ClassifierKind>,
 ) {
-    let model = if judged { JUDGE } else { "" };
-    let declared = declaration(&format!("        classifier_type: {kind}\n{model}"));
+    let mut declared = declaration(&format!("        classifier_type: {kind}\n{JUDGE}"));
+    if !judged {
+        declared.classifier.classifier_llm_config = None;
+    }
     assert_eq!(pending_classifier(&declared), expected);
 }
 
@@ -132,6 +134,7 @@ fn startup_skips_a_pending_classifier_with_one_warning() {
             capability: None,
             clock: Arc::new(|| 0.0_f64),
             sampler,
+            plugins: BTreeMap::new(),
         },
         published: ArcSwap::from_pointee(Registries::default()),
         writes: Mutex::new(()),

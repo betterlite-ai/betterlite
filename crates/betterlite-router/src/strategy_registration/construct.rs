@@ -5,8 +5,7 @@ use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
 use super::Ports;
-use super::complexity::{self, ComplexityStrategy};
-use super::declarations::{CatalogFacts, Marker, MarkerDeployment, QualityDeclaration};
+use super::declarations::{CatalogFacts, MarkerDeployment, QualityDeclaration};
 use super::error::RegistrationError;
 use super::registry::SemanticEntry;
 use crate::adaptive_classification::config::AdaptiveRouterConfig;
@@ -14,38 +13,8 @@ use crate::adaptive_selection::AdaptiveSelection;
 use crate::quality_router::QualityRouter;
 use crate::semantic_router::service::{AutoRouter, AutoRouterSettings, RouteEmbedder};
 
-pub enum Built<E>
-where
-    E: RouteEmbedder + 'static,
-{
-    Semantic(SemanticEntry<E>),
-    Complexity(ComplexityStrategy),
-    Quality(QualityRouter),
-    Deferred,
-}
-
-// _add_deployment's strategy step: each marker's init_*_router_deployment
-pub(super) fn build<E>(
-    ports: &Ports<E>,
-    deployment: &MarkerDeployment,
-    facts: &CatalogFacts,
-) -> Result<Built<E>, RegistrationError>
-where
-    E: RouteEmbedder + 'static,
-{
-    let model_name = &deployment.key.model_name;
-    match &deployment.marker {
-        Marker::Semantic(declared) => semantic(ports, declared).map(Built::Semantic),
-        Marker::Complexity(declared) => {
-            complexity::build(ports, model_name, declared).map(Built::Complexity)
-        }
-        Marker::Quality(declared) => quality(model_name, declared, facts).map(Built::Quality),
-        Marker::Adaptive(_config) => Ok(Built::Deferred),
-    }
-}
-
 // init_auto_router_deployment checks the three keys in this order before AutoRouter reads its routes
-fn semantic<E>(
+pub(super) fn semantic<E>(
     ports: &Ports<E>,
     declared: &semantic_section::Deployment,
 ) -> Result<SemanticEntry<E>, RegistrationError>
@@ -74,7 +43,7 @@ where
 }
 
 // init_quality_router_deployment: the deployment's default model, else the config's, else an error
-fn quality(
+pub(super) fn quality(
     model_name: &str,
     declared: &QualityDeclaration,
     facts: &CatalogFacts,

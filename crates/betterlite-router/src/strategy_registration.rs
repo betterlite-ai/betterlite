@@ -1,10 +1,12 @@
 pub mod complexity;
-pub mod construct;
+mod construct;
 pub mod declarations;
 pub mod error;
 pub mod registry;
 mod tests;
 
+use std::collections::BTreeMap;
+use std::slice;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arc_swap::ArcSwap;
@@ -12,10 +14,10 @@ use arc_swap::ArcSwap;
 use crate::bandit_math::sampler::QualitySampler;
 use crate::capability_classifier::call::CapabilityCompletion;
 use crate::llm_classifier::call::ClassifierCompletion;
+use crate::routing_plugins::TierPlugins;
 use crate::semantic_router::service::RouteEmbedder;
 
-use self::complexity::ComplexityStrategy;
-use self::construct::{Built, adaptive, build};
+use self::construct::{adaptive, quality, semantic};
 use self::declarations::{CatalogFacts, Marker, MarkerDeployment};
 use self::error::RegistrationError;
 use self::registry::{AdaptiveEntry, Registries, Retired, StrategyKey};
@@ -30,6 +32,7 @@ where
     pub capability: Option<Arc<dyn CapabilityCompletion>>,
     pub clock: Arc<dyn Fn() -> f64 + Send + Sync>,
     pub sampler: fn() -> QualitySampler,
+    pub plugins: BTreeMap<StrategyKey, TierPlugins>,
 }
 
 // the router's four strategy registries: readers load the published set, writers build the next one beside it
@@ -65,19 +68,28 @@ where
             next.release(release.model, release.key)
         });
         let key = &deployment.key;
-        match build(&self.ports, deployment, facts)? {
-            Built::Semantic(entry) => next.semantic.insert(key, Arc::new(entry), "Auto-router")?,
-            Built::Complexity(strategy) => {
-                next.deployment_affinity |= strategy.deployment_pin;
+        let name = &key.model_name;
+        match &deployment.marker {
+            Marker::Semantic(declared) => {
+                let entry = semantic(&self.ports, declared)?;
+                next.semantic.insert(key, Arc::new(entry), "Auto-router")?;
+            }
+            Marker::Complexity(declared) => {
+                let strategy = complexity::build(&self.ports, key, declared, facts)?;
+                next.deployment_affinity |= strategy.sessions.uses_deployment_pin();
                 next.complexity
                     .insert(key, Arc::new(strategy), "Complexity-router")?;
             }
-            Built::Quality(router) => {
+            Marker::Quality(declared) => {
+                let router = quality(name, declared, facts)?;
                 next.quality
-                    .insert(key, Arc::new(router), "Quality-router")?
+                    .insert(key, Arc::new(router), "Quality-router")?;
             }
-            // set_model_list builds adaptive routers once the whole model_list is visible
-            Built::Deferred => {}
+            Marker::Adaptive(_) => {}
+        }
+        // Replacements have the whole catalog already, so the adaptive pass must succeed before publishing.
+        if previous.is_some() {
+            self.finish(&mut next, slice::from_ref(deployment), facts)?;
         }
         self.published.store(Arc::new(next));
         drop(writer);
@@ -85,6 +97,7 @@ where
     }
 
     // delete_deployment's strategy release
+    #[must_use]
     pub fn release(&self, release: &Release<'_>) -> Retired {
         let writer = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = Registries::clone(&self.published.load_full());
@@ -102,6 +115,18 @@ where
     ) -> Result<(), RegistrationError> {
         let writer = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = Registries::clone(&self.published.load_full());
+        self.finish(&mut next, deployments, facts)?;
+        self.published.store(Arc::new(next));
+        drop(writer);
+        Ok(())
+    }
+
+    fn finish(
+        &self,
+        next: &mut Registries<E>,
+        deployments: &[MarkerDeployment],
+        facts: &CatalogFacts,
+    ) -> Result<(), RegistrationError> {
         for deployment in deployments {
             let Marker::Adaptive(config) = &deployment.marker else {
                 continue;
@@ -110,38 +135,26 @@ where
                 continue;
             }
             let selection = adaptive(&self.ports, deployment, config.as_ref(), facts)?;
-            let entry = AdaptiveEntry::Standalone(Mutex::new(selection));
+            let entry = AdaptiveEntry::Standalone(Box::new(Mutex::new(selection)));
             next.adaptive
                 .insert(&deployment.key, Arc::new(entry), "Adaptive-router")?;
         }
-        let joined = adaptive_complexity(&next);
-        for (key, strategy) in joined {
-            let entry = AdaptiveEntry::Complexity(strategy);
-            next.adaptive
-                .insert(&key, Arc::new(entry), "Adaptive-router")?;
-        }
-        self.published.store(Arc::new(next));
-        drop(writer);
-        Ok(())
-    }
-}
-
-// the complexity routers configured with adaptive that no adaptive slot holds yet
-fn adaptive_complexity<E>(registries: &Registries<E>) -> Vec<(StrategyKey, Arc<ComplexityStrategy>)>
-where
-    E: RouteEmbedder + 'static,
-{
-    let mut joined = Vec::new();
-    for (model_name, tagged) in &registries.complexity.entries {
-        for entry in tagged.iter().filter(|entry| entry.strategy.adaptive) {
-            let key = StrategyKey {
-                model_name: model_name.clone(),
-                tags: entry.tags.clone(),
-            };
-            if !registries.adaptive.contains(&key) {
-                joined.push((key, Arc::clone(&entry.strategy)));
+        for (model_name, tagged) in &next.complexity.entries {
+            for entry in tagged
+                .iter()
+                .filter(|entry| entry.strategy.adaptive.is_some())
+            {
+                let key = StrategyKey {
+                    model_name: model_name.clone(),
+                    tags: entry.tags.clone(),
+                };
+                if !next.adaptive.contains(&key) {
+                    let joined = AdaptiveEntry::Complexity(Arc::clone(&entry.strategy));
+                    next.adaptive
+                        .insert(&key, Arc::new(joined), "Adaptive-router")?;
+                }
             }
         }
+        Ok(())
     }
-    joined
 }

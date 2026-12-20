@@ -5,11 +5,13 @@ use crate::adaptive_selection::error::AdaptiveSelectionError;
 use crate::capability_classifier::error::CapabilityError;
 use crate::capability_classifier::validation::ValidationError;
 use crate::capability_forecast::error::ForecastError;
+use crate::complexity_adaptive_placement::error::AdaptivePlacementError;
 use crate::complexity_config::error::ComplexityConfigError;
 use crate::complexity_scoring::error::ScoringError;
 use crate::llm_classifier::error::ClassifierError;
 use crate::quality_router::error::QualityRouterError;
 use crate::semantic_router::index::RouteIndexError;
+use crate::tier_artifact_predictor::error::PredictorError;
 use crate::tier_definitions::checks::ClassifierKind;
 
 #[derive(Debug, Error)]
@@ -52,6 +54,10 @@ pub enum RegistrationError {
     ComplexityConfig(#[from] ComplexityConfigError),
     #[error(transparent)]
     Scoring(#[from] ScoringError),
+    #[error(transparent)]
+    Predictor(#[from] PredictorError),
+    #[error(transparent)]
+    Placement(#[from] AdaptivePlacementError),
     #[error(transparent)]
     Classifier(#[from] ClassifierError),
     #[error(transparent)]

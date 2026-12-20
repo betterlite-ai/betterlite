@@ -38,7 +38,7 @@ where
 
 // a complexity router configured with adaptive shares its own entry with the adaptive registry
 pub enum AdaptiveEntry {
-    Standalone(Mutex<AdaptiveSelection>),
+    Standalone(Box<Mutex<AdaptiveSelection>>),
     Complexity(Arc<ComplexityStrategy>),
 }
 
@@ -55,7 +55,7 @@ where
 }
 
 // the background work of the strategies a write released
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Retired {
     pub tasks: Vec<TaskTracker>,
 }

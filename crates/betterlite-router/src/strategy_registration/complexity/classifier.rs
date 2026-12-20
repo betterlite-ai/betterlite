@@ -7,68 +7,82 @@ use crate::capability_classifier::service::CapabilityService;
 use crate::capability_classifier::settings::{
     Settings as CapabilitySettings, SettingsInputs as CapabilityInputs,
 };
-use crate::capability_classifier::validation::{validate_config, validate_tiers};
+use crate::capability_classifier::validation::{
+    validate_config, validate_prompt_policy, validate_tiers,
+};
 use crate::capability_forecast::config::{Calibration, Config as CapabilityConfig, ResponseFormat};
 use crate::classifier_context::settings::ContextSettings;
 use crate::complexity_config::Resolved;
 use crate::complexity_scoring::classify::Scorer;
-use crate::complexity_scoring::config::TierBoundaries;
+use crate::complexity_scoring::config::Config as ScoringConfig;
 use crate::llm_classifier::service::ClassifierService;
 use crate::llm_classifier::settings::{Settings, SettingsInputs};
 use crate::semantic_router::service::RouteEmbedder;
 use crate::strategy_registration::Ports;
 use crate::strategy_registration::error::RegistrationError;
-use crate::tier_definitions::checks::ClassifierKind;
+use crate::tier_artifact_predictor::artifact::resolve_tier_artifact;
+use crate::tier_artifact_predictor::predictor::TierSuccessPredictor;
+use crate::tier_definitions::checks::{ClassifierFallback, ClassifierKind};
 
-// the classifier one router calls: the local scorer, the LLM classifier service or the capability service
 pub enum Classifier {
-    Scorer(Scorer),
-    Llm(ClassifierService),
-    Capability(CapabilityService),
-}
-
-pub(super) struct ClassifierParts<'parts> {
-    pub(super) declared: &'parts ComplexityDeclaration,
-    pub(super) resolved: &'parts Resolved,
-    pub(super) boundaries: TierBoundaries,
-    pub(super) scorer: Scorer,
+    Scorer(Box<Scorer>),
+    Predictor(Box<TierSuccessPredictor>),
+    Llm(Box<ClassifierService>),
+    Capability(Box<CapabilityService>),
 }
 
 // the classifier prompt, format and circuit __init__ prepares; no classifier call happens here
 pub(super) fn classifier<E>(
     ports: &Ports<E>,
-    parts: ClassifierParts<'_>,
+    declared: &ComplexityDeclaration,
+    resolved: &Resolved,
 ) -> Result<Classifier, RegistrationError>
 where
     E: RouteEmbedder + 'static,
 {
-    let declared = parts.declared;
     let kind = ClassifierKind::from(declared.classifier.classifier_type);
     let capability = declared.capability.as_ref().map(capability_config);
     validate_config(kind, capability.as_ref())?;
     if kind.uses_llm() && declared.classifier.classifier_llm_config.is_none() {
         return Err(RegistrationError::MissingClassifierModel { kind });
     }
+    let mut scoring = ScoringConfig::resolve(&declared.scoring)?;
+    scoring
+        .custom_dimensions
+        .clone_from(&resolved.dimensions.dimensions);
     match kind {
         ClassifierKind::Llm | ClassifierKind::HeuristicFirst | ClassifierKind::Hybrid => {
-            llm_service(ports, parts, kind).map(Classifier::Llm)
+            llm_service(ports, declared, resolved, scoring, kind)
+                .map(Box::new)
+                .map(Classifier::Llm)
         }
-        ClassifierKind::Capability => {
-            capability_service(ports, &parts, capability).map(Classifier::Capability)
-        }
+        ClassifierKind::Capability => capability_service(ports, declared, resolved, capability)
+            .map(Box::new)
+            .map(Classifier::Capability),
         // llm_v2 and jev build their own clients, which B10489 adds here
         ClassifierKind::LlmV2 | ClassifierKind::Jev => {
             Err(RegistrationError::ClassifierUnavailable { kind })
         }
-        ClassifierKind::Heuristic | ClassifierKind::HeuristicV2 | ClassifierKind::Custom => {
-            Ok(Classifier::Scorer(parts.scorer))
+        ClassifierKind::HeuristicV2 => {
+            let config = declared
+                .predictor
+                .as_ref()
+                .ok_or(RegistrationError::ClassifierUnavailable { kind })?;
+            let artifact = resolve_tier_artifact(&config.artifact)?;
+            let predictor = TierSuccessPredictor::new(artifact, config.success_threshold)?;
+            Ok(Classifier::Predictor(Box::new(predictor)))
+        }
+        ClassifierKind::Heuristic | ClassifierKind::Custom => {
+            Ok(Classifier::Scorer(Box::new(Scorer::new(scoring)?)))
         }
     }
 }
 
 fn llm_service<E>(
     ports: &Ports<E>,
-    parts: ClassifierParts<'_>,
+    declared: &ComplexityDeclaration,
+    resolved: &Resolved,
+    scoring: ScoringConfig,
     kind: ClassifierKind,
 ) -> Result<ClassifierService, RegistrationError>
 where
@@ -78,21 +92,20 @@ where
         .classifier
         .as_ref()
         .ok_or(RegistrationError::ClassifierUnavailable { kind })?;
-    let declared = parts.declared;
     let settings = Settings::resolve(&SettingsInputs {
         classifier: &declared.classifier,
-        tiers: &parts.resolved.tiers,
-        boundaries: parts.boundaries,
-        heuristic_first_max_tier: parts.resolved.heuristic_first_max_tier.as_deref(),
-        hybrid_boundary_margin: parts.resolved.hybrid_boundary_margin,
-        classification_prompt: parts.resolved.classification_prompt.as_deref(),
-        classification_examples: parts.resolved.classification_examples.as_deref(),
+        tiers: &resolved.tiers,
+        boundaries: scoring.tier_boundaries,
+        heuristic_first_max_tier: resolved.heuristic_first_max_tier.as_deref(),
+        hybrid_boundary_margin: resolved.hybrid_boundary_margin,
+        classification_prompt: resolved.classification_prompt.as_deref(),
+        classification_examples: resolved.classification_examples.as_deref(),
         context: ContextSettings::from_config(&declared.context),
         model_declares_vision_support: declared.classifier_vision,
     })?;
     Ok(ClassifierService::new(
         settings,
-        parts.scorer,
+        Scorer::new(scoring)?,
         Arc::clone(completion),
         Arc::clone(&ports.clock),
     ))
@@ -100,27 +113,35 @@ where
 
 fn capability_service<E>(
     ports: &Ports<E>,
-    parts: &ClassifierParts<'_>,
+    declared: &ComplexityDeclaration,
+    resolved: &Resolved,
     capability: Option<CapabilityConfig>,
 ) -> Result<CapabilityService, RegistrationError>
 where
     E: RouteEmbedder + 'static,
 {
     let kind = ClassifierKind::Capability;
+    let input = &declared.classifier;
+    validate_prompt_policy(
+        input.classifier_llm_config.as_ref(),
+        resolved.classification_prompt.as_deref(),
+        resolved.classification_examples.as_deref(),
+        ClassifierFallback::from(input.classifier_fallback),
+    )?;
     let completion = ports
         .capability
         .as_ref()
         .ok_or(RegistrationError::ClassifierUnavailable { kind })?;
     // validate_config already refused a capability router without its config
-    let Some(declared) = capability else {
+    let Some(config) = capability else {
         return Err(RegistrationError::ClassifierUnavailable { kind });
     };
-    let checked = declared.validate()?;
-    validate_tiers(&checked, &parts.resolved.tiers)?;
+    let checked = config.validate()?;
+    validate_tiers(&checked, &resolved.tiers)?;
     let settings = CapabilitySettings::resolve(&CapabilityInputs {
-        classifier: &parts.declared.classifier,
+        classifier: &declared.classifier,
         capability: &checked,
-        model_declares_vision_support: parts.declared.classifier_vision,
+        model_declares_vision_support: declared.classifier_vision,
     })?;
     Ok(CapabilityService::new(
         settings,
