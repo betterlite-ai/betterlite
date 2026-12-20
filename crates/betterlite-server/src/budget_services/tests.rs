@@ -4,6 +4,7 @@ pub(crate) mod support;
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
+use std::mem::take;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -49,7 +50,7 @@ const COUNTER: &str = "spend:user:u1";
 const NO_BACKEND_WARNING: &str =
     "budget reservation is on but no database is configured, so no request reserves budget";
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct CapturedEvent {
     level: Level,
     message: String,
@@ -60,7 +61,7 @@ struct Events(Arc<Mutex<Vec<CapturedEvent>>>);
 
 impl Events {
     fn recorded(&self) -> Vec<CapturedEvent> {
-        self.0.lock().unwrap().clone()
+        take(&mut *self.0.lock().unwrap())
     }
 }
 
