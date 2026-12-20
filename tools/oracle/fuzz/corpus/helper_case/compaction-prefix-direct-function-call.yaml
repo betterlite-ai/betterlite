@@ -1,0 +1,14 @@
+kind: helper
+name: compaction-prefix-direct-function-call-seed
+call:
+  b10454:
+    request:
+      model: parent-model
+    items:
+      - {type: function_call, call_id: call_b10454_direct_seed, name: lookup, arguments: "{}"}
+      - {type: function_call_output, call_id: call_b10454_direct_seed, output: "42"}
+    tools: []
+    calls: []
+env: {}
+compare:
+  ignore: []
