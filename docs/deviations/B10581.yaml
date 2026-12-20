@@ -10,8 +10,9 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/streaming_iterator.py#L169-L183
   - what: >-
       When the sync iterator runs inside a tokio runtime, its async success handler is spawned on the tracker
-      and the sync handler runs immediately, so the sync handler finishes first; from a plain thread the async
-      handler runs to completion on a fresh current-thread runtime before the sync handler.
+      and the sync handler runs immediately on the iterator thread instead of waiting for the async handler;
+      from a plain thread the async handler runs to completion on a fresh current-thread runtime before the
+      sync handler.
     why: >-
       LiteLLM's run_async_function blocks a new event-loop thread until the handler completes when a loop is
       already running; a tokio worker cannot block on a nested runtime, and the sync iterator's shipped path is
