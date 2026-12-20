@@ -11,6 +11,7 @@ use betterlite_core::routes::CallType;
 use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use betterlite_server_guardrails::guardrails::callback_caps::traits::{
     HeaderHooks, HeadersContext, HookOverrides, PostCallHooks, PreCallReturn, ProxyCallback as _,
@@ -25,7 +26,7 @@ use tracing_subscriber::fmt::fmt;
 use super::SemanticFilterSlot;
 use super::callback::SemanticFilterCallback;
 use super::startup::{
-    FilterBlockError, filter_config, initialize_from_block, start_semantic_filter,
+    BlockSources, FilterBlockError, filter_config, initialize_from_block, start_semantic_filter,
 };
 use crate::db_settings_reload::ports::{SemanticFilterConfig, SemanticFilterReload as _};
 use crate::hooks::mcp_semantic_filter::{
@@ -171,6 +172,20 @@ fn block(fields: Vec<(&str, ConfigValue)>) -> ConfigValue {
         .map(|(key, value)| (key.to_owned(), value))
         .collect();
     ConfigValue::Object(object)
+}
+
+fn reference(variable: &str) -> ConfigValue {
+    ConfigValue::Text(format!("os.environ/{variable}"))
+}
+
+fn sources(variables: &[(&str, &str)]) -> BlockSources {
+    BlockSources {
+        secrets: Arc::new(SecretLookup::environment_only()),
+        environment: variables
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+    }
 }
 
 #[derive(Clone, Default)]
@@ -588,7 +603,8 @@ async fn startup_reads_the_config_block() {
         ),
         ("unrelated", ConfigValue::List(Vec::new())),
     ]);
-    initialize_from_block(Some(&raw), Some(&router(&filter_runtime)), &slot).await;
+    let filter_router = router(&filter_runtime);
+    initialize_from_block(Some(&raw), &sources(&[]), Some(&filter_router), &slot).await;
     assert_eq!(
         slot.current().unwrap().settings,
         settings("embed", 5_usize, 0.55_f64)
@@ -604,7 +620,8 @@ async fn startup_block_without_enabled_true_builds_nothing(#[case] raw: Option<C
     let (logs, _guard) = capture();
     let filter_runtime = runtime(false);
     let slot = SemanticFilterSlot::default();
-    initialize_from_block(raw.as_ref(), Some(&router(&filter_runtime)), &slot).await;
+    let filter_router = router(&filter_runtime);
+    initialize_from_block(raw.as_ref(), &sources(&[]), Some(&filter_router), &slot).await;
     assert!(slot.current().is_none());
     assert!(filter_runtime.built().is_empty());
     assert!(!logs.text().contains("Semantic filter init failed"));
@@ -618,7 +635,102 @@ fn startup_block_null_fields_keep_the_hook_defaults() {
         ("top_k", ConfigValue::Null),
         ("similarity_threshold", ConfigValue::Null),
     ]);
-    assert_eq!(filter_config(&raw), Ok(enabled_config()));
+    assert_eq!(
+        filter_config(&raw, &sources(&[])).unwrap(),
+        enabled_config()
+    );
+}
+
+#[tokio::test]
+async fn startup_block_reads_environment_references() {
+    let filter_runtime = runtime(false);
+    let slot = SemanticFilterSlot::default();
+    let raw = block(vec![
+        ("enabled", reference("FILTER_ON")),
+        ("embedding_model", reference("EMBED_MODEL")),
+        ("top_k", reference("FILTER_TOP_K")),
+        ("similarity_threshold", reference("FILTER_THRESHOLD")),
+    ]);
+    let environment = sources(&[
+        ("FILTER_ON", "true"),
+        ("EMBED_MODEL", "embed-env"),
+        ("FILTER_TOP_K", " 7 "),
+        ("FILTER_THRESHOLD", "0.45"),
+    ]);
+    let filter_router = router(&filter_runtime);
+    initialize_from_block(Some(&raw), &environment, Some(&filter_router), &slot).await;
+    assert_eq!(
+        slot.current().unwrap().settings,
+        settings("embed-env", 7_usize, 0.45_f64)
+    );
+}
+
+#[test]
+fn startup_block_reads_an_environment_flag_for_enabled() {
+    let raw = block(vec![("enabled", reference("FILTER_ON"))]);
+    let parsed = filter_config(&raw, &sources(&[("FILTER_ON", "on")])).unwrap();
+    assert_eq!(parsed, enabled_config());
+}
+
+#[rstest]
+#[case::unset(&[])]
+#[case::empty(&[("EMBED_MODEL", ""), ("FILTER_TOP_K", ""), ("FILTER_THRESHOLD", "")])]
+#[case::blank_model(&[("EMBED_MODEL", "  ")])]
+fn startup_block_unset_or_empty_references_keep_the_defaults(#[case] variables: &[(&str, &str)]) {
+    let raw = block(vec![
+        ("enabled", ConfigValue::Bool(true)),
+        ("embedding_model", reference("EMBED_MODEL")),
+        ("top_k", reference("FILTER_TOP_K")),
+        ("similarity_threshold", reference("FILTER_THRESHOLD")),
+    ]);
+    let parsed = filter_config(&raw, &sources(variables)).unwrap();
+    assert_eq!(parsed, enabled_config());
+}
+
+#[rstest]
+#[case::top_k_word("top_k", "many", "environment variable FILTER_VALUE must be a number")]
+#[case::top_k_fraction("top_k", "2.5", "environment variable FILTER_VALUE must be a number")]
+#[case::threshold_word(
+    "similarity_threshold",
+    "high",
+    "environment variable FILTER_VALUE must be a number"
+)]
+#[case::threshold_overflow(
+    "similarity_threshold",
+    "1e999",
+    "environment variable FILTER_VALUE must be a number"
+)]
+#[case::enabled_word("enabled", "maybe", "environment variable FILTER_VALUE must be a bool")]
+#[case::model_bool(
+    "embedding_model",
+    "true",
+    "litellm_settings.mcp_semantic_tool_filter.embedding_model must be a string"
+)]
+#[tokio::test]
+async fn startup_block_bad_environment_value_fails_the_step(
+    #[case] key: &str,
+    #[case] text: &str,
+    #[case] message: &str,
+) {
+    let raw = block(vec![
+        ("enabled", ConfigValue::Bool(true)),
+        (key, reference("FILTER_VALUE")),
+    ]);
+    let environment = sources(&[("FILTER_VALUE", text)]);
+    assert_eq!(
+        filter_config(&raw, &environment).unwrap_err().to_string(),
+        message
+    );
+    let (logs, _guard) = capture();
+    let filter_runtime = runtime(false);
+    let slot = SemanticFilterSlot::default();
+    let filter_router = router(&filter_runtime);
+    initialize_from_block(Some(&raw), &environment, Some(&filter_router), &slot).await;
+    assert!(slot.current().is_none());
+    assert!(
+        logs.text()
+            .contains(&format!("Semantic filter init failed: {message}"))
+    );
 }
 
 #[rstest]
@@ -648,11 +760,13 @@ async fn startup_block_of_the_wrong_type_fails_the_step(
     #[case] raw: ConfigValue,
     #[case] expected: FilterBlockError,
 ) {
-    assert_eq!(filter_config(&raw), Err(expected.clone()));
+    let error = filter_config(&raw, &sources(&[])).unwrap_err();
+    assert_eq!(error.to_string(), expected.to_string());
     let (logs, _guard) = capture();
     let filter_runtime = runtime(false);
     let slot = SemanticFilterSlot::default();
-    initialize_from_block(Some(&raw), Some(&router(&filter_runtime)), &slot).await;
+    let filter_router = router(&filter_runtime);
+    initialize_from_block(Some(&raw), &sources(&[]), Some(&filter_router), &slot).await;
     assert!(slot.current().is_none());
     assert!(filter_runtime.built().is_empty());
     assert!(

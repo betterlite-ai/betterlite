@@ -21,15 +21,18 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_auth::master_key_boot::counting::StoredSecretCounter;
 use betterlite_config::types::Config;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::python_hooks::{HooksError, PythonHooks};
 use betterlite_server_ops::hooks::mcp_semantic_filter::SemanticFilterRuntime;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
-use betterlite_server_ops::hooks::semantic_filter_proxy::startup::initialize_from_block;
+use betterlite_server_ops::hooks::semantic_filter_proxy::startup::{
+    BlockSources, initialize_from_block,
+};
 
 use crate::job_scheduler::BoxFuture;
 
@@ -48,9 +51,9 @@ pub trait SemanticFilterStartup: Send + Sync {
         router: Option<&'filter Arc<dyn SemanticFilterRuntime>>,
     ) -> BoxFuture<'filter, ()>;
 
-    // the slot run fills, which the runner gives ProxyLogging; a port without one leaves Shared an empty slot
+    // the runner hands over the lifespan's secret lookup and gets the slot run fills for ProxyLogging; a port without one leaves Shared an empty slot
     #[cfg_attr(test, mutants::skip)]
-    fn slot(&self) -> Option<Arc<SemanticFilterSlot>> {
+    fn handoff(&self, _secrets: &Arc<SecretLookup>) -> Option<Arc<SemanticFilterSlot>> {
         None
     }
 }
@@ -58,6 +61,9 @@ pub trait SemanticFilterStartup: Send + Sync {
 // _initialize_semantic_tool_filter over the slot Shared and the database reload hold
 pub struct SemanticFilterBoot {
     pub slot: Arc<SemanticFilterSlot>,
+    pub environment: BTreeMap<String, String>,
+    // the environment alone until the runner hands over the lookup its config built
+    pub secrets: RwLock<Arc<SecretLookup>>,
 }
 
 impl SemanticFilterStartup for SemanticFilterBoot {
@@ -66,12 +72,20 @@ impl SemanticFilterStartup for SemanticFilterBoot {
         block: Option<&'filter ConfigValue>,
         router: Option<&'filter Arc<dyn SemanticFilterRuntime>>,
     ) -> BoxFuture<'filter, ()> {
-        Box::pin(initialize_from_block(block, router, &self.slot))
+        Box::pin(async move {
+            let secrets = Arc::clone(&self.secrets.read().unwrap_or_else(PoisonError::into_inner));
+            let sources = BlockSources {
+                secrets,
+                environment: self.environment.clone(),
+            };
+            initialize_from_block(block, &sources, router, &self.slot).await;
+        })
     }
 
     // the lifespan tests run a fake port, and the step itself is tested in betterlite-server-ops
     #[cfg_attr(test, mutants::skip)]
-    fn slot(&self) -> Option<Arc<SemanticFilterSlot>> {
+    fn handoff(&self, secrets: &Arc<SecretLookup>) -> Option<Arc<SemanticFilterSlot>> {
+        *self.secrets.write().unwrap_or_else(PoisonError::into_inner) = Arc::clone(secrets);
         Some(Arc::clone(&self.slot))
     }
 }

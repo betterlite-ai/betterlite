@@ -162,10 +162,14 @@ impl<Memory: MemoryCacheOps> DatabaseSettingsReloads<Memory> {
     // the lifespan's slot is the one Shared lists, so the reload's remove_callbacks_by_type reaches the startup hook
     pub async fn reload_semantic_filter(&self) {
         let installed = installed_semantic_filter(&self.ports.failures.logging);
-        let filter: &dyn SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> = match installed {
-            Some(slot) => Arc::as_ref(slot),
-            None => self.semantic_filter.as_ref(),
-        };
+        let fallback: &dyn SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> =
+            self.semantic_filter.as_ref();
+        let filter = installed.map_or(
+            fallback,
+            |slot| -> &dyn SemanticFilterReload<Arc<dyn SemanticFilterRuntime>> {
+                Arc::as_ref(slot)
+            },
+        );
         let reloader = &mut *self.reloader.lock().await;
         reloader
             .reload_semantic_filter(self, Some(filter), self.semantic_filter_router.as_ref())

@@ -54,7 +54,7 @@ impl Booting<'_, '_> {
         let directory = prometheus_directory.as_deref();
         let shared = shared::shared(self.runner, first, &resolved, directory)?;
         let port = self.runner.inputs.semantic_filter.as_ref();
-        if let Some(slot) = port.and_then(|filter| filter.slot()) {
+        if let Some(slot) = port.and_then(|filter| filter.handoff(&shared.secrets)) {
             install_semantic_filter(&shared.proxy_logging, slot)
                 .map_err(|error| StepError::new("semantic_filter", error))?;
         }

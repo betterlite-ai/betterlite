@@ -19,4 +19,13 @@ deviations:
       ProxyHookError::Http holds a string detail, so the dict detail LiteLLM raises has no field to carry its copy.
       Status, error type and message match.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/mcp_semantic_filter/hook.py#L425-L426
+  - what: >-
+      An `enabled: os.environ/NAME` reference in litellm_settings.mcp_semantic_tool_filter never starts the filter at
+      startup, even when NAME is true. embedding_model, top_k and similarity_threshold references are resolved through
+      the lifespan's secret lookup and the shared env parser as LiteLLM resolves them.
+    why: >-
+      The lifespan gate in crates/betterlite/src/lifespan/startup/filter.rs (B8374's) runs before this step and only
+      accepts a literal true. LiteLLM resolves every os.environ/ value in the config before the gate reads enabled.
+      The block reader here resolves an enabled reference too, so the gate is the one place left to change.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5748-L5787
 kept_bugs: []
