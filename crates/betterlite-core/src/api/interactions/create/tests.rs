@@ -43,6 +43,7 @@ use indexmap::IndexMap;
 
 mod errors;
 mod forwarding;
+mod guards;
 mod routing;
 mod transport;
 
@@ -382,6 +383,7 @@ fn sync_create_calls_native_config_and_returns_response() {
         lookup.seen()[0].provider,
         InteractionsProvider::GoogleAiStudio
     );
+    assert_eq!(lookup.seen()[0].call_state, None);
     assert_native_logging(&harness.logging);
     assert_native_response_seen(&config);
 }

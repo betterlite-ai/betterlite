@@ -205,6 +205,7 @@ fn assert_rich_generation_config(optional: &Params) {
             "STOP"
         ))]))
     );
+    assert!(!config.contains_key("seed"));
 }
 
 fn assert_rich_optional_fields(optional: &Params) {

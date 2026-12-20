@@ -1,7 +1,7 @@
 use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
-use betterlite_context::call_context::CallState;
+use betterlite_context::call_context::{CallContext, CallState};
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::ErrorClass;
 use betterlite_http::interactions::base::Params;
@@ -255,6 +255,42 @@ impl AsyncResponsesOperation for Operation {
                 Ok(ResponsesAnswer::Stream(stream))
             }
         }
+    }
+}
+
+pub(super) struct CallContextOperation;
+
+impl CallContextOperation {
+    #[must_use]
+    pub(super) const fn new() -> Self {
+        Self
+    }
+}
+
+impl ResponsesOperation for CallContextOperation {
+    type Context = CallContext<'static>;
+    type Error = OperationError;
+
+    fn responses(
+        &self,
+        _request: &ResponsesRequest,
+        _context: Self::Context,
+    ) -> Result<SyncResponsesAnswer<Self::Error>, Self::Error> {
+        Ok(ResponsesAnswer::Complete(complete_response(RESPONSES_BODY)))
+    }
+}
+
+#[async_trait]
+impl AsyncResponsesOperation for CallContextOperation {
+    type Context = CallContext<'static>;
+    type Error = OperationError;
+
+    async fn aresponses(
+        &self,
+        _request: &ResponsesRequest,
+        _context: Self::Context,
+    ) -> Result<AsyncResponsesAnswer<Self::Error>, Self::Error> {
+        Ok(ResponsesAnswer::Complete(complete_response(RESPONSES_BODY)))
     }
 }
 
