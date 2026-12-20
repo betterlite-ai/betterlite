@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use super::callback::LiveCallback;
 use super::live::LiveGuardrail;
 use super::ports::ClassPorts;
+use super::router_kinds::completion::CompletionSlot;
 use super::semantic::EmbedderSlot;
 use crate::guardrails::callback_caps::traits::{ProxyCallback, ProxyCallbackSource};
 use crate::guardrails::pipeline_executor::hooks::{RegisteredEntry, RegisteredGuardrails};
@@ -115,6 +116,12 @@ impl<R: GuardrailRows + 'static> GuardrailClasses<R> {
     // ast-grep-ignore: no-one-line-functions - the task names GuardrailClasses::embedder so the lifespan can set the slot
     pub fn embedder(&self) -> &EmbedderSlot {
         &self.store.ports.embedder
+    }
+
+    #[must_use]
+    // ast-grep-ignore: no-one-line-functions - the task names GuardrailClasses::completion so B8790's start can set the slot
+    pub fn completion(&self) -> &CompletionSlot {
+        &self.store.ports.completion
     }
 
     #[must_use]
