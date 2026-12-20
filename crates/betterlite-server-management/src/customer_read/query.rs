@@ -69,3 +69,22 @@ impl IntoResponse for CustomerQueryError {
             .into_response()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::body::to_bytes;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse as _;
+
+    use super::{CustomerQueryError, QueryIssue};
+
+    #[tokio::test]
+    async fn customer_query_errors_answer_the_validation_detail() {
+        let error = CustomerQueryError::from(vec![QueryIssue::integer("page", "x")]);
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let expected = br#"{"detail":[{"type":"int_parsing","loc":["query","page"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":"x"}]}"#;
+        assert_eq!(body.as_ref(), expected.as_slice());
+    }
+}
