@@ -103,19 +103,8 @@ impl TryFrom<Object> for Breakpoint {
     type Error = serde_json::Error;
 
     fn try_from(object: Object) -> Result<Self, Self::Error> {
-        let mode = text_field(
-            &object,
-            "mode",
-            "prompt_cache_breakpoint mode must be explicit",
-        )?;
-        if mode.as_str() != "explicit" {
-            return Err(serde_json::Error::custom(
-                "prompt_cache_breakpoint mode must be explicit",
-            ));
-        }
-        Ok(Self {
-            mode: BreakpointMode::Explicit,
-        })
+        let mode = parse_breakpoint_mode(&object)?;
+        Ok(Self { mode })
     }
 }
 
@@ -160,4 +149,18 @@ pub struct ImageContent {
     pub file_id: Option<String>,
     pub image_url: Option<String>,
     pub prompt_cache_breakpoint: Option<Breakpoint>,
+}
+
+fn parse_breakpoint_mode(object: &Object) -> Result<BreakpointMode, serde_json::Error> {
+    let mode = text_field(
+        object,
+        "mode",
+        "prompt_cache_breakpoint mode must be explicit",
+    )?;
+    if mode.as_str() != "explicit" {
+        return Err(serde_json::Error::custom(
+            "prompt_cache_breakpoint mode must be explicit",
+        ));
+    }
+    Ok(BreakpointMode::Explicit)
 }
