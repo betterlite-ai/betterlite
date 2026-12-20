@@ -22,17 +22,18 @@ use betterlite_core::api::video_router_calls::types::VideoUpload;
 use betterlite_models::decisions::{Extra, Json as Field};
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::openai_video_identifiers::ids::decode_character_id;
-use serde::Serialize;
 
 use crate::api::provider_hints::{provider_from_body, provider_from_headers, provider_from_query};
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::api::vector_store_routes::validate_destination;
 use crate::auth::auth_headers::lowercased_headers;
-use crate::error_handlers::request::{LocationPart, ValidationIssue};
+use crate::error_handlers::request::{LocationPart::Field as Location, ValidationIssue};
 use crate::mcp::oauth_routes::body_failure;
+use crate::pre_call::route_type::RouteType;
 use crate::request_body::read_request_body;
 use crate::request_form::{RequestFormError, decode_request_form};
 
+type Rejection = Box<Response>;
 const PROVIDER: &str = "custom_llm_provider";
 
 pub(super) trait Resolver: Send + Sync {
@@ -41,6 +42,7 @@ pub(super) trait Resolver: Send + Sync {
 
 #[derive(Debug)]
 pub(super) struct Input {
+    pub(super) route_type: RouteType,
     pub(super) data: Object,
     pub(super) video: Option<VideoUpload>,
     pub(super) encoding: Option<Encoding>,
@@ -88,28 +90,20 @@ fn hint(parts: &Parts) -> Option<String> {
         .or_else(|| provider_from_query(parts.uri.query()).filter(|value| !value.is_empty()))
 }
 
-#[derive(Serialize)]
-struct Validation {
-    detail: Vec<ValidationIssue>,
-}
-
-fn invalid(missing: &[&str]) -> Box<Response> {
-    let detail = missing
+fn invalid(missing: &[&str]) -> Rejection {
+    let detail: Vec<_> = missing
         .iter()
         .map(|name| ValidationIssue {
             error_type: "missing".to_owned(),
-            loc: vec![
-                LocationPart::Field("body".to_owned()),
-                LocationPart::Field((*name).to_owned()),
-            ],
+            loc: vec![Location("body".to_owned()), Location((*name).to_owned())],
             msg: "Field required".to_owned(),
         })
         .collect();
-    let body = Json(Validation { detail });
+    let body = Json(BTreeMap::from([("detail", detail)]));
     Box::new((StatusCode::UNPROCESSABLE_ENTITY, body).into_response())
 }
 
-fn required(form: FormParts) -> Result<(Object, UploadFile), Box<Response>> {
+fn required(form: FormParts) -> Result<(Object, UploadFile), Rejection> {
     let mut fields = BTreeMap::new();
     let mut video = None;
     for part in form.items {
@@ -157,7 +151,7 @@ fn create_fields(parts: &Parts, data: &mut Object) -> Result<Option<Encoding>, I
     }))
 }
 
-pub(super) fn create(parts: &Parts, bytes: &[u8]) -> Result<Input, Box<Response>> {
+pub(super) fn create(parts: &Parts, bytes: &[u8]) -> Result<Input, Rejection> {
     let header = parts.headers.get(CONTENT_TYPE);
     let content_type = header.map(HeaderValue::as_bytes).unwrap_or_default();
     let form = match decode_request_form(bytes, content_type, &ApiLimits::default()) {
@@ -178,6 +172,7 @@ pub(super) fn create(parts: &Parts, bytes: &[u8]) -> Result<Input, Box<Response>
         .map_err(|error| Box::new(detail_response(400, &error.to_string())))?;
     Ok(Input {
         data,
+        route_type: RouteType::VideoCreateCharacter,
         video: Some(VideoUpload {
             field: "video".to_owned(),
             filename: file.filename,
@@ -191,27 +186,22 @@ pub(super) fn create(parts: &Parts, bytes: &[u8]) -> Result<Input, Box<Response>
 fn cached_body(parts: &Parts) -> Option<&ParsedBody> {
     parts
         .extensions
-        .get::<RequestBodyInput>()?
-        .cached_body
-        .as_ref()
+        .get::<RequestBodyInput>()
+        .and_then(|input| input.cached_body.as_ref())
 }
 
-fn body_provider(
-    settings: &Settings,
-    parts: &Parts,
-    bytes: &[u8],
-) -> Result<Option<String>, Box<Response>> {
+fn body_provider(cfg: &Settings, parts: &Parts, raw: &[u8]) -> Result<Option<String>, Rejection> {
     let input = RequestBodyInput {
         method: parts.method.to_string(),
         route_path: parts.uri.path().to_owned(),
         headers: lowercased_headers(&parts.headers),
         query_params: BTreeMap::new(),
-        body: bytes.to_vec(),
+        body: raw.to_vec(),
         client_requested_model: None,
         cached_body: cached_body(parts).cloned(),
         form_fields: None,
     };
-    let decoded = read_request_body(&input, settings, &ApiLimits::default())
+    let decoded = read_request_body(&input, cfg, &ApiLimits::default())
         .map_err(|error| Box::new(body_failure(&error)))?;
     match provider_from_body(&decoded.body) {
         Some(JsonValue::String(value)) => Ok(Some(value.clone()).filter(|name| !name.is_empty())),
@@ -229,12 +219,11 @@ pub(super) fn get(
     bytes: &[u8],
     id: &str,
     resolver: Option<&dyn Resolver>,
-) -> Result<Input, Box<Response>> {
+) -> Result<Input, Rejection> {
     let decoded = decode_character_id(id);
-    let raw = if decoded.character_id.is_empty() {
-        id.to_owned()
-    } else {
-        decoded.character_id
+    let raw = match decoded.character_id.as_str() {
+        "" => id,
+        value => value,
     };
     let from_id = decoded.custom_llm_provider.filter(|id| !id.is_empty());
     let supplied = match hint(parts) {
@@ -262,6 +251,7 @@ pub(super) fn get(
     });
     Ok(Input {
         data,
+        route_type: RouteType::VideoGetCharacter,
         video: None,
         encoding,
     })

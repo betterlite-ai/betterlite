@@ -55,6 +55,16 @@ fn gateway(status: &str, body: &str) -> (Router, Serving) {
 }
 
 fn deployment_gateway(status: &str, body: &str, model: &str, suffix: &str) -> (Router, Serving) {
+    configured_gateway(status, body, model, suffix, "api_key: sk-upstream")
+}
+
+fn configured_gateway(
+    status: &str,
+    body: &str,
+    model: &str,
+    suffix: &str,
+    credential: &str,
+) -> (Router, Serving) {
     let upstream = serve(
         reply(status, &[("content-type", "application/json")], body),
         Duration::ZERO,
@@ -64,15 +74,15 @@ fn deployment_gateway(status: &str, body: &str, model: &str, suffix: &str) -> (R
         "general_settings: {{master_key: sk-test, completion_model: m1}}
 model_list:
   - model_name: m1
-    litellm_params: {{model: {model}, api_base: 'http://{}{suffix}', api_key: sk-upstream}}
+    litellm_params: {{model: {model}, api_base: 'http://{}{suffix}', {credential}}}
     model_info: {{id: dep1}}",
         upstream.address
     );
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
+    let mut lookup = BTreeMap::new();
+    if credential == "api_key: null" {
+        lookup.insert("AZURE_AD_TOKEN".to_owned(), "ambient".to_owned());
     }
-    .load(&source)
-    .unwrap();
+    let config = ConfigLoader { lookup }.load(&source).unwrap();
     let server = state_for(&config);
     let hooks = Arc::new(RecordingProxyHooks::default());
     hooks.set_headers(BTreeMap::from([
@@ -715,6 +725,8 @@ async fn team_catalog() {
 #[case::unsupported("gemini")]
 #[case::unknown("invalid")]
 #[case::unavailable("edenai")]
+#[case::missing_base("hosted_vllm")]
+#[case::azure_missing_base("azure")]
 #[tokio::test]
 async fn direct_rejection(#[case] provider: &str) {
     let config = ConfigLoader {
@@ -804,14 +816,8 @@ fn lookup_media(#[case] media: &str, #[case] bytes: &str, #[case] provider: &str
         .body(())
         .unwrap()
         .into_parts();
-    let input = input::get(
-        &Settings::default(),
-        &parts,
-        bytes.as_bytes(),
-        "char_9",
-        None,
-    )
-    .unwrap();
+    let settings = Settings::default();
+    let input = input::get(&settings, &parts, bytes.as_bytes(), "char_9", None).unwrap();
     assert_eq!(input.data.get(PROVIDER).unwrap(), provider);
 }
 
@@ -821,14 +827,8 @@ fn lookup_media(#[case] media: &str, #[case] bytes: &str, #[case] provider: &str
 #[tokio::test]
 async fn lookup_body_error(#[case] bytes: &str) {
     let (parts, ()) = Request::get(GET).body(()).unwrap().into_parts();
-    let response = *input::get(
-        &Settings::default(),
-        &parts,
-        bytes.as_bytes(),
-        "char_9",
-        None,
-    )
-    .unwrap_err();
+    let settings = Settings::default();
+    let response = *input::get(&settings, &parts, bytes.as_bytes(), "char_9", None).unwrap_err();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let payload = to_bytes(response.into_body(), 4096).await.unwrap();
     let body: JsonValue = serde_json::from_slice(&payload).unwrap();
@@ -911,11 +911,8 @@ async fn azure_character(
     assert_eq!(body, serde_json::from_str::<JsonValue>(HERO).unwrap());
     let wire = finish(server).await.unwrap();
     assert_eq!(wire.line, format!("{expected} HTTP/1.1"));
-    assert!(
-        wire.head
-            .to_ascii_lowercase()
-            .contains("api-key: sk-upstream")
-    );
+    let headers = wire.head.to_ascii_lowercase();
+    assert!(headers.contains("api-key: sk-upstream"));
 }
 
 #[tokio::test]
@@ -939,4 +936,61 @@ fn invalid_arguments() {
     };
     assert_eq!(class.metadata().status_code, 400);
     assert_eq!(message, "invalid timeout");
+}
+
+#[rstest]
+#[case::deployment(
+    Method::GET,
+    GET,
+    "azure_ad_token: stored",
+    "stored",
+    "stable/characters/char_9"
+)]
+#[case::request(
+    Method::POST,
+    CREATE,
+    "azure_ad_token: stored",
+    "caller",
+    "override/characters"
+)]
+#[case::environment(
+    Method::GET,
+    GET,
+    "api_key: null",
+    "ambient",
+    "stable/characters/char_9"
+)]
+#[tokio::test]
+async fn azure_credentials(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] credential: &str,
+    #[case] token: &str,
+    #[case] suffix: &str,
+) {
+    let model = "azure/sora-2, api_version: stable";
+    let (app, server) = configured_gateway("200 OK", HERO, model, "", credential);
+    let mut call = request(method.clone(), path);
+    if method == Method::POST {
+        *call.body_mut() = Body::from(form(
+            &[
+                ("name", "hero"),
+                ("api_version", "override"),
+                ("azure_ad_token", "caller"),
+            ],
+            true,
+        ));
+    }
+    let (_, body) = send(app, call, StatusCode::OK).await;
+    assert_eq!(body, serde_json::from_str::<JsonValue>(HERO).unwrap());
+    let sent = finish(server).await.unwrap();
+    assert_eq!(
+        sent.line,
+        format!("{method} /openai/v1/videos?api-version={suffix} HTTP/1.1")
+    );
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains(&format!("authorization: bearer {token}"))
+    );
 }

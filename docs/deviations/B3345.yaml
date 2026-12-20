@@ -15,4 +15,7 @@ deviations:
   - what: Eden AI character requests return the unsupported provider error.
     why: The shared video selector reports Eden AI unavailable pending B5838.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L9723-L9724
+  - what: Character routes do not provide Azure OIDC assertion exchange or automatic token refresh.
+    why: The server exposes explicit Entra token acquisition but keeps the exchange and refresh grant sources private.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/common_utils.py#L362-L394
 kept_bugs: []

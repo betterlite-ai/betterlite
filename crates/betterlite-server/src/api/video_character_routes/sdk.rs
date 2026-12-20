@@ -1,8 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::tls::TlsPolicy;
+use betterlite_config::{sections::settings::JsonValue, tls::TlsPolicy};
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_character_calls::error::CharacterCallFailure;
@@ -16,21 +15,16 @@ use betterlite_core::api::video_records::CharacterObject;
 use betterlite_core::api::video_router_calls::calls::{VideoRouterCalls, VideoRouterError};
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
 use betterlite_core::operation::video_create_character::Direct;
-use betterlite_error::error::ErrorClass;
-use betterlite_error::error::details::ResponseDetails;
+use betterlite_error::error::{ErrorClass, details::ResponseDetails};
 use betterlite_http::interactions::base::clients::HttpClients;
-use betterlite_logging::logging_pre_post::env::{
-    DebugSettings, GlobalFlags, PrePostEnv, TracingSink,
-};
-use betterlite_logging::logging_privacy::request::Decision;
-use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::{logging_pre_post::env::TracingSink, logging_state::LoggingState};
 use betterlite_models::decisions::Extra;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::openai_base_config::Object;
+use betterlite_vertex::genai::session::logging_env;
 use serde::Deserialize;
 
-use super::catalog::Catalog;
-use super::transport::Provider;
+use super::{catalog::Catalog, transport::Provider};
 use crate::state::ServerState;
 
 pub(super) struct Calls {
@@ -42,14 +36,14 @@ pub(super) struct Calls {
 }
 
 #[derive(Deserialize)]
-struct Arguments {
+pub(super) struct Arguments {
     name: Option<String>,
     character_id: Option<String>,
-    custom_llm_provider: String,
+    pub(super) custom_llm_provider: String,
     litellm_call_id: Option<String>,
     timeout: Option<f64>,
     #[serde(flatten)]
-    extra: Extra,
+    pub(super) extra: Extra,
 }
 
 type Answer = Result<VideoReply, VideoRouterError>;
@@ -127,60 +121,37 @@ impl Calls {
             .map_err(|error| invalid(&format!("invalid {}", error.path())))?;
         let upload = args.uploads.pop();
         let (filename, bytes) = upload.map(|file| (file.filename, file.bytes)).unzip();
-        let name = &fields.custom_llm_provider;
-        let provider = Provider::resolve(&self.server, name, deployment, filename.as_deref())?;
+        let provider = Provider::resolve(&self.server, &fields, deployment, filename.as_deref())?;
         let log = self
             .logging
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        let mut log_state = log.ok_or_else(|| invalid("character call already started"))?;
-        if fields.timeout.is_none() {
-            fields.timeout = deployment.map(|selected| selected.timeout_seconds);
-        }
-        let character = self.send(fields, bytes, &provider, &mut log_state).await?;
-        response(&character, deployment)
-    }
-
-    async fn send(
-        &self,
-        fields: Arguments,
-        bytes: Option<Vec<u8>>,
-        provider: &Provider<'_>,
-        log: &mut LoggingState,
-    ) -> Result<CharacterObject, VideoRouterError> {
+        let mut state = log.ok_or_else(|| invalid("character call already started"))?;
+        fields.timeout = fields
+            .timeout
+            .or_else(|| deployment.map(|row| row.timeout_seconds));
         let shared = &self.server.shared;
         let tls = TlsPolicy::resolve(&self.server.config, &shared.environment, None)
             .map_err(|_error| invalid("invalid TLS settings"))?;
         let mut clients = HttpClients::new(tls, Arc::clone(&shared.client.policy));
-        let env = PrePostEnv {
-            debug: DebugSettings::default(),
-            globals: GlobalFlags::default(),
-            decision: Decision {
-                content: false,
-                key_info: false,
-            },
-            redactor: &self.server.executor.redactor,
-            log: &TracingSink,
-            input_callbacks: &[],
-            sentry: None,
-            logger_fn: None,
-            now: self.server.virtual_key_auth.clock.now().fixed_offset(),
-        };
+        let mut env = logging_env(&self.server.executor.redactor, &TracingSink);
+        env.now = self.server.virtual_key_auth.clock.now().fixed_offset();
         let mut transport =
-            CharacterTransport::with_generated_boundary(provider, &mut clients, log, &env);
+            CharacterTransport::with_generated_boundary(&provider, &mut clients, &mut state, &env);
         let timeout = self.server.config.litellm_settings.request_timeout;
         let deps = CharacterCallDeps {
             redactor: env.redactor,
             request_timeout_seconds: timeout.unwrap_or(DEFAULT_TIMEOUT_SECONDS),
         };
-        fields
+        let character = fields
             .run(&mut transport, deps, bytes)
             .await
             .map_err(|error| VideoRouterError::Mapped {
                 message: env.redactor.redact_string(&error.to_string()),
                 class: error.class,
-            })
+            })?;
+        response(&character, deployment)
     }
 }
 

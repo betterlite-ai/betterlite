@@ -1,18 +1,14 @@
-use std::collections::BTreeMap;
-
+use crate::api::realtime_routes::RealtimeFailure as Failure;
+use axum::Json;
 use axum::response::{IntoResponse as _, Response};
-use axum::{Json, http::HeaderMap};
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_error::envelope::is_unsafe_header_name;
-use betterlite_error::proxy_exception::{
-    ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
-};
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_openai::openai_base_config::Object;
 
-use super::input::Encoding;
-use super::{Call, VERSION};
+use super::{Call, VERSION, input::Encoding};
 use crate::api::response_tail::{finish_body, header_cost, header_input};
 use crate::api::vector_file_routes::failure::internal_error;
 use crate::auth::auth_headers::lowercased_headers;
@@ -20,8 +16,7 @@ use crate::custom_headers::custom_headers;
 use crate::custom_headers::input::{KeyHeaderView, LoggingHeaderView};
 use crate::error_handlers::handlers::proxy_exception_response;
 use crate::error_handlers::request::{ErrorRequest, ProxyFailure};
-use crate::failure_hook::hook::FailureKey;
-use crate::failure_hook::ports::RequestStatus;
+use crate::failure_hook::{hook::FailureKey, ports::RequestStatus};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::rewrites::resolve_call_id;
@@ -31,30 +26,19 @@ use crate::proxy_logging::state::{FailureCall, route_hooks};
 use crate::proxy_logging::state::route_hooks::post_call_response_headers_hook as response_headers;
 use crate::sse_error_frames::exception_detail_parts;
 
-fn exception(status: u16, message: String) -> ProxyException {
-    ProxyException::new(ProxyExceptionInit {
-        message,
-        error_type: openai_error_type_for(status).to_owned(),
-        code: ExceptionCode::Status(i64::from(status)),
-        param: None,
-        headers: BTreeMap::new(),
-        openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
-    })
-}
-
 pub(super) fn hook_error(error: ProxyHookError) -> ProxyException {
-    match error {
-        ProxyHookError::Proxy(source) => *source,
-        ProxyHookError::Http { status, detail } => exception(status, detail),
+    let (status, message) = match error {
+        ProxyHookError::Proxy(source) => return *source,
+        ProxyHookError::Http { status, detail } => (status, detail),
         ProxyHookError::GuardrailRaised {
             status, message, ..
-        } => exception(status, message),
+        } => (status, message),
         other @ (ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::ModifyResponse(_)
         | ProxyHookError::RejectedRequest { .. }
-        | ProxyHookError::Other(_)) => exception(500, other.to_string()),
-    }
+        | ProxyHookError::Other(_)) => (500, other.to_string()),
+    };
+    Failure::http(status, message).proxy_exception()
 }
 
 impl Call<'_> {
@@ -65,8 +49,8 @@ impl Call<'_> {
         log: (LoggingHeaderView, Object),
         mut data: Object,
     ) -> Response {
-        let logged_id = log.1.get("litellm_call_id").and_then(JsonValue::as_str);
-        let id = logged_id.unwrap_or_default();
+        let logged = log.1.get("litellm_call_id").and_then(JsonValue::as_str);
+        let id = logged.unwrap_or_default();
         let hidden = value
             .as_object_mut()
             .and_then(|body| body.remove("_hidden_params"))
@@ -80,39 +64,27 @@ impl Call<'_> {
                 Ok(_) => return internal_error(),
                 Err(error) => return self.failure(hook_error(error), data, id).await,
             };
-        let headers = self.headers(&body, &data, &hidden, &log).await;
-        finish_body(&mut body, &data);
-        if let Some(policy) = encoding
-            && let Err(error) = policy.apply(&mut body, &hidden)
-        {
-            let raised = exception(500, error.to_string());
-            return self.failure(raised, data, id).await;
-        }
-        (headers, Json(body)).into_response()
-    }
-
-    async fn headers(
-        &self,
-        body: &Object,
-        data: &Object,
-        hidden: &Object,
-        log: &(LoggingHeaderView, Object),
-    ) -> HeaderMap {
-        let proxy = &self.state.server.shared.proxy_logging;
-        let id = log.1.get("litellm_call_id").and_then(JsonValue::as_str);
         let view = KeyHeaderView::from_key(self.key).unwrap_or_default();
-        let mut input = header_input(view, id, hidden, &log.1, header_cost(hidden, data));
-        input.logging = Some(log.0.clone());
+        let mut input = header_input(view, logged, &hidden, &log.1, header_cost(&hidden, &data));
+        input.logging = Some(log.0);
         input.version = Some(VERSION.to_owned());
         let response = JsonValue::Object(body.clone());
-        let custom = response_headers(proxy, data, self.key, &response, None).await;
+        let custom = response_headers(proxy, &data, self.key, &response, None).await;
         input.extra.extend(
             custom
                 .into_iter()
                 .filter(|(name, _)| !is_unsafe_header_name(name))
                 .map(|(name, value)| (name, JsonValue::from(value))),
         );
-        custom_headers(&input, self.state.server.config.sections.detailed_timing)
+        let headers = custom_headers(&input, self.state.server.config.sections.detailed_timing);
+        finish_body(&mut body, &data);
+        if let Some(policy) = encoding
+            && let Err(error) = policy.apply(&mut body, &hidden)
+        {
+            let raised = Failure::http(500, error.to_string()).proxy_exception();
+            return self.failure(raised, data, id).await;
+        }
+        (headers, Json(body)).into_response()
     }
 
     pub(super) async fn denied(&self, error: PreCallError) -> Response {
@@ -123,7 +95,7 @@ impl Call<'_> {
             PreCallFailure::RateLimited(limit) => rate_limited_exception(&limit),
             PreCallFailure::Http { status, detail } => {
                 let (message, fields) = exception_detail_parts(&detail);
-                let mut raised = exception(status, message);
+                let mut raised = Failure::http(status, message).proxy_exception();
                 raised.provider_specific_fields = fields.unwrap_or_default();
                 raised
             }
@@ -143,17 +115,18 @@ impl Call<'_> {
             return internal_error();
         };
         let redactor = &self.state.server.executor.redactor;
-        let mut raised = exception(status, redactor.redact_internal_details(&message));
+        let mut raised =
+            Failure::http(status, redactor.redact_internal_details(&message)).proxy_exception();
         raised.error_type = error_type;
         raised.param = param;
         self.failure(raised, data, id).await
     }
 
-    async fn failure(&self, mut raised: ProxyException, mut data: Object, id: &str) -> Response {
+    async fn failure(&self, mut err: ProxyException, mut data: Object, id: &str) -> Response {
         let server = &self.state.server;
         let proxy = &server.shared.proxy_logging;
         let path = self.parts.uri.path();
-        let error = ProxyHookError::Proxy(Box::new(raised.clone()));
+        let error = ProxyHookError::Proxy(Box::new(err.clone()));
         let hook = FailureCall {
             auth: self.key,
             error: &error,
@@ -169,22 +142,17 @@ impl Call<'_> {
             },
         };
         if let Some(replacement) = route_hooks::post_call_failure_hook(proxy, hook).await {
-            raised = exception(replacement.status, replacement.detail);
+            err = Failure::http(replacement.status, replacement.detail).proxy_exception();
         }
-        self.error_response(raised, &data, id).await
-    }
 
-    async fn error_response(&self, mut err: ProxyException, data: &Object, id: &str) -> Response {
-        let server = &self.state.server;
-        let proxy = &server.shared.proxy_logging;
         let view = KeyHeaderView::from_key(self.key).unwrap_or_default();
         let cost = Some(JsonValue::from(0_i64));
-        let mut input = header_input(view, Some(id), &Object::new(), data, cost);
+        let mut input = header_input(view, Some(id), &Object::new(), &data, cost);
         input.read_timing_from_logging = false;
         input.version = Some(VERSION.to_owned());
         let headers = custom_headers(&input, server.config.sections.detailed_timing);
         err.headers.extend(lowercased_headers(&headers));
-        let extra = response_headers(proxy, data, self.key, &JsonValue::Null, None).await;
+        let extra = response_headers(proxy, &data, self.key, &JsonValue::Null, None).await;
         err.headers.extend(extra);
         err.headers.retain(|name, _| !is_unsafe_header_name(name));
         self.render(&err)

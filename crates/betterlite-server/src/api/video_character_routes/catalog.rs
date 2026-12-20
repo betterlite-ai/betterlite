@@ -10,8 +10,7 @@ use betterlite_router::deployment_credentials::selection::{
     deployment_usable_by_team, is_deployment_blocked,
 };
 
-use super::Routes;
-use super::input::Resolver;
+use super::{Routes, input::Resolver};
 use crate::api::vector_file_routes::failure::internal_error;
 use crate::proxy_router::router::ProxyRouter;
 use crate::routing::simple_shuffle::pick_matching;
@@ -39,9 +38,8 @@ impl Routes {
 
 impl Resolver for Catalog {
     fn resolve(&self, id: &str) -> Option<String> {
-        let queries = self.router.catalog_queries(&self.snapshot);
-        queries
-            .lookup
+        let lookup = self.router.catalog_queries(&self.snapshot).lookup;
+        lookup
             .resolve_model_name(Some(id))
             .inspect_err(|source| tracing::warn!(%source,"character model lookup failed"))
             .ok()
@@ -56,8 +54,8 @@ impl VideoRouteView for Catalog {
     }
 
     fn map_team_model(&self, model: &str, team_id: &str) -> Option<String> {
-        self.router
-            .catalog_queries(&self.snapshot)
+        let queries = self.router.catalog_queries(&self.snapshot);
+        queries
             .map_team_model(Some(model), team_id)
             .inspect_err(|source| tracing::warn!(%source,"team model lookup failed"))
             .ok()
