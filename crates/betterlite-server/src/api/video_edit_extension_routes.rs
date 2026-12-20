@@ -1,1 +1,240 @@
+use self::catalog::Catalog;
+use self::reply::{exception, handle_exception, success};
+use self::sdk::Session;
+use crate::api::response_tail::logging_view;
+use crate::api::vector_management_read::caller::CallerView;
+use crate::auth::auth_identity::AuthContext;
+use crate::error_body::unauthenticated;
+use crate::messages_call::steps::mock_params_disallowed;
+use crate::pre_call::failure::PreCallFailure;
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
+use crate::proxy_logging::adapters::rate_limited_exception;
+use crate::proxy_logging::state::route_hooks::{during_call_hook, post_call_success_hook};
+use crate::proxy_router::router::ProxyRouter;
+use crate::state::ServerState;
+use axum::{
+    Extension, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, State},
+    http::request::Parts,
+    response::{IntoResponse as _, Response},
+    routing::post,
+};
+use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, readers::team_id};
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_context::call_context::{CallContext, CallInputs};
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::video_router_calls::{
+    calls::VideoRouterCalls,
+    types::{VideoCallArgs, VideoReply, VideoUpload},
+};
+use betterlite_core::dispatch::{error::DispatchError, video_edit, video_extension};
+use betterlite_core::operation::video_edit::{Job, Routing, VideoEditRequest};
+use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_openai::openai_base_config::Object;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+use uuid::Uuid;
 
+mod catalog;
+mod input;
+mod openai;
+mod reply;
+mod sdk;
+mod tests;
+
+pub(crate) struct Routes {
+    pub(crate) server: Arc<ServerState>,
+    pub(crate) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
+    pub(crate) standby: Option<Arc<ProxyRouter>>,
+    pub(crate) router: Option<Arc<dyn VideoRouterCalls>>,
+}
+
+pub(crate) fn mount(routes: Routes) -> Router {
+    let edit = post(handle).layer(Extension(Job::Edit));
+    let extend = post(handle).layer(Extension(Job::Extension));
+    Router::new()
+        .route("/v1/videos/edits", edit.clone())
+        .route("/videos/edits", edit)
+        .route("/v1/videos/extensions", extend.clone())
+        .route("/videos/extensions", extend)
+        .layer(Extension(["videos"]))
+        .layer(DefaultBodyLimit::max(ApiLimits::default().max_json_bytes))
+        .with_state(Arc::new(routes))
+}
+
+async fn handle(
+    State(routes): State<Arc<Routes>>,
+    Extension(job): Extension<Job>,
+    parts: Parts,
+    body: Bytes,
+) -> Response {
+    let Some(auth) = parts.extensions.get::<AuthContext>() else {
+        return unauthenticated();
+    };
+    let caller = match CallerView::from_principal(&auth.principal) {
+        Ok(view) => view,
+        Err(error) => return error.into_response(),
+    };
+    let catalog = routes
+        .server
+        .shared
+        .router
+        .get()
+        .or_else(|| routes.standby.clone());
+    let call = Call {
+        routes: &routes,
+        key: &caller.key,
+        job,
+        catalog,
+        parts: &parts,
+    };
+    Box::pin(call.process(&body)).await
+}
+
+struct Call<'request> {
+    routes: &'request Routes,
+    key: &'request UserAPIKeyAuth,
+    job: Job,
+    catalog: Option<Arc<ProxyRouter>>,
+    parts: &'request Parts,
+}
+
+impl Call<'_> {
+    fn resolve(&self, id: &str) -> Option<String> {
+        let router = self.catalog.as_ref()?;
+        router
+            .catalog_queries(&router.catalog_snapshot())
+            .lookup
+            .resolve_model_name(Some(id))
+            .inspect_err(|error| tracing::warn!(%error, "video model lookup failed"))
+            .ok()
+            .flatten()
+    }
+
+    async fn process(&self, body: &[u8]) -> Response {
+        let (route_type, call_type) = match self.job {
+            Job::Edit => (RouteType::VideoEdit, CallType::AvideoEdit),
+            Job::Extension => (RouteType::VideoExtension, CallType::AvideoExtension),
+        };
+        let args = match input::prepare(self.parts, body, self.job, Some(&|id| self.resolve(id))) {
+            Ok(args) => args,
+            Err(error) => {
+                return handle_exception(self, exception(400, error.to_string()), Object::new())
+                    .await;
+            }
+        };
+        let input = PreCallInput {
+            data: args.fields,
+            request: self.parts,
+            key: self.key,
+            route_type,
+            version: Some(env!("CARGO_PKG_VERSION")),
+            model: None,
+            skip_guardrails: false,
+        };
+        let mut prepared = match self.routes.step.pre_call(input).await {
+            Ok(result) => result,
+            Err(error) => {
+                let cause = match error.failure {
+                    PreCallFailure::Proxy(proxy) => *proxy,
+                    PreCallFailure::RateLimited(limited) => rate_limited_exception(&limited),
+                    PreCallFailure::Http { status, detail } => {
+                        exception(status, detail.to_string())
+                    }
+                };
+                return handle_exception(self, cause, error.data).await;
+            }
+        };
+        let logging = &self.routes.server.shared.proxy_logging;
+        let hook = HookCallType::Known(call_type);
+        if let Err(error) = during_call_hook(logging, &mut prepared.data, self.key, hook).await {
+            return reply::hook_failure(self, error, prepared.data).await;
+        }
+        self.execute(prepared, args.uploads).await
+    }
+
+    async fn execute(&self, prepared: PreCallOutput, uploads: Vec<VideoUpload>) -> Response {
+        let Ok((log, request)) = logging_view(&prepared) else {
+            return handle_exception(
+                self,
+                exception(500, "video logging failed".to_owned()),
+                prepared.data,
+            )
+            .await;
+        };
+        let settings = &self.routes.server.config.sections;
+        if let Err(error) =
+            mock_params_disallowed(&prepared.data, settings.mock_testing_params.allowed)
+        {
+            return handle_exception(self, exception(400, error.to_string()), prepared.data).await;
+        }
+        let id = prepared.logging.litellm_call_id.clone();
+        let mut data = prepared.data;
+        let args = VideoCallArgs {
+            fields: data.clone(),
+            uploads,
+            specific_deployment: false,
+        };
+        let result = self.dispatch(args, prepared.logging).await;
+        let body = match result {
+            Ok(VideoReply::Json(value)) => value,
+            Ok(VideoReply::Bytes(_)) => {
+                let cause = exception(500, "expected a video object".to_owned());
+                return handle_exception(self, cause, data).await;
+            }
+            Err(error) => return handle_exception(self, reply::dispatch_error(error), data).await,
+        };
+        let logging = &self.routes.server.shared.proxy_logging;
+        match post_call_success_hook(logging, &mut data, self.key, body).await {
+            Ok(value) => success(self, &data, value, &id, (log, request)).await,
+            Err(error) => reply::hook_failure(self, error, data).await,
+        }
+    }
+
+    async fn dispatch(
+        &self,
+        mut args: VideoCallArgs,
+        logging: LoggingState,
+    ) -> Result<VideoReply, DispatchError> {
+        args.fields.insert(
+            "litellm_logging_obj".to_owned(),
+            JsonValue::String(logging.litellm_call_id.clone()),
+        );
+        let session = Arc::new(Session {
+            server: Arc::clone(&self.routes.server),
+            logging: Arc::new(Mutex::new(logging)),
+            deployment: None,
+            filename: args.uploads.first().map(|file| file.filename.clone()),
+        });
+        let routing = self.catalog.as_ref().map(|router| Routing {
+            view: Arc::new(Catalog(Arc::clone(router))),
+            calls: self
+                .routes
+                .router
+                .clone()
+                .unwrap_or_else(|| Arc::<Session>::clone(&session)),
+        });
+        let request = VideoEditRequest {
+            args,
+            direct: session,
+            routing,
+            user_model: None,
+            team: team_id(self.key).map(str::to_owned),
+            admin: auth_is_proxy_admin(self.key),
+        };
+        let context = CallContext::start(CallInputs {
+            now: SystemTime::now,
+            id: Uuid::new_v4,
+            deadline: None,
+            privacy: false,
+        });
+        match self.job {
+            Job::Edit => video_edit::execute(request, &context).await,
+            Job::Extension => video_extension::execute(request, &context).await,
+        }
+    }
+}

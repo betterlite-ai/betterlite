@@ -6,6 +6,7 @@ use crate::api::video_router_calls::route::VideoRouteView;
 use crate::api::video_router_calls::types::{
     VideoCallArgs, VideoCallKind, VideoReply, VideoUpload,
 };
+use crate::dispatch::error::DispatchError;
 use crate::dispatch::log::TracingCallLog;
 use crate::dispatch::{Dispatch, NoRules};
 use crate::operation::video_edit::{Calls, Input, Job, Routing, VideoEditRequest, invalid};
@@ -13,6 +14,7 @@ use crate::operation::{CallResult, Operation};
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext, CallInputs};
+use betterlite_error::envelope::WireField;
 use betterlite_models::decisions::Json;
 use betterlite_openai::videos::VideoOptions;
 use rstest::rstest;
@@ -243,4 +245,23 @@ async fn explicit_credentials(#[case] name: &str) {
         panic!("missing JSON")
     };
     assert_eq!(value.get(name).unwrap(), "given");
+}
+
+#[test]
+fn rejection_fields() {
+    assert_eq!(
+        super::text(WireField::Text("seconds".to_owned())).as_deref(),
+        Some("seconds")
+    );
+    assert_eq!(super::text(WireField::Null), None);
+    assert_eq!(super::text(WireField::MISSING), None);
+    let error = super::rejected(invalid("missing prompt".to_owned()));
+    let DispatchError::Rejected {
+        status, message, ..
+    } = error
+    else {
+        panic!("expected a rejection")
+    };
+    assert_eq!(status, 400);
+    assert_eq!(message, "missing prompt");
 }
