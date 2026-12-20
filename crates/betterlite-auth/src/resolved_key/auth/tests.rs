@@ -456,3 +456,48 @@ fn admin_view_admin_and_viewer_only(#[case] role: &str, #[case] expected: bool) 
     };
     assert_eq!(user_api_key_has_admin_view(&construct(&fields)), expected);
 }
+
+#[test]
+fn readers_default_when_row_unset() {
+    let auth = construct("{}");
+    assert!(auth.aliases().is_empty());
+    assert_eq!(auth.router_settings(), None);
+    assert_eq!(auth.team_id(), None);
+}
+
+#[test]
+fn readers_return_key_row_columns() {
+    let auth = construct(
+        r#"{"team_id": "t1", "aliases": {"short": "gpt-4o", "count": 2}, "router_settings": {"model_group_alias": {"a": "b"}, "fallbacks": [{"a": ["b"]}], "num_retries": null}}"#,
+    );
+    let aliases = auth.aliases();
+    assert_eq!(aliases.len(), 2);
+    assert_eq!(aliases.get("short"), Some(&serde_json::json!("gpt-4o")));
+    assert_eq!(aliases.get("count"), Some(&serde_json::json!(2)));
+    let settings = auth.router_settings().unwrap();
+    assert_eq!(
+        settings.get("model_group_alias"),
+        Some(&serde_json::json!({"a": "b"}))
+    );
+    assert_eq!(
+        settings.get("fallbacks"),
+        Some(&serde_json::json!([{"a": ["b"]}]))
+    );
+    assert_eq!(settings.get("num_retries"), Some(&serde_json::json!(null)));
+    assert_eq!(auth.team_id(), Some("t1"));
+}
+
+#[test]
+fn empty_router_settings_kept() {
+    let auth = construct(r#"{"router_settings": {}}"#);
+    assert_eq!(auth.router_settings(), Some(BTreeMap::new()));
+}
+
+#[test]
+fn readers_keep_serialized_key() {
+    let auth = construct(r#"{"aliases": {"short": "gpt-4o"}, "router_settings": {"a": 1}}"#);
+    let fields = serialized(&auth);
+    assert_eq!(field(&fields, "aliases"), parse(r#"{"short": "gpt-4o"}"#));
+    assert_eq!(field(&fields, "router_settings"), parse(r#"{"a": 1}"#));
+    assert!(!fields.contains_key("key_aliases"));
+}
