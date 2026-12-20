@@ -180,6 +180,7 @@ dod:
     proof: [wiring-regressions, new-http-cases, oracle]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^app::inference::prompt_runtime::/) | test(/^sections::prompt_runtime::/) | test(/^app::callbacks::catalog::prompt_factory::/) | test(/^state::callback_loggers::prompts::/) | test(/^proxy_logging::/) | test(/^app::inference::router_completion::/) | test(/^routes::chat::/) | test(/^routes::responses::/) | test(/^api::responses_routes::/) | test(/^routes::prompt_tools::/) | test(/^app::admin::prompts::/)'
   commands:
     - id: runtime-tests
       why: production dispatch lacks the real factory, registry, ordered callbacks or per-call logging state

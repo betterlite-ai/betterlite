@@ -132,6 +132,7 @@ dod:
   proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^app::inference::attempt_logging::/) | test(/^router_single_calls::/) | test(/^router_generic::/) | test(/^router_passthrough::/) | test(/^router_call_contract::/) | test(/^router_call_types::/) | test(/^router_completion::/) | test(/^app::inference::router_completion::/) | test(/^app::inference::router_calls::/)'
   commands:
   - id: sdk-handle-tests
     why: An attempt beside chat still gets no logging handle, or a retry or fallback attempt loses it.

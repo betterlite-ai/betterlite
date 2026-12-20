@@ -111,6 +111,7 @@ dod:
     proof: [registration-tests, sync-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^routing_budget_state::/) | test(/^routing_budgets::/) | test(/^budget_windows::/) | test(/^router_core::/) | test(/^routing::routing_budgets::/) | test(/^routing::routing_budget_state::/) | test(/^routing::budget_windows::/) | test(/^routing::router_core::/) | test(/^proxy_router::/) | test(/^server::logging_start::/) | test(/^deployment_sync::/)'
   commands:
     - id: window-tests
       why: the windows cannot change at runtime, or a sync loses a window a reader holds

@@ -43,6 +43,7 @@ dod:
   proof: [oracle, helper-case-corpus, remaining-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^api::chat_params::tests::remaining::/)'
   commands:
   - id: remaining-tests
     why: a chat config still answers None, or a fallback branch answers a list LiteLLM does not
