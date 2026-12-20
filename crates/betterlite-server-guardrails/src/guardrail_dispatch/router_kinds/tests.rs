@@ -291,14 +291,14 @@ async fn router_content_filter_streams_clean_chunks_and_bytes_in_order() {
 async fn router_content_filter_describes_images_through_the_router() {
     let (live, slot) = slotted_later(FILTER).await;
     let sent = r#"{"texts":["a calm request"],"images":["https://example.test/cat.png"]}"#;
-    let (empty, _data) = applied(vendor(&live), sent, GuardrailInputType::Request).await;
+    let (empty, _) = applied(vendor(&live), sent, GuardrailInputType::Request).await;
     let Err(GuardrailFailure::Other(message)) = empty else {
         panic!("expected the call to fail on the empty slot");
     };
     assert_eq!(message, GuardCompletionError::EmptySlot.to_string());
     let router = fake(true, Ok(verdict(100)));
     fill(&slot, &router);
-    let (outcome, _data) = applied(vendor(&live), sent, GuardrailInputType::Request).await;
+    let (outcome, _) = applied(vendor(&live), sent, GuardrailInputType::Request).await;
     let described = router.described.lock().unwrap().clone();
     assert_eq!(
         described,
