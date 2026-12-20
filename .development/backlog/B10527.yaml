@@ -2,7 +2,7 @@ id: B10527
 milestone: M8 platform
 title: The interaction routes run base_process_llm_request on the call steps, and the router answers the four interaction call types
 status: todo
-depends_on: [B3507, B3499, B8774, B8660, B10530, B10485, B8354, B10418, B10467, B10434, B10435, B10178, B10199, B10486, B8802, B8803]
+depends_on: [B3507, B3499, B8774, B8660, B10530, B10485, B8354, B10418, B10467, B10434, B10435, B10178, B10199, B10486, B8802, B8803, B10583]
 file: tasks/B10527-interaction-routes-run-the-router.yaml
 covers: []
 parent: null

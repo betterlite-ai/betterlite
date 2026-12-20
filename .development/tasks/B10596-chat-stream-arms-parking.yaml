@@ -1,0 +1,196 @@
+id: B10596
+title: The chat stream arms its parked success logging when post-call guardrails are active
+description: >-
+  LiteLLM checks _has_post_call_guardrails once after the pre-call (common_request_processing.py L2583,
+  L3196-L3210) and, for a stream, arms the request's logging object before the body starts (L2705-L2711). For a
+  CustomStreamWrapper, the chat stream, _arm_deferred_stream_dispatch (L3428-L3515) sets a closure that runs the
+  post-call guardrails the stream wrapper did not run and then the success handlers. The wrapper then parks its
+  end-of-stream log instead of scheduling it (streaming_handler.py L2161-L2190), and ProxyLogging fires the closure
+  after the guardrail end-of-stream blocks (utils.py L3925-L3935, L4096-L4114). B10334 built RequestParking, the arming
+  and the deferred guardrail run, and B8633 the chat side that reads them, but nothing arms a chat stream: chat_stream
+  (app/inference/chat_stream.rs) calls `stream_generator(&server, Arc::new(cleanup), None)`, and after B8803 its
+  LoggedRequest carries `parking: None`. Four inputs the arming needs have no production value on the chat route: a
+  DeferredSuccess, a request data handle the stream guardrails write into, the parking's ResponseCostService, and the
+  StreamArm worker a chat closure never uses. This task supplies them and arms the chat stream. Paths without a crate
+  are under crates/betterlite-server/src/.
+
+
+  Request arming, shared with B10351, in proxy_logging/deferred_stream/arming.rs. `pub async fn arm_request(arm:
+  RequestArm) -> Option<Arc<RequestParking>>` answers None when B10346's post_call_guardrails_active(&arm.logging) is
+  false. Otherwise it builds one RequestParking over the request's `Arc<Mutex<LoggingState>>`, the given costs and
+  tracker, an empty parked job and a request data handle holding the request data, calls arm_deferred_stream_dispatch
+  with the ProxyLogging as the DeferredGuardrailSource and the parking's handle as the DeferredRequestData, and
+  answers the parking. `RequestArm` holds the producer, the route type, the caller's `Arc<UserAPIKeyAuth>`, the
+  request data as RequestData, the state, an `Arc<dyn DeferredSuccess>`, an `Arc<dyn ResponseCostService>`, the
+  `Arc<ProxyLogging>` and the TaskTracker. The worker moves into the producer, `StreamProducer::Native(Arc<dyn
+  StreamLoggingQueue>)`, and StreamArm drops its worker field: the ChatWrapper closure never enqueues, and the only
+  logging worker is the pass-through runtime's, which production sets only from B8640. Update the deferred_stream
+  tests that build StreamArm or name StreamProducer::Native.
+
+
+  Live request data. LiteLLM's closure keeps a live reference to the request data the stream guardrails write into.
+  The only SharedRequestData today is the one chain_guarded builds from a copy (betterlite-server-guardrails
+  proxy_stream_wrapper/chain.rs), so a handle made at arming would miss every stage write. Add `request_data:
+  SharedRequestData` to RequestParking (proxy_logging/deferred_stream.rs) and `live_data: Option<&'request
+  SharedRequestData>` to ProxyStreamWrapper. When live_data is set, chain_guarded moves the request data into that
+  handle and hands it to the stages instead of making its own map; GuardedStream flushes from it as before. Stages
+  settle into the shared map before their stream ends, so the data is complete when the wrapper fires the parked
+  log. stream_generator/wrap.rs passes the parking's handle when WrapInput holds a parking; the other constructors
+  (the guardrails crate's proxy_stream_wrapper/tests/support.rs and proxy_logging/stream_guardrails/tests.rs) pass
+  None. Without a guardrail stage the wrapper never touches the handle, so it keeps the data the arming put in.
+
+
+  Costs. RequestParking prices a parked response on the failure row (record_assembled_for_failure). B068Costs is
+  built only inside the pass-through runtime, which production does not install yet, and the server's cost slot
+  (state/cost_service.rs) holds its CostService by value. Move the body of B068Costs::price into one function over a
+  `&CostService<ProviderFormulas>`, a `&dyn BillingTokenCounter` and a ChargeSource in passthrough_runtime/cost.rs,
+  and make B068Costs call it. A new `SlotCosts { server: Arc<ServerState>, counter: Arc<dyn BillingTokenCounter> }` in
+  passthrough_runtime/cost/slot_costs.rs (declared in cost.rs) implements ResponseCostService through that function
+  over `server.cost_service.service`, and answers a PortFailure naming the slot error when the slot holds one. The
+  chat route's counter is spend/estimates/counter.rs's TokenizerCounter over the ChatCalls counter (the same
+  `Arc<Counter>` server.rs layers as `Extension<Arc<Counter>>`). ChatRouteState holds only `Arc<dyn ChatCall>`, so keep
+  `Arc::clone(&calls.counter)` in it where routes/chat.rs builds the state from the concrete ChatCalls, and carry it
+  to chat_stream in ChatStreamInput.
+
+
+  Success. In a new app/inference/success_logging/deferred.rs (declared in B10346's success_logging.rs), implement
+  DeferredSuccess over the request's state and B10346's SuccessExit. Its dispatch_success_handlers calls the stream
+  dispatch B10346 moved out of ChatRequestLogging::dispatch_success with the SuccessRequest B10334's logged_success
+  hands it, so one body dispatches every stream success log. It is a stream log, so it never takes B10346's
+  full-reply claim. B10351 uses the same impl for the native routes.
+
+
+  Chat wiring, in a new app/inference/chat_stream/parking.rs (declared in chat_stream.rs, which is near its 300
+  lines, so chat_stream.rs changes only for the mod line and the two hand-offs). Before stream_generator runs, call
+  arm_request with StreamProducer::ChatWrapper, RouteType::Completion, the key chat_stream already builds, the stream
+  caller's data converted to RequestData, the state B8803 puts in LoggedRequest, the deferred success above, SlotCosts
+  and `state.shared.http.tracker`. Put the answer in LoggedRequest.parking and pass it as stream_generator's third
+  argument; None leaves the stream logging as it does today. A request data conversion failure is a ChatStreamError,
+  as the generator's own copy is.
+
+
+  Tests. chat_stream/parking/tests.rs, over a test ServerState whose ProxyLogging lists a guardrail callback with
+  event_hook post_call and has stream parts installed whose bases answer it: the parking is armed and the same Arc
+  reaches LoggedRequest and the generator; a guardrail with no event_hook, or no installed stream parts, arms
+  nothing; a parked assembled response with gpt-4o usage that serve_log::discard_for_failure drops for a proxy-only
+  error bills the failure row's usage and a cost above zero through SlotCosts over the bundled cost map; once the
+  body is dropped and the tracker drained, the state holds no armed completion. slot_costs/tests.rs: SlotCosts prices
+  gpt-4o chat usage the same as B068Costs over the same service, and a slot error answers a failure.
+  success_logging/deferred/tests.rs: the deferred dispatch reaches a recording success logger once on the request's
+  state. The guardrails crate's proxy_stream_wrapper/tests/live_data.rs: with live_data set, a stage's request data
+  write is in the handle when the wrapper fires the parked log; without it the wrapper keeps its own map.
+  stream_generator/tests/parking_data.rs: wrap hands the parking's handle to the wrapper, so an iterator override's
+  write reaches parking.request_data. routes/chat/tests/parking.rs (names start with `chat_parking_`), booted, with a
+  recording success CallbackLogger as B8803's chat_stream_state_ tests use and a native post_call guardrail (no
+  iterator override, no apply_guardrail) whose post_call_success hook raises an HTTP error: a stream logs once after it
+  ends, the hook ran once on the assembled response, and the logged metadata carries guardrail_blocked true; an
+  iterator-override guardrail's request data write during the stream is in the data that hook gets; with the
+  guardrail's event_hook unset the stream logs once at its end and the hook never runs.
+
+
+  No HTTP oracle case: production installs no guardrail callbacks or stream parts before B10341, and the arming
+  changes only the success log and the failure row's billing, which the oracle does not compare. B10540's guardrail
+  stream cases use generic_guardrail_api, which the deferred run skips as an apply_guardrail guardrail, and they run
+  through this armed path once B10341 lands.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/inference/chat_stream.rs
+    - crates/betterlite-server/src/app/inference/chat_stream/**
+    - crates/betterlite-server/src/app/inference/success_logging.rs
+    - crates/betterlite-server/src/app/inference/success_logging/deferred.rs
+    - crates/betterlite-server/src/app/inference/success_logging/deferred/**
+    - crates/betterlite-server/src/app/inference/stream_generator/wrap.rs
+    - crates/betterlite-server/src/app/inference/stream_generator/tests.rs
+    - crates/betterlite-server/src/app/inference/stream_generator/tests/**
+    - crates/betterlite-server/src/proxy_logging/deferred_stream.rs
+    - crates/betterlite-server/src/proxy_logging/deferred_stream/**
+    - crates/betterlite-server/src/proxy_logging/stream_guardrails/tests.rs
+    - crates/betterlite-server/src/passthrough_runtime/cost.rs
+    - crates/betterlite-server/src/passthrough_runtime/cost/**
+    - crates/betterlite-server/src/routes/chat.rs
+    - crates/betterlite-server/src/routes/chat/**
+    - crates/betterlite-server-guardrails/src/guardrails/proxy_stream_wrapper/chain.rs
+    - crates/betterlite-server-guardrails/src/guardrails/proxy_stream_wrapper/tests.rs
+    - crates/betterlite-server-guardrails/src/guardrails/proxy_stream_wrapper/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L2664-L2711
+    why: The stream branch arms the logging object before the streaming response is built.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3196-L3210
+    why: Only a guardrail whose event_hook is set and includes post_call arms.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3428-L3487
+    why: The CustomStreamWrapper closure keeps a live reference to the request data, the key and the logging object.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2161-L2190
+    why: The chat stream parks its assembled response when a closure is armed and logs at once otherwise.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L4096-L4114
+    why: The parked call fires after the guardrail end-of-stream blocks.
+dod:
+  - text: >-
+      With a post_call guardrail active, a chat stream builds one RequestParking over the request's state, arms the
+      ChatWrapper closure before the generator starts and hands the same parking to ChatRequestLogging and the
+      generator; with none active it arms nothing and logs at its end as before.
+    proof: [parking-tests, route-tests]
+  - text: >-
+      An armed chat stream logs success once, after the deferred guardrail run, on the request's state, and a block
+      in that run shows as guardrail_blocked in the log.
+    proof: [route-tests, deferred-success-tests]
+  - text: The stream guardrails write into the parking's request data, so the deferred run reads their writes.
+    proof: [live-data-tests, parking-data-tests, route-tests]
+  - text: >-
+      The parking prices a parked response for the failure row over the server's cost slot through the one pricing
+      function B068Costs also calls.
+    proof: [slot-costs-tests, parking-tests]
+  - text: >-
+      The native producer carries its logging worker and the chat producer needs none, and the deferred stream,
+      stream generator, chat stream, stream guardrail, pass-through runtime and wrapper tests still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: parking-tests
+      why: the chat stream never arms, arms with no post_call guardrail, leaks its armed state or bills the failure row without a cost
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::chat_stream::parking::/)'
+    - id: route-tests
+      why: a booted armed chat stream logs before the deferred run, logs twice, or the deferred hook misses the stream's writes
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::chat::tests::parking::chat_parking_/)'
+    - id: deferred-success-tests
+      why: the deferred dispatch is missing or does not log on the request's state
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::success_logging::deferred::/)'
+    - id: live-data-tests
+      why: the wrapper ignores the live handle, so stage writes stay in a private map
+      run: cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrails::proxy_stream_wrapper::tests::live_data::/)'
+    - id: parking-data-tests
+      why: the generator's wrap does not hand the parking's request data to the wrapper
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::stream_generator::tests::parking_data::/)'
+    - id: slot-costs-tests
+      why: SlotCosts is missing, prices differently from B068Costs or hides a slot error
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^passthrough_runtime::cost::slot_costs::/)'
+    - id: regressions
+      why: the producer change, the new parking field, the wrapper field or the pricing move broke an existing test
+      run: >-
+        grep -q 'live_data' crates/betterlite-server-guardrails/src/guardrails/proxy_stream_wrapper/chain.rs
+        && grep -q 'Native(Arc<dyn StreamLoggingQueue' crates/betterlite-server/src/proxy_logging/deferred_stream/arming.rs
+        && cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrails::proxy_stream_wrapper::/)'
+        && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^proxy_logging::deferred_stream::/) | test(/^proxy_logging::stream_guardrails::/) | test(/^app::inference::stream_generator::/) | test(/^app::inference::chat_stream::/) | test(/^passthrough_runtime::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The parked state, RequestParking's logging impls, arm_deferred_stream_dispatch and the deferred guardrail run: B10334. The stream hooks' fire: B8632. The chat end-of-stream park: B8633."
+  - "post_call_guardrails_active, the non-streamed chat deferral and the stream dispatch the DeferredSuccess calls: B10346."
+  - "Arming /v1/messages and /v1/responses streams through arm_request: B10351."
+  - "The guardrail stream HTTP cases that run through the armed path: B10540, after production boots guardrails (B10341)."
+  - "Text completion streams: LiteLLM arms only a CustomStreamWrapper or a native messages or responses iterator, and a text completion stream is a TextCompletionStreamWrapper (utils.py L7325), so it never arms."
+pitfalls:
+  - "crates/betterlite-server-guardrails/src/chain.rs is at 285 of 300 counted lines: if the live data function would take it past 300, put it in a child module of chain instead."
+  - "Keep the RequestParking out of the closure and the DeferredSuccess: its Drop disarms the closure that holds the state, so a closure holding the parking keeps the request's state alive."
+  - "Arm before stream_generator builds the generator; the end-of-stream park runs inside the item stream and logs undeferred when the arming comes late."
+  - "has_post_call_guardrails counts a guardrail only when its event_hook is set and includes post_call; a guardrail with no event_hook never arms."
+  - "mock_response streams go through the generator and are CustomStreamWrapper streams in LiteLLM, so they arm too; the bare route without a server keeps its relay and arms nothing."
+  - "chain.rs is at 285 of 300 lines and chain_guarded near its 40; put the choice between the live handle and a new map in its own small function, and add the wrapper tests only in tests/live_data.rs, since tests.rs (972) and tests/support.rs (982) are near their 1000."
+  - "StreamProducer derives Copy, PartialEq, Eq and Debug, which an `Arc<dyn StreamLoggingQueue>` payload breaks; drop the derives the code no longer needs and give the deferred_stream rstest cases a queue built in each case."
+  - "post_call_guardrails_active answers false until B10341 installs the stream parts in production, so production chat streams arm only after B10341; the tests install parts themselves."
+  - "B10435 later makes the cost slot hold an Arc; read the slot through as_ref so SlotCosts keeps compiling."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0
