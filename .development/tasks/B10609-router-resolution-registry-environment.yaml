@@ -39,8 +39,9 @@ description: >-
 
   The router's environment. RouterParts (proxy_router/parts.rs) gains `environment: BTreeMap<String, String>`, the
   map its builder already reads for RouterConstruction (B10366): lifespan/router_boot.rs and
-  deployment_sync/router_port/build.rs pass the startup environment they hold, and RouterParts::from_config passes the
-  deployment_construction section's flag_environment. model_cost_lookup puts it into LookupSettings.environment, so
+  deployment_sync/router_port/build.rs pass the startup environment they hold, and RouterParts::from_config, which B10366
+  hands the RouterConstruction its caller read, fills it from a new `RouterConstruction.variables`, the map
+  RouterConstruction::read reads (betterlite-config sections/deployment_construction.rs). model_cost_lookup puts it into LookupSettings.environment, so
   admission, deployment_sync's live upserts and the model info refresh all resolve over it. Every RouterParts literal
   in the tests gains the field.
 
@@ -66,6 +67,8 @@ description: >-
 scope:
   paths:
   - crates/betterlite-core/src/cost/completion/lookup.rs
+  - crates/betterlite-config/src/sections/deployment_construction.rs
+  - crates/betterlite-config/src/sections/deployment_construction/tests.rs
   - crates/betterlite-core/src/cost/completion/tests/lookup.rs
   - crates/betterlite-core/src/api/passthrough_call/aws.rs
   - crates/betterlite-router-ports/src/proxy_router/build.rs
