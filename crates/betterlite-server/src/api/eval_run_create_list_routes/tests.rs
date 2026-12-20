@@ -9,7 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::response::Response;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
@@ -30,6 +30,7 @@ use super::{create_data, routes};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::eval_call_route::{EvalCallRoute, EvalDeployments};
 use crate::api::responses_routes::processing::Admission;
+use crate::api::vector_file_routes::tests::support::rate_limited_failure;
 use crate::guardrails::callback_caps::errors::HttpException;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::key::PreCallKey as _;
@@ -49,7 +50,7 @@ struct Seen {
 }
 
 #[derive(Default)]
-struct Recorder(Mutex<Option<Seen>>);
+struct Recorder(Mutex<Option<Seen>>, Option<PreCallFailure>);
 
 #[async_trait]
 impl PreCall<UserAPIKeyAuth> for Recorder {
@@ -72,10 +73,10 @@ impl PreCall<UserAPIKeyAuth> for Recorder {
         };
         assert!(self.0.lock().unwrap().replace(seen).is_none());
         Err(PreCallError {
-            failure: PreCallFailure::Http {
+            failure: self.1.clone().unwrap_or_else(|| PreCallFailure::Http {
                 status: 409,
                 detail: JsonValue::from("stopped by pre-call"),
-            },
+            }),
             data: input.data,
         })
     }
@@ -142,7 +143,9 @@ async fn inspect(incoming: Request<Body>) -> Seen {
 #[case::post(Method::POST, PATH, StatusCode::UNAUTHORIZED)]
 #[case::get(Method::GET, PATH, StatusCode::UNAUTHORIZED)]
 #[case::delete(Method::DELETE, PATH, StatusCode::METHOD_NOT_ALLOWED)]
-#[case::head(Method::HEAD, PATH, StatusCode::METHOD_NOT_ALLOWED)]
+#[case::head(Method::HEAD, PATH, StatusCode::UNAUTHORIZED)]
+#[case::post_slash(Method::POST, "/v1/evals/eval_4/runs/", StatusCode::NOT_FOUND)]
+#[case::get_slash(Method::GET, "/v1/evals/eval_4/runs/", StatusCode::NOT_FOUND)]
 #[case::unversioned(Method::POST, "/evals/test/runs", StatusCode::NOT_FOUND)]
 #[case::item(Method::GET, "/v1/evals/test/runs/id", StatusCode::NOT_FOUND)]
 #[tokio::test]
@@ -154,6 +157,19 @@ async fn http_routes(#[case] method: Method, #[case] path: &str, #[case] status:
         .body(Body::empty())
         .unwrap();
     assert_eq!(router.oneshot(incoming).await.unwrap().status(), status);
+}
+
+#[tokio::test]
+async fn authenticated_head_lists_runs() {
+    let recorder = Arc::new(Recorder::default());
+    let router = app(Arc::<Recorder>::clone(&recorder), None);
+    let incoming = request(Method::HEAD, "?limit=7", "ignored", None);
+    let response = router.oneshot(incoming).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(to_bytes(response.into_body(), 0).await.unwrap().is_empty());
+    let seen = recorder.0.lock().unwrap().take().unwrap();
+    assert_eq!(seen.route, "alist_runs");
+    assert_eq!(seen.data.get("limit").unwrap(), 7_i64);
 }
 
 #[rstest]
@@ -579,6 +595,7 @@ async fn bad_limit_before_pre_call() {
     "custom_llm_provider"
 )]
 #[case::bad_timeout(r#"{"data_source":{},"timeout":-1}"#, "timeout")]
+#[case::huge_timeout(r#"{"data_source":{},"timeout":1e300}"#, "timeout")]
 #[tokio::test]
 async fn invalid_sdk_argument(#[case] body: &str, #[case] field: &str) {
     let router = app(admitted(), Some(Arc::new(Deployment(String::new()))));
@@ -664,21 +681,64 @@ async fn failure_hook_replaces_error(#[case] method: Method) {
 
 #[tokio::test]
 async fn bounded_post_body() {
-    let at_limit = create_data(Body::from("{}"), 2).await.unwrap();
-    assert!(at_limit.is_empty());
-    let over = create_data(Body::from("{} "), 2).await.unwrap_err();
-    let body = payload(*over, StatusCode::PAYLOAD_TOO_LARGE).await;
+    let mut config = empty_config();
+    // The size layer truncates this fractional MiB limit to two bytes.
+    config.sections.request_size_limit.max_request_size_mb = Some(0.000_002);
+    let state = state_for(&config);
+    let recorder = Arc::new(Recorder::default());
+    let calls = EvalCallRoute::new(None, Arc::new(Policy), None);
+    let router = routes(&state, Arc::<Recorder>::clone(&recorder), Arc::new(calls));
+    let mut over = request(Method::POST, "", "{} ", None);
+    over.extensions_mut().insert(Arc::clone(&state));
+    let response = router.clone().oneshot(over).await.unwrap();
+    let body = payload(response, StatusCode::PAYLOAD_TOO_LARGE).await;
     assert_error(
         &body,
         "invalid_request_error",
         "request_too_large",
         &JsonValue::from("body"),
     );
+    assert!(recorder.0.lock().unwrap().is_none());
+    let mut at_limit = request(Method::POST, "", "{}", None);
+    at_limit.extensions_mut().insert(state);
+    let accepted = router.oneshot(at_limit).await.unwrap();
+    assert_eq!(accepted.status(), StatusCode::CONFLICT);
+    assert!(recorder.0.lock().unwrap().is_some());
     let interrupted = stream::once(async { Err::<Bytes, _>(io::Error::other("broken")) });
     let broken = create_data(Body::from_stream(interrupted), 2)
         .await
         .unwrap_err();
     assert_eq!(broken.status(), StatusCode::BAD_REQUEST);
+}
+
+#[rstest]
+#[case::create(Method::POST)]
+#[case::list(Method::GET)]
+#[tokio::test]
+async fn pre_call_rate_limit(#[case] method: Method) {
+    let mut limited = rate_limited_failure("slow down");
+    let mut headers = HeaderMap::new();
+    headers.insert("retry-after", HeaderValue::from_static("17"));
+    headers.insert("rate_limit_type", HeaderValue::from_static("requests"));
+    headers.insert("x-litellm-priority", HeaderValue::from_static("2"));
+    headers.insert("x-litellm-saturation", HeaderValue::from_static("1"));
+    headers.insert("reset_at", HeaderValue::from_static("123"));
+    limited.headers = Some(headers);
+    let failure = PreCallFailure::RateLimited(limited);
+    let router = app(Arc::new(Recorder(Mutex::new(None), Some(failure))), None);
+    let incoming = request(method, "", CREATE, None);
+    let response = router.oneshot(incoming).await.unwrap();
+    assert_eq!(response.headers().get("retry-after").unwrap(), "17");
+    assert_eq!(
+        response.headers().get("rate_limit_type").unwrap(),
+        "requests"
+    );
+    assert_eq!(response.headers().get("x-litellm-priority").unwrap(), "2");
+    assert_eq!(response.headers().get("x-litellm-saturation").unwrap(), "1");
+    assert_eq!(response.headers().get("reset_at").unwrap(), "123");
+    let body = payload(response, StatusCode::TOO_MANY_REQUESTS).await;
+    assert_error(&body, "throttling_error", "429", &JsonValue::Null);
+    assert_eq!(body.pointer("/error/message").unwrap(), "slow down");
 }
 
 #[rstest]
