@@ -92,9 +92,8 @@ pub struct OllamaModelInfo<'context, Transport> {
 }
 
 impl<Transport: Debug> Debug for OllamaModelInfo<'_, Transport> {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("OllamaModelInfo")
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OllamaModelInfo")
             .field("settings", &self.settings)
             .field("globals", &self.globals)
             .field("known", &"dyn KnownModelNames")
