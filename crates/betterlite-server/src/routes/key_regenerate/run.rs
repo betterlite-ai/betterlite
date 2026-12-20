@@ -100,7 +100,8 @@ pub(super) async fn regenerate(
     let master = RotatingMaster {
         store: collabs.database.as_deref(),
         cipher: &cipher,
-        shared: state.shared.as_ref(),
+        environment: &state.shared.environment,
+        secrets: &state.shared.secrets,
         tasks: call.tasks,
     };
     let master_key = state

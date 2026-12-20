@@ -14,11 +14,10 @@ use crate::state::ServerState;
 pub(crate) fn state(
     state: &Arc<ServerState>,
 ) -> Arc<FileContentState<ConfigCatalog, ContentGrants<'static, ConfigCatalog>>> {
+    let shared = &state.shared;
+    let catalog = ConfigCatalog::from_shared(&state.config, &shared.secrets, &shared.environment);
     let content = FileContentState {
-        catalog: Some(Arc::new(ConfigCatalog::from_config(
-            &state.config,
-            &state.shared.secrets,
-        ))),
+        catalog: Some(Arc::new(catalog)),
         grants: Arc::new(ContentGrants::Configured {
             max_recurse_depth: state.auth_model_patterns.max_recurse_depth,
         }),

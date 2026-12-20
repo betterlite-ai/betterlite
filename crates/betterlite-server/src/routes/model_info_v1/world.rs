@@ -32,7 +32,7 @@ impl World {
         let config = &state.config;
         let settings = &config.sections.model_info_v1;
         Self {
-            router: build_router(config, lay_over, &state.shared.secrets),
+            router: build_router(config, lay_over, &state.shared),
             infer_model_from_keys: settings.infer_model_from_keys,
             health: config.sections.model_visibility,
             filters: ListingFilters::new(

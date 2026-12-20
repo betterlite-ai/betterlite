@@ -41,7 +41,7 @@ pub(super) struct World {
 impl World {
     pub(super) fn new(state: &Arc<ServerState>) -> Self {
         Self {
-            router: build_router(&state.config, lay_over, &state.shared.secrets),
+            router: build_router(&state.config, lay_over, &state.shared),
             store: cli_writer_store(state),
             availability: Availability::default(),
             cipher: stored_cipher(state.config.general_settings.cipher.clone()),

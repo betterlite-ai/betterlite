@@ -38,8 +38,12 @@ pub(crate) struct ConfigCatalog {
 }
 
 impl ConfigCatalog {
-    pub(crate) fn from_config(config: &Config, secrets: &SecretLookup) -> Self {
-        let mut parts = RouterParts::from_config(config, false, secrets);
+    pub(crate) fn from_shared(
+        config: &Config,
+        lookup: &SecretLookup,
+        environment: &BTreeMap<String, String>,
+    ) -> Self {
+        let mut parts = RouterParts::from_shared(config, false, lookup, environment);
         for (index, entry) in parts.entries.iter_mut().enumerate() {
             if !entry.model_info.contains_key("id") {
                 let id = generate_model_id(&entry.model_name, &entry.litellm_params);
@@ -51,15 +55,12 @@ impl ConfigCatalog {
                 .insert(ENTRY_KEY.to_owned(), Json::Text(index.to_string()));
         }
         let router = ProxyRouter::build(parts);
-        let deployment_secrets = config
+        let secrets = config
             .model_list
             .iter()
             .map(|deployment| deployment.litellm_params.api_key.clone())
             .collect();
-        Self {
-            router,
-            secrets: deployment_secrets,
-        }
+        Self { router, secrets }
     }
 }
 

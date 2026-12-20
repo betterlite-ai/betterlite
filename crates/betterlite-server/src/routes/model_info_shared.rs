@@ -10,9 +10,10 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::model_info_v1::error::ModelInfoError;
 use betterlite_server_management::model_info_v2::error::ModelInfoV2Error;
+
+use crate::state::shared::Shared;
 
 // Why a listed row cannot become the DeploymentSpec the scope annotation reads; the v1 and v2 errors convert from it.
 #[derive(Debug, thiserror::Error)]
@@ -35,9 +36,9 @@ impl From<SpecOfRowError> for ModelInfoV2Error {
 pub(crate) fn build_router(
     config: &Config,
     prepare: fn(&Config, &mut [ModelEntry]),
-    secrets: &SecretLookup,
+    shared: &Shared,
 ) -> Option<Arc<ProxyRouter>> {
-    let mut parts = RouterParts::from_config(config, false, secrets);
+    let mut parts = RouterParts::from_shared(config, false, &shared.secrets, &shared.environment);
     prepare(config, &mut parts.entries);
     match ProxyRouter::build(parts) {
         Ok(router) => Some(Arc::new(router)),
