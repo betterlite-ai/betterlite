@@ -223,7 +223,6 @@ dod:
   - text: Shared.policies is the one PolicyRuntime the config load built, so B10345 reads the live policy registry.
     proof: [shared-policies]
 checks:
-  mutants_tests: 'test(/^lifespan::guardrail_classes::.*handoff_/) | test(/^lifespan::startup::sync::/) | test(/^sections::legacy_guardrails::/) | test(/^state::shared::tests::shared_classes_/) | test(/^state::shared::tests::shared_policies_/) | test(/^server::inputs::tests::inputs_shared_holds_the_startup_instances$/)'
   optional: [mutants]
   commands:
     - id: handoff-tests
