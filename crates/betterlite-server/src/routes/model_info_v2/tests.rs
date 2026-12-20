@@ -399,6 +399,18 @@ async fn v2_without_database_answers_500() {
 }
 
 #[tokio::test]
+async fn v2_skips_an_incomplete_ptu_deployment_with_attribution_enabled() {
+    let source = "environment_variables:\n  LITELLM_ENABLE_PTU_COST_ATTRIBUTION: \"true\"\nmodel_list:\n  - model_name: ptu-deployment\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: 10\n";
+    let state = state_of(source);
+    let master = master_caller();
+    let (status, body) = call(&state, Some(&master), "/v2/model/info").await;
+    assert_eq!(status, StatusCode::OK);
+    let fields = fields_of(&body);
+    assert!(names(fields).is_empty());
+    assert_eq!(number(fields, "total_count"), 0);
+}
+
+#[tokio::test]
 async fn v2_empty_router_answers_before_database() {
     let state = state_of("");
     let master = master_caller();
