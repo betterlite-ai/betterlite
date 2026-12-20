@@ -1,0 +1,93 @@
+name: cursor-auth
+config: |
+  model_list:
+    - model_name: gpt-4o
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/v1"
+        api_key: sk-provider
+  general_settings:
+    master_key: sk-test-master
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: cursor-user}]
+steps:
+  - request:
+      method: GET
+      path: /cursor/models
+      headers:
+        content-type: application/json
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: Authentication diagnostics use gateway-specific wording.}
+  - request:
+      method: GET
+      path: /cursor/models
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-invalid
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: Authentication diagnostics use gateway-specific wording.}
+  - request:
+      method: GET
+      path: /cursor/v1/models
+      headers:
+        content-type: application/json
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: Authentication diagnostics use gateway-specific wording.}
+  - request:
+      method: GET
+      path: /cursor/v1/models
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-invalid
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: Authentication diagnostics use gateway-specific wording.}
+  - request:
+      method: POST
+      path: /cursor/chat/completions
+      headers:
+        content-type: application/json
+      body: {model: gpt-4o, input: hello}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: Authentication diagnostics use gateway-specific wording.}
+  - request:
+      method: POST
+      path: /cursor/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer sk-invalid
+      body: {model: gpt-4o, input: hello}
+    compare:
+      body: whole
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: Authentication diagnostics use gateway-specific wording.}
