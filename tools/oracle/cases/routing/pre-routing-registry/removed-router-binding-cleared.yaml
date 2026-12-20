@@ -1,0 +1,23 @@
+kind: probe
+name: pre-routing-registry-removed-router-binding-cleared
+probes:
+  - clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+    samples: []
+    operation:
+      pre_routing_registry:
+        model_list:
+          - model_name: smart
+            litellm_params: {"model": "auto_router/quality_router", "quality_router_config": {"available_models": [], "default_model": "tier"}}
+            model_info: {"id": "tier"}
+          - model_name: other
+            litellm_params: {"model": "auto_router/quality_router", "quality_router_config": {"available_models": [], "default_model": "fallback"}}
+            model_info: {"id": "fallback"}
+        keys: ["metadata", "litellm_metadata", "quality_router_config"]
+        calls:
+          - model: smart
+            kwargs: {"litellm_metadata": {"user_api_key_hash": "one"}, "proxy_server_request": {"headers": {"X-Claude-Code-Session-Id": "Session_01"}}, "fallback_depth": 0}
+          - model: other
+            kwargs: {"litellm_metadata": {"user_api_key_hash": "one"}, "proxy_server_request": {"headers": {"X-Claude-Code-Session-Id": "Session_01", "X-Claude-Code-Agent-ID": "worker"}}, "fallback_depth": 0}
+            delete: "tier"
+          - model: other
+            kwargs: {"litellm_metadata": {"user_api_key_hash": "one"}, "proxy_server_request": {"headers": {"X-Claude-Code-Session-Id": "Session_01", "X-Claude-Code-Agent-ID": "worker"}}, "fallback_depth": 0}
