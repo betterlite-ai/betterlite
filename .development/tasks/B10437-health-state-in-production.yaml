@@ -36,7 +36,7 @@ description: >-
 
 
   One cache. io_token_limits::Runtime (crates/betterlite-server/src/routing/io_token_limits.rs) gains `pub(crate)
-  health: Arc<DeploymentHealthCache>`, built in Runtime::new beside B10403's cooldown service with
+  health: Arc<DeploymentHealthCache>`, built in Runtime::new beside the cooldown service B10616's RouterCaches::new answers, with
   config.sections.cooldown_state.staleness_threshold, `StoreHealth { store: remote.clone() }` and the wall clock.
 
 
@@ -54,9 +54,7 @@ description: >-
 
   Writer. In crates/betterlite-server/src/routing/cooldown_state/health_writer.rs (declare it in
   routing/cooldown_state.rs) write `RouterHealthWriter` implementing HealthStateWriter over the Runtime's health cache,
-  its RouterCounters as the CounterSink, its CooldownPolicyService as the SetCooldown, `state.shared.router`, the
-  router Settings from routing::cooldown_state::cooldown_settings with the router's cooldown time (the policy
-  cooldown_time B10403's cooldown_policy resolves, LiteLLM's llm_router.cooldown_time) and
+  its RouterCounters as the CounterSink, its CooldownPolicyService as the SetCooldown, `state.shared.router`, the router Settings from betterlite-router's cooldown_decisions::config::cooldown_settings with the router's cooldown time (the policy cooldown_time that module's cooldown_policy resolves, LiteLLM's llm_router.cooldown_time; B10616 moved both out of the server's routing/cooldown_decisions.rs and routing/cooldown_state.rs) and
   config.sections.model_visibility. Its write answers at once while the handle holds no router (LiteLLM's `llm_router
   is None`), otherwise takes one catalog snapshot and its lookup, builds B10402's RouterState and awaits
   write_health_state, never holding the snapshot's lock across the await. `pub fn health_writer(state: &ServerState)

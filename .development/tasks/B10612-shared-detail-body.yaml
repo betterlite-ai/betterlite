@@ -1,0 +1,134 @@
+id: B10612
+title: betterlite-error owns the one FastAPI detail body, and the low crates and every public copy use it
+description: >-
+  FastAPI answers an HTTPException with `{"detail": exc.detail}` and a request validation error with
+  `{"detail": [...]}` (fastapi 0.162.0 exception_handlers.py L11-L26, the version tools/oracle/litellm/uv.lock pins), and LiteLLM's
+  routes raise HTTPException with a text or an object detail all over the proxy, for example
+  budget_management_endpoints.py L63-L78. betterlite writes that body through a local single-field struct in 274
+  places across 12 crates, counted by scanning for Serialize structs whose only field is `detail`: 131 in
+  betterlite-server, 41 in betterlite-server-management, 36 in betterlite-server-ops, 27 in betterlite-server-mcp, 16
+  in betterlite-server-spend, 10 in betterlite-server-guardrails, 5 in betterlite-server-passthrough, 4 in
+  betterlite-server-base, and one each in betterlite-error, betterlite-http, betterlite-core and betterlite-mcp.
+  RouteMatchError gets the same body through `#[serde(tag = "detail")]`. betterlite_core::api::messages_token_route
+  already has a generic public DetailBody<T>, but betterlite-core depends on betterlite-http and betterlite-mcp, so
+  they cannot use it. betterlite-error depends only on betterlite-redact, and betterlite-redact only on betterlite-env; every
+  crate on the list already depends on it except betterlite-http, and its envelope.rs holds the other error body,
+  ErrorResponse. So the shared type goes there.
+
+
+  This task adds the type and removes the copies that other crates import, the ones in the crates below the server
+  split, and two of the sites this gap was found from (no running task holds them). After it the remaining copies
+  are private to their crate, and B10613, B10614 and B10615 replace them in parallel.
+
+
+  The type. In crates/betterlite-error/src/envelope.rs, beside ErrorResponse:
+  `#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)] pub struct DetailBody<T> { pub detail: T }` under a
+  one-line comment naming FastAPI's handler. It has no constructor; callers write the struct literal. Tests in
+  envelope/tests.rs named `detail_body_` check that a text detail, an object detail and a list detail serialize to
+  exactly `{"detail":"Not Found"}`, `{"detail":{"error":"budget not found"}}` and `{"detail":[{"loc":["query","x"]}]}`.
+
+
+  The copies, each deleted and replaced by DetailBody. In betterlite-error, rate_limit.rs HttpExceptionBody becomes
+  DetailBody<&Payload>. In betterlite-http, metrics_server.rs Detail (the metrics app's 404) becomes
+  DetailBody<&'static str>, and crates/betterlite-http/Cargo.toml gains
+  `betterlite-error = { path = "../betterlite-error" }`; there is no cycle, since nothing below betterlite-error
+  reaches betterlite-http. In betterlite-core, api/messages_token_route.rs loses its DetailBody<T>, and its importers
+  in betterlite-server (api/messages_token_route/flow.rs, routes/key_info.rs, routes/user_info/support.rs) import
+  betterlite_error::envelope::DetailBody instead. In betterlite-mcp, byok_consent.rs drops ConsentErrorBody and
+  body() returns DetailBody<ConsentDetail<'_>>; routes/mcp_byok_consent.rs and the oracle helper
+  tools/oracle/src/helpers/server/b4677.rs only serialize it. In betterlite-server-base, error_body.rs's private
+  DetailBody<Detail> and request_form.rs's public DetailBody and ValidationBody go, and validation_body() returns
+  DetailBody<Vec<ValidationDetail>>; its importers routes/mcp_byok_consent.rs and routes/mcp_byok_oauth/token.rs in
+  betterlite-server and mcp/oauth_routes.rs and mcp/oauth_browser.rs in betterlite-server-mcp follow. In
+  betterlite-server-management, key_list/query.rs ValidationBody and model_group_budget/errors.rs ValidationBody and
+  DetailBody go, so BudgetFailureBody and BudgetRouteError hold DetailBody<Vec<ValidationIssue>> and
+  DetailBody<DetailError>. Their importers follow: user_list/query.rs, model_group_budget/request.rs and
+  key_list/tests.rs in the management crate, routes/key_list/support.rs, scim_directory_reads/error.rs and
+  routes/credentials/validation.rs in betterlite-server, and agent_endpoints/agent_listing/query.rs in
+  betterlite-server-mcp. The oracle helper tools/oracle/src/helpers/server/b825.rs builds BudgetRouteError::Http and
+  keeps compiling. In betterlite-server, invitation_routes.rs DetailBody (an ErrorDetail detail) and QueryBody (one
+  QueryIssue) and app/pass_through/configured/answers.rs DetailBody (the text detail of its detail_response,
+  the 405 included) go too. In an importer, change only what the removed type touches; its own local detail structs belong to
+  the sweep of its crate. Every body stays byte for byte what it is today.
+scope:
+  paths:
+    - crates/betterlite-core/src/api/messages_token_route.rs
+    - crates/betterlite-error/src/envelope.rs
+    - crates/betterlite-error/src/envelope/tests.rs
+    - crates/betterlite-error/src/rate_limit.rs
+    - crates/betterlite-http/src/metrics_server.rs
+    - crates/betterlite-mcp/src/byok_consent.rs
+    - crates/betterlite-server-base/src/error_body.rs
+    - crates/betterlite-server-base/src/request_form.rs
+    - crates/betterlite-server-management/src/key_list/query.rs
+    - crates/betterlite-server-management/src/key_list/tests.rs
+    - crates/betterlite-server-management/src/model_group_budget/errors.rs
+    - crates/betterlite-server-management/src/model_group_budget/request.rs
+    - crates/betterlite-server-management/src/user_list/query.rs
+    - crates/betterlite-server-mcp/src/agent_endpoints/agent_listing/query.rs
+    - crates/betterlite-server-mcp/src/mcp/oauth_browser.rs
+    - crates/betterlite-server-mcp/src/mcp/oauth_routes.rs
+    - crates/betterlite-server/src/api/messages_token_route/flow.rs
+    - crates/betterlite-server/src/app/pass_through/configured/answers.rs
+    - crates/betterlite-server/src/invitation_routes.rs
+    - crates/betterlite-server/src/routes/credentials/validation.rs
+    - crates/betterlite-server/src/routes/key_info.rs
+    - crates/betterlite-server/src/routes/key_list/support.rs
+    - crates/betterlite-server/src/routes/mcp_byok_consent.rs
+    - crates/betterlite-server/src/routes/mcp_byok_oauth/token.rs
+    - crates/betterlite-server/src/routes/user_info/support.rs
+    - crates/betterlite-server/src/scim_directory_reads/error.rs
+    - tools/oracle/src/helpers/server/b4677.rs
+    - tools/oracle/src/helpers/server/b825.rs
+  lint_tables: false
+references:
+  - url: https://github.com/fastapi/fastapi/blob/0.162.0/fastapi/exception_handlers.py#L11-L26
+    why: FastAPI's handlers put an HTTPException's detail, or the validation errors, under one "detail" key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/budget_management_endpoints.py#L63-L78
+    why: A typical LiteLLM route raising HTTPException with an object detail, the body the shared type carries.
+dod:
+  - text: >-
+      betterlite_error::envelope::DetailBody<T> serializes a text, an object and a list detail under one detail key.
+    proof: [detail-body-tests]
+  - text: >-
+      No Serialize struct whose only field is detail remains in betterlite-error (outside envelope.rs),
+      betterlite-http, betterlite-core, betterlite-mcp, server-base error_body.rs and request_form.rs, or management
+      key_list/query.rs and model_group_budget/errors.rs, or betterlite-server invitation_routes.rs and
+      app/pass_through/configured/answers.rs, and their importers use the shared type.
+    proof: [shared-body]
+  - text: The tests of the changed modules in every touched crate pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: detail-body-tests
+      why: the shared body type or its serialization tests are missing
+      run: cargo nextest run --locked -p betterlite-error --no-tests=fail -E 'test(/^envelope::tests::detail_body_/)'
+    - id: shared-body
+      why: a copy this task owns is still a local struct
+      run: >-
+        grep -q 'pub struct DetailBody<T>' crates/betterlite-error/src/envelope.rs
+        && git ls-files -z -- 'crates/betterlite-error/src/*.rs' 'crates/betterlite-http/src/*.rs' 'crates/betterlite-core/src/*.rs' 'crates/betterlite-mcp/src/*.rs' crates/betterlite-server-base/src/error_body.rs crates/betterlite-server-base/src/request_form.rs crates/betterlite-server-management/src/key_list/query.rs crates/betterlite-server-management/src/model_group_budget/errors.rs crates/betterlite-server/src/invitation_routes.rs crates/betterlite-server/src/app/pass_through/configured/answers.rs ':(exclude)crates/betterlite-error/src/envelope.rs'
+        | xargs -0 perl -0777 -ne 'exit 1 if m%derive\([^)]*Serialize[^)]*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?struct\s+\w+(?:<[^>{]*>)?\s*\{\s*(?://[^\n]*\n\s*)*(?:pub(?:\([^)]*\))?\s+)?detail\s*:[^\n]*\n\s*\}%'
+    - id: regressions
+      why: a replaced body changed its JSON or an importer broke
+      run: >-
+        grep -q 'pub struct DetailBody<T>' crates/betterlite-error/src/envelope.rs
+        && cargo nextest run --locked -p betterlite-error -p betterlite-http -p betterlite-core -p betterlite-mcp -p betterlite-server-base -p betterlite-server-management -p betterlite-server-mcp -p betterlite-server --no-tests=fail
+        -E 'test(/^envelope::/) | test(/^rate_limit::/) | test(/^metrics_server::/) | test(/^api::messages_token_route::/) | test(/^byok_consent::/) | test(/^error_body::/) | test(/^request_form::/) | test(/^key_list::/) | test(/^user_list::/) | test(/^model_group_budget::/) | test(/^mcp::oauth_routes::/) | test(/^mcp::oauth_browser::/) | test(/^agent_endpoints::agent_listing::/) | test(/^routes::key_info::/) | test(/^routes::user_info::/) | test(/^routes::mcp_byok_consent::/) | test(/^routes::mcp_byok_oauth::/) | test(/^routes::key_list::/) | test(/^scim_directory_reads::/) | test(/^routes::credentials::/) | test(/^invitation_routes::/) | test(/^app::pass_through::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The private copies in betterlite-server-management and betterlite-server-ops: B10613."
+  - "The private copies in betterlite-server-mcp (oauth_routes.rs Detail<T> included), betterlite-server-spend, betterlite-server-guardrails, betterlite-server-passthrough and betterlite-server's api and spend modules: B10614."
+  - "The rest of betterlite-server, RouteMatchError, server-base json_body.rs and the spend activity routes B4787 holds: B10615."
+  - "The inner {\"error\": text} payload structs (messages_token_route ErrorDetail, budget DetailError and their kin): they stay as they are."
+pitfalls:
+  - "validation_body() now names ValidationDetail in its signature, so ValidationDetail needs pub (its fields can stay private) or the private_interfaces lint fails the build."
+  - "byok_consent tests compare body() values with assert_eq, so DetailBody derives PartialEq and Eq; keep both derives."
+  - "HttpExceptionBody borrows the payload; DetailBody<&Payload> keeps the borrow, so rate_limit.rs's into_response needs no clone."
+  - "betterlite-core keeps ErrorDetail ({\"error\": text}) in messages_token_route.rs; only DetailBody leaves, and flow.rs keeps importing ErrorDetail from core."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

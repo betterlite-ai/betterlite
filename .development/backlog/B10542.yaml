@@ -2,7 +2,7 @@ id: B10542
 milestone: M8 platform
 title: One chat parameter source answers get_supported_openai_params for OpenAI, Azure, Anthropic, Bedrock and Vertex
 status: todo
-depends_on: [B10543, B2230, B175]
+depends_on: [B10543, B2230, B175, B8802]
 file: tasks/B10542-chat-params-every-provider.yaml
 covers: []
 parent: null
