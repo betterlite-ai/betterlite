@@ -1,12 +1,11 @@
 use std::error::Error;
+use std::fmt::{self, Debug, Formatter};
 
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::value::RawValue;
 
 use crate::catalog::ModelCatalog;
-use crate::model_registration::JsonObject;
 use reply::{OllamaMetadataError, ShowReply, decode_ollama_model_reply};
 
 pub mod reply;
@@ -85,12 +84,23 @@ pub struct RuntimeModelInfo {
     pub max_output_tokens: Option<i64>,
 }
 
-#[derive(Debug)]
 pub struct OllamaModelInfo<'context, Transport> {
     pub settings: &'context OllamaSettings,
     pub globals: &'context LiteLlmGlobals,
     pub known: &'context dyn KnownModelNames,
     pub transport: &'context Transport,
+}
+
+impl<Transport: Debug> Debug for OllamaModelInfo<'_, Transport> {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OllamaModelInfo")
+            .field("settings", &self.settings)
+            .field("globals", &self.globals)
+            .field("known", &"dyn KnownModelNames")
+            .field("transport", &self.transport)
+            .finish()
+    }
 }
 
 impl<Transport: OllamaTransport> OllamaModelInfo<'_, Transport> {
@@ -180,32 +190,16 @@ impl<Transport: OllamaTransport> OllamaModelInfo<'_, Transport> {
 
 impl KnownModelNames for ModelCatalog {
     fn contains_ignoring_case(&self, name: &str) -> bool {
-        keys_contain_ignoring_case(self.lookup.keys(), name)
+        let folded = name.to_lowercase();
+        self.lookup.keys().any(|key| key.to_lowercase() == folded)
     }
 }
 
-impl KnownModelNames for JsonObject {
+impl<Value: Sync> KnownModelNames for IndexMap<String, Value> {
     fn contains_ignoring_case(&self, name: &str) -> bool {
-        keys_contain_ignoring_case(self.keys(), name)
+        let folded = name.to_lowercase();
+        self.keys().any(|key| key.to_lowercase() == folded)
     }
-}
-
-impl KnownModelNames for IndexMap<String, Box<RawValue>> {
-    fn contains_ignoring_case(&self, name: &str) -> bool {
-        keys_contain_ignoring_case(self.keys(), name)
-    }
-}
-
-fn keys_contain_ignoring_case<Keys>(mut keys: Keys, name: &str) -> bool
-where
-    Keys: Iterator,
-    Keys::Item: AsRef<str>,
-{
-    let folded = name.to_lowercase();
-    keys.any(|key| {
-        let candidate = key.as_ref().to_lowercase();
-        candidate == folded
-    })
 }
 
 // get_server_api_base: the passed base, OLLAMA_API_BASE, the local server, without a known endpoint suffix
