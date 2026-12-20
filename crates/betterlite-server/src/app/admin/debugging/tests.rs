@@ -110,7 +110,7 @@ async fn cache_refuses_nonmaster(#[case] path: &str) {
 
 fn populate(server: &ServerState) {
     let options = CacheOptions {
-        ttl: Some(600.0),
+        ttl: Some(600.0_f64),
         local_only: true,
         refresh_ttl: false,
     };
@@ -130,9 +130,9 @@ fn populate(server: &ServerState) {
 
 #[test]
 fn expired_entries_leave_no_ttl() {
-    let memory = LocalMemoryOps::new(1024, Arc::new(|| 10.0)).unwrap();
+    let memory = LocalMemoryOps::new(1024, Arc::new(|| 10.0_f64)).unwrap();
     memory
-        .set_cache("stale", CacheValue::Integer(1), Some(-1.0))
+        .set_cache("stale", CacheValue::Integer(1), Some(-1.0_f64))
         .unwrap();
     assert_eq!(memory.ttl_entries().unwrap().len(), 1);
     let snapshot = memory.snapshot();
@@ -236,6 +236,8 @@ async fn other_debug_paths_stay_blocked() {
     let app = with_key_auth(mount(unrelated, &server), &server);
     let response = send(app, Method::GET, path, Some(MASTER)).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(&*bytes, br#"{"detail":"Not Found"}"#);
 }
 
 #[rstest]

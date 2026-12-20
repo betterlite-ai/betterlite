@@ -132,24 +132,18 @@ const AUTHENTICATED_HEALTH_PATHS: [&str; 5] = [
 // /debug/report authenticates like every route; its handler keeps LiteLLM's proxy admin check
 const DEBUG_REPORT_PATH: &str = "/debug/report";
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, Serialize)]
+#[serde(tag = "detail")]
 pub enum RouteMatchError {
     #[error("route not recognized")]
+    #[serde(rename = "Not Found")]
     Unrecognized,
 }
 
 impl IntoResponse for RouteMatchError {
     fn into_response(self) -> Response {
-        let body = NotFoundBody {
-            detail: "Not Found",
-        };
-        (StatusCode::NOT_FOUND, Json(body)).into_response()
+        (StatusCode::NOT_FOUND, Json(self)).into_response()
     }
-}
-
-#[derive(Serialize)]
-struct NotFoundBody {
-    detail: &'static str,
 }
 
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
