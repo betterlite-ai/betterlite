@@ -3,9 +3,10 @@ use std::collections::BTreeMap;
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header::CONTENT_TYPE, request::Parts};
 use axum::response::{IntoResponse as _, Response};
+use betterlite_config::sections::request_body::Settings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::request_body::{DecodedJson, ParsedBody, RequestBodyInput, form_body};
+use betterlite_core::api::request_body::{ParsedBody, RequestBodyInput, form_body};
 use betterlite_core::api::request_form::values::{FormParts, PartValue, UploadFile};
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::video_records::VideoRecordError;
@@ -26,8 +27,10 @@ use serde::Serialize;
 use crate::api::provider_hints::{provider_from_body, provider_from_headers, provider_from_query};
 use crate::api::vector_file_routes::failure::detail_response;
 use crate::api::vector_store_routes::validate_destination;
+use crate::auth::auth_headers::lowercased_headers;
 use crate::error_handlers::request::{LocationPart, ValidationIssue};
-use crate::request_body::decode_request_body;
+use crate::mcp::oauth_routes::body_failure;
+use crate::request_body::read_request_body;
 use crate::request_form::{RequestFormError, decode_request_form};
 
 const PROVIDER: &str = "custom_llm_provider";
@@ -44,15 +47,10 @@ pub(super) struct Input {
 }
 
 #[derive(Debug)]
-pub(super) enum Encoding {
-    Create {
-        provider: String,
-        model: Option<String>,
-    },
-    Get {
-        provider: String,
-        model: Option<String>,
-    },
+pub(super) struct Encoding {
+    provider: String,
+    model: Option<String>,
+    use_hidden: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -65,13 +63,12 @@ pub(super) enum InputError {
 
 impl Encoding {
     pub(super) fn apply(&self, body: &mut Object, hidden: &Object) -> Result<(), InputError> {
-        let (provider, model) = match self {
-            Self::Create { provider, model } => (
-                text(hidden, PROVIDER).unwrap_or(provider),
-                text(hidden, "model_id").or(model.as_deref()),
-            ),
-            Self::Get { provider, model } => (provider.as_str(), model.as_deref()),
-        };
+        let mut provider = self.provider.as_str();
+        let mut model = self.model.as_deref();
+        if self.use_hidden {
+            provider = text(hidden, PROVIDER).unwrap_or(provider);
+            model = text(hidden, "model_id").or(model);
+        }
         let mut fields: Extra = transcode(body)?;
         encode_id(CharacterResponse::Fields(&mut fields), provider, model)?;
         *body = transcode(&fields)?;
@@ -122,22 +119,18 @@ fn required(form: FormParts) -> Result<(Object, UploadFile), Box<Response>> {
             }
             PartValue::Upload(upload) if part.name == "video" => video = Some(upload),
             PartValue::Upload(_) => {
-                return Err(Box::new(detail_response(
-                    422,
-                    &format!("unexpected upload {}", part.name),
-                )));
+                let message = format!("unexpected upload {}", part.name);
+                return Err(Box::new(detail_response(422, &message)));
             }
         }
     }
-    let missing_name = fields.get("name").is_none_or(String::is_empty);
-    let upload = match (video, missing_name) {
+    let upload = match (video, !fields.contains_key("name")) {
         (Some(file), false) => file,
         (None, true) => return Err(invalid(&["video", "name"])),
         (None, false) => return Err(invalid(&["video"])),
         (Some(_), true) => return Err(invalid(&["name"])),
     };
-    let data =
-        form_body(&fields).map_err(|error| Box::new(detail_response(400, &error.to_string())))?;
+    let data = form_body(&fields).map_err(|error| Box::new(body_failure(&error)))?;
     Ok((data.into_iter().collect(), upload))
 }
 
@@ -157,18 +150,16 @@ fn create_fields(parts: &Parts, data: &mut Object) -> Result<Option<Encoding>, I
             .unwrap_or_else(|| "openai".to_owned()),
     };
     data.insert(PROVIDER.to_owned(), JsonValue::from(provider.clone()));
-    Ok(target.map(|_name| Encoding::Create {
+    Ok(target.map(|_name| Encoding {
+        use_hidden: true,
         provider,
         model: text(data, "model").map(str::to_owned),
     }))
 }
 
 pub(super) fn create(parts: &Parts, bytes: &[u8]) -> Result<Input, Box<Response>> {
-    let content_type = parts
-        .headers
-        .get(CONTENT_TYPE)
-        .map(HeaderValue::as_bytes)
-        .unwrap_or_default();
+    let header = parts.headers.get(CONTENT_TYPE);
+    let content_type = header.map(HeaderValue::as_bytes).unwrap_or_default();
     let form = match decode_request_form(bytes, content_type, &ApiLimits::default()) {
         Ok(form) => form,
         Err(RequestFormError::ContentType) => FormParts::default(),
@@ -179,6 +170,10 @@ pub(super) fn create(parts: &Parts, bytes: &[u8]) -> Result<Input, Box<Response>
         data.extend(cached.visible());
     }
     validate_destination(&data)?;
+    if data.contains_key("ssl_verify") {
+        let message = "ssl_verify cannot be overridden";
+        return Err(Box::new(detail_response(400, message)));
+    }
     let encoding = create_fields(parts, &mut data)
         .map_err(|error| Box::new(detail_response(400, &error.to_string())))?;
     Ok(Input {
@@ -201,27 +196,35 @@ fn cached_body(parts: &Parts) -> Option<&ParsedBody> {
         .as_ref()
 }
 
-fn body_provider(parts: &Parts, bytes: &[u8]) -> Result<Option<String>, Box<Response>> {
-    let fields = if let Some(cached) = cached_body(parts) {
-        cached.visible()
-    } else {
-        match decode_request_body(bytes, &ApiLimits::default()) {
-            Ok(DecodedJson::Parsed { body, .. }) => body,
-            Ok(DecodedJson::Unreadable(_)) => return Ok(None),
-            Err(error) => return Err(Box::new(detail_response(400, &error.to_string()))),
-        }
+fn body_provider(
+    settings: &Settings,
+    parts: &Parts,
+    bytes: &[u8],
+) -> Result<Option<String>, Box<Response>> {
+    let input = RequestBodyInput {
+        method: parts.method.to_string(),
+        route_path: parts.uri.path().to_owned(),
+        headers: lowercased_headers(&parts.headers),
+        query_params: BTreeMap::new(),
+        body: bytes.to_vec(),
+        client_requested_model: None,
+        cached_body: cached_body(parts).cloned(),
+        form_fields: None,
     };
-    match provider_from_body(&fields) {
+    let decoded = read_request_body(&input, settings, &ApiLimits::default())
+        .map_err(|error| Box::new(body_failure(&error)))?;
+    match provider_from_body(&decoded.body) {
         Some(JsonValue::String(value)) => Ok(Some(value.clone()).filter(|name| !name.is_empty())),
         None | Some(JsonValue::Null) => Ok(None),
-        Some(_) => Err(Box::new(detail_response(
-            400,
-            "custom_llm_provider must be a string",
-        ))),
+        Some(_) => {
+            let message = "custom_llm_provider must be a string";
+            Err(Box::new(detail_response(400, message)))
+        }
     }
 }
 
 pub(super) fn get(
+    settings: &Settings,
     parts: &Parts,
     bytes: &[u8],
     id: &str,
@@ -233,12 +236,10 @@ pub(super) fn get(
     } else {
         decoded.character_id
     };
-    let from_id = decoded
-        .custom_llm_provider
-        .filter(|value| !value.is_empty());
+    let from_id = decoded.custom_llm_provider.filter(|id| !id.is_empty());
     let supplied = match hint(parts) {
         Some(value) => Some(value),
-        None => body_provider(parts, bytes)?,
+        None => body_provider(settings, parts, bytes)?,
     };
     let provider = supplied
         .or_else(|| from_id.clone())
@@ -254,7 +255,8 @@ pub(super) fn get(
     if let Some(name) = model.filter(|value| !value.is_empty()) {
         data.insert("model".to_owned(), JsonValue::from(name));
     }
-    let encoding = id.starts_with("character_").then(|| Encoding::Get {
+    let encoding = id.starts_with("character_").then(|| Encoding {
+        use_hidden: false,
         provider: from_id.unwrap_or(provider),
         model: decoded.model_id,
     });

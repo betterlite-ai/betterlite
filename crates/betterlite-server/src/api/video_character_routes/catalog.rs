@@ -23,16 +23,14 @@ pub(super) struct Catalog {
 
 impl Routes {
     pub(super) fn catalog(&self) -> Result<Option<Arc<Catalog>>, Box<Response>> {
-        let router = match self.server.shared.router.get() {
-            Some(active) => active,
-            None => match &self.standby {
-                Some(Ok(configured)) => Arc::clone(configured),
-                Some(Err(source)) => {
-                    tracing::error!(%source,"video catalog unavailable");
-                    return Err(Box::new(internal_error()));
-                }
-                None => return Ok(None),
-            },
+        let router = match (self.server.shared.router.get(), &self.standby) {
+            (Some(active), _) => active,
+            (None, Some(Ok(configured))) => Arc::clone(configured),
+            (None, Some(Err(source))) => {
+                tracing::error!(%source,"video catalog unavailable");
+                return Err(Box::new(internal_error()));
+            }
+            (None, None) => return Ok(None),
         };
         let snapshot = router.catalog_snapshot();
         Ok(Some(Arc::new(Catalog { router, snapshot })))
@@ -41,8 +39,8 @@ impl Routes {
 
 impl Resolver for Catalog {
     fn resolve(&self, id: &str) -> Option<String> {
-        self.router
-            .catalog_queries(&self.snapshot)
+        let queries = self.router.catalog_queries(&self.snapshot);
+        queries
             .lookup
             .resolve_model_name(Some(id))
             .inspect_err(|source| tracing::warn!(%source,"character model lookup failed"))
@@ -53,9 +51,8 @@ impl Resolver for Catalog {
 
 impl VideoRouteView for Catalog {
     fn is_recognized_model(&self, model: &str) -> bool {
-        self.router
-            .catalog_queries(&self.snapshot)
-            .is_recognized_model(model)
+        let queries = self.router.catalog_queries(&self.snapshot);
+        queries.is_recognized_model(model)
     }
 
     fn map_team_model(&self, model: &str, team_id: &str) -> Option<String> {
@@ -80,17 +77,13 @@ impl VideoRouteView for Catalog {
     }
 
     fn has_default_or_pattern(&self) -> bool {
-        self.snapshot
-            .model_names
-            .iter()
-            .any(|name| name.contains('*'))
+        let names = &self.snapshot.model_names;
+        names.iter().any(|name| name.contains('*'))
     }
 
     fn deployment_names_has(&self, model: &str) -> bool {
-        self.snapshot
-            .deployment_names
-            .iter()
-            .any(|name| name == model)
+        let names = &self.snapshot.deployment_names;
+        names.iter().any(|name| name == model)
     }
 }
 

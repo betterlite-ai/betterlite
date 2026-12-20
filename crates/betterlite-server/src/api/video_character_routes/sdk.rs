@@ -25,9 +25,8 @@ use betterlite_logging::logging_pre_post::env::{
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::decisions::Extra;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::openai_base_config::Object;
-use betterlite_openai::videos::config::VideoCredentials;
 use serde::Deserialize;
 
 use super::catalog::Catalog;
@@ -92,8 +91,8 @@ character_router!(
     avideo_extension => Extension,
 );
 
-fn invalid(message: &str) -> VideoRouterError {
-    let details = ResponseDetails::for_provider(message.to_owned(), None, "openai");
+pub(super) fn invalid(message: &str) -> VideoRouterError {
+    let details = ResponseDetails::for_provider(message.to_owned(), None, "");
     VideoRouterError::Mapped {
         class: ErrorClass::BadRequest(Box::new(details)),
         message: message.to_owned(),
@@ -102,28 +101,23 @@ fn invalid(message: &str) -> VideoRouterError {
 
 impl Calls {
     async fn routed(&self, kind: VideoCallKind, model: &str, mut args: VideoCallArgs) -> Answer {
+        let executor = &self.server.executor;
+        let team = self.team_id.as_deref();
         let deployment = self
             .catalog
             .as_ref()
-            .and_then(|view| {
-                view.choose(
-                    &self.server.executor,
-                    model,
-                    self.team_id.as_deref(),
-                    args.specific_deployment,
-                )
-            })
+            .and_then(|view| view.choose(executor, model, team, args.specific_deployment))
             .ok_or_else(|| VideoRouterError::not_found(kind, model))?;
-        let provider = deployment
-            .litellm_model
-            .split_once('/')
-            .map_or("openai", |(prefix, _)| prefix);
-        args.fields
-            .insert("custom_llm_provider".to_owned(), JsonValue::from(provider));
-        args.fields.insert(
-            "model".to_owned(),
-            JsonValue::from(deployment.litellm_model.clone()),
-        );
+        let name = &deployment.litellm_model;
+        let provider = match &deployment.provider {
+            DeploymentProvider::OpenAi { .. } => "openai",
+            DeploymentProvider::Unsupported { model: resolved } => resolved
+                .split_once('/')
+                .map_or("openai", |(prefix, _)| prefix),
+        };
+        let fields = &mut args.fields;
+        fields.insert("custom_llm_provider".to_owned(), JsonValue::from(provider));
+        fields.insert("model".to_owned(), JsonValue::from(name.clone()));
         self.invoke(args, Some(deployment)).await
     }
 
@@ -131,23 +125,20 @@ impl Calls {
         let values = JsonValue::Object(args.fields);
         let mut fields: Arguments = serde_path_to_error::deserialize(values)
             .map_err(|error| invalid(&format!("invalid {}", error.path())))?;
-        if fields.custom_llm_provider != "openai" {
-            return Err(invalid("unsupported character provider"));
-        }
         let upload = args.uploads.pop();
         let (filename, bytes) = upload.map(|file| (file.filename, file.bytes)).unzip();
-        let provider = self.provider(deployment, filename.as_deref());
-        fields.extra.shift_remove("ssl_verify");
-        let mut log = self
+        let name = &fields.custom_llm_provider;
+        let provider = Provider::resolve(&self.server, name, deployment, filename.as_deref())?;
+        let log = self
             .logging
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .ok_or_else(|| invalid("character call already started"))?;
+            .take();
+        let mut log_state = log.ok_or_else(|| invalid("character call already started"))?;
         if fields.timeout.is_none() {
             fields.timeout = deployment.map(|selected| selected.timeout_seconds);
         }
-        let character = self.send(fields, bytes, &provider, &mut log).await?;
+        let character = self.send(fields, bytes, &provider, &mut log_state).await?;
         response(&character, deployment)
     }
 
@@ -190,28 +181,6 @@ impl Calls {
                 message: env.redactor.redact_string(&error.to_string()),
                 class: error.class,
             })
-    }
-
-    fn provider<'call>(
-        &self,
-        deployment: Option<&'call ChatDeployment>,
-        filename: Option<&'call str>,
-    ) -> Provider<'call> {
-        let settings = &self.server.config.sections.resource_sdk_settings;
-        let credentials = VideoCredentials {
-            api_key: deployment.and_then(|selected| selected.api_key.clone()),
-            params_api_key: None,
-            global_api_key: settings.api_key.clone(),
-            openai_key: settings.openai_key.clone(),
-            environment_api_key: settings.openai_api_key.clone(),
-        };
-        Provider {
-            credentials,
-            filename,
-            base: deployment
-                .map(|selected| selected.api_base.as_str())
-                .filter(|base| !base.is_empty()),
-        }
     }
 }
 
@@ -256,24 +225,15 @@ impl Arguments {
 }
 
 fn response(character: &CharacterObject, deployment: Option<&ChatDeployment>) -> Answer {
-    let mut body =
-        serde_json::to_value(character).map_err(|_error| invalid("invalid character"))?;
+    let mut body: Object = transcode(character).map_err(|_error| invalid("invalid character"))?;
     let mut hidden: Object =
         transcode(&character.hidden_params).map_err(|_error| invalid("invalid metadata"))?;
     if let Some(selected) = deployment {
-        hidden
-            .entry("model_id")
-            .or_insert_with(|| JsonValue::from(selected.model_id.clone()));
-        hidden
-            .entry("custom_llm_provider")
-            .or_insert_with(|| JsonValue::from("openai"));
-        hidden.insert(
-            "api_base".to_owned(),
-            JsonValue::from(selected.api_base.clone()),
-        );
+        let model = JsonValue::from(selected.model_id.clone());
+        hidden.entry("model_id").or_insert(model);
+        let base = JsonValue::from(selected.api_base.clone());
+        hidden.insert("api_base".to_owned(), base);
     }
-    if let Some(fields) = body.as_object_mut() {
-        fields.insert("_hidden_params".to_owned(), JsonValue::Object(hidden));
-    }
-    Ok(VideoReply::Json(body))
+    body.insert("_hidden_params".to_owned(), JsonValue::Object(hidden));
+    Ok(VideoReply::Json(JsonValue::Object(body)))
 }

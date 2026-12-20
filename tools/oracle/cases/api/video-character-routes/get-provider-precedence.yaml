@@ -8,7 +8,7 @@ config: |-
         api_base: "{{upstream}}/v1"
         api_key: sk-upstream
       model_info: {id: dep1}
-  general_settings: {master_key: sk-test, completion_model: m1}
+  general_settings: {master_key: sk-test}
   router_settings: {num_retries: 0}
 env: {}
 steps:
@@ -72,3 +72,27 @@ steps:
       headers_present: [x-litellm-call-id]
       upstream_headers: [authorization]
       ignore: []
+  - name: unsupported
+    request:
+      method: GET
+      path: /v1/videos/characters/char_9
+      headers: {authorization: Bearer sk-test, custom-llm-provider: gemini}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: the SDKs describe unavailable character transforms differently}
+  - name: unknown
+    request:
+      method: GET
+      path: /v1/videos/characters/char_9
+      headers: {authorization: Bearer sk-test, custom-llm-provider: invalid}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: the SDKs describe unavailable character transforms differently}

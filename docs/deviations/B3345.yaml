@@ -9,4 +9,10 @@ deviations:
   - what: Creation rejects form overrides of api_base, base_url, extra_headers or mock_response.
     why: Only configured destinations and headers may receive deployment credentials.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/video_endpoints/endpoints.py#L563
+  - what: Character creation rejects a client ssl_verify field with a named 400.
+    why: A caller cannot turn off certificate verification or choose a server file for a deployment carrying credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L7833
+  - what: Eden AI character requests return the unsupported provider error.
+    why: The shared video selector reports Eden AI unavailable pending B5838.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L9721
 kept_bugs: []

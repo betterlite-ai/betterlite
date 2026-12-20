@@ -85,9 +85,8 @@ impl Call<'_> {
         if let Some(policy) = encoding
             && let Err(error) = policy.apply(&mut body, &hidden)
         {
-            return self
-                .failure(exception(500, error.to_string()), data, id)
-                .await;
+            let raised = exception(500, error.to_string());
+            return self.failure(raised, data, id).await;
         }
         (headers, Json(body)).into_response()
     }
@@ -105,14 +104,8 @@ impl Call<'_> {
         let mut input = header_input(view, id, hidden, &log.1, header_cost(hidden, data));
         input.logging = Some(log.0.clone());
         input.version = Some(VERSION.to_owned());
-        let custom = response_headers(
-            proxy,
-            data,
-            self.key,
-            &JsonValue::Object(body.clone()),
-            None,
-        )
-        .await;
+        let response = JsonValue::Object(body.clone());
+        let custom = response_headers(proxy, data, self.key, &response, None).await;
         input.extra.extend(
             custom
                 .into_iter()
@@ -123,12 +116,8 @@ impl Call<'_> {
     }
 
     pub(super) async fn denied(&self, error: PreCallError) -> Response {
-        let id = resolve_call_id(
-            self.parts
-                .headers
-                .get("x-litellm-call-id")
-                .and_then(|header| header.to_str().ok()),
-        );
+        let header = self.parts.headers.get("x-litellm-call-id");
+        let id = resolve_call_id(header.and_then(|value| value.to_str().ok()));
         let denial = match error.failure {
             PreCallFailure::Proxy(reason) => *reason,
             PreCallFailure::RateLimited(limit) => rate_limited_exception(&limit),
@@ -185,39 +174,25 @@ impl Call<'_> {
         self.error_response(raised, &data, id).await
     }
 
-    async fn error_response(
-        &self,
-        mut raised: ProxyException,
-        data: &Object,
-        id: &str,
-    ) -> Response {
+    async fn error_response(&self, mut err: ProxyException, data: &Object, id: &str) -> Response {
         let server = &self.state.server;
         let proxy = &server.shared.proxy_logging;
         let view = KeyHeaderView::from_key(self.key).unwrap_or_default();
-        let mut input = header_input(
-            view,
-            Some(id),
-            &Object::new(),
-            data,
-            Some(JsonValue::from(0_i64)),
-        );
+        let cost = Some(JsonValue::from(0_i64));
+        let mut input = header_input(view, Some(id), &Object::new(), data, cost);
         input.read_timing_from_logging = false;
         input.version = Some(VERSION.to_owned());
-        raised.headers.extend(lowercased_headers(&custom_headers(
-            &input,
-            server.config.sections.detailed_timing,
-        )));
-        raised
-            .headers
-            .extend(response_headers(proxy, data, self.key, &JsonValue::Null, None).await);
-        raised
-            .headers
-            .retain(|name, _| !is_unsafe_header_name(name));
-        self.render(&raised)
+        let headers = custom_headers(&input, server.config.sections.detailed_timing);
+        err.headers.extend(lowercased_headers(&headers));
+        let extra = response_headers(proxy, data, self.key, &JsonValue::Null, None).await;
+        err.headers.extend(extra);
+        err.headers.retain(|name, _| !is_unsafe_header_name(name));
+        self.render(&err)
     }
 
     fn render(&self, raised: &ProxyException) -> Response {
         let server = &self.state.server;
+        let settings = &server.config.sections.error_body_call_id;
         let request = ErrorRequest {
             method: &self.parts.method,
             path: self.parts.uri.path(),
@@ -226,11 +201,7 @@ impl Call<'_> {
             span_logger: None,
             otel_v2: false,
             notices: server.proxy_diagnostics.notices.as_ref(),
-            include_call_id_in_error_body: server
-                .config
-                .sections
-                .error_body_call_id
-                .include_call_id_in_error_body,
+            include_call_id_in_error_body: settings.include_call_id_in_error_body,
         };
         proxy_exception_response(request, ProxyFailure::Exception(raised))
     }

@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::Routes;
+use super::{Routes, sdk};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call_step::{PreCall, PreCallInput, PreCallOutput};
@@ -10,6 +10,7 @@ use crate::proxy_router::router::ProxyRouter;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_body::{ParsedBody, RequestBodyInput};
+use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::route::VideoRouteView as _;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
@@ -24,6 +25,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::request_body::Settings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
@@ -49,6 +51,10 @@ const KEY: &str = "Bearer sk-test";
 const PROVIDER: &str = "custom_llm_provider";
 
 fn gateway(status: &str, body: &str) -> (Router, Serving) {
+    deployment_gateway(status, body, "openai/sora-2", "/v1")
+}
+
+fn deployment_gateway(status: &str, body: &str, model: &str, suffix: &str) -> (Router, Serving) {
     let upstream = serve(
         reply(status, &[("content-type", "application/json")], body),
         Duration::ZERO,
@@ -58,7 +64,7 @@ fn gateway(status: &str, body: &str) -> (Router, Serving) {
         "general_settings: {{master_key: sk-test, completion_model: m1}}
 model_list:
   - model_name: m1
-    litellm_params: {{model: openai/sora-2, api_base: 'http://{}/v1', api_key: sk-upstream}}
+    litellm_params: {{model: {model}, api_base: 'http://{}{suffix}', api_key: sk-upstream}}
     model_info: {{id: dep1}}",
         upstream.address
     );
@@ -309,7 +315,7 @@ impl Resolver for Catalog {
 fn get_id_decoding() {
     let parts = Request::get(GET).body(()).unwrap().into_parts().0;
     let id = encode_character_id("char_abc", "openai", Some("dep1"));
-    let decoded = input::get(&parts, &[], &id, Some(&Catalog)).unwrap();
+    let decoded = input::get(&Settings::default(), &parts, &[], &id, Some(&Catalog)).unwrap();
     assert_eq!(decoded.data.get("model"), Some(&JsonValue::from("m1")));
     assert_eq!(
         decoded.data.get("character_id"),
@@ -317,12 +323,12 @@ fn get_id_decoding() {
     );
     assert_eq!(decoded.data.get(PROVIDER), Some(&JsonValue::from("openai")));
     assert!(
-        !input::get(&parts, &[], &id, None)
+        !input::get(&Settings::default(), &parts, &[], &id, None)
             .unwrap()
             .data
             .contains_key("model")
     );
-    let plain = input::get(&parts, &[], "char_9", Some(&Catalog)).unwrap();
+    let plain = input::get(&Settings::default(), &parts, &[], "char_9", Some(&Catalog)).unwrap();
     assert_eq!(
         plain.data.get("character_id"),
         Some(&JsonValue::from("char_9"))
@@ -330,7 +336,7 @@ fn get_id_decoding() {
     assert_eq!(plain.data.get(PROVIDER), Some(&JsonValue::from("openai")));
     assert!(!plain.data.contains_key("model"));
     assert!(plain.encoding.is_none());
-    let bad = input::get(&parts, &[], "character_!!!", None).unwrap();
+    let bad = input::get(&Settings::default(), &parts, &[], "character_!!!", None).unwrap();
     assert_eq!(
         bad.data.get("character_id"),
         Some(&JsonValue::from("character_!!!"))
@@ -357,7 +363,7 @@ fn get_provider_precedence(
         .0;
     let id = encode_character_id("char_abc", "gemini", Some("dep1"));
     let body = format!(r#"{{"custom_llm_provider":"{field}","model":"ignored"}}"#);
-    let input = input::get(&parts, body.as_bytes(), &id, None).unwrap();
+    let input = input::get(&Settings::default(), &parts, body.as_bytes(), &id, None).unwrap();
     assert_eq!(input.data.get(PROVIDER), Some(&JsonValue::from(expected)));
     assert!(!input.data.contains_key("model"));
     let mut response: Object = serde_json::from_str(HERO).unwrap();
@@ -377,7 +383,7 @@ fn get_provider_precedence(
 fn get_response_encoding(#[case] model: &str, #[case] expected: Option<&str>) {
     let parts = Request::get(GET).body(()).unwrap().into_parts().0;
     let id = encode_character_id("char_abc", "openai", Some(model));
-    let input = input::get(&parts, &[], &id, Some(&Catalog)).unwrap();
+    let input = input::get(&Settings::default(), &parts, &[], &id, Some(&Catalog)).unwrap();
     assert_eq!(
         input.data.get("model").and_then(JsonValue::as_str),
         expected
@@ -472,7 +478,7 @@ fn cached_provider(#[case] method: Method, #[case] path: &str) {
     let received = if method == Method::POST {
         input::create(&parts, &form(&[("name", "hero")], true)).unwrap()
     } else {
-        input::get(&parts, &[], "char_9", None).unwrap()
+        input::get(&Settings::default(), &parts, &[], "char_9", None).unwrap()
     };
     assert_eq!(received.data.get(PROVIDER), Some(&JsonValue::from("azure")));
 }
@@ -705,8 +711,12 @@ async fn team_catalog() {
     );
 }
 
+#[rstest]
+#[case::unsupported("gemini")]
+#[case::unknown("invalid")]
+#[case::unavailable("edenai")]
 #[tokio::test]
-async fn direct_rejection() {
+async fn direct_rejection(#[case] provider: &str) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -721,13 +731,15 @@ model_list:
     let app = router(state_for(&config), Router::new(), Router::new());
     let mut call = request(Method::GET, GET);
     call.headers_mut()
-        .insert("custom-llm-provider", "invalid".parse().unwrap());
-    let (headers, body) = send(app, call, StatusCode::BAD_REQUEST).await;
+        .insert("custom-llm-provider", provider.parse().unwrap());
+    let (headers, body) = send(app, call, StatusCode::INTERNAL_SERVER_ERROR).await;
     assert!(headers.contains_key("x-litellm-call-id"));
     assert_eq!(
-        body.pointer("/error/message").unwrap(),
-        "unsupported character provider"
+        body.pointer("/error/type").unwrap(),
+        "internal_server_error"
     );
+    assert_eq!(body.pointer("/error/param"), Some(&JsonValue::Null));
+    assert_eq!(body.pointer("/error/code").unwrap(), "500");
 }
 
 #[test]
@@ -769,11 +781,162 @@ fn idempotent_encoding() {
     let encoded = encode_character_id("char_abc", "azure", Some("other"));
     let mut body = Object::new();
     body.insert("id".to_owned(), JsonValue::from(encoded.clone()));
-    let answer = input::get(&parts, &[], &id, None).unwrap();
+    let answer = input::get(&Settings::default(), &parts, &[], &id, None).unwrap();
     answer
         .encoding
         .unwrap()
         .apply(&mut body, &Object::new())
         .unwrap();
     assert_eq!(body.get("id").unwrap(), &encoded);
+}
+
+#[rstest]
+#[case::form(
+    "application/x-www-form-urlencoded",
+    "custom_llm_provider=azure",
+    "azure"
+)]
+#[case::binary("application/x-protobuf", "custom_llm_provider=azure", "openai")]
+#[case::json("application/json", r#"{"custom_llm_provider":"gemini"}"#, "gemini")]
+fn lookup_media(#[case] media: &str, #[case] bytes: &str, #[case] provider: &str) {
+    let (parts, ()) = Request::get(GET)
+        .header("content-type", media)
+        .body(())
+        .unwrap()
+        .into_parts();
+    let input = input::get(
+        &Settings::default(),
+        &parts,
+        bytes.as_bytes(),
+        "char_9",
+        None,
+    )
+    .unwrap();
+    assert_eq!(input.data.get(PROVIDER).unwrap(), provider);
+}
+
+#[rstest]
+#[case::invalid("invalid")]
+#[case::list("[]")]
+#[tokio::test]
+async fn lookup_body_error(#[case] bytes: &str) {
+    let (parts, ()) = Request::get(GET).body(()).unwrap().into_parts();
+    let response = *input::get(
+        &Settings::default(),
+        &parts,
+        bytes.as_bytes(),
+        "char_9",
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let payload = to_bytes(response.into_body(), 4096).await.unwrap();
+    let body: JsonValue = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(
+        body.pointer("/error/type").unwrap(),
+        "invalid_request_error"
+    );
+    assert_eq!(body.pointer("/error/param").unwrap(), "request_body");
+    assert_eq!(body.pointer("/error/code").unwrap(), "400");
+}
+
+#[tokio::test]
+async fn reject_tls_override() {
+    let (parts, _) = request(Method::POST, CREATE).into_parts();
+    let bytes = form(&[("name", "hero"), ("ssl_verify", "false")], true);
+    let response = *input::create(&parts, &bytes).unwrap_err();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let payload = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert!(
+        String::from_utf8(payload.to_vec())
+            .unwrap()
+            .contains("ssl_verify")
+    );
+}
+
+#[tokio::test]
+async fn create_overrides() {
+    let (app, server) = gateway("200 OK", HERO);
+    let mut call = request(Method::POST, CREATE);
+    *call.body_mut() = Body::from(form(
+        &[
+            ("name", ""),
+            ("target_model_names", "m1"),
+            ("api_key", "sk-client"),
+        ],
+        true,
+    ));
+    call.headers_mut()
+        .insert("custom-llm-provider", "azure".parse().unwrap());
+    let (_, body) = send(app, call, StatusCode::OK).await;
+    let id = encode_character_id("char_abc", "azure", Some("dep1"));
+    assert_eq!(body.get("id"), Some(&JsonValue::from(id)));
+    let wire = finish(server).await.unwrap();
+    assert!(
+        wire.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-client")
+    );
+    assert!(wire.body.contains("name=\"name\"\r\n\r\n\r\n"));
+}
+
+#[rstest]
+#[case::create(
+    Method::POST,
+    CREATE,
+    "POST /openai/v1/videos/characters",
+    "azure/sora-2"
+)]
+#[case::lookup(
+    Method::GET,
+    GET,
+    "GET /openai/v1/videos/characters/char_9",
+    "azure/sora-2"
+)]
+#[case::configured(
+    Method::GET,
+    GET,
+    "GET /openai/v1/videos/characters/char_9",
+    "sora-2, custom_llm_provider: azure"
+)]
+#[tokio::test]
+async fn azure_character(
+    #[case] method: Method,
+    #[case] path: &str,
+    #[case] expected: &str,
+    #[case] model: &str,
+) {
+    let (app, server) = deployment_gateway("200 OK", HERO, model, "");
+    let (_, body) = send(app, request(method, path), StatusCode::OK).await;
+    assert_eq!(body, serde_json::from_str::<JsonValue>(HERO).unwrap());
+    let wire = finish(server).await.unwrap();
+    assert_eq!(wire.line, format!("{expected} HTTP/1.1"));
+    assert!(
+        wire.head
+            .to_ascii_lowercase()
+            .contains("api-key: sk-upstream")
+    );
+}
+
+#[tokio::test]
+async fn hosted_lookup() {
+    let (app, server) = deployment_gateway("200 OK", HERO, "hosted_vllm/sora-2", "");
+    let (_, body) = send(app, request(Method::GET, GET), StatusCode::OK).await;
+    assert_eq!(body, serde_json::from_str::<JsonValue>(HERO).unwrap());
+    let wire = finish(server).await.unwrap();
+    assert_eq!(wire.line, "GET /v1/videos/characters/char_9 HTTP/1.1");
+    assert!(
+        wire.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-upstream")
+    );
+}
+
+#[test]
+fn invalid_arguments() {
+    let VideoRouterError::Mapped { class, message } = sdk::invalid("invalid timeout") else {
+        panic!("expected an invalid argument error");
+    };
+    assert_eq!(class.metadata().status_code, 400);
+    assert_eq!(message, "invalid timeout");
 }

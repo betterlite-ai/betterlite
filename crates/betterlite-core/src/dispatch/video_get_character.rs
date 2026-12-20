@@ -1,9 +1,9 @@
+use betterlite_context::call_context::CallContext;
+
 use super::error::DispatchError;
 use super::video_create_character::{Target, rejected, select};
 use crate::api::video_router_calls::types::VideoCallKind;
 use crate::operation::video_get_character::{VideoGetCharacterRequest, VideoGetCharacterResult};
-use betterlite_context::call_context::CallContext;
-mod tests;
 
 pub async fn execute<Metadata, Client>(
     request: VideoGetCharacterRequest,
@@ -16,3 +16,5 @@ pub async fn execute<Metadata, Client>(
     }
     .map_err(rejected)
 }
+
+mod tests;

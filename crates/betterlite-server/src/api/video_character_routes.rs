@@ -110,6 +110,7 @@ async fn receive(
     let input = match id {
         None => input::create(&parts, &bytes)?,
         Some(path) => input::get(
+            &state.server.config.sections.request_body,
             &parts,
             &bytes,
             path,

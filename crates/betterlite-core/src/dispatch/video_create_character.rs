@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use betterlite_context::call_context::CallContext;
 use betterlite_error::envelope::WireField;
 use betterlite_error::proxy_exception::openai_error_type_for;
@@ -6,15 +8,11 @@ use betterlite_error::proxy_model_not_found::ProxyModelNotFoundError;
 use super::error::DispatchError;
 use crate::api::video_router_calls::calls::{VideoRouterCalls, VideoRouterError};
 use crate::api::video_router_calls::route::VideoRoute;
-use crate::api::video_router_calls::types::VideoCallArgs;
-use crate::api::video_router_calls::types::VideoCallKind;
+use crate::api::video_router_calls::types::{VideoCallArgs, VideoCallKind};
 use crate::operation::video_create_character::Direct;
 use crate::operation::video_create_character::{
     VideoCreateCharacterRequest, VideoCreateCharacterResult,
 };
-use std::sync::Arc;
-
-mod tests;
 
 pub async fn execute<Metadata, Client>(
     request: VideoCreateCharacterRequest,
@@ -55,20 +53,15 @@ pub(super) fn select(
 
 pub(super) fn rejected(error: VideoRouterError) -> DispatchError {
     let (status, kind, param, message) = match error {
-        VideoRouterError::NotFound(source) => (
-            ProxyModelNotFoundError::STATUS.as_u16(),
-            WireField::Null,
-            WireField::Null,
-            source.detail.error,
-        ),
+        VideoRouterError::NotFound(source) => {
+            let status = ProxyModelNotFoundError::STATUS.as_u16();
+            let message = source.detail.error;
+            (status, WireField::Null, WireField::Null, message)
+        }
         VideoRouterError::Mapped { class, message } => {
             let metadata = class.metadata();
-            (
-                metadata.status_code,
-                metadata.error_type,
-                metadata.param,
-                message,
-            )
+            let status = metadata.status_code;
+            (status, metadata.error_type, metadata.param, message)
         }
     };
     let text = |field| match field {
@@ -83,3 +76,5 @@ pub(super) fn rejected(error: VideoRouterError) -> DispatchError {
         message,
     }
 }
+
+mod tests;
