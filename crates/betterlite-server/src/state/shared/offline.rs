@@ -1,0 +1,156 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use betterlite_bedrock::credentials::chain::{AwsCredentialChain, ChainError};
+use betterlite_config::loader::{ConfigError, ConfigLoader};
+use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_core::routes::RouteMetadataError;
+use betterlite_core::routes::catalog::{CATALOG, RouteCatalog};
+use betterlite_guardrails::guardrail_deployment::markers::PreCallToken;
+use betterlite_guardrails::guardrail_registry::build::GuardrailFactories;
+use betterlite_guardrails::guardrail_registry::handler::{
+    HandlerSettings, InMemoryGuardrailHandler,
+};
+use betterlite_guardrails::guardrail_registry::postgres_rows::DatabaseGuardrailRows;
+use betterlite_guardrails::guardrail_registry::registry::GuardrailRegistry;
+use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
+use betterlite_guardrails::hook_initializers::secret_lookup::SecretLookup as GuardrailSecrets;
+use betterlite_guardrails::hook_registry::ports::HookPorts;
+use betterlite_guardrails::mcp_jwt_signer_init::JwtSignerSlot;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::catalog::BundledCatalog;
+use betterlite_redact::error::RedactionError;
+use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server_guardrails::guardrail_dispatch::classes::{ClassStore, GuardrailClasses};
+use betterlite_server_guardrails::guardrail_dispatch::ports::{
+    ClassPorts, StreamPartsError, VertexCredentials, load_stream_parts,
+};
+use betterlite_server_guardrails::guardrail_ports::error::GuardrailPortError;
+use betterlite_server_guardrails::guardrail_ports::tool_policy::{
+    AuthToolNames, StoreToolPolicies,
+};
+use betterlite_server_guardrails::guardrails::catalog_apply::ports::NoSpans;
+use betterlite_server_guardrails::guardrails::unified_guardrail::apply_record::InvocationClock;
+use secrecy::SecretString;
+use uuid::Uuid;
+
+use super::SharedGuardrails;
+use crate::proxy_logging::state::ProxyLogging;
+use crate::proxy_logging::state::callbacks::add_guardrail_callbacks;
+use crate::routing::routing_value_store::wall_clock;
+use crate::server::chat_setup::vertex_embedding::credential_parts;
+
+#[derive(Debug, thiserror::Error)]
+pub enum OfflineError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Aws(#[from] ChainError),
+    #[error(transparent)]
+    Tls(#[from] TlsPolicyError),
+    #[error(transparent)]
+    Routes(#[from] RouteMetadataError),
+    #[error(transparent)]
+    Tools(#[from] GuardrailPortError),
+    #[error(transparent)]
+    Streams(#[from] StreamPartsError),
+    #[error(transparent)]
+    Cache(#[from] RedactionError),
+}
+
+struct Offline;
+
+impl InvocationClock for Offline {
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+}
+
+impl GuardrailSecrets for Offline {
+    fn get_secret_str(&self, _name: &str) -> Option<SecretString> {
+        None
+    }
+}
+
+pub(super) fn ports(
+    client: ProxiedClient,
+    secrets: &Arc<SecretLookup>,
+    logging: &ProxyLogging,
+) -> Result<ClassPorts, OfflineError> {
+    let environment = BTreeMap::<String, String>::new();
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("{}")?;
+    let aws =
+        AwsCredentialChain::from_environment(environment.clone(), &client, Arc::clone(secrets))?;
+    let (clock, executor) = credential_parts(&config, &client, &aws);
+    let tls = TlsPolicy::resolve(&config, &environment, None)?;
+    let sections = config.sections;
+    Ok(ClassPorts {
+        stream_parts: load_stream_parts(Uuid::new_v4)?,
+        token: PreCallToken(Uuid::new_v4().simple().to_string()),
+        catalog: BundledCatalog::default().get(),
+        routes: Arc::new(RouteCatalog::parse(CATALOG)?),
+        usage_cache: logging.internal_usage_cache(),
+        tool_cache: Arc::new(DualLocalCache::with_clock(wall_clock())?),
+        vertex: VertexCredentials { clock, executor },
+        client,
+        aws,
+        tls,
+        embedder: Arc::default(),
+        secrets: Arc::new(Offline),
+        clock: Arc::new(Offline),
+        sink: Arc::new(NoSpans),
+        environment: Arc::new(environment),
+        strict_modes: sections.guardrail_modes.strict,
+        presidio: sections.presidio_runtime,
+        xecguard: sections.xecguard_runtime,
+        add_function_to_prompt: sections.legacy_guardrails.add_function_to_prompt,
+        legacy_guardrails: sections.legacy_guardrails,
+    })
+}
+
+pub(crate) fn guardrails(
+    client: ProxiedClient,
+    logging: &ProxyLogging,
+    secrets: &Arc<SecretLookup>,
+    jwt_signer: &Arc<JwtSignerSlot>,
+) -> Result<SharedGuardrails, OfflineError> {
+    let built = ports(client, secrets, logging)?;
+    let settings = HandlerSettings {
+        strict_modes: built.strict_modes,
+        global_skip_tool_message: false,
+    };
+    let hooks = HookPorts {
+        client: built.client.client.clone(),
+        environment: Arc::clone(&built.environment),
+        secrets: Arc::clone(&built.secrets),
+        router_present: false,
+        slot: Arc::clone(jwt_signer),
+        registered: Arc::default(),
+    };
+    let store = Arc::new(ClassStore::new(built));
+    let names = Arc::new(AuthToolNames::new()?);
+    let tools = Arc::new(StoreToolPolicies {
+        registry: Arc::default(),
+    });
+    let factories = GuardrailFactories::new(tools, names)
+        .with_hooks(hooks)
+        .with_classes(Arc::<ClassStore>::clone(&store));
+    let env = Box::new(BTreeMap::<String, String>::new());
+    let handler = InMemoryGuardrailHandler::new(factories, env, settings);
+    let publish = redis_config_change_publisher(None);
+    let rows = DatabaseGuardrailRows::new(Arc::default(), Arc::default(), publish);
+    let runtime = Arc::new(GuardrailRuntime::new(handler, GuardrailRegistry::new(rows)));
+    let classes = Arc::new(GuardrailClasses::new(Arc::clone(&runtime), store));
+    add_guardrail_callbacks(logging, classes.callbacks());
+    Ok(SharedGuardrails {
+        runtime,
+        classes,
+        router_list: Arc::default(),
+    })
+}
