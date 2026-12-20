@@ -25,7 +25,7 @@ use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
 
 // the refusal bodies the store check writes are a detail string or a small error envelope
-const REFUSAL_BODY_LIMIT: usize = 65_536;
+const REFUSAL_BODY_LIMIT: usize = 0x0001_0000;
 const INTERNAL_STATUS: u16 = 500;
 
 #[derive(Deserialize)]

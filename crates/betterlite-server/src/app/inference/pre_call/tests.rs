@@ -26,7 +26,7 @@ use crate::pre_call::failure::{PreCallError, PreCallFailure};
 use crate::pre_call::key::PreCallKey as _;
 use crate::pre_call::ports::{StreamOptionsCheck as _, VectorStoreAccess as _};
 use crate::pre_call::route_type::RouteType;
-use crate::pre_call_step::{PreCall as _, PreCallInput, PreCallOutput};
+use crate::pre_call_step::{PreCallInput, PreCallOutput};
 use crate::proxy_router::handle::RouterHandle;
 use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
