@@ -149,7 +149,15 @@ impl UpdatedDelivery for KeyEventDispatch {
         caller: KeyEventCaller,
         changed_by: Option<String>,
     ) {
-        tracing::trace!(event_type = "updated", "dispatching key event");
+        if matches!(&event.response, JsonData::Null) {
+            tracing::trace!("updated key event has no response payload");
+        }
+        tracing::trace!(
+            event_type = "updated",
+            changed_by_present = changed_by.is_some(),
+            response_present = !matches!(&event.response, JsonData::Null),
+            "dispatching key event"
+        );
         let lifecycle_event = KeyEvent::Updated(Box::new(event));
         if let Err(error) = self
             .dispatch_event(&lifecycle_event, &caller, changed_by.as_deref())
