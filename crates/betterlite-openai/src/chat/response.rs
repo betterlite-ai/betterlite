@@ -40,7 +40,7 @@ pub struct ChatChoice {
 
 // annotations and audio are provider data the client reads as sent
 #[skip_serializing_none]
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct AssistantMessage {
     pub role: String,
     #[serialize_always]

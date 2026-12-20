@@ -40,6 +40,12 @@ where
     assert_eq!(serde_json::to_string(&source).unwrap(), original);
 }
 
+fn assert_public_reasoning(value: Option<&str>) {
+    let reasoning = value.unwrap();
+    assert!(reasoning.contains("private"));
+    assert!(!reasoning.contains("sk-aaaa"));
+}
+
 fn test_logprobs(input: &str) {
     let source: Chunk = serde_json::from_str(input).unwrap();
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
@@ -71,13 +77,7 @@ fn test_response(input: &str) {
         private.choices[0].message.reasoning_content.as_deref(),
         Some("redacted-by-litellm")
     );
-    let safe_reasoning = public.choices[0]
-        .message
-        .reasoning_content
-        .as_deref()
-        .unwrap();
-    assert!(safe_reasoning.contains("private"));
-    assert!(!safe_reasoning.contains("sk-aaaa"));
+    assert_public_reasoning(public.choices[0].message.reasoning_content.as_deref());
     assert_eq!(
         private.choices[0].message.tool_calls.as_ref().unwrap()[0]
             .function
@@ -111,9 +111,7 @@ fn test_chunk(input: &str) {
         private_delta.reasoning_content.as_deref(),
         Some("redacted-by-litellm")
     );
-    let safe_chunk_reasoning = public_delta.reasoning_content.as_deref().unwrap();
-    assert!(safe_chunk_reasoning.contains("private"));
-    assert!(!safe_chunk_reasoning.contains("sk-aaaa"));
+    assert_public_reasoning(public_delta.reasoning_content.as_deref());
     assert_eq!(
         private_delta.function_call.as_ref().unwrap().arguments,
         "redacted-by-litellm"

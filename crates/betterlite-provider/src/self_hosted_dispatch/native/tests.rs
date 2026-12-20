@@ -36,6 +36,7 @@ use crate::prepared::deployment::Deployment;
 use crate::provider::Provider;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use crate::self_hosted_dispatch::{SelfHosted, SelfHostedResult};
+use crate::stream_frames;
 
 const NO_SETTINGS: &str = "model_list: []\n";
 
@@ -239,7 +240,7 @@ fn provider_json(source: &str) -> ProviderChunk {
 async fn provider_usage_chunks(chunks: Vec<ProviderChunk>) -> Vec<Chunk> {
     let request = usage_stream_request();
     let source = stream::iter(chunks.into_iter().map(Ok::<ProviderChunk, String>));
-    let frames = crate::stream_frames::frames(source, "openai", &request, "m");
+    let frames = stream_frames::frames(source, "openai", &request, "m");
     parse_chunks(&collect_frames(frames).await)
 }
 
@@ -404,6 +405,29 @@ async fn native_replies(
         }
         UsageCheck::Unchecked => {}
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_reply_tool_calls() {
+    let reply = r#"{"model":"llama3.1","message":{"role":"assistant","content":"hi","tool_calls":[{"id":"call-oslo","type":"function","function":{"name":"weather","arguments":{"city":"Oslo"}}}]},"done":true,"done_reason":"stop","prompt_eval_count":2,"eval_count":1}"#;
+    let (result, _wire) = exchange(
+        SelfHosted::OllamaChat,
+        chat(false, SelfHosted::OllamaChat),
+        "",
+        reply,
+        "application/json",
+    )
+    .await;
+    let chat = chat_of(&result);
+    let calls = chat.choices[0]
+        .message
+        .tool_calls
+        .as_ref()
+        .expect("the tool calls");
+    assert_eq!(calls[0].id, "call-oslo");
+    assert_eq!(calls[0].kind, "function");
+    assert_eq!(calls[0].function.name.as_deref(), Some("weather"));
+    assert_eq!(calls[0].function.arguments, "{\"city\":\"Oslo\"}");
 }
 
 #[rstest]

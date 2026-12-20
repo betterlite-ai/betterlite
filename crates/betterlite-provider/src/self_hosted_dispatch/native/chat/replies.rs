@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 
-use betterlite_openai::chat::response::{
-    AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
-};
+use betterlite_openai::chat::response::{AssistantMessage, ChatChoice, ChatResponse, ChatUsage};
 use betterlite_openai::chat::{FunctionCall, ToolCall as OpenAiToolCall};
 use betterlite_openai::compatible_wire::{NEW_ID, system_clock};
 use betterlite_prompts::arguments::json::Object;
@@ -111,10 +109,7 @@ fn rendered(choice: Choice) -> ChatChoice {
             content,
             reasoning_content,
             tool_calls,
-            annotations: None,
-            audio: None,
-            refusal: None,
-            provider_specific_fields: MessageProviderFields::default(),
+            ..AssistantMessage::default()
         },
         finish_reason: Some(finish_reason),
         logprobs: None,
