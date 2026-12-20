@@ -234,10 +234,7 @@ pub fn decoded_route_path(path: &str) -> Option<String> {
     if path.len() > MAX_ROUTE_PATH_BYTES {
         return None;
     }
-    percent_decode_str(path)
-        .decode_utf8()
-        .ok()
-        .map(std::borrow::Cow::into_owned)
+    Some(percent_decode_str(path).decode_utf8().ok()?.into_owned())
 }
 
 // B003 retains the authenticated context, so the inner auth layer can reuse it without running the checks twice.
