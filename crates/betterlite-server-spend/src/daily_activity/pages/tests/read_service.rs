@@ -188,6 +188,41 @@ async fn metadata_savings_follow_the_page_records() {
 }
 
 #[tokio::test]
+async fn page_entities_key_by_the_row_entity_id() {
+    let mut team_a = row("1", "2025-03-10", "sk-a");
+    team_a.entity_id = Some(text("team-a"));
+    team_a.spend = money("1");
+    team_a.prompt_tokens = 10;
+    let mut team_b = row("2", "2025-03-10", "sk-b");
+    team_b.entity_id = Some(text("team-b"));
+    team_b.spend = money("2");
+    team_b.prompt_tokens = 20;
+    let mut unassigned = row("3", "2025-03-10", "sk-c");
+    unassigned.spend = money("3");
+    unassigned.prompt_tokens = 30;
+    let mut empty = row("4", "2025-03-10", "sk-d");
+    empty.entity_id = Some(text(""));
+    empty.spend = money("4");
+    empty.prompt_tokens = 40;
+    let repository = page_repository(vec![team_a, team_b, unassigned, empty], 4);
+    let request = request("2025-03-01", "2025-03-31");
+    let response = get_daily_activity(&repository, &request).await.unwrap();
+    let entities = &response.results[0].breakdown.entities;
+    assert_eq!(entities.len(), 3);
+    assert_eq!(entities["team-a"].metrics.spend, money("1"));
+    assert_eq!(entities["team-a"].metrics.prompt_tokens, 10);
+    assert_eq!(entities["team-b"].metrics.spend, money("2"));
+    assert_eq!(entities["team-b"].metrics.prompt_tokens, 20);
+    assert_eq!(entities["Unassigned"].metrics.spend, money("7"));
+    assert_eq!(entities["Unassigned"].metrics.prompt_tokens, 70);
+    assert_eq!(
+        entities["team-a"].api_key_breakdown["sk-a"].metrics.spend,
+        money("1")
+    );
+    assert_eq!(entities["Unassigned"].api_key_breakdown.len(), 2);
+}
+
+#[tokio::test]
 async fn repository_errors_propagate() {
     let repository = failing_repository();
     let request = request("2025-03-01", "2025-03-31");
