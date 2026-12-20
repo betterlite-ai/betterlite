@@ -1,4 +1,4 @@
-use betterlite_http::interactions::base::{ClientError, Params};
+use betterlite_http::interactions::base::{ClientError, Params, take_api_key};
 use betterlite_logging::logging_state::updates::{CallUpdate, update_from_kwargs};
 use betterlite_logging::logging_state::{LoggingState, LoggingStateError};
 use betterlite_models::controls::json_value::JsonValue;
@@ -6,6 +6,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_redact::secret::Redactor;
 use indexmap::IndexMap;
+use secrecy::SecretString;
 
 use super::InteractionGetRequest;
 use super::error::{InteractionGetError, InteractionGetFailureError, failure};
@@ -23,6 +24,7 @@ pub(crate) struct Prepared {
     pub(crate) provider: String,
     pub(crate) client: ProviderId,
     pub(crate) params: Params,
+    pub(crate) api_key: Option<SecretString>,
 }
 
 pub(crate) fn prepare<Provider>(
@@ -40,21 +42,28 @@ where
             return Err(failure(fault, None, redactor));
         }
     };
+    let mut kwargs = request.kwargs.clone();
+    let _flag = kwargs.shift_remove(ASYNC_FLAG);
+    kwargs
+        .entry("custom_llm_provider".to_owned())
+        .or_insert_with(|| Json::Text(provider.clone()));
+    let mut params: Params = kwargs
+        .iter()
+        .map(|(name, value)| (name.clone(), json_value(value)))
+        .collect();
+    let api_key = take_api_key(&mut params).map_err(|error| {
+        failure(
+            InteractionGetError::Client(Box::new(error)),
+            Some(provider.as_str()),
+            redactor,
+        )
+    })?;
     let Some(client) = client_for(&provider) else {
         let fault = InteractionGetError::Unsupported {
             provider: provider.clone(),
         };
         return Err(failure(fault, Some(provider.as_str()), redactor));
     };
-    let mut kwargs = request.kwargs.clone();
-    let _flag = kwargs.shift_remove(ASYNC_FLAG);
-    kwargs
-        .entry("custom_llm_provider".to_owned())
-        .or_insert_with(|| Json::Text(provider.clone()));
-    let params: Params = kwargs
-        .iter()
-        .map(|(name, value)| (name.clone(), json_value(value)))
-        .collect();
     record_call(logging, &kwargs, request, &provider).map_err(|error| {
         failure(
             InteractionGetError::Logging(error),
@@ -66,6 +75,7 @@ where
         provider,
         client,
         params,
+        api_key,
     })
 }
 

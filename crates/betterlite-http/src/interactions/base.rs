@@ -89,6 +89,20 @@ pub(crate) fn api_base(litellm_params: &Params) -> Result<&str, ClientError> {
     }
 }
 
+// LiteLLM's GenericLiteLLMParams carries api_key as a secret, so the transport lifts it out of the raw params
+pub fn take_api_key(litellm_params: &mut Params) -> Result<Option<SecretString>, ClientError> {
+    match litellm_params.remove("api_key") {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::Text(value)) => Ok(Some(SecretString::from(value))),
+        Some(
+            JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) | JsonValue::Object(_),
+        ) => Err(ClientError::FieldType {
+            field: "api_key",
+            expected: "a string",
+        }),
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ClientError {
     #[error(transparent)]
