@@ -57,7 +57,7 @@ description: >-
   router_calls slot's ChatCalls are both Ok, and None otherwise, in place of the None B10453 passes. Both callers of
   the logging start hand the state: application() (server.rs is at 305 lines, so it only passes `&state`) and
   start_logging_empty. state/logging_wiring.rs's Slot::wiring falls back to that one for a state no install reached,
-  and B10444's test states are such states. The callback replayer keeps None; B10492 gives
+  and B10444's test states are such states. If B10541 already made start_logging and success_inputs take the state for its cold storage source, keep that source and add only the cost. The callback replayer keeps None; B10492 gives
   betterlite-python's realtime lifecycle its own port over record_success.
 
 

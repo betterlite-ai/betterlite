@@ -1,0 +1,13 @@
+id: B10577
+milestone: M8 platform
+title: Realtime calls, realtime client secrets and token counting select their deployment through the router
+status: todo
+depends_on: [B10418, B10434, B8354, B10513, B10178]
+file: tasks/B10577-realtime-token-count-run-the-router.yaml
+covers: []
+parent: null
+split_from: B10422
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

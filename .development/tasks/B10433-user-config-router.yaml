@@ -23,10 +23,13 @@ description: >-
   and its arms (messages_call.rs, routes/anthropic_messages.rs L210, api/anthropic_messages_routes/errors.rs L76,
   proxy_logging/adapters/skills/advisor.rs L116). Every place that builds MessagesCallParts passes
   `user_config_router(&state, logging)` with the same logging handle it gives the router routing; grep for
-  `MessagesCallParts {` and update each one (by now: routes/anthropic_messages.rs, app/inference/google_generation,
-  app/inference/google_agents, routes/chat, routes/completions, routes/embeddings, api/image_routes, api/audio_routes,
-  api/responses_routes, api/responses_read_routes, routes/moderations, routes/realtime, api/realtime_secret_routes,
-  utility_routes/token_count.rs, B10486's app/inference/vector_files/pipeline.rs and the test supports). plan.rs keeps returning UserConfig before it looks at the
+  `MessagesCallParts {` and update each one on main when this task starts (routes/anthropic_messages.rs,
+  app/inference/google_generation, app/inference/google_agents, routes/chat, B10486's
+  app/inference/vector_files/pipeline.rs and the test supports, plus whichever route moves have landed: routes/completions
+  and routes/embeddings (B10419), api/image_routes (B10420), api/responses_routes (B10421), api/audio_routes (B10429),
+  api/responses_read_routes and routes/moderations (B10430), routes/realtime, api/realtime_secret_routes and
+  utility_routes/token_count.rs (B10577)). A route move that lands after this task passes user_config_router itself;
+  each of those task files says so. plan.rs keeps returning UserConfig before it looks at the
   routing port, so the branch runs with no proxy router too.
 
 
