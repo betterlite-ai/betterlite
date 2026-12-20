@@ -1,0 +1,9 @@
+# With both required dates present and no database, the route answers 500 with the db_not_connected detail.
+name: analytics-user-agent-summary-prisma-unavailable
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {ORACLE_CASE_GROUP: user-agent-analytics-no-database}
+request: {method: GET, path: "/tag/summary?start_date=2024-07-01&end_date=2024-07-31", headers: {Authorization: Bearer oracle-master}, body: null}
+upstream: []
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

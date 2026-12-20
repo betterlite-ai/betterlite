@@ -19,6 +19,8 @@ use betterlite_db::spend_writer::{
     NoSpendWriterFailureSink, SpendWriterFailure, SpendWriterFailureSink, SpendWriterOperation,
 };
 use betterlite_error::proxy_model_not_found::route_endpoint;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::savings_pricing::context::ModelIdentity;
 use betterlite_redis::redis_cache::RedisCache;
@@ -94,7 +96,7 @@ impl SpendPricingSource for TestPricing {
     }
 }
 
-pub(super) fn pricing() -> Arc<dyn SpendPricingSource> {
+pub(crate) fn pricing() -> Arc<dyn SpendPricingSource> {
     Arc::new(TestPricing {
         lookup: NoPrices,
         zone: TimeZoneDatabase::none(),
@@ -143,6 +145,58 @@ pub(super) fn request<'call>() -> SpendUpdateRequest<'call, PricingView<'call>> 
         model_access_groups: &[],
         turn_environment: None,
     }
+}
+
+pub(super) const ROUTED_API_KEY: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+
+pub(super) fn routed_kwargs() -> JsonObject {
+    let decision: Json = serde_json::from_str(
+        r#"{"router_model_name":"auto-router","savings_baseline_model":"anthropic/claude-opus-5"}"#,
+    )
+    .expect("the routing decision fixture");
+    let mut metadata = JsonObject::new();
+    metadata.insert("routing_decision".to_owned(), decision);
+    metadata.insert(
+        "user_api_key".to_owned(),
+        Json::Text(ROUTED_API_KEY.to_owned()),
+    );
+    metadata.insert(
+        "user_api_key_hash".to_owned(),
+        Json::Text(ROUTED_API_KEY.to_owned()),
+    );
+    metadata.insert(
+        "user_api_key_user_id".to_owned(),
+        Json::Text("u1".to_owned()),
+    );
+    let mut litellm_params = JsonObject::new();
+    litellm_params.insert("metadata".to_owned(), Json::Object(metadata));
+    let mut kwargs = JsonObject::new();
+    kwargs.insert("model".to_owned(), Json::Text("gpt-4o".to_owned()));
+    kwargs.insert(
+        "custom_llm_provider".to_owned(),
+        Json::Text("openai".to_owned()),
+    );
+    kwargs.insert("litellm_params".to_owned(), Json::Object(litellm_params));
+    kwargs
+}
+
+pub(super) fn captured_kwargs(captured: &str) -> JsonObject {
+    let mut kwargs = routed_kwargs();
+    let mut standard = JsonObject::new();
+    standard.insert(
+        "autorouter_baseline_observation".to_owned(),
+        Json::Text(captured.to_owned()),
+    );
+    kwargs.insert("standard_logging_object".to_owned(), Json::Object(standard));
+    kwargs
+}
+
+pub(super) fn captured_observation(session_id: &str) -> String {
+    let key = ROUTED_API_KEY;
+    format!(
+        r#"{{"scope":"autorouter-baseline:v3:{key}","api_key":"{key}","session_id":"{session_id}","router_name":"auto-router","baseline_model":"anthropic/claude-opus-5","model":"anthropic/claude-sonnet-5","prices":null,"observation":{{"version":3,"request_id":"req-captured","started_at":1.5,"available_at":2.0,"outcome":"complete","baseline_equivalent":true}}}}"#
+    )
 }
 
 pub(super) struct RecordingFailures {

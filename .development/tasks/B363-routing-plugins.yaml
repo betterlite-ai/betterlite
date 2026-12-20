@@ -53,6 +53,14 @@ scope:
   - tools/oracle/src/helpers/router/b363/**
   - crates/betterlite/src/lifespan/router_boot.rs
   - crates/betterlite/src/lifespan/router_boot/**
+  - crates/betterlite/src/lifespan/startup/loading.rs
+  - crates/betterlite-router-ports/src/proxy_router/parts.rs
+  - crates/betterlite-router-ports/src/proxy_router/router.rs
+  - crates/betterlite-router/src/router_core/services.rs
+  - crates/betterlite-config/src/sections/complexity_placement/tests.rs
+  - crates/betterlite-config/src/sections/complexity_sessions/tests.rs
+  - crates/betterlite-router/src/router_core/tests/boundaries.rs
+  - crates/betterlite-server/src/routing/deployment_affinity/tests.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/router_plugins.json#L1-L28
@@ -107,6 +115,7 @@ dod:
   proof:
   - mutants
 checks:
+  mutants_tests: 'test(/routing_plugins/) | test(/^proxy_router::/) | test(/^router_core::/) | test(/^lifespan::router_boot/) | test(/^lifespan::startup::/)'
   optional:
   - mutants
   commands:

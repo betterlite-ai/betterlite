@@ -1,0 +1,1 @@
+{"raw_messages":[{"role":"user","content":"hi"}],"structured_messages":[{"role":"user","content":"hi"}],"candidate_models":["openai/gpt-4o-mini"],"metadata":{"user_api_key_team_id":"team-a"},"signals":{"language":"en","budget_ok":true}}
