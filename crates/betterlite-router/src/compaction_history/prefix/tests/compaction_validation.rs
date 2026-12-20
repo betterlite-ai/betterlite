@@ -300,8 +300,8 @@ fn prefix_limit_counts_tool_arguments_map() {
 #[test]
 fn prefix_limit_counts_file_search_and_mcp_maps() {
     assert_map_limit(
-        r#"[{"type":"file_search_call","id":"fs_map","queries":[],"status":"completed","attributes":{"A":"1"}}]"#,
-        r#"[{"type":"file_search_call","id":"fs_map","queries":[],"status":"completed","attributes":{"A":"1","B":"2"}}]"#,
+        r#"[{"type":"file_search_call","id":"fs_map","queries":[],"status":"completed","results":[{"attributes":{"A":"1"}}]}]"#,
+        r#"[{"type":"file_search_call","id":"fs_map","queries":[],"status":"completed","results":[{"attributes":{"A":"1","B":"2"}}]}]"#,
     );
     assert_map_limit(
         r#"[{"type":"mcp_list_tools","id":"mcp_map","server_label":"srv","tools":[{"name":"tool","input_schema":{"type":"object"}}]}]"#,
@@ -316,8 +316,8 @@ fn prefix_limit_counts_additional_tool_maps() {
         r#"[{"type":"additional_tools","role":"developer","tools":[{"type":"mcp","server_label":"srv","headers":{"A":"1","B":"2"}}]}]"#,
     );
     assert_map_limit(
-        r#"[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","description":"d","name":"ns","tools":[],"output_schema":{"type":"object"}}]}]"#,
-        r#"[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","description":"d","name":"ns","tools":[],"output_schema":{"type":"object","properties":{}}}]}]"#,
+        r#"[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","description":"d","name":"ns","tools":[{"type":"function","name":"member","output_schema":{"type":"object"}}]}]}]"#,
+        r#"[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","description":"d","name":"ns","tools":[{"type":"function","name":"member","output_schema":{"type":"object","properties":{}}}]}]}]"#,
     );
     assert_map_limit(
         r#"[{"type":"additional_tools","role":"developer","tools":[{"type":"function","name":"f","parameters":{"type":"object"},"strict":null}]}]"#,
@@ -523,4 +523,176 @@ fn prefix_preserves_function_call_namespace() {
     )
     .unwrap();
     assert_eq!(wire, expected);
+}
+
+#[test]
+fn prefix_limit_counts_mcp_tool_annotations() {
+    assert_map_limit(
+        r#"[{"type":"mcp_list_tools","id":"mcp_ann","server_label":"srv","tools":[{"name":"tool","input_schema":{},"annotations":{"A":"1"}}]}]"#,
+        r#"[{"type":"mcp_list_tools","id":"mcp_ann","server_label":"srv","tools":[{"name":"tool","input_schema":{},"annotations":{"A":"1","B":"2"}}]}]"#,
+    );
+}
+
+#[test]
+fn prefix_tools_limit_counts_input_examples_maps() {
+    let prefix = prefix_with_max_items(1);
+    let at_limit: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"function","name":"lookup","parameters":{"type":"object"},"input_examples":[{"query":"x"}]}]"#,
+    )
+    .unwrap();
+    assert_eq!(prefix.tools(&at_limit).unwrap().len(), 1);
+    let above_limit: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"function","name":"lookup","parameters":{"type":"object"},"input_examples":[{"query":"x","limit":1}]}]"#,
+    )
+    .unwrap();
+    let error = prefix.tools(&above_limit).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Limit(ApiLimitError::TooManyItems {
+            observed: 2,
+            limit: 1,
+        }))
+    ));
+}
+
+#[test]
+fn prefix_preserves_output_block_field_presence() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"function_call_output","call_id":"call_file","output":[{"type":"input_file","file_id":"file_1"}]},
+            {"type":"function_call_output","call_id":"call_image","output":[{"type":"input_image","file_id":"image_1"}]}]"#,
+    )
+    .unwrap();
+    let expected: Vec<ChatMessage> = serde_json::from_str(
+        r#"[{"role":"tool","content":"[{\"type\": \"input_file\", \"file_id\": \"file_1\"}]","tool_call_id":"call_file"},
+            {"role":"tool","content":"[{\"type\": \"input_image\", \"file_id\": \"image_1\"}]","tool_call_id":"call_image"}]"#,
+    )
+    .unwrap();
+    assert_eq!(prefix.messages(&items, &request).unwrap(), expected);
+}
+
+#[test]
+fn prefix_drops_compaction_trigger_extra_content() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"compaction_trigger","content":"hello","id":"ct_extra"}]"#,
+    )
+    .unwrap();
+    assert!(prefix.messages(&items, &request).unwrap().is_empty());
+    let validated = validate_input_items(&items).unwrap();
+    let expected: Vec<Json> = serde_json::from_str(r#"[{"type":"compaction_trigger"}]"#).unwrap();
+    assert_eq!(validated, expected);
+}
+
+#[test]
+fn prefix_strips_computer_screenshot_extra_fields() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"computer_call_output","call_id":"call_shot","output":{"type":"computer_screenshot","image_url":"https://example.com/shot","extra":"drop"}}]"#,
+    )
+    .unwrap();
+    let expected: Vec<ChatMessage> = serde_json::from_str(
+        r#"[{"role":"tool","content":"{\"type\": \"computer_screenshot\", \"image_url\": \"https://example.com/shot\"}","tool_call_id":"call_shot"}]"#,
+    )
+    .unwrap();
+    assert_eq!(prefix.messages(&items, &request).unwrap(), expected);
+}
+
+#[test]
+fn prefix_strips_web_search_action_extra_fields() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let search: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"web_search_call","id":"ws_search","action":{"type":"search","query":"q","extra":"drop"},"status":"completed"}]"#,
+    )
+    .unwrap();
+    let expected_search: Vec<ChatMessage> = serde_json::from_str(
+        r#"[{"role":"assistant","content":"Hosted web search: {\"id\":\"ws_search\",\"action\":{\"type\":\"search\",\"query\":\"q\"},\"status\":\"completed\",\"type\":\"web_search_call\"}"}]"#,
+    )
+    .unwrap();
+    assert_eq!(prefix.messages(&search, &request).unwrap(), expected_search);
+    let open: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"web_search_call","id":"ws_open","action":{"type":"open_page","url":"https://example.com","extra":"drop"},"status":"completed"}]"#,
+    )
+    .unwrap();
+    let expected_open: Vec<ChatMessage> = serde_json::from_str(
+        r#"[{"role":"assistant","content":"Hosted web search: {\"id\":\"ws_open\",\"action\":{\"type\":\"open_page\",\"url\":\"https://example.com\"},\"status\":\"completed\",\"type\":\"web_search_call\"}"}]"#,
+    )
+    .unwrap();
+    assert_eq!(prefix.messages(&open, &request).unwrap(), expected_open);
+}
+
+#[test]
+fn prefix_converts_unknown_phase_messages_via_message_alternative() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let untyped: Vec<Json> = serde_json::from_str(
+        r#"[{"id":"msg_untyped","role":"user","content":[{"type":"input_text","text":"hello"}],"phase":"other"}]"#,
+    )
+    .unwrap();
+    let expected_untyped: Vec<ChatMessage> =
+        serde_json::from_str(r#"[{"role":"user","content":[{"type":"text","text":"hello"}]}]"#)
+            .unwrap();
+    assert_eq!(
+        prefix.messages(&untyped, &request).unwrap(),
+        expected_untyped
+    );
+    let typed: Vec<Json> = serde_json::from_str(
+        r#"[{"id":"msg_dev","type":"message","role":"developer","content":[{"type":"input_text","text":"dev"}],"status":"completed","phase":"other"}]"#,
+    )
+    .unwrap();
+    let expected_typed: Vec<ChatMessage> =
+        serde_json::from_str(r#"[{"role":"developer","content":[{"type":"text","text":"dev"}]}]"#)
+            .unwrap();
+    assert_eq!(prefix.messages(&typed, &request).unwrap(), expected_typed);
+    let system: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"message","id":"msg_sys","role":"system","content":[{"type":"input_text","text":"sys"}],"phase":"other"}]"#,
+    )
+    .unwrap();
+    let expected_system: Vec<ChatMessage> =
+        serde_json::from_str(r#"[{"role":"system","content":[{"type":"text","text":"sys"}]}]"#)
+            .unwrap();
+    assert_eq!(prefix.messages(&system, &request).unwrap(), expected_system);
+    let null_phase: Vec<Json> = serde_json::from_str(
+        r#"[{"role":"user","content":[{"type":"input_text","text":"plain"}],"phase":null}]"#,
+    )
+    .unwrap();
+    let expected_null_phase: Vec<ChatMessage> =
+        serde_json::from_str(r#"[{"role":"user","content":[{"type":"text","text":"plain"}]}]"#)
+            .unwrap();
+    assert_eq!(
+        prefix.messages(&null_phase, &request).unwrap(),
+        expected_null_phase
+    );
+}
+
+#[test]
+fn prefix_untyped_assistant_object_phase_falls_back_to_item_reference() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"id":"msg_obj_phase","role":"assistant","content":"dropped","phase":{"final_answer":null}}]"#,
+    )
+    .unwrap();
+    assert!(prefix.messages(&items, &request).unwrap().is_empty());
+    let validated = validate_input_items(&items).unwrap();
+    let expected: Vec<Json> = serde_json::from_str(r#"[{"id":"msg_obj_phase"}]"#).unwrap();
+    assert_eq!(validated, expected);
+}
+
+#[test]
+fn prefix_converts_empty_in_progress_output_message() {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[{"type":"message","id":"msg_empty","role":"assistant","status":"in_progress","content":[]}]"#,
+    )
+    .unwrap();
+    let expected: Vec<ChatMessage> =
+        serde_json::from_str(r#"[{"role":"assistant","content":[]}]"#).unwrap();
+    assert_eq!(prefix.messages(&items, &request).unwrap(), expected);
 }
