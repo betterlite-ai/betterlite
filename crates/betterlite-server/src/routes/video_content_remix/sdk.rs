@@ -62,11 +62,11 @@ impl VideoClientSource for OpenAi {
     fn async_client(
         &self,
         _provider: ProviderId,
-        _verify: Option<bool>,
+        _ssl_verify: Option<bool>,
     ) -> Result<ProxiedClient, TransformError> {
         Ok(self.client.clone())
     }
-    fn sync_client(&self, _verify: Option<bool>) -> Result<NoBlockingClient, TransformError> {
+    fn sync_client(&self, _ssl_verify: Option<bool>) -> Result<NoBlockingClient, TransformError> {
         Err(TransformError::Operation)
     }
 }
@@ -138,10 +138,13 @@ pub(super) fn rejected(message: String) -> VideoRouterError {
 
 impl Calls {
     // Both ports share a single logging state. Only take it once the input has decoded.
-    fn prepare<Input: DeserializeOwned>(
+    fn prepare<Input>(
         &self,
         fields: VideoOptions,
-    ) -> Result<(Input, Box<LoggingState>), VideoRouterError> {
+    ) -> Result<(Input, Box<LoggingState>), VideoRouterError>
+    where
+        Input: DeserializeOwned,
+    {
         let input = serde_path_to_error::deserialize(JsonValue::Object(fields))
             .map_err(|error| rejected(error.to_string()))?;
         let logging = self
