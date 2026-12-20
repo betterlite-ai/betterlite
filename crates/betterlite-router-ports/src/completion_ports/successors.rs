@@ -142,7 +142,7 @@ impl Successors {
         let request = SuccessorRequest {
             failure: failure_of(&class),
             original_model_group: group,
-            disable_fallbacks: fallbacks_disabled_for_request(&state, false),
+            disable_fallbacks: fallbacks_disabled_for_request(&state, self.chains.disabled),
             guardrail_intervention: matches!(class, ErrorClass::GuardrailRaised(_)),
             order: OrderFallbacks {
                 model_group: order_group,

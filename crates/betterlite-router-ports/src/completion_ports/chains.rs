@@ -20,22 +20,22 @@ pub(super) struct ParsedChains {
     pub(super) fallbacks: Option<Vec<FallbackChainEntry>>,
     pub(super) context_window: Option<Vec<FallbackChainEntry>>,
     pub(super) content_policy: Option<Vec<FallbackChainEntry>>,
-    // _check_non_standard_fallback_format: fallbacks naming models or deployments, never groups
     pub(super) client_format: bool,
+    // The engine pops the raw flag and can only stamp it when a metadata bucket exists.
+    pub(super) disabled: bool,
 }
 
 impl ParsedChains {
     pub(super) fn new(run: &FallbackRun) -> Result<Self, RouterError> {
-        let client = if let Json::List(entries) = &run.fallbacks {
-            has_client_fallback_format(Some(entries.as_slice()))
-        } else {
-            false
-        };
         Ok(Self {
             fallbacks: parse_chain("fallbacks", &run.fallbacks)?,
             context_window: parse_chain("context_window_fallbacks", &run.context_window_fallbacks)?,
             content_policy: parse_chain("content_policy_fallbacks", &run.content_policy_fallbacks)?,
-            client_format: client,
+            client_format: matches!(
+                &run.fallbacks,
+                Json::List(entries) if has_client_fallback_format(Some(entries))
+            ),
+            disabled: matches!(run.request.get("disable_fallbacks"), Some(Json::Bool(true))),
         })
     }
 

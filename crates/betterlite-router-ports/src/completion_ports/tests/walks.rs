@@ -9,6 +9,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::fallback_attempts::hops::HopSource as _;
+use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
@@ -23,8 +24,9 @@ use super::support::{
     Cooling, Services, chat_request, cooled_walk, entry, lock, parts, server_error, text,
     two_deployments, with_backup,
 };
-use crate::completion_ports::chains::ParsedChains;
+use crate::completion_ports::chains::{ParsedChains, resolve};
 use crate::completion_ports::fallback_helpers::{AttemptKind, Source};
+use crate::completion_ports::fallback_support::NameTables;
 use crate::proxy_router::router::ProxyRouter;
 
 fn json(source: &str) -> Json {
@@ -154,6 +156,25 @@ fn first_order_fails(request: &RequestMap) -> Option<ErrorClass> {
 const CHAT_TO_BACKUP: &str = r#"[{"chat":["backup"]}]"#;
 
 #[test]
+fn policy_receives_backup_target() {
+    let tables = NameTables::new(&with_backup().catalog_snapshot());
+    let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
+    let chains = ParsedChains::new(&run).unwrap();
+    let resolved = resolve(
+        chains.fallbacks.as_deref(),
+        &["chat"],
+        &tables.names(),
+        &AttemptedTargets::default(),
+    );
+    let [target] = resolved.decided() else {
+        panic!("the order policy needs the external fallback after the last order");
+    };
+    assert_eq!(target.model, "backup");
+    assert_eq!(target.target_order, None);
+    assert!(target.excluded_deployment_ids.is_empty());
+}
+
+#[test]
 fn hop_counts_keep_the_snapshot() {
     let router = with_backup();
     let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
@@ -241,17 +262,54 @@ async fn successors_follow_the_failure(
     assert_eq!(walked.answer.is_ok(), answered);
 }
 
+#[rstest]
+#[case::no_metadata(None)]
+#[case::metadata(Some("metadata"))]
+#[case::litellm_metadata(Some("litellm_metadata"))]
 #[tokio::test]
-async fn disabled_fallbacks_raise_the_failure() {
+async fn disabled_fallbacks_raise_the_failure(#[case] bucket: Option<&str>) {
     let mut request = chat_request("chat");
+    if let Some(key) = bucket {
+        request.insert(key.to_owned(), Json::Object(JsonObject::new()));
+    }
     request.insert(String::from("disable_fallbacks"), Json::Bool(true));
     let run = run_of(request, [CHAT_TO_BACKUP, "null", "null"]);
     let walked = walk(with_backup(), Arc::new(Services), run, chat_fails_down).await;
     assert_eq!(walked.models, models(&["chat", "chat"]));
+    for attempt in &walked.seen {
+        assert!(!attempt.contains_key("disable_fallbacks"));
+        if let Some(key) = bucket {
+            let Some(Json::Object(fields)) = attempt.get(key) else {
+                panic!("the original metadata bucket must survive a retry");
+            };
+            assert_eq!(fields.get("_disable_fallbacks"), Some(&Json::Bool(true)));
+        } else {
+            assert!(!attempt.contains_key("metadata"));
+            assert!(!attempt.contains_key("litellm_metadata"));
+        }
+    }
     let Err(error) = walked.answer else {
         panic!("a request that turns fallbacks off gets the deployment's failure");
     };
     assert_eq!(error.to_string(), "the deployment is down");
+    assert!(matches!(error.class, ErrorClass::InternalServer(_)));
+}
+
+#[rstest]
+#[case::enabled(Json::Bool(false))]
+#[case::defaulted(Json::Null)]
+#[tokio::test]
+async fn stale_flags_allow_fallbacks(#[case] control: Json) {
+    let mut request = chat_request("chat");
+    request.insert(String::from("disable_fallbacks"), control);
+    request.insert(
+        String::from("metadata"),
+        json(r#"{"_disable_fallbacks":true}"#),
+    );
+    let run = run_of(request, [CHAT_TO_BACKUP, "null", "null"]);
+    let walked = walk(with_backup(), Arc::new(Services), run, chat_fails_down).await;
+    assert_eq!(walked.models, models(&["chat", "chat", "backup"]));
+    walked.answer.unwrap();
 }
 
 // the hop a fallback starts carries every key the walk already tried, so the next content-policy gate can read it
