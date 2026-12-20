@@ -203,3 +203,6 @@ pub(super) fn field_class(message: String, field: &str, provider: &str) -> Error
     };
     ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(context, None)))
 }
+
+#[cfg(test)]
+mod tests;

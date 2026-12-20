@@ -3,10 +3,15 @@ use std::time::{Duration, SystemTime};
 
 use betterlite_context::call_context::{BillingPolicy, CallContext, CallInputs, CallState, Phase};
 use betterlite_error::error::ErrorClass;
+use betterlite_http::interactions::base::Params;
 use betterlite_interactions::poll_settings::PollSettings;
-use betterlite_interactions::types::content::{Content, TextContent};
+use betterlite_interactions::types::content::{
+    Content, FunctionCallContent, FunctionResultContent, TextContent, ToolResultValue,
+};
+use betterlite_interactions::types::interaction::{Turn, TurnContent};
 use betterlite_interactions::types::json::{Json as InteractionJson, Object as InteractionObject};
 use betterlite_interactions::types::tools::{Function, Tool};
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use uuid::Uuid;
@@ -527,12 +532,12 @@ fn request_item_limit_counts_members_nested_inside_kwargs() {
 
 #[test]
 fn request_item_limit_counts_members_nested_inside_tool_schemas() {
+    let deepest = InteractionObject::from([(String::from("deep"), InteractionJson::Null)]);
+    let inner =
+        InteractionObject::from([(String::from("inner"), InteractionJson::Object(deepest))]);
     let schema = InteractionJson::Object(InteractionObject::from([(
         String::from("outer"),
-        InteractionJson::Object(InteractionObject::from([(
-            String::from("inner"),
-            InteractionJson::Null,
-        )])),
+        InteractionJson::Object(inner),
     )]));
     let tool = Tool::Function(Function {
         name: Some(String::from("lookup")),
@@ -543,7 +548,7 @@ fn request_item_limit_counts_members_nested_inside_tool_schemas() {
         .model("openai/gpt-4o")
         .tools(vec![tool]);
 
-    assert_item_budget(&request, 3_usize);
+    assert_item_budget(&request, 4_usize);
 }
 
 #[test]
@@ -571,4 +576,75 @@ fn oversized_model_and_provider_are_not_copied_into_a_limit_failure() {
     assert!(failure.custom_llm_provider.is_empty());
     assert!(!format!("{failure:?}").contains(&model));
     assert!(!format!("{failure:?}").contains(&provider));
+}
+
+fn two_key_object() -> InteractionObject {
+    InteractionObject::from([
+        (String::from("a"), InteractionJson::Null),
+        (String::from("b"), InteractionJson::Null),
+    ])
+}
+
+fn single_step_input(content: Content) -> InteractionCreateInput {
+    InteractionCreateInput::Step(InteractionStep {
+        kind: InteractionStepKind::UserInput,
+        content: Some(InteractionStepContent::Content(content)),
+    })
+}
+
+#[test]
+fn request_item_limit_counts_function_call_arguments() {
+    let call = Content::FunctionCall(FunctionCallContent {
+        name: String::from("lookup"),
+        arguments: two_key_object(),
+        id: String::from("call-1"),
+    });
+    let request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .input(single_step_input(call));
+
+    assert_item_budget(&request, 3_usize);
+}
+
+#[test]
+fn request_item_limit_counts_function_result_members() {
+    let result = Content::FunctionResult(FunctionResultContent {
+        name: None,
+        is_error: None,
+        result: ToolResultValue::Object(two_key_object()),
+        call_id: String::from("call-1"),
+    });
+    let request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .input(single_step_input(result));
+
+    assert_item_budget(&request, 3_usize);
+}
+
+#[test]
+fn request_item_limit_counts_content_inside_a_turn() {
+    let turn = Turn {
+        role: Some(String::from("user")),
+        content: Some(TurnContent::Content(vec![text_content(), text_content()])),
+    };
+    let request = FixtureRequest::default()
+        .model("openai/gpt-4o")
+        .input(InteractionCreateInput::Turn(turn));
+
+    assert_item_budget(&request, 3_usize);
+}
+
+#[test]
+fn request_item_limit_counts_members_nested_inside_extra_body() {
+    let nested = IndexMap::from([
+        (String::from("a"), JsonValue::Null),
+        (String::from("b"), JsonValue::Null),
+    ]);
+    let mut request = FixtureRequest::default().model("openai/gpt-4o");
+    request.extra_body = Some(Params::from([(
+        String::from("outer"),
+        JsonValue::Object(nested),
+    )]));
+
+    assert_item_budget(&request, 3_usize);
 }
