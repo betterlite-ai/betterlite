@@ -142,5 +142,5 @@ pitfalls:
   at the repository 300-line limit.
 review_level: standard
 budget:
-  max_changed_lines: 2200
+  max_changed_lines: 2600
   max_new_expects: 0
