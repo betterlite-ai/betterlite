@@ -17,7 +17,9 @@ use betterlite_prompts::cache_defaults::{CacheFacts, CachePolicy};
 use betterlite_prompts::message_content::Message;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::io_token_reservations::clock::minute_label;
+use betterlite_router::io_token_reservations::error::{IoChannel, IoPreCallError};
 use betterlite_router::io_token_reservations::limits::{IoDeployment, IoLimits, minute_keys};
+use betterlite_router::io_token_reservations::reservation::read_reservation;
 use betterlite_router::model_rate_limits::error::{ModelRateLimitError, RateLimitChannel};
 use betterlite_router::model_rate_limits::keys::cache_keys;
 use betterlite_router::prompt_affinity::cache::PinCache as _;
@@ -128,6 +130,27 @@ fn local_counter(local: &RoutingValueStore, key: &str) -> Option<i64> {
         )
         | StoreRead::Missing => None,
     }
+}
+
+fn prompt_body(prompt: &str) -> RequestBody {
+    let mut request = RequestBody::new();
+    request.insert(String::from("prompt"), Json::Text(String::from(prompt)));
+    request
+}
+
+fn itpm_counter(local: &RoutingValueStore, limit: i64, before: &str, after: &str) -> Option<i64> {
+    let deployment = IoDeployment {
+        model_id: Some("dep-a"),
+        model: Some("openai/gpt-4o"),
+        limits: IoLimits {
+            itpm: Some(limit),
+            otpm: None,
+        },
+    };
+    [before, after].into_iter().find_map(|minute| {
+        let keys = minute_keys(&deployment, minute)?;
+        local_counter(local, &keys.itpm)
+    })
 }
 
 #[rstest]
@@ -389,13 +412,7 @@ async fn the_model_rate_limit_check_reserves_io_tokens_through_the_runtime() {
     let services = startup_services(&state).unwrap();
     let check = services.model_rate_limits().unwrap();
     let deployment = limit_deployment("itpm", 1_000_000);
-    let mut request = RequestBody::new();
-    request.insert(
-        String::from("prompt"),
-        Json::Text(String::from(
-            "this is a moderately long prompt that reserves several tokens",
-        )),
-    );
+    let mut request = prompt_body("this is a moderately long prompt that reserves several tokens");
     let before = minute_label(SystemTime::now());
     check
         .async_pre_call_check(&deployment, &mut request)
@@ -403,21 +420,78 @@ async fn the_model_rate_limit_check_reserves_io_tokens_through_the_runtime() {
         .expect("the reservation fits");
     let after = minute_label(SystemTime::now());
     let runtime = state.token_limits.as_ref().unwrap();
-    let io_deployment = IoDeployment {
-        model_id: Some("dep-a"),
-        model: Some("openai/gpt-4o"),
-        limits: IoLimits {
-            itpm: Some(1_000_000),
-            otpm: None,
-        },
-    };
-    let counted = [before.as_str(), after.as_str()].into_iter().any(|minute| {
-        let Some(keys) = minute_keys(&io_deployment, minute) else {
-            return false;
-        };
-        local_counter(&runtime.io.local, &keys.itpm).is_some_and(|value| value > 1)
-    });
+    let counted =
+        itpm_counter(&runtime.io.local, 1_000_000, &before, &after).is_some_and(|value| value > 1);
     assert!(counted);
+}
+
+#[tokio::test]
+async fn the_model_rate_limit_check_accumulates_io_reservations_across_requests() {
+    let state = state_with(
+        &config_source(&["enforce_model_rate_limits"]),
+        &BTreeMap::new(),
+    );
+    let services = startup_services(&state).unwrap();
+    let check = services.model_rate_limits().unwrap();
+    let deployment = limit_deployment("itpm", 3);
+    let mut first = prompt_body("hello world");
+    check
+        .async_pre_call_check(&deployment, &mut first)
+        .await
+        .expect("the first request fits");
+    let mut second = prompt_body("hello world");
+    let error = check
+        .async_pre_call_check(&deployment, &mut second)
+        .await
+        .expect_err("the second request exceeds itpm");
+    let ModelRateLimitError::IoToken(IoPreCallError::RateLimit(exceeded)) = error else {
+        panic!("expected an itpm rate limit, got {error:?}");
+    };
+    assert_eq!(exceeded.channel, IoChannel::Itpm);
+}
+
+#[tokio::test]
+async fn the_model_rate_limit_check_refunds_sync_io_reservations() {
+    let state = state_with(
+        &config_source(&["enforce_model_rate_limits"]),
+        &BTreeMap::new(),
+    );
+    let services = startup_services(&state).unwrap();
+    let check = services.model_rate_limits().unwrap();
+    let deployment = limit_deployment("itpm", 3);
+    let mut request = prompt_body("hello world");
+    let before = minute_label(SystemTime::now());
+    check
+        .async_pre_call_check(&deployment, &mut request)
+        .await
+        .expect("the reservation fits");
+    check.log_failure_event(&mut request);
+    let after = minute_label(SystemTime::now());
+    let local = &state.token_limits.as_ref().unwrap().io.local;
+    assert_eq!(itpm_counter(local, 3, &before, &after), Some(0));
+    assert_eq!(read_reservation(&request), None);
+}
+
+#[tokio::test]
+async fn the_model_rate_limit_check_refunds_async_io_reservations() {
+    let state = state_with(
+        &config_source(&["enforce_model_rate_limits"]),
+        &BTreeMap::new(),
+    );
+    let services = startup_services(&state).unwrap();
+    let check = services.model_rate_limits().unwrap();
+    let deployment = limit_deployment("itpm", 3);
+    let mut request = prompt_body("hello world");
+    let before = minute_label(SystemTime::now());
+    check
+        .async_pre_call_check(&deployment, &mut request)
+        .await
+        .expect("the reservation fits");
+    check.async_log_failure_event(&mut request).await;
+    let after = minute_label(SystemTime::now());
+    let local = &state.token_limits.as_ref().unwrap().io.local;
+    assert_eq!(itpm_counter(local, 3, &before, &after), Some(0));
+    assert_eq!(read_reservation(&request), None);
 }
 
 async fn seed_remote_tpm(

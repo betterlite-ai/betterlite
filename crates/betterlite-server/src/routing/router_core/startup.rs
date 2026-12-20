@@ -1,17 +1,27 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use async_trait::async_trait;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_core::message_utilities::prompt_cache_checks::PromptCacheSettings;
-use betterlite_router::io_token_limits::Attempt;
+use betterlite_router::io_token_limits::{Outcome, settle};
+use betterlite_router::io_token_reservations::error::IoPreCallError;
 use betterlite_router::io_token_reservations::estimate::TokenizerInputCounter;
+use betterlite_router::io_token_reservations::limits::IoDeployment;
+use betterlite_router::io_token_reservations::reservation::{
+    IoReservation, clear_reservation, read_reservation, stash_reservation,
+};
 use betterlite_router::io_token_reservations::service::IoTokenReservations;
-use betterlite_router::model_rate_limits::service::ModelRateLimits;
+use betterlite_router::model_rate_limits::service::{IoTokenReservationHook, ModelRateLimits};
 use betterlite_router::prompt_affinity::service::{CountingGate, InjectionDefaults};
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::runtime::runtime_counter;
+use betterlite_tokenizer::reservation::RequestBody;
+use futures_util::FutureExt as _;
 use thiserror::Error;
+use tokio::runtime::Handle;
+use tokio_util::task::TaskTracker;
 
 use super::RouterServices;
 use crate::routing::model_rate_limits::{self, ModelRateLimitStores};
@@ -90,16 +100,67 @@ fn model_rate_limits_check(state: &ServerState, counter: Arc<Counter>) -> Option
         local: Arc::clone(&runtime.local),
         remote: runtime.io.remote.clone(),
     };
-    // Attempt::bind is the only constructor of the io hook token_attempt uses; the closure returns no Attempt so the check keeps the hook
-    let mut check: Option<ModelRateLimits> = None;
-    let _attempt = Attempt::bind(Arc::new(reservations), runtime.refunds.clone(), |hook| {
-        check = model_rate_limits::build(
-            &state.config.sections.model_rate_limits,
-            stores,
-            Some(hook),
-            Arc::new(SystemTime::now),
-        );
-        None
+    let hook: Arc<dyn IoTokenReservationHook> = Arc::new(RuntimeIoHook {
+        reservations: Arc::new(reservations),
+        tasks: runtime.refunds.clone(),
     });
-    check
+    model_rate_limits::build(
+        &state.config.sections.model_rate_limits,
+        stores,
+        Some(hook),
+        Arc::new(SystemTime::now),
+    )
+}
+
+// LiteLLM keeps each request's io reservation in that request's kwargs, so one check serves concurrent requests
+struct RuntimeIoHook {
+    reservations: Arc<IoTokenReservations>,
+    tasks: TaskTracker,
+}
+
+#[async_trait]
+impl IoTokenReservationHook for RuntimeIoHook {
+    async fn reserve(
+        &self,
+        deployment: &IoDeployment<'_>,
+        request: &mut RequestBody,
+    ) -> Result<Option<IoReservation>, IoPreCallError> {
+        clear_reservation(request);
+        self.reservations.pre_call_check(deployment, request).await
+    }
+
+    fn refund(&self, request: &mut RequestBody) {
+        let Some(held) = read_reservation(request) else {
+            return;
+        };
+        clear_reservation(request);
+        if held.itpm_key.is_none() && held.otpm_key.is_none() {
+            return;
+        }
+        let counter = Arc::clone(&self.reservations.counter);
+        let mut body = RequestBody::new();
+        stash_reservation(&mut body, &held);
+        let mut refund = Box::pin(async move {
+            settle(counter.as_ref(), &mut body, Outcome::Failure).await;
+        });
+        // A local refund completes synchronously. A Redis write outlives a cancelled transport.
+        if refund.as_mut().now_or_never().is_none() {
+            match Handle::try_current() {
+                Ok(runtime) => {
+                    self.tasks.spawn_on(refund, &runtime);
+                }
+                Err(error) => tracing::warn!(%error, "no runtime to finish the token refund"),
+            }
+        }
+    }
+
+    async fn async_refund(&self, request: &mut RequestBody) {
+        settle(
+            self.reservations.counter.as_ref(),
+            request,
+            Outcome::Failure,
+        )
+        .await;
+        clear_reservation(request);
+    }
 }
