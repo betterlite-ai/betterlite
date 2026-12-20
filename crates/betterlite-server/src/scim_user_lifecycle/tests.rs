@@ -279,8 +279,8 @@ async fn create_and_enroll() {
     assert_eq!(user.active, Active::Sent(ScimBool(true)));
     assert_eq!(user.groups.unwrap()[0].display.as_deref(), Some("First"));
     assert_eq!(user.name.unwrap().family_name.as_deref(), Some("Lee"));
-    assert!(user.roles.unwrap().is_empty());
-    assert!(db.flag(r#"SELECT sso_user_id IS NULL AND NOT metadata ? 'scim_active' AND user_role='proxy_admin' AND user_alias='Alex' FROM "LiteLLM_UserTable" WHERE user_id='new'"#).await);
+    assert!(user.roles.is_none());
+    assert!(db.flag(r#"SELECT sso_user_id IS NULL AND NOT metadata ? 'scim_active' AND metadata->'scim_roles'='[]'::jsonb AND user_role='proxy_admin' AND user_alias='Alex' FROM "LiteLLM_UserTable" WHERE user_id='new'"#).await);
     assert!(
         !db.flag(r#"SELECT EXISTS(SELECT FROM "LiteLLM_VerificationToken" WHERE user_id='new')"#)
             .await
@@ -625,7 +625,7 @@ async fn removal_precedes_replacement() {
     assert!(!db.flag(FIRST_MEMBER).await);
     assert!(
         db.flag(
-            r#"SELECT members_with_roles='[]'::jsonb FROM "LiteLLM_TeamTable" WHERE team_id='one'"#
+            r#"SELECT jsonb_typeof(members_with_roles)='string' AND (members_with_roles #>> '{}')::jsonb='[]'::jsonb FROM "LiteLLM_TeamTable" WHERE team_id='one'"#
         )
         .await
     );

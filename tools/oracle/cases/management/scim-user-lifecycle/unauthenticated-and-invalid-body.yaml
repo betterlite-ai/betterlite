@@ -3,6 +3,7 @@ native_feature_eligibility: true
 config: |
   general_settings:
     master_key: oracle-master
+    disable_budget_reservation: true
   model_list:
     - model_name: seeded-model
       litellm_params: {model: openai/seeded-model-upstream}
