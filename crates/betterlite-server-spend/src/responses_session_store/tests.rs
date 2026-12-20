@@ -102,39 +102,48 @@ async fn session_logs_return_the_session_in_end_time_order() {
     assert_eq!(logs.len(), 2);
     assert_eq!(logs[0].session_id.as_deref(), Some("s1"));
     assert_eq!(logs[1].session_id.as_deref(), Some("s1"));
-    assert_early_row(&logs[0]);
-    assert_late_row(&logs[1]);
+    assert_session_row(
+        &logs[0],
+        r#"{"model":"m1"}"#,
+        &json(r#"{"step":1}"#),
+        r#"{"id":"resp-1"}"#,
+        "req-early",
+    );
+    assert_session_row(
+        &logs[1],
+        r#"{"model":"m2"}"#,
+        &late_metadata(),
+        r#"{"id":"resp-2"}"#,
+        "req-late",
+    );
     finish(seeded).await;
 }
 
-fn assert_early_row(log: &SessionLog) {
-    assert_eq!(log.proxy_server_request, Some(json(r#"{"model":"m1"}"#)));
-    assert_eq!(log.metadata, Some(json(r#"{"step":1}"#)));
-    assert_eq!(log.response, Some(json(r#"{"id":"resp-1"}"#)));
+fn assert_session_row(
+    log: &SessionLog,
+    proxy: &str,
+    metadata: &Json,
+    response: &str,
+    request_id: &str,
+) {
+    assert_eq!(log.proxy_server_request.as_ref(), Some(&json(proxy)));
+    assert_eq!(log.metadata.as_ref(), Some(metadata));
+    assert_eq!(log.response.as_ref(), Some(&json(response)));
     assert_eq!(log.columns.len(), 1);
     assert_eq!(
-        log.columns.get("request_id"),
-        Some(&Json::Text("req-early".to_owned()))
+        log.columns.get("request_id").unwrap(),
+        &Json::Text(request_id.to_owned())
     );
 }
 
-fn assert_late_row(log: &SessionLog) {
-    assert_eq!(log.proxy_server_request, Some(json(r#"{"model":"m2"}"#)));
-    assert_eq!(
-        log.metadata,
-        Some(Json::Object(IndexMap::from([
-            (
-                "score".to_owned(),
-                Json::Number(Number::from_f64(0.25).unwrap()),
-            ),
-            ("step".to_owned(), Json::Number(Number::from(2_u64))),
-        ])))
-    );
-    assert_eq!(log.response, Some(json(r#"{"id":"resp-2"}"#)));
-    assert_eq!(
-        log.columns.get("request_id"),
-        Some(&Json::Text("req-late".to_owned()))
-    );
+fn late_metadata() -> Json {
+    Json::Object(IndexMap::from([
+        (
+            "score".to_owned(),
+            Json::Number(Number::from_f64(0.25).unwrap()),
+        ),
+        ("step".to_owned(), Json::Number(Number::from(2_u64))),
+    ]))
 }
 
 #[tokio::test]
