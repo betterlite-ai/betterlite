@@ -1,13 +1,13 @@
 id: B10611
 milestone: M8 platform
 title: Route admission moves into area modules, so a new route adds its line outside route_match.rs
-status: todo
+status: done
 depends_on: []
 file: tasks/B10611-route-admission-by-area.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4307
