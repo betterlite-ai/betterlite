@@ -84,15 +84,11 @@ impl InteractionsStreamLogging for CallStreamLogging {
             return;
         };
         if Handle::try_current().is_ok() {
-            let state = Arc::clone(&self.handles.state);
-            let callbacks = Arc::clone(&self.handles.callbacks);
-            thread::scope(move |scope| {
-                let helper =
-                    scope.spawn(move || run_async_handler(&state, callbacks.as_ref(), &request));
-                if helper.join().is_err() {
-                    tracing::warn!("the interaction async success handler thread panicked");
-                }
-            });
+            run_async_on_thread(
+                Arc::clone(&self.handles.state),
+                Arc::clone(&self.handles.callbacks),
+                request,
+            );
             return;
         }
         run_async_handler(
@@ -114,6 +110,19 @@ impl InteractionsStreamLogging for CallStreamLogging {
         success_handler(&handler, &mut held.logging, &mut held.correlation, &request);
         *state.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
     }
+}
+
+fn run_async_on_thread(
+    state: Arc<Mutex<Option<InteractionLoggingState>>>,
+    callbacks: Arc<OwnedSuccessHandler>,
+    request: SuccessRequest,
+) {
+    thread::scope(move |scope| {
+        let helper = scope.spawn(move || run_async_handler(&state, callbacks.as_ref(), &request));
+        if helper.join().is_err() {
+            tracing::warn!("the interaction async success handler thread panicked");
+        }
+    });
 }
 
 fn run_async_handler(

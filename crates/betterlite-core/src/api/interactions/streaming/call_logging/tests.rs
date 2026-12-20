@@ -242,7 +242,7 @@ impl RecordingLogger {
 
 #[async_trait]
 impl CallbackLogger for RecordingLogger {
-    fn callback_name(&self) -> &str {
+    fn callback_name(&self) -> &'static str {
         "recorder"
     }
 
@@ -314,7 +314,7 @@ fn owned_handler(
     })
 }
 
-fn call_harness(state: LoggingState) -> Harness {
+fn call_harness(initial: LoggingState) -> Harness {
     let (async_signal, async_wait) = sync_channel(1);
     let recording = Arc::new(Recording {
         outputs: Mutex::new(Vec::new()),
@@ -324,7 +324,7 @@ fn call_harness(state: LoggingState) -> Harness {
         async_wait: Mutex::new(async_wait),
     });
     let state = Arc::new(Mutex::new(Some(InteractionLoggingState {
-        logging: state,
+        logging: initial,
         correlation: CorrelationContext::default(),
     })));
     let handles = StreamHandles {

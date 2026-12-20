@@ -94,14 +94,13 @@ where
         }
     }
 
-    #[must_use]
     pub fn into_stream(
         self,
     ) -> impl Stream<Item = Result<InteractionsStreamChunk, AsyncStreamError<Response, Config>>>
     {
         stream::unfold(self, |mut iterator| async move {
-            let item = iterator.next_chunk().await;
-            item.map(|item| (item, iterator))
+            let next = iterator.next_chunk().await;
+            next.map(|item| (item, iterator))
         })
     }
 

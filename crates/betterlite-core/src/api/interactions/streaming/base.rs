@@ -11,7 +11,7 @@ use super::logging::InteractionsStreamLogging;
 use super::records::InteractionsStreamHiddenParams;
 use crate::api::interactions::contract::records::InteractionsLogging;
 
-pub trait ChunkTransform {
+pub trait ChunkTransform: Send + Sync {
     type Error: StdError + Send + Sync + 'static;
 
     fn transform_streaming_response(
