@@ -162,10 +162,7 @@ pub fn decode_compatible_chat_reply(
 ) -> Result<CompatibleReply, CompatibleWireError> {
     let mut reply: Value = serde_json::from_slice(bytes).map_err(CompatibleWireError::Json)?;
     clean_usage(&mut reply);
-    drop_compatible_reasoning_content(&mut reply);
-    if options.json_mode {
-        convert_single_tool_calls(&mut reply);
-    }
+    convert_single_tool_calls(&mut reply, options.json_mode);
     fill_response_defaults(&mut reply, options.identifier, options.clock);
     let mut response: ChatResponse =
         serde_json::from_value(reply).map_err(CompatibleWireError::Reply)?;
@@ -176,17 +173,6 @@ pub fn decode_compatible_chat_reply(
         response,
         hidden_model: options.base_model.map(str::to_owned),
     })
-}
-
-fn drop_compatible_reasoning_content(reply: &mut Value) {
-    let Some(choices) = reply.get_mut("choices").and_then(Value::as_array_mut) else {
-        return;
-    };
-    for choice in choices {
-        if let Some(message) = choice.get_mut("message").and_then(Value::as_object_mut) {
-            message.remove("reasoning_content");
-        }
-    }
 }
 
 // a null usage is the absent one, which B004's response reads as zero counts
@@ -210,13 +196,16 @@ fn clean_usage(reply: &mut Value) {
     }
 }
 
-fn convert_single_tool_calls(reply: &mut Value) {
+fn convert_single_tool_calls(reply: &mut Value, json_mode: bool) {
     let Some(choices) = reply.get_mut("choices").and_then(Value::as_array_mut) else {
         return;
     };
     for choice in choices {
         if let Some(message) = choice.get_mut("message").and_then(Value::as_object_mut) {
-            single_tool_call_to_content(message);
+            message.remove("reasoning_content");
+            if json_mode {
+                single_tool_call_to_content(message);
+            }
         }
     }
 }
