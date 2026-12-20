@@ -255,11 +255,11 @@ async fn targets_reject_unresolvable_model() {
     let blocking_target = SdkBlockingTarget {
         client: shared_client,
     };
-    let error = blocking_target
+    let blocking_error = blocking_target
         .call(unknown_model_request(), None)
         .await
         .unwrap_err();
-    assert_bad_request(&error);
+    assert_bad_request(&blocking_error);
 }
 
 #[test]
