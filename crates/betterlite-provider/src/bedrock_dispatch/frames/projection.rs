@@ -21,8 +21,11 @@ use betterlite_streaming::stream_chunk_shaping::{
     usage_totals::{calculate_total_usage, record_usage_only_chunk},
 };
 use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
+use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use serde::Serialize;
 use serde_json::Number;
+
+use crate::stream_frames::StreamUsageState;
 
 #[derive(Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
@@ -214,13 +217,61 @@ pub fn frame(
     include_usage: bool,
     mode: UsageMode,
 ) -> Result<Option<Json>, ChunkError> {
+    let mut state = StreamUsageState::default();
+    match mode {
+        UsageMode::Typed => typed_frame(event, model, include_usage, &mut state),
+        UsageMode::Grafted => grafted_frame(event, model, include_usage),
+    }
+}
+
+pub fn typed_frame(
+    event: &[u8],
+    model: &str,
+    include_usage: bool,
+    state: &mut StreamUsageState,
+) -> Result<Option<Json>, ChunkError> {
     let mut body: JsonObject = serde_json::from_slice(event)?;
-    let shaped = matches!(mode, UsageMode::Typed)
-        && matches!(body.get("choices"), Some(Json::List(choices)) if !choices.is_empty());
-    let usage = match mode {
-        UsageMode::Typed if !shaped => None,
-        UsageMode::Typed | UsageMode::Grafted => body.shift_remove("usage"),
+    let observed: StreamRecord = serde_json::from_slice(event)?;
+    state.observe(&observed);
+    let usage = body.shift_remove("usage");
+    let Some(chunk) = parse_body(body, model, include_usage)? else {
+        return Ok(None);
     };
+    let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&chunk)?)?;
+    if include_usage && let Some(raw @ Json::Object(_)) = usage {
+        let mut parsed: ChatUsage = serde_json::from_value(serde_json::to_value(raw)?)?;
+        state.apply(&mut parsed);
+        let projected: Json = serde_json::from_value(serde_json::to_value(parsed)?)?;
+        reply.insert(String::from("usage"), projected);
+    }
+    Ok(Some(Json::Object(reply)))
+}
+
+fn grafted_frame(
+    event: &[u8],
+    model: &str,
+    include_usage: bool,
+) -> Result<Option<Json>, ChunkError> {
+    let mut body: JsonObject = serde_json::from_slice(event)?;
+    let usage = body.shift_remove("usage");
+    let Some(chunk) = parse_body(body, model, include_usage)? else {
+        return Ok(None);
+    };
+    let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&chunk)?)?;
+    if include_usage && let Some(raw @ Json::Object(_)) = usage {
+        let mut record: UsageRecord = serde_json::from_value(serde_json::to_value(raw)?)?;
+        record.fill_completion_details();
+        let projected: Json = serde_json::from_value(serde_json::to_value(record)?)?;
+        reply.insert(String::from("usage"), projected);
+    }
+    Ok(Some(Json::Object(reply)))
+}
+
+fn parse_body(
+    mut body: JsonObject,
+    model: &str,
+    include_usage: bool,
+) -> Result<Option<Chunk>, ChunkError> {
     if let Some(Json::List(choices)) = body.get_mut("choices") {
         for choice in choices {
             let Json::Object(fields) = choice else {
@@ -231,20 +282,5 @@ pub fn frame(
             }
         }
     }
-    let Some(chunk) = Chunk::parse(&serde_json::to_vec(&body)?, model, include_usage)? else {
-        return Ok(None);
-    };
-    let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&chunk)?)?;
-    if include_usage && let Some(raw @ Json::Object(_)) = usage {
-        let projected: Json = if shaped {
-            let parsed: ChatUsage = serde_json::from_value(serde_json::to_value(raw)?)?;
-            serde_json::from_value(serde_json::to_value(parsed)?)?
-        } else {
-            let mut record: UsageRecord = serde_json::from_value(serde_json::to_value(raw)?)?;
-            record.fill_completion_details();
-            serde_json::from_value(serde_json::to_value(record)?)?
-        };
-        reply.insert(String::from("usage"), projected);
-    }
-    Ok(Some(Json::Object(reply)))
+    Chunk::parse(&serde_json::to_vec(&body)?, model, include_usage)
 }

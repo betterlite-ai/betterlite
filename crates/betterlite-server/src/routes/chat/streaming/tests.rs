@@ -38,7 +38,7 @@ use super::completion_failure;
 use super::relay::{RelaySource, TextSource, answered_result, relay_bytes};
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routes::chat::{CallContext, ErrorLayer, chat_routes_with_call_id, dispatch_failure};
-use crate::routes::completions::streaming::chunks::Origin;
+use crate::routes::completions::streaming::chunks::{Origin, ProviderOrigin};
 use crate::routes::completions::streaming::pump::{FrameSource as _, Pump, next_frame};
 use crate::server::chat_setup::chat_executor;
 use crate::server::error::STREAM_FAILURE_MESSAGE;
@@ -330,7 +330,7 @@ async fn mock_calls_behavior_tests_behavior(
 #[tokio::test]
 async fn stream_error_ends_relay(#[case] input: Result<Vec<u8>, HttpError>) {
     let source = RelaySource {
-        origin: Origin::Provider(String::from("openai")),
+        origin: Origin::Provider(ProviderOrigin::new("openai")),
         upstream: stream::iter(vec![input, Ok(b"data: [DONE]\n\n".to_vec())]).boxed(),
         parser: SseParser::default(),
         model: String::from("group"),
@@ -351,7 +351,7 @@ async fn stream_error_ends_relay(#[case] input: Result<Vec<u8>, HttpError>) {
 #[tokio::test]
 async fn an_ended_upstream_writes_the_done_frame() {
     let mut source = RelaySource {
-        origin: Origin::Provider(String::from("openai")),
+        origin: Origin::Provider(ProviderOrigin::new("openai")),
         upstream: stream::empty().boxed(),
         parser: SseParser::default(),
         model: String::from("group"),
@@ -563,7 +563,7 @@ async fn relayed(stream_options: &str, events: &str) -> String {
     let frames: Vec<_> = relay_bytes(
         stream::iter(upstream).boxed(),
         &request,
-        Origin::Provider(String::from("amazon_nova")),
+        Origin::Provider(ProviderOrigin::new("amazon_nova")),
         Arc::new(executor_for(&config_for(TEXT_CALL_CONFIG))),
     )
     .collect()
@@ -576,13 +576,13 @@ async fn relayed(stream_options: &str, events: &str) -> String {
     written
 }
 
-// the relay keeps an upstream usage chunk only when the client's stream_options asked for usage, without adding completion details
 #[tokio::test]
 async fn relay_bytes_keeps_the_usage_chunk_only_when_the_client_asks() {
     let usage = "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":7,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{}}],\"usage\":{\"prompt_tokens\":16,\"completion_tokens\":6,\"total_tokens\":22,\"prompt_tokens_details\":{\"cached_tokens\":4}}}\n\ndata: [DONE]\n\n";
     let asked = relayed(r#","stream_options":{"include_usage":true}"#, usage).await;
     assert!(asked.contains(r#""cached_tokens":4"#), "{asked}");
-    assert!(!asked.contains("completion_tokens_details"), "{asked}");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":6}"#;
+    assert!(asked.contains(details), "{asked}");
     let empty = relayed(r#","stream_options":{}"#, usage).await;
     assert!(!empty.contains(r#""total_tokens":22"#), "{empty}");
 }

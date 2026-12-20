@@ -34,6 +34,7 @@ use crate::prepared::{PreparedChat, PreparedRequest, Upstream};
 use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use crate::stream_frames;
+use crate::stream_frames::{ProviderOrigin, StreamUsageState};
 
 use super::super::execute::upload_credentials;
 use super::super::prepare::TEXT_COMPLETION_STREAM_ABSENT;
@@ -486,21 +487,174 @@ async fn stream_end_after_a_source_error_skips_finish_and_usage() {
     assert!(frames.next().await.is_none());
 }
 
-// The relay's typed reader keeps a wrapped provider's shaped usage without adding completion details.
+// The relay's typed reader fills completion details for a simple wrapped stream and keeps supplied prompt details.
 #[test]
-fn typed_projection_keeps_a_wrapped_usage_chunk_as_shaped() {
+fn typed_projection_fills_a_simple_wrapped_usage_chunk() {
     let event = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22,"prompt_tokens_details":{"cached_tokens":4}}}"#;
     let chunk = projection::frame(event.as_bytes(), "m", true, UsageMode::Typed)
         .expect("a frame")
         .expect("a chunk");
     let text = serde_json::to_string(&chunk).expect("json");
     assert!(text.contains(r#""cached_tokens":4"#), "{text}");
-    assert!(!text.contains("completion_tokens_details"), "{text}");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":6}"#;
+    assert!(text.contains(details), "{text}");
     let omitted = projection::frame(event.as_bytes(), "m", false, UsageMode::Typed)
         .expect("a frame")
         .expect("a chunk");
     let omitted_text = serde_json::to_string(&omitted).expect("json");
     assert!(!omitted_text.contains("usage"), "{omitted_text}");
+}
+
+// A text stream stays simple across frames, so its closing usage gets the filled completion details.
+#[test]
+fn typed_projection_fills_details_for_a_text_stream() {
+    let mut state = StreamUsageState::default();
+    let text_event = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hello"}}]}"#;
+    let first = projection::typed_frame(text_event.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let first_text = serde_json::to_string(&first).expect("json");
+    assert!(first_text.contains(r#""content":"hello""#), "{first_text}");
+    let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
+    let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":6}"#;
+    assert!(text.contains(details), "{text}");
+}
+
+// A function call makes the stream non-simple, so its closing usage omits completion details.
+#[test]
+fn typed_projection_omits_details_for_a_function_call_stream() {
+    let mut state = StreamUsageState::default();
+    let call = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"function_call":{"name":"current_time","arguments":""}}}]}"#;
+    let first = projection::typed_frame(call.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let first_text = serde_json::to_string(&first).expect("json");
+    assert!(first_text.contains("current_time"), "{first_text}");
+    let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
+    let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(text.contains(r#""total_tokens":22"#), "{text}");
+    assert!(!text.contains("completion_tokens_details"), "{text}");
+}
+
+// A reasoning stream stays non-simple and counts the reasoning tokens into its completion details.
+#[test]
+fn typed_projection_counts_reasoning_tokens() {
+    let mut state = StreamUsageState::default();
+    let reasoning = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"reasoning_content":"hello"}}]}"#;
+    let first = projection::typed_frame(reasoning.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let first_text = serde_json::to_string(&first).expect("json");
+    assert!(
+        first_text.contains(r#""reasoning_content":"hello""#),
+        "{first_text}"
+    );
+    let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":4,"completion_tokens":5,"total_tokens":9}}"#;
+    let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":1,"text_tokens":4}"#;
+    assert!(text.contains(details), "{text}");
+}
+
+// Null values on the non-text delta fields leave the stream simple, as LiteLLM checks them against None.
+#[test]
+fn typed_projection_keeps_null_delta_fields_simple() {
+    let mut state = StreamUsageState::default();
+    let delta = r#"{"content":"hi","tool_calls":null,"function_call":null,"reasoning_content":null,"thinking_blocks":null,"annotations":null,"audio":null,"images":null,"provider_specific_fields":null}"#;
+    let event = format!(
+        r#"{{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{{"index":0,"delta":{delta}}}]}}"#
+    );
+    let first = projection::typed_frame(event.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    assert!(serde_json::to_string(&first).expect("json").contains("hi"));
+    let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
+    let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":6}"#;
+    assert!(text.contains(details), "{text}");
+}
+
+// Any one non-null field on the eight non-text delta fields makes the stream non-simple and omits details.
+#[test]
+fn typed_projection_omits_details_for_every_non_text_delta() {
+    let fields = [
+        (
+            "tool_calls",
+            r#"[{"index":0,"id":"call_1","type":"function","function":{"name":"f","arguments":""}}]"#,
+        ),
+        ("function_call", r#"{"name":"f","arguments":""}"#),
+        ("reasoning_content", r#""""#),
+        ("thinking_blocks", "[]"),
+        ("annotations", "[]"),
+        ("audio", "{}"),
+        ("images", "[]"),
+        ("provider_specific_fields", "{}"),
+    ];
+    for (field, value) in fields {
+        let mut state = StreamUsageState::default();
+        let event = format!(
+            r#"{{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{{"index":0,"delta":{{"{field}":{value}}}}}]}}"#
+        );
+        projection::typed_frame(event.as_bytes(), "m", true, &mut state)
+            .expect("a frame")
+            .expect("a chunk");
+        let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
+        let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut state)
+            .expect("a frame")
+            .expect("a chunk");
+        let text = serde_json::to_string(&chunk).expect("json");
+        assert!(
+            !text.contains("completion_tokens_details"),
+            "{field}: {text}"
+        );
+    }
+}
+
+// Reasoning on a later choice is not collected when the first choice carries none, matching LiteLLM's chunk filter.
+#[test]
+fn typed_projection_ignores_reasoning_on_a_later_choice() {
+    let mut state = StreamUsageState::default();
+    let event = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"reasoning_content":null}},{"index":1,"delta":{"reasoning_content":"hello"}}]}"#;
+    projection::typed_frame(event.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
+    let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut state)
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(text.contains(r#""total_tokens":22"#), "{text}");
+    assert!(!text.contains("completion_tokens_details"), "{text}");
+}
+
+// A provider origin keeps its slug for error envelopes and shares one usage state across its frames.
+#[test]
+fn provider_origin_keeps_its_slug_and_usage_state() {
+    let origin = ProviderOrigin::new("gigachat");
+    assert_eq!(origin.slug(), "gigachat");
+    let event = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"hi"}}]}"#;
+    projection::typed_frame(event.as_bytes(), "m", true, &mut origin.state())
+        .expect("a frame")
+        .expect("a chunk");
+    let usage = r#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
+    let chunk = projection::typed_frame(usage.as_bytes(), "m", true, &mut origin.state())
+        .expect("a frame")
+        .expect("a chunk");
+    let text = serde_json::to_string(&chunk).expect("json");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":6}"#;
+    assert!(text.contains(details), "{text}");
 }
 
 // A usage-only upstream frame still gets the client choice and completion details the typed reader builds.
@@ -533,6 +687,11 @@ fn grafted_projection_fills_missing_completion_details() {
     let text = serde_json::to_string(&chunk).expect("json");
     let details = r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":1}"#;
     assert!(text.contains(details), "{text}");
+    let omitted = projection::frame(event.as_bytes(), "m", false, UsageMode::Grafted)
+        .expect("a frame")
+        .expect("a chunk");
+    let omitted_text = serde_json::to_string(&omitted).expect("json");
+    assert!(!omitted_text.contains("usage"), "{omitted_text}");
 }
 
 const DASHSCOPE_ERROR: &str = r#"{"error":{"message":"the model is overloaded","code":500}}"#;

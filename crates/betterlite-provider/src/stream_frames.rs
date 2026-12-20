@@ -1,15 +1,21 @@
 use std::fmt::Display;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use betterlite_http::error::HttpError;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::text_completion_stream::chat_chunk;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::provider_chunk_decode::wrapper::{
     StreamSetup, StreamWrapper, WrapperError,
 };
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
-use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, StreamChunk, StreamOptions};
+use betterlite_streaming::stream_chunk_shaping::records::{
+    JsonObject as ShapingJsonObject, StreamChunk, StreamOptions,
+};
+use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream, Stream};
 use uuid::Uuid;
@@ -56,7 +62,7 @@ where
             }),
         merge_reasoning_in_choices: false,
         is_function_call: false,
-        base_hidden_params: JsonObject::new(),
+        base_hidden_params: ShapingJsonObject::new(),
         repeated_chunk_limit: REPEATED_CHUNK_LIMIT,
         now: system_instant,
         next_id: Uuid::new_v4,
@@ -150,4 +156,91 @@ fn failed<S>(frames: &mut Frames<S>, error: &dyn Display, stage: &'static str) -
     tracing::warn!(message = %error, stage, "the {provider} provider stream failed");
     frames.source = Source::Done;
     Step::Fail(HttpError::Timeout)
+}
+
+#[derive(Debug, Default)]
+pub struct StreamUsageState {
+    non_text: bool,
+    reasoning: String,
+}
+
+impl StreamUsageState {
+    pub fn observe(&mut self, chunk: &StreamRecord) {
+        let first_reasoning = chunk
+            .choices
+            .first()
+            .and_then(|choice| choice.delta.as_ref())
+            .and_then(|delta| delta.reasoning_content.as_deref())
+            .is_some();
+        for choice in &chunk.choices {
+            let Some(delta) = choice.delta.as_ref() else {
+                continue;
+            };
+            if delta.carries_more_than_text() {
+                self.non_text = true;
+            }
+            if first_reasoning && let Some(text) = delta.reasoning_content.as_deref() {
+                self.reasoning.push_str(text);
+            }
+        }
+    }
+
+    pub fn apply(&self, usage: &mut ChatUsage) {
+        let Some(reasoning) = self.reasoning_tokens() else {
+            return;
+        };
+        let capped = reasoning.min(usage.completion_tokens);
+        let text = usage.completion_tokens.saturating_sub(capped);
+        let details = usage.completion_tokens_details.get_or_insert_default();
+        if details
+            .get("reasoning_tokens")
+            .is_none_or(|value| value.is_none())
+        {
+            details.insert(String::from("reasoning_tokens"), Some(capped));
+            if details
+                .get("text_tokens")
+                .is_none_or(|value| value.is_none())
+            {
+                details.insert(String::from("text_tokens"), Some(text));
+            }
+        }
+    }
+
+    fn reasoning_tokens(&self) -> Option<u64> {
+        if !self.non_text {
+            return Some(0);
+        }
+        if self.reasoning.is_empty() {
+            return None;
+        }
+        let counter = CollectedCounter::bundled()?;
+        let tokens = counter.engine.encode(&self.reasoning).ok()?;
+        u64::try_from(tokens.len()).ok()
+    }
+}
+
+#[derive(Debug)]
+pub struct ProviderOrigin {
+    slug: String,
+    usage: Mutex<StreamUsageState>,
+}
+
+impl ProviderOrigin {
+    #[must_use]
+    pub fn new(slug: &str) -> Self {
+        Self {
+            slug: slug.to_owned(),
+            usage: Mutex::new(StreamUsageState::default()),
+        }
+    }
+
+    #[must_use]
+    pub fn slug(&self) -> &str {
+        &self.slug
+    }
+
+    #[must_use]
+    pub fn state(&self) -> MutexGuard<'_, StreamUsageState> {
+        self.usage.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }

@@ -1,6 +1,7 @@
 #![cfg(test)]
 
-use super::super::frames::projection::{UsageMode, frame};
+use super::super::frames::projection::{UsageMode, frame, typed_frame};
+use crate::stream_frames::StreamUsageState;
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 
@@ -154,9 +155,9 @@ fn usage_is_omitted_unless_requested() {
     assert!(!text.contains("usage"), "{text}");
 }
 
-// A wrapped provider's usage chunk is already shaped; the typed reader keeps it without adding completion details.
+// A wrapped provider's simple text stream gets the completion details LiteLLM's stream builder fills.
 #[test]
-fn typed_usage_with_choices_keeps_the_supplied_shape() {
+fn typed_usage_with_choices_fills_completion_details() {
     let event = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22,"prompt_tokens_details":{"cached_tokens":4}}}"#;
     let chunk = frame(event.as_bytes(), "m", true, UsageMode::Typed)
         .expect("chunk")
@@ -168,7 +169,7 @@ fn typed_usage_with_choices_keeps_the_supplied_shape() {
     let projected = serde_json::to_string(usage).expect("usage json");
     let actual: Json = serde_json::from_str(&projected).expect("usage");
     let expected: Json = serde_json::from_str(
-        r#"{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22,"prompt_tokens_details":{"cached_tokens":4}}"#,
+        r#"{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22,"prompt_tokens_details":{"cached_tokens":4},"completion_tokens_details":{"reasoning_tokens":0,"text_tokens":6}}"#,
     )
     .expect("expected usage");
     assert_eq!(actual, expected);
@@ -216,4 +217,45 @@ fn typed_usage_is_omitted_unless_requested() {
         "{text}"
     );
     assert!(!text.contains("usage"), "{text}");
+}
+
+// A tool call makes the stream non-simple, so its closing usage omits completion details.
+#[test]
+fn typed_tool_stream_omits_completion_details() {
+    let mut state = StreamUsageState::default();
+    let call = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}"#;
+    let first = typed_frame(call.as_bytes(), "m", true, &mut state)
+        .expect("chunk")
+        .expect("chunk frame");
+    let first_text = serde_json::to_string(&first).expect("json");
+    assert!(first_text.contains("lookup"), "{first_text}");
+    let usage = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":16,"completion_tokens":6,"total_tokens":22}}"#;
+    let chunk = typed_frame(usage.as_bytes(), "m", true, &mut state)
+        .expect("chunk")
+        .expect("chunk frame");
+    let text = serde_json::to_string(&chunk).expect("json");
+    assert!(text.contains(r#""total_tokens":22"#), "{text}");
+    assert!(!text.contains("completion_tokens_details"), "{text}");
+}
+
+// Reasoning content makes the stream non-simple and its counted tokens fill the completion details.
+#[test]
+fn typed_reasoning_stream_counts_reasoning_tokens() {
+    let mut state = StreamUsageState::default();
+    let reasoning = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"reasoning_content":"hello"}}]}"#;
+    let first = typed_frame(reasoning.as_bytes(), "m", true, &mut state)
+        .expect("chunk")
+        .expect("chunk frame");
+    let first_text = serde_json::to_string(&first).expect("json");
+    assert!(
+        first_text.contains(r#""reasoning_content":"hello""#),
+        "{first_text}"
+    );
+    let usage = r#"{"id":"a","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":4,"completion_tokens":5,"total_tokens":9}}"#;
+    let chunk = typed_frame(usage.as_bytes(), "m", true, &mut state)
+        .expect("chunk")
+        .expect("chunk frame");
+    let text = serde_json::to_string(&chunk).expect("json");
+    let details = r#""completion_tokens_details":{"reasoning_tokens":1,"text_tokens":4}"#;
+    assert!(text.contains(details), "{text}");
 }

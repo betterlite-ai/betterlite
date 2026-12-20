@@ -25,10 +25,11 @@ use betterlite_openai::text_completion_stream::decode_chat_events;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::bedrock_dispatch::BedrockChat;
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
-use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, frame};
+use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, frame, typed_frame};
 use betterlite_provider::bedrock_dispatch::gateway::frame_bytes;
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::provider::Provider as DispatchProvider;
+pub(crate) use betterlite_provider::stream_frames::ProviderOrigin;
 use betterlite_redact::secret::Redactor;
 use betterlite_server_base::first_byte_sse::ProducedResponse;
 use betterlite_server_management::{
@@ -92,7 +93,7 @@ pub(crate) fn chat_stream_answer(
 
 pub(crate) enum Origin {
     Bedrock,
-    Provider(String),
+    Provider(ProviderOrigin),
 }
 
 // The provider slug dispatch resolved picks the origin, so a custom_llm_provider override outranks the model prefix.
@@ -104,9 +105,9 @@ impl From<&ChatDeployment> for Origin {
                 DispatchProvider::Bedrock(_)
                 | DispatchProvider::BedrockChat(BedrockChat::Runtime | BedrockChat::Mantle),
             ) => Self::Bedrock,
-            Ok(_) => Self::Provider(DispatchProvider::slug(deployment).to_owned()),
+            Ok(_) => Self::Provider(ProviderOrigin::new(DispatchProvider::slug(deployment))),
             // an unresolved slug failed at prepare, so no provider stream reaches a renderer
-            Err(_) => Self::Provider(String::new()),
+            Err(_) => Self::Provider(ProviderOrigin::new("")),
         }
     }
 }
@@ -140,7 +141,8 @@ impl Event {
         let Some(redactor) = fallback else {
             return serde_json::to_vec(&internal_envelope()).map(Self::Failed);
         };
-        serde_json::to_vec(&stream_error_envelope(provider, model, &reported, redactor))
+        let slug = provider.slug();
+        serde_json::to_vec(&stream_error_envelope(slug, model, &reported, redactor))
             .map(Self::Failed)
     }
 }
@@ -227,8 +229,8 @@ impl ChatChunks {
             events.map_err(|source| TextCompletionFailure::internal(&source.to_string()))?;
         let redact = fallback.map(|executor| &executor.redactor);
         let (origin, redactor) = match &self.usage {
-            ChunkUsage::Chat(_) => (&Origin::Provider(String::from("openai")), redact),
-            ChunkUsage::Anthropic => (&Origin::Provider(String::from("anthropic")), redact),
+            ChunkUsage::Chat(_) => (&Origin::Provider(ProviderOrigin::new("openai")), redact),
+            ChunkUsage::Anthropic => (&Origin::Provider(ProviderOrigin::new("anthropic")), redact),
             ChunkUsage::Direct(_, source) => (source, redact),
         };
         for event in parsed {
@@ -286,12 +288,12 @@ fn chunk_frame(event: &[u8], model: &str) -> Result<Json, TextCompletionFailure>
 pub(crate) fn client_frame(
     event: &[u8],
     model: &str,
-    include_usage: bool,
+    usage: bool,
     origin: &Origin,
 ) -> Result<Option<Json>, io::Error> {
     match origin {
-        Origin::Bedrock => frame(event, model, include_usage, UsageMode::Grafted),
-        Origin::Provider(_) => frame(event, model, include_usage, UsageMode::Typed),
+        Origin::Bedrock => frame(event, model, usage, UsageMode::Grafted),
+        Origin::Provider(provider) => typed_frame(event, model, usage, &mut *provider.state()),
     }
     .map_err(io::Error::other)
 }
