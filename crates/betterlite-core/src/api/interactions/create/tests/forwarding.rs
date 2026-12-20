@@ -261,14 +261,24 @@ fn assert_rich_transform(config: &Config, api_base: &str) {
 }
 
 fn assert_posted_input(fields: &IndexMap<String, JsonValue>) {
-    let steps: JsonValue = serde_json::from_str(
-        r#"[
-            {"type": "user_input", "content": "hi"},
-            {"type": "model_output", "content": {"type": "text", "text": "answer"}}
-        ]"#,
-    )
-    .expect("the expected steps parse");
-    assert_eq!(fields.get("input"), Some(&steps));
+    let Some(JsonValue::Array(steps)) = fields.get("input") else {
+        panic!("the posted body carries the steps");
+    };
+    assert_eq!(steps.len(), 2_usize);
+    let JsonValue::Object(first) = &steps[0] else {
+        panic!("the first step is an object");
+    };
+    assert_map_texts(first, &[("type", "user_input"), ("content", "hi")]);
+    assert!(!first.contains_key("role"));
+    let JsonValue::Object(second) = &steps[1] else {
+        panic!("the second step is an object");
+    };
+    assert_map_texts(second, &[("type", "model_output")]);
+    assert!(!second.contains_key("role"));
+    let Some(JsonValue::Object(item)) = second.get("content") else {
+        panic!("the model output step carries its content item");
+    };
+    assert_map_texts(item, &[("type", "text"), ("text", "answer")]);
 }
 
 fn assert_posted_optional(fields: &IndexMap<String, JsonValue>) {

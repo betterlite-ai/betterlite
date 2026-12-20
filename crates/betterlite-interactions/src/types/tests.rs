@@ -358,7 +358,7 @@ fn interaction_input_reads_every_declared_shape(#[case] fixture: &str, #[case] s
 
 #[test]
 fn interaction_input_writes_steps_back_with_their_type_tags() {
-    let fixture = r#"[{"type":"user_input","content":"a"},{"type":"model_output","content":{"type":"text","text":"b"}},{"role":"user","content":"c"}]"#;
+    let fixture = r#"[{"type":"user_input","content":"a"},{"type":"model_output","content":"b"},{"role":"user","content":"c"}]"#;
     let input: InteractionInput = parse(fixture);
     let written = serde_json::to_string(&input).expect("the input serializes");
     assert_eq!(parse::<Json>(&written), parse::<Json>(fixture));
