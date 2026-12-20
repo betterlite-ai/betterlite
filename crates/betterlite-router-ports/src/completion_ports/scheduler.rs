@@ -172,16 +172,16 @@ impl Schedulers for SchedulerAdapter {
             request_id,
             model,
         };
-        let scheduled = ScheduledAttempt {
+        let queued = ScheduledAttempt {
             attempt: call,
             request,
             healthy,
             pending: Mutex::new(None),
         };
         let outcome = scheduler
-            .schedule(&item, &scheduled, &plan)
+            .schedule(&item, &queued, &plan)
             .await
             .map_err(scheduler_error)?;
-        Self::answer(outcome, &scheduled.pending)
+        Self::answer(outcome, &queued.pending)
     }
 }

@@ -179,13 +179,13 @@ async fn blocking_walk_keeps_headers() {
     let outcome = CallOutcome::Response(json(r#"{"id":"answer"}"#));
     lock(&target.answers).push_back(Ok(outcome));
     let walk = Arc::new(fallbacks_adapter(Arc::clone(&router)));
-    let routed = completion(
+    let gateway = completion(
         router,
         Arc::clone(&target),
         walk,
         Arc::new(UnmanagedPrompts),
     );
-    let answer = routed.completion(chat_request("chat")).await.unwrap();
+    let answer = gateway.completion(chat_request("chat")).await.unwrap();
     let SyncAnswer::Response(body) = answer else {
         panic!("the blocking attempt returns the target body");
     };
@@ -232,10 +232,10 @@ async fn acompletion_over_the_adapters(#[case] streaming: bool) {
     lock(&target.answers).push_back(Ok(outcome));
     let walk = Arc::new(fallbacks_adapter(Arc::clone(&router)));
     let prompts = Arc::new(UnmanagedPrompts);
-    let routed = completion(router, Arc::clone(&target), walk, prompts);
+    let gateway = completion(router, Arc::clone(&target), walk, prompts);
     let mut request = chat_request("chat");
     request.insert(String::from("stream"), Json::Bool(streaming));
-    let hidden = match routed.acompletion(request).await.unwrap() {
+    let hidden = match gateway.acompletion(request).await.unwrap() {
         AsyncAnswer::Response(body) => hidden_of(&body),
         AsyncAnswer::Stream(mut stream) => {
             assert!(stream.next_chunk().await.unwrap().is_some());

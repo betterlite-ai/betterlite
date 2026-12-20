@@ -686,7 +686,9 @@ impl DeploymentClients for Unused {
         _deployment: &Deployment,
         _request: &RequestMap,
     ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError> {
-        panic!("the passthrough route selects no deployment")
+        Err(RouterError::from(
+            "the passthrough route selects no deployment",
+        ))
     }
 }
 

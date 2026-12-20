@@ -86,13 +86,13 @@ async fn counts_the_callers_tool_call() {
     let selection = Selection("chat", &Json::Null, None, &request, Some(&caller));
     routing.select(&selection).await.unwrap();
     assert_eq!(*lock(&views.teams), vec![Some(String::from("owner"))]);
-    let counted = lock(&counter.0);
-    let [assistant, tool] = counted.as_slice() else {
+    let history = lock(&counter.0);
+    let [assistant, tool] = history.as_slice() else {
         panic!("the tool output must include the earlier assistant call");
     };
     assert_eq!(assistant.role, "assistant");
     let calls = assistant.tool_calls.as_ref().unwrap();
     assert_eq!(calls.first().unwrap().function.arguments, "{}");
     assert_eq!(tool.tool_call_id.as_deref(), Some("c1"));
-    drop(counted);
+    drop(history);
 }

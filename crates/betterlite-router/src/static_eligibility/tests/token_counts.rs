@@ -229,7 +229,6 @@ async fn count_for_pre_call_checks_needs_messages_and_a_declared_window() {
 
 #[tokio::test]
 async fn count_for_pre_call_checks_swallows_a_counter_failure() {
-    let tool_calls = cache();
     struct Failing;
     #[async_trait::async_trait]
     impl TokenCounter for Failing {
@@ -241,6 +240,8 @@ async fn count_for_pre_call_checks_swallows_a_counter_failure() {
             Err(TokenCountError::NoInput)
         }
     }
+
+    let tool_calls = cache();
     let messages: Vec<Json> = vec![message("hello")];
     let payload = TokenPayload {
         messages: Some(&messages),

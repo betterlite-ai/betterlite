@@ -99,17 +99,15 @@ async fn factory_reaches_prompt_calls(
         sent.iter()
             .all(|call| call.get("model") == Some(&text(compiled)))
     );
-    let routed = lock(&walked.0).clone();
-    assert_eq!(routed.len(), walks);
+    let hops = lock(&walked.0).clone();
+    assert_eq!(hops.len(), walks);
     assert!(
-        routed
-            .iter()
+        hops.iter()
             .all(|call| call.get("model") == Some(&text(compiled)))
     );
     let kept = text("_acompletion");
     assert!(
-        routed
-            .iter()
+        hops.iter()
             .all(|call| call.get("original_function") == Some(&kept))
     );
     let AsyncAnswer::Response(body) = reply else {
@@ -171,11 +169,11 @@ async fn specific_deployment_is_a_boolean(
 ) {
     let router = named_like_a_model();
     let adapter = prompts_over(Arc::clone(&router));
-    let routed = unmanaged(Arc::clone(&router));
+    let gateway = unmanaged(Arc::clone(&router));
     let ports = AdapterPorts {
         adapter: &adapter,
         router,
-        calls: PromptCalls(&routed),
+        calls: PromptCalls(&gateway),
     };
     let messages = vec![text("hi")];
     let picked = ports
@@ -210,11 +208,11 @@ async fn aliases_reach_prompt_deployments() {
     assert!(adapter.is_prompt_management_model("pm"));
     assert!(adapter.is_prompt_management_model("prompts"));
     assert!(!adapter.is_prompt_management_model("missing"));
-    let routed = unmanaged(Arc::clone(&router));
+    let gateway = unmanaged(Arc::clone(&router));
     let ports = AdapterPorts {
         adapter: &adapter,
         router,
-        calls: PromptCalls(&routed),
+        calls: PromptCalls(&gateway),
     };
     assert!(ports.has_deployments("pm"));
     assert!(!ports.has_deployments("missing"));

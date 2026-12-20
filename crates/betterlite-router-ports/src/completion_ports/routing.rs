@@ -99,7 +99,7 @@ impl RoutingAdapter {
         let aliases: BTreeMap<String, String> = router.model_group_aliases().into_iter().collect();
         let model_alias = BTreeMap::new();
         let view = RoutingView { router, snapshot };
-        let resolver = CatalogResolver {
+        let catalog = CatalogResolver {
             catalog: snapshot,
             model_group_alias: &aliases,
             model_alias_map: &model_alias,
@@ -118,7 +118,7 @@ impl RoutingAdapter {
             },
         };
         let resolved =
-            pipeline::prepare(&resolver, &context, &mut strategy_route).map_err(routing_error)?;
+            pipeline::prepare(&catalog, &context, &mut strategy_route).map_err(routing_error)?;
         Ok((dispatch, resolved))
     }
 

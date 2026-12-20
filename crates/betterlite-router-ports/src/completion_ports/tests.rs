@@ -100,7 +100,7 @@ async fn router_pick(router: &ProxyRouter, request: &RequestMap, skipped: &[Stri
         router,
         snapshot: &snapshot,
     };
-    let resolver = CatalogResolver {
+    let catalog = CatalogResolver {
         catalog: &snapshot,
         model_group_alias: &aliases,
         model_alias_map: &model_alias,
@@ -117,7 +117,7 @@ async fn router_pick(router: &ProxyRouter, request: &RequestMap, skipped: &[Stri
             shadowing: &shadowing,
         },
     };
-    let resolved = pipeline::prepare(&resolver, &context, &mut route).unwrap();
+    let resolved = pipeline::prepare(&catalog, &context, &mut route).unwrap();
     let mut random = StdRng::seed_from_u64(7);
     let attempt = pipeline::route(&context, &mut dispatch, resolved, &mut random)
         .await
