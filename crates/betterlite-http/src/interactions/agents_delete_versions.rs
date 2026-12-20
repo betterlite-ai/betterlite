@@ -2,9 +2,7 @@ use std::error::Error as StdError;
 use std::time::{Duration, TryFromFloatSecsError};
 
 use betterlite_config::env_integer::timeout::RequestTimeout;
-use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::utf8_text::decode_replacing_invalid;
-use indexmap::IndexMap;
 use secrecy::SecretString;
 use thiserror::Error;
 
@@ -192,17 +190,6 @@ fn ensure_success(response: UpstreamResponse) -> Result<UpstreamResponse, Reques
         headers: response.headers,
         body: decode_replacing_invalid(&response.body),
     })
-}
-
-fn record_post_call(logging: &mut Logging, response: &UpstreamResponse) {
-    let text = decode_replacing_invalid(&response.body);
-    logging
-        .model_call_details
-        .insert("original_response".to_owned(), JsonValue::Text(text));
-    logging.model_call_details.insert(
-        "additional_args".to_owned(),
-        JsonValue::Object(IndexMap::new()),
-    );
 }
 
 // LiteLLM writes timeout or request_timeout, so an absent timeout takes B198's REQUEST_TIMEOUT value
