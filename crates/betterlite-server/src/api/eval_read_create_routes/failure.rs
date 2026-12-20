@@ -52,28 +52,22 @@ pub(super) enum CallError {
 
 impl CallError {
     pub(super) fn for_hook(&self, redactor: &Redactor) -> ProxyHookError {
-        match self {
-            Self::Hook(original) => original.clone(),
-            Self::Admission(PreCallFailure::Proxy(original)) => {
-                ProxyHookError::Proxy(original.clone())
-            }
-            Self::Admission(PreCallFailure::Http { status, detail }) => ProxyHookError::Http {
+        if let Self::Hook(original) = self {
+            return original.clone();
+        }
+        let Self::Admission(failure) = self else {
+            return ProxyHookError::Other(redactor.redact_internal_details(&self.to_string()));
+        };
+        match failure {
+            PreCallFailure::Proxy(original) => ProxyHookError::Proxy(original.clone()),
+            PreCallFailure::Http { status, detail } => ProxyHookError::Http {
                 status: *status,
                 detail: exception_detail_parts(detail).0,
             },
-            Self::Admission(PreCallFailure::RateLimited(limited)) => ProxyHookError::Http {
+            PreCallFailure::RateLimited(limited) => ProxyHookError::Http {
                 status: 429,
                 detail: limited.message.clone(),
             },
-            Self::Collection(_)
-            | Self::Retrieval(_)
-            | Self::Routing(_)
-            | Self::Field { .. }
-            | Self::Timeout(_)
-            | Self::Payload(_)
-            | Self::Headers(_) => {
-                ProxyHookError::Other(redactor.redact_internal_details(&self.to_string()))
-            }
         }
     }
 

@@ -15,6 +15,7 @@ use betterlite_logging::logging_pre_post::env::{
 use betterlite_logging::logging_privacy::request::Decision;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::evals::types::{DataSourceConfig, GraderConfig, ListEvalsParams};
 use betterlite_openai::openai_base_config::{Headers, Object};
 use serde::de::DeserializeOwned;
 
@@ -38,15 +39,42 @@ impl Options {
             timeout: seconds.map(Duration::try_from_secs_f64).transpose()?,
         })
     }
+}
 
-    fn params<'call>(&'call self, kwargs: &'call JsonObject) -> EvalsCallParams<'call> {
-        EvalsCallParams {
-            extra_headers: self.headers.as_ref(),
-            extra_query: &self.query,
-            timeout: self.timeout,
-            custom_llm_provider: self.provider.as_deref(),
-            kwargs,
-        }
+struct Creation {
+    data_source_config: DataSourceConfig,
+    testing_criteria: Vec<GraderConfig>,
+    name: Option<String>,
+    metadata: Option<JsonObject>,
+    extra_body: JsonObject,
+}
+
+enum Arguments {
+    Create(Box<Creation>),
+    List(ListEvalsParams),
+    Get(String),
+}
+
+impl Arguments {
+    fn extract(operation: Operation, data: &mut Object) -> Result<Self, CallError> {
+        let arguments = match operation {
+            Operation::Create => Self::Create(Box::new(Creation {
+                data_source_config: take(data, "data_source_config")?,
+                testing_criteria: take(data, "testing_criteria")?,
+                name: take(data, "name")?,
+                metadata: take(data, "metadata")?,
+                extra_body: take::<Option<JsonObject>>(data, "extra_body")?.unwrap_or_default(),
+            })),
+            Operation::List => Self::List(ListEvalsParams {
+                after: take(data, "after")?,
+                before: take(data, "before")?,
+                limit: take(data, "limit")?,
+                order: take(data, "order")?,
+                order_by: take(data, "order_by")?,
+            }),
+            Operation::Get => Self::Get(take(data, "eval_id")?),
+        };
+        Ok(arguments)
     }
 }
 
@@ -59,16 +87,6 @@ where
 }
 
 impl Routes {
-    fn collection(&self) -> EvalsCreateListService<'_, BaseLlmHttpHandler, EvalsConfigs> {
-        EvalsCreateListService {
-            handler: &BASE_LLM_HTTP_HANDLER,
-            configs: &self.configs,
-            client: &self.server.shared.client,
-            core: &self.core,
-            redactor: &self.server.executor.redactor,
-        }
-    }
-
     pub(super) async fn invoke(
         &self,
         operation: Operation,
@@ -90,104 +108,94 @@ impl Routes {
             now: self.server.virtual_key_auth.clock.now().fixed_offset(),
         };
         let options = Options::extract(&mut data)?;
-        let invocation = Invocation {
-            options,
-            env: &env,
-            logging,
-            routes: self,
+        let arguments = Arguments::extract(operation, &mut data)?;
+        let kwargs = serde_json::from_value(JsonValue::Object(data))?;
+        let params = EvalsCallParams {
+            extra_headers: options.headers.as_ref(),
+            extra_query: &options.query,
+            timeout: options.timeout,
+            custom_llm_provider: options.provider.as_deref(),
+            kwargs: &kwargs,
         };
-        match operation {
-            Operation::Create => invocation.create(data).await,
-            Operation::List => invocation.list(data).await,
-            Operation::Get => invocation.get(data).await,
+        self.dispatch(arguments, params, logging, &env).await
+    }
+
+    fn collection(&self) -> EvalsCreateListService<'_, BaseLlmHttpHandler, EvalsConfigs> {
+        EvalsCreateListService {
+            handler: &BASE_LLM_HTTP_HANDLER,
+            configs: &self.configs,
+            client: &self.server.shared.client,
+            core: &self.core,
+            redactor: &self.server.executor.redactor,
         }
     }
-}
 
-struct Invocation<'call, 'env> {
-    options: Options,
-    env: &'call PrePostEnv<'env>,
-    logging: &'call mut LoggingState,
-    routes: &'call Routes,
-}
-
-impl Invocation<'_, '_> {
-    async fn create(self, mut data: Object) -> Result<JsonValue, CallError> {
-        let data_source_config = take(&mut data, "data_source_config")?;
-        let testing_criteria = take(&mut data, "testing_criteria")?;
-        let name: Option<String> = take(&mut data, "name")?;
-        let metadata: Option<JsonObject> = take(&mut data, "metadata")?;
-        let extra_body = take::<Option<JsonObject>>(&mut data, "extra_body")?.unwrap_or_default();
-        let kwargs = serde_json::from_value(JsonValue::Object(data))?;
-        let call = CreateEvalCall {
-            data_source_config,
-            testing_criteria,
-            name: name.as_deref(),
-            metadata: metadata.as_ref(),
-            extra_body: &extra_body,
-            params: self.options.params(&kwargs),
-        };
-        let creation = EvalCreation {
-            call: &call,
-            logging: self.logging,
-            env: self.env,
-        };
-        let eval = self
-            .routes
-            .collection()
-            .acreate_eval(creation)
-            .await
-            .map_err(Box::new)?;
-        Ok(serde_json::to_value(eval)?)
+    async fn dispatch(
+        &self,
+        arguments: Arguments,
+        params: EvalsCallParams<'_>,
+        logging: &mut LoggingState,
+        env: &PrePostEnv<'_>,
+    ) -> Result<JsonValue, CallError> {
+        let service = self.collection();
+        match arguments {
+            Arguments::Create(fields) => {
+                let call = CreateEvalCall {
+                    data_source_config: fields.data_source_config,
+                    testing_criteria: fields.testing_criteria,
+                    name: fields.name.as_deref(),
+                    metadata: fields.metadata.as_ref(),
+                    extra_body: &fields.extra_body,
+                    params,
+                };
+                let creation = EvalCreation {
+                    call: &call,
+                    logging,
+                    env,
+                };
+                let eval = service.acreate_eval(creation).await.map_err(Box::new)?;
+                Ok(serde_json::to_value(eval)?)
+            }
+            Arguments::List(page) => {
+                let call = ListEvalsCall {
+                    limit: page.limit,
+                    after: page.after.as_deref(),
+                    before: page.before.as_deref(),
+                    order: page.order,
+                    order_by: page.order_by,
+                    params,
+                };
+                let listing = EvalListing {
+                    call: &call,
+                    logging,
+                    env,
+                };
+                let result = service.alist_evals(listing).await.map_err(Box::new)?;
+                Ok(serde_json::to_value(result)?)
+            }
+            Arguments::Get(id) => self.retrieve(&id, params, logging, env).await,
+        }
     }
 
-    async fn list(self, mut data: Object) -> Result<JsonValue, CallError> {
-        let after: Option<String> = take(&mut data, "after")?;
-        let before: Option<String> = take(&mut data, "before")?;
-        let limit = take(&mut data, "limit")?;
-        let order = take(&mut data, "order")?;
-        let order_by = take(&mut data, "order_by")?;
-        let kwargs = serde_json::from_value(JsonValue::Object(data))?;
-        let call = ListEvalsCall {
-            limit,
-            after: after.as_deref(),
-            before: before.as_deref(),
-            order,
-            order_by,
-            params: self.options.params(&kwargs),
-        };
-        let listing = EvalListing {
-            call: &call,
-            logging: self.logging,
-            env: self.env,
-        };
-        let page = self
-            .routes
-            .collection()
-            .alist_evals(listing)
-            .await
-            .map_err(Box::new)?;
-        Ok(serde_json::to_value(page)?)
-    }
-
-    async fn get(self, mut data: Object) -> Result<JsonValue, CallError> {
-        let eval_id: String = take(&mut data, "eval_id")?;
-        let kwargs = serde_json::from_value(JsonValue::Object(data))?;
-        let call = GetEvalCall {
-            eval_id: &eval_id,
-            params: self.options.params(&kwargs),
-        };
+    async fn retrieve(
+        &self,
+        eval_id: &str,
+        params: EvalsCallParams<'_>,
+        logging: &mut LoggingState,
+        env: &PrePostEnv<'_>,
+    ) -> Result<JsonValue, CallError> {
         let service = EvalsGetUpdateService {
             handler: &BASE_LLM_HTTP_HANDLER,
-            configs: &self.routes.configs,
-            client: &self.routes.server.shared.client,
-            core: &self.routes.core,
-            redactor: &self.routes.server.executor.redactor,
+            configs: &self.configs,
+            client: &self.server.shared.client,
+            core: &self.core,
+            redactor: &self.server.executor.redactor,
         };
+        let call = GetEvalCall { eval_id, params };
         let retrieval = EvalRetrieval {
             call: &call,
-            logging: self.logging,
-            env: self.env,
+            logging,
+            env,
         };
         let eval = service.aget_eval(retrieval).await.map_err(Box::new)?;
         Ok(serde_json::to_value(eval)?)
