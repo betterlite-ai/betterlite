@@ -37,8 +37,6 @@ pub(super) enum Answer {
 }
 
 // A walk and its successors share the snapshot taken before the first attempt.
-// Owning these handles leaves Dispatch borrowing only for the current hop,
-// so the engine's future is Send for every hop lifetime.
 pub(super) struct Source {
     pub(super) kind: AttemptKind,
     pub(super) snapshot: Arc<DeploymentCatalog>,
@@ -48,6 +46,7 @@ pub(super) struct Source {
     pub(super) chains: Arc<ParsedChains>,
 }
 
+// Borrow the source for just this hop so the fallback future remains Send.
 pub(super) struct Dispatch<'hop> {
     source: &'hop Source,
     hop: &'hop HopRequest,
@@ -79,6 +78,7 @@ impl Dispatch<'_> {
         if let Some(fields) = fields {
             return Ok(Response::Object(fields));
         }
+        // The engine carries only a marker for streams and opaque answers, so keep the original for the caller.
         let streaming = matches!(
             &answer,
             Answer::Async(AsyncAnswer::Stream(_)) | Answer::Sync(SyncAnswer::Stream(_))
