@@ -106,33 +106,58 @@ impl Services {
             state: logging,
             env: &env,
         };
-        match operation {
-            Mutation::Update => self.update(args, context, timeout).await,
-            Mutation::Delete => self.lifecycle(args, context, timeout, Action::Delete).await,
-            Mutation::Cancel => self.lifecycle(args, context, timeout, Action::Cancel).await,
-        }
+        self.dispatch(operation, args, timeout, context).await
+    }
+
+    async fn dispatch(
+        &self,
+        operation: Mutation,
+        args: Arguments,
+        timeout: Option<Duration>,
+        context: LogContext<'_, '_>,
+    ) -> Result<Reply, Failure> {
+        let eval_id = &args.eval_id;
+        let custom_llm_provider = args.custom_llm_provider.as_deref();
+        let extra_headers = args.extra_headers.as_ref();
+        let fields = JsonValue::Object(args.fields);
+        let action = match operation {
+            Mutation::Update => {
+                let changes: Changes = serde_path_to_error::deserialize(fields)?;
+                let call = UpdateEvalCall {
+                    eval_id,
+                    name: changes.name.as_deref(),
+                    metadata: changes.metadata.as_ref(),
+                    extra_body: &changes.extra_body.unwrap_or_default(),
+                    params: EvalsCallParams {
+                        custom_llm_provider,
+                        timeout,
+                        extra_headers,
+                        extra_query: &changes.extra_query.unwrap_or_default(),
+                        kwargs: &changes.kwargs,
+                    },
+                };
+                return self.update(&call, context).await;
+            }
+            Mutation::Delete => Action::Delete,
+            Mutation::Cancel => Action::Cancel,
+        };
+        let lifecycle: Lifecycle = serde_path_to_error::deserialize(fields)?;
+        let call = EvalLifecycleCall {
+            eval_id,
+            custom_llm_provider,
+            extra_headers,
+            extra_query: lifecycle.extra_query.as_ref(),
+            timeout,
+            kwargs: &lifecycle.kwargs,
+        };
+        self.lifecycle(&call, context, action).await
     }
 
     async fn update(
         &self,
-        args: Arguments,
+        call: &UpdateEvalCall<'_>,
         context: LogContext<'_, '_>,
-        timeout: Option<Duration>,
     ) -> Result<Reply, Failure> {
-        let changes: Changes = serde_path_to_error::deserialize(JsonValue::Object(args.fields))?;
-        let call = UpdateEvalCall {
-            eval_id: &args.eval_id,
-            name: changes.name.as_deref(),
-            metadata: changes.metadata.as_ref(),
-            extra_body: &changes.extra_body.unwrap_or_default(),
-            params: EvalsCallParams {
-                custom_llm_provider: args.custom_llm_provider.as_deref(),
-                timeout,
-                extra_headers: args.extra_headers.as_ref(),
-                extra_query: &changes.extra_query.unwrap_or_default(),
-                kwargs: &changes.kwargs,
-            },
-        };
         let service = EvalsGetUpdateService {
             handler: &BaseLlmHttpHandler,
             configs: &self.configs,
@@ -140,31 +165,23 @@ impl Services {
             core: &self.core,
             redactor: context.env.redactor,
         };
-        let update = EvalUpdate {
-            call: &call,
-            logging: context.state,
-            env: context.env,
-        };
-        let eval = service.aupdate_eval(update).await.map_err(Box::new)?;
+        let eval = service
+            .aupdate_eval(EvalUpdate {
+                call,
+                logging: context.state,
+                env: context.env,
+            })
+            .await
+            .map_err(Box::new)?;
         Ok(Reply::Updated(Box::new(eval)))
     }
 
     async fn lifecycle(
         &self,
-        args: Arguments,
+        call: &EvalLifecycleCall<'_>,
         mut context: LogContext<'_, '_>,
-        timeout: Option<Duration>,
         action: Action,
     ) -> Result<Reply, Failure> {
-        let fields: Lifecycle = serde_path_to_error::deserialize(JsonValue::Object(args.fields))?;
-        let call = EvalLifecycleCall {
-            eval_id: &args.eval_id,
-            custom_llm_provider: args.custom_llm_provider.as_deref(),
-            extra_headers: args.extra_headers.as_ref(),
-            extra_query: fields.extra_query.as_ref(),
-            timeout,
-            kwargs: &fields.kwargs,
-        };
         let deps = EvalLifecycleDeps {
             configs: self,
             client: &self.server.shared.client,
@@ -175,13 +192,10 @@ impl Services {
             deps: &deps,
             log: &mut context,
         };
-        match action {
-            Action::Delete => Ok(Reply::Deleted(
-                service.adelete_eval(&call).await.map_err(Box::new)?,
-            )),
-            Action::Cancel => Ok(Reply::Cancelled(
-                service.acancel_eval(&call).await.map_err(Box::new)?,
-            )),
-        }
+        let result = match action {
+            Action::Delete => service.adelete_eval(call).await.map(Reply::Deleted),
+            Action::Cancel => service.acancel_eval(call).await.map(Reply::Cancelled),
+        };
+        result.map_err(|error| Failure::Lifecycle(Box::new(error)))
     }
 }
