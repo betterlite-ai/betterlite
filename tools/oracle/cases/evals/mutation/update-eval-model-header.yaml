@@ -1,0 +1,30 @@
+name: update-eval-model-header
+config: |-
+  model_list:
+    - model_name: judge
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-judge, api_base: "{{upstream}}"}
+  general_settings:
+    master_key: sk-master
+env: {}
+request:
+  method: POST
+  path: /v1/evals/ev_42
+  headers: {authorization: Bearer sk-master, x-litellm-model: judge, content-type: application/json}
+  body:
+    name: revised
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: ev_42
+      created_at: 1700000000
+      name: revised
+      data_source_config: {type: logs}
+      testing_criteria: [{type: ground_truth, metric: exact_match}]
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id, x-litellm-version]
+  upstream_headers: [authorization]
+  ignore:
+    - pointer: /upstream/0/body/metadata/queue_time_seconds
+      why: Each gateway measures its own time in the request queue.

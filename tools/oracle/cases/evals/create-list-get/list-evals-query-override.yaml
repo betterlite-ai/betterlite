@@ -1,0 +1,31 @@
+name: list-evals-query-override
+config: |-
+  model_list:
+    - model_name: judge
+      litellm_params: {model: openai/gpt-4o-mini, api_key: sk-judge, api_base: "{{upstream}}"}
+  general_settings:
+    master_key: sk-master
+env: {}
+request:
+  method: GET
+  path: /v1/evals?model=judge&limit=10&after=ev_10&before=ev_71&order=asc&order_by=created_at
+  headers: {authorization: Bearer sk-master, content-type: application/json}
+  body:
+    limit: 4
+    after: null
+    order: desc
+    order_by: updated_at
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        - {id: ev_42, created_at: 1700000000, data_source_config: {type: logs}, testing_criteria: []}
+      first_id: ev_42
+      last_id: ev_42
+      has_more: true
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id, x-litellm-version]
+  upstream_headers: [authorization]
+  ignore: []
