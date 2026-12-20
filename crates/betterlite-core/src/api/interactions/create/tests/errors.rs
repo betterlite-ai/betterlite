@@ -31,7 +31,7 @@ use crate::api::interactions::create::tests::support::{
     ResolutionFixture, SyncHarness, fetch_error, long_poll_settings, text,
 };
 use crate::api::interactions::create::{acreate, create};
-use crate::api::responses_create::error::CreateError;
+use crate::api::responses_create::error::{BridgeError, CreateError};
 use crate::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateError};
 use crate::api::responses_create_http::error::CreateError as HttpCreateError;
 use crate::api::responses_handler::error::InteractionsHandlerError;
@@ -799,16 +799,14 @@ fn bridge_failure_scrubs_the_configured_key_from_mapped_body_fields() {
     assert!(!format!("{failure:?}").contains("plainkey42"));
 }
 
-#[test]
-fn create_error_scrubs_an_echoed_key_that_crosses_the_error_text_limit() {
+// the echoed key starts five bytes before the 16 KiB cut, so a scrub after the cut would leave "plain" behind
+fn crossing_message() -> String {
     let mut message = "x".repeat(MAX_ERROR_TEXT_BYTES.saturating_sub(5_usize));
     message.push_str("plainkey42");
-    let error = CreateError::Request(HttpCreateError::Provider(BaseLlmException {
-        status_code: 400,
-        message,
-        headers: BTreeMap::new(),
-        status_code_is_synthesized: false,
-    }));
+    message
+}
+
+fn assert_scrubbed_across_the_limit(error: &CreateError) {
     let key = SecretString::from("plainkey42");
 
     let class = error.operation_class(&ClassScope {
@@ -821,4 +819,23 @@ fn create_error_scrubs_an_echoed_key_that_crosses_the_error_text_limit() {
     let rendered = format!("{class:?}");
     assert!(rendered.contains("xxxxx"));
     assert!(!rendered.contains("plain"));
+}
+
+#[test]
+fn create_error_scrubs_an_echoed_key_that_crosses_the_error_text_limit() {
+    assert_scrubbed_across_the_limit(&CreateError::Request(HttpCreateError::Provider(
+        BaseLlmException {
+            status_code: 400,
+            message: crossing_message(),
+            headers: BTreeMap::new(),
+            status_code_is_synthesized: false,
+        },
+    )));
+}
+
+#[test]
+fn bridge_error_scrubs_an_echoed_key_that_crosses_the_error_text_limit() {
+    assert_scrubbed_across_the_limit(&CreateError::Bridge(BridgeError {
+        message: crossing_message(),
+    }));
 }

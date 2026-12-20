@@ -1,4 +1,5 @@
-use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_http::interactions::base::Params;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_redact::secret::Redactor;
@@ -20,93 +21,40 @@ fn provider_texts<'text>(
     texts.extend(body.into_iter().filter_map(Option::as_mut));
     texts
 }
+fn response_texts<const DEFAULT: u16>(details: &mut ResponseDetails<DEFAULT>) -> Vec<&mut String> {
+    let ResponseDetails {
+        message,
+        body_type,
+        body_param,
+        body_code,
+        ..
+    } = details;
+    provider_texts(message, [body_type, body_param, body_code])
+}
+fn context_texts(context: &mut ErrorContext) -> Vec<&mut String> {
+    let ErrorContext {
+        message,
+        body_type,
+        body_param,
+        body_code,
+        ..
+    } = context;
+    provider_texts(message, [body_type, body_param, body_code])
+}
 pub(super) fn scrub_class(class: &mut ErrorClass, credential: Option<&SecretString>) {
     let texts = match class {
-        ErrorClass::Authentication(details) => provider_texts(
-            &mut details.message,
-            [
-                &mut details.body_type,
-                &mut details.body_param,
-                &mut details.body_code,
-            ],
-        ),
-        ErrorClass::NotFound(details) => provider_texts(
-            &mut details.message,
-            [
-                &mut details.body_type,
-                &mut details.body_param,
-                &mut details.body_code,
-            ],
-        ),
-        ErrorClass::PermissionDenied(details) => provider_texts(
-            &mut details.message,
-            [
-                &mut details.body_type,
-                &mut details.body_param,
-                &mut details.body_code,
-            ],
-        ),
+        ErrorClass::Authentication(details) => response_texts(details),
+        ErrorClass::NotFound(details) => response_texts(details),
+        ErrorClass::PermissionDenied(details) => response_texts(details),
         ErrorClass::BadRequest(details)
         | ErrorClass::ContextWindowExceeded(details)
-        | ErrorClass::ContentPolicyViolation(details) => provider_texts(
-            &mut details.message,
-            [
-                &mut details.body_type,
-                &mut details.body_param,
-                &mut details.body_code,
-            ],
-        ),
-        ErrorClass::UnprocessableEntity(details) => provider_texts(
-            &mut details.message,
-            [
-                &mut details.body_type,
-                &mut details.body_param,
-                &mut details.body_code,
-            ],
-        ),
-        ErrorClass::Timeout(details) => {
-            let context = &mut details.context;
-            provider_texts(
-                &mut context.message,
-                [
-                    &mut context.body_type,
-                    &mut context.body_param,
-                    &mut context.body_code,
-                ],
-            )
-        }
-        ErrorClass::RateLimit(details) => {
-            let context = &mut details.context;
-            provider_texts(
-                &mut context.message,
-                [
-                    &mut context.body_type,
-                    &mut context.body_param,
-                    &mut context.body_code,
-                ],
-            )
-        }
-        ErrorClass::Api(details) => {
-            let context = &mut details.context;
-            provider_texts(
-                &mut context.message,
-                [
-                    &mut context.body_type,
-                    &mut context.body_param,
-                    &mut context.body_code,
-                ],
-            )
-        }
+        | ErrorClass::ContentPolicyViolation(details) => response_texts(details),
+        ErrorClass::UnprocessableEntity(details) => response_texts(details),
+        ErrorClass::Timeout(details) => context_texts(&mut details.context),
+        ErrorClass::RateLimit(details) => context_texts(&mut details.context),
+        ErrorClass::Api(details) => context_texts(&mut details.context),
         ErrorClass::MidStreamFallback(details) => {
-            let context = &mut details.context;
-            let mut texts = provider_texts(
-                &mut context.message,
-                [
-                    &mut context.body_type,
-                    &mut context.body_param,
-                    &mut context.body_code,
-                ],
-            );
+            let mut texts = context_texts(&mut details.context);
             texts.push(&mut details.generated_content);
             texts
         }
@@ -116,14 +64,7 @@ pub(super) fn scrub_class(class: &mut ErrorClass, credential: Option<&SecretStri
         | ErrorClass::ApiConnection(details)
         | ErrorClass::ApiResponseValidation(details)
         | ErrorClass::UnsupportedParams(details)
-        | ErrorClass::Unclassified(details) => provider_texts(
-            &mut details.message,
-            [
-                &mut details.body_type,
-                &mut details.body_param,
-                &mut details.body_code,
-            ],
-        ),
+        | ErrorClass::Unclassified(details) => context_texts(details),
         ErrorClass::GuardrailRaised(details) => vec![&mut details.message],
         ErrorClass::JsonSchemaValidation(details) => vec![&mut details.raw_response],
         ErrorClass::BudgetExceeded(details) => details.message.iter_mut().collect(),

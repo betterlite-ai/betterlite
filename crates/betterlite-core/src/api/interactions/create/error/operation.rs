@@ -3,7 +3,6 @@ use crate::api::responses_create::error::CreateError;
 use crate::api::responses_create_call::error::{AsyncCreateCause, AsyncCreateError};
 use crate::api::responses_create_http::error::CreateError as HttpCreateError;
 use crate::api::responses_parameters::error::ResponsesParametersError;
-use crate::api::vector_store_http_write::error::BaseLlmException;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
@@ -25,10 +24,13 @@ impl OperationFailure for Infallible {
         match *self {}
     }
 }
-fn named_context(message: String, model: &str, provider: &str) -> ErrorContext {
+// the key goes before the redactor runs, since a configured key often has no prefix the redactor knows
+fn scoped_context(text: &str, scope: &ClassScope<'_>, provider: &str) -> ErrorContext {
     ErrorContext {
-        message,
-        model: Some(model.to_owned()),
+        message: scope
+            .redactor
+            .redact_string(&without_credential(text, scope.credential)),
+        model: Some(scope.model.to_owned()),
         provider: Some(provider.to_owned()),
         max_retries: None,
         num_retries: None,
@@ -38,20 +40,39 @@ fn named_context(message: String, model: &str, provider: &str) -> ErrorContext {
     }
 }
 fn create_class(error: &CreateError, scope: &ClassScope<'_>) -> ErrorClass {
-    if let CreateError::Request(HttpCreateError::Provider(exception)) = error {
-        // the class builder cuts provider text at 16 KiB, so a key split by that cut must go before it
-        let scrubbed = CreateError::Request(HttpCreateError::Provider(BaseLlmException {
-            message: without_credential(&exception.message, scope.credential),
-            ..exception.clone()
-        }));
-        return scrubbed.error_class(scope.provider, scope.model, scope.redactor);
-    }
     if let CreateError::Param(ResponsesParametersError::UnsupportedParams { .. }) = error {
-        let message = scope.redactor.redact_string(&error.to_string());
-        let details = named_context(message, scope.model, scope.provider);
+        let details = scoped_context(&error.to_string(), scope, scope.provider);
         return ErrorClass::UnsupportedParams(Box::new(details));
     }
-    error.error_class(scope.provider, scope.model, scope.redactor)
+    if let CreateError::Compatibility(_) | CreateError::Affinity(_) = error {
+        return error.error_class(scope.provider, scope.model, scope.redactor);
+    }
+    // the dispatcher cuts provider and bridge text at 16 KiB, so a key split by that cut must go before it
+    let (text, status_code, status_code_is_synthesized) =
+        if let CreateError::Request(HttpCreateError::Provider(exception)) = error {
+            (
+                without_credential(&exception.message, scope.credential),
+                Some(exception.status_code),
+                exception.status_code_is_synthesized,
+            )
+        } else {
+            (
+                without_credential(&error.to_string(), scope.credential),
+                None,
+                false,
+            )
+        };
+    let raw = RawException {
+        model: scope.model.to_owned(),
+        custom_llm_provider: scope.provider.to_owned(),
+        error_str: text.clone(),
+        status_code,
+        status_code_is_synthesized,
+        message: Some(text),
+        body: None,
+        exception_type: String::new(),
+    };
+    dispatch(&DispatchInput::Raw(Box::new(raw)), scope.redactor)
 }
 impl OperationFailure for CreateError {
     fn operation_class(&self, scope: &ClassScope<'_>) -> ErrorClass {
@@ -69,8 +90,7 @@ impl OperationFailure for AsyncCreateError {
             AsyncCreateCause::Create(error) => create_class(error, &own),
             AsyncCreateCause::CredentialBoundary(error) => error.class(),
             AsyncCreateCause::ProviderResolution(error) => {
-                let message = own.redactor.redact_string(&error.to_string());
-                let details = named_context(message, own.model, "");
+                let details = scoped_context(&error.to_string(), &own, "");
                 ErrorClass::BadRequest(Box::new(ResponseDetails::<400>::with_status(details, None)))
             }
             AsyncCreateCause::NullResponse => {
