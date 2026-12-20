@@ -122,6 +122,15 @@ impl GuardrailCallback for LiveCallback {
     fn mask_response_content(&self) -> bool {
         self.base.settings.mask_response_content
     }
+    fn base(&self) -> Option<Arc<GuardrailBase>> {
+        Some(Arc::clone(&self.base))
+    }
+    fn covers_full_request(&self) -> bool {
+        self.live.messages_cover_full_request()
+    }
+    fn as_live(&self) -> Option<&Self> {
+        Some(self)
+    }
 }
 
 #[async_trait]

@@ -40,7 +40,7 @@ use betterlite_logging::hanging_requests::clock::Clock;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_redis::redis_cache::RedisCache;
 use std::collections::BTreeMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 use tokio::sync::OnceCell;
 use tokio_util::task::TaskTracker;
 pub(crate) enum CallbackEntry {
@@ -125,6 +125,8 @@ pub(crate) struct Core {
     pub(crate) capability_cache: Arc<CallbackCache>,
     // ProxyLogging::new's literal sits in getters.rs, so the registry ProxyLogging keeps lives on its core
     pub(crate) translations: OnceCell<Arc<ProductionRegistry>>,
+    // the list callbacks() last answered, for the sync hook ports that cannot await the held guardrails
+    pub(crate) listed: RwLock<Arc<[Arc<dyn ProxyCallback>]>>,
 }
 
 impl Core {
@@ -142,8 +144,21 @@ impl Core {
             slack_alerting: Arc::new(AlertRuntime::new(runtime)?),
             capability_cache: Arc::new(CallbackCache::default()),
             translations: OnceCell::new(),
+            listed: RwLock::new(Arc::from(Vec::new())),
         })
     }
+}
+
+// getters.rs holds ProxyLogging's one inherent impl, which multiple_inherent_impl keeps single
+#[must_use]
+pub fn listed_callbacks(logging: &ProxyLogging) -> Arc<[Arc<dyn ProxyCallback>]> {
+    Arc::clone(
+        &logging
+            .core
+            .listed
+            .read()
+            .unwrap_or_else(PoisonError::into_inner),
+    )
 }
 
 pub struct ProxyLogging {
