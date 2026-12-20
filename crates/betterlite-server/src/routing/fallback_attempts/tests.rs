@@ -8,7 +8,6 @@ use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_postgres_fixture::pinned_schema;
-use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_router::fallback_attempts::hops::{
     FallbackAccessCheck as _, FallbackBudgetCheck as _,
 };
@@ -129,16 +128,17 @@ async fn access_infers_a_provider_with_the_bundled_catalog() {
 #[tokio::test]
 async fn access_flag_is_read_on_every_call() {
     let fixture = database().await;
-    let mut state = state_for(&config(&fixture.options.url, ""));
-    let access = FallbackAccess {
-        state: Arc::downgrade(&state),
+    let disabled = state_for(&config(&fixture.options.url, ""));
+    let enforced = state_for(&config(
+        &fixture.options.url,
+        "  enforce_fallback_model_access: true\n",
+    ));
+    let mut access = FallbackAccess {
+        state: Arc::downgrade(&disabled),
     };
     let narrow = request_of(NARROW_KEY);
     assert!(access.authorized(FALLBACK_GROUP, &narrow).await);
-    Arc::get_mut(&mut state)
-        .expect("the disabled check keeps no strong state")
-        .auth_model_grants
-        .enforce_fallback_model_access = true;
+    access.state = Arc::downgrade(&enforced);
     assert!(!access.authorized(FALLBACK_GROUP, &narrow).await);
     fixture.close_async().await.expect("the fixture closes");
 }
@@ -190,24 +190,17 @@ async fn budget_passes_when_enforcement_is_turned_off() {
 #[tokio::test]
 async fn budget_flag_is_read_on_every_call() {
     let fixture = database().await;
-    let mut state = state_for(&config(
+    let disabled = state_for(&config(
         &fixture.options.url,
         "  enforce_fallback_budget: false\n",
     ));
-    let budget = FallbackBudget {
-        state: Arc::downgrade(&state),
+    let enforced = state_for(&config(&fixture.options.url, ""));
+    let mut budget = FallbackBudget {
+        state: Arc::downgrade(&disabled),
     };
     let spent = request_of(SPENT_KEY);
     assert!(budget.within_budget(FALLBACK_GROUP, &spent).await);
-    Arc::get_mut(&mut state)
-        .expect("the disabled check keeps no strong state")
-        .config
-        .document
-        .general_settings
-        .insert(
-            "enforce_fallback_budget".to_owned(),
-            ConfigValue::Bool(true),
-        );
+    budget.state = Arc::downgrade(&enforced);
     assert!(!budget.within_budget(FALLBACK_GROUP, &spent).await);
     fixture.close_async().await.expect("the fixture closes");
 }
