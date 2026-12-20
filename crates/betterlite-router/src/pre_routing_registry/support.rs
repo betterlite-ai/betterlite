@@ -3,8 +3,7 @@ use crate::bandit_math::sampler::QualitySampler;
 use crate::catalog_updates::entries::ModelEntry;
 use crate::deployment_identity::{error::InvalidDeployment, params::litellm_params};
 use crate::model_catalog_lookup::alias::from_config;
-use crate::routing_value_store::StoreSettings;
-use crate::semantic_router::service::CallerContext as Ctx;
+use crate::semantic_router::service::CallerContext;
 use crate::strategy_registration::declarations::declarations;
 use crate::strategy_registration::error::RegistrationError;
 use crate::strategy_registration::{Ports, StrategyRegistration};
@@ -13,12 +12,6 @@ use betterlite_config::loader::{ConfigError, ConfigLoader};
 use rand::{SeedableRng as _, rngs::StdRng};
 use serde::Deserialize;
 use std::{collections::BTreeMap, future::ready, io, sync::Mutex};
-pub const LOCAL: StoreSettings = StoreSettings {
-    max_size_in_memory: Some(128),
-    default_ttl_seconds: None,
-    max_size_per_item: None,
-    loaded_max_size_per_item_kib: 1024,
-};
 type Vectors = io::Result<Vec<Vec<f64>>>;
 pub struct Offline;
 impl RouteEmbedder for Offline {
@@ -26,7 +19,13 @@ impl RouteEmbedder for Offline {
     fn embed_documents(&self, _: &str, _: Vec<String>) -> impl Future<Output = Vectors> {
         ready(Err(io::Error::from(io::ErrorKind::Unsupported)))
     }
-    fn embed_query(&self, _: &str, _: String, _: &str, _: &Ctx) -> impl Future<Output = Vectors> {
+    fn embed_query(
+        &self,
+        _: &str,
+        _: String,
+        _: &str,
+        _: &CallerContext,
+    ) -> impl Future<Output = Vectors> {
         ready(Err(io::Error::from(io::ErrorKind::Unsupported)))
     }
 }

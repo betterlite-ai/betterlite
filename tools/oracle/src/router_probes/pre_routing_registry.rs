@@ -1,17 +1,18 @@
+use super::shadow_eval_lifecycle::invalid;
 use super::{ProbeOutput, error::OperationError as Error, random::InjectedRandom as Random};
 use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::{Json as Field, Object};
 use betterlite_router::cache_cost_routing::PreRoutingResponse;
 use betterlite_router::deployment_catalog::types::Authority;
-use betterlite_router::pre_routing_registry::support::{LOCAL, load};
+use betterlite_router::pre_routing_registry::support::load;
 use betterlite_router::pre_routing_registry::{Request, attempt::record, bindings::Bindings};
 use betterlite_router::router_predicates::JsonMap;
-use betterlite_router::routing_value_store::RoutingValueStore;
+use betterlite_router::routing_value_store::{RoutingValueStore, StoreSettings};
 use betterlite_router::tag_routing::request::tags_from_request_kwargs;
 use futures_executor::block_on;
 use serde::{Deserialize, Serialize};
 use serde_json::{from_str, to_string};
-use std::{collections::BTreeMap, fmt::Display, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
@@ -29,16 +30,14 @@ struct Call {
     delete: Option<String>,
 }
 pub type Output = BTreeMap<String, Vec<JsonMap>>;
-fn invalid<T>(error: T) -> Error
-where
-    T: Display,
-{
-    Error::InvalidRequest {
-        message: error.to_string(),
-    }
-}
 pub(crate) fn run(input: &Input, _: &mut Random<'_>) -> Result<ProbeOutput, Error> {
-    let store = RoutingValueStore::new(LOCAL, Arc::new(|| 0.0_f64)).map_err(invalid)?;
+    let settings = StoreSettings {
+        max_size_in_memory: Some(128),
+        default_ttl_seconds: None,
+        max_size_per_item: None,
+        loaded_max_size_per_item_kib: 1024,
+    };
+    let store = RoutingValueStore::new(settings, Arc::new(|| 0.0_f64)).map_err(invalid)?;
     let mut rows = input.model_list.clone();
     let mut attempts = Vec::new();
     for call in &input.calls {

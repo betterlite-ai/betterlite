@@ -1,10 +1,8 @@
-use super::attempt::bucket;
+use super::{Json, JsonMap, attempt::bucket};
 use crate::affinity_claims::identity::hash_user_key;
-use crate::router_predicates::JsonMap;
 use crate::routing_state_store::{RoutingStateStore, StoreResult};
 use crate::routing_value_store::{PinValue, RouteKey, RouteValue, RoutingValueStore, StoreRead};
 use betterlite_logging::datadog_llm_obs::values::{as_text, mapping_field};
-use betterlite_models::decisions::Json;
 use std::slice::from_ref;
 const TTL: Option<f64> = Some(3_600.0_f64);
 pub enum Bindings<'store> {
@@ -74,9 +72,11 @@ pub(super) fn session(kwargs: &JsonMap) -> Option<(RouteKey, bool)> {
     let meta = mapping_field(kwargs, bucket(kwargs))?;
     let hash = as_text(meta.get("user_api_key_hash")?).filter(|text| !text.is_empty())?;
     let raw = format!("claude_code_session_router:v1:{hash}:{id}");
-    let hashed = || format!("claude_code_session_router:sha256:{}", hash_user_key(&raw));
     let key = RouteKey::parse(&raw)
-        .or_else(|_| RouteKey::parse(&hashed()))
+        .or_else(|_| {
+            let digest = hash_user_key(&raw);
+            RouteKey::parse(&format!("claude_code_session_router:sha256:{digest}"))
+        })
         .ok()?;
     Some((key, header("x-claude-code-agent-id").is_some()))
 }
