@@ -1,5 +1,6 @@
 name: utils-wiring-token-counter
 config: |
+  general_settings:
   model_list:
     - model_name: gpt-4o
       litellm_params:

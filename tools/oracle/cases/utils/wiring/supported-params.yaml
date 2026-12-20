@@ -1,5 +1,6 @@
 name: utils-wiring-supported-params
 config: |
+  general_settings:
   model_list:
     - model_name: gpt-4o
       litellm_params:
