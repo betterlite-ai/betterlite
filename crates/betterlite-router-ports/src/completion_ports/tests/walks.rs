@@ -262,6 +262,19 @@ async fn successors_follow_the_failure(
     assert_eq!(walked.answer.is_ok(), answered);
 }
 
+fn assert_attempt_metadata(attempt: &RequestMap, bucket: Option<&str>) {
+    assert!(!attempt.contains_key("disable_fallbacks"));
+    if let Some(key) = bucket {
+        let Some(Json::Object(fields)) = attempt.get(key) else {
+            panic!("the original metadata bucket must survive each attempt");
+        };
+        assert_eq!(fields.get("_disable_fallbacks"), Some(&Json::Bool(true)));
+    } else {
+        assert!(!attempt.contains_key("metadata"));
+        assert!(!attempt.contains_key("litellm_metadata"));
+    }
+}
+
 #[rstest]
 #[case::no_metadata(None)]
 #[case::metadata(Some("metadata"))]
@@ -276,18 +289,11 @@ async fn disabled_fallbacks_raise_the_failure(#[case] bucket: Option<&str>) {
     let run = run_of(request, [CHAT_TO_BACKUP, "null", "null"]);
     let walked = walk(with_backup(), Arc::new(Services), run, chat_fails_down).await;
     assert_eq!(walked.models, models(&["chat", "chat"]));
-    for attempt in &walked.seen {
-        assert!(!attempt.contains_key("disable_fallbacks"));
-        if let Some(key) = bucket {
-            let Some(Json::Object(fields)) = attempt.get(key) else {
-                panic!("the original metadata bucket must survive a retry");
-            };
-            assert_eq!(fields.get("_disable_fallbacks"), Some(&Json::Bool(true)));
-        } else {
-            assert!(!attempt.contains_key("metadata"));
-            assert!(!attempt.contains_key("litellm_metadata"));
-        }
-    }
+    let [initial, retry] = walked.seen.as_slice() else {
+        panic!("expected the initial attempt and one retry");
+    };
+    assert_attempt_metadata(initial, bucket);
+    assert_attempt_metadata(retry, bucket);
     let Err(error) = walked.answer else {
         panic!("a request that turns fallbacks off gets the deployment's failure");
     };
