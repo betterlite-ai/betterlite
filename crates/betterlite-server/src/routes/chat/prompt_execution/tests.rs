@@ -95,7 +95,7 @@ async fn one_step_can_return_json() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["content-type"], "application/json");
     assert_eq!(response.headers()["x-litellm-call-id"], "original");
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     assert!(str::from_utf8(&bytes).unwrap().contains("hello"));
 }
 
@@ -218,10 +218,10 @@ fn excludes_call_kwargs() {
     let original = serde_json::from_str(source).unwrap();
     let data = serde_json::from_str(source).unwrap();
     let request = provider_request(&original, &data).unwrap();
-    assert_eq!(request.passthrough.len(), 1);
+    assert_eq!(request.passthrough.len(), 2);
     let body = serde_json::to_value(request).unwrap();
     let expected = serde_json::from_str::<JsonValue>(
-        r#"{"model":"demo","messages":[],"stream":false,"custom":"keep"}"#,
+        r#"{"model":"demo","messages":[],"stream":false,"custom":"keep","context_management":{}}"#,
     )
     .unwrap();
     assert_eq!(body, expected);

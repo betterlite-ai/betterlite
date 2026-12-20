@@ -109,7 +109,7 @@ async fn ordinary_key_no_registry_write() {
             .unwrap()
             .starts_with("text/event-stream")
     );
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let events = str::from_utf8(&bytes).unwrap();
     assert!(events.contains(r#""hi""#));
     assert!(events.contains("[DONE]"));
@@ -253,7 +253,7 @@ fn template(source: &str) -> TestPromptRequest {
 }
 
 #[rstest]
-#[case::template("a".repeat(65_536))]
+#[case::template("a".repeat(0x0001_0000))]
 #[case::render(format!("{{% for i in range(1024) %}}{}{{% endfor %}}","x".repeat(1024)))]
 #[tokio::test]
 async fn limits_render(#[case] source: String) {
@@ -604,8 +604,7 @@ async fn invalid_chat_field(#[case] param: &str, #[case] value: &str) {
     assert_limit(response, 400, param, "400").await;
 }
 
-#[tokio::test]
-async fn provider_omits_call_controls() {
+async fn provider_body(data: &'static str) -> String {
     let answer = reply(
         "200 OK",
         &[("content-type", "text/event-stream")],
@@ -615,7 +614,6 @@ async fn provider_omits_call_controls() {
     let source = SOURCE
         .replace("127.0.0.1:9", &upstream.address.to_string())
         .replace(", mock_response: hi", "");
-    let data = r#"{"dotprompt_content":"---\nmodel: demo\nmax_tokens: 7\ncaching: null\ncontext_window_fallback_dict: null\nmax_retries: null\nmock_delay: null\nmock_timeout: null\ncache_key: private\n_litellm_test: private\n---\nUser: hello"}"#;
     let request = Request::post(PREVIEW)
         .header("authorization", "Bearer oracle-master")
         .header("content-type", "application/json")
@@ -624,12 +622,31 @@ async fn provider_omits_call_controls() {
     let response = application(&source).oneshot(request).await.unwrap();
     let sent = upstream.finish().unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let fields = serde_json::from_str::<PromptParams>(&sent.body).unwrap();
+    sent.body
+}
+
+#[tokio::test]
+async fn provider_receives_context() {
+    let data = r#"{"dotprompt_content":"---\nmodel: demo\nallowed_openai_params: [context_management]\ncontext_management: [{type: compaction, compact_threshold: 1000}]\n---\nUser: hello"}"#;
+    let body = provider_body(data).await;
+    let fields = serde_json::from_str::<PromptParams>(&body).unwrap();
+    let expected = serde_json::from_str::<PromptParams>(
+        r#"{"context_management":[{"type":"compaction","compact_threshold":1000}]}"#,
+    )
+    .unwrap();
+    assert_eq!(fields["context_management"], expected["context_management"]);
+}
+
+#[tokio::test]
+async fn provider_omits_call_controls() {
+    let data = r#"{"dotprompt_content":"---\nmodel: demo\nmax_tokens: 7\ncaching: null\ncontext_window_fallback_dict: null\nmax_retries: null\nmock_delay: null\nmock_timeout: null\ncache_key: private\n_litellm_test: private\n---\nUser: hello"}"#;
+    let body = provider_body(data).await;
+    let fields = serde_json::from_str::<PromptParams>(&body).unwrap();
     assert!(fields.contains_key("max_tokens"));
     assert!(!fields.contains_key("caching"));
     assert!(!fields.contains_key("context_window_fallback_dict"));
     assert!(!fields.contains_key("max_retries"));
     assert!(!fields.contains_key("mock_delay"));
     assert!(!fields.contains_key("mock_timeout"));
-    assert!(!sent.body.contains("private"));
+    assert!(!body.contains("private"));
 }

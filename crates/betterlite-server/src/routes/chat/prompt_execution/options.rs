@@ -35,7 +35,6 @@ fn internal_keys() -> BTreeSet<String> {
             SUCCESS_CALLBACK_KEY,
             FAILURE_CALLBACK_KEY,
             ROUTER_SETTINGS_OVERRIDE_FIELD,
-            "context_management",
             "litellm_router",
             "litellm_params",
             "user_api_key_auth",
