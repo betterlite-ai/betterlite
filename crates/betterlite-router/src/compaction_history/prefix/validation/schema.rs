@@ -2,6 +2,10 @@ use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
 use serde::Deserialize;
 
+use self::shapes::{Caller, FileBlock, ImageBlock, ImageContent, OutputFileBlock};
+
+pub mod shapes;
+
 #[derive(Deserialize)]
 #[serde(transparent)]
 pub struct Object(pub IndexMap<String, Json>);
@@ -89,7 +93,6 @@ records! {
     ProgramItem { call_id: String, code: String, fingerprint: String, id: String }
     ProgramOutputItem { call_id: String, id: String, result: String, status: ProgramStatus }
     TextBlock { text: String }
-    ImageContent { detail: Option<Detail>, file_id: Option<String>, image_url: Option<String>, prompt_cache_breakpoint: Option<Breakpoint> }
     CallerProgram { caller_id: String }
     OutputText { annotations: Vec<Annotation>, text: String }
     RefusalText { refusal: String }
@@ -118,7 +121,6 @@ unit_enums! {
     OutputRole { Assistant }
     DeveloperRole { Developer }
     MessageStatus { InProgress, Completed, Incomplete }
-    Detail { Low, High, Auto, Original }
     FileSearchStatus { InProgress, Searching, Completed, Incomplete, Failed }
     WebStatus { InProgress, Searching, Completed, Failed }
     ImageStatus { InProgress, Completed, Generating, Failed }
@@ -134,7 +136,6 @@ tags! {
     enum InputBlock { "input_text" => Text(TextBlock), "input_image" => Image(ImageBlock), "input_file" => File(FileBlock) }
     enum ToolOutputBlock { "input_text" => Text(TextBlock), "input_image" => Image(ImageContent), "input_file" => File(OutputFileBlock) }
     enum CustomBlock { "input_text" => Text(TextBlock), "input_image" => Image(ImageBlock), "input_file" => File(FileBlock) }
-    enum Caller { "direct" => Direct(Object), "program" => Program(CallerProgram) }
     enum OutputBlock { "output_text" => Text(OutputText), "refusal" => Refusal(RefusalText) }
     enum Annotation { "file_citation" => FileCitation(FileCitation), "url_citation" => UrlCitation(UrlCitation), "container_file_citation" => ContainerCitation(ContainerCitation), "file_path" => FilePath(FilePath) }
     enum Screenshot { "computer_screenshot" => Computer(Object) }
@@ -222,60 +223,4 @@ input_item! {
     "item_reference" => ItemReference(ItemRef),
     "program" => Program(ProgramItem),
     "program_output" => ProgramOutput(ProgramOutputItem),
-}
-
-#[derive(Deserialize)]
-pub struct ImageBlock {
-    pub detail: Detail,
-    pub file_id: Option<String>,
-    pub image_url: Option<String>,
-    #[serde(default)]
-    pub prompt_cache_breakpoint: Breakpoint,
-}
-
-#[derive(Deserialize)]
-pub struct FileBlock {
-    #[serde(default)]
-    pub detail: FileDetail,
-    #[serde(default)]
-    pub file_data: String,
-    pub file_id: Option<String>,
-    #[serde(default)]
-    pub file_url: String,
-    #[serde(default)]
-    pub filename: String,
-    #[serde(default)]
-    pub prompt_cache_breakpoint: Breakpoint,
-}
-
-#[derive(Deserialize)]
-pub struct OutputFileBlock {
-    #[serde(default)]
-    pub detail: FileDetail,
-    pub file_data: Option<String>,
-    pub file_id: Option<String>,
-    pub file_url: Option<String>,
-    pub filename: Option<String>,
-    pub prompt_cache_breakpoint: Option<Breakpoint>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FileDetail {
-    #[default]
-    Auto,
-    Low,
-    High,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BreakpointMode {
-    #[default]
-    Explicit,
-}
-
-#[derive(Default, Deserialize)]
-pub struct Breakpoint {
-    pub mode: BreakpointMode,
 }

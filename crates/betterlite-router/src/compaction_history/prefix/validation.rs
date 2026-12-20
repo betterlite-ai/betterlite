@@ -16,7 +16,10 @@ fn invalid_error(position: usize, kind: &str, source: serde_json::Error) -> Requ
     }
 }
 
-fn parse<T: DeserializeOwned>(position: usize, kind: &str, item: &Json) -> Verdict {
+fn parse<T>(position: usize, kind: &str, item: &Json) -> Verdict
+where
+    T: DeserializeOwned,
+{
     let parsed = serde_json::to_value(item).and_then(serde_json::from_value::<T>);
     match parsed {
         Ok(_) => Ok(()),

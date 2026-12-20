@@ -94,6 +94,29 @@ fn prefix_with_limits(limits: ApiLimits) -> CachedPrefix {
     }
 }
 
+fn assert_conversion_invalid(input: &str, expected_kind: &str) {
+    let prefix = prefix_with_limits(ApiLimits::default());
+    let items: Vec<Json> = serde_json::from_str(input).unwrap();
+    let request: Json = serde_json::from_str("{}").unwrap();
+    let error = prefix.messages(&items, &request).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Conversion);
+    assert!(
+        error
+            .reason
+            .starts_with(&format!("input item 0 of type {expected_kind} is invalid"))
+    );
+    assert!(matches!(
+        error.source,
+        Some(CompactionSource::Validation(
+            RequestValidationError::Invalid {
+                position: 0,
+                kind,
+                ..
+            }
+        )) if kind.as_str() == expected_kind
+    ));
+}
+
 #[test]
 fn prefix_reads_the_cached_call() {
     let prefix = CachedPrefix {
@@ -777,6 +800,101 @@ fn prefix_rejects_null_message_file_detail() {
             }
         )) if kind == "message"
     ));
+}
+
+#[test]
+fn prefix_rejects_numeric_caller_type() {
+    assert_conversion_invalid(
+        r#"[{"type":"function_call_output","call_id":"call_numeric","output":"42","caller":{"type":0}}]"#,
+        "function_call_output",
+    );
+}
+
+#[test]
+fn prefix_rejects_array_caller() {
+    assert_conversion_invalid(
+        r#"[{"type":"function_call_output","call_id":"call_array","output":"42","caller":["program","c"]}]"#,
+        "function_call_output",
+    );
+}
+
+#[test]
+fn prefix_rejects_object_output_image_detail() {
+    assert_conversion_invalid(
+        r#"[{"type":"function_call_output","call_id":"call_image_object","output":[{"type":"input_image","detail":{"high":null}}]}]"#,
+        "function_call_output",
+    );
+}
+
+#[test]
+fn prefix_rejects_object_output_file_detail() {
+    assert_conversion_invalid(
+        r#"[{"type":"function_call_output","call_id":"call_file_object","output":[{"type":"input_file","detail":{"auto":null}}]}]"#,
+        "function_call_output",
+    );
+}
+
+#[test]
+fn prefix_rejects_object_message_image_detail() {
+    assert_conversion_invalid(
+        r#"[{"type":"message","role":"user","content":[{"type":"input_image","detail":{"high":null}}]}]"#,
+        "message",
+    );
+}
+
+#[test]
+fn prefix_rejects_object_message_file_detail() {
+    assert_conversion_invalid(
+        r#"[{"type":"message","role":"user","content":[{"type":"input_file","detail":{"auto":null}}]}]"#,
+        "message",
+    );
+}
+
+#[test]
+fn prefix_rejects_array_shaped_breakpoint() {
+    assert_conversion_invalid(
+        r#"[{"type":"function_call_output","call_id":"call_breakpoint","output":[{"type":"input_file","prompt_cache_breakpoint":["explicit"]}]}]"#,
+        "function_call_output",
+    );
+}
+
+#[test]
+fn prefix_rejects_invalid_breakpoint_modes() {
+    assert_conversion_invalid(
+        r#"[{"type":"function_call_output","call_id":"call_mode","output":[{"type":"input_file","prompt_cache_breakpoint":{"mode":"implicit"}}]}]"#,
+        "function_call_output",
+    );
+    assert_conversion_invalid(
+        r#"[{"type":"function_call_output","call_id":"call_mode_type","output":[{"type":"input_file","prompt_cache_breakpoint":{"mode":0}}]}]"#,
+        "function_call_output",
+    );
+    assert_conversion_invalid(
+        r#"[{"type":"function_call_output","call_id":"call_mode_missing","output":[{"type":"input_file","prompt_cache_breakpoint":{}}]}]"#,
+        "function_call_output",
+    );
+}
+
+#[test]
+fn prefix_accepts_typed_block_details_and_breakpoint() {
+    let items: Vec<Json> = serde_json::from_str(
+        r#"[
+            {"type":"function_call_output","call_id":"call_blocks","output":[
+                {"type":"input_image","detail":"low","prompt_cache_breakpoint":{"mode":"explicit"}},
+                {"type":"input_image","detail":"high"},
+                {"type":"input_image","detail":"auto"},
+                {"type":"input_image","detail":"original"},
+                {"type":"input_file","detail":"auto"},
+                {"type":"input_file","detail":"low"},
+                {"type":"input_file","detail":"high","prompt_cache_breakpoint":{"mode":"explicit"}}
+            ]},
+            {"type":"message","role":"user","content":[
+                {"type":"input_image","detail":"high","prompt_cache_breakpoint":{"mode":"explicit"}},
+                {"type":"input_file","detail":"auto","prompt_cache_breakpoint":{"mode":"explicit"}}
+            ]}
+        ]"#,
+    )
+    .unwrap();
+    validate_input_items(&items).unwrap();
 }
 
 #[test]
