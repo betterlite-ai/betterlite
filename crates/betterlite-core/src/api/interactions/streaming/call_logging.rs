@@ -75,7 +75,7 @@ impl InteractionsStreamLogging for CallStreamLogging {
             let handler = SuccessHandler::from(callbacks.as_ref());
             dispatch_success_handlers(&handler, &mut held.logging, &mut held.correlation, &request)
                 .await;
-            put_state(&state, held);
+            *state.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
         });
     }
 
@@ -106,12 +106,13 @@ impl InteractionsStreamLogging for CallStreamLogging {
         let Some(request) = success_request(&call) else {
             return;
         };
-        let Some(mut held) = take_state(&self.handles.state) else {
+        let state = &self.handles.state;
+        let Some(mut held) = take_state(state) else {
             return;
         };
         let handler = SuccessHandler::from(self.handles.callbacks.as_ref());
         success_handler(&handler, &mut held.logging, &mut held.correlation, &request);
-        put_state(&self.handles.state, held);
+        *state.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
     }
 }
 
@@ -134,7 +135,7 @@ fn run_async_handler(
         &mut held.correlation,
         request,
     ));
-    put_state(state, held);
+    *state.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
 }
 
 fn take_state(state: &Mutex<Option<InteractionLoggingState>>) -> Option<InteractionLoggingState> {
@@ -143,10 +144,6 @@ fn take_state(state: &Mutex<Option<InteractionLoggingState>>) -> Option<Interact
         tracing::warn!("the interaction stream logging state is held by another call");
     }
     taken
-}
-
-fn put_state(state: &Mutex<Option<InteractionLoggingState>>, held: InteractionLoggingState) {
-    *state.lock().unwrap_or_else(PoisonError::into_inner) = Some(held);
 }
 
 fn copied_params(params: &Json) -> Params {
