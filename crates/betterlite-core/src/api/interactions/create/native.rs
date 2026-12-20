@@ -17,7 +17,7 @@ use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use std::error::Error as StdError;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -122,6 +122,7 @@ struct PreparedNative {
     request_timeout: Duration,
     timeout: Option<Duration>,
     litellm_params: Params,
+    api_key: Option<SecretString>,
 }
 impl PreparedNative {
     fn new<Config, Call>(
@@ -153,11 +154,12 @@ impl PreparedNative {
         let timeout = request
             .timeout
             .map(|explicit| bounded_timeout(explicit, remaining));
-        let litellm_params = native_params(&prepared.extras, endpoint);
+        let litellm_params = endpoint_params(&prepared.extras, endpoint);
         Ok(Self {
             request_timeout,
             timeout,
             litellm_params,
+            api_key: endpoint.api_key.clone(),
         })
     }
     fn sent<'call>(
@@ -177,6 +179,7 @@ impl PreparedNative {
             input: request.input,
             optional_params: &prepared.optional_params,
             litellm_params: &self.litellm_params,
+            api_key: self.api_key.as_ref(),
             provider: provider_id(kind, &prepared.routed.provider),
             stream: request.stream.unwrap_or(false),
             extra_headers,
@@ -191,18 +194,6 @@ pub(crate) fn endpoint_params(extras: &Params, endpoint: &InteractionEndpoint) -
     let mut params = extras.clone();
     if let Some(api_base) = &endpoint.api_base {
         params.insert(String::from("api_base"), JsonValue::Text(api_base.clone()));
-    }
-    params
-}
-
-fn native_params(extras: &Params, endpoint: &InteractionEndpoint) -> Params {
-    let mut params = endpoint_params(extras, endpoint);
-    // the provider configs read the key only from litellm_params (betterlite_http::interactions::get::EnvironmentRequest)
-    if let Some(api_key) = &endpoint.api_key {
-        params.insert(
-            String::from("api_key"),
-            JsonValue::Text(api_key.expose_secret().to_owned()),
-        );
     }
     params
 }

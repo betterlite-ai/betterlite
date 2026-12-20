@@ -79,6 +79,7 @@ dod:
   proof: [adapter-tests, server-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^completion_ports::tests::/) | test(/^app::inference::router_completion::tests::/) | test(/^strategy::/) | test(/^router_core::/) | test(/^simple_shuffle::/) | test(/^router_weights::/) | test(/^routing::router_weights::/) | test(/^routing::router_core::/)'
   commands:
   - id: moved-math
     why: The scoped weight math is still in server-inference or was copied into the router.
