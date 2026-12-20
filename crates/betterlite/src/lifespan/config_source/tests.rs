@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::env::home_dir;
 use std::error::Error as _;
 use std::fs;
 use std::process::ExitCode;
@@ -216,8 +217,7 @@ async fn manager_reference_missing_from_fake_fails_even_when_environment_holds_i
     let source = "model_list:\n  - model_name: managed\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: os.environ/OPENAI_KEY\ngeneral_settings:\n  master_key: sk-test\n";
     let error = load_source(source, &env, &lookup)
         .await
-        .err()
-        .expect("the loader refuses the missing reference");
+        .expect_err("the loader refuses the missing reference");
     assert!(missing_environment(&error, "OPENAI_KEY"), "{error}");
     let contents = logs.contents();
     assert!(
@@ -245,8 +245,7 @@ async fn manager_reference_cyberark_missing_fails_even_when_environment_holds_it
     let env = environment(&[("OPENAI_KEY", "sk-from-env")]);
     let error = load_source(model_key_source(), &env, &lookup)
         .await
-        .err()
-        .expect("the loader refuses the missing reference");
+        .expect_err("the loader refuses the missing reference");
     assert!(missing_environment(&error, "OPENAI_KEY"), "{error}");
     assert_eq!(fake.reads(), vec!["OPENAI_KEY".to_owned()]);
 }
@@ -284,8 +283,7 @@ async fn manager_reference_name_outside_hosted_keys_reads_environment_only() {
     let absent = environment(&[]);
     let error = load_source(model_key_source(), &absent, &lookup)
         .await
-        .err()
-        .expect("the loader refuses the unset reference");
+        .expect_err("the loader refuses the unset reference");
     assert!(missing_environment(&error, "OPENAI_KEY"), "{error}");
     assert!(fake.reads().is_empty());
     assert!(
@@ -308,8 +306,7 @@ async fn manager_reference_write_only_access_mode_reads_environment() {
     let absent = environment(&[]);
     let error = load_source(model_key_source(), &absent, &lookup)
         .await
-        .err()
-        .expect("the loader refuses the unset reference");
+        .expect_err("the loader refuses the unset reference");
     assert!(missing_environment(&error, "OPENAI_KEY"), "{error}");
     assert!(fake.reads().is_empty());
 }
@@ -387,8 +384,7 @@ async fn manager_reference_missing_plain_environment_value_has_no_absent_warning
     let (logs, _guard) = capture_logs();
     let error = load_source(model_key_source(), &env, &lookup)
         .await
-        .err()
-        .expect("the loader refuses the unset reference");
+        .expect_err("the loader refuses the unset reference");
     assert!(missing_environment(&error, "OPENAI_KEY"), "{error}");
     let contents = logs.contents();
     assert!(contents.contains("missing_environment"), "{contents}");
@@ -470,8 +466,7 @@ async fn manager_reference_invalid_key_management_system_fails_before_typed_load
     let text = "general_settings:\n  master_key: sk-test\n  key_management_system: not_a_system\n";
     let error = load_source(text, &env, &lookup)
         .await
-        .err()
-        .expect("the load refuses the unknown manager");
+        .expect_err("the load refuses the unknown manager");
     let LifespanError::ConfigLoad(ConfigLoadError::SecretsManager(failure)) = &error else {
         panic!("the load reports the secret manager error: {error}");
     };
@@ -535,7 +530,7 @@ async fn manager_reference_vertex_adc_keeps_the_system_home_fallback() {
     let env = environment(&[]);
     let source = "litellm_settings:\n  vertex_project: test-project\n";
     let config = load_source(source, &env, &lookup).await.unwrap();
-    let expected = std::env::home_dir().map(|home| {
+    let expected = home_dir().map(|home| {
         home.join(".config")
             .join("gcloud")
             .join("application_default_credentials.json")

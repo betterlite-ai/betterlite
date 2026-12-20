@@ -116,13 +116,12 @@ fn initialize_and_resolve(
         });
         let hide_environment = consulted && hides_fallback && !name.starts_with(OIDC_PREFIX);
         let lookup_answer = read_answer(manager, environment, &reference, &name, hide_environment)?;
-        match lookup_answer {
-            Some(resolved) => store_answer(&mut loader_environment, &mut answers, &name, resolved),
-            None => {
-                drop(loader_environment.remove(&name));
-                if consulted {
-                    tracing::warn!("{reference} is absent from the configured secret manager");
-                }
+        if let Some(resolved) = lookup_answer {
+            store_answer(&mut loader_environment, &mut answers, &name, resolved);
+        } else {
+            drop(loader_environment.remove(&name));
+            if consulted {
+                tracing::warn!("{reference} is absent from the configured secret manager");
             }
         }
     }
