@@ -1,5 +1,7 @@
 name: chat-openai-stream-usage
 config: |
+  general_settings:
+    disable_budget_reservation: true
   model_list:
     - model_name: oracle-model
       litellm_params: {model: openai/oracle-model, api_base: "{{upstream}}", api_key: oracle-key}

@@ -1,59 +1,73 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use betterlite_config::sections::routing_plugins::ComplexityPlugins;
 use betterlite_config::types::Config;
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
-use betterlite_reporting::safe_proxy_config::ConfigValue;
+use betterlite_router::routing_plugins::{ClassifierPlugin, RoutingPlugin, TierPlugins};
+use betterlite_server::routing::routing_plugins::PythonPlugin;
+use betterlite_server_inference::routing_plugins::{
+    PluginConfig, PluginResolveError, resolve_complexity_plugins, resolve_routing_plugins,
+};
+use betterlite_server_management::python_hooks::PythonHooks;
+use betterlite_server_management::python_hooks::slots::LoadedHook;
 
-use super::RouterBootError;
-
-const ROUTER_SETTINGS: &str = "router_settings";
-const LITELLM_PARAMS: &str = "litellm_params";
-const COMPLEXITY_CONFIG: &str = "complexity_router_config";
-
-pub(super) const ROUTER_PLUGINS_KEY: &str = "router_settings.plugins";
-pub(super) const COMPLEXITY_PLUGINS_KEY: &str = "complexity_router_config.plugins";
-pub(super) const CLASSIFIER_PLUGIN_KEY: &str = "complexity_router_config.classifier_plugin";
-
-pub(super) fn refuse_router_settings(config: &Config) -> Result<(), RouterBootError> {
-    let Some(ConfigValue::Object(settings)) = config.document.values.get(ROUTER_SETTINGS) else {
-        return Ok(());
-    };
-    match settings.get("plugins") {
-        Some(ConfigValue::List(entries)) if !entries.is_empty() => {
-            Err(RouterBootError::RoutingPluginUnsupported {
-                key: ROUTER_PLUGINS_KEY,
-            })
-        }
-        Some(
-            ConfigValue::Null
-            | ConfigValue::Bool(_)
-            | ConfigValue::Number(_)
-            | ConfigValue::Text(_)
-            | ConfigValue::List(_)
-            | ConfigValue::Object(_),
-        )
-        | None => Ok(()),
-    }
+// the router-level plugins in config order, and each model_list entry's complexity plugins at its index
+#[derive(Default)]
+pub struct BootPlugins {
+    pub router: Vec<Arc<dyn RoutingPlugin>>,
+    pub tiers: Vec<Option<TierPlugins>>,
 }
 
-pub(super) fn refuse_model(model: &JsonObject) -> Result<(), RouterBootError> {
-    let Some(Json::Object(params)) = model.get(LITELLM_PARAMS) else {
-        return Ok(());
-    };
-    let Some(Json::Object(config)) = params.get(COMPLEXITY_CONFIG) else {
-        return Ok(());
-    };
-    if let Some(Json::List(plugins)) = config.get("plugins")
-        && !plugins.is_empty()
-    {
-        return Err(RouterBootError::RoutingPluginUnsupported {
-            key: COMPLEXITY_PLUGINS_KEY,
-        });
+// load_config's order: each model_list entry's complexity plugins, then router_settings.plugins
+pub async fn resolve_plugins(
+    config: &Config,
+    hooks: &PythonHooks,
+    config_path: Option<&Path>,
+) -> Result<BootPlugins, PluginResolveError> {
+    let settings = &config.sections.routing_plugins;
+    let mut tiers = Vec::with_capacity(settings.deployments.len());
+    for (deployment, entry) in config.model_list.iter().zip(&settings.deployments) {
+        let tier = match entry {
+            Some(declared) => {
+                Some(tier_plugins(hooks, &deployment.model_name, declared, config_path).await?)
+            }
+            None => None,
+        };
+        tiers.push(tier);
     }
-    match config.get("classifier_plugin") {
-        Some(Json::Text(_)) => Err(RouterBootError::RoutingPluginUnsupported {
-            key: CLASSIFIER_PLUGIN_KEY,
-        }),
-        Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_))
-        | None => Ok(()),
-    }
+    let label = "router_settings.plugins";
+    let loaded = resolve_routing_plugins(Some(hooks), &settings.router_plugins, config_path, label);
+    Ok(BootPlugins {
+        router: routing(loaded.await?),
+        tiers,
+    })
+}
+
+async fn tier_plugins(
+    hooks: &PythonHooks,
+    model_name: &str,
+    declared: &ComplexityPlugins,
+    config_path: Option<&Path>,
+) -> Result<TierPlugins, PluginResolveError> {
+    let plugin_config = PluginConfig {
+        plugins: Some(declared.plugins.clone()),
+        classifier_plugin: declared.classifier_plugin.clone(),
+    };
+    let resolved =
+        resolve_complexity_plugins(Some(hooks), model_name, &plugin_config, config_path).await?;
+    let classifier = resolved
+        .classifier
+        .map(|hook| -> Arc<dyn ClassifierPlugin> { Arc::new(PythonPlugin { hook }) });
+    Ok(TierPlugins {
+        plugins: routing(resolved.plugins),
+        classifier,
+        classifier_timeout: declared.classifier_timeout,
+    })
+}
+
+fn routing(hooks: Vec<LoadedHook>) -> Vec<Arc<dyn RoutingPlugin>> {
+    hooks
+        .into_iter()
+        .map(|hook| -> Arc<dyn RoutingPlugin> { Arc::new(PythonPlugin { hook }) })
+        .collect()
 }
