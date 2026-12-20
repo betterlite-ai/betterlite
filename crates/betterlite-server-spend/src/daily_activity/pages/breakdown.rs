@@ -107,7 +107,11 @@ fn update_tool_and_entity_buckets(
     if context.entity_id_field.is_none() {
         return Ok(());
     }
-    let entity = record.entity_id.as_deref().unwrap_or("Unassigned");
+    let entity = record
+        .entity_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .unwrap_or("Unassigned");
     update_dimension(
         &mut breakdown.entities,
         Some(entity),
