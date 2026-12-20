@@ -15,7 +15,7 @@ use crate::arguments::json::Object;
 use crate::dotprompt_compilation::messages::convert_to_messages;
 use crate::gitlab_templates::sandbox::to_value;
 
-const OUTPUT_BYTES: usize = 1_048_576;
+const OUTPUT_BYTES: usize = 0x0010_0000;
 
 #[derive(Error)]
 pub enum PreviewError {
@@ -43,17 +43,19 @@ pub enum PreviewError {
 
 // Parser sources can include excerpts from the uploaded file or inline template.
 impl fmt::Debug for PreviewError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, formatter)
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
     }
 }
 
 impl From<minijinja::Error> for PreviewError {
     fn from(source: minijinja::Error) -> Self {
-        match source.kind() {
-            ErrorKind::OutOfFuel => Self::Fuel(source),
-            ErrorKind::WriteFailure => Self::OutputSize(source),
-            _ => Self::Render(source),
+        if matches!(source.kind(), ErrorKind::OutOfFuel) {
+            Self::Fuel(source)
+        } else if matches!(source.kind(), ErrorKind::WriteFailure) {
+            Self::OutputSize(source)
+        } else {
+            Self::Render(source)
         }
     }
 }

@@ -10,6 +10,11 @@ workspace = true
 
 [package.metadata]
 cargo-fuzz = true
+
+# cargo-shear scans only this package, while prompt_tools compiles decode.rs and corpus.rs from ../src by path.
+[package.metadata.cargo-shear]
+ignored = ["betterlite-models", "betterlite-prompts", "betterlite-server-base", "serde", "thiserror"]
+
 [dependencies]
 axum.workspace = true
 betterlite-auth = { path = "../../betterlite-auth" }
