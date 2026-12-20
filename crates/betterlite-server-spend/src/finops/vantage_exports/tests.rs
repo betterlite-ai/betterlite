@@ -1,12 +1,13 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::{fs, io, str};
 
-use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode};
+use axum::body::{Body, Bytes, to_bytes};
+use axum::http::{HeaderMap, Request, StatusCode};
+use axum::routing::post;
 use axum::{Extension, Router};
 use betterlite_auth::auth_identity::roles::Role;
 use betterlite_config::proxy::ProxyPolicy;
@@ -23,16 +24,18 @@ use betterlite_models::vantage_endpoints::{
     VantageDryRunRequest, VantageExportRequest, VantageExportResponse,
 };
 use betterlite_postgres_fixture::connection::PostgresFixture;
-use betterlite_postgres_fixture::sql::BASELINE;
+use betterlite_postgres_fixture::pinned_schema;
 use betterlite_secrets::secret_codec::{Algorithm, CipherSettings};
 use betterlite_server_base::auth_context::testing::master_caller;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::Number;
-use std::io;
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_postgres::NoTls;
 use tokio_util::task::TaskTracker;
@@ -52,7 +55,7 @@ use crate::finops::vantage_routes::{self, VantageRoutesState};
 #[case::null(r#"{"limit":null}"#, None)]
 #[case::zero(r#"{"limit":0}"#, Some(0))]
 #[case::explicit(r#"{"limit":501}"#, Some(501))]
-#[case::negative(r#"{"limit":-1}"#,Some(-1))]
+#[case::negative(r#"{"limit":-1}"#, Some(-1))]
 fn decode_preview(#[case] input: &str, #[case] limit: Option<i64>) {
     assert_eq!(
         decode_vantage_export_body(Operation::Preview, input.as_bytes()).unwrap(),
@@ -117,8 +120,8 @@ fn replays_the_vantage_export_body_corpus() {
 #[serde(deny_unknown_fields)]
 struct Summary {
     total_records: usize,
-    total_tokens: serde_json::Number,
-    total_spend: serde_json::Number,
+    total_tokens: Number,
+    total_spend: Number,
     unique_models: usize,
     unique_teams: usize,
 }
@@ -153,8 +156,8 @@ fn preview_empty() {
         result.summary,
         Summary {
             total_records: 0,
-            total_tokens: Number::from(0_u8),
-            total_spend: Number::from(0_u8),
+            total_tokens: "0.0".parse().unwrap(),
+            total_spend: "0.0".parse().unwrap(),
             unique_models: 0,
             unique_teams: 0
         }
@@ -163,20 +166,22 @@ fn preview_empty() {
 
 #[test]
 fn preview_full_summary() {
-    let row:UsageRow=serde_json::from_str(r#"{"api_key":"hash","date":"2025-01-01","api_requests":3,"spend":0.125,"prompt_tokens":33,"completion_tokens":9,"team_id":null,"model":null}"#).unwrap();
+    let first_day = r#"{"api_key":"hash","date":"2025-01-01","api_requests":3,"spend":0.125,"prompt_tokens":33,"completion_tokens":9,"team_id":null,"model":null}"#;
+    let row: UsageRow = serde_json::from_str(first_day).unwrap();
     let mut rows = vec![row; 50];
     rows.last_mut().unwrap().insert(
         "api_key".to_owned(),
         serde_json::from_str(r#""last""#).unwrap(),
     );
-    rows.push(serde_json::from_str(r#"{"api_key":"omitted","date":"2024-12-31","api_requests":1,"spend":2,"team_id":"blue","model":"test"}"#).unwrap());
+    let previous_day = r#"{"api_key":"omitted","date":"2024-12-31","api_requests":1,"spend":2,"team_id":"blue","model":"test"}"#;
+    rows.push(serde_json::from_str(previous_day).unwrap());
     let data = samples(preview::response(rows).unwrap());
     assert_eq!(
         data.summary,
         Summary {
             total_records: 51,
             total_spend: "8.250".parse().unwrap(),
-            total_tokens: Number::from(0_u8),
+            total_tokens: "0.0".parse().unwrap(),
             unique_models: 2,
             unique_teams: 2
         }
@@ -206,6 +211,10 @@ fn check_sample(data: &Samples) {
         normalized["ChargePeriodStart"],
         Json::Text("2025-01-01T00:00:00Z".to_owned())
     );
+    assert_eq!(
+        normalized["ConsumedQuantity"],
+        Json::Number("3.0".parse().unwrap())
+    );
     assert_eq!(normalized["Tags"], Json::Text("{}".to_owned()));
     assert_eq!(normalized["ChargeDescription"], Json::Null);
     assert_eq!(normalized["ListUnitPrice"], Json::Null);
@@ -218,7 +227,10 @@ fn preview_present_tokens() {
     )
     .unwrap();
     let result = samples(preview::response(rows).unwrap());
-    assert_eq!(result.summary.total_tokens, Number::from(13_u8));
+    assert_eq!(
+        result.summary.total_tokens,
+        "13.0".parse::<Number>().unwrap()
+    );
     assert_eq!(result.summary.unique_teams, 0);
     assert_eq!(result.summary.unique_models, 0);
 }
@@ -323,6 +335,7 @@ struct Issue {
     "end_time_utc",
     "datetime_from_date_parsing"
 )]
+#[case::date_type(r#"{"start_time_utc":[]}"#, "start_time_utc", "datetime_type")]
 #[case::type_error(r#"{"limit":[]}"#, "limit", "int_type")]
 #[case::string(r#"{"limit":"wrong"}"#, "limit", "int_parsing")]
 #[case::fraction(r#"{"limit":1.5}"#, "limit", "int_from_float")]
@@ -468,14 +481,13 @@ struct Environment {
 
 async fn database() -> (PostgresFixture, ExportState) {
     let env = Environment::parse_from(["finops"]);
-    let fixture = PostgresFixture::provision_with_statements(
-        env.url.map(SecretString::from).as_ref(),
-        vec![BASELINE.to_owned()],
-    )
-    .resolve()
-    .await
-    .unwrap();
-    let config = fixture.options.url.expose_secret().parse().unwrap();
+    let url = env.url.map(SecretString::from);
+    let statements = pinned_schema::statements().await.unwrap();
+    let fixture = PostgresFixture::provision_with_statements(url.as_ref(), statements)
+        .resolve()
+        .await
+        .unwrap();
+    let config = fixture.options.config.clone();
     let pool = Pool::builder(Manager::new(config, NoTls))
         .max_size(2)
         .build()
@@ -543,4 +555,108 @@ async fn preview_without_credentials() {
     .await;
     assert!(!detail(&error).is_empty());
     fixture.close_async().await.unwrap();
+}
+
+#[rstest]
+#[case::absent("", "missing")]
+#[case::null("null", "missing")]
+#[case::array("[]", "model_attributes_type")]
+#[case::truncated("{", "json_invalid")]
+#[case::extra("{}{}", "json_invalid")]
+#[tokio::test]
+async fn decode_document(#[case] input: &str, #[case] kind: &str) {
+    let app = routes(state(None)).layer(Extension(master_caller()));
+    let response = send(app, "POST", EXPORT, input, StatusCode::UNPROCESSABLE_ENTITY).await;
+    let errors: Validation = serde_json::from_slice(&response).unwrap();
+    let issue = errors.detail.first().unwrap();
+    assert_eq!(issue.loc, ["body"]);
+    assert_eq!(issue.r#type, kind);
+}
+
+#[rstest]
+#[case::empty("{}", StatusCode::NOT_FOUND)]
+#[case::environment(r#"{"base_url":"http://127.0.0.1:1"}"#, StatusCode::OK)]
+#[case::empty_token(r#"{"integration_token":""}"#, StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::unreadable(r#"{"api_key":"not-ciphertext"}"#, StatusCode::INTERNAL_SERVER_ERROR)]
+#[tokio::test]
+async fn export_stored_settings(#[case] settings: &str, #[case] expected: StatusCode) {
+    let (fixture, mut inputs) = database().await;
+    inputs.environment = Arc::new(BTreeMap::from([
+        ("VANTAGE_API_KEY".to_owned(), "test-key".to_owned()),
+        (
+            "VANTAGE_INTEGRATION_TOKEN".to_owned(),
+            "test-integration".to_owned(),
+        ),
+        (
+            "VANTAGE_BASE_URL".to_owned(),
+            "http://127.0.0.1:1".to_owned(),
+        ),
+    ]));
+    let client = inputs.database.as_ref().unwrap().session().await.unwrap();
+    client.execute(
+        r#"INSERT INTO "LiteLLM_Config" (param_name,param_value) VALUES ('vantage_settings',to_jsonb($1::text))"#,
+        &[&settings]
+    ).await.unwrap();
+    drop(client);
+    let app = routes(inputs).layer(Extension(master_caller()));
+    send(app, "POST", EXPORT, "{}", expected).await;
+    fixture.close_async().await.unwrap();
+}
+
+const DAILY_ROWS: &str = r#"INSERT INTO "LiteLLM_DailyUserSpend"
+    (id,user_id,date,api_key,model,spend,created_at,updated_at) VALUES
+    ('one','user-1','2025-01-01','hash','model-one',1.5,'2025-01-01','2025-01-01'),
+    ('two','user-1','2025-01-02','hash','model-two',1.5,'2025-01-02','2025-01-02'),
+    ('three','user-1','2025-01-03','hash','model-three',1.5,'2025-01-03','2025-01-03')"#;
+
+#[rstest]
+#[case::bounded(WINDOW, StatusCode::OK, StatusCode::OK)]
+#[case::unbounded("{}", StatusCode::OK, StatusCode::OK)]
+#[case::refused(WINDOW, StatusCode::BAD_REQUEST, StatusCode::INTERNAL_SERVER_ERROR)]
+#[tokio::test]
+async fn export_multipart(
+    #[case] request: &str,
+    #[case] upstream: StatusCode,
+    #[case] expected: StatusCode,
+) {
+    let (fixture, inputs) = database().await;
+    let client = inputs.database.as_ref().unwrap().session().await.unwrap();
+    client.execute(DAILY_ROWS, &[]).await.unwrap();
+    drop(client);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sent, mut received) = mpsc::channel(1);
+    let receiver = Router::new().route(
+        "/v2/integrations/test-integration/costs.csv",
+        post(move |headers: HeaderMap, body: Bytes| async move {
+            sent.try_send((headers, body)).unwrap();
+            upstream
+        }),
+    );
+    let mut server = JoinSet::new();
+    server.spawn(async move { axum::serve(listener, receiver).await.unwrap() });
+    let app = vantage_routes::router(inputs.settings.clone())
+        .merge(routes(inputs))
+        .layer(Extension(master_caller()));
+    let init = INIT.replace("127.0.0.1:1", &address.to_string());
+    send(app.clone(), "POST", "/vantage/init", &init, StatusCode::OK).await;
+    send(app, "POST", EXPORT, request, expected).await;
+    let (headers, body) = received.try_recv().unwrap();
+    server.shutdown().await;
+    fixture.close_async().await.unwrap();
+    assert_eq!(headers["authorization"], "Bearer test-key");
+    assert!(
+        headers["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("multipart/form-data; boundary=")
+    );
+    let csv = str::from_utf8(&body).unwrap();
+    assert!(csv.contains(r#"name="csv""#));
+    assert!(csv.contains("model-one"));
+    assert!(csv.contains("model-two"));
+    assert_eq!(csv.contains("model-three"), request == "{}");
+    if request == WINDOW {
+        assert!(csv.contains(r#"filename="usage_20250101T000000Z_20250102T000000Z.csv""#));
+    }
 }

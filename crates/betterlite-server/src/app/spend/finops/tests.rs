@@ -1,23 +1,16 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-
-use axum::Router;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use betterlite_config::loader::ConfigLoader;
-use rstest::rstest;
-use tower::ServiceExt as _;
-
-use crate::routes::router;
-use crate::routes::tests::state_for;
-
+use std::str;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::{Bytes, to_bytes};
+use axum::Router;
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::State;
+use axum::http::{Request, StatusCode};
 use axum::routing::post;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::{PostgresFixture, RandomDatabaseName};
 use betterlite_postgres_fixture::seed::FixtureSeed;
@@ -25,6 +18,7 @@ use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use tokio::net::TcpListener;
@@ -34,8 +28,11 @@ use tokio::time::timeout;
 use tokio_postgres::NoTls;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
 
 use crate::app;
+use crate::routes::router;
+use crate::routes::tests::state_for;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;
@@ -269,14 +266,17 @@ enum Delivery {
 }
 
 async fn request_chat(routes: Router) {
-    let request=Request::post("/v1/chat/completions")
-        .header("authorization","Bearer sk-finance")
-        .header("content-type","application/json")
-        .body(Body::from(r#"{"model":"finops-chat","user":"shopper","messages":[{"role":"user","content":"hi"}]}"#)).unwrap();
+    let body =
+        r#"{"model":"finops-chat","user":"shopper","messages":[{"role":"user","content":"hi"}]}"#;
+    let request = Request::post("/v1/chat/completions")
+        .header("authorization", "Bearer sk-finance")
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap();
     let response = routes.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
-    assert!(std::str::from_utf8(&bytes).unwrap().contains("Hello"));
+    assert!(str::from_utf8(&bytes).unwrap().contains("Hello"));
 }
 
 #[rstest]

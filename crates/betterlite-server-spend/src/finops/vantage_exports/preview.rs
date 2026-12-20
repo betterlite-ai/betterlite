@@ -6,6 +6,7 @@ use betterlite_logging::focus_records::transformer::transform;
 use betterlite_models::decisions::Json;
 use betterlite_models::vantage_endpoints::VantageExportResponse;
 use indexmap::IndexMap;
+use rust_decimal::Decimal;
 use serde_json::Number;
 
 use super::VantageExportError;
@@ -14,28 +15,7 @@ const SAMPLE_SIZE: usize = 50;
 
 pub(super) fn response(mut data: UsageData) -> Result<VantageExportResponse, VantageExportError> {
     let normalized = transform(&rows::decode(&data)?)?;
-    let summary = Json::Object(IndexMap::from([
-        (
-            "total_records".to_owned(),
-            Json::Number(Number::from(normalized.rows)),
-        ),
-        (
-            "total_spend".to_owned(),
-            Json::Number(sum_column(&data, "spend")?.to_string().parse()?),
-        ),
-        (
-            "total_tokens".to_owned(),
-            Json::Number(sum_column(&data, "total_tokens")?.to_string().parse()?),
-        ),
-        (
-            "unique_teams".to_owned(),
-            Json::Number(Number::from(count_unique(&data, "team_id"))),
-        ),
-        (
-            "unique_models".to_owned(),
-            Json::Number(Number::from(count_unique(&data, "model"))),
-        ),
-    ]));
+    let summary = totals(&data, normalized.rows)?;
     data.truncate(SAMPLE_SIZE);
     let usage = serde_json::from_slice(&serde_json::to_vec(&data)?)?;
     let sample = (0..normalized.rows)
@@ -55,6 +35,40 @@ pub(super) fn response(mut data: UsageData) -> Result<VantageExportResponse, Van
     })
 }
 
+fn totals(data: &UsageData, count: usize) -> Result<Json, VantageExportError> {
+    Ok(Json::Object(IndexMap::from([
+        (
+            "total_records".to_owned(),
+            Json::Number(Number::from(count)),
+        ),
+        (
+            "total_spend".to_owned(),
+            decimal(sum_column(data, "spend")?)?,
+        ),
+        (
+            "total_tokens".to_owned(),
+            decimal(sum_column(data, "total_tokens")?)?,
+        ),
+        (
+            "unique_teams".to_owned(),
+            Json::Number(Number::from(count_unique(data, "team_id"))),
+        ),
+        (
+            "unique_models".to_owned(),
+            Json::Number(Number::from(count_unique(data, "model"))),
+        ),
+    ])))
+}
+
+fn decimal(value: Decimal) -> Result<Json, serde_json::Error> {
+    // Keep the decimal point on whole amounts and quantities without rounding through a float.
+    let mut text = value.to_string();
+    if value.scale() == 0 {
+        text.push_str(".0");
+    }
+    text.parse().map(Json::Number)
+}
+
 fn row(table: &FocusTable, index: usize) -> Result<Json, serde_json::Error> {
     let mut fields = IndexMap::with_capacity(table.columns.len());
     for column in &table.columns {
@@ -63,7 +77,7 @@ fn row(table: &FocusTable, index: usize) -> Result<Json, serde_json::Error> {
                 .get(index)
                 .copied()
                 .flatten()
-                .map(|price| price.to_string().parse::<Number>().map(Json::Number))
+                .map(decimal)
                 .transpose()?,
             ColumnValues::Text(values) => values.get(index).cloned().flatten().map(Json::Text),
             ColumnValues::Timestamp(values) => values

@@ -77,7 +77,7 @@ pub(super) fn invalid(source: &serde_path_to_error::Error<serde_json::Error>) ->
             "datetime_type"
         }
         Some("start_time_utc" | "end_time_utc") => "datetime_from_date_parsing",
-        _ => "value_error",
+        Some(_) | None => "value_error",
     };
     validation(kind, field)
 }
