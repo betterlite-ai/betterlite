@@ -6,10 +6,12 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::routing::get;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_openai::openai_base_config::Object;
 use futures_util::{SinkExt as _, Stream, StreamExt as _};
 use http::{HeaderMap, HeaderValue, Request, StatusCode, header};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -19,6 +21,7 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use crate::routes::{router, tests::state_for};
+use crate::server::connections::{configure_connection_builder, serve_connection};
 use crate::state::ServerState;
 use crate::virtual_key_auth::websocket::{
     SocketAnswer, SocketException, SocketRequest, authenticate,
@@ -76,7 +79,8 @@ async fn connect(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}{path}", listener.local_addr().unwrap());
     tasks.spawn(async move {
-        axum::serve(listener, app).await.unwrap();
+        let (stream, remote) = listener.accept().await.unwrap();
+        serve_connection(configure_connection_builder(), app, stream, remote).await;
     });
     let mut request = url.into_client_request().unwrap();
     if protocol == "beta" {
@@ -91,11 +95,43 @@ async fn connect(
     );
     let (client, reply) = connect_async(request).await.unwrap();
     assert_eq!(reply.status(), StatusCode::SWITCHING_PROTOCOLS);
+    assert_eq!(reply.headers().get(header::CONNECTION).unwrap(), "upgrade");
     assert_eq!(
         reply.headers().get(header::SEC_WEBSOCKET_PROTOCOL).unwrap(),
         protocol
     );
     client
+}
+
+// the production listener still ends a plain request's connection after its one response
+#[tokio::test]
+async fn ordinary_response_closes() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().route("/", get(|| async { "ok" }));
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        let (stream, remote) = listener.accept().await.unwrap();
+        serve_connection(configure_connection_builder(), app, stream, remote).await;
+    });
+    let mut client = TcpStream::connect(address).await.unwrap();
+    client
+        .write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: keep-alive\r\n\r\n")
+        .await
+        .unwrap();
+    let mut raw = String::new();
+    timeout(Duration::from_secs(5), client.read_to_string(&mut raw))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(raw.starts_with("HTTP/1.1 200 OK\r\n"), "{raw}");
+    assert!(raw.contains("\r\nconnection: close\r\n"), "{raw}");
+    assert!(raw.ends_with("\r\n\r\nok"), "{raw}");
+    timeout(Duration::from_secs(5), tasks.join_next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
 }
 
 async fn receive<Peer>(peer: &mut Peer) -> Message

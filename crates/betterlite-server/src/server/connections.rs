@@ -1,9 +1,12 @@
 use axum::Extension;
 use axum::Router;
+use axum::body::Body;
 use axum::extract::ConnectInfo;
+use axum::http::header::CONNECTION;
+use axum::http::{HeaderValue, Response, StatusCode};
 use betterlite_http::proxy::ProxiedClient;
-use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use hyper_util::server::conn::auto::Builder;
+use hyper::server::conn::http1::Builder;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -12,6 +15,7 @@ use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 use tower::Layer as _;
+use tower_http::set_header::SetResponseHeaderLayer;
 
 use super::OUTBOUND_DRAIN_TIMEOUT;
 
@@ -47,24 +51,30 @@ pub(super) async fn drain_connections(connections: &mut JoinSet<()>) {
     }
 }
 
-pub(crate) fn configure_connection_builder() -> Builder<TokioExecutor> {
-    let mut builder = Builder::new(TokioExecutor::new()).http1_only();
-    let mut http1 = builder.http1();
-    http1.timer(TokioTimer::new());
-    http1.header_read_timeout(HEADER_READ_TIMEOUT);
-    http1.keep_alive(false);
+pub(crate) fn configure_connection_builder() -> Builder {
+    let mut builder = Builder::new();
+    builder.timer(TokioTimer::new());
+    builder.header_read_timeout(HEADER_READ_TIMEOUT);
     builder
 }
+
+// hyper's keep-alive switch would mark the 101 close too, so this header ends every other response's connection
 pub(crate) async fn serve_connection(
-    builder: Builder<TokioExecutor>,
+    builder: Builder,
     application: Router,
     stream: TcpStream,
     remote_address: SocketAddr,
 ) {
     let with_peer = Extension(ConnectInfo(remote_address)).layer(application);
-    let service = TowerToHyperService::new(with_peer);
+    let closing = SetResponseHeaderLayer::overriding(CONNECTION, |response: &Response<Body>| {
+        (response.status() != StatusCode::SWITCHING_PROTOCOLS)
+            .then_some(HeaderValue::from_static("close"))
+    })
+    .layer(with_peer);
+    let service = TowerToHyperService::new(closing);
     if let Err(error) = builder
         .serve_connection(TokioIo::new(stream), service)
+        .with_upgrades()
         .await
     {
         tracing::debug!(address = ?remote_address, error = ?error, "HTTP connection stopped");

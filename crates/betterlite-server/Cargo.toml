@@ -83,7 +83,8 @@ garde = { version = "0.23.0", default-features = false, features = ["derive", "r
 hex.workspace = true
 http = "1.5.0"
 http-body = "1.1.0"
-hyper-util = { workspace = true, features = ["server-auto", "tokio", "service"] }
+hyper = { version = "1.12.0", features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio", "service"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-always", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 jsonwebtoken = { version = "11.1.0", default-features = false, features = ["aws_lc_rs"] }
@@ -113,7 +114,7 @@ tokio = { workspace = true, features = ["time"] }
 tokio-postgres = { workspace = true, features = ["with-chrono-0_4", "with-serde_json-1"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tower = { workspace = true, features = ["timeout", "util"] }
-tower-http = { version = "0.6.11", features = ["catch-panic", "cors", "fs"] }
+tower-http = { version = "0.6.11", features = ["catch-panic", "cors", "fs", "set-header"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url = "2.5.8"
