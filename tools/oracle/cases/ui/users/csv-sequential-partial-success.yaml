@@ -1,0 +1,52 @@
+name: ui-users-csv-sequential-partial-success
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-users-csv-sequential-partial-success}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: operator}, {user_id: existing, user_email: taken@example.org}]
+    keys: [{token: sk-operator, user_id: operator, role: proxy_admin}]
+    teams: [{team_id: core, team_alias: Core}]
+    scim: {teams: [{team_id: core, members_with_roles: []}]}
+steps:
+  - request:
+      method: POST
+      path: /user/new
+      headers: &admin {authorization: Bearer sk-operator, content-type: application/json}
+      body: {user_id: null, user_email: ann@example.org, user_role: internal_user, teams: [core],
+        models: [gpt-4o, small], max_budget: 12.5, budget_duration: 7d, send_invite_email: false, auto_create_key: false}
+    captures:
+      - {name: first, source: {body: {pointer: /user_id}}}
+      - {name: enrollment, source: {body: {pointer: /teams/0}}}
+    compare: &created {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /user_id, why: &identity Each gateway generates its own user id}]}
+  - request: {method: POST, path: /invitation/new, headers: *admin, body: {user_id: "{{capture:first:raw}}"}}
+    captures: [{name: first-link, source: {body: {pointer: /id}}, secret: true}]
+    compare: &invitation {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /user_id, why: *identity}, {pointer: /id, why: Each gateway generates its own invitation id},
+      {pointer: /created_at, why: &clock Independent database clocks}, {pointer: /updated_at, why: *clock},
+      {pointer: /expires_at, why: Expiry is relative to issue time}]}
+  - request: {method: POST, path: /user/new, headers: *admin, body: {user_id: null, user_email: taken@example.org,
+      user_role: internal_user, send_invite_email: false, auto_create_key: false}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /error/message, why: betterlite writes its own duplicate email message}],
+      expected_difference: [{pointer: /error/code, reference: "409", rust: "409", why: Duplicate email rejects only this row,
+        link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L286"}]}
+  - request: {method: POST, path: /user/new, headers: *admin, body: {user_id: null, user_email: cam@example.org,
+      user_role: internal_user, send_invite_email: false, auto_create_key: false}}
+    captures: [{name: last, source: {body: {pointer: /user_id}}}]
+    compare: *created
+  - request: {method: POST, path: /invitation/new, headers: *admin, body: {user_id: "{{capture:last:raw}}"}}
+    captures: [{name: last-link, source: {body: {pointer: /id}}, secret: true}]
+    compare: *invitation
+  - request: {method: GET, path: "/invitation/info?invitation_id={{capture:first-link:query}}", headers: *admin, body: null}
+    compare: *invitation
+  - request: {method: GET, path: "/invitation/info?invitation_id={{capture:last-link:query}}", headers: *admin, body: null}
+    compare: *invitation
+  - request: {method: GET, path: "/v2/user/info?user_id={{capture:first:query}}", headers: *admin, body: null}
+    captures: [{name: duration, source: {body: {pointer: /budget_duration}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /user_id, why: *identity}, {pointer: /created_at, why: *clock}, {pointer: /updated_at, why: *clock},
+      {pointer: /budget_reset_at, why: The first reset is relative to creation}]}

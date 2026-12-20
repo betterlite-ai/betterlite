@@ -1,0 +1,63 @@
+name: ui-users-edit-and-delete-readback
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-users-edit-and-delete-readback}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: operator, user_email: staff@example.org}]
+    keys: [{token: sk-operator, user_id: operator, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /user/new
+      headers: &admin {authorization: Bearer sk-operator, content-type: application/json}
+      body: {user_id: ann, user_email: ann@example.org, user_alias: Annie, user_role: internal_user,
+        teams: [], models: [gpt-4o], max_budget: 12.5, budget_duration: 7d, metadata: {description: staff},
+        auto_create_key: false, send_invite_email: false}
+    captures: [{name: id, source: {body: {pointer: /user_id}}}]
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: &details {method: GET, path: "/v2/user/info?user_id={{capture:id:query}}", headers: *admin, body: null}
+    captures: [{name: original, source: {body: {pointer: /budget_duration}}}]
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      &created {pointer: /created_at, why: &clock Each database stamps its own write time},
+      &updated {pointer: /updated_at, why: *clock}, {pointer: /budget_reset_at, why: Relative to creation}]}
+  - request:
+      method: POST
+      path: /user/update
+      headers: *admin
+      body:
+        user_id: "{{capture:id:raw}}"
+        user_alias: Annie
+        user_email: ann@example.org
+        user_role: internal_user
+        max_budget: null
+        budget_duration: null
+        models: [gpt-4o]
+        metadata: {office: Oslo}
+        object_permission: {mcp_servers: [docs], mcp_toolsets: [], mcp_access_groups: [], mcp_tool_permissions: {docs: [read]}}
+        model_max_budget: {gpt-4o: {budget_limit: 4.5, time_period: 7d}}
+    captures:
+      - {name: edited, source: {body: {pointer: /user_id}}}
+      - {name: alias, source: {body: {pointer: /data/user_alias}}}
+    compare: &edit {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /data/created_at, why: *clock}, {pointer: /data/updated_at, why: *clock},
+      {pointer: /data/object_permission_id, why: &grant Each gateway allocates a grant id}]}
+  - request: *details
+    captures:
+      - {name: permission, source: {body: {pointer: /object_permission/mcp_servers/0}}}
+      - {name: period, source: {body: {pointer: /model_max_budget/gpt-4o/time_period}}}
+    compare: &reload {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      *created, *updated, {pointer: /object_permission/object_permission_id, why: *grant}]}
+  - request: {method: POST, path: /user/update, headers: *admin,
+      body: {user_id: "{{capture:edited:raw}}", user_role: internal_user_viewer, tpm_limit: null, rpm_limit: null}}
+    compare: *edit
+  - request: *details
+    compare: *reload
+  - request: {method: POST, path: /user/delete, headers: *admin, body: {user_ids: ["{{capture:edited:raw}}"]}}
+    compare: *json
+  - request: {method: GET, path: "/user/list?page=1&page_size=25&sort_by=created_at&sort_order=desc&search=ann", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [],
+      expected_difference: [{pointer: /total, reference: 0, rust: 0, why: Deleted rows disappear from the refreshed table,
+        link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L2601"}]}
