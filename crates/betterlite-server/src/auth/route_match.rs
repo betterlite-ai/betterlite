@@ -141,7 +141,9 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || [ADD_PATH, DELETE_PATH].contains(&route)
         || ROUTE_PATHS.contains(&route)
         || READ_PATHS.contains(&route)
-        || check_route_access(route, &SHADOW_EVAL_ROUTES)
+        || SHADOW_EVAL_ROUTES
+            .iter()
+            .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern))
         || classifier::is_mcp_discovery_route(route, Some(method))
         || check_route_access(route, &RESOURCE_ROUTE_PATTERNS);
     recognized
