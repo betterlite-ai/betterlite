@@ -19,6 +19,7 @@ use serde::Serialize;
 
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
+use crate::app::admin::debugging;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::auto_router_read_api::READ_PATHS;
@@ -34,55 +35,24 @@ use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
 use std::sync::Arc;
 
+#[path = "../routes/credentials/admission.rs"]
+mod credential_routes;
+mod tables;
 mod tests;
+
+use tables::{BUDGET_ROUTES, CUSTOMER_WRITE_ROUTES, RESOURCE_ROUTE_PATTERNS};
 
 const MAX_ROUTE_PATH_BYTES: usize = 8_192;
 
-// Customer writes and their end_user aliases, served by routes/customer_create and customer_update.
-const CUSTOMER_WRITE_ROUTES: [&str; 10] = [
-    "/customer/new",
-    "/end_user/new",
-    "/customer/block",
-    "/end_user/block",
-    "/customer/unblock",
-    "/end_user/unblock",
-    "/customer/update",
-    "/end_user/update",
-    "/customer/delete",
-    "/end_user/delete",
-];
 // B1709's callback-ingest path: the route and this gate must admit exactly the same string
 pub(crate) const CALLBACK_LOGS_PATH: &str = "/v1/rust_control_plane/logs";
-const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
-    "/models/{model_id}",
-    "/v1/models/{model_id}",
-    "/files/{file_id:path}",
-    "/v1/files/{file_id:path}",
-    "/{provider}/v1/files/{file_id:path}",
-];
 
 // LiteLLM serves both writes from its management endpoints but lists neither path in management_routes
 const MODEL_BLOCK_ROUTES: [&str; 2] = ["/model/block", "/model/unblock"];
 // model_deprecations serves both spellings, and no admitted table carries either
 const MODEL_DEPRECATION_ROUTES: [&str; 2] = ["/model/deprecations", "/v1/model/deprecations"];
-// key_management_endpoints registers these two routes without adding them to LiteLLM's route tables
-const CREDENTIAL_MIGRATION_ROUTES: [&str; 2] = [
-    "/credentials/migrate-encryption",
-    "/credentials/migrate-encryption/check",
-];
-
 // B2342's organization settings form patches through the v2 route; no route table carries the template
 const ORGANIZATION_V2_PATCH_PATTERN: &str = "/v2/organization/{organization_id}";
-
-// budget_management_endpoints registers all six; LiteLLM's route table names only the two GET paths
-const BUDGET_ROUTES: [&str; 6] = [
-    "/budget/new",
-    "/budget/update",
-    "/budget/info",
-    "/budget/delete",
-    "/budget/settings",
-    "/budget/list",
-];
 
 // tag_management_endpoints registers all four; LiteLLM's route tables carry only the list and daily reads
 const TAG_ROUTE_PATHS: [&str; 4] = ["/tag/new", "/tag/info", "/tag/update", "/tag/delete"];
@@ -104,9 +74,6 @@ const SCIM_ROUTES: [&str; 11] = [
     "/scim/v2/Groups",
     "/scim/v2/Groups/{group_id}",
 ];
-
-// B1208's members/me is self-managed in LiteLLM, so no admitted table carries it
-const MEMBER_SELF_ROUTE_PATTERNS: [&str; 1] = ["/team/{team_id}/members/me"];
 
 // Probes and the kubelet preStop hook reach these without a key, in LiteLLM and in betterlite
 pub const PUBLIC_HEALTH_PATHS: [&str; 4] = [
@@ -131,24 +98,18 @@ const AUTHENTICATED_HEALTH_PATHS: [&str; 5] = [
 // /debug/report authenticates like every route; its handler keeps LiteLLM's proxy admin check
 const DEBUG_REPORT_PATH: &str = "/debug/report";
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, Serialize)]
+#[serde(tag = "detail")]
 pub enum RouteMatchError {
     #[error("route not recognized")]
+    #[serde(rename = "Not Found")]
     Unrecognized,
 }
 
 impl IntoResponse for RouteMatchError {
     fn into_response(self) -> Response {
-        let body = NotFoundBody {
-            detail: "Not Found",
-        };
-        (StatusCode::NOT_FOUND, Json(body)).into_response()
+        (StatusCode::NOT_FOUND, Json(self)).into_response()
     }
-}
-
-#[derive(Serialize)]
-struct NotFoundBody {
-    detail: &'static str,
 }
 
 pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
@@ -159,7 +120,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || CUSTOMER_WRITE_ROUTES.contains(&route)
         || route == TEAM_FILTER_UI_PATH
         || check_route_access(route, &management_routes::admin_viewer_routes())
-        || CREDENTIAL_MIGRATION_ROUTES.contains(&route)
+        || credential_routes::methods(route).is_some()
         || BUDGET_ROUTES.contains(&route)
         || TAG_ROUTE_PATHS.contains(&route)
         || check_route_access(route, &TOOL_ROUTE_PATTERNS)
@@ -184,9 +145,6 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
             .iter()
             .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern))
         || classifier::is_mcp_discovery_route(route, Some(method))
-        || MEMBER_SELF_ROUTE_PATTERNS
-            .iter()
-            .any(|pattern| route_matches_pattern(&RouteValue::Text(route), pattern))
         || check_route_access(route, &RESOURCE_ROUTE_PATTERNS);
     recognized
         .then_some(())
@@ -207,7 +165,9 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if PUBLIC_HEALTH_PATHS.contains(&route.as_str()) {
         return next.run(request).await;
     }
-    if let Some(response) = search_method_error(&route, request.method()) {
+    if let Some(response) = search_method_error(&route, request.method())
+        .or_else(|| credential_routes::method_error(&route, request.method()))
+    {
         return response;
     }
     // LiteLLM's permission tables omit the mounted access groups and include unmounted projects.
@@ -223,8 +183,8 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
         return next.run(mark_admitted(request)).await;
     }
     let method = request.method().as_str().to_owned();
-    if let Err(error) = admit(&route, &method) {
-        return error.into_response();
+    if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
+        return RouteMatchError::Unrecognized.into_response();
     }
     let mut admitted = mark_admitted(request);
     // B003 reads JSON before dispatch. Store reads and deletes have no body, even if a client supplied one.
