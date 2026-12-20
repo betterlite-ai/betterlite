@@ -11,6 +11,7 @@ use betterlite_models::ollama_model_metadata::{
 };
 use betterlite_models::provider_metadata_factory::adapters::DynamicModelInfo;
 use secrecy::SecretString;
+use serde::Serialize;
 use serde_json::value::{RawValue, to_raw_value};
 use tokio::runtime::Handle;
 use tokio::task::block_in_place;
@@ -65,6 +66,12 @@ pub struct SelfHostedMetadata<'call> {
     pub known: &'call dyn KnownModelNames,
 }
 
+fn encode_record<T: Serialize>(info: &T) -> Result<Option<Box<RawValue>>, SelfHostedMetadataError> {
+    to_raw_value(info)
+        .map(Some)
+        .map_err(SelfHostedMetadataError::Encode)
+}
+
 impl DynamicMetadataSource for SelfHostedMetadata<'_> {
     type Error = SelfHostedMetadataError;
 
@@ -83,11 +90,10 @@ impl DynamicMetadataSource for SelfHostedMetadata<'_> {
         };
         let result = match adapter {
             DynamicModelInfo::Ollama => resolver
-                .get_model_info(model, api_base, api_key)?
-                .map(|info| to_raw_value(&info))
-                .transpose()
-                .map_err(SelfHostedMetadataError::Encode),
-            DynamicModelInfo::Lemonade => to_raw_value(&block_in_place(|| {
+                .get_model_info(model, api_base, api_key)
+                .map_err(SelfHostedMetadataError::Ollama)
+                .and_then(|record| record.map_or(Ok(None), |info| encode_record(&info))),
+            DynamicModelInfo::Lemonade => block_in_place(|| {
                 Handle::current().block_on(lemonade_model_metadata::get_model_info(
                     self.client,
                     &self.credentials.lemonade,
@@ -95,9 +101,9 @@ impl DynamicMetadataSource for SelfHostedMetadata<'_> {
                     DeploymentCredentials { api_base, api_key },
                     MODEL_INFO_TIMEOUT,
                 ))
-            })?)
-            .map(Some)
-            .map_err(SelfHostedMetadataError::Encode),
+            })
+            .map_err(SelfHostedMetadataError::Lemonade)
+            .and_then(|info| encode_record(&info)),
         };
         ready(result)
     }
