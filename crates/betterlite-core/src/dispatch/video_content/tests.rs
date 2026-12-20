@@ -3,30 +3,212 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use betterlite_context::call_context::{CallContext, CallInputs};
-use uuid::Uuid;
+use async_trait::async_trait;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
+use betterlite_openai::videos::VideoOptions;
+use rstest::rstest;
 
+use crate::api::video_router_calls::calls::{VideoRouterCalls, VideoRouterError};
+use crate::api::video_router_calls::route::VideoRouteView;
+use crate::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
 use crate::dispatch::error::DispatchError;
 use crate::dispatch::log::TracingCallLog;
+use crate::dispatch::tests::support::{Trace, context};
 use crate::dispatch::{Dispatch, NoRules};
-use crate::operation::{Operation, video_content::VideoContentRequest};
+use crate::operation::video_content::{Direct, VideoContentRequest};
+use crate::operation::{CallResult, Operation};
 
+impl VideoRouteView for Trace {
+    fn is_recognized_model(&self, model: &str) -> bool {
+        model == "cinema"
+    }
+    fn map_team_model(&self, model: &str, team: &str) -> Option<String> {
+        (team == "studio" && model == "public").then(|| "cinema".to_owned())
+    }
+    fn team_public_model_names_has(&self, _model: &str) -> bool {
+        false
+    }
+    fn model_names_has(&self, model: &str) -> bool {
+        model == "private"
+    }
+    fn pass_through_all_models(&self) -> bool {
+        false
+    }
+    fn has_default_or_pattern(&self) -> bool {
+        false
+    }
+    fn deployment_names_has(&self, model: &str) -> bool {
+        model == "sora"
+    }
+}
+
+#[async_trait]
+impl Direct for Trace {
+    async fn content(&self, fields: VideoOptions) -> Result<Vec<u8>, VideoRouterError> {
+        assert_eq!(fields.get("custom_llm_provider").unwrap(), "openai");
+        self.push("sdk-content");
+        Ok(vec![0, 255])
+    }
+
+    async fn remix(&self, fields: VideoOptions) -> Result<JsonValue, VideoRouterError> {
+        assert_eq!(fields.get("prompt").unwrap(), "change");
+        self.push("sdk-remix");
+        Ok(JsonValue::from("new"))
+    }
+}
+
+fn routed(trace: &Trace, model: &str, args: &VideoCallArgs) -> Result<(), VideoRouterError> {
+    assert_eq!(args.fields.get("video_id").unwrap(), "video_123");
+    assert_eq!(args.specific_deployment, model == "sora");
+    assert!(args.uploads.is_empty());
+    trace.push(model);
+    if model == "fails" {
+        return Err(VideoRouterError::Mapped {
+            class: ErrorClass::NotFound(Box::new(ResponseDetails::for_provider(
+                "gone".to_owned(),
+                None,
+                "openai",
+            ))),
+            message: "gone".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+#[async_trait]
+impl VideoRouterCalls for Trace {
+    async fn avideo_content(
+        &self,
+        model: &str,
+        args: VideoCallArgs,
+    ) -> Result<VideoReply, VideoRouterError> {
+        self.push("router-content");
+        routed(self, model, &args)?;
+        Ok(VideoReply::Bytes(vec![0, 255]))
+    }
+
+    async fn avideo_remix(
+        &self,
+        model: &str,
+        args: VideoCallArgs,
+    ) -> Result<VideoReply, VideoRouterError> {
+        self.push("router-remix");
+        routed(self, model, &args)?;
+        Ok(VideoReply::Json(JsonValue::from("new")))
+    }
+    async fn avideo_generation(
+        &self,
+        model: &str,
+        _args: VideoCallArgs,
+    ) -> Result<VideoReply, VideoRouterError> {
+        Err(VideoRouterError::not_found(
+            VideoCallKind::Generation,
+            model,
+        ))
+    }
+    async fn avideo_list(
+        &self,
+        model: &str,
+        _args: VideoCallArgs,
+    ) -> Result<VideoReply, VideoRouterError> {
+        Err(VideoRouterError::not_found(VideoCallKind::List, model))
+    }
+    async fn avideo_status(
+        &self,
+        model: &str,
+        _args: VideoCallArgs,
+    ) -> Result<VideoReply, VideoRouterError> {
+        Err(VideoRouterError::not_found(VideoCallKind::Status, model))
+    }
+    async fn avideo_create_character(
+        &self,
+        model: &str,
+        _args: VideoCallArgs,
+    ) -> Result<VideoReply, VideoRouterError> {
+        Err(VideoRouterError::not_found(
+            VideoCallKind::CreateCharacter,
+            model,
+        ))
+    }
+    async fn avideo_get_character(
+        &self,
+        model: &str,
+        _args: VideoCallArgs,
+    ) -> Result<VideoReply, VideoRouterError> {
+        Err(VideoRouterError::not_found(
+            VideoCallKind::GetCharacter,
+            model,
+        ))
+    }
+    async fn avideo_edit(
+        &self,
+        model: &str,
+        _args: VideoCallArgs,
+    ) -> Result<VideoReply, VideoRouterError> {
+        Err(VideoRouterError::not_found(VideoCallKind::Edit, model))
+    }
+    async fn avideo_extension(
+        &self,
+        model: &str,
+        _args: VideoCallArgs,
+    ) -> Result<VideoReply, VideoRouterError> {
+        Err(VideoRouterError::not_found(VideoCallKind::Extension, model))
+    }
+}
+
+pub(crate) fn request(trace: &Trace, model: Option<&str>) -> VideoContentRequest {
+    let calls = Arc::new(trace.clone());
+    let mut fields = VideoOptions::new();
+    fields.insert("video_id".to_owned(), JsonValue::from("video_123"));
+    fields.insert("custom_llm_provider".to_owned(), JsonValue::from("openai"));
+    fields.insert("prompt".to_owned(), JsonValue::from("change"));
+    if let Some(name) = model {
+        fields.insert("model".to_owned(), JsonValue::from(name));
+    }
+    VideoContentRequest {
+        fields,
+        view: Some(calls.clone()),
+        router: Some(calls.clone()),
+        direct: calls,
+        team_id: Some("studio".to_owned()),
+        admin_without_team: false,
+        user_model: None,
+    }
+}
+
+#[rstest]
+#[case::direct(None,&["sdk-content"])]
+#[case::empty(Some(""),&["sdk-content"])]
+#[case::configured(Some("cinema"),&["router-content","cinema"])]
+#[case::mapped(Some("public"),&["router-content","cinema"])]
+#[case::deployment(Some("sora"),&["router-content","sora"])]
 #[tokio::test]
-async fn call_dispatch_tests_behavior() {
+async fn video_entry_behavior(#[case] model: Option<&str>, #[case] expected: &[&str]) {
     let dispatch = Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog));
-    let context = CallContext::start(CallInputs {
-        now: || SystemTime::UNIX_EPOCH,
-        id: Uuid::nil,
-        deadline: None,
-        privacy: false,
-    });
+    let trace = Trace::default();
+    let operation = Operation::VideoContent(request(&trace, model));
     let result = dispatch
-        .execute(Operation::VideoContent(VideoContentRequest), &context)
-        .await;
-    assert!(matches!(
-        result,
-        Err(DispatchError::NotBuilt {
-            entry: "video_content"
-        })
-    ));
+        .execute(operation, &context(None, SystemTime::UNIX_EPOCH))
+        .await
+        .unwrap();
+    assert!(matches!(result,CallResult::VideoContent(bytes) if bytes==[0,255]));
+    assert_eq!(trace.steps(), expected);
+}
+
+#[rstest]
+#[case::router_failure("fails",404,&["router-content","fails"])]
+#[case::not_found("private",400,&[])]
+#[tokio::test]
+async fn content_failure(#[case] model: &str, #[case] expected: u16, #[case] steps: &[&str]) {
+    let trace = Trace::default();
+    let failure = super::execute(
+        request(&trace, Some(model)),
+        &context(None, SystemTime::UNIX_EPOCH),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(failure, DispatchError::Rejected{status,..} if status==expected));
+    assert_eq!(trace.steps(), steps);
 }

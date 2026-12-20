@@ -1,17 +1,24 @@
-use std::future::{Ready, ready};
+mod tests;
 
 use betterlite_context::call_context::CallContext;
 
 use super::error::DispatchError;
+use super::video_content::{Target, invalid_reply, plan, rejected};
+use crate::api::video_router_calls::types::{VideoCallKind, VideoReply};
 use crate::operation::video_remix::{VideoRemixRequest, VideoRemixResult};
 
-pub fn execute<Metadata, Client>(
-    _request: VideoRemixRequest,
+pub async fn execute<Metadata: Sync, Client: Sync>(
+    request: VideoRemixRequest,
     _context: &CallContext<'_, Metadata, Client>,
-) -> Ready<Result<VideoRemixResult, DispatchError>> {
-    ready(Err(DispatchError::NotBuilt {
-        entry: "video_remix",
-    }))
+) -> Result<VideoRemixResult, DispatchError> {
+    let kind = VideoCallKind::Remix;
+    match plan(request, kind)? {
+        Target::Direct(calls, fields) => calls.remix(fields).await.map_err(rejected),
+        Target::Router(calls, model, args) => {
+            match calls.avideo_remix(&model, args).await.map_err(rejected)? {
+                VideoReply::Json(video) => Ok(video),
+                VideoReply::Bytes(_) => Err(invalid_reply(kind)),
+            }
+        }
+    }
 }
-
-mod tests;
