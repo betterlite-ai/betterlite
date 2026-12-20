@@ -124,7 +124,7 @@ mod user_delete;
 mod user_fields;
 mod user_info;
 mod user_list;
-mod user_management;
+pub(crate) mod user_management;
 mod user_search_scope;
 mod user_update;
 mod video_character;
