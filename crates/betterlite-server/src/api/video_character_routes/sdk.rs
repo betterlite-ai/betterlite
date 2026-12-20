@@ -7,8 +7,8 @@ use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_character_calls::error::CharacterCallFailure;
 use betterlite_core::api::video_character_calls::handler::CharacterHandler;
 use betterlite_core::api::video_character_calls::{
-    CharacterCallDeps, CreateCharacterCall, DEFAULT_TIMEOUT_SECONDS, GetCharacterCall,
-    avideo_create_character, avideo_get_character,
+    CharacterCallDeps, CreateCharacterCall, DEFAULT_PROVIDER, DEFAULT_TIMEOUT_SECONDS,
+    GetCharacterCall, avideo_create_character, avideo_get_character,
 };
 use betterlite_core::api::video_character_transport::service::CharacterTransport;
 use betterlite_core::api::video_records::CharacterObject;
@@ -113,11 +113,10 @@ impl Calls {
             .filter(|slug| !slug.is_empty())
             .or_else(|| prefix.filter(|slug| slug.parse::<ProviderId>().is_ok()))
             .map(str::to_owned)
-            .or_else(|| (view.router.inferred)(name));
+            .or_else(|| (view.router.inferred)(name))
+            .unwrap_or_else(|| DEFAULT_PROVIDER.to_owned());
         let fields = &mut args.fields;
-        if let Some(slug) = provider {
-            fields.insert("custom_llm_provider".to_owned(), JsonValue::from(slug));
-        }
+        fields.insert("custom_llm_provider".to_owned(), JsonValue::from(provider));
         fields.insert("model".to_owned(), JsonValue::from(name.clone()));
         self.invoke(args, Some(selected)).await
     }
