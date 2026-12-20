@@ -150,17 +150,11 @@ impl PipelineGuardrail for ListedGuardrail {
         input_type: GuardrailInputType,
         logging_obj: Option<&'guardrail mut GuardrailLogTarget>,
     ) -> HookFuture<'guardrail, Result<GuardrailApiInputs, GuardrailFailure>> {
-        match self.live_callback() {
-            Some(held) => PipelineGuardrail::apply_guardrail(
-                held,
-                inputs,
-                request_data,
-                input_type,
-                logging_obj,
-            ),
-            None => self
+        let Some(held) = self.live_callback() else {
+            return self
                 .callback
-                .apply_guardrail(inputs, request_data, input_type),
-        }
+                .apply_guardrail(inputs, request_data, input_type);
+        };
+        PipelineGuardrail::apply_guardrail(held, inputs, request_data, input_type, logging_obj)
     }
 }
