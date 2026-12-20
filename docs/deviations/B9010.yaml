@@ -1,0 +1,9 @@
+task: B9010
+deviations:
+  - what: Preview and conversion reject a body over 16777216 bytes with 413 invalid_request_error, param body and code request_too_large.
+    why: The handlers read unrestricted bodies at the pin; the shared ApiLimits policy bounds external bytes before allocation.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1177-L1182
+  - what: Preview rejects templates over 65536 bytes and output over 1048576 bytes with 413 invalid_request_error, param dotprompt_content and code prompt_too_large; fuel exhaustion returns 400 invalid_request_error, param dotprompt_content and code prompt_render_limit.
+    why: Reuse the existing native sandbox bounds and stop output allocation in the writer; LiteLLM sets neither a rendering fuel budget nor these byte caps.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1076-L1082
+kept_bugs: []

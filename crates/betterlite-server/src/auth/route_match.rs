@@ -27,6 +27,7 @@ use crate::management::spend_facets::PATHS as SPEND_FACET_PATHS;
 use crate::router_settings::ROUTE_PATHS;
 use crate::routes::model_public_settings::{MAKE_PUBLIC_PATH, USEFUL_LINKS_PATH};
 use crate::routes::organization_activity::ORGANIZATION_ACTIVITY_PATH;
+use crate::routes::prompt_tools::CONVERT;
 use crate::routes::team_models::{ADD_PATH, DELETE_PATH};
 use crate::scim_placeholder_repair::{SCIM_PLACEHOLDER_MERGE_PATH, SCIM_PLACEHOLDERS_PATH};
 use crate::shadow_eval_results::SHADOW_EVAL_ROUTES;
@@ -128,6 +129,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
         || check_route_access(route, &SCIM_ROUTES)
         || check_route_access(route, &SCIM_PLACEHOLDER_ROUTES)
         || check_route_access(route, &prompts::PATHS)
+        || route == CONVERT
         || auxiliary_routes::INFO_ROUTES.contains(&route)
         || AUTHENTICATED_HEALTH_PATHS.contains(&route)
         || route == DEBUG_REPORT_PATH
