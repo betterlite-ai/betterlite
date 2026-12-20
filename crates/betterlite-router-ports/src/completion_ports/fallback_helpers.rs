@@ -8,6 +8,7 @@ use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::hops::{HopRequest, HopSource};
 use betterlite_router::retry_policy::eligibility::Availability;
+use betterlite_router::router_core::candidates::without_blocked;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::headers::Response;
 use betterlite_router::router_core::services::RouteServices;
@@ -141,7 +142,8 @@ impl AttemptDispatch for Dispatch<'_> {
             .lookup
             .get_model_list(group, None)
             .unwrap_or_default();
-        let ids: Vec<String> = all
+        let all_deployments = all.len();
+        let ids: Vec<String> = without_blocked(all)
             .iter()
             .filter_map(DeploymentSpec::id)
             .map(str::to_owned)
@@ -151,7 +153,7 @@ impl AttemptDispatch for Dispatch<'_> {
         let chains = source.chains;
         Ok(Availability {
             healthy_deployments: healthy,
-            all_deployments: all.len(),
+            all_deployments,
             context_window_fallbacks: chains.context_window.as_ref().map(Vec::len),
             content_policy_fallbacks: chains.content_policy.as_ref().map(Vec::len),
             regular_fallbacks: chains.fallbacks.as_ref().map(Vec::len),

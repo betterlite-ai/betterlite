@@ -82,11 +82,15 @@ fn start(
         let report = generic_from_router(error, None);
         return Err(failed(calls, call, bound, data_model.as_deref(), report));
     }
-    let slot = if matches!(call.slot, SlotHold::Held) {
+    let held = if matches!(call.slot, SlotHold::Held) {
         DeploymentClients::slot(clients, deployment, &bound.request)
     } else {
-        None
+        Ok(None)
     };
+    let slot = held.map_err(|error| {
+        let report = generic_from_router(error, None);
+        failed(calls, call, bound, data_model.as_deref(), report)
+    })?;
     Ok(StartedAttempt {
         params,
         client,

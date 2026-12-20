@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
+use betterlite_models::deployment_filters::OrderedDeployment;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::fallback_attempts::engine::attempts::run_async_fallback;
@@ -125,10 +126,7 @@ impl Successors<'_> {
             .map_err(|error| {
                 FallbackError::Provider(Box::new(RouterError::from(error.to_string()).class))
             })?;
-        Ok(deployments
-            .iter()
-            .map(|deployment| deployment.litellm_params.get("order").and_then(integer))
-            .collect())
+        Ok(deployments.iter().map(OrderedDeployment::order).collect())
     }
 
     fn next(&self, failed: &FailedHop<'_>, walk: &Walk<'_, '_>) -> Result<Next, FallbackError> {

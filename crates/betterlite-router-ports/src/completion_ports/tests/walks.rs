@@ -150,19 +150,37 @@ fn first_order_fails(request: &RequestMap) -> Option<ErrorClass> {
 
 const CHAT_TO_BACKUP: &str = r#"[{"chat":["backup"]}]"#;
 
-// should_retry_this_error: a rate limit with no healthy deployment and a fallback chain stops retrying.
+fn paused(id: &str, model: &str, blocked: bool) -> ModelEntry {
+    let mut deployment = entry("chat", id, model);
+    let flag = Json::Bool(blocked);
+    deployment.model_info.insert(String::from("blocked"), flag);
+    deployment
+}
+
+// should_retry_this_error: a rate limit with no healthy deployment and a fallback chain stops retrying; a paused deployment is not healthy.
 #[rstest]
-#[case::cooled(true, &["chat", "backup"])]
-#[case::healthy(false, &["chat", "chat", "backup"])]
+#[case::cooled(true, false, &["chat", "backup"])]
+#[case::healthy(false, false, &["chat", "chat", "backup"])]
+#[case::blocked(false, true, &["chat", "backup"])]
 #[tokio::test]
-async fn availability_counts_cooling_deployments(#[case] cooled: bool, #[case] expected: &[&str]) {
+async fn availability_counts_cooling_deployments(
+    #[case] cooled: bool,
+    #[case] blocked: bool,
+    #[case] expected: &[&str],
+) {
     let services: Arc<dyn RouteServices> = if cooled {
         Arc::new(Cooling(Vec::new()))
     } else {
         Arc::new(Services)
     };
+    let entries = vec![
+        paused("dep-a", "openai/gpt-4o", blocked),
+        paused("dep-b", "openai/gpt-4o-mini", blocked),
+        entry("backup", "dep-c", "openai/gpt-4.1"),
+    ];
+    let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
     let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
-    let walked = walk(with_backup(), services, run, chat_fails_rate_limited).await;
+    let walked = walk(router, services, run, chat_fails_rate_limited).await;
     assert_eq!(walked.models, models(expected));
     walked.answer.unwrap();
 }
@@ -227,21 +245,25 @@ async fn fallback_hops_carry_attempted_targets() {
     );
 }
 
-fn ordered(id: &str, order: u8) -> ModelEntry {
+fn ordered(id: &str, order: u8, in_model_info: bool) -> ModelEntry {
     let mut deployment = entry("chat", id, "openai/gpt-4o");
     let level = Json::Number(Number::from(order));
-    deployment
-        .litellm_params
-        .insert(String::from("order"), level);
+    let fields = if in_model_info {
+        &mut deployment.model_info
+    } else {
+        &mut deployment.litellm_params
+    };
+    fields.insert(String::from("order"), level);
     deployment
 }
 
-// ORDER-BASED FALLBACKS: the next order level of the same group runs before any chain.
+// ORDER-BASED FALLBACKS: the next order level of the same group runs before any chain, read from litellm_params or else model_info.
+#[rstest]
 #[tokio::test]
-async fn order_levels_run_before_the_chain() {
+async fn order_levels_run_before_the_chain(#[values(false, true)] in_model_info: bool) {
     let entries = vec![
-        ordered("dep-a", 1),
-        ordered("dep-b", 2),
+        ordered("dep-a", 1, in_model_info),
+        ordered("dep-b", 2, in_model_info),
         entry("backup", "dep-c", "openai/gpt-4.1"),
     ];
     let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
