@@ -102,23 +102,26 @@ async fn session_logs_return_the_session_in_end_time_order() {
     assert_eq!(logs.len(), 2);
     assert_eq!(logs[0].session_id.as_deref(), Some("s1"));
     assert_eq!(logs[1].session_id.as_deref(), Some("s1"));
+    assert_early_row(&logs[0]);
+    assert_late_row(&logs[1]);
+    finish(seeded).await;
+}
+
+fn assert_early_row(log: &SessionLog) {
+    assert_eq!(log.proxy_server_request, Some(json(r#"{"model":"m1"}"#)));
+    assert_eq!(log.metadata, Some(json(r#"{"step":1}"#)));
+    assert_eq!(log.response, Some(json(r#"{"id":"resp-1"}"#)));
+    assert_eq!(log.columns.len(), 1);
     assert_eq!(
-        logs[0].proxy_server_request,
-        Some(json(r#"{"model":"m1"}"#))
-    );
-    assert_eq!(logs[0].metadata, Some(json(r#"{"step":1}"#)));
-    assert_eq!(logs[0].response, Some(json(r#"{"id":"resp-1"}"#)));
-    assert_eq!(logs[0].columns.len(), 1);
-    assert_eq!(
-        logs[0].columns.get("request_id"),
+        log.columns.get("request_id"),
         Some(&Json::Text("req-early".to_owned()))
     );
+}
+
+fn assert_late_row(log: &SessionLog) {
+    assert_eq!(log.proxy_server_request, Some(json(r#"{"model":"m2"}"#)));
     assert_eq!(
-        logs[1].proxy_server_request,
-        Some(json(r#"{"model":"m2"}"#))
-    );
-    assert_eq!(
-        logs[1].metadata,
+        log.metadata,
         Some(Json::Object(IndexMap::from([
             (
                 "score".to_owned(),
@@ -127,12 +130,11 @@ async fn session_logs_return_the_session_in_end_time_order() {
             ("step".to_owned(), Json::Number(Number::from(2_u64))),
         ])))
     );
-    assert_eq!(logs[1].response, Some(json(r#"{"id":"resp-2"}"#)));
+    assert_eq!(log.response, Some(json(r#"{"id":"resp-2"}"#)));
     assert_eq!(
-        logs[1].columns.get("request_id"),
+        log.columns.get("request_id"),
         Some(&Json::Text("req-late".to_owned()))
     );
-    finish(seeded).await;
 }
 
 #[tokio::test]
