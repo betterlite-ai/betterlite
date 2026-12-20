@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
@@ -7,6 +8,7 @@ use betterlite_db::database_tokens::settings::TokenToggles;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
+use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
 
 use super::super::error::RunError;
 use super::Launch;
@@ -51,8 +53,10 @@ pub(crate) fn inputs(
         })),
         semantic_filter: Some(Arc::new(SemanticFilterBoot {
             slot: Arc::new(SemanticFilterSlot::default()),
-            environment: launch.environment.clone(),
-            secrets: RwLock::new(Arc::new(SecretLookup::environment_only())),
+            sources: RwLock::new(BlockSources {
+                secrets: Arc::new(SecretLookup::environment_only()),
+                environment: BTreeMap::new(),
+            }),
         })),
         // no SemanticFilterRuntime is built yet, so an enabled block logs both of LiteLLM's no-router warnings
         semantic_filter_router: None,

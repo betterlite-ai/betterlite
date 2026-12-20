@@ -22,6 +22,7 @@ use betterlite_server_ops::hooks::mcp_semantic_filter::{
     SemanticFilterError, SemanticFilterRuntime, SemanticToolFilterSettings, SemanticToolIndex,
 };
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
+use betterlite_server_ops::hooks::semantic_filter_proxy::startup::BlockSources;
 use tokio::time::Instant;
 use tracing::Level;
 use tracing::subscriber::{DefaultGuard, set_default};
@@ -617,15 +618,19 @@ async fn an_enabled_environment_reference_reaches_the_port_and_other_text_does_n
 async fn the_boot_port_hands_its_slot_to_proxy_logging_and_reads_the_environment() {
     let mut harness = base_harness();
     harness.config = reference_config("os.environ/FILTER_ON");
+    harness.environment = BTreeMap::from([
+        ("FILTER_ON".to_owned(), "true".to_owned()),
+        ("EMBED_MODEL".to_owned(), "embed-env".to_owned()),
+    ]);
     let mut prepared = harness.prepare();
     let initial = Arc::new(SecretLookup::environment_only());
+    let sources = BlockSources {
+        secrets: Arc::clone(&initial),
+        environment: BTreeMap::new(),
+    };
     let boot = Arc::new(SemanticFilterBoot {
         slot: Arc::new(SemanticFilterSlot::default()),
-        environment: BTreeMap::from([
-            ("FILTER_ON".to_owned(), "true".to_owned()),
-            ("EMBED_MODEL".to_owned(), "embed-env".to_owned()),
-        ]),
-        secrets: RwLock::new(Arc::clone(&initial)),
+        sources: RwLock::new(sources),
     });
     let port: Arc<dyn SemanticFilterStartup> = Arc::<SemanticFilterBoot>::clone(&boot);
     prepared.inputs.semantic_filter = Some(port);
@@ -637,8 +642,9 @@ async fn the_boot_port_hands_its_slot_to_proxy_logging_and_reads_the_environment
     assert!(installed.is_some_and(|slot| Arc::ptr_eq(slot, &boot.slot)));
     let built = runtime.0.lock().unwrap().clone();
     assert_eq!(built, ["embed-env"]);
-    let handed = Arc::clone(&boot.secrets.read().unwrap());
-    assert!(!Arc::ptr_eq(&handed, &initial));
+    let handed = boot.sources.read().unwrap().clone();
+    assert!(!Arc::ptr_eq(&handed.secrets, &initial));
+    assert_eq!(handed.environment.get("EMBED_MODEL").unwrap(), "embed-env");
     finish_run(&prepared.recording, Ok(())).await.unwrap();
 }
 

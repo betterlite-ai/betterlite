@@ -37,6 +37,7 @@ pub enum FilterBlockError {
 }
 
 // where an os.environ/ value is read, as _check_for_os_environ_vars reads the whole config before startup
+#[derive(Clone)]
 pub struct BlockSources {
     pub secrets: Arc<SecretLookup>,
     pub environment: BTreeMap<String, String>,
