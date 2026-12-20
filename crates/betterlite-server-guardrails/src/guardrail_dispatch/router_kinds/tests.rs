@@ -5,6 +5,7 @@ use std::future::ready;
 use std::sync::{Arc, Mutex};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_config::sections::guardrail_judge::JudgeParams;
 use betterlite_config::sections::guardrail_params::records::{
     GuardrailDefinitionLocation, GuardrailEventHooks,
 };
@@ -19,17 +20,21 @@ use betterlite_guardrails::guardrail_message_scope::{Object, StreamItem};
 use betterlite_guardrails::guardrail_registry::classes::ClassBuildError;
 use betterlite_guardrails::guardrail_registry::classes::router_kind_error::RouterKindError;
 use betterlite_guardrails::guardrail_registry::error::RegistryError;
+use betterlite_guardrails::judge::apply::LLMAsAJudgeGuardrail;
 use betterlite_guardrails::judge::call::{
     JudgeCompletionRequest, JudgeCompletionResponse, JudgeReply,
 };
+use betterlite_guardrails::judge::config::{GuardrailEntry, LitellmParamsSource};
+use betterlite_guardrails::judge::initialize::initialize_guardrail;
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
 use rstest::rstest;
 use tokio::sync::mpsc;
 
-use super::completion::GuardCompletion;
+use super::completion::{GuardCompletion, RouterJudge};
 use super::error::GuardCompletionError;
 use crate::guardrail_dispatch::classes::GuardrailClasses;
+use crate::guardrail_dispatch::collected::Collected;
 use crate::guardrail_dispatch::live::LiveGuardrail;
 use crate::guardrail_dispatch::ports::ClassPorts;
 use crate::guardrail_dispatch::stream::VendorStream;
@@ -579,6 +584,7 @@ async fn router_judge_build_stops_on_an_empty_slot() {
     let RegistryError::Class(cause) = error else {
         panic!("expected a class build error");
     };
+    assert!(!cause.skips_startup());
     let ClassBuildError::RouterKind(kind) = *cause else {
         panic!("expected a router kind error");
     };
@@ -608,6 +614,7 @@ async fn router_judge_config_errors_skip_the_guardrail(#[case] params: &str) {
     let RegistryError::Class(cause) = error else {
         panic!("expected a class build error");
     };
+    assert!(cause.skips_startup());
     let ClassBuildError::RouterKind(kind) = *cause else {
         panic!("expected a router kind error");
     };
@@ -673,4 +680,63 @@ async fn router_kinds_leave_the_not_built_list(#[case] params: &str, #[case] bui
             kind: "custom_code"
         }
     ));
+}
+
+#[tokio::test]
+async fn router_judge_records_the_mode_it_was_configured_with() {
+    let router = fake(true, verdict(100));
+    let params = JUDGE.replace(r#""mode":"post_call""#, r#""mode":"pre_call""#);
+    let (live, _base) = held(filled(&router), &format!("{params}}}")).await;
+    let (outcome, data) = applied(
+        vendor(&live),
+        r#"{"texts":["the question"]}"#,
+        GuardrailInputType::Request,
+    )
+    .await;
+    assert_eq!(
+        outcome.unwrap().texts,
+        Some(vec!["the question".to_owned()])
+    );
+    assert_eq!(router.judged.lock().unwrap().len(), 1);
+    assert_eq!(record_field(&data, "guardrail_mode"), text("pre_call"));
+}
+
+#[test]
+fn router_judge_hands_its_guard_to_the_collector() {
+    let shared: Arc<dyn GuardCompletion> = fake(true, verdict(100));
+    let mapping: Object = serde_json::from_str(
+        r#"{"judge_model":"judge-model","criteria":[{"name":"A","description":"a","weight":100}]}"#,
+    )
+    .unwrap();
+    let entry = GuardrailEntry {
+        guardrail_name: Some("guard-router"),
+        litellm_params: Some(LitellmParamsSource::Mapping(&mapping)),
+    };
+    let mut collected: Collected<LLMAsAJudgeGuardrail<GuardCompletionError>> = Collected(None);
+    let guard = initialize_guardrail(
+        &JudgeParams::default(),
+        &entry,
+        Arc::new(RouterJudge(shared)),
+        &mut collected,
+    )
+    .unwrap();
+    let Some(kept) = collected.0 else {
+        panic!("the judge never reached the collector");
+    };
+    assert!(Arc::ptr_eq(&kept, &guard));
+}
+
+#[tokio::test]
+async fn router_completion_slot_starts_empty_and_fills_through_the_classes() {
+    let (registry, store) = runtime(ports());
+    let classes = GuardrailClasses::new(Arc::clone(&registry), store);
+    assert!(classes.completion().get().is_none());
+    let shared: Arc<dyn GuardCompletion> = fake(true, verdict(100));
+    classes
+        .completion()
+        .set(shared)
+        .unwrap_or_else(|_occupied| panic!("a fresh completion slot was occupied"));
+    install(&registry, "router", &format!("{JUDGE}}}")).await;
+    let callback = classes.selected("guard-router").await.unwrap();
+    assert_eq!(vendor(&callback.live).class_name(), "LLMAsAJudgeGuardrail");
 }
