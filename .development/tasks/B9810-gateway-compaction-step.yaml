@@ -23,7 +23,9 @@ description: >-
   The step. `GatewayCompaction` is built once per client request from the request's `axum::http::request::Parts` and the
   route's surface (`chat`, `messages` or `responses`, B385's `compaction_history::contracts::Surface`). It holds the executor from
   `executor_for(&parts)` (None when the request carries no loopback target, as a loopback child never does) and is shared
-  by every attempt of the request. Building it also creates the request's compaction state, a B10153 `SharedCompactionState`, with
+  by every attempt of the request. It also holds the caller's tool-call view, B10570's
+  `caller_tool_calls(&state.shared.tool_calls, master_key, source key)` over the request's authenticated key, and passes
+  it to compact_to_fit with the executor, so a Responses history is compacted with that caller's stored calls only. Building it also creates the request's compaction state, a B10153 `SharedCompactionState`, with
   B10153's `initialize_compaction_state` and the surface, before the first attempt and before B021's pre-routing hook runs, since
   LiteLLM creates that state in async_function_with_fallbacks (router.py L7547-L7552) and `arm_compaction` only fills a
   state that exists. `initialize_compaction_state` keeps a state that is already there, so a fallback hop that runs it

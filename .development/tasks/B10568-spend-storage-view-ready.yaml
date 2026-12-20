@@ -1,0 +1,209 @@
+id: B10568
+title: The spend storage view can be registered as a config section without changing what any other section loads
+description: >-
+  B1729's spend storage settings (crates/betterlite-config/src/spend_storage.rs, `Raw` and `Settings`) are not a
+  registered config section, and no registered view reads their keys, so the loader refuses a config.yaml that sets
+  litellm_settings.cold_storage_custom_logger, general_settings.store_prompts_in_spend_logs, disable_spend_logs,
+  use_redis_transaction_buffer, the retention keys or any other key this view reads. LiteLLM takes every one of them
+  (litellm_settings keys through setattr, proxy_server.py L6620-L6628). Registering the view is two lines in the
+  shared crates/betterlite-config/src/sections.rs, `use crate::spend_storage;` and `spend_storage` in the sections!
+  list, that the architect adds once this task has merged; B10541 then moves the readers onto
+  config.sections.spend_storage. Today the view is not safe to register, for the five reasons below. This task fixes
+  them and registers nothing, so every test here passes before and after the architect's two lines.
+
+
+  Default. sections! derives Clone and Default on Sections, and Settings has no Default, so the two lines would not
+  compile. Write `impl Default for Settings` in a new spend_storage/defaults.rs (declare `mod defaults;` in
+  spend_storage.rs) with LiteLLM's defaults through the constants that already exist: DEFAULT_MAX_PROMPT_LENGTH,
+  DEFAULT_DEQUEUE_COUNT, DEFAULT_PRECREATE_AHEAD, queue.rs's DEFAULT_QUEUE_MAX_BYTES, betterlite-db's
+  SpendMonitorSettings::DEFAULT, PartitionInterval::Day, disable_spend_logs Some(false) (writer.rs: an absent key keeps
+  the proxy's False), max_budget zero and every Option None. For the retention bounds add `pub const DEFAULT_BOUNDS:
+  CleanupBounds` in retention.rs (batch size 1_000, 500 batches, 300 s run budget, 30 s batch timeout, 3 consecutive
+  failures, 500 ms backoff, 100_000 count cap, LiteLLM's constants.py values cleanup_defaults falls back to today) and
+  make cleanup_defaults fall back to its fields, so no default is written twice. The retention part of the Default is
+  `CleanupSettings { general: CleanupGeneralSettings::default(), defaults: DEFAULT_BOUNDS }`.
+
+
+  Unknown keys. GeneralSettings holds `#[serde(flatten)] retention: CleanupGeneralSettings`. serde_ignored never sees a
+  key that a flattened struct buffers, so this view reports no general_settings key as ignored (the comments at
+  sections/team_state/tests.rs L101 and sections/deployment_request_params.rs L29 record the same trap). The loader
+  refuses a key only when every view ignored it (unknown_paths, loader.rs L157-L180), so once registered this view
+  would let every unknown general_settings key load, for all sections. Drop the flatten. Add `RetentionView {
+  #[serde(default)] general_settings: CleanupGeneralSettings }` in retention.rs and a `#[serde(skip)] pub retention:
+  CleanupGeneralSettings` field on Raw, and override Section::parse for Raw: run parse_view::<Raw> and
+  parse_view::<RetentionView> over the same source, move the second view's general_settings into raw.retention, and
+  return `unknown_paths(&[own, retention])` collected into the BTreeSet as this view's ignored paths. A key both views
+  skip is then reported, a key either view reads is not, and CleanupGeneralSettings stays the one list of the nine
+  retention keys (the cleanup job decodes the live general settings with it). convert reads self.retention.
+  load_spend_storage_policy goes through `<Raw as Section>::parse`, and decode_spend_storage_policy decodes a
+  RetentionView from the same JSON bytes, so both keep reading the retention keys.
+
+
+  The cleanup schedule keys. LiteLLM's scheduler reads general_settings.maximum_spend_logs_cleanup_cron and
+  maximum_spend_logs_retention_interval (proxy_server.py L5313-L5320 and L7803-L7817), and betterlite's
+  cleanup_schedule.rs reads both from the live general settings (CLEANUP_CRON_KEY, RETENTION_INTERVAL_KEY), but no
+  view accepts them, so a file with either is refused. Add both to GeneralSettings as `JsonValue` fields with a
+  leading underscore and a serde rename to the key, read by nothing in this crate: the schedule checks the values
+  when it builds the trigger, where LiteLLM logs and skips a bad one.
+
+
+  Keys another section reads. Two keys this view shares with registered sections answer differently today, so
+  registration would refuse documents those sections load:
+
+  - general_settings.missing_session_id: request_metadata_safety loads any text and keeps an unknown one as
+  Unrecognized (its loads_settings cases unknown and empty_text, through the loader), as LiteLLM warns and ignores it
+  per request (litellm_pre_call_utils.py L854-L860), while this view's missing_session_id refuses it. The spend side
+  only asks `== "omit"` (spend_tracking_utils.py L860-L866), and betterlite's spend payload only compares with
+  Some(Omit). Make a text other than generate, reject or omit load as None; a non-text value stays InvalidScalar
+  under the path, as request_metadata_safety refuses it. In spend_storage/tests.rs, an_unknown_missing_session_policy_fails_loading
+  keeps only its number case, and its ignore and Omit cases move to a test that expects None.
+
+  - litellm_settings.max_budget: auth_model_budgets (and auth_key_validation over its Raw) loads the text "inf" as
+  Decimal::MAX and "NaN" and "-inf" as zero, LiteLLM's `max_budget > 0` gate on float(value) (proxy_server.py
+  L6436-L6437, sections/auth_model_budgets.rs L52-L64), while writer.rs's max_budget parses with parse_money and
+  refuses all three. The spend writer reads the value only as `max_budget > Decimal::ZERO` (betterlite-db
+  spend_writer/accounting/entities.rs L122). Make auth_model_budgets' parse_budget `pub(crate)` and pass it to
+  resolve_number in writer.rs in place of parse_money, so both sections share one parse.
+
+
+  Per-call environment reads. The loader converts this view once with the process environment, which is what
+  LiteLLM's import-time constants read (constants.py L395, L529, L1780-L1806). Two of its values LiteLLM reads per
+  call instead, after load_config has applied environment_variables: STORE_PROMPTS_IN_SPEND_LOGS through
+  get_secret_bool (spend_tracking_utils.py L1714-L1717) and SPEND_LOGS_URL in the spend log flush (utils.py L7334).
+  runtime_max_prompt_length and runtime_dequeue_count already give a consumer the loaded value plus a live snapshot;
+  do the same for these two. store_prompts_in_spend_logs becomes the general_settings flag alone (true, or a text
+  equal to "true" in any case, as store_prompts reads it today), and `pub fn runtime_store_prompts(configured: bool,
+  environment: Option<&str>) -> bool` keeps today's rule for the environment value, so a consumer passes the
+  resolved environment's STORE_PROMPTS_IN_SPEND_LOGS. resolves_prompts_storage_from_config_or_environment in
+  spend_storage/tests.rs calls it, and the oracle helper tools/oracle/src/helpers/logging/spend_bodies.rs answers
+  store_bodies through it, so the spend-bodies cases keep their answers. Make queue.rs's logs_url `pub` and re-export
+  it from spend_storage, so B10388's install reads SPEND_LOGS_URL from the resolved environment through the same rule
+  (an empty value counts as unset).
+
+
+  The startup test. lifespan/startup/model_sync/tests.rs's handoff_model_sync_deployment_stops_start_on_a_bad_partition_look_ahead
+  puts SPEND_LOG_PARTITION_PRECREATE_AHEAD=soon in the process environment, and start_handoff loads the harness config
+  under that environment and unwraps the load (lifespan/tests/handoff_support.rs L78-L87). Once the section is
+  registered the load itself fails and the test panics before start. Give the test a config whose
+  environment_variables block sets SPEND_LOG_PARTITION_PRECREATE_AHEAD to "soon" and leave the process environment
+  empty: the loader converts sections with the process environment only, start overlays environment_variables before
+  model_sync (lifespan/config_load/environment.rs), so the test keeps checking the spend_storage_policy step both before
+  and after the two lines. B10541 flips it when model_sync reads the section.
+
+
+  Layout. spend_storage.rs counts 298 of its 300 lines. Move load_spend_storage_policy, PolicyInput, SpendStorageError
+  and decode_spend_storage_policy into a new spend_storage/policy.rs (declare it in spend_storage.rs) and re-export the
+  four with one `pub use self::policy::{...};` line, so betterlite_config::spend_storage::load_spend_storage_policy and
+  the rest keep their paths for the server tests, the oracle helper tools/oracle/src/helpers/logging/spend_bodies.rs
+  and the spend_storage_policy fuzz target.
+
+
+  Tests. spend_storage/tests.rs is at 926 of 1000 lines, so the new ones go in spend_storage/tests/view.rs, declared with
+  `mod view;` in tests.rs. `defaults_match_an_empty_document`: Settings::default() equals load_spend_storage_policy("",
+  empty environment). `view_reports_an_unknown_general_settings_key`: Raw::parse over general_settings with
+  vendor_flag: 1, maximum_spend_logs_retention_period: 30d, disable_spend_logs: true and maximum_spend_logs_cleanup_cron:
+  "0 3 * * *" gives an ignored set holding general_settings.vendor_flag and none of the other three, and raw.retention
+  holds the 30d. `view_reports_an_unknown_litellm_settings_key`: litellm_settings.vendor_flag is reported,
+  litellm_settings.cold_storage_custom_logger is not. `view_reports_an_unknown_top_level_key`. `retention_keys_reach_the_loaded_policy`:
+  load_spend_storage_policy keeps the 30d in retention.general. `null_settings_blocks_keep_the_defaults`:
+  "general_settings: null" and "litellm_settings: null" load as Settings::default(), since registered sections such
+  as claude_gateway_policy load those documents. `runtime_store_prompts_reads_the_live_value` (rstest: a false flag with "true" and "TRUE" gives true, with "yes" or none gives false, a true flag stays true). `unknown_missing_session_text_loads_as_none` (rstest: ignore, Omit,
+  empty text). `non_finite_budget_text_loads` (rstest: "inf" gives Decimal::MAX, "NaN" and "-inf" give zero, through
+  load_spend_storage_policy and decode_spend_storage_policy). Seeds: crates/betterlite-config/fuzz/corpus/config_yaml/spend-storage-view-*.yaml
+  (at least retention and cleanup keys beside an unknown general key, a non-finite budget, an unknown
+  missing_session_id), replayed by `replays_the_config_yaml_corpus` in tests/view.rs through
+  load_spend_storage_policy (every seed loads or fails with a ConfigError), and one new JSON seed in
+  fuzz/corpus/spend_storage_policy/ with retention keys under general_settings, replayed by the existing
+  replays_the_spend_storage_policy_corpus.
+scope:
+  paths:
+    - crates/betterlite-config/src/spend_storage.rs
+    - crates/betterlite-config/src/spend_storage/**
+    - crates/betterlite-config/src/sections/auth_model_budgets.rs
+    - "crates/betterlite-config/fuzz/corpus/config_yaml/spend-storage-view-*"
+    - crates/betterlite-config/fuzz/corpus/spend_storage_policy/**
+    - crates/betterlite/src/lifespan/startup/model_sync/tests.rs
+    - tools/oracle/src/helpers/logging/spend_bodies.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6620-L6628
+    why: load_config sets every other litellm_settings key on the litellm module, cold_storage_custom_logger included.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5313-L5320
+    why: The six general_settings keys the spend log cleanup schedule reads, the cron and the interval among them.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L7803-L7817
+    why: A bad cron or interval is logged when the trigger is built, never refused at load.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L854-L860
+    why: An unknown missing_session_id text is warned about and ignored per request.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_tracking_utils.py#L860-L866
+    why: The spend side only compares missing_session_id with "omit".
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6436-L6437
+    why: max_budget is float(value), so "inf", "-inf" and "NaN" load.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L1780-L1806
+    why: The spend log cleanup, partition and queue defaults the Default and DEFAULT_BOUNDS keep.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/spend_tracking/spend_tracking_utils.py#L1714-L1717
+    why: STORE_PROMPTS_IN_SPEND_LOGS is read per call, after environment_variables apply.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/utils.py#L7334
+    why: The spend log flush reads SPEND_LOGS_URL per call.
+dod:
+  - text: Settings has a Default equal to the policy an empty document loads, and every retention bound default is written once.
+    proof: [view-tests]
+  - text: >-
+      The view reports an unknown general_settings, litellm_settings or top-level key as ignored, reads the nine
+      retention keys and the two cleanup schedule keys, and load_spend_storage_policy and decode_spend_storage_policy
+      keep the retention values.
+    proof: [view-tests, corpus]
+  - text: >-
+      An unknown missing_session_id text loads as None and "inf", "NaN" and "-inf" budgets load through
+      auth_model_budgets' parse, so the view loads every document request_metadata_safety and auth_model_budgets load;
+      null settings blocks keep the defaults.
+    proof: [view-tests, regressions]
+  - text: >-
+      store_prompts_in_spend_logs holds the general_settings flag alone, and runtime_store_prompts and logs_url decide
+      from a live environment value, as LiteLLM reads both per call; the spend-bodies helper cases keep their answers.
+    proof: [view-tests, regressions, spend-bodies-cases]
+  - text: The bad partition look-ahead startup test reaches the spend_storage_policy step through environment_variables.
+    proof: [startup-test]
+checks:
+  mutants_tests: 'test(/^spend_storage::/) | test(/^sections::auth_model_budgets::/) | test(/^sections::auth_key_validation::/)'
+  optional: [mutants]
+  commands:
+    - id: view-tests
+      why: the Default, the parse override, the cleanup keys or the shared answers are missing or wrong
+      run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^spend_storage::tests::view::/) - test(replays_the_config_yaml_corpus)'
+    - id: corpus
+      why: the view's YAML or JSON decoder gained no replayed seed
+      run: >-
+        test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- 'crates/betterlite-config/fuzz/corpus/config_yaml/spend-storage-view-*')"
+        && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- crates/betterlite-config/fuzz/corpus/spend_storage_policy)"
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^spend_storage::tests::view::replays_the_config_yaml_corpus/) | test(/^spend_storage::tests::replays_the_spend_storage_policy_corpus/)'
+    - id: regressions
+      why: the shared budget parse, the moved policy functions or the missing_session_id change broke a spend storage or budget section test
+      run: >-
+        grep -q 'pub(crate) fn parse_budget' crates/betterlite-config/src/sections/auth_model_budgets.rs
+        && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^spend_storage::/) | test(/^sections::auth_model_budgets::/) | test(/^sections::auth_key_validation::/) | test(/^sections::request_metadata_safety::/)'
+    - id: spend-bodies-cases
+      why: the oracle helper still answers store_bodies from the loaded flag alone
+      run: >-
+        grep -q 'runtime_store_prompts' tools/oracle/src/helpers/logging/spend_bodies.rs
+        && cargo run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-logging -- tools/oracle/cases/helpers/spend-bodies
+    - id: startup-test
+      why: the look-ahead test still loads its config under the bad process environment
+      run: >-
+        grep -q 'environment_variables' crates/betterlite/src/lifespan/startup/model_sync/tests.rs
+        && cargo nextest run --locked -p betterlite --no-tests=fail -E 'test(/^lifespan::startup::model_sync::tests::handoff_model_sync_deployment_/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The two registration lines in sections.rs: the architect, after this task merges. Moving model_sync, the logging start, the S3 loggers and the booted case onto config.sections.spend_storage: B10541."
+  - "Reading the policy in the spend runtime install: B10388, from config.sections.spend_storage once B10541 lands."
+  - "Changing what request_metadata_safety, auth_model_budgets or auth_pricing load: their answers are the reference here, and this task only makes the spend view agree."
+pitfalls:
+  - "serde_ignored reports a field typed IgnoredAny as ignored, so the two cleanup schedule keys are JsonValue fields, never IgnoredAny."
+  - "unknown_paths returns the outermost paths only and treats a parent as covering its children; collect its Vec into the BTreeSet as it comes, without adding the views' own sets."
+  - "RetentionView has no litellm_settings field, so its ignored set holds the whole litellm_settings path; that is what lets a litellm_settings key this view reads stay known."
+  - "Keep `#[serde(default)]` on both views' settings fields: a document without general_settings must parse into the defaults."
+  - "auth_model_budgets' parse_budget trims the text before it parses, parse_money does not; check the existing max_budget tests in spend_storage/tests.rs still hold and fix any whose spelling changes answer."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

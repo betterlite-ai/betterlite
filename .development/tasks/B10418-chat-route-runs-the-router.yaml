@@ -194,7 +194,7 @@ oracle_cases:
 deviations: []
 out_of_scope:
 - "The router's target, the per-attempt logging and the one RouterCalls instance: B9946. The cooldown read and the no-deployment facts: B10405. The budget filter: B10417. Scoped weights in the router's simple shuffle: B10425."
-- "Completions and embeddings on the router: B10419. Images: B10420. Audio: B10429. Responses create: B10421. Responses reads by id and moderations: B10430. Realtime, realtime secrets and token counting, and deleting routing::simple_shuffle: B10422."
+- "Completions and embeddings on the router: B10419. Images: B10420. Audio: B10429. Responses create: B10421. Responses reads by id and moderations: B10430. Realtime, realtime secrets and token counting: B10577. Deleting routing::simple_shuffle: B10422."
 - "route_request's acompletion batch branch (a comma-separated model to abatch_completion or abatch_completion_fastest_response, route_llm_request.py L499-L510): B10432, through the router's batch calls. The user_config branch: B10433. Until they land, MessagesCallSteps answers both as B9800 does today."
 - "The CLI user_model on the direct branch: B10320."
 pitfalls:

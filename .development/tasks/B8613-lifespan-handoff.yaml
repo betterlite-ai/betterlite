@@ -218,6 +218,7 @@ dod:
     proof: [shared-policies]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^lifespan::/) | test(/^sections::legacy_guardrails::/) | test(/^state::shared::/) | test(/^server::/)'
   commands:
     - id: handoff-tests
       why: the classes are built twice or before the guardrails load, a NotBuilt kind starts anyway, ProxyLogging reads a stale source, or a vendor port gets the wrong value

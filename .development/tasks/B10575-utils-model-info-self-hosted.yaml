@@ -1,0 +1,82 @@
+id: B10575
+title: /utils/model_info asks Ollama and Lemonade servers through the self-hosted metadata source
+description: >-
+  LiteLLM's model_info_lookup (GET /utils/model_info, proxy_server.py L14105-L14135, behind user_api_key_auth) calls
+  litellm.get_model_info(model, custom_llm_provider) and answers 404 unless the answer's key is in litellm.model_cost.
+  For an Ollama or Lemonade model get_model_info first asks the server (utils.py L5966-L5990), so the route POSTs
+  /api/show or GETs /models/{name} before it answers, also when it then answers 404. betterlite's model_info_fields
+  (crates/betterlite-server/src/utility_routes/model_info.rs L105-L130) passes NoDynamicMetadata, and
+  docs/deviations/B8598.yaml keeps that as a deviation ("The model_info route answers from the static cost map with no
+  dynamic provider lookup ...") whose reason does not hold: the route needs a key in LiteLLM and in betterlite
+  (betterlite-auth inference_routes.rs lists it), and the server base comes from config, never from the query.
+
+
+  Pass B10573's SelfHostedMetadata instead: a SelfHostedHttp over state.shared.client,
+  SelfHostedCredentials::from_config(&state.config) and the route's own metadata.cost_map.entries as its known names.
+  The rest of the route stays as it is: the typed fields, the provider overlay, the supported parameters and the raw
+  entry merged over them. Delete that B8598 row.
+
+
+  HTTP case tools/oracle/cases/utils/self-hosted-model-info.yaml: general_settings.master_key sk-test and
+  background_health_checks false, one model_list deployment of openai/gpt-4o-mini so startup asks no self-hosted
+  server, env OLLAMA_API_BASE={{upstream}} and LEMONADE_API_BASE={{upstream}}/api/v1, and two steps with Authorization:
+  Bearer sk-test. GET /utils/model_info?model=ollama/test-runtime, upstream 200 with model_info.llama.context_length
+  8192: LiteLLM POSTs /api/show with {"name": "test-runtime"} and answers 404, since test-runtime is no cost-map key.
+  GET /utils/model_info?model=lemonade/test-runtime, upstream 200 with recipe_options.ctx_size 8192: LiteLLM GETs
+  /api/v1/models/test-runtime and answers 404. Compare status, body and content-type, and the upstream method, path,
+  body, authorization and content-type. Before this task betterlite answers the same 404 without either request, so
+  the case fails on the request count.
+
+
+  Tests in utility_routes/tests.rs, names starting `self_hosted_`, against a local TCP server on the multi-thread
+  runtime: an Ollama model's lookup sends one POST /api/show and a Lemonade model's one GET, both through the configured
+  bases; an openai model's lookup sends nothing and answers as before. Roughly 80 changed lines.
+scope:
+  paths:
+  - crates/betterlite-server/src/utility_routes/model_info.rs
+  - crates/betterlite-server/src/utility_routes/tests.rs
+  - docs/deviations/B8598.yaml
+  - tools/oracle/cases/utils/self-hosted-model-info.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L14105-L14135
+  why: The route, its auth dependency, its lookup and its 404.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5966-L5990
+  why: get_model_info asks the provider config before the static map.
+dod:
+- text: >-
+    /utils/model_info asks an Ollama or Lemonade server as LiteLLM does and answers with the same status and body,
+    and the B8598 row that excused the static lookup is gone.
+  proof: [self-hosted-tests, no-static-row, oracle]
+- text: The utility route tests keep passing.
+  proof: [regressions]
+checks:
+  optional: []
+  commands:
+  - id: self-hosted-tests
+    why: the route still reads the static map only, or asks a server for another provider
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^utility_routes::tests::self_hosted_/)'
+  - id: no-static-row
+    why: the route still passes NoDynamicMetadata or the B8598 row still excuses it
+    run: >-
+      test -z "$(grep -n 'NoDynamicMetadata' crates/betterlite-server/src/utility_routes/model_info.rs)"
+      && test -z "$(grep -n 'no dynamic provider lookup' docs/deviations/B8598.yaml)"
+  - id: regressions
+    why: the source broke another utility route test
+    run: >-
+      grep -q 'SelfHostedMetadata' crates/betterlite-server/src/utility_routes/model_info.rs
+      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^utility_routes::/)'
+oracle_cases:
+- tools/oracle/cases/utils/self-hosted-model-info.yaml
+deviations: []
+out_of_scope:
+- "The source, its transport and its credentials: B10573, before this task."
+- "Which cost map the utility routes read (the bundled asset today, the live snapshot after B10410): B10410. This task reads metadata.cost_map as it stands when it starts."
+- "Registered deployments are not in the utility routes' map, so /utils/model_info answers 404 for a registered Ollama or Lemonade model where LiteLLM's live map answers 200. That is the router registry against the catalog store, which no task joins yet; the architect decides its owner (planner report, 12-20)."
+pitfalls:
+- "The route answers 404 for both models in LiteLLM; the request each lookup sends is the whole difference, so do not add a deployment to make a step answer 200."
+- "B10410 edits the same file (MetadataState::build's source); change only the dynamic source argument and its construction."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

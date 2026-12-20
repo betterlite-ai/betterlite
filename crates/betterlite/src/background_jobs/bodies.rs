@@ -1,4 +1,4 @@
-mod adapters;
+pub(crate) mod adapters;
 pub mod error;
 pub mod finops;
 pub mod inputs;

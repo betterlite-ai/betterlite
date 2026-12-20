@@ -1,0 +1,13 @@
+id: B10567
+milestone: M8 platform
+title: Held Bedrock, OpenAI moderation, Rubrik and Straiker guardrails answer their LiteLLM streaming attributes
+status: todo
+depends_on: [B10566, B10305, B10306, B10427, B3726]
+file: tasks/B10567-held-vendor-streaming-attributes.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

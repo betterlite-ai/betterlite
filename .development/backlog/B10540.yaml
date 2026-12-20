@@ -1,0 +1,13 @@
+id: B10540
+milestone: M8 platform
+title: Streamed chat requests run their post_call guardrails through the booted proxy in B6260's and B6370's cases
+status: todo
+depends_on: [B10341, B10566, B8803, B8633, B6260, B6370, B3771]
+file: tasks/B10540-guardrail-stream-cases.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

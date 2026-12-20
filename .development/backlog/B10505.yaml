@@ -2,7 +2,7 @@ id: B10505
 milestone: M8 platform
 title: "GDC, Bytez, CometAPI and Compactifai read their provider variables in Compatible's credential stage"
 status: todo
-depends_on: [B10494, B10493, B10476]
+depends_on: [B10493, B10476]
 file: tasks/B10505-compatible-arm-credentials.yaml
 covers: []
 parent: null

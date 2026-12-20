@@ -1,0 +1,252 @@
+id: B10570
+title: The Responses tool-call cache keeps each caller's tool calls apart
+description: >-
+  Security fix. LiteLLM keeps one module-level `TOOL_CALLS_CACHE = InMemoryCache()` (responses/
+  litellm_completion_transformation/transformation.py L140) and keys it by the bare provider call id: a bridged chat
+  answer stores every tool call under its id (L2155-L2160), and a later request that sends only a
+  `function_call_output` for that id gets the stored call put in front of its tool message (L1642-L1644). Nothing ties
+  the entry to the caller who made it, so on a multi-tenant proxy any caller who knows another tenant's call id gets
+  that tenant's tool name and arguments sent upstream as its own assistant turn, which the model can repeat back and
+  the caller's spend logs record. The v3 limiter (parallel_request_limiter_v3.py L3607-L3626) and the input tokens
+  route read the same cache, so their counts depend on another tenant's calls too. B10395 made this one cache in
+  Shared (`Shared.tool_calls: Arc<DualLocalCache>`, betterlite-server state/shared.rs), and every reader on main reads
+  it unscoped: the bridge (api/responses_routes/chat.rs), the stream estimate (responses_routes/stream/cost.rs and
+  estimate.rs), the input tokens route (routes/responses_input_tokens.rs into api/responses_input_tokens/tokens.rs)
+  and the v3 limiter (server/parallel_limiter.rs into proxy_logging/v3_limiter/hook_ports/estimation_ports.rs). This
+  task gives every entry its caller's scope and makes an unscoped read of the server cache impossible to write.
+
+
+  Scoped views in betterlite-context. DualLocalCache (local_ttl_cache/dual.rs) gains `pub scope:
+  Option<CredentialIdentity>`, None for every cache built today. When it is Some, `get` and `set` use
+  `scope.cache_key(key)` in place of the key, the length-prefixed authority, principal and key that local_ttl_cache's
+  CredentialIdentity (credential.rs) already builds for credential caches, so no two scopes and keys can meet in one
+  stored text; derive Clone on CredentialIdentity. `pub fn scoped(&self, identity: CredentialIdentity) -> Self` answers
+  a view over the same memory (Arc::clone of `memory`, the same TTL and diagnostics) with that scope. Every view of one
+  cache shares its 200 items and 600 s TTL, as LiteLLM's one cache does. `new` and `with_clock` set None, and the
+  DualLocalCache struct literals in betterlite-bedrock (credentials/chain.rs and seven test support files), the rag
+  bedrock_ingestion tests and five oracle bedrock helpers listed in scope add `scope: None`.
+
+
+  The store in betterlite-core. New module api/responses_tool_results/caller_store.rs (declare `pub mod
+  caller_store;` in responses_tool_results.rs), next to the writer and reader B10395 put in tool_output.rs.
+  `ToolCallIdentity<'caller> { tenant, user_id, team_id }`, each `Option<&'caller str>`; `enum
+  ToolCallCaller<'caller> { Unauthenticated, Authenticated(ToolCallIdentity<'caller>) }`; and `ToolCallStore`, whose
+  fields stay private so nothing outside reads the cache unscoped: the root DualLocalCache and the clock. `new(clock)
+  -> Result<Self, RedactionError>` builds the root with `DualLocalCache::with_clock`. `for_caller(&self, caller:
+  &ToolCallCaller<'_>) -> Arc<DualLocalCache>` answers: for Unauthenticated, the root scoped to one fixed identity, authority `open`
+  with an empty principal, that every unauthenticated caller shares as LiteLLM's one cache, since a proxy without auth
+  has no tenants; for Authenticated, the root scoped to the first non-empty of tenant, user id and team id, as CredentialIdentity authority `key`, `user` or `team` with the
+  value as principal; for Authenticated with none of them, a new empty DualLocalCache over the same clock and the
+  root's diagnostics (`DualLocalCache::new(None, None, &Settings::default(), ..)`), so that request replays nothing and
+  its writes die with it. for_caller never answers the unscoped root: every caller's keys are length-prefixed, so no
+  call id a caller sends can spell another scope's stored text.
+
+
+  The caller in betterlite-server. The scope comes from the authenticated key only, never from request JSON. Reuse
+  the derivation sensitive routing already has: SessionPrincipal::from(&UserAPIKeyAuth) in
+  proxy_logging/session_hooks/fields.rs, whose tenant is the digest only a verified virtual key vouches for (the
+  master key's alias for master key callers) and a fingerprint of any other presented credential, plus the key's
+  user and team ids. Make `fields` and SessionPrincipal pub(crate), add `impl From<&SessionPrincipal> for
+  ToolCallIdentity` beside the PrincipalIdentity one, and one helper there, `pub(crate) fn caller_tool_calls(store:
+  &ToolCallStore, master_key: bool, auth: Option<&UserAPIKeyAuth>) -> Arc<DualLocalCache>`. It reads the auth's
+  SessionPrincipal (the default one when auth is None): a caller with a tenant, user or team id is Authenticated
+  with them, so a JWT or custom-auth caller stays apart even on a proxy without a master key; a caller with none is
+  Authenticated with no identity when master_key is true (it gets the empty cache) and Unauthenticated when it is
+  false, where nothing authenticates callers and LiteLLM's one cache applies. master_key is
+  `general_settings.master_key.is_some()`; the input tokens adapter already derives its Authentication from it.
+
+
+  Readers and writers. Shared.tool_calls becomes `Arc<ToolCallStore>`, built in server/shared_state.rs derive with
+  `ToolCallStore::new(wall_clock())`, keeping SharedStateError::ToolCalls. Responses create: Provider
+  (responses_routes/provider.rs) gains `tool_calls: Arc<DualLocalCache>`, which handler.rs execute builds once from
+  the request's context and source key, and ChatBridge::respond passes it as ResponseChatCall's cache. The plain
+  answer, the stream's finalize write (it keeps the Arc in StreamSetup), the background polling worker and the
+  agentic continuation all run through execute and Provider, so they keep the caller's view for as long as they live.
+  Stream estimate: events() in stream.rs hands StreamCost::new the caller's view from its context. Input tokens:
+  ResponsesInputTokensState.cache becomes `Option<Arc<ToolCallStore>>` and tokens.rs reads
+  `caller_tool_calls(store, state.authentication == Authentication::Required, source key of the caller)`.
+  v3 limiter: HookPortInputs.responses_cache becomes `Arc<ToolCallStore>`, OwnedResponsesInput keeps the store and a
+  `master_key` flag that port_inputs sets from the config, and builds the caller's view per request from the
+  request's auth. That auth reaches it through betterlite-rate-limit: ResponsesInputRequest, TokenEstimateRequest and
+  ProjectIoRequest gain `auth: &UserAPIKeyAuth`, FlowContext.auth fills ProjectIoRequest in reserve_project_io and
+  TokenEstimateRequest in estimate_tokens, and responses_chat_messages takes it from estimate_precise_input_tokens.
+  Update the oracle helpers b939.rs (the input tokens state) and rate_limit/b3043.rs (ProjectIoRequest).
+
+
+  Tests. betterlite-context local_ttl_cache tests named `scoped_`: two views with different identities over one cache
+  never read each other's entry while a second view with the same identity does; the unscoped root never reads a
+  scoped entry; scoped views fill one 200-item capacity. betterlite-core caller_store tests, each writing through
+  B10395's store_tool_calls and reading through tool_call_output_messages: `other_keys_never_read_a_call` (tenant B
+  gets only the tool message, tenant A gets the replayed call), `keyless_callers_scope_by_user_then_team` (rstest:
+  tenant beats user, user beats team, team alone), `identityless_callers_share_nothing`,
+  `unauthenticated_callers_share_one_cache` (and an Authenticated view cannot read that entry),
+  `anonymous_callers_cannot_name_a_scoped_entry` (an Unauthenticated view sends a user-scoped entry's stored text as
+  call_id and gets no call), and
+  `crafted_call_ids_stay_in_their_scope` (tenant B sends as call_id the stored text of tenant A's entry and gets no
+  call). betterlite-server session_hooks tests named `tool_call_callers_` check the helper: a virtual key, the master
+  key, a key-less caller with a user id on proxies with and without a master key, an empty auth with a master key
+  (the empty cache) and without one (the shared cache). Route tests in a new responses_routes/tests/tool_call_scopes.rs, over the master key as the request's caller
+  and a second key's view from caller_tool_calls with `UserAPIKeyAuth::construct` over another api_key:
+  `bridge_stores_under_the_callers_key` (plain and stream, rstest), `bridge_never_replays_another_keys_call` (an
+  entry stored in the other key's view leaves the upstream body without the assistant tool call, one in the master's
+  view puts it there), `input_tokens_count_only_the_callers_calls`, `stream_estimate_reads_only_the_callers_calls`
+  and `unauthenticated_proxy_shares_one_cache` (a config without master_key). hook_ports tests:
+  `responses_input_reads_only_the_callers_calls`. rate-limit responses_to_chat test
+  `responses_chat_messages_hands_on_the_auth`. Move B10395's tests that read `shared.tool_calls` directly
+  (create_route_aliases.rs, responses_routes/tests.rs, state/shared/tests.rs, hook_ports tests) onto the caller's
+  view. B10395's two HTTP cases run as the master key on both steps, so they must still pass unchanged; a cross-key
+  read cannot be an oracle case, since LiteLLM replays it.
+scope:
+  paths:
+    - crates/betterlite-context/src/local_ttl_cache/dual.rs
+    - crates/betterlite-context/src/local_ttl_cache/credential.rs
+    - crates/betterlite-context/src/local_ttl_cache/tests.rs
+    - crates/betterlite-core/src/api/responses_tool_results.rs
+    - crates/betterlite-core/src/api/responses_tool_results/caller_store.rs
+    - "crates/betterlite-core/src/api/responses_tool_results/caller_store/**"
+    - crates/betterlite-server/src/state/shared.rs
+    - crates/betterlite-server/src/state/shared/tests.rs
+    - crates/betterlite-server/src/server/shared_state.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks/fields.rs
+    - crates/betterlite-server/src/proxy_logging/session_hooks/tests.rs
+    - "crates/betterlite-server/src/proxy_logging/session_hooks/tests/**"
+    - crates/betterlite-server/src/api/responses_routes/provider.rs
+    - crates/betterlite-server/src/api/responses_routes/handler.rs
+    - crates/betterlite-server/src/api/responses_routes/chat.rs
+    - crates/betterlite-server/src/api/responses_routes/stream.rs
+    - crates/betterlite-server/src/api/responses_routes/stream/cost.rs
+    - crates/betterlite-server/src/api/responses_routes/tests.rs
+    - "crates/betterlite-server/src/api/responses_routes/tests/**"
+    - crates/betterlite-server/src/api/responses_input_tokens/ports.rs
+    - crates/betterlite-server/src/api/responses_input_tokens/tokens.rs
+    - crates/betterlite-server/src/api/responses_input_tokens/tests.rs
+    - "crates/betterlite-server/src/api/responses_input_tokens/tests/**"
+    - crates/betterlite-server/src/routes/responses_input_tokens.rs
+    - crates/betterlite-server/src/server/parallel_limiter.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/estimation_ports.rs
+    - crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/tests.rs
+    - "crates/betterlite-server/src/proxy_logging/v3_limiter/hook_ports/tests/**"
+    - crates/betterlite-server/src/proxy_logging/adapters/limiter/tests.rs
+    - crates/betterlite-rate-limit/src/token_estimation/services.rs
+    - crates/betterlite-rate-limit/src/token_estimation/input_text.rs
+    - crates/betterlite-rate-limit/src/token_estimation/estimate.rs
+    - "crates/betterlite-rate-limit/src/token_estimation/tests/**"
+    - crates/betterlite-rate-limit/src/project_admission.rs
+    - "crates/betterlite-rate-limit/src/project_admission/tests/**"
+    - crates/betterlite-rate-limit/src/pre_call_hook/reservation.rs
+    - crates/betterlite-bedrock/src/credentials/chain.rs
+    - crates/betterlite-bedrock/src/credentials/tests/support.rs
+    - crates/betterlite-bedrock/src/aws_settings/tests/support.rs
+    - crates/betterlite-bedrock/src/mantle_settings/tests/support.rs
+    - crates/betterlite-bedrock/src/mantle_responses/tests/support.rs
+    - crates/betterlite-bedrock/src/s3_access/tests/support.rs
+    - crates/betterlite-bedrock/src/sagemaker_runtime/runtime/tests.rs
+    - crates/betterlite-bedrock/src/openai_invoke/tests/identity.rs
+    - crates/betterlite-rag/src/bedrock_ingestion/client/tests.rs
+    - tools/oracle/src/helpers/bedrock/credentials/fixtures.rs
+    - tools/oracle/src/helpers/bedrock/aws_settings/fixtures.rs
+    - tools/oracle/src/helpers/bedrock/aws_settings/io.rs
+    - tools/oracle/src/helpers/bedrock/mantle_settings/fixtures.rs
+    - tools/oracle/src/helpers/bedrock/services_s3_access/fixtures.rs
+    - tools/oracle/src/helpers/server/b939.rs
+    - tools/oracle/src/helpers/rate_limit/b3043.rs
+    - docs/deviations/B10570.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L140-L140
+    why: TOOL_CALLS_CACHE, one module-level cache for every caller of the process.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L2155-L2160
+    why: The writer keys each tool call by its bare id, with nothing of the caller.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L1642-L1687
+    why: The reader puts whatever the id names in front of the caller's tool message.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/hooks/parallel_request_limiter_v3.py#L3607-L3626
+    why: The v3 limiter counts Responses input through the same transform and cache.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/handle_jwt.py#L2932-L2941
+    why: A JWT caller has no api_key, so a key hash alone cannot scope it; user and team ids do.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/user_api_key_auth.py#L1871-L1882
+    why: Without a master key the proxy authenticates nobody, so every caller is the same tenant.
+dod:
+  - text: >-
+      A scoped DualLocalCache view reads and writes only its own scope's entries over the shared memory, and the
+      existing caches keep their bare keys.
+    proof: [context-scopes, regressions]
+  - text: >-
+      ToolCallStore answers each caller a view scoped by key, else user, else team; a caller with none of them shares
+      one view on a proxy without a master key and gets an empty one on a proxy with one; and one caller never reads
+      another's stored call.
+    proof: [store-scopes, server-scopes]
+  - text: >-
+      The bridge's plain and streamed writes, its replay, the input tokens route, the stream estimate and the v3
+      limiter all read and write only the authenticated caller's view, and Shared exposes no unscoped cache.
+    proof: [server-scopes, rate-limit-auth]
+  - text: B10395's HTTP cases still replay the cached call for the same master key caller.
+    proof: [oracle]
+  - text: >-
+      docs/deviations/B10570.yaml has the security-fix row below, linking transformation.py L140, and the context,
+      core, server, rate-limit, bedrock and rag tests over the changed types still pass.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: context-scopes
+      why: a scoped view reads another scope's entry or the root reads a scoped one
+      run: >-
+        grep -q 'pub fn scoped' crates/betterlite-context/src/local_ttl_cache/dual.rs &&
+        cargo nextest run --locked -p betterlite-context --no-tests=fail -E 'test(/^local_ttl_cache::tests::scoped_/)'
+    - id: store-scopes
+      why: the store lets one key, user or team read another's tool call, or shares an identity-less caller's calls
+      run: cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_tool_results::caller_store::/)'
+    - id: server-scopes
+      why: a server reader or writer still uses an unscoped cache, or the caller comes from somewhere other than the authenticated key
+      run: >-
+        test -z "$(grep -rn 'DualLocalCache' crates/betterlite-server/src/state/shared.rs)" &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::tests::tool_call_scopes::/) | test(/^proxy_logging::session_hooks::tests::.*tool_call_callers_/) | test(/^proxy_logging::v3_limiter::hook_ports::tests::responses_input_reads_only_the_callers_calls$/)'
+    - id: rate-limit-auth
+      why: the limiter's Responses conversion never sees the request's auth
+      run: cargo nextest run --locked -p betterlite-rate-limit --no-tests=fail -E 'test(/^token_estimation::responses_to_chat::responses_chat_messages_hands_on_the_auth$/)'
+    - id: regressions
+      why: the new cache field, the store or the auth fields broke a cache, Responses, limiter, bedrock or rag test, or the deviation row is missing
+      run: >-
+        grep -q 'Security fix' docs/deviations/B10570.yaml &&
+        cargo nextest run --locked -p betterlite-context --no-tests=fail -E 'test(/^local_ttl_cache::/)' &&
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_tool_results::/) | test(/^api::responses_chat_call::/) | test(/^api::chat_response_stream/)' &&
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::/) | test(/^api::responses_input_tokens::/) | test(/^routes::responses_input_tokens::/) | test(/^state::shared::/) | test(/^server::parallel_limiter::/) | test(/^proxy_logging::v3_limiter::/) | test(/^proxy_logging::session_hooks::/) | test(/^proxy_logging::adapters::limiter::/)' &&
+        cargo nextest run --locked -p betterlite-rate-limit --no-tests=fail -E 'test(/^token_estimation::/) | test(/^project_admission::/) | test(/^pre_call_hook::/)' &&
+        cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/^credentials::/) | test(/^aws_settings::/) | test(/^mantle_settings::/) | test(/^mantle_responses::/) | test(/^s3_access::/) | test(/^sagemaker_runtime::/) | test(/^openai_invoke::/)' &&
+        cargo nextest run --locked -p betterlite-rag --no-tests=fail -E 'test(/^bedrock_ingestion::/)'
+oracle_cases:
+  - tools/oracle/cases/api/responses-tool-calls-cache/tool-output-replays-the-cached-call.yaml
+  - tools/oracle/cases/api/responses-tool-calls-cache/stream-completion-writes-the-cache.yaml
+deviations:
+  - what: >-
+      The Responses tool-call cache stores and reads each call under its caller's scope: the authenticated key
+      (its verified digest, the master key's alias, or a fingerprint of another credential), else the key's user id,
+      else its team id. A caller with none of them shares LiteLLM's one cache on a proxy without
+      general_settings.master_key, where nothing authenticates it, and gets no replay on a proxy with one. LiteLLM's TOOL_CALLS_CACHE is one module-level cache keyed by
+      the bare call id, so any caller who sends another caller's call_id gets that call's name and arguments replayed
+      upstream and counted.
+    why: >-
+      Security fix: one tenant must not read another tenant's tool calls through a guessed or leaked call id. A caller
+      that replays its own calls with the same key, user or team sees LiteLLM's behavior unchanged.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/responses/litellm_completion_transformation/transformation.py#L140-L140
+out_of_scope:
+  - "The writer, the reader and the one cache this task scopes: B10395. Its HTTP cases stay as they are."
+  - "betterlite-python's Responses bridge, guardrail cache and NativeToolCalls (B10445): an SDK process has one caller, so it keeps LiteLLM's one process cache with bare keys."
+  - "The router's pre-call token count and context compaction: B8630's pre-call adapter with the router assembly that builds it, and B336. They take the caller's view per request from caller_tool_calls, never a cache held from startup."
+  - "The guardrail classes' tool_cache: B8613 builds it as its own cache, so no guardrail reads Shared's entries and nothing leaks there; that guardrails miss the replayed call LiteLLM's see is a parity gap, not this fix."
+  - "SessionHistory's input_cache and its ToolCallCache repair reader (responses_session_history, responses_tool_repair): no production code builds a SessionHistory at main, only tests and the oracle."
+  - "routing/classifier_context.rs responses_messages takes a cache but has no production caller at main."
+  - "One tenant can still evict another's entries by filling the shared 200 items, as in LiteLLM; that is capacity, not a read."
+pitfalls:
+  - "Never join the scope and the call id with a separator: the call id on the read side is the caller's own text, so use CredentialIdentity's length-prefixed cache_key, and crafted_call_ids_stay_in_their_scope must stay red without it."
+  - "The tenant must come from SessionPrincipal, not account_limits' hashed_api_key or key_identity's token_hash alone: safe_hash_api_key returns a non-sk- credential as given, so a custom-auth caller could present another key's digest; routing_key_id trusts a digest only from a verified virtual key."
+  - "Every master key caller has the same tenant (litellm_proxy_master_key), so B10395's two oracle cases keep working; a test that expects two master key requests to be apart is wrong."
+  - "The stream's finalize write runs after execute returns; hand the view into StreamSetup as an Arc, never rebuild it from Shared there."
+  - "The limiter's auth for a request without an AuthContext is default_management_auth's empty key, so OwnedResponsesInput needs the master key flag to tell a proxy without auth (shared cache) from an identity-less caller on a proxy with a master key (empty cache)."
+  - "rate-limit's token_estimation tests are #[path] mounts, so their filter is token_estimation::responses_to_chat:: with no tests:: segment."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

@@ -1,0 +1,13 @@
+id: B10573
+milestone: M8 platform
+title: A production DynamicMetadataSource asks Ollama's /api/show and Lemonade's /models/{name} over the server's outbound client
+status: todo
+depends_on: []
+file: tasks/B10573-self-hosted-metadata-source.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

@@ -81,7 +81,7 @@ description: >-
   pricing error writes null, as _response_cost_calculator answers None when it cannot price (L1798-L1961). A result without a map gets the timing on the state with
   logging_state::events::set_response_timing_metrics when there is one, and nothing otherwise. B10469's success cost
   port shares the slot's service, so state/cost_service.rs's Slot keeps its service as `Result<Arc<CostService<..>>, SlotError>`;
-  its readers keep compiling through deref. Where B8630's assembly builds RouterCompletionParts (router_completion,
+  its readers keep compiling through deref. Where B10548's assembly builds RouterCompletionParts (router_completion,
   or B8631's completion_parts when it is the one), pass an AttemptMetadata with the slot's service, a
   TokenizerCounter (spend/estimates/counter.rs) over a counter from betterlite-tokenizer's runtime_counter, built over
   the config, the outbound client and the bundled catalog as ChatCalls::new builds its own, and the detailed timing

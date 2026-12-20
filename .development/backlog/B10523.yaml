@@ -2,7 +2,7 @@ id: B10523
 milestone: M8 platform
 title: Vector store retrieve, list and delete run on the router, so a completion_model or --model picks its deployment
 status: todo
-depends_on: [B10484, B8636, B8354, B10435, B10434]
+depends_on: [B8636, B8354, B10435, B10434]
 file: tasks/B10523-vector-store-reads-on-router.yaml
 covers: []
 parent: null

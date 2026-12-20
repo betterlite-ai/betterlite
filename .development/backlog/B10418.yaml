@@ -2,7 +2,7 @@ id: B10418
 milestone: M8 platform
 title: The chat route routes through route_request and the router's acompletion, with retries, fallbacks, cooldowns and budgets
 status: todo
-depends_on: [B9946, B10196, B8804, B8631, B8803, B8633, B10346, B10353, B10178, B10404, B10405, B10417, B10425, B9947, B9948, B10457]
+depends_on: [B9946, B10196, B8804, B8631, B8803, B8633, B10346, B10353, B10178, B10404, B10405, B10417, B10425, B9947, B9948, B10457, B10555]
 file: tasks/B10418-chat-route-runs-the-router.yaml
 covers: []
 parent: null

@@ -1,0 +1,70 @@
+id: B10550
+title: The chat parameter source answers the configs whose lists sit in betterlite-provider's dispatch modules
+description: >-
+  B10542's ChatParams (crates/betterlite-provider/src/api/chat_params.rs) answers LiteLLM's get_supported_openai_params
+  (get_supported_openai_params.py L39-L60, the chat config path) for OpenAI, Azure, Anthropic, Bedrock and Vertex, and
+  lists every other ChatConfigTag in one arm answering None. Many of those configs already have their list in
+  betterlite-provider, private to the family dispatch module that maps a call's params: hosted_platform_dispatch
+  (Fireworks, Together, Groq, Cloudflare, Perplexity, NVIDIA NIM: gateway/params.rs `supported`), self_hosted_dispatch,
+  regional_host_dispatch, gateway_provider_dispatch, data_cloud_dispatch, enterprise_ml_dispatch,
+  agent_platform_dispatch, aiohttp_openai_dispatch, model_hub_dispatch, studio_dispatch and the others a grep for
+  `fn supported` under crates/betterlite-provider/src/*_dispatch finds. This task moves those tags out of the None arm.
+
+
+  For each tag whose config list a dispatch module already computes, make that function `pub(crate)` (and its module
+  path, where a parent keeps it private) and call it from ChatParams with the inputs it already takes: the model, the
+  family's OpenAI base config and the catalog or capabilities ChatParams holds. Build no second list beside one that
+  exists; where a family computes its list inline inside its param mapping, lift the list into a function the mapping
+  and ChatParams both call. Tags this leaves in the None arm are B10551's.
+
+
+  Cases over B10542's b10542 operation under tools/oracle/cases/helpers/chat-params/: hosted-platforms (Groq, Fireworks
+  with and without a catalog entry, Together, Cloudflare, Perplexity, NVIDIA NIM) and self-hosted-and-regional (the
+  self-hosted, regional host and gateway provider families, two models each), with one seed per case in
+  tools/oracle/fuzz/corpus/helper_case/chat-params-<case>.yaml. Rust tests in api/chat_params/tests/dispatch_families.rs
+  (declared in api/chat_params/tests.rs) check each tag this task fills answers a list.
+scope:
+  paths:
+  - crates/betterlite-provider/src/api/chat_params.rs
+  - crates/betterlite-provider/src/api/chat_params/**
+  - crates/betterlite-provider/src/*_dispatch.rs
+  - crates/betterlite-provider/src/*_dispatch/**
+  - tools/oracle/cases/helpers/chat-params/**
+  - tools/oracle/fuzz/corpus/helper_case/chat-params-*
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_supported_openai_params.py#L39-L60
+  why: The chat config path these tags answer through.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L8710-L8766
+  why: Which config each provider's chat calls get.
+dod:
+- text: Every chat config whose list a betterlite-provider dispatch module computes answers that list through ChatParams, and the module and ChatParams call one function for it.
+  proof: [oracle, helper-case-corpus, dispatch-family-tests, regressions]
+checks:
+  optional: [mutants]
+  commands:
+  - id: dispatch-family-tests
+    why: a dispatch family's tag still answers None or a list the family does not send
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^api::chat_params::tests::dispatch_families::/)'
+  - id: helper-case-corpus
+    why: No new chat-params seed for the dispatch families reaches the shared helper case parser.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/chat-params-*")"
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-provider --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+  - id: regressions
+    why: lifting a list out of a family's mapping changed what the family sends
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/_dispatch::/) | test(/^api::chat_params::/)'
+oracle_cases:
+- tools/oracle/cases/helpers/chat-params/hosted-platforms.yaml
+- tools/oracle/cases/helpers/chat-params/self-hosted-and-regional.yaml
+deviations: []
+out_of_scope:
+- "ChatParams, its OpenAI, Azure, Anthropic, Bedrock and Vertex arms and the b10542 operation: B10542."
+- "Configs whose list is ported nowhere and the per-provider fallback branches: B10551."
+pitfalls:
+- "Fireworks' list reads the catalog for function calling and tools; pass the catalog ChatParams holds, not an empty one, or the case without a catalog entry is the only one that matches."
+- "The LiveSecrets tasks (B10493 and after) edit the same dispatch modules; touch only the list functions and their visibility, never a credential step."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

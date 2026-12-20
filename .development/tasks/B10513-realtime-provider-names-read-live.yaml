@@ -44,7 +44,7 @@ description: >-
   route reads AZURE_API_KEY even though it discards the key, as arealtime_calls runs get_api_key (realtime_api/main.py
   L283). OpenAiRealtimeSettings and AzureRealtimeSettings (betterlite-azure realtime/http_config.rs) keep their fields
   and take the answers. The server passes `&state.shared.live_secrets` wherever it builds that service: today
-  routes/realtime and api/realtime_secret_routes. B10422 lands after this task and passes the same
+  routes/realtime and api/realtime_secret_routes. B10577 lands after this task and passes the same
   handle from its app/inference/router_calls/realtime_executors.rs.
 
 
@@ -189,7 +189,7 @@ out_of_scope:
   - "The websocket Azure branch's get_azure_ad_token fallback (AZURE_AD_TOKEN through get_secret_str, then the Entra os.getenv names, azure/common_utils.py L329-L337), which betterlite-provider realtime_websocket_session/dispatch.rs reads from the session environment map: unowned, with B10472's get_azure_ad_token list."
   - "The websocket and HTTP xAI reads (XAI_API_BASE, XAI_API_KEY through the xai_identity section) and the websocket Vertex reads (VERTEXAI_CREDENTIALS, VERTEXAI_PROJECT, VERTEXAI_LOCATION): unowned, with the xAI and Vertex section families (B10508, B10517)."
   - "image_generation_call's Azure branch (images/main.py L300-L319): it reads its own image_generation_call section, no server route reaches it (the image route sends azure deployments through the OpenAI path in api/image_routes/generation.rs openai_image), and only the oracle natives call it; unowned, with the image route's Azure wiring."
-  - "B10422, B10433, B10481 and B10410 rewrite api/realtime_secret_routes and routes/realtime; none moves these reads, so merge with whichever lands first."
+  - "B10577, B10433, B10481 and B10410 rewrite api/realtime_secret_routes and routes/realtime; none moves these reads, so merge with whichever lands first."
 pitfalls:
   - "The websocket's Azure key chain has litellm.openai_key, not azure_key, and the HTTP config's has neither; the realtime HTTP config never reads AZURE_OPENAI_API_KEY."
   - "The websocket reads no AZURE_API_VERSION, while every HTTP URL builder does; keep the version read on the HTTP side only."

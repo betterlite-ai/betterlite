@@ -2,7 +2,7 @@ id: B10450
 milestone: M8 platform
 title: Image generation, speech, transcription, moderation, rerank and classifier calls log on a state of their own per call, as LiteLLM's client wrapper builds one
 status: todo
-depends_on: [B10451, B10449, B10434, B10420, B10429, B10430, B8636, B10455, B10481, B10504, B10489]
+depends_on: [B10451, B10434, B10420, B10429, B10430, B8636, B10455, B10481, B10504, B10489, B10578]
 file: tasks/B10450-media-calls-log-on-their-own-state.yaml
 covers: []
 parent: null

@@ -1,0 +1,13 @@
+id: B10566
+milestone: M8 platform
+title: Held guardrails hand their LiteLLM streaming attributes to the unified stream hook
+status: todo
+depends_on: [B10345, B10342, B6260, B6370, B3770, B10300, B8666]
+file: tasks/B10566-guardrail-streaming-attributes.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

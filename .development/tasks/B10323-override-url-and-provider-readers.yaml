@@ -140,7 +140,7 @@ deviations: []
 out_of_scope:
   - "The URL-valued fallback and request field refusals: B884's deviation keeps them whatever provider_url_destination_allowed_hosts says."
   - "Readers of the URL policy that only tests build today (the PointFive and PostHog catalog arms, the OTel proxy runtime, executed batches, Langfuse pass-through, guardrail outbound HTTP, hosted_vllm videos, MCP spec fetchers) and the SDK-only RAG fetch: each takes the live source when its production wiring is built."
-  - "The router's prompt caching injection defaults: RouterServices::from_config has no caller at the base."
+  - "The router's prompt caching injection defaults: B10544, which builds RouterServices at startup."
 pitfalls:
   - "A row that sets only user_url_validation must keep the config host list; storing the two as one policy would clear it."
   - "LiteLLM's enable check is `is not True`, so a stored string \"true\" does not turn caching on."

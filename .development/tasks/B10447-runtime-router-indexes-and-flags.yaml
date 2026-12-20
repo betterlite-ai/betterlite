@@ -26,7 +26,7 @@ description: >-
   router.rs, passthrough_runtime/streams.rs, proxy_logging/adapters/limiter/legacy/catalog.rs,
   proxy_logging/v3_limiter/hook_ports/router_ports.rs, proxy_router/source.rs, router_views/view.rs,
   routes/model_info_v1, routes/model_info_v2, routes/model_management/ports.rs, state/central_auth_checks), the
-  adapters B8630 and B8631 added in completion_ports and call_ports, and the tests; grep for both before you start.
+  adapters B8630 and B10552 added in completion_ports and call_ports, and the tests; grep for both before you start.
   The v3 limiter copies the alias table into its own lock when its hook ports are built (router_ports.rs L118); read
   the router's indexes per call there instead, so a swapped alias map reaches it.
 
@@ -48,7 +48,7 @@ description: >-
   weighted_failover::Settings.enabled, the fallback successor (betterlite-router fallback_categories/decide.rs L98-L102,
   through SuccessorRequest.weighted_failover) and the messages fallback check
   (catalog_queries/queries.rs L120, through RouterFallbacks in catalog_queries/messages.rs L25-L29). Main builds neither
-  in production; every builder B8630's and B8631's adapters add (grep for both) sets `enabled` from the applied value
+  in production; every builder B8630's and B10552's adapters add (grep for both) sets `enabled` from the applied value
   when it is set. Each reader takes the router's applied Arc once per call
   through RouterSource::current(), as B10438's readers do.
 

@@ -28,6 +28,10 @@ scope:
     - tools/oracle/helpers/b3428/**
     - tools/oracle/src/helpers/server/b3428.rs
     - tools/oracle/src/helpers/server/b3428/**
+    - crates/betterlite-core/src/api/eval_run_create_list/providers.rs
+    - crates/betterlite-python/src/eval_runs.rs
+    - crates/betterlite-python/src/eval_runs/session/operations.rs
+    - crates/betterlite-python/src/eval_runs/transport.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_evals_endpoints/endpoints.py#L578-L674

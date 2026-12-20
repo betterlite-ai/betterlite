@@ -1,0 +1,69 @@
+id: B10551
+title: The chat parameter source answers the configs no crate lists yet and LiteLLM's per-provider fallback branches
+description: >-
+  After B10542 and B10550, ChatParams (crates/betterlite-provider/src/api/chat_params.rs) answers every chat config
+  whose get_supported_openai_params list some crate already has, and keeps the rest in one arm answering None. Two
+  parts of LiteLLM's lookup are left. Some configs have no ported list anywhere (for example the JSON-registry
+  OpenAI-compatible providers, the legacy text completion configs and the agent configs such as LangGraphConfig and
+  A2AConfig, which answer their own short lists). And when ProviderConfigManager has no chat config for the provider,
+  get_supported_openai_params falls to per-provider branches (get_supported_openai_params.py L62-L295): bedrock and
+  bedrock_converse to AmazonConverseConfig, meta_llama, ollama, ollama_chat, anthropic_text, fireworks_ai, nvidia_nim,
+  cerebras and the rest, each with its chat answer, and the custom providers registered at runtime
+  (litellm._custom_providers) to the CUSTOM chat config. This task fills both, so the None arm is gone.
+
+
+  For each tag still in the None arm, read its config's get_supported_openai_params at the pin and port the list into
+  api/chat_params/ in one file per provider family (for example compatible.rs for the JSON-registry providers, whose
+  dynamic config answers the OpenAI base list without the tool params when the cost map says the model has no
+  function calling, and gates reasoning_effort on supports_reasoning, openai_like/dynamic_config.py L95-L125). Then write the fallback branches
+  for the chat_completion request type in api/chat_params/fallback.rs in LiteLLM's order, reaching each through the
+  list the earlier arms already call where one exists. A provider no branch names answers None, as LiteLLM does.
+  Afterwards the ChatConfigTag match has no arm answering None.
+
+
+  Cases over B10542's b10542 operation under tools/oracle/cases/helpers/chat-params/: compatible-and-json (three
+  JSON-registry providers and an OpenAI-like base), agents-and-text (LangGraph, A2A, a text completion config) and
+  fallback-branches (ollama, ollama_chat, meta_llama, cerebras, a provider no branch names), with one seed per case in
+  tools/oracle/fuzz/corpus/helper_case/chat-params-<case>.yaml. Rust tests in api/chat_params/tests/remaining.rs
+  (declared in api/chat_params/tests.rs) check that no ChatConfigTag answers None for a model of its provider.
+scope:
+  paths:
+  - crates/betterlite-provider/src/api/chat_params.rs
+  - crates/betterlite-provider/src/api/chat_params/**
+  - tools/oracle/cases/helpers/chat-params/**
+  - tools/oracle/fuzz/corpus/helper_case/chat-params-*
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_supported_openai_params.py#L62-L295
+  why: The per-provider branches for providers without a chat config, in their order.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L8710-L8766
+  why: Which providers have a chat config and so never reach the branches.
+dod:
+- text: Every ChatConfigTag answers its config's list, and a provider without a chat config answers LiteLLM's fallback branch for chat, None when no branch names it.
+  proof: [oracle, helper-case-corpus, remaining-tests]
+checks:
+  optional: [mutants]
+  commands:
+  - id: remaining-tests
+    why: a chat config still answers None, or a fallback branch answers a list LiteLLM does not
+    run: cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^api::chat_params::tests::remaining::/)'
+  - id: helper-case-corpus
+    why: No new chat-params seed for these configs reaches the shared helper case parser.
+    run: >-
+      test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/chat-params-*")"
+      && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-provider --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+oracle_cases:
+- tools/oracle/cases/helpers/chat-params/compatible-and-json.yaml
+- tools/oracle/cases/helpers/chat-params/agents-and-text.yaml
+- tools/oracle/cases/helpers/chat-params/fallback-branches.yaml
+deviations: []
+out_of_scope:
+- "ChatParams and the configs a crate already lists: B10542 and B10550."
+- "The embeddings and transcription request types: no caller among ChatParams' readers."
+pitfalls:
+- "A JSON-registry provider's list depends on the cost map's supports_function_calling for provider.slug and the model, so two models of one provider can answer different lists."
+- "litellm._custom_providers holds the names custom_provider_map registers; find how betterlite's resolution knows such a provider and answer it through the CUSTOM chat config, as L285-L291 do."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

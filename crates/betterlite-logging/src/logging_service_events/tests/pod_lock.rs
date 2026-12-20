@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_db::queues::pod_lock::{PodLockCallType, PodLockEvent, PodLockEventSink as _};
 use chrono::{DateTime, FixedOffset};
+use indexmap::IndexMap;
 use rstest::rstest;
 
 use crate::logging_service_events::pipeline::{PipelineConfig, ServicePipeline};
@@ -99,6 +100,7 @@ fn assert_event(
                 event_metadata: Some(ServiceEventMetadata {
                     gauge_labels: Some("spend:pod-1".to_owned()),
                     gauge_value: Some(gauge),
+                    fields: IndexMap::new(),
                 }),
             },
             start_time: now,

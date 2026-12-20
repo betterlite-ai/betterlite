@@ -12,13 +12,13 @@ description: >-
   routing::simple_shuffle::pick_deployment over the startup ChatExecutor list. B8352's RouterSingleCalls has
   AsyncCall::ImageGeneration (router_single_calls/types.rs A_IMAGE_GENERATION) and B6021's dispatch has aimage_edit,
   but no executor for either name is registered. This task registers them over the routes' own provider calls and
-  moves both routes onto route_request, the way B10418 moved chat and B10419 completions. B10429 does the same for
+  moves both routes onto route_request, the way B10418 moves chat. B10429 does the same for
   audio and reuses the upload handoff built here. Paths without a crate are under crates/betterlite-server/src/.
 
 
   Executors. In app/inference/router_calls/image_executors.rs (declare it in router_calls.rs) write
   `image_executors(state: &ServerState)` answering "aimage_generation" and "aimage_edit", and add its list to
-  router_calls.rs's executor list next to B10419's text_executors. Each reads the GenericRequest arguments (the picked
+  router_calls.rs's executor list (B10419 and B10421 add theirs in either order). Each reads the GenericRequest arguments (the picked
   deployment's litellm_params already merged, `model` the deployment's model), finds the ChatDeployment with B9946's
   resolution, and runs the code the route runs after its pick today (api/image_routes/generation.rs, edit.rs and
   edit_outbound.rs), moved into functions the executor and the route's direct branch both call, never a copy. After B10532
@@ -42,7 +42,7 @@ description: >-
 
   Routes. Both routes build `MessagesCallSteps::new(route_type, parts)` per request with the data they already
   prepare, as B10418 does: the direct branch calls the moved provider function; the routing is the router routing
-  with the one RouterCalls; read_through is the model_read_through slot. In app/inference/router_routing.rs
+  with the one RouterCalls; read_through is the model_read_through slot. When B10433 landed first, the image generation and edit routes also set the parts' user_config to `user_config_router(&state, logging)` over the handle they give the routing. In app/inference/router_routing.rs
   route_call gains "aimage_generation" (`calls.single.async_call(model, AsyncCall::ImageGeneration(prompt), data)`);
   aimage_edit keeps the default arm, RouterGeneric's dispatch_generic_call_type; both arms hand the routing's handle on.
   The edit keeps run_pre_call's LoggingState as the Arc a LoggingHandle holds, built the chat route's way, and passes
@@ -135,7 +135,7 @@ out_of_scope:
 pitfalls:
 - 'Remove the uploads from the handoff in every outcome, an early return included, or a failed request keeps its files in memory.'
 - 'aimage_edit is not a RouterSingleCalls call; it goes through the generic dispatch, so register its executor in the shared list and add no route_call arm for it.'
-- 'The executor list refuses a duplicate name; B10419 and B10196 add to the same list.'
+- 'The executor list refuses a duplicate name, and B10419, B10421 and B10196 add to the same list in any order; add only the two image names.'
 - 'Image edit''s run_pre_call returns only output.data and drops the pre-call''s LoggingState; keep that state as the Arc the handle holds, never build a second one.'
 - 'Image generation runs the shared pre-call step in betterlite, but LiteLLM''s handler builds no request logging object, so hand its routing None even though a state exists.'
 review_level: standard

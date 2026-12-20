@@ -48,7 +48,8 @@ description: >-
 
 
   Tests in proxy_logging/hook_ports/tests.rs (names start with `hook_ports_`) over an in-memory state whose config
-  holds one content filter guardrail in pre_call mode and one policy that names it: after callbacks() runs once, the
+  holds one content filter guardrail in pre_call mode (litellm_content_filter, which builds as a held guardrail only
+  after B10304) and one policy that names it: after callbacks() runs once, the
   lookup and the bases answer that guardrail by name and nothing for an unknown name; standalone_pre_call_guardrails
   names it for a chat request; resolved_policy_guardrails answers it for the policy; the deployment port lists the
   config's deployment and answers nothing before a router is installed; A2aText answers the text of an A2A message

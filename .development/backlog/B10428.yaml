@@ -2,7 +2,7 @@ id: B10428
 milestone: M8 platform
 title: The proxy router's cost map registry follows each swap and reapplies runtime registrations
 status: todo
-depends_on: [B10410, B10411, B10488]
+depends_on: [B10410, B10411, B10488, B10574]
 file: tasks/B10428-router-registry-follows-swaps.yaml
 covers: []
 parent: null

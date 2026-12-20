@@ -1,0 +1,168 @@
+id: B10548
+title: Assemble RouterCompletion from the startup router and config
+description: >-
+  LiteLLM's proxy builds one Router at startup (proxy_server.py L6992-L7004, with fallback_access_check and
+  fallback_budget_check) and every router call runs Router.acompletion over it (router.py L2779-L2830). betterlite's
+  RouterCompletion (B6020, crates/betterlite-sdk/src/router_completion.rs) takes every router service as a port in
+  `RouterCompletionParts`, and B8630 wrote one adapter per port in crates/betterlite-router-ports/src/completion_ports.
+  Nothing builds the parts from what ServerState holds. This task writes that one function. Paths without a crate are
+  under crates/betterlite-server/src/.
+
+
+  The function. In app/inference/router_completion.rs (the empty module main already declares) write
+  `router_completion(state: &Arc<ServerState>) -> Result<RouterCompletion, RouterPortError>`, with the parts built in
+  child files under app/inference/router_completion/. `RouterPortError` is this module's thiserror enum, one variant
+  per step that can fail, each keeping its source: no routing Runtime in `state.token_limits` (name it in the text;
+  application() never gets there, since B10374 stops startup without one), B10544's RouterServices build, the token
+  counter build, B10547's target build, and a config value that does not convert. The function takes the Arc because
+  B10545's checks hold a Weak of it.
+
+
+  One router per process. router_completion builds the RouterCompletion once and keeps it in a new Shared slot,
+  `router_completion: OnceLock<RouterCompletion>` (state/shared.rs, set to OnceLock::new() in
+  server/shared_state.rs); a later call answers a clone of the kept one, so B8631's RouterCalls, B10406's shadow
+  routers, B8850's judge and B9321's competitor client share one RouterServices, one scheduler queue and one client
+  cache, as every LiteLLM caller shares the proxy's llm_router. Two first calls that race keep whichever value the
+  slot takes first and drop the other. Nothing in the kept value may hold an Arc<ServerState>: the fallback checks
+  hold a Weak, and a part that needs the state reads it per call.
+
+
+  The source. Implement B10248's RouterSource (crates/betterlite-router-ports/src/router_source.rs) for the server's
+  RouterHandle (proxy_router/handle.rs) in router_completion/source.rs: `current()` answers the handle's router, or
+  NoRouter while it is empty. Every adapter gets `Arc::clone(&state.shared.router)` as its source, so a router the
+  database sync installs later is the one the next call reads.
+
+
+  The inputs, each built once:
+  routing (B8630's RoutingConfig): services from B10544's builder; limits, params and tokens from B10543's
+  RouterTokenLimits, RouterParams and RouterTokenCounter over the same source, the counter over
+  betterlite-tokenizer's runtime_counter(config, client, bundled catalog); strategy from
+  routing/strategy_dispatch.rs strategy_from_config over router_settings.routing_strategy; enable_pre_call_checks from
+  config.sections.static_eligibility; drop_params from config.sections.drop_params (litellm.drop_params); cooldown the
+  Runtime's `cooldowns` (B10403's CooldownPolicyService, which implements B10402's SetCooldown) and cooldown_time from
+  routing/cooldown_decisions.rs cooldown_policy; content_policy_fallbacks and fallback_groups (the default fallbacks
+  B399's gate counts as an available content-policy target, _has_content_policy_fallback, router.py L8450-L8467) as
+  config.sections.fallback_plans resolves them; tool_calls a `CallerToolCalls` in
+  router_completion/tool_calls.rs, the server's implementation of B8630's ToolCallViews: it holds
+  `Arc::clone(&state.shared.tool_calls)`, B10570's ToolCallStore, and the master_key flag
+  (`general_settings.master_key.is_some()`), and its view(caller) answers B10570's caller_tool_calls(store, master_key,
+  caller) for the authenticated caller the Selection carries, which the route hands the router call (B10463,
+  B10434); nothing is read from the request map, since nothing in betterlite writes metadata.user_api_key_auth and a
+  client could set it. A view is built per call, never once at startup, so one caller's stored tool calls never reach
+  another's count. `checks` starts empty: of the CustomLoggers LiteLLM's async_routing_strategy_pre_call_checks
+  calls (router.py L8647-L8695), only LowestTPMLoggingHandler_v2 and ModelRateLimitingCheck have a pre-call check;
+  startup accepts no strategy but simple-shuffle until B10431, and router_core's model_rate_limits stage runs
+  ModelRateLimitingCheck's check after the pick today, so listing it here would count its rpm twice. B10424 adds the
+  v2 check when that strategy is configured, and B10554 moves the model rate limit check from that stage into this
+  list so a refusal cools the deployment.
+  fallbacks (FallbacksConfig): routing/retry_policy.rs resolve, num_retries and the backoff from the same section,
+  routing/routing_timeouts.rs resolve, max_fallbacks from fallback_plans, and `access` and `budget` set to B10545's
+  two checks, since the proxy always passes both and each reads its own enforcement flag per call.
+  clients (ClientsConfig): `CachedClients::new` over config.sections.deployment_clients' client_ttl_seconds (Router's
+  client_ttl, default 3600, router.py L790) and a wall clock, with its default_max_parallel_requests (default none,
+  L800).
+  scheduler (SchedulerConfig): the queue B10544's RouterServices already holds, through its `scheduler()` accessor,
+  so selection and scheduling share one queue; the timeouts as above.
+  metrics: the Runtime's `counters` as the CounterSink.
+  stamps, streams, stream helpers, reasoning (with B10543's RouterParams) and compaction: B8630's adapters over the
+  source.
+  prompts: B8630's PromptsAdapter over the routing and clients adapters with B8630's UnmanagedPrompts as the compile
+  step; B117 later binds the prompt runtime's.
+  The remaining parts: api_base `RuntimeApiBase::bundled()` (completion_ports/api_base.rs), the same get_api_base
+  lookup the alerting runtime uses; silent B8440's SilentExperiments; clock B10547's Runtime; bridge B8630's
+  ThreadBridge over the current Tokio handle; async_target and sync_target B10547's two owned targets.
+
+
+  Settings. B6020's RouterSettings: cache_responses from the startup ProxyRouter (B10248's parts set it from whether a
+  response cache exists), default_priority from config.sections.request_scheduler, fallbacks, context_window_fallbacks
+  and content_policy_fallbacks from fallback_plans as JSON lists, default_litellm_params and
+  expose_router_debug_in_errors as below. No section loads `router_settings.expose_router_debug_in_errors` or the
+  default_litellm_params keys beyond timeout and stream_timeout, and RawRouter ignores unknown keys, so a configured
+  value would be dropped without a word. Load expose_router_debug_in_errors (default false) in the fallback_plans
+  section and the whole default_litellm_params map (default empty) in the routing_timeouts section, which already
+  parses that map's two timeout keys: tests `expose_router_debug_in_errors_loads` in the fallback_plans section's
+  tests.rs (set, absent, and a non-boolean refused by name) and `default_litellm_params_keeps_every_key` in the
+  routing_timeouts section's tests.rs (a map with timeout, temperature and a nested object comes back whole).
+
+
+  Tests. router_completion/tests.rs builds a ServerState from a small config.yaml with two deployments of one group,
+  and assembles the parts through this module's steps with a stand-in CallTarget in place of B10547's two targets,
+  since B9946's ChatTarget replaces those; so the tests need no mock upstream. The stand-in answers from the deployment
+  it is handed and fails for one chosen deployment. They check that acompletion returns the stand-in's answer, that a
+  failure for the first deployment moves the call to the second (the retry and fallback adapters reach the router),
+  that a stream request returns B311's wrapper, that an empty RouterHandle makes acompletion fail with "No models
+  configured on proxy", that a router installed into the handle after the assembly is the one the next call picks
+  from, that a request with an integer priority runs through RouterServices' queue, that two
+  callers' requests get views where a tool call stored for one is never read for the other, and that a ServerState with no
+  routing Runtime answers the RouterPortError that names it, and that two router_completion calls answer parts that
+  are Arc::ptr_eq. No route calls RouterCompletion yet, so there are no HTTP
+  cases; B10418 and B10419 prove it over HTTP.
+scope:
+  paths:
+  - crates/betterlite-server/src/app/inference/router_completion.rs
+  - crates/betterlite-server/src/app/inference/router_completion/**
+  - crates/betterlite-server/src/state/shared.rs
+  - crates/betterlite-server/src/server/shared_state.rs
+  - crates/betterlite-config/src/sections/fallback_plans.rs
+  - crates/betterlite-config/src/sections/fallback_plans/**
+  - crates/betterlite-config/src/sections/routing_timeouts.rs
+  - crates/betterlite-config/src/sections/routing_timeouts/**
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6992-L7004
+  why: The proxy's one Router, built at startup with both fallback checks.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2779-L2830
+  why: Router.acompletion, the call the assembled parts serve.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8631-L8695
+  why: The pre-call checks walk litellm.callbacks; which loggers have one decides the empty checks list.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L785-L805
+  why: client_ttl and default_max_parallel_requests with their defaults.
+- url: https://docs.litellm.ai/docs/proxy/config_settings
+  why: router_settings keys and their defaults, expose_router_debug_in_errors and default_litellm_params included.
+dod:
+- text: router_completion builds a RouterCompletion from the startup router and config, and its acompletion answers through its call target.
+  proof: [assembly-tests]
+- text: A failure on the first deployment moves the call to the second, and a stream request comes back wrapped by B311.
+  proof: [assembly-tests]
+- text: The RouterHandle is every adapter's source, so an empty handle fails with NoRouter's text and a router installed later is the one the next call reads.
+  proof: [assembly-tests]
+- text: The pre-call count reads the tool-call view of the caller the Selection carries through B10570's store, built per call, and reads no caller from the request map.
+  proof: [assembly-tests]
+- text: A request with an integer priority runs through the queue RouterServices holds, and a state without a routing Runtime answers the RouterPortError naming it.
+  proof: [assembly-tests]
+- text: router_settings.expose_router_debug_in_errors and the whole default_litellm_params map load through named config tests and reach RouterSettings.
+  proof: [settings-tests, assembly-tests]
+- text: router_completion builds the router once per process and every later call answers the kept one.
+  proof: [assembly-tests]
+- text: The server implements none of B6020's ports itself; the parts come from the shared adapters and pieces.
+  proof: [assembly-home]
+checks:
+  optional: [mutants]
+  commands:
+  - id: assembly-tests
+    why: RouterCompletion cannot be assembled from the startup router, or the handle source, the queue or the Runtime check does not reach the parts
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_completion::/)'
+  - id: settings-tests
+    why: expose_router_debug_in_errors or a default_litellm_params key is dropped at load
+    run: cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::fallback_plans::tests::expose_router_debug_in_errors_loads/)' && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::routing_timeouts::tests::default_litellm_params_keeps_every_key/)'
+  - id: assembly-home
+    why: the server wrote its own port implementation instead of using the shared adapters
+    run: grep -q 'impl RouterSource for RouterHandle' crates/betterlite-server/src/app/inference/router_completion/source.rs && test -z "$(grep -rlE --exclude=tests.rs --exclude-dir=tests 'impl(<[^>]*>)? (Routing|ErrorStamps|FallbackRuns|FallbackStreamHelpers|StreamWrappers|ReasoningSteps|Compaction|Schedulers|RouterMetrics|DeploymentClients|ApiBaseLookup|SyncBridge) for' crates/betterlite-server/src)"
+oracle_cases: []
+deviations: []
+out_of_scope:
+- "The adapters: B8630. ParamSupport, TokenLimits and TokenCounter: B10543. RouterServices and its prompt caching and model rate limit checks: B10544. The fallback access and budget checks: B10545. The prompt calls, UnmanagedPrompts and ThreadBridge: B8630 as well. The two owned targets: B10547."
+- "Building the selection with with_cooldowns and the no-deployment error's type: B10405. The usage-based-routing-v2 pre-call check: B10424. Accepting every routing_strategy at startup: B10431."
+- "The per-caller tool-call store and caller_tool_calls: B10570."
+- "The fallback checks taking the authenticated caller instead of a key in the request: B10555. The model rate limit check in the pre-call list: B10554. B336's compaction adapter in the parts: B10553."
+- "The ChatTarget that replaces this task's two targets: B9946. The prompt runtime's compile step: B117. Real compaction: B336. RouterCalls over the same source: B8631."
+- "Registering RouterServices as the PromptCachingDeploymentCheck logger and the model rate limit logger: B10549."
+pitfalls:
+- "RouterServices::from_config already builds a RequestScheduler; building a second one for SchedulerConfig gives the selection and the queue two queues, so take B10544's accessor."
+- "default_priority is a u8 in the request_scheduler section and an i64 in RouterSettings; convert with i64::from, never a cast."
+- "The token counter is runtime_counter's Counter, built once here; a counter per call reloads the tokenizer."
+- "ThreadBridge needs a Tokio handle; take Handle::current() inside router_completion, which startup calls inside the runtime, and never build a runtime of your own."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

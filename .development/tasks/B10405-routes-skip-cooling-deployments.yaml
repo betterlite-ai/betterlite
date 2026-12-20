@@ -9,7 +9,7 @@ description: >-
   rate_limit_error (openai_error_payload.py L39-L50). After B10403 betterlite's router_core pipeline does the read
   through RouteServices::cooling_deployments and builds NoDeployment (crates/betterlite-router/src/router_core/
   no_deployment.rs), but only when the server's RouterServices was built with B10403's `with_cooldowns` over the
-  production CooldownPolicyService in io_token_limits::Runtime (`state.token_limits`). The only production builder of RouterServices is B8630's router_completion assembly, and it hands the service only to the pre-call adapter. And
+  production CooldownPolicyService in io_token_limits::Runtime (`state.token_limits`). B10544 builds the production RouterServices without cooldowns, and B10548's router_completion assembly hands the cooldown service only to the pre-call adapter. And
   RouterError (betterlite-sdk router_completion/types.rs), the error RouterCompletion's caller sees, has no place for
   NoDeployment's type or cooldown_time, so a route could not answer the retry-after. This task wires the read into
   the router's selection and carries those two facts to the caller. The routes answer them when they move onto the
@@ -17,8 +17,9 @@ description: >-
   end to end. Paths without a crate are under crates/betterlite-server/src/.
 
 
-  Selection. In app/inference/router_completion.rs (or the child file B8630 builds RouterServices in), build the
-  selection's RouterServices with `with_cooldowns(Arc::clone(&runtime.cooldowns))` when `state.token_limits` is
+  Selection. In app/inference/router_completion.rs (or the child file B10548 builds the routing config in), call
+  `with_cooldowns(Arc::clone(&runtime.cooldowns), Arc::clone(&state.shared.router))` on the RouterServices B10544's
+  startup_services returns when `state.token_limits` is
   Some; with no routing Runtime nothing cools, as today. A read error stays B10403's warning and drops nothing.
 
 

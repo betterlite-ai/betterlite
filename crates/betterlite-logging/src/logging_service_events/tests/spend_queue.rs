@@ -6,6 +6,7 @@ use betterlite_db::spend_queues::events::{
     SpendQueueEvent, SpendQueueEventSink, SpendQueueService,
 };
 use chrono::{DateTime, FixedOffset};
+use indexmap::IndexMap;
 use rstest::rstest;
 
 use crate::logging_service_events::pipeline::{PipelineConfig, ServicePipeline};
@@ -77,6 +78,7 @@ fn gauge_event(service: ServiceType, label: &str, size: f64) -> ServiceEvent {
             event_metadata: Some(ServiceEventMetadata {
                 gauge_labels: Some(label.to_owned()),
                 gauge_value: Some(size),
+                fields: IndexMap::new(),
             }),
         },
         start_time: moment(),
