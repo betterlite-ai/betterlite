@@ -1,13 +1,13 @@
 id: B10558
 milestone: M8 platform
 title: Paginated daily activity rows carry their table's entity id
-status: todo
+status: done
 depends_on: []
 file: tasks/B10558-daily-rows-entity-id.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4303
