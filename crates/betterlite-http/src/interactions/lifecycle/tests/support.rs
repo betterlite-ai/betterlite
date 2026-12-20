@@ -128,7 +128,7 @@ impl Fixture {
         }
     }
 
-    fn record_request(&self, tag: &str, request: &InteractionIdRequest<'_>) {
+    fn record_request(&self, tag: &'static str, request: &InteractionIdRequest<'_>) {
         self.record(format!(
             "{tag}_request|{}|{}|{}",
             request.interaction_id,
