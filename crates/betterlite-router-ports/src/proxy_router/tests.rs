@@ -132,16 +132,6 @@ model_list:
       weight: 2
 ";
 
-// A deployment that declares PTU fields, so router construction asks the shared lookup for the attribution flag.
-const PTU_CONFIG: &str = "
-model_list:
-  - model_name: ptu-deployment
-    litellm_params:
-      model: openai/gpt-4o
-    model_info:
-      ptu_count: 10
-";
-
 // The fixture config as the production loader reads it, with the one environment entry its api_key names.
 pub(crate) fn load_config() -> Config {
     let environment = BTreeMap::from([(OPENAI_KEY.to_owned(), "sk-test".to_owned())]);
@@ -386,11 +376,7 @@ fn build_keeps_a_declared_model_info_id() {
 
 #[test]
 fn from_config_reads_the_ptu_flag_through_the_lookup() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(PTU_CONFIG)
-    .expect("the PTU config loads");
+    let config = load_config();
     let parts = RouterParts::from_shared(
         &config,
         false,
@@ -405,17 +391,18 @@ fn from_config_reads_the_ptu_flag_through_the_lookup() {
         &BTreeMap::new(),
     );
     assert!(!environment_only.construction.ptu_cost_attribution);
+    assert!(
+        !RouterParts::from_config(&config, false)
+            .construction
+            .ptu_cost_attribution
+    );
 }
 
 #[test]
 fn from_config_reads_the_environment_flag_and_prefers_the_manager() {
     let environment =
         BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "true".to_owned())]);
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(PTU_CONFIG)
-    .expect("the PTU config loads");
+    let config = load_config();
     let environment_only = RouterParts::from_shared(
         &config,
         false,
@@ -453,6 +440,24 @@ fn from_config_carries_the_configured_environment() {
         parts.construction.environment.as_deref(),
         Some("production")
     );
+}
+
+#[test]
+fn from_config_without_a_lookup_reads_the_loaded_environment() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([
+            (PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "True".to_owned()),
+            (LITELLM_ENVIRONMENT_ENV_VAR.to_owned(), "staging".to_owned()),
+        ]),
+    }
+    .load("{}")
+    .expect("the config loads");
+    let parts = RouterParts::from_config(&config, false);
+    assert!(parts.construction.ptu_cost_attribution);
+    assert_eq!(parts.construction.environment.as_deref(), Some("staging"));
+    let unset = RouterParts::from_config(&load_config(), false);
+    assert!(!unset.construction.ptu_cost_attribution);
+    assert_eq!(unset.construction.environment, None);
 }
 
 #[test]

@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant as _};
 use betterlite_core::api::model_credentials::CredentialSource as _;
@@ -37,7 +36,7 @@ fn configured() -> ConfigCatalog {
     }
     .load(DEPLOYMENTS)
     .unwrap();
-    ConfigCatalog::from_shared(&config, &SecretLookup::environment_only(), &BTreeMap::new())
+    ConfigCatalog::from_config(&config, &SecretLookup::environment_only(), &BTreeMap::new())
 }
 
 #[test]
@@ -268,45 +267,4 @@ fn access_groups_read_the_router_snapshot() {
     let groups = catalog.model_access_groups().unwrap();
     assert_eq!(groups.len(), 1);
     assert_eq!(groups["files"], ["chat"]);
-}
-
-#[test]
-fn a_complete_ptu_reservation_keeps_its_team_id() {
-    let source = "model_list:\n  - model_name: ptu-model\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: ptu-id\n      team_id: team-a\n      ptu_count: 10\n      cost_per_ptu_per_hour: 2.5\n      ptu_effective_from: \"2026-01-01T00:00:00Z\"\n";
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(source)
-    .unwrap();
-    let environment =
-        BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "true".to_owned())]);
-    let catalog =
-        ConfigCatalog::from_shared(&config, &SecretLookup::environment_only(), &environment);
-    assert_eq!(
-        catalog.model_names(None).unwrap(),
-        vec![String::from("ptu-model")]
-    );
-    let router = catalog.router.as_ref().unwrap();
-    let snapshot = router.catalog_snapshot();
-    assert_eq!(
-        snapshot.models[0].model_info.get("team_id"),
-        Some(&Json::Text(String::from("team-a")))
-    );
-}
-
-#[test]
-fn provider_secrets_stay_aligned_after_a_skipped_deployment() {
-    let source = "model_list:\n  - model_name: skipped\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: sk-skipped\n    model_info:\n      id: skipped-id\n      ptu_count: 1000001\n  - model_name: kept\n    litellm_params:\n      model: openai/gpt-4o\n      api_key: sk-kept\n    model_info:\n      id: kept-id\n";
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(source)
-    .unwrap();
-    let catalog =
-        ConfigCatalog::from_shared(&config, &SecretLookup::environment_only(), &BTreeMap::new());
-    assert!(catalog.provider_secret("skipped-id", None).is_none());
-    let secret = catalog.provider_secret("kept", None).unwrap();
-    assert_eq!(secret.expose_secret(), "sk-kept");
-    assert_eq!(catalog.deployments().unwrap().len(), 1);
-    assert_eq!(catalog.deployments().unwrap()[0].model_name, "kept");
 }

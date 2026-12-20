@@ -4,7 +4,7 @@ use std::fmt;
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_config::sections::deployment_construction::{
-    Deployment, LITELLM_ENVIRONMENT_ENV_VAR, RouterConstruction,
+    LITELLM_ENVIRONMENT_ENV_VAR, RouterConstruction,
 };
 use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo, RouterSettings};
@@ -31,27 +31,18 @@ pub struct RouterParts {
 }
 
 impl RouterParts {
-    // load_config's own values: cache_responses comes from whether a response cache exists, not from router_settings.
+    // Without the startup lookup, the PTU flag reads the environment the config loaded with and no secret manager.
     #[must_use]
     pub fn from_config(config: &Config, cache_enabled: bool) -> Self {
-        let settings = &config.sections.deployment_construction;
-        let deployments: Vec<_> = settings.deployments.iter().cloned().map(Some).collect();
-        Self {
-            entries: config_entries(config, &deployments),
-            settings: config.router_settings.as_ref().clone(),
-            model_group_alias: config.sections.deployment_catalog.model_group_alias.clone(),
-            routing_groups: config.sections.routing_groups.clone(),
-            search_tools: Vec::new(),
-            cache_responses: cache_enabled,
-            construction: RouterConstruction {
-                environment: settings.environment.clone(),
-                ptu_cost_attribution: false,
-            },
-            timezones: TimeZoneDatabase::from_env(),
-        }
+        Self::from_shared(
+            config,
+            cache_enabled,
+            &SecretLookup::environment_only(),
+            &config.sections.deployment_construction.flag_environment,
+        )
     }
 
-    // The config entries with PTU references resolved through the shared manager and startup's effective environment.
+    // load_config's own values: cache_responses follows the response cache, and the PTU flag reads the startup lookup and environment.
     #[must_use]
     pub fn from_shared(
         config: &Config,
@@ -59,108 +50,20 @@ impl RouterParts {
         secrets: &SecretLookup,
         environment: &BTreeMap<String, String>,
     ) -> Self {
-        let settings = &config.sections.deployment_construction;
-        let deployments = off_runtime(|| settings.resolve_with(secrets, environment))
-            .unwrap_or_else(|| settings.deployments.iter().cloned().map(Some).collect());
-        let entries = config_entries(config, &deployments);
-        let construction = router_construction(secrets, environment, &entries);
         Self {
-            entries,
-            construction,
-            ..Self::from_config(config, cache_enabled)
+            entries: config.model_list.iter().map(model_entry).collect(),
+            settings: config.router_settings.as_ref().clone(),
+            model_group_alias: config.sections.deployment_catalog.model_group_alias.clone(),
+            routing_groups: config.sections.routing_groups.clone(),
+            search_tools: Vec::new(),
+            cache_responses: cache_enabled,
+            construction: RouterConstruction {
+                environment: environment.get(LITELLM_ENVIRONMENT_ENV_VAR).cloned(),
+                ptu_cost_attribution: load_ptu_cost_flag(secrets, environment),
+            },
+            timezones: TimeZoneDatabase::from_env(),
         }
     }
-
-    #[must_use]
-    pub fn from_resolved(
-        config: &Config,
-        cache_enabled: bool,
-        secrets: &SecretLookup,
-        mut entries: Vec<ModelEntry>,
-        environment: &BTreeMap<String, String>,
-    ) -> Self {
-        let settings = &config.sections.deployment_construction;
-        let deployments = off_runtime(|| settings.resolve_with(secrets, environment))
-            .unwrap_or_else(|| settings.deployments.iter().cloned().map(Some).collect());
-        let construction = router_construction(secrets, environment, &entries);
-        for (index, entry) in entries.iter_mut().enumerate() {
-            if construction.ptu_cost_attribution
-                && entry_declares_ptu(entry)
-                && matches!(config.model_list.get(index), Some(row) if row.model_info.id.is_none())
-            {
-                entry.model_info.shift_remove("id");
-            }
-            let bounds_ok = deployments
-                .get(index)
-                .is_none_or(|resolved| resolved.as_ref().is_some_and(Deployment::bounds_valid));
-            if !bounds_ok {
-                entry.model_info.insert("id".to_owned(), Json::Bool(true));
-            }
-        }
-        let mut parts = Self::from_config(config, cache_enabled);
-        parts.entries = entries;
-        parts.construction = construction;
-        parts
-    }
-}
-
-fn off_runtime<T: Send, F: FnOnce() -> T + Send>(work: F) -> Option<T> {
-    std::thread::scope(|scope| {
-        let handle = scope.spawn(work);
-        handle.join().ok()
-    })
-}
-
-fn router_construction(
-    secrets: &SecretLookup,
-    environment: &BTreeMap<String, String>,
-    entries: &[ModelEntry],
-) -> RouterConstruction {
-    let ptu_cost_attribution = entries.iter().any(entry_declares_ptu)
-        && off_runtime(|| load_ptu_cost_flag(secrets, environment)).unwrap_or(false);
-    RouterConstruction {
-        environment: environment.get(LITELLM_ENVIRONMENT_ENV_VAR).cloned(),
-        ptu_cost_attribution,
-    }
-}
-
-fn config_entries(config: &Config, deployments: &[Option<Deployment>]) -> Vec<ModelEntry> {
-    let rows = &config.sections.model_info_v1.deployments;
-    let mut entries = Vec::with_capacity(config.model_list.len());
-    for (index, deployment) in config.model_list.iter().enumerate() {
-        let mut entry = model_entry(deployment);
-        if let Some(team_id) = rows.get(index).and_then(|row| row.team_id.as_ref()) {
-            entry
-                .model_info
-                .insert("team_id".to_owned(), Json::Text(team_id.clone()));
-        }
-        let bounds = deployments.get(index).and_then(Option::as_ref);
-        if let Some(bound) = bounds {
-            for (key, value) in bound.entry_fields() {
-                entry.model_info.insert(key.to_owned(), value);
-            }
-        }
-        // An invalid id makes the router skip the deployment while keeping its model_list position.
-        if !bounds.is_some_and(Deployment::bounds_valid) {
-            entry.model_info.insert("id".to_owned(), Json::Bool(true));
-        }
-        entries.push(entry);
-    }
-    entries
-}
-
-// LiteLLM reads the PTU flag only when a config deployment declares PTU fields outside database models.
-fn entry_declares_ptu(entry: &ModelEntry) -> bool {
-    let info = &entry.model_info;
-    !matches!(info.get("db_model"), Some(Json::Bool(true)))
-        && [
-            "ptu_count",
-            "cost_per_ptu_per_hour",
-            "ptu_effective_from",
-            "ptu_effective_to",
-        ]
-        .into_iter()
-        .any(|key| matches!(info.get(key), Some(value) if !matches!(value, Json::Null)))
 }
 
 // One config deployment as the model_list entry Router.set_model_list reads.

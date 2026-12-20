@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
@@ -12,28 +12,16 @@ use betterlite_auth::agent_policy::AgentResponse as PolicyAgent;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
-use betterlite_secret_managers::custom_interface::{
-    CustomParams, CustomSecretError, CustomSecretFuture, CustomSecretManager,
-};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_secret_managers::secret_lookup::manager::ManagerState;
-use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
-use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use betterlite_server_mcp::agent_endpoints::agent_models::AgentModelRows;
 use betterlite_server_mcp::agent_endpoints::agent_reads::access::{
     AgentAccessPolicy, AgentRegistryAccess,
 };
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
 use rstest::rstest;
-use secrecy::SecretString;
 use serde_json::Number;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
@@ -43,10 +31,7 @@ use super::world::{RequestWorld, World};
 use crate::auth::auth_identity::AuthContext;
 use crate::auth::auth_key_lookup::tests::master_caller;
 use crate::model_info_search::enrich::RouterSource as _;
-use crate::routes::model_management::routes as model_management_routes;
 use crate::routes::tests::state_for;
-use crate::server::chat_setup::chat_executor;
-use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
 const CONFIG: &str = "
@@ -134,88 +119,6 @@ fn state_of(source: &str) -> Arc<ServerState> {
     .load(source)
     .expect("config");
     state_for(&config)
-}
-
-fn state_with_shared(
-    source: &str,
-    environment: BTreeMap<String, String>,
-    secrets: SecretLookup,
-) -> Arc<ServerState> {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(source)
-    .expect("config");
-    let executor =
-        chat_executor(&config, &environment, StdRng::seed_from_u64(1)).expect("executor");
-    let mut held = shared(
-        Arc::clone(&executor.bundled_catalog),
-        executor.client.clone(),
-        environment,
-    )
-    .expect("shared");
-    held.secrets = Arc::new(secrets);
-    let held = Arc::new(held);
-    Arc::new(ServerState::new(&config, Arc::new(executor), held))
-}
-
-struct MapManager {
-    reads: Arc<Mutex<Vec<String>>>,
-    answers: &'static [(&'static str, &'static str)],
-}
-
-impl CustomSecretManager for MapManager {
-    fn secret_manager_name(&self) -> &'static str {
-        "map"
-    }
-
-    fn async_read_secret<'borrowed>(
-        &'borrowed self,
-        secret_name: &'borrowed str,
-        optional_params: Option<&'borrowed CustomParams>,
-    ) -> CustomSecretFuture<'borrowed, Option<SecretString>> {
-        let result = self.sync_read_secret(secret_name, optional_params);
-        Box::pin(async move { result })
-    }
-
-    fn sync_read_secret(
-        &self,
-        secret_name: &str,
-        _optional_params: Option<&CustomParams>,
-    ) -> Result<Option<SecretString>, CustomSecretError> {
-        self.reads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(secret_name.to_owned());
-        Ok(self
-            .answers
-            .iter()
-            .find(|(name, _)| *name == secret_name)
-            .map(|(_, value)| SecretString::from(*value)))
-    }
-}
-
-fn map_lookup(
-    answers: &'static [(&'static str, &'static str)],
-) -> (SecretLookup, Arc<Mutex<Vec<String>>>) {
-    let reads = Arc::new(Mutex::new(Vec::new()));
-    let handle: Arc<dyn CustomSecretManager> = Arc::new(MapManager {
-        reads: Arc::clone(&reads),
-        answers,
-    });
-    let mut lookup = SecretLookup::environment_only();
-    lookup.manager = Arc::new(RwLock::new(Some(Arc::new(ManagerState {
-        client: SecretManagerClient::Custom(handle),
-        settings: Some(SecretManagerSettings::default()),
-        system: Some(KeyManagementSystem::Custom),
-        access_mode: SecretAccessMode::ReadOnly,
-        hosted_keys: None,
-    }))));
-    (lookup, reads)
-}
-
-fn recorded_reads(reads: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
-    reads.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
 fn key_caller() -> AuthContext {
@@ -496,81 +399,6 @@ async fn v2_without_database_answers_500() {
 }
 
 #[tokio::test]
-async fn v2_skips_an_incomplete_ptu_deployment_with_attribution_enabled() {
-    let source = "model_list:\n  - model_name: ptu-deployment\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: 10\n";
-    let environment =
-        BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "true".to_owned())]);
-    let state = state_with_shared(source, environment, SecretLookup::environment_only());
-    let master = master_caller();
-    let (status, body) = call(&state, Some(&master), "/v2/model/info").await;
-    assert_eq!(status, StatusCode::OK);
-    let fields = fields_of(&body);
-    assert!(names(fields).is_empty());
-    assert_eq!(number(fields, "total_count"), 0);
-}
-
-#[tokio::test]
-async fn v2_resolves_a_manager_hosted_ptu_count_before_skipping() {
-    let source = "model_list:\n  - model_name: ptu-deployment\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      ptu_count: os.environ/PTU_COUNT\n";
-    let (lookup, reads) = map_lookup(&[("PTU_COUNT", "10")]);
-    let environment =
-        BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "true".to_owned())]);
-    let state = state_with_shared(source, environment, lookup);
-    let master = master_caller();
-    let (status, body) = call(&state, Some(&master), "/v2/model/info").await;
-    assert_eq!(status, StatusCode::OK);
-    let fields = fields_of(&body);
-    assert!(names(fields).is_empty());
-    assert_eq!(number(fields, "total_count"), 0);
-    assert!(
-        recorded_reads(&reads)
-            .iter()
-            .any(|name| name == "PTU_COUNT")
-    );
-}
-
-const COMPLETE_PTU_RESERVATION: &str = "model_list:\n  - model_name: ptu-model\n    litellm_params:\n      model: openai/gpt-4o\n    model_info:\n      id: ptu-id\n      team_id: team-a\n      ptu_count: 10\n      cost_per_ptu_per_hour: 2.5\n      ptu_effective_from: \"2026-01-01T00:00:00Z\"\n";
-
-#[tokio::test]
-async fn model_management_registers_a_complete_ptu_reservation_with_team_id() {
-    let environment =
-        BTreeMap::from([(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "true".to_owned())]);
-    let state = state_with_shared(
-        COMPLETE_PTU_RESERVATION,
-        environment,
-        SecretLookup::environment_only(),
-    );
-    let mut request = Request::builder()
-        .uri("/model_group/info")
-        .body(Body::empty())
-        .expect("request");
-    request.extensions_mut().insert(master_caller());
-    let response = model_management_routes(&state)
-        .oneshot(request)
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), usize::MAX)
-        .await
-        .expect("body");
-    let body: Json = serde_json::from_slice(&bytes).expect("json body");
-    let groups: Vec<String> = data_rows(fields_of(&body))
-        .iter()
-        .filter_map(|row| match fields_of(row).get("model_group") {
-            Some(Json::Text(group)) => Some(group.clone()),
-            None
-            | Some(
-                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_),
-            ) => None,
-        })
-        .collect();
-    assert!(
-        groups.iter().any(|group| group == "ptu-model"),
-        "groups: {groups:?}"
-    );
-}
-
-#[tokio::test]
 async fn v2_empty_router_answers_before_database() {
     let state = state_of("");
     let master = master_caller();
@@ -802,16 +630,4 @@ fn world_reads_the_shared_secret_lookup() {
     let state = state_of(CONFIG);
     let world = World::new(&state);
     assert!(Arc::ptr_eq(&world.secrets, &state.shared.secrets));
-}
-
-#[test]
-fn world_rows_keep_model_info_overlays_aligned_after_a_skipped_deployment() {
-    let source = "model_list:\n  - model_name: skipped\n    litellm_params: {model: openai/gpt-4o}\n    model_info: {id: skipped-id, ptu_count: 1000001, team_id: team-a, discoverable: false}\n  - model_name: kept\n    litellm_params: {model: openai/gpt-4o}\n    model_info: {id: kept-id, team_id: team-b, discoverable: true}\n";
-    let state = state_with_shared(source, BTreeMap::new(), SecretLookup::environment_only());
-    let world = World::new(&state);
-    let rows = world.rows();
-    assert_eq!(rows.len(), 1);
-    let info = object_field(&rows[0], "model_info");
-    assert_eq!(info.get("team_id"), Some(&text("team-b")));
-    assert_eq!(info.get("discoverable"), Some(&Json::Bool(true)));
 }

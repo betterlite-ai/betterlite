@@ -15,7 +15,7 @@ pub(crate) fn state(
     state: &Arc<ServerState>,
 ) -> Arc<FileContentState<ConfigCatalog, ContentGrants<'static, ConfigCatalog>>> {
     let shared = &state.shared;
-    let catalog = ConfigCatalog::from_shared(&state.config, &shared.secrets, &shared.environment);
+    let catalog = ConfigCatalog::from_config(&state.config, &shared.secrets, &shared.environment);
     let content = FileContentState {
         catalog: Some(Arc::new(catalog)),
         grants: Arc::new(ContentGrants::Configured {

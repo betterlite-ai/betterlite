@@ -38,7 +38,7 @@ pub(crate) struct ConfigCatalog {
 }
 
 impl ConfigCatalog {
-    pub(crate) fn from_shared(
+    pub(crate) fn from_config(
         config: &Config,
         lookup: &SecretLookup,
         environment: &BTreeMap<String, String>,
