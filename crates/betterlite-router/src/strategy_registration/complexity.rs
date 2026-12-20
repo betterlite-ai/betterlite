@@ -42,8 +42,10 @@ pub struct ComplexityDeclaration {
     pub default_model: Option<String>,
     // whether complexity_router_config is set, the only case the tiers name a default model
     pub configured: bool,
-    // complexity_router_config.fallback_tier, which no config section reads yet
+    // complexity_router_config fields not yet exposed by a config section
     pub fallback_tier: Option<String>,
+    pub classification_prompt: Option<String>,
+    pub classification_examples: Option<String>,
     pub placement: tier_placement::Config,
     pub predictor: Option<predictor::Config>,
     pub reminders: Option<Vec<MarkerPair>>,
@@ -145,8 +147,8 @@ fn resolve_config(declared: &ComplexityDeclaration) -> Result<Resolved, Registra
         classifier_type: ClassifierKind::from(declared.classifier.classifier_type),
         classifier_fallback: ClassifierFallback::from(declared.classifier.classifier_fallback),
         fallback_tier: declared.fallback_tier.as_deref(),
-        classification_prompt: None,
-        classification_examples: None,
+        classification_prompt: declared.classification_prompt.as_deref(),
+        classification_examples: declared.classification_examples.as_deref(),
         llm_system_prompt: llm.and_then(|config| config.system_prompt.as_deref()),
         classification_rubric: rubric,
         keyword_rule_tiers: &keyword_rule_tiers,

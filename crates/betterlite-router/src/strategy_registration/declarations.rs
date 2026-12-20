@@ -128,6 +128,8 @@ fn complexity(sections: &Sections, index: usize) -> ComplexityDeclaration {
         default_model: None,
         configured: scoring.get(index).is_some_and(Option::is_some),
         fallback_tier: None,
+        classification_prompt: None,
+        classification_examples: None,
         settings: entry(&sections.complexity_config.deployments, index),
         tiers: entry(&sections.tier_definitions.deployments, index),
         dimensions: sections

@@ -23,6 +23,7 @@ use crate::strategy_registration::error::RegistrationError;
 use crate::tier_artifact_predictor::artifact::resolve_tier_artifact;
 use crate::tier_artifact_predictor::predictor::TierSuccessPredictor;
 use crate::tier_definitions::checks::{ClassifierFallback, ClassifierKind};
+use crate::two_solver_classifier::error::TwoSolverError;
 
 pub enum Classifier {
     Scorer(Box<Scorer>),
@@ -43,9 +44,7 @@ where
     let kind = ClassifierKind::from(declared.classifier.classifier_type);
     let capability = declared.capability.as_ref().map(capability_config);
     validate_config(kind, capability.as_ref())?;
-    if kind.uses_llm() && declared.classifier.classifier_llm_config.is_none() {
-        return Err(RegistrationError::MissingClassifierModel { kind });
-    }
+    validate_model(kind, declared, resolved)?;
     let mut scoring = ScoringConfig::resolve(&declared.scoring)?;
     scoring
         .custom_dimensions
@@ -76,6 +75,30 @@ where
             Ok(Classifier::Scorer(Box::new(Scorer::new(scoring)?)))
         }
     }
+}
+
+fn validate_model(
+    kind: ClassifierKind,
+    declared: &ComplexityDeclaration,
+    resolved: &Resolved,
+) -> Result<(), RegistrationError> {
+    if !kind.uses_llm() {
+        return Ok(());
+    }
+    let llm = declared
+        .classifier
+        .classifier_llm_config
+        .as_ref()
+        .ok_or(RegistrationError::MissingClassifierModel { kind })?;
+    if kind == ClassifierKind::LlmV2
+        && (resolved.classification_prompt.is_some()
+            || resolved.classification_examples.is_some()
+            || llm.system_prompt.is_some()
+            || llm.classification_rubric.is_some())
+    {
+        return Err(RegistrationError::TwoSolver(TwoSolverError::PromptOverride));
+    }
+    Ok(())
 }
 
 fn llm_service<E>(

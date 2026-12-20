@@ -17,6 +17,8 @@ use crate::strategy_registration::declarations::{
 };
 use crate::strategy_registration::registry::AdaptiveEntry;
 
+mod prompts;
+
 #[test]
 fn builds_every_marker() {
     let (registration, _) = registered_markers();

@@ -13,6 +13,7 @@ use crate::quality_router::error::QualityRouterError;
 use crate::semantic_router::index::RouteIndexError;
 use crate::tier_artifact_predictor::error::PredictorError;
 use crate::tier_definitions::checks::ClassifierKind;
+use crate::two_solver_classifier::error::TwoSolverError;
 
 #[derive(Debug, Error)]
 pub enum RegistrationError {
@@ -60,6 +61,8 @@ pub enum RegistrationError {
     Placement(#[from] AdaptivePlacementError),
     #[error(transparent)]
     Classifier(#[from] ClassifierError),
+    #[error(transparent)]
+    TwoSolver(#[from] TwoSolverError),
     #[error(transparent)]
     Capability(#[from] CapabilityError),
     #[error(transparent)]

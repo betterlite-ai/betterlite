@@ -12,6 +12,8 @@ use crate::strategy_registration::Release;
 use crate::strategy_registration::declarations::{Marker, MarkerDeployment, QualityDeclaration};
 use crate::strategy_registration::error::RegistrationError;
 
+mod prompts;
+
 const QUALITY: &str = "model_list:\n  - model_name: quality\n    litellm_params:\n      model: auto_router/quality_router\n      quality_router_config: {available_models: [], default_model: fallback}\n";
 const ROUTES: &str = r#"{"routes": [{"name": "code", "utterances": ["write a function"]}]}"#;
 
@@ -51,6 +53,7 @@ fn error_name(error: &RegistrationError) -> String {
         | RegistrationError::Placement(_)
         | RegistrationError::Scoring(_)
         | RegistrationError::Classifier(_)
+        | RegistrationError::TwoSolver(_)
         | RegistrationError::Capability(_)
         | RegistrationError::Forecast(_)
         | RegistrationError::Quality(_)
