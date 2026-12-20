@@ -2,7 +2,6 @@ mod configs;
 mod convert;
 mod error;
 mod session;
-mod transport;
 
 use pyo3::prelude::*;
 
