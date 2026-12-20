@@ -323,11 +323,11 @@ impl AsyncStreamingConfig for Config {
     fn create_async_stream_iterator(
         &self,
         _stream: StreamResponse,
-        requested_model: Option<&str>,
+        model: Option<&str>,
         _log: &mut Logging,
     ) -> Result<Self::AsyncStream, FixtureError> {
         Ok(FakeAsyncStream {
-            model: requested_model.map(String::from),
+            model: model.map(String::from),
         })
     }
 }

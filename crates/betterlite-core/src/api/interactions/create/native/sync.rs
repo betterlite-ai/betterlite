@@ -7,16 +7,15 @@ use crate::api::interactions::utils::selection::InteractionsProvider;
 use betterlite_http::interactions::create::synchronous::create_interaction;
 use betterlite_http::interactions::create::{CreateInteractionConfig, CreateOutcome};
 use std::error::Error as StdError;
+type SyncCreateResult<Output, Stream, Provider, Call> =
+    Result<CreateOutcome<Output, Stream>, InteractionCreateError<Provider, Call>>;
 pub(crate) fn call_sync<Config, Call>(
     config: &Config,
     deps: NativeSyncDeps<'_>,
     request: &InteractionCreateRequest<'_>,
     prepared: &Prepared,
     kind: InteractionsProvider,
-) -> Result<
-    CreateOutcome<Config::Output, Config::SyncStream>,
-    InteractionCreateError<Config::Error, Call>,
->
+) -> SyncCreateResult<Config::Output, Config::SyncStream, Config::Error, Call>
 where
     Config: CreateInteractionConfig,
     Config::Error: ProviderFailure,

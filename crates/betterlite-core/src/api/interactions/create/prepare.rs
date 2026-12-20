@@ -1,6 +1,5 @@
-use super::error::{
-    FailureContext, InteractionCreateError, InteractionCreateFailure, OperationFailure, failure,
-};
+use super::error::operation::OperationFailure;
+use super::error::{FailureContext, InteractionCreateError, InteractionCreateFailure, failure};
 use super::limits::{RequestCheckError, check_limits};
 use super::params::{
     ASYNC_FLAG, EncodedRequest, completion_kwargs, encode_request, filter_extras, overlay_kwargs,
@@ -26,7 +25,8 @@ use betterlite_redact::secret::Redactor;
 use indexmap::IndexMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
-type PrepareFailure<Lookup, Call> = InteractionCreateFailure<CreateProviderError<Lookup>, Call>;
+type PrepareFailure<Lookup, Call> =
+    Box<InteractionCreateFailure<CreateProviderError<Lookup>, Call>>;
 pub(crate) struct Prepared {
     pub(crate) extras: Params,
     pub(crate) input_json: Option<JsonValue>,
@@ -158,7 +158,7 @@ where
         source: ResolutionError,
     ) -> PrepareFailure<Lookup, Call> {
         let mut stage = context.clone();
-        stage.provider = provider.unwrap_or_default().to_owned();
+        provider.unwrap_or_default().clone_into(&mut stage.provider);
         failure(
             InteractionCreateError::Resolution(source),
             stage,
@@ -243,9 +243,8 @@ fn selected_config<Lookup>(
 where
     Lookup: InteractionConfigLookup,
 {
-    select_interactions_provider(Some(routed.provider.as_str())).and_then(|kind| {
-        lookup
-            .config_for_call(kind, routed.model.as_deref(), call_state)
-            .map(|config| (kind, config))
-    })
+    let kind = select_interactions_provider(Some(routed.provider.as_str()))?;
+    lookup
+        .config_for_call(kind, routed.model.as_deref(), call_state)
+        .map(|config| (kind, config))
 }

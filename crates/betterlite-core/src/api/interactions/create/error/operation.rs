@@ -8,7 +8,6 @@ use betterlite_error::error::details::ResponseDetails;
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
-use std::convert::Infallible;
 use std::error::Error as StdError;
 pub struct ClassScope<'scope> {
     pub provider: &'scope str,
@@ -18,11 +17,6 @@ pub struct ClassScope<'scope> {
 }
 pub trait OperationFailure: StdError + Send + Sync + 'static {
     fn operation_class(&self, scope: &ClassScope<'_>) -> ErrorClass;
-}
-impl OperationFailure for Infallible {
-    fn operation_class(&self, _scope: &ClassScope<'_>) -> ErrorClass {
-        match *self {}
-    }
 }
 // the key goes before the redactor runs, since a configured key often has no prefix the redactor knows
 fn scoped_context(text: &str, scope: &ClassScope<'_>, provider: &str) -> ErrorContext {

@@ -446,8 +446,7 @@ fn wire_object<const COUNT: usize>(entries: [(&str, JsonValue); COUNT]) -> JsonV
     )
 }
 
-#[test]
-fn null_schema_default_and_null_function_argument_are_forwarded() {
+fn null_default_request() -> FixtureRequest {
     let schema = InteractionJson::Object(InteractionObject::from([(
         String::from("properties"),
         InteractionJson::Object(InteractionObject::from([(
@@ -468,11 +467,16 @@ fn null_schema_default_and_null_function_argument_are_forwarded() {
         arguments: InteractionObject::from([(String::from("mode"), InteractionJson::Null)]),
         id: String::from("call_1"),
     });
-    let request = FixtureRequest::default()
+    FixtureRequest::default()
         .model("gemini-2.5-flash")
         .provider("gemini")
         .tools(vec![tool])
-        .input(InteractionInput::Content(call));
+        .input(InteractionInput::Content(call))
+}
+
+#[test]
+fn null_schema_default_and_null_function_argument_are_forwarded() {
+    let request = null_default_request();
 
     let prepared = super::prepared_config(&request, &Lookup::new(None)).prepared;
 
@@ -795,7 +799,12 @@ fn custom_llm_provider_in_kwargs_still_names_the_provider() {
     )
     .expect("a provider named in kwargs routes the call");
 
-    assert_eq!(operation.calls().len(), 1_usize);
+    let calls = operation.calls();
+    assert_eq!(calls.len(), 1_usize);
+    assert_eq!(
+        calls[0].request.passthrough.get("custom_llm_provider"),
+        Some(&JsonValue::Text(String::from("openai")))
+    );
 }
 
 #[test]

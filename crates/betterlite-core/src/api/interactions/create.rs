@@ -11,7 +11,8 @@ mod route;
 mod tests;
 mod validate;
 use self::dispatch::{DispatchOps, async_prepare_options};
-use self::error::{InteractionCreateFailure, OperationFailure};
+use self::error::InteractionCreateFailure;
+use self::error::operation::OperationFailure;
 use self::polling::PollSchedule;
 use self::prepare::{PrepareOptions, Prepared, PreparedConfig, prepare};
 use self::request::{
@@ -43,11 +44,14 @@ pub type AsyncAnswer<Lookup, Operation> = CreateAnswer<
     <<Lookup as InteractionConfigLookup>::Config as AsyncStreamingConfig>::AsyncStream,
     InteractionsAsyncIterator<<Operation as AsyncResponsesOperation>::Error>,
 >;
-pub type SyncFailure<Lookup, Operation> =
-    InteractionCreateFailure<CreateProviderError<Lookup>, <Operation as ResponsesOperation>::Error>;
-pub type AsyncFailure<Lookup, Operation> = InteractionCreateFailure<
-    CreateProviderError<Lookup>,
-    <Operation as AsyncResponsesOperation>::Error,
+pub type SyncFailure<Lookup, Operation> = Box<
+    InteractionCreateFailure<CreateProviderError<Lookup>, <Operation as ResponsesOperation>::Error>,
+>;
+pub type AsyncFailure<Lookup, Operation> = Box<
+    InteractionCreateFailure<
+        CreateProviderError<Lookup>,
+        <Operation as AsyncResponsesOperation>::Error,
+    >,
 >;
 pub fn create<Lookup, Operation>(
     deps: InteractionCreateDeps<'_, '_>,
@@ -80,15 +84,15 @@ where
         marker: PhantomData,
     };
     match selected {
-        Some((kind, config)) => ops.native(deps, kind, config),
-        None => ops.bridge(deps, operation, context),
+        Some((kind, config)) => ops.native(deps, kind, config.as_ref()),
+        None => ops.bridge(&deps, operation, context),
     }
 }
 enum AsyncOutcome<NativeStream, BridgeError>
 where
     BridgeError: StdError + Send + Sync + 'static,
 {
-    Native(CreateOutcome<InteractionsApiResponse, NativeStream>),
+    Native(Box<CreateOutcome<InteractionsApiResponse, NativeStream>>),
     Bridge(InteractionsAnswer<InteractionsAsyncIterator<BridgeError>>),
 }
 fn finish_async<NativeStream, CallError, Release, FetchError>(
@@ -102,10 +106,12 @@ where
     FetchError: Display + Send + 'static,
 {
     match outcome {
-        AsyncOutcome::Native(CreateOutcome::Response(response)) => {
-            CreateAnswer::Complete(complete_response(deps, prepared, Box::new(response)))
-        }
-        AsyncOutcome::Native(CreateOutcome::Stream(stream)) => CreateAnswer::Native(stream),
+        AsyncOutcome::Native(native) => match *native {
+            CreateOutcome::Response(response) => {
+                CreateAnswer::Complete(complete_response(deps, prepared, Box::new(response)))
+            }
+            CreateOutcome::Stream(stream) => CreateAnswer::Native(stream),
+        },
         AsyncOutcome::Bridge(InteractionsAnswer::Complete(response)) => {
             CreateAnswer::Complete(complete_response(deps, prepared, response))
         }
@@ -139,10 +145,10 @@ where
         marker: PhantomData,
     };
     let outcome = match selected {
-        Some((kind, config)) => {
-            AsyncOutcome::Native(ops.native_async(&mut deps, kind, config.as_ref()).await?)
-        }
-        None => AsyncOutcome::Bridge(ops.bridge_async(&mut deps, operation, context).await?),
+        Some((kind, config)) => AsyncOutcome::Native(Box::new(
+            ops.native_async(&mut deps, kind, config.as_ref()).await?,
+        )),
+        None => AsyncOutcome::Bridge(ops.bridge_async(&deps, operation, context).await?),
     };
     Ok(finish_async(&mut deps, &prepared, outcome))
 }

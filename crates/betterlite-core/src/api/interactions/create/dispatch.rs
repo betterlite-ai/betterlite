@@ -1,5 +1,6 @@
 use super::bridge::{self, BridgeCall};
-use super::error::{InteractionCreateError, OperationFailure, failure};
+use super::error::operation::OperationFailure;
+use super::error::{InteractionCreateError, failure};
 use super::native::{self, NativeAsyncDeps, NativeSyncDeps, endpoint_params};
 use super::params::litellm_metadata;
 use super::prepare::{PrepareOptions, Prepared};
@@ -23,12 +24,13 @@ use betterlite_logging::logging_interactions::reservation::ReservationRelease;
 use jiff::tz::TimeZone;
 use std::fmt::Display;
 use std::marker::PhantomData;
-use std::sync::Arc;
 
+pub(super) type DispatchMarker<Lookup, Operation, Release, FetchError> =
+    PhantomData<fn() -> (Lookup, Operation, Release, FetchError)>;
 pub(super) struct DispatchOps<'request, 'data, 'prepared, Lookup, Operation, Release, FetchError> {
     pub(super) request: &'request InteractionCreateRequest<'data>,
     pub(super) prepared: &'prepared Prepared,
-    pub(super) marker: PhantomData<fn() -> (Lookup, Operation, Release, FetchError)>,
+    pub(super) marker: DispatchMarker<Lookup, Operation, Release, FetchError>,
 }
 fn bridge_call<'call, Lookup, Operation, Release, FetchError>(
     ops: &'call DispatchOps<'_, '_, '_, Lookup, Operation, Release, FetchError>,
@@ -62,18 +64,26 @@ where
         &self,
         deps: InteractionCreateDeps<'_, '_>,
         kind: InteractionsProvider,
-        config: Arc<Lookup::Config>,
+        config: &Lookup::Config,
     ) -> Result<SyncAnswer<Lookup, Operation>, SyncFailure<Lookup, Operation>> {
-        let redactor = deps.redactor;
+        let InteractionCreateDeps {
+            clients,
+            http,
+            logging,
+            redactor,
+            endpoint,
+            now,
+            ..
+        } = deps;
         let native = NativeSyncDeps {
-            clients: deps.clients,
-            http: deps.http,
-            logging: deps.logging,
-            endpoint: deps.endpoint,
-            now: deps.now,
+            clients,
+            http,
+            logging,
+            endpoint,
+            now,
         };
         let outcome = native::call_sync::<Lookup::Config, Operation::Error>(
-            config.as_ref(),
+            config,
             native,
             self.request,
             self.prepared,
@@ -87,7 +97,7 @@ where
     }
     pub(super) fn bridge(
         &self,
-        deps: InteractionCreateDeps<'_, '_>,
+        deps: &InteractionCreateDeps<'_, '_>,
         operation: &Operation,
         context: <Operation as ResponsesOperation>::Context,
     ) -> Result<SyncAnswer<Lookup, Operation>, SyncFailure<Lookup, Operation>> {
@@ -160,7 +170,7 @@ where
     }
     pub(super) async fn bridge_async(
         &self,
-        deps: &mut AsyncInteractionCreateDeps<'_, '_, Release, FetchError>,
+        deps: &AsyncInteractionCreateDeps<'_, '_, Release, FetchError>,
         operation: &Operation,
         context: Operation::Context,
     ) -> Result<

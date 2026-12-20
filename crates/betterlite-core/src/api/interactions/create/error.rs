@@ -1,11 +1,11 @@
 mod classes;
-mod operation;
+pub mod operation;
 mod sanitize;
 use self::classes::{
     bridge_class, client_class, field_class, native_class, optional_class, resolution_class,
     timeout_class, value_class,
 };
-pub use self::operation::{ClassScope, OperationFailure};
+use self::operation::{ClassScope, OperationFailure};
 use super::limits::limit_class;
 use crate::api::agents::item::error::ProviderFailure;
 use crate::api::api_boundaries::ApiLimitError;
@@ -19,12 +19,13 @@ use betterlite_models::headers::affinity::AffinityError;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_redact::secret::Redactor;
 use secrecy::SecretString;
+use std::convert::Infallible;
 use std::error::Error as StdError;
 use std::fmt;
 use std::time::TryFromFloatSecsError;
 use thiserror::Error;
 #[derive(Debug, Error)]
-pub enum InteractionCreateError<Provider, Call = std::convert::Infallible>
+pub enum InteractionCreateError<Provider, Call = Infallible>
 where
     Provider: ProviderFailure,
     Call: StdError + Send + Sync + 'static,
@@ -80,7 +81,7 @@ impl FailureContext {
 }
 #[derive(Error)]
 #[error("{message}")]
-pub struct InteractionCreateFailure<Provider, Call = std::convert::Infallible>
+pub struct InteractionCreateFailure<Provider, Call = Infallible>
 where
     Provider: ProviderFailure,
     Call: StdError + Send + Sync + 'static,
@@ -99,9 +100,9 @@ where
     Provider: ProviderFailure,
     Call: StdError + Send + Sync + 'static,
 {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("InteractionCreateFailure")
+    // the source error is left out since it can still hold the raw provider text
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InteractionCreateFailure")
             .field("message", &self.message)
             .field("class", &self.class)
             .field("model", &self.model)
@@ -111,7 +112,7 @@ where
                 &sanitize::masked(&self.completion_kwargs),
             )
             .field("extra_kwargs", &sanitize::masked(&self.extra_kwargs))
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 #[must_use]
@@ -119,7 +120,7 @@ pub(crate) fn failure<Provider, Call>(
     error: InteractionCreateError<Provider, Call>,
     context: FailureContext,
     redactor: &Redactor,
-) -> InteractionCreateFailure<Provider, Call>
+) -> Box<InteractionCreateFailure<Provider, Call>>
 where
     Provider: ProviderFailure,
     Call: OperationFailure,
@@ -131,7 +132,7 @@ where
         sanitize::without_credential(&redactor.redact_string(&error.to_string()), credential);
     let completion_kwargs = sanitize::params(&context.completion_kwargs, redactor);
     let extra_kwargs = sanitize::params(&context.extra_kwargs, redactor);
-    InteractionCreateFailure {
+    Box::new(InteractionCreateFailure {
         error,
         message,
         class,
@@ -139,7 +140,7 @@ where
         custom_llm_provider: context.provider,
         completion_kwargs,
         extra_kwargs,
-    }
+    })
 }
 fn failure_class<Provider, Call>(
     error: &InteractionCreateError<Provider, Call>,
@@ -163,7 +164,7 @@ where
         InteractionCreateError::Limit(carried) => limit_class(*carried, context, redactor),
         InteractionCreateError::DuplicateArgument { field } => {
             let message = format!("{field} is a named argument and cannot be passed in kwargs");
-            field_class(message, *field, &context.provider)
+            field_class(message, field, &context.provider)
         }
         InteractionCreateError::Client(carried) => {
             client_class(carried.as_ref(), &error.to_string(), context, redactor)

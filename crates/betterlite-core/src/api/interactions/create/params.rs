@@ -48,10 +48,10 @@ fn encoded_typed<T>(value: Option<&T>) -> Result<Option<JsonValue>, serde_json::
 where
     T: Serialize + ?Sized,
 {
-    let Some(value) = value else {
+    let Some(present) = value else {
         return Ok(None);
     };
-    let mut encoded = encode_json(value)?;
+    let mut encoded = encode_json(present)?;
     prune_nulls(&mut encoded);
     Ok(Some(encoded))
 }
@@ -115,10 +115,7 @@ fn timeout_value(timeout: Option<Duration>) -> JsonValue {
         .map_or(JsonValue::Null, JsonValue::Number)
 }
 fn optional_text(value: Option<&str>) -> JsonValue {
-    match value {
-        Some(text) => JsonValue::Text(String::from(text)),
-        None => JsonValue::Null,
-    }
+    value.map_or(JsonValue::Null, |text| JsonValue::Text(String::from(text)))
 }
 fn request_params(request: &InteractionCreateRequest<'_>, encoded: &EncodedRequest) -> Params {
     let mut params = Params::new();

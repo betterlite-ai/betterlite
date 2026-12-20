@@ -102,10 +102,9 @@ fn redact_value(
         return JsonValue::Text(REDACTED.to_owned());
     }
     match value {
-        JsonValue::Text(text) => JsonValue::Text(match redactor {
-            Some(redactor) => redactor.redact_string(text),
-            None => text.clone(),
-        }),
+        JsonValue::Text(text) => JsonValue::Text(
+            redactor.map_or_else(|| text.clone(), |active| active.redact_string(text)),
+        ),
         JsonValue::Array(items) => JsonValue::Array(
             items
                 .iter()

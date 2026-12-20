@@ -113,8 +113,8 @@ where
         now,
     } = send;
     let native = PreparedNative::new::<Config, Call>(request, prepared, endpoint, now())?;
-    let sent = native.sent(request, prepared, kind);
-    async_create_interaction(config, clients, http, None, &sent)
+    let outgoing = native.sent(request, prepared, kind);
+    async_create_interaction(config, clients, http, None, &outgoing)
         .await
         .map_err(|error| InteractionCreateError::Native(Box::new(error)))
 }
@@ -208,13 +208,13 @@ fn native_params(extras: &Params, endpoint: &InteractionEndpoint) -> Params {
 }
 
 fn bounded_timeout(timeout: Duration, remaining: Option<Duration>) -> Duration {
-    let Some(remaining) = remaining else {
+    let Some(left) = remaining else {
         return timeout;
     };
     if timeout.is_zero() {
-        remaining
+        left
     } else {
-        timeout.min(remaining)
+        timeout.min(left)
     }
 }
 

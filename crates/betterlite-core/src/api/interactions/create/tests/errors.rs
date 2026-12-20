@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use betterlite_error::error::details::{RateLimitDetails, ResponseDetails, TimeoutStatus};
@@ -21,9 +21,8 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use indexmap::IndexMap;
 use secrecy::SecretString;
 
-use crate::api::interactions::create::error::{
-    ClassScope, InteractionCreateError, InteractionCreateFailure, OperationFailure,
-};
+use crate::api::interactions::create::error::operation::{ClassScope, OperationFailure as _};
+use crate::api::interactions::create::error::{InteractionCreateError, InteractionCreateFailure};
 use crate::api::interactions::create::tests::fakes::{Operation, OperationError, Plan};
 use crate::api::interactions::create::tests::native_request;
 use crate::api::interactions::create::tests::support::{
@@ -39,7 +38,7 @@ use crate::api::responses_parameters::error::ResponsesParametersError;
 use crate::api::responses_provider_selection::error::CredentialBoundaryError;
 use crate::api::vector_store_http_write::error::BaseLlmException;
 
-type TestFailure = InteractionCreateFailure<FixtureError, OperationError>;
+type TestFailure = Box<InteractionCreateFailure<FixtureError, OperationError>>;
 
 fn redactor() -> Redactor {
     Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("the redactor builds")
@@ -381,27 +380,31 @@ fn create_error_401_preserves_authentication_class() {
     assert_eq!(details.provider.as_deref(), Some("openai"));
 }
 
+// the scope names another provider and model, so each class has to come from the error's own
+fn async_class(cause: AsyncCreateCause, model: &str) -> ErrorClass {
+    let error = AsyncCreateError {
+        cause: Box::new(cause),
+        provider: String::from("openai"),
+        model: String::from(model),
+    };
+    error.operation_class(&ClassScope {
+        provider: "ignored",
+        model: "ignored",
+        redactor: &redactor(),
+        credential: None,
+    })
+}
+
 #[test]
 fn async_create_error_causes_keep_their_classes() {
-    let redactor = redactor();
     let boundary = CredentialBoundaryError {
         message: String::from("denied"),
         model: String::from("gpt-4o"),
         provider: String::from("openai"),
     };
     let expected_boundary = boundary.class();
-    let boundary_error = AsyncCreateError {
-        cause: Box::new(AsyncCreateCause::CredentialBoundary(boundary)),
-        provider: String::from("openai"),
-        model: String::from("gpt-4o"),
-    };
     assert_eq!(
-        boundary_error.operation_class(&ClassScope {
-            provider: "openai",
-            model: "gpt-4o",
-            redactor: &redactor,
-            credential: None,
-        }),
+        async_class(AsyncCreateCause::CredentialBoundary(boundary), "gpt-4o"),
         expected_boundary
     );
 
@@ -409,17 +412,10 @@ fn async_create_error_causes_keep_their_classes() {
         model: String::from("custom-model"),
     };
     let expected_message = resolution.to_string();
-    let resolution_error = AsyncCreateError {
-        cause: Box::new(AsyncCreateCause::ProviderResolution(resolution)),
-        provider: String::from("openai"),
-        model: String::from("custom-model"),
-    };
-    let class = resolution_error.operation_class(&ClassScope {
-        provider: "openai",
-        model: "custom-model",
-        redactor: &redactor,
-        credential: None,
-    });
+    let class = async_class(
+        AsyncCreateCause::ProviderResolution(resolution),
+        "custom-model",
+    );
     let ErrorClass::BadRequest(details) = class else {
         panic!("a provider resolution failure is a bad request");
     };
@@ -431,18 +427,7 @@ fn async_create_error_causes_keep_their_classes() {
 
 #[test]
 fn async_create_error_null_response_stays_a_value_error_class() {
-    let error = AsyncCreateError {
-        cause: Box::new(AsyncCreateCause::NullResponse),
-        provider: String::from("openai"),
-        model: String::from("gpt-4o"),
-    };
-
-    let class = error.operation_class(&ClassScope {
-        provider: "openai",
-        model: "gpt-4o",
-        redactor: &redactor(),
-        credential: None,
-    });
+    let class = async_class(AsyncCreateCause::NullResponse, "gpt-4o");
 
     let ErrorClass::ApiConnection(details) = class else {
         panic!("a bare ValueError becomes an API connection error");
@@ -513,18 +498,10 @@ fn create_error_unsupported_params_keeps_its_class() {
 
 #[test]
 fn async_create_error_unsupported_params_keeps_its_class() {
-    let error = AsyncCreateError {
-        cause: Box::new(AsyncCreateCause::Create(unsupported_params())),
-        provider: String::from("openai"),
-        model: String::from("gpt-4o"),
-    };
-
-    assert_unsupported(error.operation_class(&ClassScope {
-        provider: "ignored",
-        model: "ignored",
-        redactor: &redactor(),
-        credential: None,
-    }));
+    assert_unsupported(async_class(
+        AsyncCreateCause::Create(unsupported_params()),
+        "gpt-4o",
+    ));
 }
 
 // polls a nonblocking listener so a client that never connects cannot hold the fixture thread forever
@@ -536,7 +513,7 @@ fn accept_within(listener: &TcpListener, wait: Duration) -> io::Result<TcpStream
         match listener.accept() {
             Ok((stream, _peer)) => return Ok(stream),
             Err(error) if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(5));
+                thread::park_timeout(Duration::from_millis(5));
             }
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 return Err(io::Error::from(ErrorKind::TimedOut));
@@ -546,7 +523,32 @@ fn accept_within(listener: &TcpListener, wait: Duration) -> io::Result<TcpStream
     }
 }
 
-fn body_fixture(missing: usize, pause: Duration) -> (JoinHandle<io::Result<()>>, String) {
+fn answer_body(listener: &TcpListener, missing: usize, wait_for_hangup: bool) -> io::Result<()> {
+    let mut stream = accept_within(listener, Duration::from_secs(5))?;
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut seen = [0_u8; 4096];
+    let _read = stream.read(&mut seen)?;
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        INTERACTION_BODY.len().saturating_add(missing)
+    );
+    stream.write_all(head.as_bytes())?;
+    stream.flush()?;
+    if wait_for_hangup {
+        // the body never comes, so the next read ends when the client gives up and closes the socket
+        let _closed = stream.read(&mut seen);
+        return Ok(());
+    }
+    stream.write_all(INTERACTION_BODY.as_bytes())
+}
+
+// a scoped thread serves the one native call, so the fixture cannot outlive the test
+fn serve_body<Answer, Call>(missing: usize, wait_for_hangup: bool, call: Call) -> Answer
+where
+    Call: FnOnce(&str) -> Answer,
+{
     let listener = TcpListener::bind("127.0.0.1:0").expect("the fixture binds");
     listener
         .set_nonblocking(true)
@@ -555,25 +557,15 @@ fn body_fixture(missing: usize, pause: Duration) -> (JoinHandle<io::Result<()>>,
         "http://{}",
         listener.local_addr().expect("the fixture has an address")
     );
-    let server = thread::spawn(move || {
-        let mut stream = accept_within(&listener, Duration::from_secs(5))?;
-        stream.set_nonblocking(false)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
-        let mut seen = [0_u8; 4096];
-        let _read = stream.read(&mut seen)?;
-        let head = format!(
-            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-            INTERACTION_BODY.len().saturating_add(missing)
-        );
-        stream.write_all(head.as_bytes())?;
-        stream.flush()?;
-        thread::sleep(pause);
-        // the timeout case has already hung up by now, so a failed body write is expected there
-        let _body = stream.write_all(INTERACTION_BODY.as_bytes());
-        Ok(())
-    });
-    (server, api_base)
+    thread::scope(|scope| {
+        let server = scope.spawn(|| answer_body(&listener, missing, wait_for_hangup));
+        let answer = call(&api_base);
+        server
+            .join()
+            .expect("the fixture thread exits")
+            .expect("the fixture serves the call");
+        answer
+    })
 }
 
 #[test]
@@ -581,31 +573,28 @@ fn native_sync_response_body_timeout_is_classified_as_timeout() {
     let resolution = ResolutionFixture::new();
     let context = resolution.context();
     let mut harness = SyncHarness::new();
-    let (server, api_base) = body_fixture(0_usize, Duration::from_millis(400));
-    harness.set_endpoint(&api_base, "fixture-key");
     let lookup = Lookup::new(Some(Arc::new(Config::default())));
     let request = FixtureRequest::default()
         .model("gemini-2.5-flash")
         .provider("gemini")
         .request_timeout(0.1_f64);
 
-    let result = create(
-        harness.deps(&context),
-        &lookup,
-        &Operation::new(),
-        String::from("slow body"),
-        &request.request(),
-    );
+    let result = serve_body(0_usize, true, |api_base| {
+        harness.set_endpoint(api_base, "fixture-key");
+        create(
+            harness.deps(&context),
+            &lookup,
+            &Operation::new(),
+            String::from("slow body"),
+            &request.request(),
+        )
+    });
 
     let Err(failure) = result else {
         panic!("the delayed body times out");
     };
     assert_timeout_class(&failure.class);
     assert_eq!(failure.class.metadata().status_code, 408_u16);
-    server
-        .join()
-        .expect("the fixture thread exits")
-        .expect("the fixture accepts the call");
 }
 
 #[test]
@@ -613,21 +602,22 @@ fn native_sync_truncated_response_body_is_not_a_timeout() {
     let resolution = ResolutionFixture::new();
     let context = resolution.context();
     let mut harness = SyncHarness::new();
-    let (server, api_base) = body_fixture(64_usize, Duration::ZERO);
-    harness.set_endpoint(&api_base, "fixture-key");
     let lookup = Lookup::new(Some(Arc::new(Config::default())));
     let request = FixtureRequest::default()
         .model("gemini-2.5-flash")
         .provider("gemini")
         .request_timeout(5.0_f64);
 
-    let result = create(
-        harness.deps(&context),
-        &lookup,
-        &Operation::new(),
-        String::from("truncated body"),
-        &request.request(),
-    );
+    let result = serve_body(64_usize, false, |api_base| {
+        harness.set_endpoint(api_base, "fixture-key");
+        create(
+            harness.deps(&context),
+            &lookup,
+            &Operation::new(),
+            String::from("truncated body"),
+            &request.request(),
+        )
+    });
 
     let Err(failure) = result else {
         panic!("the truncated body fails");
@@ -640,10 +630,6 @@ fn native_sync_truncated_response_body_is_not_a_timeout() {
         CreateInteractionError::Transport(RequestFailure::Body(_))
     ));
     assert_ne!(failure.class.metadata().status_code, 408_u16);
-    server
-        .join()
-        .expect("the fixture thread exits")
-        .expect("the fixture serves the truncated body");
 }
 
 #[test]

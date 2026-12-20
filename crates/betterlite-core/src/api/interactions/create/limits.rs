@@ -29,7 +29,7 @@ struct ByteSink {
     scan: Scan,
 }
 impl ByteSink {
-    fn advance(&mut self, byte: u8) {
+    const fn advance(&mut self, byte: u8) {
         self.scan = match self.scan {
             Scan::Text => match byte {
                 b'"' => Scan::Plain,
@@ -65,12 +65,12 @@ impl ByteSink {
     }
 }
 impl Write for ByteSink {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        self.bytes = self.bytes.saturating_add(buffer.len());
-        for &byte in buffer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.bytes = self.bytes.saturating_add(buf.len());
+        for &byte in buf {
             self.advance(byte);
         }
-        Ok(buffer.len())
+        Ok(buf.len())
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
@@ -137,16 +137,14 @@ fn add_optional<T>(sink: &mut ByteSink, value: Option<&T>) -> Result<(), Request
 where
     T: Serialize + ?Sized,
 {
-    let Some(value) = value else {
+    let Some(present) = value else {
         return Ok(());
     };
-    serde_json::to_writer(&mut *sink, value).map_err(RequestCheckError::Encode)
+    serde_json::to_writer(&mut *sink, present).map_err(RequestCheckError::Encode)
 }
 fn add_flags(sink: &mut ByteSink, flags: [Option<bool>; 3]) -> Result<(), RequestCheckError> {
-    for flag in flags {
-        if let Some(value) = flag {
-            serde_json::to_writer(&mut *sink, &value).map_err(RequestCheckError::Encode)?;
-        }
+    for value in flags.into_iter().flatten() {
+        serde_json::to_writer(&mut *sink, &value).map_err(RequestCheckError::Encode)?;
     }
     Ok(())
 }

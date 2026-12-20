@@ -11,7 +11,7 @@ use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
 
-use crate::api::interactions::create::error::{ClassScope, OperationFailure};
+use crate::api::interactions::create::error::operation::{ClassScope, OperationFailure};
 use crate::api::responses_handler::operation::{AsyncResponsesOperation, ResponsesOperation};
 use crate::api::responses_handler::streams::{
     AsyncResponsesAnswer, AsyncResponsesEventStream, ResponsesAnswer, SyncResponsesAnswer,
@@ -317,12 +317,13 @@ impl PinnedOperation {
     }
 
     fn record(&self) {
-        *self.calls.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        *calls = calls.saturating_add(1_usize);
     }
 
-    fn answer(&self) -> Result<SyncResponsesAnswer<OperationError>, OperationError> {
+    fn answer(&self) -> SyncResponsesAnswer<OperationError> {
         self.record();
-        Ok(ResponsesAnswer::Complete(complete_response(RESPONSES_BODY)))
+        ResponsesAnswer::Complete(complete_response(RESPONSES_BODY))
     }
 }
 
@@ -335,7 +336,7 @@ impl ResponsesOperation for PinnedOperation {
         _request: &ResponsesRequest,
         _context: Self::Context,
     ) -> Result<SyncResponsesAnswer<Self::Error>, Self::Error> {
-        self.answer()
+        Ok(self.answer())
     }
 }
 

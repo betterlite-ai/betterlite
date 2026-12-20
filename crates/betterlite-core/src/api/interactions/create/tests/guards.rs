@@ -18,7 +18,7 @@ use indexmap::IndexMap;
 use uuid::Uuid;
 
 use crate::api::interactions::create::error::InteractionCreateError;
-use crate::api::interactions::create::request::InteractionCallContext;
+use crate::api::interactions::create::request::InteractionCallContext as _;
 use crate::api::interactions::create::tests::fakes::{
     CallContextOperation, Operation, PinnedOperation,
 };
@@ -115,7 +115,7 @@ fn request_json_limit_counts_flags_and_timeout() {
 }
 
 #[test]
-fn request_collection_limit_counts_input_items_and_kwargs() {
+fn request_collection_limit_counts_kwargs() {
     let resolution = ResolutionFixture::new();
     let context = resolution.context();
     let mut harness = SyncHarness::new();
@@ -151,7 +151,15 @@ fn request_collection_limit_counts_input_items_and_kwargs() {
 
     assert_limit_rejected(&failure.class, 400_u16, "too_many_items");
     assert_eq!(operation.calls().len(), 1_usize);
+}
 
+#[test]
+fn request_collection_limit_counts_input_items() {
+    let resolution = ResolutionFixture::new();
+    let context = resolution.context();
+    let mut harness = SyncHarness::new();
+    let lookup = Lookup::new(None);
+    let operation = Operation::new();
     let input_request = FixtureRequest::default()
         .model("openai/gpt-4o")
         .input(two_item_input());
@@ -164,7 +172,7 @@ fn request_collection_limit_counts_input_items_and_kwargs() {
         &input_request.request(),
     )
     .expect("the input members fit the exact limit");
-    assert_eq!(operation.calls().len(), 2_usize);
+    assert_eq!(operation.calls().len(), 1_usize);
 
     harness.limits.max_items = 5_usize;
     let Err(failure) = create(
@@ -178,7 +186,7 @@ fn request_collection_limit_counts_input_items_and_kwargs() {
     };
 
     assert_limit_rejected(&failure.class, 400_u16, "too_many_items");
-    assert_eq!(operation.calls().len(), 2_usize);
+    assert_eq!(operation.calls().len(), 1_usize);
 }
 
 #[test]
@@ -377,12 +385,14 @@ async fn native_async_dispatch_propagates_call_context_state() {
 fn expired_call_state(now: SystemTime) -> CallState {
     CallState {
         id: Uuid::from_u128(45_u128),
-        deadline: Some(now - Duration::from_secs(50)),
+        deadline: now.checked_sub(Duration::from_secs(50)),
         parent_id: None,
         billing: BillingPolicy::Include,
         privacy: false,
         phase: Phase::Request,
-        billing_time: now - Duration::from_secs(100),
+        billing_time: now
+            .checked_sub(Duration::from_secs(100))
+            .expect("the clock is past the epoch by more than 100 seconds"),
     }
 }
 

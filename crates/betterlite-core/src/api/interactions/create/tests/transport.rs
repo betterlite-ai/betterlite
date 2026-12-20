@@ -19,7 +19,7 @@ use crate::api::interactions::create::tests::support::{
 };
 use crate::api::interactions::create::{CreateAnswer, acreate, create};
 
-type TestFailure = InteractionCreateFailure<FixtureError, OperationError>;
+type TestFailure = Box<InteractionCreateFailure<FixtureError, OperationError>>;
 
 const NATIVE_POLL_BODY: &str = r#"{
     "id": "interaction_poll", "object": "interaction", "status": "in_progress",
@@ -47,7 +47,7 @@ fn pinned_call_state() -> CallState {
     let billing_time = SystemTime::now();
     CallState {
         id: Uuid::from_u128(42_u128),
-        deadline: Some(billing_time + Duration::from_millis(150_u64)),
+        deadline: billing_time.checked_add(Duration::from_millis(150_u64)),
         parent_id: None,
         billing: BillingPolicy::Include,
         privacy: true,
