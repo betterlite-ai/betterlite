@@ -1,12 +1,10 @@
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
-use betterlite_models::model_registration::{JsonObject, ModelRegistry};
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{ResolutionContext, ResolutionError};
 use betterlite_router::catalog_queries::CatalogQueries;
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::deployment_model_info::deployment_info::get_deployment_model_info;
 use betterlite_router::deployment_model_info::discovery::{
     CatalogSnapshot, get_discovered_model_info,
@@ -17,7 +15,7 @@ use betterlite_router::model_group_info::group::ModelGroupInfo;
 use betterlite_router::model_group_info::provider::ContextProviderResolver;
 use betterlite_router::model_group_info::sources::GroupSources;
 use betterlite_router_ports::proxy_router::model_info::{
-    RouterModelInfoLookup as _, RouterModelMetadata,
+    InstalledRouter, RouterModelInfoLookup as _,
 };
 use betterlite_router_ports::proxy_router::parameters::OpenAiParameters;
 use futures_util::FutureExt as _;
@@ -25,45 +23,6 @@ use futures_util::FutureExt as _;
 use crate::model_info_search::enrich::{ModelInfoCatalog, RouterSource};
 
 use super::router::ProxyRouter;
-
-// The tables one installed-router read borrows: its catalog snapshot, resolver, port and registration registry.
-struct InstalledRouter<'router> {
-    snapshot: Arc<DeploymentCatalog>,
-    resolution: ResolutionContext<'router>,
-    discovery: &'router DiscoveryCache,
-    source: RouterModelMetadata<'router>,
-    registry: MutexGuard<'router, ModelRegistry>,
-}
-
-impl<'router> InstalledRouter<'router> {
-    fn new(router: &'router ProxyRouter) -> Self {
-        let registry = router
-            .registry
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        Self {
-            snapshot: router.catalog_snapshot(),
-            resolution: router.lookup.resolution(),
-            discovery: &router.discovery,
-            source: RouterModelMetadata { router },
-            registry,
-        }
-    }
-
-    // the metadata the deployment read and the group aggregation both borrow
-    fn metadata<'read, 'catalog>(
-        &'read self,
-        catalog: &'read CatalogSnapshot<'catalog>,
-    ) -> RouterMetadata<'read, 'catalog, 'router, RouterModelMetadata<'router>> {
-        RouterMetadata {
-            snapshot: catalog,
-            discovery: self.discovery,
-            registry: &self.registry,
-            resolution: &self.resolution,
-            source: &self.source,
-        }
-    }
-}
 
 // Router.cached_deployment_model_info over B844: the id's own entry merged over litellm.get_model_info of the backend model.
 pub(crate) fn deployment_model_info(

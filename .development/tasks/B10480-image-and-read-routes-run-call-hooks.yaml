@@ -45,8 +45,8 @@ description: >-
 
   Responses reads (api/responses_read_routes and its children). ResponsesReadState::from_server keeps
   `state.shared.proxy_logging`. In the provider flow, before the call, set the request state's
-  deferred.defer_async_logging from has_post_call_guardrails (proxy_logging/deferred_stream.rs) over ProxyLogging's
-  callbacks, since a read never streams. input_items runs B8803's during-call step with HookCallType::Known(CallType::AlistInputItems)
+  deferred.defer_async_logging from B10346's post_call_guardrails_active (proxy_logging/deferred_stream.rs) over
+  ProxyLogging, since a read never streams. input_items runs B8803's during-call step with HookCallType::Known(CallType::AlistInputItems)
   beside the call, and GET, DELETE and cancel run it with HookCallType::Unlisted and their route type names
   (aget_responses, adelete_responses, acancel_responses; B10530), as LiteLLM passes them; a unified during-call
   guardrail skips an Unlisted name (B10530's deviation row) where LiteLLM's raises. After the call, run B8803's
@@ -70,7 +70,7 @@ description: >-
   failure hook once. api::responses_read_routes tests named `read_hooks_`: a GET answers the post-call hook's body
   with the route's id encryption still applied, carries the headers hook's header, records one Success status and one
   during-call hook with Unlisted("aget_responses"); an input_items read records one during-call hook with alist_input_items and a during-call failure
-  answers its error; with a post_call guardrail registered a GET reaches a recording success logger only after the
+  answers its error; with a post_call guardrail registered (and stream parts installed whose bases answer it) a GET reaches a recording success logger only after the
   post-call hook, and never when that hook fails; a polling id runs no hook.
 
 

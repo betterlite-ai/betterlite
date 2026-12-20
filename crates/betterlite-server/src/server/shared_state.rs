@@ -41,7 +41,7 @@ use crate::server::inputs::StartupOutputs;
 #[cfg(any(test, feature = "testing"))]
 use crate::server::inputs::memory::InMemoryError;
 use crate::shared_ports::agents::SharedAgents;
-use crate::state::shared::Shared;
+use crate::state::shared::{Shared, SharedGuardrails};
 
 // LiteLLM's InMemoryCache max_size_per_item, in KiB
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
@@ -147,6 +147,14 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
         plugins: values.startup.plugins,
         jwt_signer: values.startup.jwt_signer,
         proxy_logging: values.startup.proxy_logging,
+        guardrails: SharedGuardrails {
+            runtime: values.startup.guardrail_runtime,
+            router_list: values.startup.router_guardrails,
+            classes: values.startup.guardrail_classes,
+        },
+        policies: values.startup.policies,
+        policy_registry: values.startup.policy_registry,
+        attachment_registry: values.startup.attachment_registry,
         router: values.startup.router,
         router_views: derived.router_views,
         credentials: values.startup.credentials,

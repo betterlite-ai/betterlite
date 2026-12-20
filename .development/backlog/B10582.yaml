@@ -1,0 +1,13 @@
+id: B10582
+milestone: M8 platform
+title: The interaction transports run the provider's access step before they build a request, and hand its token to every credentialed config method
+status: todo
+depends_on: [B10559]
+file: tasks/B10582-interaction-provider-access.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

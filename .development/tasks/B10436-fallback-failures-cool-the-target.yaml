@@ -36,7 +36,7 @@ description: >-
   error: &FallbackError)`, that returns nothing: the trigger is best effort and never changes the walk's answer.
   FallbackRun gains `pub cooldown: Option<&'run dyn FallbackCooldown>`. In try_target's Err arm, after
   log_fallback_event, await `failed_target(&next, &error)` when the run has one. Every builder of FallbackRun outside
-  this task's adapter passes None: B8631's GenericFallbacks and BlockingFallbacks adapters in
+  this task's adapter passes None: B10552's GenericFallbacks and BlockingFallbacks adapters in
   crates/betterlite-router-ports/src/call_ports (which also map FallbackError back and set the failed deployment id),
   the search_tool_routing tests and the oracle probe tools/oracle/src/router_probes/fallback_attempts.rs (L113).
 
@@ -67,7 +67,7 @@ description: >-
   handle it holds after B10463, or None where it holds none: router_completion/acompletion.rs (L46, L148), completion.rs
   (L34), stream_fallback.rs (L103), router_single_calls/attempts.rs (L236) and blocking.rs (L132), and router_generic.rs
   (L154). B8630's FallbackRuns adapter builds a FallbackCooldowns from it and puts it in the
-  FallbackRun it hands B310's engine, in run and run_sync. B8630's assembly (crates/betterlite-server/src/app/
+  FallbackRun it hands B310's engine, in run and run_sync. B10548's assembly (crates/betterlite-server/src/app/
   inference/router_completion.rs) passes `Arc::clone(&runtime.cooldowns)` from `state.token_limits` and the system
   clock to that adapter.
 
@@ -182,9 +182,9 @@ deviations: []
 out_of_scope:
   - "CooldownPolicyService, CooldownSource::Fallback and prepare_fallback: B308, as built. The production service in the routing Runtime: B10403."
   - "The failure callback's cooldown for the first failed attempt: B10404. The per-attempt logging that sets has_logged_async_failure: B9946."
-  - "The FallbackRuns adapter and the assembly themselves: B8630. The chat route on the router and its cooldown cases: B10418."
+  - "The FallbackRuns adapter: B8630. The assembly: B10548. The chat route on the router and its cooldown cases: B10418."
   - "A retry-after outside RateLimitError's own headers: betterlite's ErrorClass carries no provider response headers, so ProviderFailure.retry_after stays None for other classes (no task owns the headers yet), and the cooldown falls back to the deployment or router time."
-  - "B8631's GenericFallbacks and BlockingFallbacks walks: no logging handle reaches them, so they pass None and cool nothing. In LiteLLM the proxy's generic calls carry the logging object and do trigger (the generic 404 guard exists for them), so handing those walks the handle stays unowned. search_tool_routing::run has no production caller yet."
+  - "B10552's GenericFallbacks and BlockingFallbacks walks: no logging handle reaches them, so they pass None and cool nothing. In LiteLLM the proxy's generic calls carry the logging object and do trigger (the generic 404 guard exists for them), so handing those walks the handle stays unowned. search_tool_routing::run has no production caller yet."
 pitfalls:
   - "The trigger reads has_logged_async_failure from the request's one logging state; a request whose first attempt has not failed yet (a fallback reached through a context-window or content-policy rule) has the flag unset and cools nothing."
   - "has_run_logging returns early for a stream, so a streaming request never sets the flag and never triggers this cooldown; do not read the stream flag a second way."

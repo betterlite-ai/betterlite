@@ -1,0 +1,13 @@
+id: B10548
+milestone: M8 platform
+title: Assemble RouterCompletion from the startup router and config
+status: todo
+depends_on: [B8630, B10543, B10544, B10545, B10547, B10403, B8440, B10570]
+file: tasks/B10548-router-completion-assembly.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

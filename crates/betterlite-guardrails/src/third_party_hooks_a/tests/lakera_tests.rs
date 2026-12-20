@@ -107,6 +107,7 @@ fn lakera_hooks(
     lakera::LegacyLakeraHooks::new(
         moderation,
         &Settings {
+            add_function_to_prompt: false,
             items: Vec::new(),
             by_name,
         },

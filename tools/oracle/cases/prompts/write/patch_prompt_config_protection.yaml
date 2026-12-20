@@ -1,0 +1,32 @@
+name: prompts-patch-prompt-config-protection
+config: |
+  general_settings: {master_key: oracle-master}
+  prompts:
+    - {prompt_id: locked, litellm_params: {prompt_integration: dotprompt, dotprompt_content: Immutable}}
+env: {ORACLE_CASE_GROUP: prompts-store}
+upstream: []
+database: {}
+steps:
+  - request:
+      method: POST
+      path: /prompts
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {prompt_id: locked, litellm_params: {prompt_integration: dotprompt, dotprompt_content: Hello}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /created_at, why: Independent database clocks}
+        - {pointer: /updated_at, why: Independent database clocks}
+  - request:
+      method: PATCH
+      path: /prompts/locked
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {litellm_params: {prompt_integration: dotprompt, dotprompt_content: Edited}}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}

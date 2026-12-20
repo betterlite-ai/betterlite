@@ -1,0 +1,86 @@
+id: B10555
+title: The router's fallback access and budget checks take the authenticated caller, never a key read from the request
+description: >-
+  LiteLLM's fallback checks take the caller's UserAPIKeyAuth from the request kwargs' metadata or litellm_metadata
+  (fallback_model_access.py L46-L60, fallback_budget.py L56-L71), which is safe there because the proxy writes that
+  key over whatever the client sent (litellm_pre_call_utils.py L1695). betterlite writes no such key into the router
+  request, so B10545's owned checks, which read it with betterlite-auth's user_api_key_auth_from_request, would trust
+  a value the client put in its body: a client could name a key with wider model access or more budget, or send none
+  and pass unchecked. B10570 closed the same hole for the tool-call cache by passing the authenticated caller; this
+  task does the same for the fallback walk.
+
+
+  The hop checks. betterlite-router's FallbackAccessCheck::authorized and FallbackBudgetCheck::within_budget
+  (fallback_attempts/hops.rs) take `caller: Option<&UserAPIKeyAuth>` after the request, and the engine
+  (fallback_attempts/engine/attempts.rs) passes the caller its run carries. B6020's FallbackRun
+  (crates/betterlite-sdk/src/router_completion/types.rs) gains `caller: Option<UserAPIKeyAuth>`, which
+  RouterCompletion::fallback_run fills from the caller B10463 hands acompletion and completion. B8630's FallbacksAdapter
+  (crates/betterlite-router-ports/src/completion_ports/fallbacks.rs) passes it to the engine, and B10552's generic
+  fallback adapter in call_ports passes None until B10434 hands it the generic request's caller. B10545's FallbackAccess
+  and FallbackBudget (crates/betterlite-server/src/routing/fallback_attempts.rs) use that argument and stop reading the
+  request: None passes, as LiteLLM passes a request without a key, and a Some runs the access or budget check for it.
+  The deviations row records that the caller comes from authentication, where LiteLLM reads the kwargs its proxy
+  overwrote, so a client-set metadata.user_api_key_auth changes nothing.
+
+
+  Tests. routing::fallback_attempts tests named `caller_`: a request whose body names a wide key while the caller is a
+  narrow key is refused the fallback group the narrow key cannot call; a body key with budget left does not lift an
+  over-budget caller; a None caller passes both. betterlite-router fallback_attempts engine tests named `caller_`: the
+  caller of the run reaches both checks for every hop. router_completion tests named `fallback_caller_` in the sdk:
+  the caller handed acompletion is the one the fallback run carries.
+scope:
+  paths:
+  - crates/betterlite-router/src/fallback_attempts/hops.rs
+  - crates/betterlite-router/src/fallback_attempts/engine/attempts.rs
+  - crates/betterlite-router/src/fallback_attempts/tests.rs
+  - crates/betterlite-router/src/fallback_attempts/tests/**
+  - crates/betterlite-sdk/src/router_completion.rs
+  - crates/betterlite-sdk/src/router_completion/types.rs
+  - crates/betterlite-sdk/src/router_completion/tests.rs
+  - crates/betterlite-sdk/src/router_completion/tests/**
+  - crates/betterlite-router-ports/src/completion_ports/fallbacks.rs
+  - crates/betterlite-router-ports/src/completion_ports/tests.rs
+  - crates/betterlite-router-ports/src/completion_ports/tests/**
+  - crates/betterlite-router-ports/src/call_ports/**
+  - crates/betterlite-server/src/routing/fallback_attempts.rs
+  - crates/betterlite-server/src/routing/fallback_attempts/**
+  - docs/deviations/B10555.yaml
+  lint_tables: false
+references:
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/fallback_model_access.py#L46-L90
+  why: The access check reads the caller from the request kwargs.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/fallback_budget.py#L56-L166
+  why: The budget check reads the caller the same way.
+- url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/litellm_pre_call_utils.py#L1690-L1700
+  why: LiteLLM's proxy writes user_api_key_auth over the client's metadata, which betterlite does not.
+dod:
+- text: The fallback access and budget checks decide on the authenticated caller the router call carries, and a key named in the request body changes nothing.
+  proof: [caller-check-tests, caller-run-tests]
+- text: docs/deviations/B10555.yaml has one row on the caller's source, linking the first reference.
+  proof: [caller-check-tests]
+checks:
+  optional: [mutants]
+  commands:
+  - id: caller-check-tests
+    why: a check still trusts a key from the request body or refuses a request without a caller
+    run: test -s docs/deviations/B10555.yaml && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routing::fallback_attempts::tests::caller_/)'
+  - id: caller-run-tests
+    why: the engine or the router run drops the caller before a hop
+    run: cargo nextest run --locked -p betterlite-router --no-tests=fail -E 'test(/^fallback_attempts::/) & test(/caller_/)' && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_completion::tests::fallback_caller_/)'
+oracle_cases: []
+deviations:
+- what: >-
+    The router's fallback access and budget checks take the caller from authentication. LiteLLM reads it from the
+    request kwargs' metadata, which its proxy overwrites with the authenticated key first.
+  why: >-
+    betterlite writes no user_api_key_auth into the router request, so reading it there would let a client name
+    another key.
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/fallback_model_access.py#L46-L90
+out_of_scope:
+- "The owned checks themselves: B10545. Handing the caller to acompletion: B10463; to the generic request and its fallbacks: B10434."
+pitfalls:
+- "FallbackRun is cloned per hop; keep the caller owned in it so a hop never borrows from the route's request."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

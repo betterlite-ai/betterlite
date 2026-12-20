@@ -28,8 +28,8 @@ description: >-
 
 
   Image edit (api/image_routes/edit.rs and its children). Before the call set the state's deferred.defer_async_logging
-  the way B10346 does, from has_post_call_guardrails over the SuccessExit's ProxyLogging callbacks, since an edit never
-  streams. A served call runs B10346's full-reply exit with SuccessResult::Typed (below) of the answer's JSON, its
+  the way B10346 does, from B10346's post_call_guardrails_active over the SuccessExit's ProxyLogging, since an edit never
+  streams. A served call runs B10346's full-reply exit with SuccessResult::Typed (B10578) of the answer's JSON, its
   `_hidden_params` included, before the route changes it. With the flag set the exit fires only after the route's
   post_success hook returns Ok and is skipped when that hook fails; without it, the exit fires as soon as the call
   answers. A call failure answers through B10353's route step with the request's state, so the proxy-only log of the
@@ -63,19 +63,9 @@ description: >-
   function and runs AttemptLogging::failed when it fails. The polling branch stays as it is.
 
 
-  Typed results. LiteLLM's success helper recognizes ImageResponse, TranscriptionResponse, RerankResponse,
-  OpenAIModerationResponse, ResponsesAPIResponse and the speech HttpxBinaryResponseContent as typed results and reads
-  their `_hidden_params` for the cost (litellm_logging.py L1798-L1868, L2579-L2620). betterlite-logging's SuccessResult
-  has typed forms only for chat, embeddings and chunks, and B10453 leaves the rest to Other, a dict whose hidden params
-  it never reads, until a task that logs them adds a variant. Add `SuccessResult::Typed(Json)` in
-  logging_success/types.rs: a recognized typed result other than those three, as JSON with `_hidden_params` inside,
-  priced by the log's call type. is_recognized_call_type answers true for it, B10453's step
-  (logging_success/response_cost.rs) reads its hidden params as it reads Chat's, and B10469's record_success
-  (betterlite-core cost/recording/success.rs, which ProxySuccessCost calls) records it as RecordResponse::Body with B10452's answer_kind of the log's call type. Update every
-  exhaustive match: betterlite-logging logging_success/recognized.rs and assembled.rs and logging_streams/assembler.rs,
-  betterlite-core stream_log_assembly.rs and stream_log_assembly/anthropic.rs, and the oracle's logging success
-  helper (tools/oracle/src/helpers/logging/success/support.rs). B10450 logs the image, audio, moderation and rerank
-  calls through it.
+  Typed results. The edit and the GET and cancel reads log B10578's `SuccessResult::Typed(Json)`, the variant for a
+  recognized typed result other than chat, embeddings and chunks, which B10453's step reads the hidden params of and
+  B10469's record_success prices by the log's call type. This task adds no variant and no match arm.
 
 
   Generic walks. run_async_fallback cools a failed fallback target when the request's logging object logged an async
@@ -84,7 +74,7 @@ description: >-
   RouterGeneric::generic_call_with_fallbacks (router_generic.rs) and RouterSingleCalls' async walk
   (router_single_calls/attempts.rs, run_async_call) build their run with RouterCompletion::fallback_run, and after B10436 that takes a
   handle; each now holds the request's handle (B10434), so pass it there, whichever of the two tasks
-  landed first. B8631's GenericFallbacks adapter (betterlite-router-ports call_ports) hands B310's engine a FallbackRun
+  landed first. B10552's GenericFallbacks adapter (betterlite-router-ports call_ports) hands B310's engine a FallbackRun
   with no cooldown: give its constructor the routing Runtime's `Option<Arc<CooldownPolicyService<RoutingStateStore>>>`
   and a clock, as B10436 gives B8630's FallbackRuns, and build B10436's FallbackCooldowns per walk from the run's
   handle (completion_ports/fallback_cooldown.rs), never a second trigger. app/inference/router_calls.rs passes
@@ -100,7 +90,7 @@ description: >-
   success logger once with the pre-call's litellm_call_id and the picked deployment's model_info.id; an upstream 500
   with num_retries 0 reaches the failure logger once and the callback's async_post_call_failure_hook once, both with
   that call id; with no model_list and the model resolved from OPENAI_API_BASE and OPENAI_API_KEY in the state's
-  environment, a served edit logs success once and a failed one failure once; with a post_call guardrail registered
+  environment, a served edit logs success once and a failed one failure once; with a post_call guardrail registered (and stream parts installed whose bases answer it)
   the success log waits for the post-call hook. Reads: a routed GET logs success once with the response id; a GET
   whose first attempt answers 500 and second 200 with num_retries 1 logs one failure and then one success under the
   same call id, and the state's litellm_params hold no top-level model_info while their metadata holds the router's
@@ -114,10 +104,7 @@ description: >-
   nothing without a handle, without a service or without the flag. app::inference::router_calls tests named
   `generic_fallback_cooldown_`: groups primary and backup, router_settings fallbacks [{primary: [backup]}] and
   num_retries 0, a generic call through RouterGeneric with a handle whose primary answers 500 and backup 401 leaves
-  backup in the Runtime's cooldown with a minute failure count of 1. betterlite-logging logging_success tests named
-  `typed_` (tests/typed.rs, declared in tests.rs): a Typed result is recognized, builds a payload, and the response_cost
-  in its `_hidden_params` becomes the log's response_cost. cost_service::success_cost tests named `typed_`: a Typed
-  dall-e-3 image answer logged with call type aimage_generation prices above zero through B10452's image branch.
+  backup in the Runtime's cooldown with a minute failure count of 1.
 
 
   HTTP case tools/oracle/cases/routing/generic-fallback-cooldowns/image-edit-fallback-cools-the-target.yaml, shaped like
@@ -138,8 +125,8 @@ scope:
   - crates/betterlite-server/src/app/inference/router_calls.rs
   - crates/betterlite-server/src/app/inference/router_calls/attempt_executor.rs
   - crates/betterlite-server/src/app/inference/router_calls/attempt_executor/**
-  - crates/betterlite-server/src/app/inference/router_calls/responses_executors.rs
-  - crates/betterlite-server/src/app/inference/router_calls/responses_executors/**
+  - crates/betterlite-server/src/app/inference/router_calls/responses_read_executors.rs
+  - crates/betterlite-server/src/app/inference/router_calls/responses_read_executors/**
   - crates/betterlite-server/src/app/inference/router_calls/tests.rs
   - crates/betterlite-core/src/api/responses_lifecycle_call/service.rs
   - crates/betterlite-core/src/api/responses_lifecycle_call/call_plan.rs
@@ -158,21 +145,6 @@ scope:
   - crates/betterlite-router-ports/src/call_ports.rs
   - crates/betterlite-router-ports/src/call_ports/**
   - crates/betterlite-router-ports/src/completion_ports/fallback_cooldown.rs
-  - crates/betterlite-logging/src/logging_success/types.rs
-  - crates/betterlite-logging/src/logging_success/recognized.rs
-  - crates/betterlite-logging/src/logging_success/assembled.rs
-  - crates/betterlite-logging/src/logging_success/response_cost.rs
-  - crates/betterlite-logging/src/logging_success/response_cost/**
-  - crates/betterlite-logging/src/logging_success/tests.rs
-  - crates/betterlite-logging/src/logging_success/tests/**
-  - crates/betterlite-logging/src/logging_streams/assembler.rs
-  - crates/betterlite-core/src/stream_log_assembly.rs
-  - crates/betterlite-core/src/stream_log_assembly/anthropic.rs
-  - crates/betterlite-core/src/cost/recording/success.rs
-  - crates/betterlite-core/src/cost/recording/success/**
-  - crates/betterlite-server/src/cost_service/success_cost.rs
-  - crates/betterlite-server/src/cost_service/success_cost/**
-  - tools/oracle/src/helpers/logging/success/support.rs
   - tools/oracle/cases/routing/generic-fallback-cooldowns/**
   - crates/betterlite-router-ports/src/completion_ports.rs
   lint_tables: false
@@ -209,16 +181,11 @@ dod:
     failure per request and a success when served, a delete builds no payload, and a polling id logs nothing.
   proof: [read-log-tests, read-stamp-tests]
 - text: >-
-    A typed result other than chat, embeddings and chunks logs as SuccessResult::Typed, recognized, with its hidden
-    params read and priced by the log's call type.
-  proof: [typed-result]
-- text: >-
     The generic and async single-call walks carry the request's handle, and the GenericFallbacks walk cools a failed
     fallback target through the production cooldown service.
   proof: [walk-handle-tests, generic-cooldown-tests, oracle]
 - text: >-
-    The image, read, router calls, lifecycle, SDK router, router port, success logging and stream assembly tests
-    still pass.
+    The image, read, router calls, lifecycle, SDK router and router port tests still pass.
   proof: [regressions]
 checks:
   optional: [mutants]
@@ -243,12 +210,6 @@ checks:
       test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/routing/generic-fallback-cooldowns)"
       && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^call_ports::tests::.*generic_cooldown_/)'
       && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::router_calls::tests::generic_fallback_cooldown_/)'
-  - id: typed-result
-    why: The typed variant is missing, unrecognized, loses its hidden params or is priced as a dict.
-    run: >-
-      grep -q 'Typed(Json)' crates/betterlite-logging/src/logging_success/types.rs
-      && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_success::tests::.*typed_/)'
-      && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^cost_service::success_cost::tests::.*typed_/)'
   - id: regressions
     why: The kept state, the read update entry, the executor list or the adapter's new constructor broke an existing test.
     run: >-
@@ -257,8 +218,6 @@ checks:
       && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::responses_lifecycle_call::/) | test(/^api::responses_lifecycle_write::/)'
       && cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_generic::/) | test(/^router_single_calls::/)'
       && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^call_ports::/) | test(/^completion_ports::fallback_cooldown::/)'
-      && cargo nextest run --locked -p betterlite-logging --no-tests=fail -E 'test(/^logging_success::/) | test(/^logging_streams::/)'
-      && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^stream_log_assembly::/)'
 oracle_cases:
 - tools/oracle/cases/routing/generic-fallback-cooldowns/image-edit-fallback-cools-the-target.yaml
 deviations: []
@@ -268,7 +227,7 @@ out_of_scope:
 - "The routes' moves onto the router and their executors: B10420 for the edit, B10430 for the reads."
 - "The call hooks LiteLLM's base_process_llm_request runs on these routes beyond the failure hook (during_call_hook, post_call_success_hook, post_call_response_headers_hook) and the read exit's wait for the post-call hook: B10480, after this task."
 - "Image generation, speech, transcription, moderation and rerank, whose calls each build their own logging object: B10450."
-- "The cost calculator, the success log's cost step and its production port: B10452, B10453 and B10469; this task only adds the variant and its arm in each."
+- "SuccessResult::Typed, its match arms and its pricing: B10578 over B10452's calculator, B10453's cost step and B10469's production port."
 pitfalls:
 - "Lock the request's state only for the synchronous update and never across the read's provider await; the lifecycles hold their own state across it."
 - "Keep the top-level litellm_params.model_info off a read's state: B10404's failure listener reads litellm_params.model_info.id, and LiteLLM's read functions never write it there, so a read's failure must cool nothing; the metadata copy keeps its own model_info."

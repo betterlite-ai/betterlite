@@ -27,6 +27,7 @@ use crate::api::claude_plugin_write::PLUGINS_PATH;
 use crate::api::messages_token_route::{
     COUNT_TOKENS_PATH, EVENT_LOGGING_PATH, GATEWAY_COUNT_TOKENS_PATH,
 };
+use crate::app::management::KEYED_PATHS;
 use crate::cache_activity_routes::CACHE_ACTIVITY_PATH;
 use crate::error_body::AuthenticationFailure;
 use crate::state::ServerState;
@@ -159,6 +160,7 @@ fn failure_response_for(path: &str) -> fn(&StageFailure) -> Response {
     let gateway_route =
         [MANAGED_SETTINGS_PATH, METRICS_PATH, LOGS_PATH, TRACES_PATH].contains(&path);
     if path == CACHE_ACTIVITY_PATH
+        || KEYED_PATHS.contains(&path)
         || plugin_route
         || gateway_route
         || path == COUNT_TOKENS_PATH

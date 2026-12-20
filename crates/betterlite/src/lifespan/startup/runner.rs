@@ -2,17 +2,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use betterlite_auth::agent_registry::AgentRegistry;
-use betterlite_models::source::CatalogProvenance;
+use betterlite_config::types::Config;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_server::messages_call::steps::GATED_MOCK_PARAM_NAMES;
-use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
-use chrono::Utc;
 use rust_decimal::Decimal;
 
 use super::first::First;
+use super::guardrails::StartupConfig;
 use super::handoff::{Booted, Ending, started, stop_parts};
 use super::loading::{self, Loaded};
-use super::model_sync::ModelSyncParts;
+use super::model_sync::{ModelSyncParts, deployment};
 use super::redis::{RedisSelection, Selecting, select_redis};
 use super::shared::{self, Shared};
 use super::{
@@ -33,16 +32,14 @@ pub(super) struct Booting<'booting, 'inputs> {
     pub(super) opened: Option<OpenDatabase>,
 }
 
-struct Finalizing {
-    prometheus_directory: Option<PathBuf>,
-    shared: Shared,
-    loaded: Loaded,
-    agents: Arc<AgentRegistry>,
-    redis: RedisSelection,
-    ending: Ending,
-    model_sync: ModelSyncParts,
-    config_sync: ConfigSync,
-    chat: ChatExecutor,
+// what start made before the Redis selection, read by serving and then moved into Started
+pub(super) struct Assembled {
+    pub(super) prometheus_directory: Option<PathBuf>,
+    pub(super) shared: Shared,
+    pub(super) loaded: Loaded,
+    pub(super) agents: Arc<AgentRegistry>,
+    pub(super) config_sync: ConfigSync,
+    pub(super) chat: ChatExecutor,
 }
 
 impl Booting<'_, '_> {
@@ -50,75 +47,62 @@ impl Booting<'_, '_> {
     pub(super) async fn boot(&mut self, first: &First) -> Result<Startup, LifespanError> {
         let prometheus_directory = prometheus_directory(&self.runner.inputs.environment);
         self.runner.early(prometheus_directory.as_deref()).await?;
-        let config_path = self.runner.configuration().await?;
+        let (config_path, worker_prompt) = self.runner.configuration().await?;
         let resolved = shared::resolve(self.runner, config_path.as_deref()).await?;
         shared::settle_config(self.runner).await?;
         let directory = prometheus_directory.as_deref();
         let shared = shared::shared(self.runner, first, &resolved, directory)?;
         boot::run(self.runner, config_path.as_deref()).await?;
-        let (loaded, read) = loading::load(
-            self.runner,
-            first,
-            &shared,
-            config_path.as_deref(),
-            &resolved.chat.client,
-        )
-        .await?;
+        let startup = StartupConfig {
+            path: config_path.as_deref(),
+            resolved: &resolved,
+            worker_prompt,
+        };
+        let (loaded, read) = loading::load(self.runner, first, &shared, startup).await?;
         let config = &self.runner.inputs.config;
         let non_llm = non_llm::load(config, config_path.as_deref(), &resolved).await?;
         let agents = &non_llm.agents;
         database::open(self.runner, first, &shared, agents, &mut self.opened).await?;
         let built = self.build_model_sync(&resolved, &loaded)?;
-        let config_sync = sync::step(self, &shared, &loaded, read, &non_llm).await?;
-        let (redis, ending) = self.serving(&shared, &loaded, agents).await?;
-        self.finish(
-            first,
-            Finalizing {
-                prometheus_directory,
-                shared,
-                loaded,
-                agents: non_llm.agents,
-                redis,
-                ending,
-                model_sync: built,
-                config_sync,
-                chat: resolved.chat,
-            },
-        )
+        let config_sync = sync::step(self, &shared, (&loaded, read), &non_llm, &built).await?;
+        let assembled = Assembled {
+            prometheus_directory,
+            shared,
+            loaded,
+            agents: non_llm.agents,
+            config_sync,
+            chat: resolved.chat,
+        };
+        Box::pin(self.finish(first, assembled, built)).await
     }
 
-    fn finish(&mut self, first: &First, finalizing: Finalizing) -> Result<Startup, LifespanError> {
-        let Finalizing {
+    async fn finish(
+        &mut self,
+        first: &First,
+        assembled: Assembled,
+        built: ModelSyncParts,
+    ) -> Result<Startup, LifespanError> {
+        let (redis, ending, model_sync) = self.serving(&assembled, built).await?;
+        let Assembled {
             prometheus_directory,
             shared,
             loaded,
             agents,
-            redis,
-            ending,
-            model_sync,
             config_sync,
             chat,
-        } = finalizing;
+        } = assembled;
         limiter::install(self.runner, first, &shared)?;
         let environment = &self.runner.inputs.environment;
         let opened = self.opened.take();
         let (database, stop) = stop_parts(first, opened, ending, prometheus_directory, environment);
-        let reloads = PeriodicReloads::new(&CatalogProvenance::default(), Utc::now());
         let booted = Booted {
-            model_sync: ModelSync {
-                reload_sources: model_sync.reload.sources,
-                cost_map: model_sync.reload.cost_map,
-                beta_headers: model_sync.reload.beta_headers,
-                config_params: model_sync.config_params,
-                spend_leases: Arc::clone(&redis.leases),
-            },
             loaded,
             redis,
             database,
             stop,
-            reloads: Arc::new(reloads),
             agents,
             config_sync,
+            model_sync,
         };
         Ok(Startup {
             started: started(first, shared, booted),
@@ -140,29 +124,39 @@ impl Booting<'_, '_> {
         )
     }
 
-    async fn serving(
+    // proxy_startup_event's Redis selection, its transaction buffer check and then the mock testing warning
+    async fn redis_selection(
         &self,
-        shared: &Shared,
-        loaded: &Loaded,
-        agents: &Arc<AgentRegistry>,
-    ) -> Result<(RedisSelection, Ending), LifespanError> {
-        let startup = self.runner.inputs.startup.as_ref();
+        assembled: &Assembled,
+    ) -> Result<RedisSelection, LifespanError> {
         let config = &self.runner.inputs.config;
-        let coordination = startup.coordination_settings(config)?;
-        let database = self.opened.as_ref().map(|open| &open.handle);
+        let coordination = self.runner.inputs.startup.coordination_settings(config)?;
         let selecting = Selecting {
             coordination: &coordination,
-            database,
-            shared,
-            cache: &loaded.cache,
+            database: self.opened.as_ref().map(|open| &open.handle),
+            shared: &assembled.shared,
+            cache: &assembled.loaded.cache,
         };
         let redis = select_redis(self.runner, selecting).await?;
         transaction_buffer::check_transaction_buffer(&coordination, redis.buffer_presence())?;
         let mock = &config.sections.mock_testing_params;
         warnings::warn_mock_testing(mock, &GATED_MOCK_PARAM_NAMES);
+        Ok(redis)
+    }
+
+    async fn serving(
+        &self,
+        assembled: &Assembled,
+        built: ModelSyncParts,
+    ) -> Result<(RedisSelection, Ending, ModelSync), LifespanError> {
+        let (shared, loaded) = (&assembled.shared, &assembled.loaded);
+        let startup = self.runner.inputs.startup.as_ref();
+        let config = &self.runner.inputs.config;
+        let database = self.opened.as_ref().map(|open| &open.handle);
+        let redis = self.redis_selection(assembled).await?;
         self.runner.semantic_filter().await?;
         let jwt_handler = startup
-            .jwt_auth(&shared.auth_cache, config, Arc::clone(agents))
+            .jwt_auth(&shared.auth_cache, config, Arc::clone(&assembled.agents))
             .await?;
         startup.prompt_injection(config).await?;
         let max_budget = startup.max_budget(config);
@@ -172,9 +166,8 @@ impl Booting<'_, '_> {
                 .warm_spend(handle, config, &shared.auth_cache)
                 .await?;
         }
-        warnings::warn_budget_without_db(max_budget, boot::database_presence(database.is_some()));
-        let fail_closed = config.sections.rate_limiter_settings.fail_closed;
-        warnings::warn_fail_closed_without_redis(fail_closed, redis.usage_presence());
+        startup_warnings(config, max_budget, database.is_some(), &redis);
+        let model_sync = deployment::complete(self, assembled, built, &redis.leases).await?;
         let (model_info, scheduler) = runtime(self.runner, database).await?;
         let ending = Ending {
             audit: Arc::clone(&loaded.audit),
@@ -182,9 +175,22 @@ impl Booting<'_, '_> {
             scheduler,
             tracing: self.runner.tracing().await?,
             jwt_handler,
+            deployment_sync: Arc::clone(&model_sync.deployment_sync),
         };
-        Ok((redis, ending))
+        Ok((redis, ending, model_sync))
     }
+}
+
+// proxy_startup_event's warnings about a budget without a database and fail_closed without Redis
+fn startup_warnings(
+    config: &Config,
+    max_budget: Decimal,
+    has_database: bool,
+    redis: &RedisSelection,
+) {
+    warnings::warn_budget_without_db(max_budget, boot::database_presence(has_database));
+    let fail_closed = config.sections.rate_limiter_settings.fail_closed;
+    warnings::warn_fail_closed_without_redis(fail_closed, redis.usage_presence());
 }
 
 async fn runtime(
